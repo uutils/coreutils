@@ -123,6 +123,19 @@ impl FileLine {
     }
 }
 
+struct PageLine {
+    /// `None` for an empty page carrying a form feed.
+    line_number: Option<usize>,
+    content: Vec<u8>,
+    unterminated: bool,
+    followed_by_form_feed: bool,
+}
+
+struct InputPage {
+    page_number: usize,
+    lines: Vec<PageLine>,
+}
+
 struct ColumnModeOptions {
     columns: usize,
     column_separator: String,
@@ -1223,6 +1236,139 @@ fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
     Ok(0)
 }
 
+struct PageBuilder<'a> {
+    options: &'a OutputOptions,
+    lines_needed_per_page: usize,
+    line_number: usize,
+    page_number: usize,
+    next_column: usize,
+    page: Vec<PageLine>,
+    pending: Vec<u8>,
+    last_delimiter: Option<u8>,
+}
+
+impl<'a> PageBuilder<'a> {
+    fn new(options: &'a OutputOptions) -> Self {
+        Self {
+            options,
+            lines_needed_per_page: lines_to_read_for_page(options),
+            line_number: get_start_line_number(options),
+            page_number: 0,
+            // The first page has no preceding break to skip.
+            next_column: get_columns(options),
+            page: Vec::new(),
+            pending: Vec::new(),
+            last_delimiter: None,
+        }
+    }
+
+    fn push_chunk(&mut self, chunk: &[u8]) -> Vec<InputPage> {
+        let mut pages = Vec::new();
+        let mut prev = 0;
+
+        for index in memchr::memchr2_iter(FF, NL, chunk) {
+            self.pending.extend_from_slice(&chunk[prev..index]);
+            prev = index + 1;
+            let delimiter = chunk[index];
+            let form_feed = delimiter == FF;
+            let prev_delimiter = self.last_delimiter;
+            self.last_delimiter = Some(delimiter);
+
+            // A newline immediately following a form feed is part of the break.
+            if !form_feed && self.pending.is_empty() && matches!(prev_delimiter, Some(FF)) {
+                continue;
+            }
+            let column_start =
+                take_column_start(self.options, &mut self.next_column, self.page.len());
+            if column_start && form_feed && self.pending.is_empty() {
+                continue;
+            }
+
+            // A form feed on its own ends a page without adding a numbered
+            // blank line in headerless output.
+            let blank_body = self.options.display_header_and_trailer
+                && (prev_delimiter.is_none() || matches!(prev_delimiter, Some(FF)));
+            if !form_feed || !self.pending.is_empty() || blank_body {
+                self.push_pending_line(form_feed);
+                self.line_number += 1;
+            }
+            if !form_feed {
+                if self.page.len() < self.lines_needed_per_page {
+                    continue;
+                }
+                if !self.options.display_header_and_trailer {
+                    self.next_column = 0;
+                }
+            } else if self.options.keep_input_form_feeds {
+                if let Some(last) = self.page.last_mut() {
+                    last.followed_by_form_feed = true;
+                } else {
+                    // Empty pages need a cell to carry the break through merge
+                    // mode, but it must not print a row or use a line number.
+                    self.page.push(PageLine {
+                        line_number: None,
+                        content: Vec::new(),
+                        unterminated: false,
+                        followed_by_form_feed: true,
+                    });
+                }
+            }
+            if let Some(page) = self.finish_page() {
+                pages.push(page);
+            }
+        }
+
+        self.pending.extend_from_slice(&chunk[prev..]);
+        if !self.pending.is_empty() {
+            self.last_delimiter = None;
+        }
+
+        pages
+    }
+
+    fn finish(&mut self) -> Option<InputPage> {
+        if !self.pending.is_empty() {
+            self.push_pending_line(true);
+        }
+
+        if self.page.is_empty() {
+            None
+        } else {
+            self.finish_page()
+        }
+    }
+
+    fn push_pending_line(&mut self, unterminated: bool) {
+        self.page.push(PageLine {
+            line_number: Some(self.line_number),
+            content: std::mem::take(&mut self.pending),
+            unterminated,
+            followed_by_form_feed: false,
+        });
+    }
+
+    fn finish_page(&mut self) -> Option<InputPage> {
+        let page_number = self.page_number;
+        let lines = std::mem::take(&mut self.page);
+        self.page_number += 1;
+
+        if self.page_is_in_range(page_number) {
+            Some(InputPage { page_number, lines })
+        } else {
+            // An explicit -N starts numbering on the first printed page.
+            if let Some(first_number) = self.options.number.as_ref().and_then(|n| n.first_number) {
+                self.line_number = first_number;
+            }
+            None
+        }
+    }
+
+    fn page_is_in_range(&self, page_number: usize) -> bool {
+        self.options.start_page <= page_number + 1
+            && self.options.end_page.is_none_or(|end| page_number < end)
+    }
+}
+
 /// A page of lines, along with its page number.
 type NumberedPage = (usize, Vec<FileLine>);
 
@@ -1254,103 +1400,42 @@ fn get_pages(
     file_id: usize,
     buf: &[u8],
 ) -> Result<(Vec<NumberedPage>, usize), PrError> {
-    let start_page = options.start_page;
-    let end_page = options.end_page;
-    let lines_needed_per_page = lines_to_read_for_page(options);
+    let mut builder = PageBuilder::new(options);
+    let mut pages = builder.push_chunk(buf);
+    let page_count = builder.page_number + 1;
+    pages.extend(builder.finish());
 
-    // Keep a running total of the number of lines read, starting with
-    // 0 or another specified number.
-    let mut line_num = get_start_line_number(options);
-    // An explicit `-N` numbers from the first printed page, so lines on
-    // skipped pages must not count towards it.
-    let explicit_first_number = options.number.as_ref().and_then(|n| n.first_number);
+    let pages = pages
+        .into_iter()
+        .map(|page| {
+            let lines = page
+                .lines
+                .into_iter()
+                .map(|line| {
+                    let mut file_line = match line.line_number {
+                        Some(line_number) => FileLine::from_buf(
+                            file_id,
+                            page.page_number,
+                            line_number,
+                            &line.content,
+                            options,
+                        )?,
+                        None => FileLine {
+                            file_id,
+                            page_number: page.page_number,
+                            ..FileLine::default()
+                        },
+                    };
+                    file_line.unterminated = line.unterminated;
+                    file_line.followed_by_form_feed = line.followed_by_form_feed;
+                    Ok(file_line)
+                })
+                .collect::<Result<_, PrError>>()?;
+            Ok((page.page_number, lines))
+        })
+        .collect::<Result<_, PrError>>()?;
 
-    // We will collect each page into a list of pages, along with
-    // its page number.
-    let mut pages: Vec<(usize, Vec<FileLine>)> = vec![];
-
-    // We will build each page iteratively, since one page may
-    // contain multiple lines and may be interrupted by either a
-    // form feed or by reaching a line limit.
-    let mut page = vec![];
-    let mut page_num = 0;
-
-    // Keep a finished page if it is printed and start the next one. With an
-    // explicit `-N`, a skipped page restarts the line numbering (pages past
-    // `end_page` are never printed, so resetting there is harmless).
-    let mut finish_page = |page_num: &mut usize, page: &mut Vec<FileLine>, line_num: &mut usize| {
-        if start_page <= *page_num + 1 && end_page.is_none_or(|e| *page_num < e) {
-            pages.push((*page_num, std::mem::take(page)));
-        } else if let Some(n) = explicit_first_number {
-            *line_num = n;
-        }
-        *page_num += 1;
-        page.clear();
-    };
-
-    // The first page has no preceding break to skip.
-    let mut next_column = get_columns(options);
-    let mut prev = 0;
-    for i in memchr::memchr2_iter(FF, NL, buf) {
-        let content = &buf[prev..i];
-        prev = i + 1;
-        let form_feed = buf[i] == FF;
-        // A newline immediately following a form feed is part of the break.
-        if !form_feed && content.is_empty() && i > 0 && buf[i - 1] == FF {
-            continue;
-        }
-        let column_start = take_column_start(options, &mut next_column, page.len());
-        if column_start && form_feed && content.is_empty() {
-            continue;
-        }
-
-        // A form feed on its own ends a page without adding a numbered
-        // blank line in headerless output.
-        let blank_body = options.display_header_and_trailer && (i == 0 || buf[i - 1] == FF);
-        if !form_feed || !content.is_empty() || blank_body {
-            // TODO Count lines on skipped pages without storing their contents.
-            let mut line = FileLine::from_buf(file_id, page_num, line_num, content, options)?;
-            line.unterminated = form_feed;
-            page.push(line);
-            line_num += 1;
-        }
-        if !form_feed {
-            if page.len() < lines_needed_per_page {
-                continue;
-            }
-            if !options.display_header_and_trailer {
-                next_column = 0;
-            }
-        } else if options.keep_input_form_feeds {
-            if let Some(last) = page.last_mut() {
-                last.followed_by_form_feed = true;
-            } else {
-                // Empty pages need a cell to carry the break through merge
-                // mode, but it must not print a row or use a line number.
-                page.push(FileLine {
-                    file_id,
-                    page_number: page_num,
-                    followed_by_form_feed: true,
-                    ..FileLine::default()
-                });
-            }
-        }
-        finish_page(&mut page_num, &mut page, &mut line_num);
-    }
-
-    // Consider all trailing bytes as the last line.
-    if prev < buf.len() {
-        let mut file_line = FileLine::from_buf(file_id, page_num, line_num, &buf[prev..], options)?;
-        file_line.unterminated = true;
-        page.push(file_line);
-    }
-
-    // Consider all trailing lines as the last page.
-    if !page.is_empty() && start_page <= page_num + 1 && end_page.is_none_or(|e| page_num < e) {
-        pages.push((page_num, std::mem::take(&mut page)));
-    }
-
-    Ok((pages, page_num + 1))
+    Ok((pages, page_count))
 }
 
 /// Key used to group lines together according to their file and page number.
