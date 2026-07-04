@@ -86,7 +86,7 @@ fn main() -> ExitCode {
         if !utils.contains_key(util) {
             return validation::not_found(&OsString::from(util));
         }
-        uucore::set_utility_name(util.to_owned());
+        uucore::init_util_name(util);
         let util = OsString::from(util);
         uucore::set_utility_is_second_arg();
         args.next();
@@ -146,6 +146,18 @@ fn main() -> ExitCode {
             // binary to avoid the load of the flt
             // Could be something like:
             // #[cfg(not(feature = "only_english"))]
+
+            if uucore::get_utility_is_second_arg() {
+                uucore::init_util_name(&util_os);
+                let mut phrase = binary.clone().into_os_string();
+                phrase.push(" ");
+                phrase.push(&util_os);
+                uucore::init_execution_phrase(&phrase);
+            } else {
+                uucore::init_util_name(&binary);
+                uucore::init_execution_phrase(&binary);
+            }
+
             validation::setup_localization_or_exit(util);
             let code = uumain(vec![util_os].into_iter().chain(args));
             // `exit` remaps the code for WASI's `proc_exit`; preview 2 also maps
