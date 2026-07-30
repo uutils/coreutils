@@ -8,23 +8,23 @@
 
 use std::cmp::Ordering;
 use std::fs::File;
-use std::io::{Read, Write, stderr};
+use std::io::{Read, Write};
 use std::iter;
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::thread;
 
 use itertools::Itertools;
-use uucore::error::{UResult, strip_errno};
+use uucore::error::UResult;
 use uucore::io::DEFAULT_BUF_SIZE;
+use uucore::show_error;
 
-use crate::Output;
 use crate::chunks::RecycledChunk;
 use crate::merge::WriteableCompressedTmpFile;
 use crate::merge::WriteablePlainTmpFile;
 use crate::merge::WriteableTmpFile;
 use crate::tmp_dir::{TmpDirWrapper, TmpPath};
 use crate::{
-    GlobalSettings, Line,
+    GlobalSettings, Line, Output, SortError,
     chunks::{self, Chunk},
     compare_by, merge, print_sorted, sort_by,
 };
@@ -49,6 +49,7 @@ pub fn ext_sort(
 
     // Test if compression program exists and works, disable if not
     let mut effective_settings = settings.clone();
+    let mut compress_error = None;
     if let Some(ref prog) = settings.compress_prog {
         // Test the compression program by trying to spawn it
         match std::process::Command::new(prog)
@@ -62,18 +63,16 @@ pub fn ext_sort(
                 let _ = child.kill();
             }
             Err(err) => {
-                // Print the error and disable compression
-                let _ = writeln!(
-                    stderr(),
-                    "sort: could not run compress program '{prog}': {}",
-                    strip_errno(&err)
-                );
+                compress_error = Some(SortError::CompressProgExecutionFailed {
+                    prog: prog.clone(),
+                    error: err,
+                });
                 effective_settings.compress_prog = None;
             }
         }
     }
 
-    if effective_settings.compress_prog.is_some() {
+    let used_tmp_files = if effective_settings.compress_prog.is_some() {
         reader_writer::<_, WriteableCompressedTmpFile>(
             files,
             &effective_settings,
@@ -91,9 +90,15 @@ pub fn ext_sort(
             output,
             tmp_dir,
         )
+    }?;
+
+    if used_tmp_files && let Some(err) = compress_error {
+        show_error!("{err}");
     }
+    Ok(())
 }
 
+/// Return whether sorting required temporary files.
 fn reader_writer<
     F: Iterator<Item = UResult<Box<dyn Read + Send>>>,
     Tmp: WriteableTmpFile + 'static,
@@ -104,7 +109,7 @@ fn reader_writer<
     sender: SyncSender<Chunk>,
     output: Output,
     tmp_dir: &mut TmpDirWrapper,
-) -> UResult<()> {
+) -> UResult<bool> {
     let separator = settings.line_ending.into();
 
     // Two chunks are kept in memory, so split an explicit limit between them.
@@ -133,6 +138,7 @@ fn reader_writer<
                 output,
                 tmp_dir,
             )?;
+            return Ok(true);
         }
         ReadResult::SortedSingleChunk(chunk) => {
             if settings.unique {
@@ -176,7 +182,7 @@ fn reader_writer<
             print_sorted(iter::empty::<&Line<'_>>(), settings, output)?;
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// The function that is executed on the sorter thread.
