@@ -1171,6 +1171,18 @@ fn test_o_separate_fields_only_before_a_file() {
         .args(&["fields_1.txt", "-o", "1.1", "2.2", "fields_2.txt"])
         .succeeds()
         .stdout_only("1 a\n2 b\n3 c\n5 e\n8 h\n");
+
+#[test]
+fn test_separator_attached_equals() {
+    // `-t=` must select `=` itself as the separator; clap strips a leading
+    // `=` from attached short-option values, hence the rewrite. #14120
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("f1", "1=a\n2=b\n");
+    ts.fixtures.write("f2", "1=b\n2=c\n");
+    ts.ucmd()
+        .args(&["-t=", "f1", "f2"])
+        .succeeds()
+        .stdout_only("1=a=b\n2=b=c\n");
 }
 
 #[test]
