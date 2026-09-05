@@ -163,7 +163,7 @@ impl BlockSize {
         }
         Ok(Self {
             bytes,
-            unit: unit_label(size),
+            unit: parse_block_size::suffix_from_parsed_block_size(size),
             group_digits,
         })
     }
@@ -393,23 +393,6 @@ fn read_block_size(s: Option<&str>, diag_args: Option<&[OsString]>) -> UResult<B
         .and_then(|spec| BlockSize::parse(&spec).ok());
         Ok(from_env.unwrap_or_else(|| BlockSize::bytes(parse_block_size::default_block_size())))
     }
-}
-
-/// The unit printed after the sizes of a SIZE without a number, or `None`.
-///
-/// The prefix letter is uppercased, `kB` keeps its lowercase `k`, and the
-/// `D` of `KD`, `MD`... is dropped.
-fn unit_label(size: &str) -> Option<String> {
-    let mut chars = size.chars();
-    let prefix = chars.next()?.to_ascii_uppercase();
-    if !prefix.is_ascii_alphabetic() || prefix == 'B' {
-        return None;
-    }
-    Some(match chars.as_str() {
-        "" | "D" => prefix.to_string(),
-        "B" if prefix == 'K' => "kB".to_string(),
-        rest => format!("{prefix}{rest}"),
-    })
 }
 
 #[cfg(all(unix, not(target_os = "redox")))]

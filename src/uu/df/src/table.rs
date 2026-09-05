@@ -258,8 +258,12 @@ impl<'a> RowFormatter<'a> {
         let s = if let Some(h) = self.options.human_readable {
             to_magnitude_and_suffix(bytes.into(), SuffixType::HumanReadable(h), true)
         } else {
-            let BlockSize::Bytes(d) = self.options.block_size;
-            bytes.div_ceil(d).to_string()
+            let BlockSize::Bytes(d, _) = &self.options.block_size;
+            let size = bytes.div_ceil(*d);
+            match self.options.block_size.suffix() {
+                Some(suffix) => format!("{size}{suffix}"),
+                None => size.to_string(),
+            }
         };
         Cell::from_ascii_string(s)
     }
@@ -637,7 +641,7 @@ mod tests {
     fn test_header_with_block_size_1024() {
         init();
         let options = Options {
-            block_size: BlockSize::Bytes(3 * 1024),
+            block_size: BlockSize::Bytes(3 * 1024, None),
             ..Default::default()
         };
         assert_eq!(
@@ -717,7 +721,7 @@ mod tests {
     fn test_row_formatter() {
         init();
         let options = Options {
-            block_size: BlockSize::Bytes(1),
+            block_size: BlockSize::Bytes(1, None),
             ..Default::default()
         };
         let row = Row {
@@ -743,7 +747,7 @@ mod tests {
         init();
         let options = Options {
             columns: COLUMNS_WITH_FS_TYPE.to_vec(),
-            block_size: BlockSize::Bytes(1),
+            block_size: BlockSize::Bytes(1, None),
             ..Default::default()
         };
         let row = Row {
@@ -770,7 +774,7 @@ mod tests {
         init();
         let options = Options {
             columns: COLUMNS_WITH_INODES.to_vec(),
-            block_size: BlockSize::Bytes(1),
+            block_size: BlockSize::Bytes(1, None),
             ..Default::default()
         };
         let row = Row {
@@ -796,7 +800,7 @@ mod tests {
         init();
         let options = Options {
             columns: vec![Column::Size, Column::Itotal],
-            block_size: BlockSize::Bytes(100),
+            block_size: BlockSize::Bytes(100, None),
             ..Default::default()
         };
         let row = Row {
@@ -897,7 +901,7 @@ mod tests {
     fn test_row_formatter_with_round_up_byte_values() {
         fn get_formatted_values(bytes: u64, bytes_used: u64, bytes_avail: u64) -> Vec<Cell> {
             let options = Options {
-                block_size: BlockSize::Bytes(1000),
+                block_size: BlockSize::Bytes(1000, None),
                 columns: vec![Column::Size, Column::Used, Column::Avail],
                 ..Default::default()
             };
@@ -977,7 +981,7 @@ mod tests {
         // the sum of the rounded-up row values.
         let options = Options {
             show_total: true,
-            block_size: BlockSize::Bytes(1000),
+            block_size: BlockSize::Bytes(1000, None),
             columns: vec![Column::Source, Column::Size, Column::Used, Column::Avail],
             ..Default::default()
         };
@@ -994,7 +998,7 @@ mod tests {
         let options = Options {
             show_total: true,
             human_readable: Some(HumanReadable::Binary),
-            block_size: BlockSize::Bytes(10_000_000_000_000_000_000),
+            block_size: BlockSize::Bytes(10_000_000_000_000_000_000, None),
             columns: vec![Column::Source, Column::Size, Column::Used, Column::Avail],
             ..Default::default()
         };
