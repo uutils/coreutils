@@ -323,7 +323,7 @@ fn read_block_size(
                 if bytes == 0 {
                     Err(ParseSizeError::ParseFailure(s.to_string()))
                 } else {
-                    Ok((bytes, suffix_from_parsed_block_size(s)))
+                    Ok((bytes, parse_block_size::suffix_from_parsed_block_size(s)))
                 }
             })
             .map_err(|e| {
@@ -341,34 +341,16 @@ fn read_block_size(
             if let Ok(value) = env::var(var) {
                 let parsed = value.strip_prefix('\'').unwrap_or(&value);
                 return match parse_size_u64(parsed) {
-                    Ok(bytes) if bytes != 0 => Ok((bytes, suffix_from_parsed_block_size(&value))),
+                    Ok(bytes) if bytes != 0 => Ok((
+                        bytes,
+                        parse_block_size::suffix_from_parsed_block_size(&value),
+                    )),
                     _ => Ok((parse_block_size::default_block_size(), None)),
                 };
             }
         }
         Ok((parse_block_size::default_block_size(), None))
     }
-}
-
-fn suffix_from_parsed_block_size(s: &str) -> Option<String> {
-    let grouping = s.starts_with('\'');
-    let s = s.strip_prefix('\'').unwrap_or(s);
-    let mut chars = s.chars();
-    let unit = chars.next()?.to_ascii_uppercase();
-    if !unit.is_ascii_alphabetic() || unit == 'B' {
-        return grouping.then(|| "'".to_string());
-    }
-
-    let suffix = match chars.as_str() {
-        "" | "D" => unit.to_string(),
-        "B" if unit == 'K' => "kB".to_string(),
-        suffix => format!("{unit}{suffix}"),
-    };
-    Some(if grouping {
-        format!("'{suffix}")
-    } else {
-        suffix
-    })
 }
 
 #[cfg(all(unix, not(target_os = "redox")))]
