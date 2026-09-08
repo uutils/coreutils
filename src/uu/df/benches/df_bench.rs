@@ -35,8 +35,8 @@ fn synthetic_filesystems(count: usize) -> Vec<Filesystem> {
                     bfree: blocks / 3,
                     bavail: blocks / 4,
                     bavail_top_bit_set: false,
-                    files: blocks / 16,
-                    ffree: blocks / 40,
+                    files: Some(blocks / 16),
+                    ffree: Some(blocks / 40),
                 },
             }
         })
