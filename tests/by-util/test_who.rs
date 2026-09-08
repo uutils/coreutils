@@ -6,6 +6,7 @@
 // spell-checker:ignore (flags) runlevel mesg
 
 #![cfg(any(
+    windows,
     target_vendor = "apple",
     target_os = "cygwin",
     target_os = "freebsd",
@@ -14,8 +15,11 @@
 ))]
 
 use uutests::new_ucmd;
+#[cfg(unix)]
 use uutests::unwrap_or_return;
+#[cfg(unix)]
 use uutests::util::{TestScenario, expected_result, gnu_cmd_result};
+#[cfg(unix)]
 use uutests::util_name;
 #[test]
 fn test_invalid_arg() {
@@ -561,5 +565,47 @@ alice    ? ttyNotThere  Nov 14 22:13   ?          3456 (example.org)
         let result = run_who(&records(), &["--output-format=json", arg]);
         let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
         assert_eq!(value, serde_json::json!([expected]));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn test_windows_session_reports() {
+    new_ucmd!().arg("-q").succeeds().stdout_contains("# user");
+    new_ucmd!()
+        .args(&["-H", "-u"])
+        .succeeds()
+        .stdout_contains("NAME")
+        .stdout_does_not_contain("PID");
+    new_ucmd!().args(&["am", "i"]).succeeds();
+}
+
+#[cfg(windows)]
+#[test]
+fn test_windows_unsupported_records() {
+    for arg in [
+        "--boot",
+        "--dead",
+        "--login",
+        "--process",
+        "--runlevel",
+        "--time",
+        "utmp",
+    ] {
+        new_ucmd!()
+            .arg(arg)
+            .fails_with_code(1)
+            .stderr_contains("Windows");
+    }
+}
+
+#[cfg(all(windows, feature = "json"))]
+#[test]
+fn test_windows_session_json() {
+    let result = new_ucmd!().args(&["-u", "--output-format=json"]).succeeds();
+    let records: Vec<serde_json::Value> = serde_json::from_str(result.stdout_str()).unwrap();
+    for record in records {
+        assert!(record["user"].is_string());
+        assert!(record.get("pid").is_none());
     }
 }

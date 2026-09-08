@@ -71,6 +71,8 @@ pub mod update_control;
 pub mod uptime;
 #[cfg(feature = "version-cmp")]
 pub mod version_cmp;
+#[cfg(all(windows, feature = "wts"))]
+pub mod wts;
 #[cfg(feature = "zeroed-alloc")]
 pub mod zeroed_alloc;
 
