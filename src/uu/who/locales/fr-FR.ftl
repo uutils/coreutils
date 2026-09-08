@@ -1,5 +1,6 @@
 who-about = Affiche des informations sur les utilisateurs actuellement connectés.
 who-usage = who [OPTION]... [ FICHIER | ARG1 ARG2 ]
+who-windows-usage = Sous Windows, seules les sessions de connexion sont disponibles. Les fichiers de comptabilité et les événements système ne sont pas pris en charge.
 who-about-musl-warning = Note : Lors de la compilation avec musl libc, l'utilitaire `who` n'affichera aucune
     information sur les utilisateurs connectés. Ceci est dû à l'implémentation
     stub des fonctions `utmpx` de musl, qui empêche l'accès aux données nécessaires.
@@ -8,6 +9,7 @@ who-long-usage = Si FICHIER n'est pas spécifié, utilise { $default_file }. /va
     Si ARG1 ARG2 sont donnés, -m est présumé : 'am i' ou 'mom likes' sont usuels.
 
 # Help text for command-line arguments
+who-help-all-windows = équivaut à -T -u
 who-help-all = identique à -b -d --login -p -r -t -T -u
 who-help-boot = heure du dernier démarrage système
 who-help-dead = affiche les processus morts

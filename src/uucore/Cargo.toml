@@ -264,9 +264,10 @@ uptime = [
   "rustix/time",
   "utmp-classic",
   "utmpx",
-  "windows-sys/Win32_System_RemoteDesktop",
   "windows-sys/Win32_System_SystemInformation",
+  "wts",
 ]
+wts = ["windows-sys/Win32_System_RemoteDesktop"]
 benchmark = ["tempfile"]
 
 [lints]

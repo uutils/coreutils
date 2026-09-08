@@ -96,6 +96,8 @@ pub use crate::features::update_control;
 pub use crate::features::uptime;
 #[cfg(feature = "version-cmp")]
 pub use crate::features::version_cmp;
+#[cfg(all(windows, feature = "wts"))]
+pub use crate::features::wts;
 #[cfg(feature = "zeroed-alloc")]
 pub use crate::features::zeroed_alloc;
 pub use crate::features::{char_width, diagnostics};
