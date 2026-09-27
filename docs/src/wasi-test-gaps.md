@@ -10,7 +10,7 @@ To find all annotated tests: `grep -rnE 'wasi_ignore|wasip2_ignore' tests/`. For
 
 ## Tools not yet covered by integration tests
 
-arch, b2sum, cat, cp, csplit, date, dir, dircolors, fmt, join, ls, md5sum, mkdir, mv, nproc, pathchk, pr, printenv, ptx, pwd, readlink, realpath, rm, rmdir, seq, sha1sum, sha224sum, sha256sum, sha384sum, sha512sum, shred, sleep, sort, split, tail, touch, tsort, uname, uniq, vdir, yes
+arch, b2sum, cat, cp, csplit, date, dir, dircolors, fmt, join, ls, md5sum, mkdir, mv, nproc, pathchk, pr, printenv, ptx, pwd, readlink, realpath, rm, rmdir, seq, sha1sum, sha224sum, sha256sum, sha384sum, sha512sum, shred, sleep, split, tail, touch, tsort, uname, uniq, vdir, yes
 
 ## WASI sandbox: host paths not visible
 
@@ -23,6 +23,14 @@ The WASI specification requires that argv entries and filenames are valid UTF-8.
 ## WASI: no FIFO/mkfifo support
 
 WASI does not support creating or opening FIFOs (named pipes). Tests that use `mkfifo` are skipped.
+
+## WASI: no access(2), so checking a FIFO input opens it
+
+WASI has no `access` call, so `sort` checks that each input is readable by opening it. Opening a FIFO with no writer blocks, so the test that checks inputs without opening them is skipped.
+
+## WASI: cannot set file modes
+
+WASI cannot set permission bits on files it creates. The synchronous `sort` fallback writes temporary files to disk, and they, like the copy of an output file that is also an input, get the host's default mode instead of 0700/0600. Keep `--tmp-dir` or `TMPDIR` on a private directory when sorting sensitive data under WASI.
 
 ## WASI: no pipe/signal support
 

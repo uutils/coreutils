@@ -33,7 +33,7 @@ fn wasi_reason(key: &str) -> Option<&'static str> {
             "WASI: wasmtime cannot exec the binary via a raw shell from a deleted cwd"
         }
         "CompressProgramBypassed" => {
-            "WASI: ext_sort bypasses --compress-program entirely (single-threaded in-memory path)"
+            "WASI: sort ignores --compress-program, since it cannot spawn subprocesses"
         }
         "DebugReportsUnsupported" => {
             "WASI: --debug reports 'unsupported' instead of 'unknown' for this platform"
@@ -70,6 +70,7 @@ fn wasi_reason(key: &str) -> Option<&'static str> {
         "LinkInSymlinkedDirectoryDenied" => {
             "WASI sandbox: creating a link inside a symlinked directory is denied"
         }
+        "NoAccessCheck" => "WASI: no access(2), so checking an input such as a FIFO has to open it",
         "NoBlockSizeSupport" => "WASI: no block size support",
         "NoFifo" => "WASI: no FIFO/mkfifo support",
         "NoLocaleData" => {
@@ -82,9 +83,6 @@ fn wasi_reason(key: &str) -> Option<&'static str> {
         "NoRlimitSetrlimitSupport" => "WASI: rlimit/setrlimit not supported",
         "NoStdoutFileRedirection" => "WASI: no stdout-to-file redirection",
         "NoSubprocessSpawning" => "WASI: no subprocess spawning",
-        "NoThreadSpawning" => {
-            "WASI: sort -m spawns real OS threads for multi-file merge, unsupported under wasmtime's default config"
-        }
         "NoTzdb" => {
             "WASI: no tzdb; TZ env var is not honored, so timezone-dependent behavior (DST validation, timestamps) differs from the host"
         }
@@ -128,9 +126,6 @@ fn wasip2_reason(key: &str) -> Option<&'static str> {
         // FIXME: wasi-sdk-35 fixes this (wasi-libc #887); remove the ignore once Rust bundles it.
         "StreamWriteGenericIoError" => {
             "WASI P2: stream write errors report a generic I/O error instead of their errno, for example ENOSPC on a full device"
-        }
-        "OsErrorMessageDiffers" => {
-            "WASI P2: the error message text for this OS error differs from native Unix"
         }
         "OsStringRequiresUtf8" => "WASI P2: OsString requires valid UTF-8, unlike unix and WASI P1",
         _ => return None,
