@@ -1642,7 +1642,7 @@ mod tests {
 
     #[test]
     fn test_error_cases() {
-        temp_env::with_var("LANG", Some("C"), || {
+        temp_env::with_var("LC_ALL", Some("C"), || {
             let _ = locale::setup_localization("env");
         });
 

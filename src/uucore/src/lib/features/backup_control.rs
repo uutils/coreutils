@@ -532,7 +532,7 @@ mod tests {
     /// The error messages go through `translate!`, which needs the English
     /// strings loaded to give back more than the message key.
     fn load_english_messages() {
-        temp_env::with_var("LANG", Some("en_US.UTF-8"), || {
+        temp_env::with_var("LC_ALL", Some("en_US.UTF-8"), || {
             let _ = crate::locale::setup_localization("mv");
         });
     }

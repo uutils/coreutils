@@ -985,7 +985,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn test_get_pathbuf_from_stdout_fails_if_stdout_is_not_a_file() {
-        temp_env::with_var("LANG", Some("C"), || {
+        temp_env::with_var("LC_ALL", Some("C"), || {
             let _ = locale::setup_localization("touch");
         });
         // We can trigger an error by not setting stdout to anything (will

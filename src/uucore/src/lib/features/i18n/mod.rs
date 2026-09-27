@@ -5,6 +5,7 @@
 
 use std::sync::OnceLock;
 
+use crate::locale::get_locale_env_var;
 use icu_locale::{Locale, locale};
 
 #[cfg(feature = "i18n-charmap")]
@@ -36,11 +37,7 @@ const DEFAULT_LOCALE: Locale = locale!("und");
 ///
 /// Or fallback on Posix locale, with ASCII encoding.
 pub fn get_locale_from_env(locale_name: &str) -> (Locale, UEncoding) {
-    let locale_var = ["LC_ALL", locale_name, "LANG"]
-        .iter()
-        .find_map(|&key| std::env::var(key).ok().filter(|l| !l.is_empty()));
-
-    if let Some(locale_var_str) = locale_var {
+    if let Some(locale_var_str) = get_locale_env_var(locale_name) {
         let mut split = locale_var_str.split(&['.', '@']);
 
         if let Some(simple) = split.next() {
@@ -175,6 +172,47 @@ pub fn get_ctype_encoding() -> UEncoding {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_get_locale_from_env_precedence() {
+        use icu_locale::locale;
+
+        use super::UEncoding;
+
+        let cases = [
+            (
+                Some("fr_FR.UTF-8"),
+                Some("de_DE.UTF-8"),
+                locale!("fr-FR"),
+                UEncoding::Utf8,
+            ),
+            (None, Some("de_DE.UTF-8"), locale!("de-DE"), UEncoding::Utf8),
+            (None, None, locale!("en-US"), UEncoding::Ascii),
+            (
+                Some(""),
+                Some("de_DE.UTF-8"),
+                locale!("de-DE"),
+                UEncoding::Utf8,
+            ),
+            (None, Some(""), locale!("en-US"), UEncoding::Ascii),
+        ];
+        for (lc_all, lc_collate, expected_locale, expected_encoding) in cases {
+            temp_env::with_vars(
+                [
+                    ("LC_ALL", lc_all),
+                    ("LC_COLLATE", lc_collate),
+                    ("LC_MESSAGES", Some("es_ES.UTF-8")),
+                    ("LANG", Some("en_US")),
+                ],
+                || {
+                    assert_eq!(
+                        super::get_locale_from_env("LC_COLLATE"),
+                        (expected_locale, expected_encoding)
+                    );
+                },
+            );
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn test_get_locale_from_os() {

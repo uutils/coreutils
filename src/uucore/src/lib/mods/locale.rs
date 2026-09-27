@@ -61,6 +61,10 @@ impl UError for LocalizationError {
 
 pub const DEFAULT_LOCALE: &str = "en-US";
 
+/// Message-locale variables used by environment tests.
+#[cfg(test)]
+const LOCALE_ENV_VARS: [&str; 3] = ["LC_ALL", "LC_MESSAGES", "LANG"];
+
 // Include embedded locale files as fallback
 include!(concat!(env!("OUT_DIR"), "/embedded_locales.rs"));
 
@@ -560,16 +564,34 @@ pub fn is_integer_literal(s: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Returns the first nonempty locale setting for a category.
+pub(crate) fn get_locale_env_var(category: &str) -> Option<String> {
+    ["LC_ALL", category, "LANG"]
+        .iter()
+        .find_map(|&key| std::env::var(key).ok().filter(|value| !value.is_empty()))
+}
+
 /// Function to detect system locale from environment variables
+///
+/// POSIX gives `LC_ALL` precedence over the category variables and puts
+/// `LC_MESSAGES` ahead of `LANG` for message catalogs, so all three are
+/// consulted in that order. As for the C library, a variable that is set but
+/// empty counts as unset.
 fn detect_system_locale() -> Result<LanguageIdentifier, LocalizationError> {
-    let locale_str = std::env::var("LANG")
-        .unwrap_or_else(|_| DEFAULT_LOCALE.to_string())
-        .split('.')
-        .next()
-        .unwrap_or(DEFAULT_LOCALE)
-        .to_string();
-    LanguageIdentifier::from_str(&locale_str).map_err(|_| {
-        LocalizationError::ParseLocale(format!("Failed to parse locale: {locale_str}"))
+    let locale_env =
+        get_locale_env_var("LC_MESSAGES").unwrap_or_else(|| DEFAULT_LOCALE.to_string());
+    let locale_name = locale_env.split('.').next().unwrap_or(DEFAULT_LOCALE);
+
+    // `C` and `POSIX` ask for no localization at all. They are not language
+    // identifiers, so resolve them to the default locale here rather than
+    // leaving the parse below to turn them into an error.
+    if locale_name == "C" || locale_name == "POSIX" {
+        return Ok(LanguageIdentifier::from_str(DEFAULT_LOCALE)
+            .expect("the default locale is a valid language identifier"));
+    }
+
+    LanguageIdentifier::from_str(locale_name).map_err(|_| {
+        LocalizationError::ParseLocale(format!("Failed to parse locale: {locale_name}"))
     })
 }
 
@@ -577,8 +599,9 @@ fn detect_system_locale() -> Result<LanguageIdentifier, LocalizationError> {
 /// Always loads common strings in addition to utility-specific strings.
 ///
 /// This function initializes the localization system based on the system's locale
-/// preferences (via the LANG environment variable) or falls back to English
-/// if the system locale cannot be determined or the locale file doesn't exist.
+/// preferences (via the `LC_ALL`, `LC_MESSAGES` and `LANG` environment variables,
+/// in that order) or falls back to English if the system locale cannot be
+/// determined or the locale file doesn't exist.
 /// English is always loaded as a fallback.
 ///
 /// # Arguments
@@ -1703,7 +1726,7 @@ invalid-syntax = This is { $missing
 
     #[test]
     fn test_detect_system_locale_no_lang_env() {
-        temp_env::with_var_unset("LANG", || {
+        temp_env::with_vars_unset(LOCALE_ENV_VARS, || {
             let result = detect_system_locale();
             assert!(result.is_ok());
             assert_eq!(result.unwrap().to_string(), "en-US");
@@ -1711,10 +1734,35 @@ invalid-syntax = This is { $missing
     }
 
     #[test]
+    fn test_detect_system_locale_env_var_precedence() {
+        let cases = [
+            (
+                [
+                    Some("es_ES.UTF-8"),
+                    Some("de_DE.UTF-8"),
+                    Some("fr_FR.UTF-8"),
+                ],
+                "es-ES",
+            ),
+            ([None, Some("de_DE.UTF-8"), Some("fr_FR.UTF-8")], "de-DE"),
+            ([None, None, Some("fr_FR.UTF-8")], "fr-FR"),
+            ([Some(""), None, Some("fr_FR.UTF-8")], "fr-FR"),
+            ([Some("C"), None, Some("fr_FR.UTF-8")], "en-US"),
+            ([Some("POSIX"), None, Some("fr_FR.UTF-8")], "en-US"),
+        ];
+        for (values, expected) in cases {
+            let vars: Vec<_> = LOCALE_ENV_VARS.into_iter().zip(values).collect();
+            temp_env::with_vars(vars, || {
+                assert_eq!(detect_system_locale().unwrap().to_string(), expected);
+            });
+        }
+    }
+
+    #[test]
     fn test_setup_localization_success() {
         std::thread::spawn(|| {
             // Use English since we have embedded resources for "test"
-            temp_env::with_var("LANG", Some("en-US.UTF-8"), || {
+            temp_env::with_var("LC_ALL", Some("en-US.UTF-8"), || {
                 let result = setup_localization("test");
                 assert!(result.is_ok());
             });
@@ -1732,7 +1780,7 @@ invalid-syntax = This is { $missing
     fn test_setup_localization_falls_back_to_english() {
         std::thread::spawn(|| {
             // German file doesn't exist, should fallback
-            temp_env::with_var("LANG", Some("de-DE.UTF-8"), || {
+            temp_env::with_var("LC_ALL", Some("de-DE.UTF-8"), || {
                 let result = setup_localization("test");
                 assert!(result.is_ok());
             });
@@ -1750,7 +1798,7 @@ invalid-syntax = This is { $missing
         std::thread::spawn(|| {
             // Test with a utility name that has embedded locales
             // This should fall back to embedded English when filesystem files aren't found
-            let result = temp_env::with_var("LANG", Some("en-US"), || setup_localization("test"));
+            let result = temp_env::with_var("LC_ALL", Some("en-US"), || setup_localization("test"));
             if let Err(e) = &result {
                 eprintln!("Setup localization failed: {e}");
             }
@@ -1769,7 +1817,7 @@ invalid-syntax = This is { $missing
         // A process hosting several utilities (e.g. nushell) sets them up one
         // after another on the same thread
         std::thread::spawn(|| {
-            temp_env::with_var("LANG", Some("en-US"), || {
+            temp_env::with_var("LC_ALL", Some("en-US"), || {
                 setup_localization("test").unwrap();
                 assert_eq!(
                     get_message("test-about"),
@@ -1788,7 +1836,7 @@ invalid-syntax = This is { $missing
     fn test_setup_localization_keeps_util_for_name_without_strings() {
         // e.g. `dir` or a prefixed binary name passed by the help template
         std::thread::spawn(|| {
-            temp_env::with_var("LANG", Some("en-US"), || {
+            temp_env::with_var("LC_ALL", Some("en-US"), || {
                 setup_localization("test").unwrap();
                 setup_localization("no-such-util").unwrap();
             });
