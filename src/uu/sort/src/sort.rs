@@ -2112,16 +2112,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // and the same rewrite in `cut`), so give the separator its own
     // argument, which clap passes through verbatim. A cluster such as
     // `-nt=5` is split into `-nt` and `5` the same way.
-    
+
     let valueless_shorts = "bCcdfghimMnRrsuz";
-    // Arguments after `--` are file operands and must be left untouched.
-    let mut seen_double_dash = false;
+    // `--` ends option parsing; an operand after it is a file name even when it
+    // looks like an attached `-t`, and rewriting it would make sort look for a
+    // different file.
+    let mut operands_only = false;
     let args = args.into_iter().flat_map(|x| {
-        if seen_double_dash {
+        if operands_only {
             return vec![x];
         }
         if x == "--" {
-            seen_double_dash = true;
+            operands_only = true;
             return vec![x];
         }
         // Non-UTF-8 separators are rejected later anyway, so lossy conversion
