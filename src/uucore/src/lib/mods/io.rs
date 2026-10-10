@@ -83,11 +83,26 @@ impl<F: io::BufRead, S: io::BufRead> io::BufRead for InputReader<F, S> {
 // create reader without buffering
 // catch `EBADF` when fd is write-only or closed
 #[cfg(all(feature = "rustix", not(windows)))]
-pub struct RawReader<T: AsFd>(pub T);
+pub struct RawReader<'a>(BorrowedFd<'a>);
+
 #[cfg(all(feature = "rustix", not(windows)))]
-impl<T: AsFd> io::Read for RawReader<T> {
+impl<'a> RawReader<'a> {
+    #[inline]
+    pub fn new(fd: &'a impl AsFd) -> Self {
+        Self::from_borrowed_fd(fd.as_fd())
+    }
+
+    #[inline]
+    pub fn from_borrowed_fd(fd: BorrowedFd<'a>) -> Self {
+        Self(fd)
+    }
+}
+
+#[cfg(all(feature = "rustix", not(windows)))]
+impl io::Read for RawReader<'_> {
+    #[inline]
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        rustix::io::read(&self.0, b).map_err(Into::into)
+        rustix::io::read(self.0, b).map_err(Into::into)
     }
 }
 
@@ -123,12 +138,29 @@ impl AsFd for StdinRaw {
 // create writer without buffering
 // catch `EBADF` when fd is read-only or closed
 #[cfg(all(feature = "rustix", not(windows)))]
-pub struct RawWriter<T: AsFd>(pub T);
+pub struct RawWriter<'a>(BorrowedFd<'a>);
+
 #[cfg(all(feature = "rustix", not(windows)))]
-impl<T: AsFd> io::Write for RawWriter<T> {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        rustix::io::write(&self.0, b).map_err(Into::into)
+impl<'a> RawWriter<'a> {
+    #[inline]
+    pub fn new(fd: &'a impl AsFd) -> Self {
+        Self::from_borrowed_fd(fd.as_fd())
     }
+
+    #[inline]
+    pub fn from_borrowed_fd(fd: BorrowedFd<'a>) -> Self {
+        Self(fd)
+    }
+}
+
+#[cfg(all(feature = "rustix", not(windows)))]
+impl io::Write for RawWriter<'_> {
+    #[inline]
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        rustix::io::write(self.0, b).map_err(Into::into)
+    }
+
+    #[inline]
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
@@ -138,7 +170,8 @@ impl<T: AsFd> io::Write for RawWriter<T> {
 // We reopened closed stdout as read-only at `.init_array` to catch `EBADF`.
 #[cfg(all(feature = "rustix", unix))]
 pub fn stdout_line() -> Box<dyn io::Write> {
-    Box::new(io::LineWriter::new(RawWriter(io::stdout())))
+    let stdout = rustix::stdio::stdout();
+    Box::new(io::LineWriter::new(RawWriter::from_borrowed_fd(stdout)))
 }
 
 #[cfg(not(all(feature = "rustix", unix)))]

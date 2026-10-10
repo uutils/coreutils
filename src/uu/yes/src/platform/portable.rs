@@ -9,11 +9,13 @@ use std::io::{self, Write};
 pub(super) const BUF_SIZE: usize = 32 * 1024;
 
 pub fn exec(bytes: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    let stdout = rustix::stdio::stdout();
     #[cfg(not(unix))]
     let mut stdout = io::stdout().lock();
     // catch `EBADF`
     #[cfg(unix)]
-    let mut stdout = uucore::io::RawWriter(rustix::stdio::stdout());
+    let mut stdout = uucore::io::RawWriter::new(&stdout);
     loop {
         stdout.write_all(bytes)?;
     }
