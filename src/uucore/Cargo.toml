@@ -107,7 +107,7 @@ bstr = { workspace = true, optional = true }
 dns-lookup = { workspace = true, optional = true }
 
 [target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
-rustix = { workspace = true, optional = true }
+rustix = { workspace = true, optional = true, features = ["stdio"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

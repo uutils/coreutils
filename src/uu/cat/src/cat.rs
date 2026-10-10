@@ -512,7 +512,7 @@ fn print_unbuffered<R: FdReadable>(
     stdout: io::Stdout,
 ) -> CatResult<()> {
     #[cfg(not(windows))]
-    let mut stdout = uucore::io::RawWriter(stdout); // use raw syscall to remove buffering
+    let mut stdout = uucore::io::RawWriter::new(&stdout); // use raw syscall to remove buffering
     #[cfg(windows)]
     let mut stdout = stdout.lock();
     let mut buf = [0; 1024 * 64];

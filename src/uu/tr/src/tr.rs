@@ -103,7 +103,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // Every chunk is written as soon as it is translated, so `-u` has nothing
     // left to do here.
     #[cfg(not(windows))]
-    let mut output = uucore::io::RawWriter(stdout());
+    let stdout = stdout();
+    #[cfg(not(windows))]
+    let mut output = uucore::io::RawWriter::new(&stdout);
     #[cfg(windows)]
     let mut output = FlushEachChunk {
         inner: stdout().lock(),
