@@ -13,11 +13,8 @@
 
 use crate::Flag;
 
-#[cfg(not(bsd))]
-use nix::sys::termios::BaudRate;
-use nix::sys::termios::{
-    ControlFlags as C, InputFlags as I, LocalFlags as L, OutputFlags as O,
-    SpecialCharacterIndices as S,
+use rustix::termios::{
+    ControlModes as C, InputModes as I, LocalModes as L, OutputModes as O, SpecialCodeIndex as S,
 };
 
 #[derive(Debug)]
@@ -31,10 +28,7 @@ pub enum BaudType {
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum AllFlags<'a> {
-    #[cfg(bsd)]
     Baud(u32, BaudType),
-    #[cfg(not(bsd))]
-    Baud(BaudRate, BaudType),
     ControlFlags((&'a Flag<C>, bool)),
     InputFlags((&'a Flag<I>, bool)),
     LocalFlags((&'a Flag<L>, bool)),
@@ -249,79 +243,6 @@ pub const LOCAL_FLAGS: &[Flag<L>] = &[
     Flag::new("extproc", L::EXTPROC),
 ];
 
-// BSD's use u32 as baud rate, so using the enum is unnecessary.
-#[cfg(not(bsd))]
-pub const BAUD_RATES: &[(&str, BaudRate)] = &[
-    ("0", BaudRate::B0),
-    ("50", BaudRate::B50),
-    ("75", BaudRate::B75),
-    ("110", BaudRate::B110),
-    ("134", BaudRate::B134),
-    ("150", BaudRate::B150),
-    ("200", BaudRate::B200),
-    ("300", BaudRate::B300),
-    ("600", BaudRate::B600),
-    ("1200", BaudRate::B1200),
-    ("1800", BaudRate::B1800),
-    ("2400", BaudRate::B2400),
-    ("4800", BaudRate::B4800),
-    ("9600", BaudRate::B9600),
-    ("19200", BaudRate::B19200),
-    ("38400", BaudRate::B38400),
-    ("57600", BaudRate::B57600),
-    ("115200", BaudRate::B115200),
-    ("230400", BaudRate::B230400),
-    // TODO: https://github.com/nix-rust/nix/pull/2815
-    #[cfg(not(any(
-        target_os = "cygwin",
-        target_os = "fuchsia",
-        target_os = "haiku",
-        target_os = "hurd",
-        target_os = "redox"
-    )))]
-    ("460800", BaudRate::B460800),
-    #[cfg(any(target_os = "android", target_os = "linux"))]
-    ("500000", BaudRate::B500000),
-    #[cfg(any(target_os = "android", target_os = "linux"))]
-    ("576000", BaudRate::B576000),
-    // TODO: https://github.com/nix-rust/nix/pull/2815
-    #[cfg(not(any(
-        target_os = "cygwin",
-        target_os = "fuchsia",
-        target_os = "haiku",
-        target_os = "hurd",
-        target_os = "redox"
-    )))]
-    ("921600", BaudRate::B921600),
-    #[cfg(any(target_os = "android", target_os = "linux"))]
-    ("1000000", BaudRate::B1000000),
-    #[cfg(any(target_os = "android", target_os = "linux"))]
-    ("1152000", BaudRate::B1152000),
-    #[cfg(any(target_os = "android", target_os = "linux"))]
-    ("1500000", BaudRate::B1500000),
-    #[cfg(any(target_os = "android", target_os = "linux"))]
-    ("2000000", BaudRate::B2000000),
-    #[cfg(any(
-        target_os = "android",
-        all(target_os = "linux", not(target_arch = "sparc64"))
-    ))]
-    ("2500000", BaudRate::B2500000),
-    #[cfg(any(
-        target_os = "android",
-        all(target_os = "linux", not(target_arch = "sparc64"))
-    ))]
-    ("3000000", BaudRate::B3000000),
-    #[cfg(any(
-        target_os = "android",
-        all(target_os = "linux", not(target_arch = "sparc64"))
-    ))]
-    ("3500000", BaudRate::B3500000),
-    #[cfg(any(
-        target_os = "android",
-        all(target_os = "linux", not(target_arch = "sparc64"))
-    ))]
-    ("4000000", BaudRate::B4000000),
-];
 /// Control characters for the stty command.
 ///
 /// This constant provides a mapping between the names of control characters
@@ -384,3 +305,84 @@ pub const COMBINATION_SETTINGS: &[(&str, bool)] = &[
     ("sane", false),
     ("tabs", true),
 ];
+
+// `rustix` omits some flags <https://docs.rs/rustix/latest/rustix/termios/struct.ControlModes.html>
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub fn encoded_baud(b: u32) -> libc::speed_t {
+    match b {
+        0 => libc::B0,
+        50 => libc::B50,
+        75 => libc::B75,
+        110 => libc::B110,
+        134 => libc::B134,
+        150 => libc::B150,
+        200 => libc::B200,
+        300 => libc::B300,
+        600 => libc::B600,
+        1_200 => libc::B1200,
+        1_800 => libc::B1800,
+        2_400 => libc::B2400,
+        4_800 => libc::B4800,
+        9_600 => libc::B9600,
+        19_200 => libc::B19200,
+        38_400 => libc::B38400,
+        57_600 => libc::B57600,
+        115_200 => libc::B115200,
+        230_400 => libc::B230400,
+        460_800 => libc::B460800,
+        500_000 => libc::B500000,
+        576_000 => libc::B576000,
+        921_600 => libc::B921600,
+        1_000_000 => libc::B1000000,
+        1_152_000 => libc::B1152000,
+        1_500_000 => libc::B1500000,
+        2_000_000 => libc::B2000000,
+        #[cfg(not(target_arch = "sparc64"))]
+        2_500_000 => libc::B2500000,
+        #[cfg(not(target_arch = "sparc64"))]
+        3_000_000 => libc::B3000000,
+        #[cfg(not(target_arch = "sparc64"))]
+        3_500_000 => libc::B3500000,
+        #[cfg(not(target_arch = "sparc64"))]
+        4_000_000 => libc::B4000000,
+        _ => libc::BOTHER,
+    }
+}
+
+// Count of cc flags used by kernel with `rustix`'s linux_raw backend.
+// Otherwise, `libc::NCCS`.
+const NCCS: usize = {
+    let nccs = size_of::<rustix::termios::SpecialCodes>() / size_of::<libc::cc_t>();
+    // <https://docs.rs/linux-raw-sys/latest/linux_raw_sys/general/constant.NCCS.html>
+    assert!(nccs == libc::NCCS || (cfg!(target_os = "linux") && nccs == 19 && nccs < libc::NCCS));
+    nccs
+};
+
+pub(crate) trait CcRaw {
+    fn cc_raw_iter(&self) -> impl ExactSizeIterator<Item = &libc::cc_t>;
+    fn cc_raw_iter_mut(&mut self) -> impl ExactSizeIterator<Item = &mut libc::cc_t>;
+}
+
+impl CcRaw for rustix::termios::Termios {
+    fn cc_raw_iter(&self) -> impl ExactSizeIterator<Item = &libc::cc_t> {
+        let cc_ptr = (&raw const self.special_codes).cast::<[libc::cc_t; NCCS]>();
+        debug_assert_eq!(
+            size_of_val(&self.special_codes) / size_of::<libc::cc_t>(),
+            NCCS
+        );
+        // SAFETY: `SpecialCodes` is #[repr(transparent)] of [cc_t; NCCS]
+        let cc_array = unsafe { &*cc_ptr };
+        #[cfg(target_os = "linux")]
+        {
+            debug_assert_eq!(self.special_codes[S::VINTR], cc_array[libc::VINTR]);
+            debug_assert_eq!(self.special_codes[S::VEOL2], cc_array[libc::VEOL2]);
+        }
+        cc_array.iter()
+    }
+    fn cc_raw_iter_mut(&mut self) -> impl ExactSizeIterator<Item = &mut libc::cc_t> {
+        let cc_ptr = (&raw mut self.special_codes).cast::<[libc::cc_t; NCCS]>();
+        // SAFETY: `SpecialCodes` is #[repr(transparent)] of [cc_t; NCCS]
+        // exclusively borrowed via `&mut self`.
+        unsafe { &mut *cc_ptr }.iter_mut()
+    }
+}
