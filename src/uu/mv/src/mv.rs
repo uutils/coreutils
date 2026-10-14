@@ -1685,13 +1685,13 @@ fn copy_file_with_hardlinks_helper(
 
 /// Copy a regular file with its xattrs, ownership, mode and times.
 ///
-/// Open src/dst with `O_NOFOLLOW` and keep the fds alive across copy, chown,
-/// xattr, and chmod so a concurrent path-swap can't redirect any step to a
-/// different inode.
+/// Open src with `O_NOFOLLOW`, create dst exclusively, and keep both fds for
+/// copy, chown, xattr and chmod, so each step acts on these files even if the
+/// paths change.
 #[cfg(unix)]
 fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
-    use uucore::safe_copy::{create_dest_restrictive, open_source};
+    use uucore::safe_copy::{ExistingDest, create_dest_restrictive, open_source};
 
     let src_file = open_source(from, /* nofollow */ true)?;
     let src_meta = src_file.metadata()?;
@@ -1699,7 +1699,9 @@ fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
         // Reading a device could never end.
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut dst_file = create_dest_restrictive(to, /* nofollow */ true)?;
+    // `to` was removed (or was absent, or is in a directory mv just made), so
+    // anything found there now was not created by mv; fail, as GNU mv does.
+    let mut dst_file = create_dest_restrictive(to, ExistingDest::Refuse)?;
     uucore::buf_copy::copy_fast(&mut &src_file, &mut dst_file)?;
 
     #[cfg(any(
@@ -1757,8 +1759,13 @@ fn rename_file_fallback(
     }
 
     #[cfg(unix)]
-    copy_regular_file(from, to)
-        .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
+    copy_regular_file(from, to).map_err(|err| {
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            err
+        } else {
+            io::Error::new(err.kind(), translate!("mv-error-permission-denied"))
+        }
+    })?;
 
     #[cfg(not(unix))]
     {
