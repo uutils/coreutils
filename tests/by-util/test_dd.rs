@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore fname, tname, fpath, specfile, testfile, unspec, ifile, ofile, outfile, fullblock, urand, fileio, atoe, atoibm, availible, behaviour, bmax, bremain, btotal, cflags, creat, ctable, ctty, datastructures, doesnt, etoa, fileout, fname, gnudd, iconvflags, iseek, nocache, noctty, noerror, nofollow, nolinks, nonblock, oconvflags, oseek, outfile, parseargs, rlen, rmax, rposition, rremain, rsofar, rstat, sigusr, sigval, wlen, wstat abcdefghijklm abcdefghi nabcde nabcdefg abcdefg fifoname FADV DONTNEED FSIZE SIGXFSZ rusage maxrss cdefg ncdefg cdefh
+// spell-checker:ignore fname, tname, fpath, specfile, testfile, unspec, ifile, ofile, outfile, fullblock, urand, fileio, atoe, atoibm, availible, behaviour, bmax, bremain, btotal, cflags, creat, ctable, ctty, datastructures, doesnt, etoa, fileout, fname, gnudd, iconvflags, iseek, nocache, noctty, noerror, nofollow, nolinks, nonblock, oconvflags, oseek, outfile, parseargs, rlen, rmax, rposition, rremain, rsofar, rstat, sigusr, sigval, wlen, wstat abcdefghijklm abcdefghi nabcde nabcdefg abcdefg fifoname EAGAIN FADV DONTNEED FSIZE SIGXFSZ rusage maxrss cdefg ncdefg cdefh
 
 use rstest::rstest;
 use uutests::at_and_ucmd;
@@ -2174,6 +2174,115 @@ fn test_large_bs_does_not_fault_in_copy_buffer() {
         growth < 64 << 10,
         "a 4 GiB copy buffer raised peak RSS by {growth} KiB"
     );
+}
+
+#[test]
+#[cfg(all(unix, not(wasi_runner)))]
+fn test_iflag_nonblock_stdin() {
+    // Keep the writer open so an empty pipe would block without O_NONBLOCK.
+    let (reader, _writer) = std::io::pipe().unwrap();
+    let reason = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EAGAIN));
+    new_ucmd!()
+        .args(&["iflag=nonblock", "count=1", "status=none"])
+        .set_stdin(reader)
+        .timeout(Duration::from_secs(5))
+        .fails_with_code(1)
+        .stderr_only(format!("dd: error reading 'standard input': {reason}\n"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+fn test_iflag_nonblock_reports_stdin_flag_error() {
+    use rustix::fs::{Mode, OFlags, open};
+
+    // A path-only descriptor allows querying its flags but rejects changing them.
+    let stdin = open("/dev/null", OFlags::PATH, Mode::empty()).unwrap();
+    new_ucmd!()
+        .args(&["iflag=nonblock", "count=0", "status=none"])
+        .set_stdin(stdin)
+        .fails_with_code(1)
+        .stderr_only("dd: setting flags for 'standard input': Bad file descriptor\n");
+}
+
+#[test]
+#[cfg(all(unix, not(wasi_runner)))]
+fn test_iflag_nonblock_finishes_partial_record() {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"abc").unwrap();
+    // The next read fails while the converter still holds a partial record.
+    new_ucmd!()
+        .args(&[
+            "iflag=nonblock",
+            "ibs=4",
+            "obs=8",
+            "cbs=4",
+            "conv=unblock",
+            "status=none",
+        ])
+        .set_stdin(reader)
+        .timeout(Duration::from_secs(5))
+        .fails_with_code(1)
+        .stdout_is("abc\n");
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[rstest::rstest]
+#[case("iflag=nonblock")]
+#[case("iflag=nonblock,fullblock")]
+fn test_iflag_nonblock_keeps_complete_input_record(#[case] iflag: &str) {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"abcd").unwrap();
+    new_ucmd!()
+        .args(&[iflag, "ibs=4", "obs=8", "status=noxfer"])
+        .set_stdin(reader)
+        .timeout(Duration::from_secs(5))
+        .fails_with_code(1)
+        .stdout_is("abcd")
+        .stderr_contains("1+0 records in\n0+1 records out\n");
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::complete_records(&[], "abcdefgh", "abcdefgh", "2+0")]
+#[case::sync_partial_record(&["conv=sync"], "abcde", "abcde\0\0\0", "1+1")]
+fn test_read_error_preserves_earlier_records(
+    #[case] flags: &[&str],
+    #[case] data: &str,
+    #[case] expected: &str,
+    #[case] records_in: &str,
+) {
+    let (_, controller, mut replica) = pty_path();
+    replica.write_all(data.as_bytes()).unwrap();
+    // Linux returns the queued bytes and then EIO on the controller.
+    drop(replica);
+    let reason = if cfg!(wasi_runner) {
+        "I/O error".to_owned()
+    } else {
+        uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO))
+    };
+    new_ucmd!()
+        .args(flags)
+        .args(&["ibs=4", "obs=16", "status=noxfer"])
+        .set_stdin(controller)
+        .fails_with_code(1)
+        .stdout_is(expected)
+        .stderr_is(format!(
+            "dd: error reading 'standard input': {reason}\n{records_in} records in\n0+1 records out\n"
+        ));
+}
+
+#[test]
+#[cfg(all(unix, not(wasi_runner)))]
+fn test_iflag_nonblock_fifo() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkfifo("fifo");
+    // With no writer, opening the FIFO would block. Stop before the first read.
+    ucmd.args(&["if=fifo", "iflag=nonblock", "count=0", "status=none"])
+        .timeout(Duration::from_secs(5))
+        .succeeds()
+        .no_stdout()
+        .no_stderr();
 }
 
 #[test]
