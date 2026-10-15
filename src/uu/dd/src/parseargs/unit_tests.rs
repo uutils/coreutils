@@ -32,12 +32,12 @@ impl Parser {
 fn unimplemented_flags_should_error_non_linux() {
     let mut succeeded = Vec::new();
 
-    // The following flags are only implemented in linux
     for flag in [
         "direct",
         "directory",
         "dsync",
         "sync",
+        #[cfg(not(unix))]
         "nonblock",
         "noatime",
         "noctty",
@@ -54,10 +54,20 @@ fn unimplemented_flags_should_error_non_linux() {
         }
     }
 
+    #[cfg(unix)]
+    assert!(Parser::new().parse(["oflag=nonblock"]).is_err());
+
     assert!(
         succeeded.is_empty(),
         "The following flags did not panic as expected: {succeeded:?}",
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn parse_iflag_nonblock() {
+    let settings = Parser::new().parse(["iflag=nonblock"]).unwrap();
+    assert!(settings.iflags.nonblock);
 }
 
 #[test]
