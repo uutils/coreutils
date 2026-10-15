@@ -4548,6 +4548,29 @@ fn test_cp_dir_vs_dangling_symlink(#[case] flags: &str) {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_cp_dir_vs_symlink_to_inaccessible_file() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("src/locked");
+    at.write("src/locked/file", "original");
+    at.relative_symlink_file("src/locked/file", "dest");
+    at.set_mode("src/locked", 0o400);
+
+    let result = ucmd.args(&["-r", "src", "dest"]).run();
+    at.set_mode("src/locked", 0o700);
+
+    result
+        .code_is(1)
+        .stderr_only("cp: cannot overwrite non-directory 'dest' with directory 'src'\n");
+    assert!(at.is_symlink("dest"));
+    assert_eq!(at.read("src/locked/file"), "original");
+}
+
+#[test]
 fn test_cp_recursive_dest_subdir_is_file() {
     // A directory whose destination already exists as a file is reported
     // and left alone; the other entries are still copied.
@@ -4833,6 +4856,28 @@ fn test_remove_destination_with_destination_being_relative_path_of_source() {
 
     assert!(at.file_exists(source));
     assert_eq!(at.read(source), "hello");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_remove_destination_same_symlink_to_inaccessible_file() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("locked");
+    at.touch("locked/file");
+    at.relative_symlink_file("locked/file", "link");
+    at.set_mode("locked", 0o400);
+
+    let result = ucmd
+        .args(&["-P", "--remove-destination", "link", "./link"])
+        .run();
+    at.set_mode("locked", 0o700);
+
+    result.code_is(1).stderr_contains("are the same file");
+    assert_eq!(at.read_symlink("link"), "locked/file");
 }
 
 #[test]

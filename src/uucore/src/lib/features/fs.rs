@@ -224,16 +224,16 @@ impl From<&fs::Metadata> for FileInfo {
     }
 }
 
-/// Controls how symbolic links should be handled when canonicalizing a path.
+/// Controls how component lookup errors are handled when canonicalizing a path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MissingHandling {
-    /// Return an error if any part of the path is missing.
+    /// Allow the final component to be missing. Propagate other lookup errors.
     Normal,
 
-    /// Resolve symbolic links, ignoring errors on the final component.
+    /// Require every component to exist.
     Existing,
 
-    /// Resolve symbolic links, ignoring errors on the non-final components.
+    /// Ignore lookup errors on any component.
     Missing,
 }
 
@@ -356,15 +356,7 @@ fn ensure_is_directory(path: &Path) -> IOResult<()> {
 /// allows controlling how symbolic links are resolved and how to deal
 /// with missing components. It returns the canonical, absolute form of
 /// a path.
-/// The `miss_mode` parameter controls how missing path elements are handled
-///
-/// * [`MissingHandling::Normal`] makes this function behave like
-///   [`std::fs::canonicalize`], resolving symbolic links and returning
-///   an error if the path does not exist.
-/// * [`MissingHandling::Missing`] makes this function ignore non-final
-///   components of the path that could not be resolved.
-/// * [`MissingHandling::Existing`] makes this function return an error
-///   if the final component of the path does not exist.
+/// See [`MissingHandling`] for how `miss_mode` handles lookup errors.
 ///
 /// The `res_mode` parameter controls how symbolic links are
 /// resolved:
@@ -435,9 +427,13 @@ pub fn canonicalize<P: AsRef<Path>>(
                 }
                 result.pop();
             }
+            // Existing requires every component to resolve. Normal permits only
+            // a missing final component, not errors such as permission denied.
+            // Missing ignores lookup errors for any component.
             Err(e)
                 if (miss_mode == MissingHandling::Existing
-                    || (miss_mode == MissingHandling::Normal && !parts.is_empty())) =>
+                    || (miss_mode == MissingHandling::Normal
+                        && (!parts.is_empty() || e.kind() != ErrorKind::NotFound))) =>
             {
                 return Err(e);
             }
@@ -1510,6 +1506,15 @@ mod tests {
 
         assert!(!is_symlink_loop(&link(SYMLINK_FOLLOW_LIMIT)));
         assert!(is_symlink_loop(&link(SYMLINK_FOLLOW_LIMIT + 1)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_canonicalize_overlong_final_component() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path().join("x".repeat(4096));
+        let error = canonicalize(path, MissingHandling::Normal, ResolveMode::Physical).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ENAMETOOLONG));
     }
 
     #[cfg(unix)]
