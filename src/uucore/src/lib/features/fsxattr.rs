@@ -7,7 +7,6 @@
 
 //! Set of functions to manage xattr on files and dirs
 
-use itertools::Itertools;
 use rustc_hash::FxHashMap;
 use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
@@ -241,6 +240,64 @@ pub fn apply_xattrs_fd_ignore_unsupported(
     }
 }
 
+/// Summary of a single `listxattr` pass: whether a real ACL is present (the
+/// `ls -l` `+` indicator) and whether `security.capability` is among them.
+///
+/// On macOS ACL detection uses a separate API; `ls` only caches this summary on
+/// platforms where ACLs are exposed as xattrs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct XattrSummary {
+    pub has_acl: bool,
+    /// Linux file capabilities (`security.capability`); meaningful on Unix only.
+    #[cfg(unix)]
+    pub has_capability: bool,
+}
+
+/// List extended attributes once and derive the flags that `ls -l` / `--color`
+/// need, so callers can share one `llistxattr` instead of issuing separate
+/// scans for ACLs and capabilities.
+pub fn summarize_xattrs<P: AsRef<Path>>(file: P, dereference: bool) -> XattrSummary {
+    let file = file.as_ref();
+    let attrs = if dereference {
+        xattr::list_deref(file)
+    } else {
+        xattr::list(file)
+    };
+
+    let Ok(list) = attrs else {
+        return XattrSummary::default();
+    };
+
+    let mut summary = XattrSummary::default();
+    #[cfg(not(target_os = "macos"))]
+    let mut has_nfs4_acl = false;
+    for name in list {
+        #[cfg(unix)]
+        if name.as_bytes() == b"security.capability" {
+            summary.has_capability = true;
+        }
+        // Match `has_acl`: only real ACL xattrs count, not e.g. selinux.
+        // macOS ACLs are not xattrs; PathData uses the ACL API there instead.
+        #[cfg(not(target_os = "macos"))]
+        {
+            if is_acl_xattr(&name) {
+                summary.has_acl = true;
+            }
+            has_nfs4_acl |= name == NFS4_ACL_XATTR;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    if !summary.has_acl && has_nfs4_acl {
+        let value = if dereference {
+            xattr::get_deref(file, NFS4_ACL_XATTR)
+        } else {
+            xattr::get(file, NFS4_ACL_XATTR)
+        };
+        summary.has_acl = matches!(value, Ok(Some(acl)) if nfs4_acl_is_nontrivial(&acl));
+    }
+    summary
+}
+
 /// Checks if a file has an Access Control List (ACL).
 ///
 /// On macOS this asks the ACL API; elsewhere it looks at the file's extended
@@ -261,35 +318,8 @@ pub fn has_acl<P: AsRef<Path>>(file: P, dereference: bool) -> bool {
     #[cfg(target_os = "macos")]
     return macos_acl::has_extended_acl(file.as_ref(), dereference);
 
-    // don't use exacl here, it is doing more getxattr call then needed
     #[cfg(not(target_os = "macos"))]
-    let attrs = if dereference {
-        xattr::list_deref(&file)
-    } else {
-        xattr::list(&file)
-    };
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let Ok(names) = attrs else { return false };
-        // Only ACL attributes count; other xattrs such as security.selinux don't.
-        let mut has_nfs4_acl = false;
-        for name in names {
-            if is_acl_xattr(&name) {
-                return true;
-            }
-            has_nfs4_acl |= name == NFS4_ACL_XATTR;
-        }
-        if !has_nfs4_acl {
-            return false;
-        }
-        let value = if dereference {
-            xattr::get_deref(&file, NFS4_ACL_XATTR)
-        } else {
-            xattr::get(&file, NFS4_ACL_XATTR)
-        };
-        matches!(value, Ok(Some(acl)) if nfs4_acl_is_nontrivial(&acl))
-    }
+    summarize_xattrs(file, dereference).has_acl
 }
 
 /// Whether `name` is an xattr that stores an ACL.
@@ -395,33 +425,6 @@ mod macos_acl {
         unsafe { acl_free(acl) };
         has_entry
     }
-}
-
-/// Checks if a file has an Access Control List (ACL) named "security.capability" based on its extended attributes.
-///
-/// # Arguments
-///
-/// * `file` - A reference to the path of the file.
-/// * `dereference` - Whether to inspect the target of a symlink instead of the link itself.
-///
-/// # Returns
-///
-/// `true` if the file has an extended attribute named "security.capability", `false` otherwise.
-pub fn has_security_cap_acl<P: AsRef<Path>>(file: P, dereference: bool) -> bool {
-    // don't use exacl here, it is doing more getxattr call then needed
-    let attrs = if dereference {
-        xattr::list_deref(file)
-    } else {
-        xattr::list(file)
-    };
-
-    attrs.is_ok_and(|mut acl| {
-        #[cfg(unix)]
-        return acl.contains(OsStr::from_bytes(b"security.capability"));
-
-        #[cfg(not(unix))]
-        return false;
-    })
 }
 
 /// Returns the permissions bits of a file or directory which has Access Control List (ACL) entries based on its
@@ -690,19 +693,25 @@ mod tests {
 
         // An unrelated xattr is not an ACL on any platform.
         assert!(!has_acl(&file_path, true));
-        assert!(!has_security_cap_acl(&file_path, true));
+        let summary = summarize_xattrs(&file_path, true);
+        assert!(!summary.has_acl);
+        #[cfg(unix)]
+        assert!(!summary.has_capability);
 
         // FreeBSD/NetBSD's xattr library does not support the "security" namespace
         // (https://github.com/Stebalien/xattr/blob/master/src/sys/bsd.rs#L148).
         // However, individual file systems might still implement additional namespaces according to
         // https://man.freebsd.org/cgi/man.cgi?query=extattr&sektion=9&manpath=FreeBSD+14.3-RELEASE+and+Ports
-        #[cfg(not(any(target_os = "freebsd", target_os = "netbsd")))]
+        #[cfg(all(unix, not(any(target_os = "freebsd", target_os = "netbsd"))))]
         {
             let test_attr = "security.capability";
             let test_value = b"";
             xattr::set(&file_path, test_attr, test_value).unwrap();
 
-            assert!(has_security_cap_acl(&file_path, true));
+            let summary = summarize_xattrs(&file_path, true);
+            // Capability alone is not an ACL; only security.capability is set.
+            assert!(!summary.has_acl);
+            assert!(summary.has_capability);
         }
     }
 
