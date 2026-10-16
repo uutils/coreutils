@@ -16,7 +16,6 @@ normal = ["uucore_procs"]
 
 [lib]
 path = "src/hostname.rs"
-test = false
 doctest = false
 
 [target.'cfg(any(all(unix, not(any(target_os = "aix", target_os = "redox"))), windows))'.dependencies]
