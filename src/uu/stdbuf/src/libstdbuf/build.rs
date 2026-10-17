@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) libstdbuf
+// spell-checker:ignore (ToDO) libstdbuf lgcc
 
 use std::env;
 
@@ -20,6 +20,16 @@ fn main() {
     if !target.contains("apple-darwin") && !target.contains("cygwin") {
         println!("cargo:rustc-link-arg=-z");
         println!("cargo:rustc-link-arg=defs");
+    }
+
+    // Without std, link the C library explicitly, after the profiler runtime of PGO builds
+    if env::var("CARGO_CFG_STDBUF_NO_STD").is_ok() {
+        println!("cargo:rustc-link-arg=-lc");
+        if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("arm")
+            && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+        {
+            println!("cargo:rustc-link-arg=-lgcc_s");
+        }
     }
 
     println!("cargo:rerun-if-changed=src/libstdbuf.rs");
