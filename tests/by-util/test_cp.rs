@@ -10238,3 +10238,28 @@ fn test_recursive_copy_unwritable_destination_keeps_error_context() {
     assert_eq!(at.read("dest/source/blocked"), "keep contents");
     assert_eq!(at.read("dest/source/readable"), "copied");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", feature = "feat_selinux", feature = "smack"))]
+fn test_security_contexts_disabled() {
+    if !uutests::util::security_contexts_disabled() {
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("source", "contents");
+    for (option, warning) in [
+        ("-Z", ""),
+        (
+            "--context=some_context",
+            "cp: warning: ignoring --context; it requires an SELinux-enabled kernel\n",
+        ),
+    ] {
+        scene
+            .ucmd()
+            .args(&[option, "source", "dest"])
+            .succeeds()
+            .no_stdout()
+            .stderr_is(warning);
+        assert_eq!(scene.fixtures.read("dest"), "contents");
+    }
+}
