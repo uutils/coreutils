@@ -3694,3 +3694,25 @@ fn test_install_strip_program_sees_caller_umask() {
         "strip program saw umask {reported}"
     );
 }
+
+#[cfg(all(target_os = "linux", feature = "selinux", feature = "smack"))]
+#[rstest]
+#[case::default_context("-Z", "")]
+#[case::explicit_context(
+    "--context=some_context",
+    "install: warning: ignoring --context; it requires an SELinux-enabled kernel\n"
+)]
+fn test_security_contexts_disabled(#[case] option: &str, #[case] warning: &str) {
+    if !uutests::util::security_contexts_disabled() {
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("source", "contents");
+    scene
+        .ucmd()
+        .args(&[option, "source", "dest"])
+        .succeeds()
+        .no_stdout()
+        .stderr_is(warning);
+    assert_eq!(scene.fixtures.read("dest"), "contents");
+}

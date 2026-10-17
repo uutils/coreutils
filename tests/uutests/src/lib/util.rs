@@ -212,6 +212,12 @@ pub fn is_wsl() -> bool {
     is_wsl_1() || is_wsl_2()
 }
 
+/// Check whether both SELinux and SMACK are disabled on the running kernel.
+#[cfg(all(target_os = "linux", feature = "selinux", feature = "smack"))]
+pub fn security_contexts_disabled() -> bool {
+    !uucore::selinux::is_selinux_enabled() && !uucore::smack::is_smack_enabled()
+}
+
 /// Check if a locale is available on the system by verifying that
 /// `locale charmap` returns `"UTF-8"` when `LC_ALL` is set to the given locale.
 ///

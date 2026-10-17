@@ -10410,3 +10410,25 @@ fn test_cp_parents_verbose_quotes_directories() {
         result.stdout_contains("'a' -> 'd/a'\n\"a/it's\" -> \"d/a/it's\"\n");
     }
 }
+
+#[cfg(all(target_os = "linux", feature = "selinux", feature = "smack"))]
+#[rstest]
+#[case::default_context("-Z", "")]
+#[case::explicit_context(
+    "--context=some_context",
+    "cp: warning: ignoring --context; it requires an SELinux-enabled kernel\n"
+)]
+fn test_security_contexts_disabled(#[case] option: &str, #[case] warning: &str) {
+    if !uutests::util::security_contexts_disabled() {
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("source", "contents");
+    scene
+        .ucmd()
+        .args(&[option, "source", "dest"])
+        .succeeds()
+        .no_stdout()
+        .stderr_is(warning);
+    assert_eq!(scene.fixtures.read("dest"), "contents");
+}

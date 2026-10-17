@@ -426,3 +426,24 @@ mod diagnostics {
         assert!(!stderr.contains(":1:"), "{stderr}");
     }
 }
+
+#[cfg(all(target_os = "linux", feature = "selinux", feature = "smack"))]
+#[rstest]
+#[case::default_context("-Z", "")]
+#[case::explicit_context(
+    "--context=some_context",
+    "mknod: warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel\n"
+)]
+fn test_security_contexts_disabled(#[case] option: &str, #[case] warning: &str) {
+    if !uutests::util::security_contexts_disabled() {
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    scene
+        .ucmd()
+        .args(&[option, "fifo", "p"])
+        .succeeds()
+        .no_stdout()
+        .stderr_is(warning);
+    assert!(scene.fixtures.is_fifo("fifo"));
+}
