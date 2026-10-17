@@ -190,7 +190,7 @@ pub fn is_ci() -> bool {
 pub fn is_wsl_1() -> bool {
     #[cfg(target_os = "linux")]
     return !is_wsl_2()
-        && std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|s| {
+        && fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|s| {
             let a = s.to_ascii_lowercase();
             a.contains("microsoft") || a.contains("wsl")
         });
@@ -201,7 +201,7 @@ pub fn is_wsl_1() -> bool {
 /// Test if the program is running under WSL version 2
 pub fn is_wsl_2() -> bool {
     #[cfg(target_os = "linux")]
-    return std::fs::read_to_string("/proc/sys/kernel/osrelease")
+    return fs::read_to_string("/proc/sys/kernel/osrelease")
         .is_ok_and(|s| s.to_ascii_lowercase().contains("wsl2"));
     #[cfg(not(target_os = "linux"))]
     false
@@ -210,6 +210,12 @@ pub fn is_wsl_2() -> bool {
 /// Test if the program is running under WSL
 pub fn is_wsl() -> bool {
     is_wsl_1() || is_wsl_2()
+}
+
+/// Check whether both SELinux and SMACK are disabled on the running kernel.
+#[cfg(all(target_os = "linux", feature = "selinux", feature = "smack"))]
+pub fn security_contexts_disabled() -> bool {
+    !uucore::selinux::is_selinux_enabled() && !uucore::smack::is_smack_enabled()
 }
 
 /// Check if a locale is available on the system by verifying that
