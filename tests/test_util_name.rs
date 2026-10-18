@@ -358,8 +358,16 @@ fn test_utility_alias_symlink_chain(
     let at = &scene.fixtures;
     at.mkdir("bin");
     if real_binary_target {
-        if std::fs::hard_link(&scene.bin_path, at.plus("bin/echo")).is_err() {
-            std::fs::copy(&scene.bin_path, at.plus("bin/echo")).unwrap();
+        let echo = at.plus("bin/echo");
+        if std::fs::hard_link(&scene.bin_path, &echo).is_err() {
+            // Copy in a child so concurrently forked tests cannot inherit a
+            // writable descriptor for the executable.
+            scene
+                .cmd("cp")
+                .args(&["-p", "--"])
+                .arg(std::path::absolute(&scene.bin_path).unwrap())
+                .arg(&echo)
+                .succeeds();
         }
     } else {
         symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
