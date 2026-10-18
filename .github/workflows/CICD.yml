@@ -59,6 +59,10 @@ jobs:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
+    - name: Install unzip for cargo-udeps on Windows
+      if: runner.os == 'Windows'
+      shell: bash
+      run: command -v unzip > /dev/null || choco install unzip --yes --no-progress
     - uses: taiki-e/install-action@v2
       with:
         tool: cargo-udeps
