@@ -1020,3 +1020,15 @@ fn test_bidi_filename_error() {
         .fails_with_code(1)
         .stderr_contains(format!("comm: {name}: "));
 }
+
+#[test]
+fn test_posix_locale_accepts_byte_sorted_input() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("sorted", "A\nB\na\nb\n");
+    ts.fixtures.touch("empty");
+    ts.ucmd()
+        .env("LC_ALL", "POSIX")
+        .args(&["--check-order", "sorted", "empty"])
+        .succeeds()
+        .stdout_only("A\nB\na\nb\n");
+}
