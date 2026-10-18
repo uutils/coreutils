@@ -44,7 +44,7 @@ echo -e "root:x:0:\nnobody:x:65534:" > "$QEMU_DIR/rootfs/etc/group"
 touch "$QEMU_DIR/rootfs/etc/mtab"
 
 # Copy GNU tests, and init.cfg which defines helpers such as print_ver_ and require_smack_
-cp -r "$GNU_DIR/tests" "$QEMU_DIR/rootfs/gnu/"
+cp -R "$GNU_DIR/tests" "$QEMU_DIR/rootfs/gnu/"
 cp "$GNU_DIR/init.cfg" "$QEMU_DIR/rootfs/gnu/"
 
 # getlimits_ (from init.cfg) runs GNU's getlimits helper; build only that program
