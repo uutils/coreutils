@@ -4773,3 +4773,12 @@ fn test_debug_incompatible_with_check() {
             .stderr_only(format!("sort: options '-{opt} --debug' are incompatible\n"));
     }
 }
+
+#[test]
+fn test_modifier_does_not_enable_utf8_collation() {
+    new_ucmd!()
+        .env("LC_ALL", "en_US@utf-8.dict")
+        .pipe_in("b\nB\na\nA\n")
+        .succeeds()
+        .stdout_only("A\nB\na\nb\n");
+}
