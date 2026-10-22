@@ -1,0 +1,21 @@
+[package]
+name = "uucore_cfgs"
+description = "uutils ~ shared cfg aliases for coreutils crates"
+repository = "https://github.com/uutils/coreutils/tree/main/src/uucore_cfgs"
+version.workspace = true
+license.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+readme.workspace = true
+
+[dependencies]
+cfg_aliases = { workspace = true }
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
