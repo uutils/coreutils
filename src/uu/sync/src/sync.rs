@@ -18,6 +18,37 @@ pub mod options {
 
 static ARG_FILES: &str = "files";
 
+#[cfg(target_os = "wasi")]
+mod platform {
+    use uucore::display::Quotable;
+    use uucore::error::UResult;
+    use uucore::translate;
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "fn sig must match on all platforms"
+    )]
+    pub fn do_sync() -> UResult<()> {
+        Err(std::io::Error::from(rustix::io::Errno::NOTSUP).into())
+    }
+
+    pub fn do_sync_with<F>(files: &[String], op: F) -> UResult<()>
+    where
+        F: Fn(std::fs::File) -> std::io::Result<()>,
+    {
+        use uucore::error::FromIo;
+        for path in files {
+            let file = std::fs::File::open(path).map_err_context(
+                || translate!("sync-error-syncing-file", "file" => path.quote()),
+            )?;
+            op(file).map_err_context(
+                || translate!("sync-error-syncing-file", "file" => path.quote()),
+            )?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(unix)]
 mod platform {
     use std::fs::{File, OpenOptions};
@@ -88,10 +119,6 @@ mod platform {
         })
     }
 
-    pub fn do_fdatasync(files: &[String]) -> UResult<()> {
-        do_sync_with(files, |f| f.sync_data())
-    }
-
     pub fn do_fsync(files: &[String]) -> UResult<()> {
         do_sync_with(files, |f| f.sync_all())
     }
@@ -102,8 +129,7 @@ mod platform {
     use std::fs::OpenOptions;
     use std::path::Path;
     use uucore::display::Quotable;
-    use uucore::error::FromIo;
-    use uucore::error::{UResult, USimpleError};
+    use uucore::error::{FromIo, UResult, USimpleError};
     use uucore::translate;
     use uucore::wide::{FromWide, ToWide};
     use windows_sys::Win32::Foundation::{
@@ -218,6 +244,25 @@ mod platform {
                 || translate!("sync-error-syncing-file", "file" => path.quote()),
             )?;
         }
+    }
+
+    pub fn do_sync_with<F>(files: &[String], op: F) -> UResult<()>
+    where
+        F: Fn(std::fs::File) -> std::io::Result<()>,
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use uucore::error::FromIo;
+        for path in files {
+            let mut f = OpenOptions::new();
+            f.read(true);
+            f.write(true);
+            // allow opening directory
+            f.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
+            op(f.open(path).map_err_context(
+                || translate!("sync-error-syncing-file", "file" => path.quote()),
+            )?)
+            .map_err_context(|| translate!("sync-error-syncing-file", "file" => path.quote()))?;
+        }
         Ok(())
     }
 }
@@ -280,7 +325,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             syncfs(&files)?;
         }
     } else if matches.get_flag(options::DATA) {
-        #[cfg(unix)]
         fdatasync(&files)?;
     } else if !files.is_empty() {
         fsync(&files)?;
@@ -329,9 +373,8 @@ fn syncfs(files: &[String]) -> UResult<()> {
     platform::do_syncfs(files)
 }
 
-#[cfg(unix)]
 fn fdatasync(files: &[String]) -> UResult<()> {
-    platform::do_fdatasync(files)
+    platform::do_sync_with(files, |f| f.sync_data())
 }
 
 fn fsync(files: &[String]) -> UResult<()> {
