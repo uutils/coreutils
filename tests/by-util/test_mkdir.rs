@@ -1458,3 +1458,10 @@ fn test_parents_verbose_absolute_path() {
     assert!(out.contains("created directory"), "{out}");
     assert!(at.dir_exists("new"));
 }
+
+#[test]
+fn test_context_without_value_does_not_consume_operand() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["--context", "newdir"]).succeeds();
+    assert!(at.dir_exists("newdir"));
+}
