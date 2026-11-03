@@ -2183,6 +2183,66 @@ mod expr_multibyte_arithmetic {
             check_test_case(args, tc);
         }
     }
+
+    // An invalid sequence is matched by nothing, but the valid characters in
+    // front of it still match as usual.
+    #[test]
+    fn test_m8() {
+        let args: &[&[u8]] = &[b"match", b"/etc/x\xFF", b"/"];
+
+        let cases = &[TestCase::FR.out("1"), TestCase::C.out("1")];
+
+        for tc in cases {
+            check_test_case(args, tc);
+        }
+    }
+
+    // The same with a group: in the multibyte locale the capture stops at the
+    // invalid byte, while the single byte locale takes it as an octet.
+    #[test]
+    fn test_m9() {
+        let args: &[&[u8]] = &[b"match", b"a/../\xFF", b"\\(.*\\)"];
+
+        let cases = &[TestCase::FR.out("a/../"), TestCase::C.out(b"a/../\xFF")];
+
+        for tc in cases {
+            check_test_case(args, tc);
+        }
+    }
+
+    // The end anchor does not match in front of an invalid sequence.
+    #[test]
+    fn test_m10() {
+        let args: &[&[u8]] = &[b"match", b"a\xFF", b"a$"];
+
+        let cases = &[TestCase::FR.out("0").code(1), TestCase::C.out("0").code(1)];
+
+        for tc in cases {
+            check_test_case(args, tc);
+        }
+    }
+
+    #[test]
+    fn test_m11() {
+        let args: &[&[u8]] = &[b"match", b"a\xFF", b"\\(a*\\)$"];
+
+        let cases = &[TestCase::FR.out("").code(1), TestCase::C.out("").code(1)];
+
+        for tc in cases {
+            check_test_case(args, tc);
+        }
+    }
+
+    // Whether a word ends there depends on the invalid byte, as in GNU: 0xFF
+    // counts as a word character, 0x80 does not.
+    #[test]
+    fn test_m12() {
+        check_test_case(
+            &[b"match", b"a\xFF", b"a\\>"],
+            &TestCase::FR.out("0").code(1),
+        );
+        check_test_case(&[b"match", b"a\x80", b"a\\>"], &TestCase::FR.out("1"));
+    }
 }
 
 #[uutests::wasi_ignore(NoLocaleData)]
