@@ -70,3 +70,5 @@ perms-group-retained = group of { $file } retained as { $owner }
 perms-ownership-retained = ownership of { $file } retained as { $owner }
 perms-error-changing-group = changing group of { $file }: { $error }
 perms-error-changing-ownership = changing ownership of { $file }: { $error }
+
+error-no-unique-temp-name = no unique temporary name available in the destination directory
