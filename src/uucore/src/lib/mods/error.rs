@@ -515,6 +515,42 @@ pub fn strip_errno(err: &std::io::Error) -> String {
     msg
 }
 
+/// Maps the WASI `EBADF` error for a directory to `ErrorKind::IsADirectory`.
+///
+/// WASI returns `EBADF` where Unix returns `EISDIR`. This function does nothing on other targets.
+pub fn wasi_normalize_open_error(err: std::io::Error) -> std::io::Error {
+    #[cfg(target_os = "wasi")]
+    {
+        const EBADF: i32 = 8; // The same as libc
+        if err.raw_os_error() == Some(EBADF) {
+            return std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory");
+        }
+    }
+    err
+}
+
+/// Maps the WASI error for reading a directory to `ErrorKind::IsADirectory`.
+///
+/// The errno depends on the preview version and on who opened the descriptor.
+/// WASI defers the directory check from `open` to the first `read`.
+/// This function does nothing on other targets.
+pub fn wasi_normalize_read_error(err: std::io::Error) -> std::io::Error {
+    #[cfg(target_os = "wasi")]
+    {
+        // Preview1 assign EISDIR errno as in libc.
+        #[cfg(target_env = "p1")]
+        const EISDIR: i32 = 31;
+        #[cfg(not(target_env = "p1"))]
+        const EISDIR: i32 = 29;
+        const EBADF: i32 = 8;
+
+        if matches!(err.raw_os_error(), Some(EISDIR | EBADF)) {
+            return std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory");
+        }
+    }
+    err
+}
+
 /// Enables the conversion from [`std::io::Error`] to [`UError`] and from [`std::io::Result`] to
 /// [`UResult`].
 pub trait FromIo<T> {

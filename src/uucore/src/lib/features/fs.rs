@@ -100,6 +100,10 @@ impl FileInformation {
     pub fn from_path(path: impl AsRef<Path>, dereference: bool) -> IOResult<Self> {
         #[cfg(not(windows))]
         {
+            #[cfg(all(target_os = "wasi", not(target_env = "p1")))]
+            if dereference && let Some(info) = Self::from_symlink_target_p2(path.as_ref()) {
+                return Ok(info);
+            }
             let stat = if dereference {
                 rustix::fs::stat(path.as_ref())
             } else {
@@ -122,6 +126,20 @@ impl FileInformation {
             let file = open_options.read(true).open(path.as_ref())?;
             Self::from_file(&file)
         }
+    }
+
+    /// Returns the identity of a symlink target on WASI preview 2 and higher.
+    ///
+    /// Path-based `stat` on a symlink reports the inode of the link itself, so two paths to
+    /// the same file compare as different. Statting an open descriptor reports the target.
+    #[cfg(all(target_os = "wasi", not(target_env = "p1")))]
+    fn from_symlink_target_p2(path: &Path) -> Option<Self> {
+        let link = rustix::fs::lstat(path).ok()?;
+        if rustix::fs::FileType::from_raw_mode(link.st_mode) != rustix::fs::FileType::Symlink {
+            return None;
+        }
+        let file = fs::File::open(path).ok()?;
+        Self::from_file(&file).ok()
     }
 
     pub fn file_size(&self) -> u64 {
@@ -975,13 +993,13 @@ pub fn path_ends_with_terminator(path: &Path) -> bool {
     #[cfg(all(target_os = "wasi", target_env = "p1"))]
     use std::os::wasi::ffi::OsStrExt;
 
-    #[cfg(all(target_os = "wasi", target_env = "p2"))]
+    #[cfg(all(target_os = "wasi", not(target_env = "p1")))]
     return path
         .as_os_str()
         .as_encoded_bytes()
         .last()
         .is_some_and(|&byte| byte == b'/');
-    #[cfg(not(all(target_os = "wasi", target_env = "p2")))]
+    #[cfg(not(all(target_os = "wasi", not(target_env = "p1"))))]
     return path
         .as_os_str()
         .as_bytes()
@@ -1032,8 +1050,8 @@ pub fn is_stdin_directory(stdin: &Stdin) -> bool {
         false
     }
 
-    // WASI P1: stdin is never a directory
-    #[cfg(all(target_os = "wasi", target_env = "p1"))]
+    // WASI P2: stdin is a directory only there
+    #[cfg(all(target_os = "wasi", not(target_env = "p2")))]
     {
         let _ = stdin;
         false
