@@ -486,7 +486,10 @@ pub fn safe_remove_dir_recursive_impl(
             cur_fd = if let Some(fd) = parent.dir_fd {
                 fd
             } else {
-                match cur_fd.reopen_parent(&parent.id) {
+                let reopened = cur_fd
+                    .reopen_parent(&parent.id)
+                    .and_then(|fd| fd.ok_or_else(|| std::io::ErrorKind::NotFound.into()));
+                match reopened {
                     Ok(fd) => fd,
                     Err(e) => {
                         // Name the parent, not the entry we came up from.

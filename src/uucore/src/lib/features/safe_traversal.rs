@@ -330,15 +330,12 @@ impl DirFd {
         Ok(Self { fd })
     }
 
-    /// Reopen this directory's parent through "..", checking it is still the
-    /// directory `parent` identifies and not one swapped in since.
-    pub fn reopen_parent(&self, parent: &FileInfo) -> io::Result<Self> {
+    /// Reopen this directory's parent through "..": `None` if it is not the
+    /// directory `parent` identifies, but one swapped in since.
+    pub fn reopen_parent(&self, parent: &FileInfo) -> io::Result<Option<Self>> {
         let fd = self.open_subdir(OsStr::new(".."), SymlinkBehavior::NoFollow)?;
-        if fd.metadata()?.file_info() == *parent {
-            Ok(fd)
-        } else {
-            Err(io::ErrorKind::NotFound.into())
-        }
+        let same = fd.metadata()?.file_info() == *parent;
+        Ok(same.then_some(fd))
     }
 
     /// Hold the file `name` relative to this directory, see [`PinnedFile`]
@@ -1792,11 +1789,10 @@ mod tests {
             .unwrap()
             .file_info();
         let child = DirFd::open(&parent.join("child"), SymlinkBehavior::NoFollow).unwrap();
-        assert!(child.reopen_parent(&info).is_ok());
+        assert!(child.reopen_parent(&info).unwrap().is_some());
 
         fs::rename(parent.join("child"), other.join("child")).unwrap();
-        let err = child.reopen_parent(&info).err().unwrap();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(child.reopen_parent(&info).unwrap().is_none());
     }
 
     #[test]
