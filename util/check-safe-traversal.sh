@@ -425,6 +425,44 @@ if have_util mv && [ -d /dev/shm ]; then
     fi
 fi
 
+# mv cross-device must chown each directory it creates only after copying its
+# contents. Giving the source another owner needs root, so run as root or via sudo.
+if [ "$(id -u)" = 0 ]; then as_root=""; else as_root="sudo -n"; fi
+if have_util mv && [ -d /dev/shm ]; then
+    temp_fs_id=$(stat -f -c %i "$TEMP_DIR" 2>/dev/null || echo "")
+    shm_fs_id=$(stat -f -c %i /dev/shm 2>/dev/null || echo "")
+    if [ -z "$temp_fs_id" ] || [ -z "$shm_fs_id" ] || [ "$temp_fs_id" = "$shm_fs_id" ]; then
+        echo "WARN: mv cross-device dir-chown-order check: TMPDIR and /dev/shm are on the same filesystem; skipped"
+    elif ! $as_root true 2>/dev/null; then
+        echo "WARN: mv cross-device dir-chown-order check: needs root or passwordless sudo; skipped"
+    else
+        chown_src=$(mktemp -d -p "$TEMP_DIR" mv_chown_src.XXXXXX)
+        chown_dst=$(mktemp -u -p /dev/shm mv_chown_dst.XXXXXX)
+        mkdir "$chown_src/sub"
+        echo payload > "$chown_src/sub/file"
+        $as_root chown -R 1:1 "$chown_src"
+
+        mv_cmd=$(util_cmd mv)
+        # -y prints the path behind each fd, so an fchown is matched as well.
+        $as_root strace -f -y -e trace=chown,lchown,fchown,fchownat,openat -o strace_mv_chown_order.log \
+            $mv_cmd "$chown_src" "$chown_dst" 2>/dev/null || true
+
+        created=$(grep -nE "openat\([^,]*, \"${chown_dst}/sub/file\",[^)]*O_CREAT" strace_mv_chown_order.log | head -n1 | cut -d: -f1)
+        # Any chown of either directory, by path or fd; the closing " or > leaves out sub/file.
+        first_chown=$(grep -nE "chown(at)?\((AT_FDCWD<[^>]*>, )?(\"|[0-9]+<)${chown_dst}(/sub)?[\">]" strace_mv_chown_order.log | head -n1 | cut -d: -f1)
+        if [ -z "$created" ] || [ -z "$first_chown" ]; then
+            cat strace_mv_chown_order.log
+            fail_immediately "mv cross-device dir-chown-order: no file creation or directory chown traced — strace check broken"
+        fi
+        if [ "$first_chown" -lt "$created" ]; then
+            cat strace_mv_chown_order.log
+            fail_immediately "mv cross-device must chown a directory only after copying its contents"
+        fi
+        echo "OK: mv cross-device chowns directories after their contents"
+        $as_root rm -rf "$chown_dst"
+    fi
+fi
+
 # mv cross-device symlink replacement must use *at syscalls against a
 # pinned parent fd (matches GNU's force_symlinkat) so a concurrent rename
 # of the parent directory cannot redirect the temp-and-rename dance, and
