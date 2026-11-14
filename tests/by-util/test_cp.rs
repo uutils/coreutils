@@ -4306,6 +4306,33 @@ fn test_cp_fifo_preserve_timestamps() {
     assert!(at.is_fifo("pipe_dup"));
 }
 
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+#[cfg(unix)]
+fn test_cp_into_fifo_preserve_timestamps() {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "data");
+    at.mkfifo("pipe");
+    // A reader, and no writer once cp has copied the data. If cp then opens the
+    // FIFO to set its times, it waits for one.
+    let mut pipe = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(at.plus("pipe"))
+        .unwrap();
+    // Without --reflink=never, cp on macOS replaces the FIFO.
+    ucmd.args(&["--preserve=timestamps", "--reflink=never", "file", "pipe"])
+        .timeout(Duration::from_secs(10))
+        .succeeds()
+        .no_output();
+    let mut contents = String::new();
+    pipe.read_to_string(&mut contents).unwrap();
+    assert_eq!(contents, "data");
+}
+
 #[rstest]
 #[case::recursive("-R")]
 #[case::archive("-a")]
