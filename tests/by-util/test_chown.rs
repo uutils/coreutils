@@ -1253,30 +1253,60 @@ fn test_repeated_flags_are_accepted() {
 }
 
 #[cfg(unix)]
-#[test]
-#[ignore = "chown -v must print +ID specs as plain IDs"]
-fn test_chown_verbose_broken_symlink_plus_ids() {
+#[rstest::rstest]
+#[case::user("+0", "ownership", "0")]
+#[case::group(":+0", "group", "0")]
+#[case::ids("+0012345:+0054321", "ownership", "12345:54321")]
+#[case::plain_ids("00012345:00054321", "ownership", "12345:54321")]
+#[case::named_user("root:+0", "ownership", "root:0")]
+#[case::named_group(&format!(":{ROOT_GROUP}"), "ownership", &format!(":{ROOT_GROUP}"))]
+#[case::plain_group(":54321", "group", "54321")]
+#[case::dot_ids("+1000.+2000", "ownership", "1000:2000")]
+#[case::dot_named_user("root.+0", "ownership", "root:0")]
+#[case::dot_group(".+0054321", "group", "54321")]
+#[case::dot_plain_group(".54321", "group", "54321")]
+#[case::login_group("root:", "ownership", &format!("root:{ROOT_GROUP}"))]
+fn test_chown_verbose_broken_symlink_plus_ids(
+    #[case] spec: &str,
+    #[case] what: &str,
+    #[case] expected: &str,
+) {
     let scene = TestScenario::new(util_name!());
     scene.fixtures.symlink_file("absent", "ghost");
-    let uid = rustix::process::geteuid().as_raw();
-    let gid = rustix::process::getegid().as_raw();
-    for (spec, expected) in [
-        (
-            format!("+{uid}"),
-            format!("failed to change ownership of 'ghost' to {uid}\n"),
-        ),
-        (
-            format!(":+{gid}"),
-            format!("failed to change group of 'ghost' to {gid}\n"),
-        ),
-    ] {
-        scene
-            .ucmd()
-            .args(&["-v", &spec, "ghost"])
-            .fails_with_code(1)
-            .stdout_is(expected)
-            .stderr_contains("chown: cannot dereference 'ghost': ");
+    let mut stderr = String::new();
+    if spec.contains('.') {
+        stderr = format!("chown: warning: '.' should be ':': '{spec}'\n");
     }
+    stderr.push_str("chown: cannot dereference 'ghost': No such file or directory\n");
+    scene
+        .ucmd()
+        .args(&["-v", spec, "ghost"])
+        .fails_with_code(1)
+        .stdout_is(format!(
+            "failed to change {what} of 'ghost' to {expected}\n"
+        ))
+        .stderr_is(stderr);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_chown_verbose_broken_symlink_reference() {
+    use std::os::unix::fs::MetadataExt;
+
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.symlink_file("absent", "ghost");
+    scene.fixtures.touch("reference");
+    let meta = scene.fixtures.metadata("reference");
+    let owner = chown::entries::uid2usr(meta.uid()).unwrap_or_else(|_| meta.uid().to_string());
+    let group = chown::entries::gid2grp(meta.gid()).unwrap_or_else(|_| meta.gid().to_string());
+    scene
+        .ucmd()
+        .args(&["-v", "--reference=reference", "ghost"])
+        .fails_with_code(1)
+        .stdout_is(format!(
+            "failed to change ownership of 'ghost' to {owner}:{group}\n"
+        ))
+        .stderr_is("chown: cannot dereference 'ghost': No such file or directory\n");
 }
 
 /// Under `-R -H` a symlink met in the tree is changed through, so the file
