@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore sigaction SIGBUS SIGSEGV extendedbigdecimal myutil logind
+// spell-checker:ignore sigaction sigemptyset SIGBUS SIGSEGV extendedbigdecimal myutil logind
 
 //! library ~ (core/bundler file)
 
@@ -170,6 +170,39 @@ use std::os::wasi::ffi::{OsStrExt, OsStringExt};
 use std::str::Utf8Chunk;
 use std::sync::{LazyLock, OnceLock, atomic::Ordering};
 use std::{iter, str};
+
+/// Sets the action of `sig` to `handler` with `flags` and an empty mask, and
+/// returns the previous action. rustix leaves signal dispositions to libc (see
+/// its `not_implemented::libc_internals`), so this goes straight to libc.
+///
+/// `handler` must be `SIG_DFL`, `SIG_IGN` or an async-signal-safe handler.
+#[cfg(all(unix, any(feature = "process", feature = "signals")))]
+pub(crate) fn set_sigaction(
+    sig: libc::c_int,
+    handler: libc::sighandler_t,
+    flags: libc::c_int,
+) -> std::io::Result<libc::sigaction> {
+    // SAFETY: a zeroed sigaction is valid once its mask is emptied.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = handler;
+    action.sa_flags = flags;
+    unsafe { libc::sigemptyset(&raw mut action.sa_mask) };
+    replace_sigaction(sig, &action)
+}
+
+/// Installs `action` for `sig` and returns the previous one.
+#[cfg(all(unix, any(feature = "process", feature = "signals")))]
+pub(crate) fn replace_sigaction(
+    sig: libc::c_int,
+    action: &libc::sigaction,
+) -> std::io::Result<libc::sigaction> {
+    // SAFETY: `action` is a valid sigaction and `old` is only written to.
+    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+    if unsafe { libc::sigaction(sig, action, &raw mut old) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(old)
+}
 
 pub fn get_canonical_util_name(util_name: &str) -> &str {
     // remove the "uu_" prefix
