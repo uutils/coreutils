@@ -191,10 +191,16 @@ pub enum TraverseSymlinks {
     All,
 }
 
+/// Target of a verbose diagnostic when the file's metadata is unavailable.
+pub enum VerboseTarget {
+    Ownership(String),
+    Group(String),
+}
+
 pub struct ChownExecutor {
     pub dest_uid: Option<u32>,
     pub dest_gid: Option<u32>,
-    pub raw_owner: String, // The owner of the file as input by the user in the command line.
+    pub verbose_target: VerboseTarget,
     pub traverse_symlinks: TraverseSymlinks,
     pub verbosity: Verbosity,
     pub filter: IfFrom,
@@ -279,10 +285,16 @@ impl ChownExecutor {
         let path = root.as_ref();
         let Some(meta) = self.obtain_meta(path, self.dereference) else {
             if self.verbosity.level == VerbosityLevel::Verbose {
+                let (key, target) = match &self.verbose_target {
+                    VerboseTarget::Ownership(owner) => {
+                        ("perms-ownership-change-failed-unknown", owner)
+                    }
+                    VerboseTarget::Group(group) => ("perms-group-change-failed-unknown", group),
+                };
                 self.write_verbose_line(&translate_text!(
-                    "perms-ownership-change-failed-unknown",
+                    key,
                     "file" => path.quote(),
-                    "to" => self.raw_owner.as_str()
+                    "to" => target.as_str()
                 ));
             }
             return 1;
@@ -867,7 +879,7 @@ pub mod options {
 pub struct GidUidOwnerFilter {
     pub dest_gid: Option<u32>,
     pub dest_uid: Option<u32>,
-    pub raw_owner: String,
+    pub verbose_target: VerboseTarget,
     pub filter: IfFrom,
 }
 type GidUidFilterOwnerParser = fn(&ArgMatches) -> UResult<GidUidOwnerFilter>;
@@ -984,7 +996,7 @@ pub fn chown_base(
     let GidUidOwnerFilter {
         dest_gid,
         dest_uid,
-        raw_owner,
+        verbose_target,
         filter,
     } = parse_gid_uid_and_filter(&matches)?;
 
@@ -992,7 +1004,7 @@ pub fn chown_base(
         traverse_symlinks,
         dest_gid,
         dest_uid,
-        raw_owner,
+        verbose_target,
         verbosity: Verbosity {
             groups_only,
             level: verbosity_level,
@@ -1096,7 +1108,7 @@ mod tests {
         let mut executor = ChownExecutor {
             dest_uid: None,
             dest_gid: None,
-            raw_owner: String::new(),
+            verbose_target: VerboseTarget::Ownership(String::new()),
             traverse_symlinks: TraverseSymlinks::None,
             verbosity: Verbosity::default(),
             filter: IfFrom::Group(meta.gid()),
