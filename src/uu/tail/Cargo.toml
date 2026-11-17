@@ -44,6 +44,7 @@ windows-sys = { workspace = true, features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
 rstest = { workspace = true }
+tempfile = { workspace = true }
 
 [features]
 diagnostics = ["uucore/diagnostics"]
