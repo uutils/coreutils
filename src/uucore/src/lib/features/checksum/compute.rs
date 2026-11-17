@@ -297,7 +297,8 @@ where
             Err(err) => {
                 flush_and_show(
                     &mut w,
-                    err.map_err_context(|| locale_aware_shell_escape(filename)),
+                    crate::error::wasi_normalize_read_error(err)
+                        .map_err_context(|| locale_aware_shell_escape(filename)),
                 );
                 continue;
             }

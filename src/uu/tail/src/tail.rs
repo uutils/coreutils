@@ -374,6 +374,9 @@ fn tail_stdin(
                 );
             }
         } else {
+            #[cfg(target_os = "wasi")]
+            let mut reader = BufReader::new(NormalizeReadErrors(stdin().take(limit)));
+            #[cfg(not(target_os = "wasi"))]
             let mut reader = BufReader::new(stdin().take(limit));
             unbounded_tail(&mut reader, settings)?;
         }
@@ -569,6 +572,19 @@ fn bounded_tail(file: &mut File, settings: &Settings, end: Option<u64>) -> UResu
 
     print_target_section(file, limit)?;
     Ok(())
+}
+
+/// Reader that reports a directory read on WASI as `ErrorKind::IsADirectory`.
+#[cfg(target_os = "wasi")]
+struct NormalizeReadErrors<R>(R);
+
+#[cfg(target_os = "wasi")]
+impl<R: Read> Read for NormalizeReadErrors<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0
+            .read(buf)
+            .map_err(uucore::error::wasi_normalize_read_error)
+    }
 }
 
 fn unbounded_tail<T: Read>(reader: &mut BufReader<T>, settings: &Settings) -> UResult<()> {

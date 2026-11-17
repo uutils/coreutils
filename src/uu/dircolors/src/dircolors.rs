@@ -219,7 +219,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     match line {
                         Ok(line) => lines.push(line),
                         Err(e) if e.kind() == ErrorKind::InvalidData => break,
-                        Err(e) => return Err(read_error(&e)),
+                        Err(e) => {
+                            let e = uucore::error::wasi_normalize_read_error(e);
+                            return Err(read_error(&e));
+                        }
                     }
                 }
                 parse(lines.into_iter(), out_format, &path.to_string_lossy())
