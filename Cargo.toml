@@ -428,6 +428,7 @@ json = [
   "du?/json",
   "ls?/json",
   "stat?/json",
+  "uname?/json",
   "vdir?/json",
   "wc?/json",
 ]
