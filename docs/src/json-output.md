@@ -10,6 +10,17 @@ option that adds or removes a column adds or removes a key. Unlike the text,
 sizes are exact byte counts. The JSON is indented on a terminal and on one
 line otherwise.
 
+## `df`
+
+An array with one object per row, the `--total` row included, with one key
+per column: `filesystem`, `type`, `size`, `used`, `available`, `use_percent`,
+`inodes`, `iused`, `ifree`, `iused_percent`, `file` and `mounted_on`.
+
+```
+$ df / --output-format=json
+[{"filesystem":"/dev/sda2","size":1005441241088,"used":939699818496,"available":14592307200,"use_percent":99,"mounted_on":"/"}]
+```
+
 ## `ls`
 
 An array with one object per listed entry: `filename`, plus, for a long
