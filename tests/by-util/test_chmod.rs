@@ -2608,3 +2608,18 @@ fn test_chmod_reports_stdout_write_error_after_other_errors() {
     assert_eq!(at.metadata("a").permissions().mode() & 0o777, 0o755);
     assert_eq!(at.metadata("b").permissions().mode() & 0o777, 0o755);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_deep_directory_traversal_no_stack_overflow() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let (leaf, sibling) = uutests::util::prepare_deep_traversal(&at.subdir, &mut ucmd);
+    ucmd.args(&["-R", "-L", "750", "d", "top"])
+        .succeeds()
+        .no_stderr();
+    assert_eq!(metadata(leaf).unwrap().permissions().mode() & 0o777, 0o750);
+    assert_eq!(
+        metadata(sibling).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+}
