@@ -21,6 +21,17 @@ $ df / --output-format=json
 [{"filesystem":"/dev/sda2","size":1005441241088,"used":939699818496,"available":14592307200,"use_percent":99,"mounted_on":"/"}]
 ```
 
+## `du`
+
+An array with one `{"size", "name"}` object per line, the `-c` total
+included as `"total"`. `size` is always in bytes (or inodes with `--inodes`),
+whatever `-h`, `-k` or `-B` would print.
+
+```
+$ du -s src --output-format=json
+[{"size":118784,"name":"src"}]
+```
+
 ## `ls`
 
 An array with one object per listed entry: `filename`, plus, for a long
