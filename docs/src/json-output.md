@@ -55,6 +55,17 @@ $ stat /etc/hostname --output-format=json
 [{"file":"/etc/hostname","size":6,"blocks":8,"io_blocks":4096,"type":"regular file","device":"8,2","inode":262259,"links":1,"access":"0644","flags":"-rw-r--r--","uid":0,"user":"root","gid":0,"group":"root","access_time":"2026-11-17 14:49:54.232433928 +0100","access_time_epoch":1794923394,...}]
 ```
 
+## `uname`
+
+An object with the printed fields: `kernel_name`, `node_name`,
+`kernel_release`, `kernel_version`, `machine`, `processor`,
+`hardware_platform` and `operating_system`.
+
+```
+$ uname -sm --output-format=json
+{"kernel_name":"Linux","machine":"x86_64"}
+```
+
 ## `wc`
 
 An array with one object per line, the total included (named `"total"`, not
