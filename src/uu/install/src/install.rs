@@ -393,7 +393,6 @@ fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Beh
         return Err(InstallError::MultipleTargetDirectories.into());
     }
 
-
     let main_function = if matches.get_flag(OPT_DIRECTORY) {
         MainFunction::Directory
     } else {
@@ -1635,6 +1634,9 @@ fn create_dir_with<G>(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+    use super::derive_context_from_parent;
+
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     #[test]
     fn test_derive_context_from_parent() {
