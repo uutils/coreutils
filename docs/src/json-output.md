@@ -10,6 +10,15 @@ option that adds or removes a column adds or removes a key. Unlike the text,
 sizes are exact byte counts. The JSON is indented on a terminal and on one
 line otherwise.
 
+## `date`
+
+An object with the date split in fields, or an array of them with `-f`.
+
+```
+$ TZ=Europe/Paris date -d '2024-07-14 08:15' --output-format=json
+{"year":2024,"month":"Jul","month_num":7,"day":14,"weekday":"Sun","weekday_num":7,"hour":8,"hour_24":8,"minute":15,"second":0,"period":"AM","timezone":"CEST","utc_offset":"+0200","day_of_year":196,"week_of_year":28,"iso":"2024-07-14T08:15:00+02:00","epoch":1720937700,"epoch_utc":1720937700,"timezone_aware":true}
+```
+
 ## `df`
 
 An array with one object per row, the `--total` row included, with one key
