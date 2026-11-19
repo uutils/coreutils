@@ -42,3 +42,14 @@ printed) and `epoch`.
 $ ls -l --output-format=json
 [{"filename":"notes.txt","flags":"-rw-r--r--","links":1,"owner":"alice","group":"staff","size":42,"date":"Nov 19 18:27","epoch":1795109278}]
 ```
+
+## `wc`
+
+An array with one object per line, the total included (named `"total"`, not
+translated): `filename`, `lines`, `words`, `characters` (`-m`), `bytes` and
+`max_line_length`.
+
+```
+$ wc --output-format=json notes.txt
+[{"filename":"notes.txt","lines":3,"words":12,"bytes":61}]
+```
