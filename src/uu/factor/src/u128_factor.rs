@@ -16,6 +16,7 @@
 //! primality is decided by the Baillie-PSW test instead. No composite number
 //! passing it is known.
 
+use crate::rho::MontgomeryArithmetic;
 use crate::u64_factor::{self, Factors, SMALL_PRIMES};
 
 /// A `u128` has at most 26 distinct prime factors: the product of the first
@@ -166,12 +167,6 @@ impl Montgomery {
         }
     }
 
-    /// The Montgomery form of `a * b`, for `a` and `b` in Montgomery form.
-    #[inline]
-    fn mul(&self, a: u128, b: u128) -> u128 {
-        self.reduce(mul_wide(a, b))
-    }
-
     #[inline]
     fn add(&self, a: u128, b: u128) -> u128 {
         let (sum, carry) = a.overflowing_add(b);
@@ -213,39 +208,11 @@ impl Montgomery {
         }
     }
 
-    fn pow(&self, base: u128, mut exponent: u128) -> u128 {
-        let mut result = self.one;
-        let mut square = base;
-        while exponent > 0 {
-            if exponent & 1 == 1 {
-                result = self.mul(result, square);
-            }
-            square = self.mul(square, square);
-            exponent >>= 1;
-        }
-        result
-    }
-
     /// The Baillie-PSW test: a Miller-Rabin test to base 2 followed by a
     /// strong Lucas test.
     fn is_prime(&self) -> bool {
-        self.is_strong_probable_prime_base_2() && self.is_strong_lucas_probable_prime()
-    }
-
-    fn is_strong_probable_prime_base_2(&self) -> bool {
-        let shift = (self.n - 1).trailing_zeros();
-        let minus_one = self.n - self.one;
-        let mut x = self.pow(self.add(self.one, self.one), (self.n - 1) >> shift);
-        if x == self.one || x == minus_one {
-            return true;
-        }
-        for _ in 1..shift {
-            x = self.mul(x, x);
-            if x == minus_one {
-                return true;
-            }
-        }
-        false
+        self.is_strong_probable_prime(self.add(self.one, self.one))
+            && self.is_strong_lucas_probable_prime()
     }
 
     /// The strong Lucas probable prime test, with Selfridge's choice of
@@ -315,74 +282,34 @@ impl Montgomery {
         }
         false
     }
+}
 
-    /// A proper divisor of the composite `n`, found with Brent's variant of
-    /// Pollard's rho. See `u64_factor::Montgomery::find_divisor`.
-    fn find_divisor(&self) -> u128 {
-        const BATCH: u64 = 256;
+impl MontgomeryArithmetic for Montgomery {
+    type Word = u128;
+    const BATCH: u64 = 256;
 
-        let n = self.n;
-        if let Some(divisor) = fermat_divisor(n) {
-            return divisor;
-        }
+    #[inline]
+    fn modulus(&self) -> u128 {
+        self.n
+    }
 
-        let mut increment: u128 = 0;
-        loop {
-            increment += 1;
-            // `x^2 + increment` stays below `n * 2^128`: its high half is at
-            // most `n - 2` before the carry.
-            let step = |x: u128| {
-                let (low, high) = mul_wide(x, x);
-                let (low, carry) = low.overflowing_add(increment);
-                self.reduce((low, high + u128::from(carry)))
-            };
+    #[inline]
+    fn one(&self) -> u128 {
+        self.one
+    }
 
-            let mut y = 2;
-            let mut x;
-            let mut batch_start;
-            let mut product = self.one;
-            let mut divisor;
-            let mut round = 1;
-            'search: loop {
-                x = y;
-                for _ in 0..round {
-                    y = step(y);
-                }
-                let mut done = 0;
-                loop {
-                    batch_start = y;
-                    let batch = BATCH.min(round - done);
-                    for _ in 0..batch {
-                        y = step(y);
-                        product = self.mul(product, x.abs_diff(y));
-                    }
-                    divisor = gcd(product, n);
-                    if divisor != 1 {
-                        break 'search;
-                    }
-                    done += batch;
-                    if done >= round {
-                        break;
-                    }
-                }
-                round *= 2;
-            }
+    #[inline]
+    fn mul(&self, a: u128, b: u128) -> u128 {
+        self.reduce(mul_wide(a, b))
+    }
 
-            if divisor == n {
-                // Several factors showed up in the same batch: replay it one
-                // step at a time.
-                loop {
-                    batch_start = step(batch_start);
-                    divisor = gcd(x.abs_diff(batch_start), n);
-                    if divisor != 1 {
-                        break;
-                    }
-                }
-            }
-            if divisor != n {
-                return divisor;
-            }
-        }
+    /// `x^2 + increment` stays below `n * 2^128`: its high half is at most
+    /// `n - 2` before the carry.
+    #[inline]
+    fn square_add(&self, x: u128, increment: u128) -> u128 {
+        let (low, high) = mul_wide(x, x);
+        let (low, carry) = low.overflowing_add(increment);
+        self.reduce((low, high + u128::from(carry)))
     }
 }
 
@@ -408,43 +335,10 @@ fn jacobi(mut a: u128, mut n: u128) -> i32 {
     if n == 1 { sign } else { 0 }
 }
 
-/// Fermat's method, for a few steps only. See `u64_factor::fermat_divisor`.
-fn fermat_divisor(n: u128) -> Option<u128> {
-    const STEPS: u128 = 4;
-
-    let root = n.isqrt();
-    if root * root == n {
-        return Some(root);
-    }
-    (root + 1..=root + STEPS).find_map(|a| {
-        // `a^2` does not fit when `n` is close to `u128::MAX`.
-        let square = a.checked_mul(a)? - n;
-        let b = square.isqrt();
-        (b * b == square).then(|| a - b)
-    })
-}
-
-/// The greatest common divisor of `a` and the odd number `b`.
-fn gcd(mut a: u128, mut b: u128) -> u128 {
-    if a == 0 {
-        return b;
-    }
-    a >>= a.trailing_zeros();
-    loop {
-        if a > b {
-            std::mem::swap(&mut a, &mut b);
-        }
-        b -= a;
-        if b == 0 {
-            return a;
-        }
-        b >>= b.trailing_zeros();
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Montgomery, U128Factors, factorize, fermat_divisor, gcd, jacobi, mul_wide};
+    use super::{Montgomery, U128Factors, factorize, jacobi, mul_wide};
+    use crate::rho::MontgomeryArithmetic;
     use num_bigint::BigUint;
     use num_prime::nt_funcs::{factorize128, is_prime};
     use num_prime::{Primality, PrimalityTestConfig};
@@ -721,25 +615,5 @@ mod tests {
             assert_matches_reference(p * q * r);
             assert_factors_multiply_back(6 * 4099 * p * q * r);
         }
-    }
-
-    #[test]
-    fn fermat_finds_close_factors_only() {
-        let p = next_prime(1 << 63);
-        let q = next_prime(p + 1);
-        assert_eq!(fermat_divisor(p * p), Some(p));
-        assert_eq!(fermat_divisor(p * q), Some(p));
-        // 2^128 - 1 = (2^64 - 1) * (2^64 + 1), with `a^2` past `u128::MAX`.
-        assert_eq!(fermat_divisor(u128::MAX), None);
-        assert_eq!(fermat_divisor(4099 * p), None);
-    }
-
-    #[test]
-    fn gcd_with_an_odd_number() {
-        assert_eq!(gcd(0, 9), 9);
-        assert_eq!(gcd(12, 9), 3);
-        assert_eq!(gcd(1 << 100, 9), 1);
-        let p = (1 << 64) + 13;
-        assert_eq!(gcd(p * 6, p * 35), p);
     }
 }

@@ -20,6 +20,7 @@ use uucore::error::{FromIo, UResult, USimpleError, set_exit_code, strip_errno};
 use uucore::translate;
 use uucore::{format_usage, show_error, show_if_err};
 
+mod rho;
 mod u128_factor;
 mod u64_factor;
 
