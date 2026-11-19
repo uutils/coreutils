@@ -14,7 +14,10 @@
 //! 2. a deterministic Miller-Rabin test on what is left;
 //! 3. Pollard's rho (Brent's variant) to split composites.
 //!
-//! Steps 2 and 3 work in Montgomery form, see [`Montgomery`].
+//! Steps 2 and 3 work in Montgomery form, see [`Montgomery`]. The code they
+//! share with [`crate::u128_factor`] is in [`crate::rho`].
+
+use crate::rho::MontgomeryArithmetic;
 
 /// The prime factorization of a number, sorted by increasing prime.
 ///
@@ -258,27 +261,8 @@ impl Montgomery {
         }
     }
 
-    /// The Montgomery form of `a * b`, for `a` and `b` in Montgomery form.
-    #[inline]
-    fn mul(&self, a: u64, b: u64) -> u64 {
-        self.reduce(u128::from(a) * u128::from(b))
-    }
-
     fn to_montgomery(&self, a: u64) -> u64 {
         self.mul(a % self.n, self.r_squared)
-    }
-
-    fn pow(&self, base: u64, mut exponent: u64) -> u64 {
-        let mut result = self.one;
-        let mut square = base;
-        while exponent > 0 {
-            if exponent & 1 == 1 {
-                result = self.mul(result, square);
-            }
-            square = self.mul(square, square);
-            exponent >>= 1;
-        }
-        result
     }
 
     /// Deterministic Miller-Rabin: the base sets below are proven to leave no
@@ -297,153 +281,43 @@ impl Montgomery {
             BASES_64
         };
 
-        let shift = (self.n - 1).trailing_zeros();
-        let odd_part = (self.n - 1) >> shift;
-        let minus_one = self.n - self.one;
-        bases
-            .iter()
-            .all(|&base| self.is_strong_probable_prime(base, odd_part, shift, minus_one))
-    }
-
-    /// Whether `n` passes the Miller-Rabin test for `base`, where
-    /// `n - 1 = odd_part * 2^shift`.
-    fn is_strong_probable_prime(
-        &self,
-        base: u64,
-        odd_part: u64,
-        shift: u32,
-        minus_one: u64,
-    ) -> bool {
-        let base = self.to_montgomery(base);
-        if base == 0 {
+        bases.iter().all(|&base| {
+            let base = self.to_montgomery(base);
             // A multiple of `n` says nothing about it.
-            return true;
-        }
-        let mut x = self.pow(base, odd_part);
-        if x == self.one || x == minus_one {
-            return true;
-        }
-        for _ in 1..shift {
-            x = self.mul(x, x);
-            if x == minus_one {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// A proper divisor of the composite `n`, found with Brent's variant of
-    /// Pollard's rho.
-    fn find_divisor(&self) -> u64 {
-        // Differences are multiplied together and their GCD with `n` is taken
-        // once per batch rather than once per step.
-        const BATCH: u64 = 128;
-
-        let n = self.n;
-        if let Some(divisor) = fermat_divisor(n) {
-            return divisor;
-        }
-
-        let mut increment: u128 = 0;
-        loop {
-            // A sequence can cycle without exposing a factor; another
-            // polynomial `x^2 + increment` then gives a different sequence.
-            increment += 1;
-            // The increment is added before reducing, which is one modular
-            // addition less per step; `x^2 + increment` stays below `n * 2^64`.
-            let step = |x: u64| self.reduce(u128::from(x) * u128::from(x) + increment);
-
-            let mut y = 2;
-            let mut x;
-            let mut batch_start;
-            let mut product = self.one;
-            let mut divisor;
-            let mut round = 1;
-            'search: loop {
-                x = y;
-                for _ in 0..round {
-                    y = step(y);
-                }
-                let mut done = 0;
-                loop {
-                    batch_start = y;
-                    let batch = BATCH.min(round - done);
-                    for _ in 0..batch {
-                        y = step(y);
-                        product = self.mul(product, x.abs_diff(y));
-                    }
-                    divisor = gcd(product, n);
-                    if divisor != 1 {
-                        break 'search;
-                    }
-                    done += batch;
-                    if done >= round {
-                        break;
-                    }
-                }
-                round *= 2;
-            }
-
-            if divisor == n {
-                // Several factors showed up in the same batch: replay it one
-                // step at a time.
-                loop {
-                    batch_start = step(batch_start);
-                    divisor = gcd(x.abs_diff(batch_start), n);
-                    if divisor != 1 {
-                        break;
-                    }
-                }
-            }
-            if divisor != n {
-                return divisor;
-            }
-        }
+            base == 0 || self.is_strong_probable_prime(base)
+        })
     }
 }
 
-/// Fermat's method, for a few steps only: look for `a` with `a^2 - n` a
-/// square `b^2`, so that `n = (a - b) * (a + b)`.
-///
-/// This finds the factors of an odd composite `n` when they are close to its
-/// square root, squares of primes included. Those are the factors Pollard's
-/// rho takes the longest to find.
-fn fermat_divisor(n: u64) -> Option<u64> {
-    const STEPS: u64 = 4;
+impl MontgomeryArithmetic for Montgomery {
+    type Word = u64;
+    const BATCH: u64 = 128;
 
-    let root = n.isqrt();
-    if root * root == n {
-        return Some(root);
+    #[inline]
+    fn modulus(&self) -> u64 {
+        self.n
     }
-    (root + 1..=root + STEPS).find_map(|a| {
-        // `a^2` can exceed `u64::MAX` when `n` is close to it.
-        let square = u128::from(a) * u128::from(a) - u128::from(n);
-        let b = (square as u64).isqrt();
-        (u128::from(b) * u128::from(b) == square).then(|| a - b)
-    })
-}
 
-/// The greatest common divisor of `a` and the odd number `b`.
-fn gcd(mut a: u64, mut b: u64) -> u64 {
-    if a == 0 {
-        return b;
+    #[inline]
+    fn one(&self) -> u64 {
+        self.one
     }
-    a >>= a.trailing_zeros();
-    loop {
-        if a > b {
-            std::mem::swap(&mut a, &mut b);
-        }
-        b -= a;
-        if b == 0 {
-            return a;
-        }
-        b >>= b.trailing_zeros();
+
+    #[inline]
+    fn mul(&self, a: u64, b: u64) -> u64 {
+        self.reduce(u128::from(a) * u128::from(b))
+    }
+
+    /// `x^2 + increment` stays below `n * 2^64`.
+    #[inline]
+    fn square_add(&self, x: u64, increment: u64) -> u64 {
+        self.reduce(u128::from(x) * u128::from(x) + u128::from(increment))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Montgomery, SMALL_PRIMES, U64Factors, factorize, fermat_divisor, gcd};
+    use super::{Montgomery, SMALL_PRIMES, U64Factors, factorize};
     use num_prime::nt_funcs::{factorize64, is_prime64};
 
     fn pairs(factors: &U64Factors) -> Vec<(u64, usize)> {
@@ -611,27 +485,5 @@ mod tests {
             };
             assert_eq!(pairs(&factorize(p * q)), expected, "factors of {p} * {q}");
         }
-    }
-
-    #[test]
-    fn fermat_finds_close_factors_only() {
-        assert_eq!(fermat_divisor(4099 * 4099), Some(4099));
-        assert_eq!(fermat_divisor(4099 * 4111), Some(4099));
-        assert_eq!(
-            fermat_divisor(4_294_967_279 * 4_294_967_291),
-            Some(4_294_967_279)
-        );
-        // 2^64 - 1 = (2^32 - 1) * (2^32 + 1), with `a^2` past `u64::MAX`.
-        assert_eq!(fermat_divisor(u64::MAX), Some(u64::from(u32::MAX)));
-        assert_eq!(fermat_divisor(4099 * 1_000_003), None);
-    }
-
-    #[test]
-    fn gcd_with_an_odd_number() {
-        assert_eq!(gcd(0, 9), 9);
-        assert_eq!(gcd(12, 9), 3);
-        assert_eq!(gcd(9, 9), 9);
-        assert_eq!(gcd(1 << 40, 9), 1);
-        assert_eq!(gcd(3 * 5 * 7, 5 * 7 * 11), 35);
     }
 }
