@@ -2682,3 +2682,31 @@ fn test_env0_from_hyphen_value_not_split() {
         .succeeds()
         .stdout_is("A=1\n");
 }
+
+#[cfg(feature = "json")]
+#[rstest]
+// One variable per case: the order of the environment depends on the libc.
+#[case::json(
+    &["--output-format=json", "-i", "PAIR=k=v"],
+    "[{\"name\":\"PAIR\",\"value\":\"k=v\"}]\n"
+)]
+#[case::json_empty_value(
+    &["--output-format=json", "-i", "BLANK="],
+    "[{\"name\":\"BLANK\",\"value\":\"\"}]\n"
+)]
+#[case::text_last(&["--output-format=json", "--output-format=text", "-i", "LONE=1"], "LONE=1\n")]
+fn test_env_json(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_env_json_after_assignment() {
+    // After a NAME=VALUE, an argument with `=` is one more assignment, not an option.
+    let result = new_ucmd!()
+        .args(&["-i", "LONE=1", "--output-format=json"])
+        .succeeds();
+    let mut lines: Vec<&str> = result.stdout_str().lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["--output-format=json", "LONE=1"]);
+}
