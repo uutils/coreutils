@@ -105,3 +105,13 @@ translated): `filename`, `lines`, `words`, `characters` (`-m`), `bytes` and
 $ wc --output-format=json notes.txt
 [{"filename":"notes.txt","lines":3,"words":12,"bytes":61}]
 ```
+
+## `who`
+
+An array with one object per line, with its columns: `user`,
+`writeable_tty`, `tty`, `time`, `idle`, `pid` and `comment`.
+
+```
+$ who --output-format=json
+[{"user":"alice","tty":"tty2","time":"2026-11-12 17:24","comment":"(:0)"}]
+```
