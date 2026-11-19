@@ -32,7 +32,7 @@ $ du -s src --output-format=json
 [{"size":118784,"name":"src"}]
 ```
 
-## `env`
+## `env` and `printenv`
 
 An array with one `{"name", "value"}` object per variable.
 
