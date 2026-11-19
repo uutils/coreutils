@@ -274,15 +274,56 @@ impl ChownExecutor {
         Ok(())
     }
 
+    /// The message key and target shown with -v when `path` cannot be read.
+    fn target_spec(&self) -> (&'static str, String) {
+        const OWNERSHIP_FAILED: &str = "perms-ownership-change-failed-unknown";
+        const GROUP_FAILED: &str = "perms-group-change-failed-unknown";
+        if self.verbosity.groups_only {
+            let group = self.raw_owner.strip_prefix('+').unwrap_or(&self.raw_owner);
+            return (GROUP_FAILED, group.to_string());
+        }
+
+        let (user_part, group_part) = if let Some((u, g)) = self.raw_owner.split_once(':') {
+            (Some(u), Some(g))
+        } else if let Some((u, g)) = self.raw_owner.split_once('.') {
+            (Some(u), Some(g))
+        } else {
+            (Some(self.raw_owner.as_str()), None)
+        };
+
+        let user = user_part
+            .filter(|u| !u.is_empty())
+            .map(|u| u.strip_prefix('+').unwrap_or(u).to_string());
+
+        let group = if let Some(g) = group_part {
+            if g.is_empty() {
+                self.dest_gid
+                    .map(|gid| entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()))
+            } else {
+                Some(g.strip_prefix('+').unwrap_or(g).to_string())
+            }
+        } else {
+            None
+        };
+
+        match (user, group) {
+            (Some(u), Some(g)) => (OWNERSHIP_FAILED, format!("{u}:{g}")),
+            (Some(u), None) => (OWNERSHIP_FAILED, u),
+            (None, Some(g)) => (GROUP_FAILED, g),
+            (None, None) => (OWNERSHIP_FAILED, self.raw_owner.clone()),
+        }
+    }
+
     #[allow(clippy::cognitive_complexity)]
     fn traverse<P: AsRef<Path>>(&self, root: P) -> i32 {
         let path = root.as_ref();
         let Some(meta) = self.obtain_meta(path, self.dereference) else {
             if self.verbosity.level == VerbosityLevel::Verbose {
+                let (key, target) = self.target_spec();
                 self.write_verbose_line(&translate_text!(
-                    "perms-ownership-change-failed-unknown",
+                    key,
                     "file" => path.quote(),
-                    "to" => self.raw_owner.as_str()
+                    "to" => target
                 ));
             }
             return 1;
