@@ -25,10 +25,13 @@ pub fn output_format_arg(help: String) -> Arg {
         .help(help)
 }
 
-/// Whether `--output-format=json` was given.
+/// Whether `--output-format=json` was given; false when the command does
+/// not define the option, as code shared between utilities may ask.
 pub fn is_json(matches: &ArgMatches) -> bool {
     matches
-        .get_one::<String>(OUTPUT_FORMAT)
+        .try_get_one::<String>(OUTPUT_FORMAT)
+        .ok()
+        .flatten()
         .is_some_and(|format| format == "json")
 }
 

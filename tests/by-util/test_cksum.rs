@@ -4354,3 +4354,49 @@ fn test_terminal_output_quotes_names() {
             .stdout_only(expected);
     }
 }
+
+#[cfg(feature = "json")]
+#[rstest]
+#[case::crc("crc")]
+#[case::sysv("sysv")]
+fn test_json_legacy_sum(#[case] algorithm: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("pebble", &"granite ".repeat(300));
+    let text = scene
+        .ucmd()
+        .args(&["-a", algorithm, "pebble"])
+        .succeeds()
+        .stdout_move_str();
+    let (checksum, blocks) = text.split_once(' ').unwrap();
+    let blocks = blocks.split_whitespace().next().unwrap();
+    scene
+        .ucmd()
+        .args(&["-a", algorithm, "--output-format=json", "pebble"])
+        .succeeds()
+        .stdout_only(format!(
+            "[{{\"filename\":\"pebble\",\"checksum\":{checksum},\"blocks\":{blocks}}}]\n"
+        ));
+}
+
+#[cfg(feature = "json")]
+#[rstest]
+#[case::hex(&[], "\"hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"")]
+#[case::base64(&["--base64"], "\"hash\":\"n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=\"")]
+fn test_json_digest(#[case] args: &[&str], #[case] hash: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("word", "test");
+    ucmd.args(&["-a", "sha256", "--output-format=json", "word", "missing"])
+        .args(args)
+        .fails_with_code(1)
+        .stdout_is(format!("[{{\"filename\":\"word\",{hash}}}]\n"))
+        .stderr_contains("missing");
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json_conflicts_with_raw() {
+    new_ucmd!()
+        .args(&["-a", "sha256", "--raw", "--output-format=json"])
+        .fails_with_code(1)
+        .stderr_contains("cannot be used with");
+}
