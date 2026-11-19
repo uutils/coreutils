@@ -426,6 +426,7 @@ json = [
   "df?/json",
   "dir?/json",
   "du?/json",
+  "env?/json",
   "ls?/json",
   "stat?/json",
   "uname?/json",
