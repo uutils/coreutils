@@ -433,6 +433,7 @@ json = [
   "printenv?/json",
   "stat?/json",
   "uname?/json",
+  "uptime?/json",
   "vdir?/json",
   "wc?/json",
   "who?/json",
