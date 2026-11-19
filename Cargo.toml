@@ -427,6 +427,7 @@ json = [
   "dir?/json",
   "du?/json",
   "ls?/json",
+  "stat?/json",
   "vdir?/json",
   "wc?/json",
 ]
