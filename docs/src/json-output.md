@@ -43,6 +43,18 @@ $ ls -l --output-format=json
 [{"filename":"notes.txt","flags":"-rw-r--r--","links":1,"owner":"alice","group":"staff","size":42,"date":"Nov 19 18:27","epoch":1795109278}]
 ```
 
+## `stat`
+
+An array with one object per file, with the fields of the default output:
+`file`, `link_to`, `size`, `blocks`, `io_blocks`, `type`, `device`, `inode`,
+`links`, `access`, `flags`, `uid`, `user`, `gid`, `group`, and the access,
+modify, change and birth times, as printed and as `*_epoch`.
+
+```
+$ stat /etc/hostname --output-format=json
+[{"file":"/etc/hostname","size":6,"blocks":8,"io_blocks":4096,"type":"regular file","device":"8,2","inode":262259,"links":1,"access":"0644","flags":"-rw-r--r--","uid":0,"user":"root","gid":0,"group":"root","access_time":"2026-11-17 14:49:54.232433928 +0100","access_time_epoch":1794923394,...}]
+```
+
 ## `wc`
 
 An array with one object per line, the total included (named `"total"`, not
