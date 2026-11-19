@@ -10,6 +10,16 @@ option that adds or removes a column adds or removes a key. Unlike the text,
 sizes are exact byte counts. The JSON is indented on a terminal and on one
 line otherwise.
 
+## `cksum`
+
+An array with one object per file: `filename` and `hash`, or for the CRC,
+BSD and SysV sums, `filename`, `checksum` and `blocks`.
+
+```
+$ cksum -a sha256 --untagged notes.txt --output-format=json
+[{"filename":"notes.txt","hash":"8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"}]
+```
+
 ## `date`
 
 An object with the date split in fields, or an array of them with `-f`.
