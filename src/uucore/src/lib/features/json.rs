@@ -39,6 +39,17 @@ pub fn print_json(value: &Value) -> io::Result<()> {
     writeln!(stdout, "{json}")
 }
 
+/// Environment variables as a JSON array of `{"name", "value"}` records, the
+/// shape of jc's parser for both `env` and `printenv`.
+pub fn env_records<'a>(variables: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>)>) -> Value {
+    variables
+        .into_iter()
+        .map(|(name, value)| {
+            Value::object([("name", Value::from(name)), ("value", Value::from(value))])
+        })
+        .collect()
+}
+
 /// Prints a JSON array one element at a time, so that a long listing is not
 /// held in memory.
 pub struct ArrayPrinter {
@@ -295,7 +306,7 @@ impl<K: Into<Cow<'static, str>>, V: Into<Value>> FromIterator<(K, V)> for Map {
 
 #[cfg(test)]
 mod tests {
-    use super::Value;
+    use super::{Value, env_records};
 
     #[test]
     fn test_render() {
@@ -313,6 +324,15 @@ mod tests {
         assert_eq!(
             Value::from(vec![Value::object([("a", Value::from(true))])]).render(Some(0)),
             "[\n  {\n    \"a\": true\n  }\n]"
+        );
+    }
+
+    #[test]
+    fn test_env_records() {
+        let records = env_records([("A".into(), "1".into()), ("B".into(), "".into())]);
+        assert_eq!(
+            records.render(None),
+            r#"[{"name":"A","value":"1"},{"name":"B","value":""}]"#
         );
     }
 }

@@ -32,6 +32,15 @@ $ du -s src --output-format=json
 [{"size":118784,"name":"src"}]
 ```
 
+## `env`
+
+An array with one `{"name", "value"}` object per variable.
+
+```
+$ env --output-format=json -i LANG=C
+[{"name":"LANG","value":"C"}]
+```
+
 ## `ls`
 
 An array with one object per listed entry: `filename`, plus, for a long
