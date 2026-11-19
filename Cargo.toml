@@ -423,6 +423,7 @@ expensive_tests = []
 #
 # Enable with: `cargo build --release --features json`
 json = [
+  "date?/json",
   "df?/json",
   "dir?/json",
   "du?/json",
