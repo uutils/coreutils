@@ -95,6 +95,7 @@ cfg_aliases = { workspace = true }
 fluent-syntax = { workspace = true }
 
 [dev-dependencies]
+rstest = { workspace = true }
 tempfile = { workspace = true }
 temp-env = { workspace = true }
 
@@ -127,6 +128,7 @@ libc = { workspace = true }
 nix = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libloading = { workspace = true, optional = true }
 procfs = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
@@ -249,7 +251,8 @@ sum = [
   "data-encoding",
   "zeroed-alloc",
 ]
-systemd_logind = ["utmpx", "libc"]
+systemd_logind = ["utmpx", "libc", "dep:libloading"]
+systemd_logind_test = []
 update-control = ["parser"]
 utf8 = []
 utmpx = ["time", "time/macros", "libc", "dns-lookup"]
