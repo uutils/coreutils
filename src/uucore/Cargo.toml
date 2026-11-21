@@ -91,6 +91,7 @@ thiserror = { workspace = true }
 cfg_aliases = { workspace = true }
 
 [dev-dependencies]
+rstest = { workspace = true }
 tempfile = { workspace = true }
 temp-env = { workspace = true }
 
