@@ -16,7 +16,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 /// ANSI CSI (Control Sequence Introducer)
 const ANSI_CSI: &str = "\x1b[";
 const ANSI_SGR_END: &str = "m";
-const ANSI_RESET: &str = "\x1b[0m";
+pub(super) const ANSI_RESET: &str = "\x1b[0m";
 const ANSI_CLEAR_EOL: &str = "\x1b[K";
 const EMPTY_STYLE: &str = "\x1b[m";
 

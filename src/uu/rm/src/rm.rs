@@ -3,12 +3,12 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (path) eacces inacc rm-r4 unlinkat fstatat rootlink
+// spell-checker:ignore (path) eacces inacc rm-r4 unlinkat fstatat rootlink uerror
 
 #![cfg(any(unix, windows, target_os = "wasi"))]
 
 use clap::builder::{PossibleValue, ValueParser};
-use clap::{Arg, ArgAction, Command, parser::ValueSource};
+use clap::{Arg, ArgAction, Command};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
@@ -23,6 +23,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError, strip_errno};
+use uucore::parser::gnu::{Event, Occurrence, OptionSpec, ParseError, Parser, Policy, Schema};
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
 use uucore::quoting_style::{QuotingStyle, locale_aware_escape_name};
 use uucore::translate;
@@ -34,25 +35,41 @@ use platform::{safe_remove_dir_recursive, safe_remove_empty_dir, safe_remove_fil
 
 #[derive(Debug, thiserror::Error)]
 enum RmError {
-    #[error("{}", translate!("rm-error-missing-operand", "util_name" => uucore::execution_phrase()))]
-    MissingOperand,
-    #[error("{}", translate!("rm-error-cannot-remove-no-such-file", "file" => _0.quote()))]
+    #[error("{}", translate!("rm-error-missing-operand", "util_name" => *_0))]
+    MissingOperand(&'static str),
+    #[error("{}", translate!("rm-error-cannot-remove-no-such-file", "file" => QuotedPath(_0)))]
     CannotRemoveNoSuchFile(OsString),
-    #[error("{}", translate!("rm-error-cannot-remove-permission-denied", "file" => _0.quote()))]
+    #[error("{}", translate!("rm-error-cannot-remove-permission-denied", "file" => QuotedPath(_0)))]
     CannotRemovePermissionDenied(OsString),
-    #[error("{}", translate!("rm-error-cannot-remove-is-directory", "file" => _0.quote()))]
+    #[error("{}", translate!("rm-error-cannot-remove-is-directory", "file" => QuotedPath(_0)))]
     CannotRemoveIsDirectory(OsString),
     #[error("{}", translate!("rm-error-dangerous-recursive-operation"))]
     DangerousRecursiveOperation,
     #[error("{}", translate!("rm-error-use-no-preserve-root"))]
     UseNoPreserveRoot,
-    #[error("{}", translate!("rm-error-refusing-to-remove-directory", "path" => _0.quote()))]
+    #[error("{}", translate!("rm-error-refusing-to-remove-directory", "path" => QuotedPath(_0)))]
     RefusingToRemoveDirectory(OsString),
     #[error("{}", translate!("rm-error-may-not-abbreviate-no-preserve-root"))]
     MayNotAbbreviateNoPreserveRoot,
 }
 
 impl UError for RmError {}
+
+// Keep undecodable names unambiguous in prompts, errors and verbose output.
+// Use octal shell escapes in the C locale, never raw terminal control bytes.
+struct QuotedPath<'a>(&'a OsStr);
+
+impl std::fmt::Display for QuotedPath<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.to_str().is_none() && uucore::parser::gnu::plain_diagnostics() {
+            f.write_str(&uucore::quoting_style::locale_aware_shell_escape_always(
+                self.0,
+            ))
+        } else {
+            self.0.quote().fmt(f)
+        }
+    }
+}
 
 /// Write one verbose line to standard output, turning a write failure
 /// (e.g. a full device or a closed pipe) into an error instead of
@@ -72,7 +89,7 @@ fn verbose_removed_file(path: &Path, options: &Options) -> UResult<()> {
     if options.verbose {
         write_verbose_line(&translate!(
             "rm-verbose-removed",
-            "file" => uucore::fs::normalize_path(path).quote()
+            "file" => QuotedPath(uucore::fs::normalize_path(path).as_os_str())
         ))?;
     }
     Ok(())
@@ -83,7 +100,7 @@ fn verbose_removed_directory(path: &Path, options: &Options) -> UResult<()> {
     if options.verbose {
         write_verbose_line(&translate!(
             "rm-verbose-removed-directory",
-            "file" => uucore::fs::normalize_path(path).quote()
+            "file" => QuotedPath(uucore::fs::normalize_path(path).as_os_str())
         ))?;
     }
     Ok(())
@@ -105,7 +122,9 @@ fn report_verbose_write_error(result: UResult<()>) {
 
 /// Helper function to show error with context and return error status
 fn show_removal_error(error: io::Error, path: &Path) -> bool {
-    let e = error.map_err_context(|| translate!("rm-error-cannot-remove", "file" => path.quote()));
+    let e = error.map_err_context(
+        || translate!("rm-error-cannot-remove", "file" => QuotedPath(path.as_os_str())),
+    );
     show_error!("{e}");
     true
 }
@@ -114,7 +133,7 @@ fn show_removal_error(error: io::Error, path: &Path) -> bool {
 fn show_permission_denied_error(path: &Path) -> bool {
     show_error!(
         "{}",
-        translate!("rm-error-cannot-remove-permission-denied", "file" =>  path.quote())
+        translate!("rm-error-cannot-remove-permission-denied", "file" =>  QuotedPath(path.as_os_str()))
     );
 
     true
@@ -226,95 +245,226 @@ impl Default for Options {
     }
 }
 
-static OPT_DIR: &str = "dir";
-static OPT_INTERACTIVE: &str = "interactive";
-static OPT_FORCE: &str = "force";
-static OPT_NO_PRESERVE_ROOT: &str = "no-preserve-root";
-static OPT_ONE_FILE_SYSTEM: &str = "one-file-system";
-static OPT_PRESERVE_ROOT: &str = "preserve-root";
-static OPT_PROMPT_ALWAYS: &str = "prompt-always";
-static OPT_PROMPT_ONCE: &str = "prompt-once";
-static OPT_RECURSIVE: &str = "recursive";
-static OPT_VERBOSE: &str = "verbose";
-static OPT_PROGRESS: &str = "progress";
-static PRESUME_INPUT_TTY: &str = "-presume-input-tty";
+const OPT_DIR: &str = "dir";
+const OPT_INTERACTIVE: &str = "interactive";
+const OPT_FORCE: &str = "force";
+const OPT_NO_PRESERVE_ROOT: &str = "no-preserve-root";
+const OPT_ONE_FILE_SYSTEM: &str = "one-file-system";
+const OPT_PRESERVE_ROOT: &str = "preserve-root";
+const OPT_PROMPT_ALWAYS: &str = "prompt-always";
+const OPT_PROMPT_ONCE: &str = "prompt-once";
+const OPT_RECURSIVE: &str = "recursive";
+const OPT_VERBOSE: &str = "verbose";
+const OPT_PROGRESS: &str = "progress";
+const PRESUME_INPUT_TTY: &str = "-presume-input-tty";
 
-static ARG_FILES: &str = "files";
+const ARG_FILES: &str = "files";
+
+// The schema owns spellings, arity, and lazy presentation metadata for both
+// execution and the public Clap interface used by documentation and completions.
+static OPTIONS: Schema = Schema::new(&[
+    OptionSpec::flag(OPT_FORCE, &['f'], &[OPT_FORCE], "rm-help-force"),
+    OptionSpec::flag(OPT_PROMPT_ALWAYS, &['i'], &[], "rm-help-prompt-always"),
+    OptionSpec::flag(OPT_PROMPT_ONCE, &['I'], &[], "rm-help-prompt-once"),
+    OptionSpec::optional(
+        OPT_INTERACTIVE,
+        &[],
+        &[OPT_INTERACTIVE],
+        "rm-help-interactive",
+        "always",
+        "WHEN",
+    ),
+    OptionSpec::flag(
+        OPT_ONE_FILE_SYSTEM,
+        &[],
+        &[OPT_ONE_FILE_SYSTEM],
+        "rm-help-one-file-system",
+    ),
+    OptionSpec::flag(
+        OPT_NO_PRESERVE_ROOT,
+        &[],
+        &[OPT_NO_PRESERVE_ROOT],
+        "rm-help-no-preserve-root",
+    ),
+    OptionSpec::optional(
+        OPT_PRESERVE_ROOT,
+        &[],
+        &[OPT_PRESERVE_ROOT],
+        "rm-help-preserve-root",
+        "",
+        "all",
+    )
+    .no_default_missing(),
+    // The extra dash is part of the name. A two-dash alias would make
+    // --pres ambiguous and allow --presu to change prompting.
+    OptionSpec::flag(PRESUME_INPUT_TTY, &[], &[PRESUME_INPUT_TTY], "").hidden(),
+    OptionSpec::flag(
+        OPT_RECURSIVE,
+        &['r', 'R'],
+        &[OPT_RECURSIVE],
+        "rm-help-recursive",
+    )
+    .visible_aliases(),
+    OptionSpec::flag(OPT_DIR, &['d'], &[OPT_DIR], "rm-help-dir"),
+    OptionSpec::flag(OPT_VERBOSE, &['v'], &[OPT_VERBOSE], "rm-help-verbose"),
+    OptionSpec::flag(OPT_PROGRESS, &['g'], &[OPT_PROGRESS], "rm-help-progress"),
+    OptionSpec::flag("help", &['h'], &["help"], "").help_literal("Print help"),
+    OptionSpec::flag("version", &['V'], &["version"], "").help_literal("Print version"),
+]);
+
+const INTERACTIVE_VALUES: &[(InteractiveMode, &[&str])] = &[
+    (InteractiveMode::Always, &["always", "yes"]),
+    (InteractiveMode::Once, &["once"]),
+    (InteractiveMode::Never, &["never", "no", "none"]),
+];
+
+impl Options {
+    /// Apply one occurrence in command-line order, including within a cluster.
+    fn apply(&mut self, occurrence: &Occurrence) -> UResult<()> {
+        match occurrence.id {
+            OPT_FORCE => {
+                self.force = true;
+                self.interactive = InteractiveMode::Never;
+            }
+            OPT_PROMPT_ALWAYS => {
+                self.force = false;
+                self.interactive = InteractiveMode::Always;
+            }
+            OPT_PROMPT_ONCE => {
+                self.force = false;
+                self.interactive = InteractiveMode::Once;
+            }
+            OPT_INTERACTIVE => {
+                let value = occurrence.value.as_deref().unwrap_or(OsStr::new("always"));
+                self.interactive = interactive_value(value).ok_or_else(|| {
+                    if uucore::parser::gnu::plain_diagnostics() {
+                        let groups: Vec<_> = INTERACTIVE_VALUES
+                            .iter()
+                            .rev()
+                            .map(|(_, names)| names.to_vec())
+                            .collect();
+                        return uucore::parser::gnu::plain_choice_error(occurrence, &groups);
+                    }
+                    ParseError::invalid_value(occurrence, &["always", "once", "never"]).to_uerror(1)
+                })?;
+                // GNU's 'never' changes prompting without cancelling -f.
+                if self.interactive != InteractiveMode::Never {
+                    self.force = false;
+                }
+            }
+            OPT_ONE_FILE_SYSTEM => self.one_fs = true,
+            OPT_NO_PRESERVE_ROOT => {
+                // This failsafe deliberately requires the complete spelling.
+                // Check here so --help only ignores options that follow it.
+                if occurrence.spelling.as_os_str() != OsStr::new("--no-preserve-root") {
+                    return Err(RmError::MayNotAbbreviateNoPreserveRoot.into());
+                }
+                self.preserve_root = false;
+            }
+            OPT_PRESERVE_ROOT => {
+                if occurrence
+                    .value
+                    .as_deref()
+                    .is_some_and(|value| value != "all")
+                {
+                    if uucore::parser::gnu::plain_diagnostics() {
+                        return Err(USimpleError::new(
+                            1,
+                            format!(
+                                "unrecognized --preserve-root argument: {}",
+                                occurrence.value.as_deref().unwrap_or_default().quote()
+                            ),
+                        ));
+                    }
+                    return Err(ParseError::invalid_value(occurrence, &["all"]).to_uerror(1));
+                }
+                self.preserve_root = true;
+                // Once requested, device protection survives later root-only
+                // changes, including --no-preserve-root.
+                self.preserve_root_all |= occurrence.value.is_some();
+            }
+            OPT_RECURSIVE => self.recursive = true,
+            OPT_DIR => self.dir = true,
+            OPT_VERBOSE => self.verbose = true,
+            OPT_PROGRESS => self.progress = true,
+            PRESUME_INPUT_TTY => self.__presume_input_tty = Some(true),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Accept exact values and unambiguous prefixes, counting aliases of the same
+/// behavior as one match. Raw non-UTF-8 values never become valid by replacement.
+fn interactive_value(value: &OsStr) -> Option<InteractiveMode> {
+    let value = value.to_str()?;
+    let mut matches = INTERACTIVE_VALUES
+        .iter()
+        .filter(|(_, names)| names.iter().any(|name| name.starts_with(value)));
+    let first = matches.next()?.0;
+    matches.next().is_none().then_some(first)
+}
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
-    let args: Vec<OsString> = args.collect();
-    let matches = uu_app()
-        .try_get_matches_from(args.iter())
-        .map_err(|e| handle_parse_error(e, &args))?;
-
-    let files: Vec<_> = matches
-        .get_many::<OsString>(ARG_FILES)
-        .map(|v| v.map(OsString::as_os_str).collect())
-        .unwrap_or_default();
-
-    let force_flag = matches.get_flag(OPT_FORCE);
-
-    // If -f(--force) is before any -i (or variants) we want prompts else no prompts
-    let force_prompt_never = force_flag && {
-        let force_index = matches.index_of(OPT_FORCE).unwrap_or(0);
-        let is_later = |flag: &str| {
-            matches.value_source(flag) == Some(ValueSource::CommandLine)
-                && matches.index_of(flag).unwrap_or(0) > force_index
-        };
-        // `--interactive=never` does not cancel an earlier `-f`.
-        let interactive_cancels_force = is_later(OPT_INTERACTIVE)
-            && matches
-                .get_one::<String>(OPT_INTERACTIVE)
-                .is_some_and(|mode| mode != "never");
-        !is_later(OPT_PROMPT_ALWAYS) && !is_later(OPT_PROMPT_ONCE) && !interactive_cancels_force
-    };
-
-    if files.is_empty() && !force_prompt_never {
-        // Still check by hand and not use clap.
-        // Because "rm -f" is a thing, but a later -i/-I/--interactive cancels it.
-        return Err(RmError::MissingOperand.into());
-    }
-
-    let preserve_root = !matches.get_flag(OPT_NO_PRESERVE_ROOT);
-    let preserve_root_all = matches
-        .get_one::<String>(OPT_PRESERVE_ROOT)
-        .is_some_and(|value| value == "all");
-    let recursive = matches.get_flag(OPT_RECURSIVE);
-
-    let options = Options {
-        force: force_flag,
-        interactive: {
-            if force_prompt_never {
-                InteractiveMode::Never
-            } else if matches.get_flag(OPT_PROMPT_ALWAYS) {
-                InteractiveMode::Always
-            } else if matches.get_flag(OPT_PROMPT_ONCE) {
-                InteractiveMode::Once
-            } else if matches.contains_id(OPT_INTERACTIVE) {
-                InteractiveMode::from(matches.get_one::<String>(OPT_INTERACTIVE).unwrap().as_str())
-            } else {
-                InteractiveMode::PromptProtected
-            }
-        },
-        one_fs: matches.get_flag(OPT_ONE_FILE_SYSTEM),
-        preserve_root,
-        preserve_root_all,
-        recursive,
-        dir: matches.get_flag(OPT_DIR),
-        verbose: matches.get_flag(OPT_VERBOSE),
-        progress: matches.get_flag(OPT_PROGRESS),
-        __presume_input_tty: if matches.get_flag(PRESUME_INPUT_TTY) {
-            Some(true)
+    let policy = Policy::from_env();
+    let mut args: Vec<_> = args.collect();
+    let diagnostic_args = uucore::diagnostics::capture(&args);
+    let mut options = Options::default();
+    let mut operands = Vec::new();
+    // Only option-looking arguments can trigger the dash-file hint. Move
+    // ordinary filenames into the scanner, leaving the candidates in order.
+    let input = args.iter_mut().skip(1).map(|arg| {
+        if dash_file_candidate(arg) {
+            arg.clone()
         } else {
-            None
-        },
-    };
-
-    // manually parse all args to verify --no-preserve-root did not get abbreviated (clap does
-    // allow this)
-    if !options.preserve_root && !args.iter().any(|arg| arg == "--no-preserve-root") {
-        return Err(RmError::MayNotAbbreviateNoPreserveRoot.into());
+            std::mem::take(arg)
+        }
+    });
+    for event in Parser::new(input, &OPTIONS, policy) {
+        let event = match event {
+            Ok(event) => event,
+            Err(error) => return Err(handle_parse_error(error, &args, diagnostic_args.as_deref())),
+        };
+        match event {
+            Event::Operand { value, .. } => operands.push(value),
+            Event::Option(occurrence) => match occurrence.id {
+                "help" => {
+                    uu_app().print_help()?;
+                    return Ok(());
+                }
+                "version" => {
+                    io::stdout().write_all(uu_app().render_version().as_bytes())?;
+                    return Ok(());
+                }
+                _ => options.apply(&occurrence).map_err(|error| {
+                    uucore::diagnostics::error_after_report(
+                        diagnostic_args.as_deref(),
+                        error,
+                        |args, error| {
+                            let index = occurrence
+                                .value_position
+                                .map_or(occurrence.position.argument, |value| value.argument);
+                            uucore::diagnostics::Snapshot::with_program(args).render(
+                                index,
+                                &error.to_string(),
+                                None,
+                                None,
+                            )
+                        },
+                    )
+                })?,
+            },
+        }
+    }
+    let files: Vec<_> = operands.iter().map(OsString::as_os_str).collect();
+    if files.is_empty() && !options.force {
+        let command = if uucore::parser::gnu::plain_diagnostics() {
+            uucore::util_name()
+        } else {
+            uucore::execution_phrase()
+        };
+        return Err(RmError::MissingOperand(command).into());
     }
 
     if options.interactive == InteractiveMode::Once && (options.recursive || files.len() > 3) {
@@ -344,19 +494,52 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     Ok(())
 }
 
-/// Turn a clap parsing error into a `UError`, reproducing GNU's hint when an
-/// unknown `-foo` option is actually the name of an existing file: it suggests
-/// `rm ./-foo` so the name is treated as a path.
-fn handle_parse_error(e: clap::Error, args: &[OsString]) -> Box<dyn UError> {
-    let dash_file = args.iter().skip(1).find(|a| {
-        os_str_as_bytes(a).is_ok_and(|b| b.len() >= 2 && b[0] == b'-')
-            && fs::symlink_metadata(a).is_ok()
-    });
-    if let (true, Some(file)) = (e.exit_code() != 0, dash_file) {
-        // The path is shell-escaped (quoted only if needed), the file name is
-        // always quoted, matching GNU's two quoting styles.
+fn dash_file_candidate(argument: &OsStr) -> bool {
+    argument.len() >= 2 && argument.as_encoded_bytes()[0] == b'-'
+}
+
+/// Preserve the dash-file hint without parsing argv again or constructing help.
+fn handle_parse_error(
+    mut error: ParseError,
+    args: &[OsString],
+    diagnostic_args: Option<&[OsString]>,
+) -> Box<dyn UError> {
+    error.order_candidates(&[
+        OPT_FORCE,
+        OPT_INTERACTIVE,
+        OPT_ONE_FILE_SYSTEM,
+        OPT_NO_PRESERVE_ROOT,
+        OPT_PRESERVE_ROOT,
+        PRESUME_INPUT_TTY,
+        OPT_RECURSIVE,
+        OPT_DIR,
+        OPT_VERBOSE,
+        "help",
+        "version",
+    ]);
+    let dash_file = args
+        .iter()
+        .skip(1)
+        .find(|argument| dash_file_candidate(argument) && fs::symlink_metadata(argument).is_ok());
+    if let Some(file) = dash_file {
+        // This advice supplements the scanner error. Value-validation errors
+        // are handled separately and must not acquire a dash-file suggestion.
         let path = locale_aware_escape_name(file, QuotingStyle::SHELL_ESCAPE);
         let quoted = locale_aware_escape_name(file, QuotingStyle::SHELL_ESCAPE_ALWAYS);
+        if let Some(message) = error.plain_message() {
+            let advice = translate!(
+                "rm-hint-dash-file",
+                "util_name" => uucore::util_name(),
+                "path" => path.to_string_lossy(),
+                "file" => quoted.to_string_lossy()
+            );
+            return USimpleError::new(1, format!("{message}\n{advice}"));
+        }
+        let error = error.to_uerror_with_args(1, diagnostic_args);
+        let message = error.to_string();
+        if !message.is_empty() {
+            show_error!("{message}");
+        }
         let _ = writeln!(
             io::stderr(),
             "{}",
@@ -369,15 +552,11 @@ fn handle_parse_error(e: clap::Error, args: &[OsString]) -> Box<dyn UError> {
         );
         return 1.into();
     }
-    // Otherwise defer to the standard clap handling (incl. `--help`/`--version`).
-    match uucore::clap_localization::handle_clap_result(uu_app(), args.iter()) {
-        Ok(_) => 1.into(),
-        Err(e) => e,
-    }
+    error.to_uerror_with_args(1, diagnostic_args)
 }
 
 pub fn uu_app() -> Command {
-    Command::new("rm")
+    let mut command = Command::new("rm")
         .version(uucore::crate_version!())
         .about(translate!("rm-about"))
         .help_template(uucore::localized_help_template(uucore::util_name()))
@@ -385,115 +564,40 @@ pub fn uu_app() -> Command {
         .after_help(translate!("rm-after-help"))
         .infer_long_args(true)
         .args_override_self(true)
-        .arg(
-            Arg::new(OPT_FORCE)
-                .short('f')
-                .long(OPT_FORCE)
-                .help(translate!("rm-help-force"))
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new(OPT_PROMPT_ALWAYS)
-                .short('i')
-                .help(translate!("rm-help-prompt-always"))
-                .overrides_with_all([OPT_PROMPT_ONCE, OPT_INTERACTIVE])
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new(OPT_PROMPT_ONCE)
-                .short('I')
-                .help(translate!("rm-help-prompt-once"))
-                .overrides_with_all([OPT_PROMPT_ALWAYS, OPT_INTERACTIVE])
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new(OPT_INTERACTIVE)
-                .long(OPT_INTERACTIVE)
-                .help(translate!("rm-help-interactive"))
-                .value_name("WHEN")
-                .value_parser(ShortcutValueParser::new([
-                    PossibleValue::new("always").alias("yes"),
-                    PossibleValue::new("once"),
-                    PossibleValue::new("never").alias("no").alias("none"),
-                ]))
-                .num_args(0..=1)
-                .require_equals(true)
-                .default_missing_value("always")
+        .disable_help_flag(true)
+        .disable_version_flag(true);
+    for option in OPTIONS.specs {
+        // Clap forbids a leading dash in a long name. This hidden test
+        // switch is runtime-only and must not acquire a two-dash alias.
+        if option.id == PRESUME_INPUT_TTY {
+            continue;
+        }
+        let argument = option.arg();
+        let argument = match option.id {
+            "help" => argument.action(ArgAction::Help),
+            "version" => argument.action(ArgAction::Version),
+            OPT_PROMPT_ALWAYS => argument.overrides_with_all([OPT_PROMPT_ONCE, OPT_INTERACTIVE]),
+            OPT_PROMPT_ONCE => argument.overrides_with_all([OPT_PROMPT_ALWAYS, OPT_INTERACTIVE]),
+            OPT_INTERACTIVE => argument
+                .value_parser(ShortcutValueParser::new(INTERACTIVE_VALUES.iter().map(
+                    |(_, names)| {
+                        PossibleValue::new(names[0]).aliases(names.iter().skip(1).copied())
+                    },
+                )))
                 .overrides_with_all([OPT_PROMPT_ALWAYS, OPT_PROMPT_ONCE]),
-        )
-        .arg(
-            Arg::new(OPT_ONE_FILE_SYSTEM)
-                .long(OPT_ONE_FILE_SYSTEM)
-                .help(translate!("rm-help-one-file-system"))
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new(OPT_NO_PRESERVE_ROOT)
-                .long(OPT_NO_PRESERVE_ROOT)
-                .overrides_with(OPT_PRESERVE_ROOT)
-                .help(translate!("rm-help-no-preserve-root"))
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new(OPT_PRESERVE_ROOT)
-                .long(OPT_PRESERVE_ROOT)
-                .help(translate!("rm-help-preserve-root"))
-                // `--preserve-root` alone protects only '/'; `--preserve-root=all`
-                // additionally refuses to cross into another file system.
-                .num_args(0..=1)
-                .require_equals(true)
-                .value_name("all")
-                .value_parser(["all"]),
-        )
-        .arg(
-            Arg::new(OPT_RECURSIVE)
-                .short('r')
-                .visible_short_alias('R')
-                .long(OPT_RECURSIVE)
-                .help(translate!("rm-help-recursive"))
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new(OPT_DIR)
-                .short('d')
-                .long(OPT_DIR)
-                .help(translate!("rm-help-dir"))
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new(OPT_VERBOSE)
-                .short('v')
-                .long(OPT_VERBOSE)
-                .help(translate!("rm-help-verbose"))
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new(OPT_PROGRESS)
-                .short('g')
-                .long(OPT_PROGRESS)
-                .help(translate!("rm-help-progress"))
-                .action(ArgAction::SetTrue),
-        )
-        // Hidden, and meant only for the test suite: handing the process a real
-        // tty on stdin is awkward to arrange, and the prompting paths behave
-        // differently once it has one, so this switch stands in for that state
-        // and makes those paths reachable from a test.
-        // In contrast with Arg::long, Arg::alias does not strip leading
-        // hyphens. Therefore it supports 3 leading hyphens.
-        .arg(
-            Arg::new(PRESUME_INPUT_TTY)
-                .long("presume-input-tty")
-                .alias(PRESUME_INPUT_TTY)
-                .hide(true)
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            Arg::new(ARG_FILES)
-                .action(ArgAction::Append)
-                .value_parser(ValueParser::os_string())
-                .num_args(1..)
-                .value_hint(clap::ValueHint::AnyPath),
-        )
+            OPT_NO_PRESERVE_ROOT => argument.overrides_with(OPT_PRESERVE_ROOT),
+            OPT_PRESERVE_ROOT => argument.value_parser(["all"]),
+            _ => argument,
+        };
+        command = command.arg(argument);
+    }
+    command.arg(
+        Arg::new(ARG_FILES)
+            .action(ArgAction::Append)
+            .value_parser(ValueParser::os_string())
+            .num_args(1..)
+            .value_hint(clap::ValueHint::AnyPath),
+    )
 }
 
 /// Creates a progress bar for rm operations if conditions are met.
@@ -732,7 +836,7 @@ fn remove_dir_recursive(
                 Ok(_) => return false,
                 Err(e) => {
                     let e = e.map_err_context(
-                        || translate!("rm-error-cannot-remove", "file" => path.quote()),
+                        || translate!("rm-error-cannot-remove", "file" => QuotedPath(path.as_os_str())),
                     );
                     show_error!("{e}");
                     return true;
@@ -777,7 +881,7 @@ fn remove_dir_recursive(
             }
             Err(e) if !error => {
                 let e = e.map_err_context(
-                    || translate!("rm-error-cannot-remove", "file" => path.quote()),
+                    || translate!("rm-error-cannot-remove", "file" => QuotedPath(path.as_os_str())),
                 );
                 show_error!("{e}");
                 error = true;
@@ -830,7 +934,7 @@ fn show_preserve_root_error(path: &Path) {
         show_error!(
             "{}",
             translate!("rm-error-dangerous-recursive-operation-same-as-root",
-            "path" => path.quote())
+            "path" => QuotedPath(path.as_os_str()))
         );
     }
     show_error!("{}", RmError::UseNoPreserveRoot);
@@ -960,18 +1064,27 @@ fn prompt_file(path: &Path, options: &Options) -> bool {
 
     if metadata.is_symlink() {
         return options.interactive != InteractiveMode::Always
-            || prompt_yes!("remove symbolic link {}?", path.quote());
+            || prompt_yes!("remove symbolic link {}?", QuotedPath(path.as_os_str()));
     }
 
     if options.interactive == InteractiveMode::Always && is_writable_metadata(&metadata) {
-        return if metadata.len() == 0 {
-            prompt_yes!("remove regular empty file {}?", path.quote())
-        } else {
-            prompt_yes!("remove file {}?", path.quote())
-        };
+        return prompt_writable_file(path, metadata.is_file(), metadata.len() == 0);
     }
 
     prompt_file_permission_readonly(path, options, &metadata)
+}
+
+fn prompt_writable_file(path: &Path, regular: bool, empty: bool) -> bool {
+    if empty {
+        prompt_yes!(
+            "remove regular empty file {}?",
+            QuotedPath(path.as_os_str())
+        )
+    } else if regular {
+        prompt_yes!("remove regular file {}?", QuotedPath(path.as_os_str()))
+    } else {
+        prompt_yes!("remove file {}?", QuotedPath(path.as_os_str()))
+    }
 }
 
 fn prompt_file_permission_readonly(path: &Path, options: &Options, metadata: &Metadata) -> bool {
@@ -981,9 +1094,12 @@ fn prompt_file_permission_readonly(path: &Path, options: &Options, metadata: &Me
         _ if is_writable_metadata(metadata) => true,
         _ if metadata.len() == 0 => prompt_yes!(
             "remove write-protected regular empty file {}?",
-            path.quote()
+            QuotedPath(path.as_os_str())
         ),
-        _ => prompt_yes!("remove write-protected regular file {}?", path.quote()),
+        _ => prompt_yes!(
+            "remove write-protected regular file {}?",
+            QuotedPath(path.as_os_str())
+        ),
     }
 }
 
@@ -1070,14 +1186,19 @@ fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata
         (false, false, false, InteractiveMode::Never) => true, // Don't prompt when interactive is never
         (_, false, false, _) => prompt_yes!(
             "attempt removal of inaccessible directory {}?",
-            path.quote()
+            QuotedPath(path.as_os_str())
         ),
         (_, false, true, InteractiveMode::Always) => prompt_yes!(
             "attempt removal of inaccessible directory {}?",
-            path.quote()
+            QuotedPath(path.as_os_str())
         ),
-        (_, true, false, _) => prompt_yes!("remove write-protected directory {}?", path.quote()),
-        (_, _, _, InteractiveMode::Always) => prompt_yes!("remove directory {}?", path.quote()),
+        (_, true, false, _) => prompt_yes!(
+            "remove write-protected directory {}?",
+            QuotedPath(path.as_os_str())
+        ),
+        (_, _, _, InteractiveMode::Always) => {
+            prompt_yes!("remove directory {}?", QuotedPath(path.as_os_str()))
+        }
         (_, _, _, _) => true,
     }
 }
@@ -1089,8 +1210,13 @@ fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata
     let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
     match (stdin_ok, not_user_writable, options.interactive) {
         (false, _, InteractiveMode::PromptProtected) => true,
-        (_, true, _) => prompt_yes!("remove write-protected directory {}?", path.quote()),
-        (_, _, InteractiveMode::Always) => prompt_yes!("remove directory {}?", path.quote()),
+        (_, true, _) => prompt_yes!(
+            "remove write-protected directory {}?",
+            QuotedPath(path.as_os_str())
+        ),
+        (_, _, InteractiveMode::Always) => {
+            prompt_yes!("remove directory {}?", QuotedPath(path.as_os_str()))
+        }
         (_, _, _) => true,
     }
 }
@@ -1108,9 +1234,11 @@ fn handle_writable_directory(path: &Path, options: &Options, _metadata: &Metadat
         }
         (_, false, _) => prompt_yes!(
             "attempt removal of inaccessible directory {}?",
-            path.quote()
+            QuotedPath(path.as_os_str())
         ),
-        (_, _, InteractiveMode::Always) => prompt_yes!("remove directory {}?", path.quote()),
+        (_, _, InteractiveMode::Always) => {
+            prompt_yes!("remove directory {}?", QuotedPath(path.as_os_str()))
+        }
         (_, _, _) => true,
     }
 }
@@ -1119,7 +1247,7 @@ fn handle_writable_directory(path: &Path, options: &Options, _metadata: &Metadat
 #[cfg(not(any(windows, unix, target_os = "wasi")))]
 fn handle_writable_directory(path: &Path, options: &Options, _metadata: &Metadata) -> bool {
     if options.interactive == InteractiveMode::Always {
-        prompt_yes!("remove directory {}?", path.quote())
+        prompt_yes!("remove directory {}?", QuotedPath(path.as_os_str()))
     } else {
         true
     }
@@ -1160,7 +1288,7 @@ fn clean_trailing_slashes(path: &Path) -> &Path {
 }
 
 fn prompt_descend(path: &Path) -> bool {
-    prompt_yes!("descend into directory {}?", path.quote())
+    prompt_yes!("descend into directory {}?", QuotedPath(path.as_os_str()))
 }
 
 #[cfg(not(windows))]
@@ -1175,7 +1303,83 @@ fn is_symlink_dir(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink_dir()
 }
 
+#[cfg(test)]
 mod tests {
+    use super::{InteractiveMode, OPTIONS, Options};
+    use uucore::parser::gnu::{Event, Parser, Policy};
+
+    fn parse_options(args: &[&str]) -> Options {
+        let mut options = Options::default();
+        for event in Parser::new(
+            args.iter().map(std::ffi::OsString::from),
+            &OPTIONS,
+            Policy::gnu(),
+        ) {
+            if let Event::Option(occurrence) = event.unwrap() {
+                options.apply(&occurrence).unwrap();
+            }
+        }
+        options
+    }
+
+    #[test]
+    fn preserve_root_prefix_reenables_protection_without_changing_tty() {
+        for prefix in ["--pres", "--prese", "--preserve", "--preserve-roo"] {
+            let options = parse_options(&["--no-preserve-root", prefix]);
+            assert!(options.preserve_root);
+            assert!(!options.preserve_root_all);
+            assert_eq!(options.__presume_input_tty, None);
+
+            let all = format!("{prefix}=all");
+            let options = parse_options(&["--no-preserve-root", &all]);
+            assert!(options.preserve_root && options.preserve_root_all);
+            assert_eq!(options.__presume_input_tty, None);
+        }
+        let options = parse_options(&["---presume-input-tty", "--pres"]);
+        assert_eq!(options.__presume_input_tty, Some(true));
+    }
+
+    #[test]
+    fn preserve_root_order() {
+        let options = parse_options(&["--no-preserve-root", "--preserve-root"]);
+        assert!(options.preserve_root);
+        assert!(!options.preserve_root_all);
+        let options = parse_options(&["--preserve-root", "--no-preserve-root"]);
+        assert!(!options.preserve_root);
+        let options = parse_options(&["--preserve-root=all"]);
+        assert!(options.preserve_root);
+        assert!(options.preserve_root_all);
+        let options = parse_options(&[
+            "--preserve-root=all",
+            "--no-preserve-root",
+            "--preserve-root",
+        ]);
+        assert!(options.preserve_root);
+        assert!(options.preserve_root_all);
+        let options = parse_options(&["--preserve-root=all", "--no-preserve-root"]);
+        assert!(!options.preserve_root);
+        assert!(options.preserve_root_all);
+    }
+
+    #[test]
+    fn typed_interaction_order() {
+        for (arguments, force, interactive) in [
+            (vec!["-fi"], false, InteractiveMode::Always),
+            (vec!["-if"], true, InteractiveMode::Never),
+            (vec!["-fI"], false, InteractiveMode::Once),
+            (vec!["-If"], true, InteractiveMode::Never),
+            (
+                vec!["-f", "--interactive=never"],
+                true,
+                InteractiveMode::Never,
+            ),
+            (vec!["--interactive=never"], false, InteractiveMode::Never),
+        ] {
+            let options = parse_options(&arguments);
+            assert_eq!(options.force, force, "{arguments:?}");
+            assert!(options.interactive == interactive, "{arguments:?}");
+        }
+    }
 
     #[test]
     // Testing whether path the `/////` collapses to `/`

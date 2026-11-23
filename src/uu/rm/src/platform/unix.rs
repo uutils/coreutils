@@ -22,9 +22,9 @@ use uucore::show_error;
 use uucore::translate;
 
 use super::super::{
-    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend, remove_file,
-    report_verbose_write_error, show_permission_denied_error, show_removal_error,
-    verbose_removed_directory, verbose_removed_file,
+    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend,
+    prompt_writable_file, remove_file, report_verbose_write_error, show_permission_denied_error,
+    show_removal_error, verbose_removed_directory, verbose_removed_file,
 };
 
 #[inline]
@@ -43,37 +43,39 @@ fn prompt_file_with_stat(path: &Path, stat: &FileStat, options: &Options) -> boo
         return true;
     }
 
-    let is_symlink = ((stat.st_mode as libc::mode_t) & libc::S_IFMT) == libc::S_IFLNK;
-    let writable = mode_writable(stat.st_mode as libc::mode_t);
-    let len = stat.st_size as u64;
-    let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
+    let mode = stat.st_mode as libc::mode_t;
+    let kind = mode & libc::S_IFMT;
+    let writable = mode_writable(mode);
+    let empty = stat.st_size == 0;
 
     // Match original behaviour:
     // - Interactive::Always: always prompt; use non-protected wording when writable,
     //   otherwise fall through to protected wording.
     if options.interactive == InteractiveMode::Always {
-        if is_symlink {
+        if kind == libc::S_IFLNK {
             return prompt_yes!("remove symbolic link {}?", path.quote());
         }
         if writable {
-            return if len == 0 {
-                prompt_yes!("remove regular empty file {}?", path.quote())
-            } else {
-                prompt_yes!("remove file {}?", path.quote())
-            };
+            return prompt_writable_file(path, kind == libc::S_IFREG, empty);
         }
         // Not writable: use protected wording below
     }
 
     // Interactive::Once or ::PromptProtected (and non-writable Always) paths
-    match (stdin_ok, writable, len == 0) {
-        (false, _, _) if options.interactive == InteractiveMode::PromptProtected => true,
-        (_, true, _) => true,
-        (_, false, true) => prompt_yes!(
+    if writable
+        || (options.interactive == InteractiveMode::PromptProtected
+            && !options.__presume_input_tty.unwrap_or(false)
+            && !stdin().is_terminal())
+    {
+        return true;
+    }
+    if empty {
+        prompt_yes!(
             "remove write-protected regular empty file {}?",
             path.quote()
-        ),
-        _ => prompt_yes!("remove write-protected regular file {}?", path.quote()),
+        )
+    } else {
+        prompt_yes!("remove write-protected regular file {}?", path.quote())
     }
 }
 

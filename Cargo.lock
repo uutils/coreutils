@@ -3593,6 +3593,7 @@ dependencies = [
  "hostname",
  "lscolors",
  "rustc-hash",
+ "rustix",
  "selinux",
  "temp-env",
  "tempfile",

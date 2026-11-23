@@ -24,6 +24,7 @@ uucore = { workspace = true, features = [
   "fast-inc",
   "fs",
   "pipes",
+  "parser-args",
   "quoting-style",
   "signals",
 ] }

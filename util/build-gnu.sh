@@ -337,12 +337,6 @@ sed -i '1s/^/exit 0  # Skip test - uutils du uses safe traversal that prevents t
 
 awk 'BEGIN {count=0} /compare exp out2/ && count < 6 {sub(/compare exp out2/, "grep -q \"cannot be used with\" out2"); count++} 1' tests/df/df-output.sh > tests/df/df-output.sh.tmp && mv tests/df/df-output.sh.tmp tests/df/df-output.sh
 
-# small difference in the error message
-sed -i -e "s/ls: invalid argument 'XX' for 'time style'/ls: invalid --time-style argument 'XX'/" \
-    -e "s/Valid arguments are:/Possible values are:/" \
-    -e "s/Try 'ls --help' for more information./\nFor more information try --help/" \
-    tests/ls/time-style-diag.sh
-
 # disable two kind of tests:
 # "hostid BEFORE --help" doesn't fail for GNU. we fail. we are probably doing better
 # "hostid BEFORE --help AFTER " same for this

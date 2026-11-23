@@ -4,12 +4,9 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (ToDO) somegroup nlink tabsize dired subdired dtype colorterm stringly
-// spell-checker:ignore nohash strtime clocale inode
+// spell-checker:ignore nohash strtime clocale inode uerror
 
-use clap::{
-    Arg, ArgAction, Command,
-    builder::{NonEmptyStringValueParser, PossibleValue, ValueParser},
-};
+use clap::{Arg, ArgAction, Command};
 use lscolors::Colorable;
 #[cfg(unix)]
 use rustc_hash::FxHashMap;
@@ -36,12 +33,11 @@ use uucore::{
     format_usage,
     fs::{FileInformation, get_metadata},
     fsext::metadata_get_time,
-    os_str_as_bytes_lossy,
-    parser::shortcut_value_parser::ShortcutValueParser,
-    quoting_style, show, translate,
+    os_str_as_bytes_lossy, show, translate,
     version_cmp::version_cmp,
 };
 
+mod args;
 mod colors;
 mod config;
 mod dired;
@@ -50,20 +46,19 @@ mod display;
 mod json;
 
 pub mod output;
-pub use config::{Config, options};
+pub use config::{Config, ProgramMode, options};
 pub use display::Format;
 pub use output::{EntryInfo, LsOutput, StreamMode, StreamingOutput};
 
 use colors::StyleManager;
-use config::options::QUOTING_STYLE;
 use config::{Dereference, Files, Sort};
 use dired::DiredOutput;
 use display::{display_items, display_size, should_display, show_dir_name};
 
 #[derive(Debug, thiserror::Error)]
 enum LsError {
-    #[error("{}", translate!("ls-error-invalid-line-width", "width" => format!("'{_0}'")))]
-    InvalidLineWidth(String),
+    #[error("{}", translate!("ls-error-invalid-line-width", "width" => .0.quote()))]
+    InvalidLineWidth(OsString),
 
     #[error("{}", translate!("ls-error-general-io", "error" => _0))]
     IOError(#[from] std::io::Error),
@@ -90,11 +85,15 @@ enum LsError {
     })]
     IOErrorContext(PathBuf, std::io::Error, bool),
 
-    #[error("{}", translate!("ls-error-invalid-block-size", "size" => format!("'{_0}'")))]
-    BlockSizeParseError(String),
+    #[error("{}", translate!("ls-error-invalid-block-size", "size" => .0.quote()))]
+    BlockSizeParseError(OsString),
 
     #[error("{}", translate!("ls-error-invalid-tab-size", "size" => .0.quote()))]
-    InvalidTabSize(String),
+    InvalidTabSize(OsString),
+
+    #[cfg(unix)]
+    #[error("invalid tab size: {}: {}", .0.quote(), strip_errno(&std::io::Error::from_raw_os_error(uucore::libc::EOVERFLOW)))]
+    TabSizeOverflow(OsString),
 
     #[error("{}", translate!("ls-error-dired-and-zero-incompatible"))]
     DiredAndZeroAreIncompatible,
@@ -102,8 +101,24 @@ enum LsError {
     #[error("{}", translate!("ls-error-not-listing-already-listed", "path" => .0.maybe_quote()))]
     AlreadyListedError(PathBuf),
 
-    #[error("{}", translate!("ls-error-invalid-time-style", "style" => .0.quote()))]
-    TimeStyleParseError(String),
+    #[error("{}", time_style_error(.0, *.1))]
+    TimeStyleParseError(OsString, bool),
+}
+
+#[cold]
+fn time_style_error(style: &OsStr, ambiguous: bool) -> String {
+    if !uucore::parser::gnu::plain_diagnostics() {
+        return translate!("ls-error-invalid-time-style", "style" => style.quote());
+    }
+    if let Some(format) = style.to_str().and_then(|s| s.strip_prefix('+')) {
+        return format!("invalid time style format {}", format.quote());
+    }
+    let kind = if ambiguous { "ambiguous" } else { "invalid" };
+    format!(
+        "{kind} argument {} for 'time style'\nValid arguments are:\n  - [posix-]full-iso\n  - [posix-]long-iso\n  - [posix-]iso\n  - [posix-]locale\n  - +FORMAT (e.g., +%H:%M) for a 'date'-style format\nTry '{} --help' for more information.",
+        style.quote(),
+        uucore::util_name()
+    )
 }
 
 impl UError for LsError {
@@ -117,27 +132,54 @@ impl UError for LsError {
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
-    // The arguments are kept for the caret in SIZE diagnostics, which echoes
-    // the command line.
-    let (matches, diag_args) = uucore::clap_localization::handle_clap_result_with_diagnostics(
-        uu_app(),
-        args.collect(),
-        2,
-    )?;
+    run(args, ProgramMode::Ls, uu_app)
+}
 
-    uucore::i18n::collator::init_locale_collation();
-
-    let config = Config::from(&matches, diag_args.as_deref())?;
-
-    let locs = matches
-        .get_many::<OsString>(options::PATHS)
-        .map_or_else(|| vec![Path::new(".")], |v| v.map(Path::new).collect());
-
+/// Shared runtime for ls, dir, and vdir. Presentation is constructed only when
+/// the parser encounters an actual help or version option.
+pub fn run(
+    args: impl uucore::Args,
+    mode: ProgramMode,
+    presentation: fn() -> Command,
+) -> UResult<()> {
+    use uucore::parser::gnu::{Event, Parser, Policy};
+    let args: Vec<OsString> = args.collect();
+    let diag_args = uucore::diagnostics::capture(&args);
+    let policy = Policy::from_env();
+    let mut settings = config::Settings::new(mode);
+    let mut operands = Vec::new();
+    for event in Parser::new(args.into_iter().skip(1), &args::OPTIONS, policy) {
+        match event.map_err(|mut error| {
+            error.order_candidates(args::GNU_LONG_OPTIONS);
+            error.to_uerror_with_args(2, diag_args.as_deref())
+        })? {
+            Event::Option(option) if option.id == options::HELP => {
+                presentation().print_help().map_err(LsError::WriteError)?;
+                return Ok(());
+            }
+            Event::Option(option) if option.id == "version" => {
+                write!(stdout(), "{}", presentation().render_version())
+                    .map_err(LsError::WriteError)?;
+                return Ok(());
+            }
+            Event::Option(option) => settings.apply(option, diag_args.as_deref())?,
+            Event::Operand { value, .. } => operands.push(value),
+        }
+    }
+    let config = settings.finish()?;
+    if matches!(mode, ProgramMode::Ls) {
+        uucore::i18n::collator::init_locale_collation();
+    }
+    let locs = if operands.is_empty() {
+        vec![Path::new(".")]
+    } else {
+        operands.iter().map(Path::new).collect()
+    };
     list(locs, &config)
 }
 
 pub fn uu_app() -> Command {
-    let cmd = uucore::clap_localization::configure_localized_command(
+    let command = uucore::clap_localization::configure_localized_command(
         Command::new("ls")
             .version(uucore::crate_version!())
             .override_usage(format_usage(&translate!("ls-usage")))
@@ -145,638 +187,22 @@ pub fn uu_app() -> Command {
     )
     .infer_long_args(true)
     .disable_help_flag(true)
-    .args_override_self(true)
-    .arg(
-        Arg::new(options::HELP)
-            .long(options::HELP)
-            .help(translate!("ls-help-print-help"))
-            .action(ArgAction::Help),
-    )
-    // Format arguments
-    .arg(
-        Arg::new(options::FORMAT)
-            .long(options::FORMAT)
-            .help(translate!("ls-help-set-display-format"))
-            .value_parser(ShortcutValueParser::new([
-                "long",
-                "verbose",
-                "single-column",
-                "columns",
-                "vertical",
-                "across",
-                "horizontal",
-                "commas",
-            ]))
-            .hide_possible_values(true)
-            .overrides_with_all([
-                options::FORMAT,
-                options::format::COLUMNS,
-                options::format::LONG,
-                options::format::ACROSS,
-                options::format::COLUMNS,
-            ]),
-    )
-    .arg(
-        Arg::new(options::format::COLUMNS)
-            .short('C')
-            .help(translate!("ls-help-display-files-columns"))
-            .overrides_with_all([
-                options::FORMAT,
-                options::format::COLUMNS,
-                options::format::LONG,
-                options::format::ACROSS,
-                options::format::COLUMNS,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::format::LONG)
-            .short('l')
-            .long(options::format::LONG)
-            .help(translate!("ls-help-display-detailed-info"))
-            .overrides_with_all([
-                options::FORMAT,
-                options::format::COLUMNS,
-                options::format::LONG,
-                options::format::ACROSS,
-                options::format::COLUMNS,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::format::ACROSS)
-            .short('x')
-            .help(translate!("ls-help-list-entries-rows"))
-            .overrides_with_all([
-                options::FORMAT,
-                options::format::COLUMNS,
-                options::format::LONG,
-                options::format::ACROSS,
-                options::format::COLUMNS,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::format::TAB_SIZE)
-            .short('T')
-            .long(options::format::TAB_SIZE)
-            .env("TABSIZE")
-            .value_name("COLS")
-            .help(translate!("ls-help-assume-tab-stops")),
-    )
-    .arg(
-        Arg::new(options::format::COMMAS)
-            .short('m')
-            .help(translate!("ls-help-list-entries-commas"))
-            .overrides_with_all([
-                options::FORMAT,
-                options::format::COLUMNS,
-                options::format::LONG,
-                options::format::ACROSS,
-                options::format::COLUMNS,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::ZERO)
-            .long(options::ZERO)
-            .overrides_with(options::ZERO)
-            .help(translate!("ls-help-list-entries-nul"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::DIRED)
-            .long(options::DIRED)
-            .short('D')
-            .help(translate!("ls-help-generate-dired-output"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::HYPERLINK)
-            .long(options::HYPERLINK)
-            .help(translate!("ls-help-hyperlink-filenames"))
-            .value_parser(ShortcutValueParser::new([
-                PossibleValue::new("always").alias("yes").alias("force"),
-                PossibleValue::new("auto").alias("tty").alias("if-tty"),
-                PossibleValue::new("never").alias("no").alias("none"),
-            ]))
-            .require_equals(true)
-            .num_args(0..=1)
-            .default_missing_value("always")
-            .default_value("never")
-            .value_name("WHEN"),
-    )
-    // The next four arguments do not override with the other format
-    // options, see the comment in Config::from for the reason.
-    // Ideally, they would use Arg::override_with, with their own name
-    // but that doesn't seem to work in all cases. Example:
-    // ls -1g1
-    // even though `ls -11` and `ls -1 -g -1` work.
-    .arg(
-        Arg::new(options::format::ONE_LINE)
-            .short('1')
-            .help(translate!("ls-help-list-one-file-per-line"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::format::LONG_NO_GROUP)
-            .short('o')
-            .help(translate!("ls-help-long-format-no-group"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::format::LONG_NO_OWNER)
-            .short('g')
-            .help(translate!("ls-help-long-no-owner"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::format::LONG_NUMERIC_UID_GID)
-            .short('n')
-            .long(options::format::LONG_NUMERIC_UID_GID)
-            .help(translate!("ls-help-long-numeric-uid-gid"))
-            .action(ArgAction::SetTrue),
-    )
-    // Quoting style
-    .arg(
-        quoting_style::parser::clap_quoting_argument().overrides_with_all([
-            QUOTING_STYLE,
-            options::quoting::LITERAL,
-            options::quoting::ESCAPE,
-            options::quoting::C,
-        ]),
-    )
-    .arg(
-        Arg::new(options::quoting::LITERAL)
-            .short('N')
-            .long(options::quoting::LITERAL)
-            .alias("l")
-            .help(translate!("ls-help-literal-quoting-style"))
-            .overrides_with_all([
-                QUOTING_STYLE,
-                options::quoting::LITERAL,
-                options::quoting::ESCAPE,
-                options::quoting::C,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::quoting::ESCAPE)
-            .short('b')
-            .long(options::quoting::ESCAPE)
-            .help(translate!("ls-help-escape-quoting-style"))
-            .overrides_with_all([
-                QUOTING_STYLE,
-                options::quoting::LITERAL,
-                options::quoting::ESCAPE,
-                options::quoting::C,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::quoting::C)
-            .short('Q')
-            .long(options::quoting::C)
-            .help(translate!("ls-help-c-quoting-style"))
-            .overrides_with_all([
-                QUOTING_STYLE,
-                options::quoting::LITERAL,
-                options::quoting::ESCAPE,
-                options::quoting::C,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    // Control characters
-    .arg(
-        Arg::new(options::HIDE_CONTROL_CHARS)
-            .short('q')
-            .long(options::HIDE_CONTROL_CHARS)
-            .help(translate!("ls-help-replace-control-chars"))
-            .overrides_with_all([options::HIDE_CONTROL_CHARS, options::SHOW_CONTROL_CHARS])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::SHOW_CONTROL_CHARS)
-            .long(options::SHOW_CONTROL_CHARS)
-            .help(translate!("ls-help-show-control-chars"))
-            .overrides_with_all([options::HIDE_CONTROL_CHARS, options::SHOW_CONTROL_CHARS])
-            .action(ArgAction::SetTrue),
-    )
-    // Time arguments
-    .arg(
-        Arg::new(options::TIME)
-            .long(options::TIME)
-            .help(translate!("ls-help-time-type"))
-            .value_name("type")
-            .value_parser(ShortcutValueParser::new([
-                PossibleValue::new("atime").alias("access").alias("use"),
-                PossibleValue::new("ctime").alias("status"),
-                PossibleValue::new("mtime").alias("modification"),
-                PossibleValue::new("birth").alias("creation"),
-            ]))
-            .hide_possible_values(true)
-            .overrides_with_all([options::TIME, options::time::ACCESS, options::time::CHANGE]),
-    )
-    .arg(
-        Arg::new(options::time::CHANGE)
-            .short('c')
-            .help(translate!("ls-help-time-change"))
-            .overrides_with_all([options::TIME, options::time::ACCESS, options::time::CHANGE])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::time::ACCESS)
-            .short('u')
-            .help(translate!("ls-help-time-access"))
-            .overrides_with_all([options::TIME, options::time::ACCESS, options::time::CHANGE])
-            .action(ArgAction::SetTrue),
-    )
-    // Hide and ignore
-    .arg(
-        Arg::new(options::HIDE)
-            .long(options::HIDE)
-            .action(ArgAction::Append)
-            .value_name("PATTERN")
-            .help(translate!("ls-help-hide-pattern")),
-    )
-    .arg(
-        Arg::new(options::IGNORE)
-            .short('I')
-            .long(options::IGNORE)
-            .action(ArgAction::Append)
-            .value_name("PATTERN")
-            .help(translate!("ls-help-ignore-pattern")),
-    )
-    .arg(
-        Arg::new(options::IGNORE_BACKUPS)
-            .short('B')
-            .long(options::IGNORE_BACKUPS)
-            .help(translate!("ls-help-ignore-backups"))
-            .action(ArgAction::SetTrue),
-    )
-    // Sort arguments
-    .arg(
-        Arg::new(options::SORT)
-            .long(options::SORT)
-            .help(translate!("ls-help-sort-by-field"))
-            .value_name("field")
-            .value_parser(ShortcutValueParser::new([
-                "name",
-                "none",
-                "time",
-                "size",
-                "version",
-                "extension",
-                "width",
-            ]))
-            .overrides_with_all([
-                options::SORT,
-                options::sort::SIZE,
-                options::sort::TIME,
-                options::sort::NONE,
-                options::sort::VERSION,
-                options::sort::EXTENSION,
-            ]),
-    )
-    .arg(
-        Arg::new(options::sort::SIZE)
-            .short('S')
-            .help(translate!("ls-help-sort-by-size"))
-            .overrides_with_all([
-                options::SORT,
-                options::sort::SIZE,
-                options::sort::TIME,
-                options::sort::NONE,
-                options::sort::VERSION,
-                options::sort::EXTENSION,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::sort::TIME)
-            .short('t')
-            .help(translate!("ls-help-sort-by-time"))
-            .overrides_with_all([
-                options::SORT,
-                options::sort::SIZE,
-                options::sort::TIME,
-                options::sort::NONE,
-                options::sort::VERSION,
-                options::sort::EXTENSION,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::sort::VERSION)
-            .short('v')
-            .help(translate!("ls-help-sort-by-version"))
-            .overrides_with_all([
-                options::SORT,
-                options::sort::SIZE,
-                options::sort::TIME,
-                options::sort::NONE,
-                options::sort::VERSION,
-                options::sort::EXTENSION,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::sort::EXTENSION)
-            .short('X')
-            .help(translate!("ls-help-sort-by-extension"))
-            .overrides_with_all([
-                options::SORT,
-                options::sort::SIZE,
-                options::sort::TIME,
-                options::sort::NONE,
-                options::sort::VERSION,
-                options::sort::EXTENSION,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::sort::NONE)
-            .short('U')
-            .help(translate!("ls-help-sort-none"))
-            .overrides_with_all([
-                options::SORT,
-                options::sort::SIZE,
-                options::sort::TIME,
-                options::sort::NONE,
-                options::sort::VERSION,
-                options::sort::EXTENSION,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    // Dereferencing
-    .arg(
-        Arg::new(options::dereference::ALL)
-            .short('L')
-            .long(options::dereference::ALL)
-            .help(translate!("ls-help-dereference-all"))
-            .overrides_with_all([
-                options::dereference::ALL,
-                options::dereference::DIR_ARGS,
-                options::dereference::ARGS,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::dereference::DIR_ARGS)
-            .long(options::dereference::DIR_ARGS)
-            .help(translate!("ls-help-dereference-dir-args"))
-            .overrides_with_all([
-                options::dereference::ALL,
-                options::dereference::DIR_ARGS,
-                options::dereference::ARGS,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::dereference::ARGS)
-            .short('H')
-            .long(options::dereference::ARGS)
-            .help(translate!("ls-help-dereference-args"))
-            .overrides_with_all([
-                options::dereference::ALL,
-                options::dereference::DIR_ARGS,
-                options::dereference::ARGS,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    // Long format options
-    .arg(
-        Arg::new(options::NO_GROUP)
-            .long(options::NO_GROUP)
-            .short('G')
-            .help(translate!("ls-help-no-group"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::AUTHOR)
-            .long(options::AUTHOR)
-            .help(translate!("ls-help-author"))
-            .action(ArgAction::SetTrue),
-    )
-    // Other Flags
-    .arg(
-        Arg::new(options::files::ALL)
-            .short('a')
-            .long(options::files::ALL)
-            // Overrides -A (as the order matters)
-            .overrides_with_all([options::files::ALL, options::files::ALMOST_ALL])
-            .help(translate!("ls-help-all-files"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::files::ALMOST_ALL)
-            .short('A')
-            .long(options::files::ALMOST_ALL)
-            // Overrides -a (as the order matters)
-            .overrides_with_all([options::files::ALL, options::files::ALMOST_ALL])
-            .help(translate!("ls-help-almost-all"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::files::UNSORTED_ALL)
-            .short('f')
-            .help(translate!("ls-help-unsorted-all"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::DIRECTORY)
-            .short('d')
-            .long(options::DIRECTORY)
-            .help(translate!("ls-help-directory"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::size::HUMAN_READABLE)
-            .short('h')
-            .long(options::size::HUMAN_READABLE)
-            .help(translate!("ls-help-human-readable"))
-            .overrides_with_all([options::size::BLOCK_SIZE, options::size::SI])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::size::KIBIBYTES)
-            .short('k')
-            .long(options::size::KIBIBYTES)
-            .help(translate!("ls-help-kibibytes"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::size::SI)
-            .long(options::size::SI)
-            .help(translate!("ls-help-si"))
-            .overrides_with_all([options::size::BLOCK_SIZE, options::size::HUMAN_READABLE])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::size::BLOCK_SIZE)
-            .long(options::size::BLOCK_SIZE)
-            .value_name("BLOCK_SIZE")
-            .help(translate!("ls-help-block-size"))
-            .overrides_with_all([options::size::SI, options::size::HUMAN_READABLE]),
-    )
-    .arg(
-        Arg::new(options::INODE)
-            .short('i')
-            .long(options::INODE)
-            .help(translate!("ls-help-print-inode"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::REVERSE)
-            .short('r')
-            .long(options::REVERSE)
-            .help(translate!("ls-help-reverse-sort"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::RECURSIVE)
-            .short('R')
-            .long(options::RECURSIVE)
-            .help(translate!("ls-help-recursive"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::WIDTH)
-            .long(options::WIDTH)
-            .short('w')
-            .help(translate!("ls-help-terminal-width"))
-            .value_name("COLS"),
-    )
-    .arg(
-        Arg::new(options::size::ALLOCATION_SIZE)
-            .short('s')
-            .long(options::size::ALLOCATION_SIZE)
-            .help(translate!("ls-help-allocation-size"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::COLOR)
-            .long(options::COLOR)
-            .help(translate!("ls-help-color-output"))
-            .value_parser(ShortcutValueParser::new([
-                PossibleValue::new("always").alias("yes").alias("force"),
-                PossibleValue::new("auto").alias("tty").alias("if-tty"),
-                PossibleValue::new("never").alias("no").alias("none"),
-            ]))
-            .require_equals(true)
-            .num_args(0..=1),
-    )
-    .arg(
-        Arg::new(options::INDICATOR_STYLE)
-            .long(options::INDICATOR_STYLE)
-            .help(translate!("ls-help-indicator-style"))
-            .value_parser(ShortcutValueParser::new([
-                "none",
-                "slash",
-                "file-type",
-                "classify",
-            ]))
-            .overrides_with_all([
-                options::indicator_style::FILE_TYPE,
-                options::indicator_style::SLASH,
-                options::indicator_style::CLASSIFY,
-                options::INDICATOR_STYLE,
-            ]),
-    )
-    .arg(
-        // The --classify flag can take an optional when argument to
-        // control its behavior from version 9 of GNU coreutils.
-        // There is currently an inconsistency where GNU coreutils allows only
-        // the long form of the flag to take the argument while we allow it
-        // for both the long and short form of the flag.
-        Arg::new(options::indicator_style::CLASSIFY)
-            .short('F')
-            .long(options::indicator_style::CLASSIFY)
-            .help(translate!("ls-help-classify"))
-            .value_name("when")
-            .value_parser(ShortcutValueParser::new([
-                PossibleValue::new("always").alias("yes").alias("force"),
-                PossibleValue::new("auto").alias("tty").alias("if-tty"),
-                PossibleValue::new("never").alias("no").alias("none"),
-            ]))
-            .default_missing_value("always")
-            .require_equals(true)
-            .num_args(0..=1)
-            .overrides_with_all([
-                options::indicator_style::FILE_TYPE,
-                options::indicator_style::SLASH,
-                options::indicator_style::CLASSIFY,
-                options::INDICATOR_STYLE,
-            ]),
-    )
-    .arg(
-        Arg::new(options::indicator_style::FILE_TYPE)
-            .long(options::indicator_style::FILE_TYPE)
-            .help(translate!("ls-help-file-type"))
-            .overrides_with_all([
-                options::indicator_style::FILE_TYPE,
-                options::indicator_style::SLASH,
-                options::indicator_style::CLASSIFY,
-                options::INDICATOR_STYLE,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::indicator_style::SLASH)
-            .short('p')
-            .help(translate!("ls-help-slash-directories"))
-            .overrides_with_all([
-                options::indicator_style::FILE_TYPE,
-                options::indicator_style::SLASH,
-                options::indicator_style::CLASSIFY,
-                options::INDICATOR_STYLE,
-            ])
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        //This still needs support for posix-*
-        Arg::new(options::TIME_STYLE)
-            .long(options::TIME_STYLE)
-            .help(translate!("ls-help-time-style"))
-            .value_name("TIME_STYLE")
-            .env("TIME_STYLE")
-            .value_parser(NonEmptyStringValueParser::new())
-            .overrides_with_all([options::TIME_STYLE]),
-    )
-    .arg(
-        Arg::new(options::FULL_TIME)
-            .long(options::FULL_TIME)
-            .overrides_with(options::FULL_TIME)
-            .help(translate!("ls-help-full-time"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::CONTEXT)
-            .short('Z')
-            .long(options::CONTEXT)
-            .help(translate!("ls-help-context"))
-            .action(ArgAction::SetTrue),
-    )
-    .arg(
-        Arg::new(options::GROUP_DIRECTORIES_FIRST)
-            .long(options::GROUP_DIRECTORIES_FIRST)
-            .help(translate!("ls-help-group-directories-first"))
-            .action(ArgAction::SetTrue),
-    )
-    // Positional arguments
-    .arg(
-        Arg::new(options::PATHS)
-            .hide(true)
-            .action(ArgAction::Append)
-            .value_hint(clap::ValueHint::AnyPath)
-            .value_parser(ValueParser::os_string()),
-    )
-    .after_help(translate!("ls-after-help"));
-    #[cfg(feature = "json")]
-    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
-        "ls-help-output-format"
-    )));
-    cmd
+    .disable_version_flag(true)
+    .args_override_self(true);
+    args::OPTIONS
+        .specs
+        .iter()
+        .fold(command, |command, spec| {
+            command.arg(args::presentation(spec))
+        })
+        .arg(
+            Arg::new(options::PATHS)
+                .hide(true)
+                .action(ArgAction::Append)
+                .value_hint(clap::ValueHint::AnyPath)
+                .value_parser(clap::builder::ValueParser::os_string()),
+        )
+        .after_help(translate!("ls-after-help"))
 }
 
 /// Represents the possible values of [`PathData::display_name`]. The reason this is a
@@ -802,7 +228,8 @@ pub struct PathData<'a> {
     // can be used to avoid reading the filetype. Can be also called d_type:
     // https://www.gnu.org/software/libc/manual/html_node/Directory-Entries.html
     de: RefCell<Option<DirEntry>>,
-    security_context: OnceCell<Box<str>>,
+    security_context: OnceCell<Cow<'static, str>>,
+    acl: OnceCell<bool>,
     // Name of the file - will be empty for . or ..
     display_name: PathDataDisplayName<'a>,
     // PathBuf that all above data corresponds to
@@ -838,16 +265,10 @@ impl<'a> PathData<'a> {
         // For '..', the filename is None
         let display_name = if let Some(name) = file_name {
             PathDataDisplayName::Custom(name)
-        } else if command_line {
+        } else if command_line || dir_entry.is_some() {
             PathDataDisplayName::SelfReferential
         } else {
-            PathDataDisplayName::Custom(
-                dir_entry
-                    .as_ref()
-                    .map(DirEntry::file_name)
-                    .unwrap_or_default()
-                    .into(),
-            )
+            PathDataDisplayName::Custom(OsStr::new("").into())
         };
 
         let md: OnceCell<Option<Metadata>> = OnceCell::new();
@@ -875,7 +296,6 @@ impl<'a> PathData<'a> {
         // Why prefer to check the DirEntry file_type()?  B/c the call is
         // nearly free compared to a metadata() call on a Path
         let ft: OnceCell<Option<FileType>> = OnceCell::new();
-        let security_context: OnceCell<Box<str>> = OnceCell::new();
 
         let de: RefCell<Option<DirEntry>> = if let Some(de) = dir_entry {
             if must_dereference && let Ok(md_pb) = p_buf.metadata() {
@@ -896,7 +316,8 @@ impl<'a> PathData<'a> {
             md,
             ft,
             de,
-            security_context,
+            security_context: OnceCell::new(),
+            acl: OnceCell::new(),
             display_name,
             p_buf,
             must_dereference,
@@ -976,7 +397,7 @@ impl<'a> PathData<'a> {
             if self.must_dereference && self.metadata().is_none() {
                 return "?".into();
             }
-            get_security_context(&self.p_buf, self.must_dereference, config).into()
+            get_security_context(&self.p_buf, self.must_dereference, config)
         })
     }
 
@@ -1185,7 +606,7 @@ pub fn list_with_output<O: LsOutput>(
     output: &mut O,
 ) -> UResult<()> {
     let mut files = Vec::with_capacity(locs.len());
-    let mut dirs = Vec::with_capacity(locs.len());
+    let mut dirs = Vec::with_capacity(if config.directory { 0 } else { locs.len() });
     let initial_locs_len = locs.len();
 
     for loc in locs {
@@ -1229,7 +650,7 @@ pub fn list_with_output<O: LsOutput>(
         output.write_entries(&files, config)?;
     }
 
-    let mut entries = Vec::<PathData>::with_capacity(2);
+    let mut entries = Vec::<PathData>::new();
 
     for (pos, path_data) in dirs.iter().enumerate() {
         // Do read_dir call here to match GNU semantics by printing
@@ -1298,6 +719,37 @@ fn dotdot_path(parent: &Path) -> PathBuf {
     dotdot
 }
 
+/// Count the non-dot entries preceding each dot in native directory order.
+/// `ReadDir` filters both names. Keep its entries for descriptor-relative metadata
+/// and cached file types, and only use the native stream for these two offsets.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn dot_positions(dir: &Path) -> Option<[(usize, &'static str); 2]> {
+    use rustix::fs::{Mode, OFlags, RawDir, open};
+    use std::mem::MaybeUninit;
+
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let fd = open(dir, flags, Mode::empty()).ok()?;
+    let mut buffer = [MaybeUninit::uninit(); 8192];
+    let mut stream = RawDir::new(fd, &mut buffer);
+    let mut count = 0;
+    let mut first = None;
+    while let Some(entry) = stream.next() {
+        let name = match entry.ok()?.file_name().to_bytes() {
+            b"." => ".",
+            b".." => "..",
+            _ => {
+                count += 1;
+                continue;
+            }
+        };
+        if let Some((at, previous)) = first {
+            return (name != previous).then_some([(at, previous), (count, name)]);
+        }
+        first = Some((count, name));
+    }
+    None
+}
+
 fn collect_directory_entries<O: LsOutput>(
     entries: &mut Vec<PathData>,
     path_data: &PathData,
@@ -1307,30 +759,49 @@ fn collect_directory_entries<O: LsOutput>(
 ) -> UResult<()> {
     entries.clear();
 
-    if config.files == Files::All {
-        entries.push(PathData::new(
-            path_data.path().to_path_buf().into(),
-            None,
-            Some(OsStr::new(".").into()),
-            config,
-            false,
-            true,
-        ));
-        entries.push(PathData::new(
-            dotdot_path(path_data.path()).into(),
-            None,
-            Some(OsStr::new("..").into()),
-            config,
-            false,
-            true,
-        ));
-    }
-
     let dir = path_data.path();
-    // Entries of "." get no "./" prefix, so error messages name them as given by `read_dir`.
-    let dir_is_dot = dir.as_os_str() == ".";
+    let dots = [(0, "."), (0, "..")];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let dots = if config.files == Files::All && config.sort == Sort::None {
+        dot_positions(dir).unwrap_or(dots)
+    } else {
+        dots
+    };
+    let mut pending = if config.files == Files::All {
+        &dots[..]
+    } else {
+        &[]
+    };
+    let mut add_dots = |index, entries: &mut Vec<PathData>| {
+        while let Some(&(at, name)) = pending.first() {
+            if at > index {
+                break;
+            }
+            pending = &pending[1..];
+            if !display::is_ignored(OsStr::new(name), config) {
+                // For a symlink operand, "link/." denotes the directory
+                // itself, even when ordinary entries are not dereferenced.
+                let path = if name == "." {
+                    dir.join(".")
+                } else {
+                    dotdot_path(dir)
+                };
+                entries.push(PathData::new(
+                    path.into(),
+                    None,
+                    Some(OsStr::new(name).into()),
+                    config,
+                    false,
+                    true,
+                ));
+            }
+        }
+    };
 
-    for raw_entry in read_dir.by_ref() {
+    // Count before applying ignore patterns, as in the directory stream.
+    let dir_is_dot = dir.as_os_str() == ".";
+    for (index, raw_entry) in read_dir.by_ref().enumerate() {
+        add_dots(index, entries);
         let dir_entry = match raw_entry {
             Ok(path) => path,
             Err(err) => {
@@ -1342,17 +813,20 @@ fn collect_directory_entries<O: LsOutput>(
 
         let file_name = dir_entry.file_name();
         if should_display(&dir_entry, &file_name, config) {
-            // What `dir_entry.path()` returns, as `read_dir` was opened on `path_data.path()`,
-            // but allocated at its final size instead of grown to it.
-            let mut path = PathBuf::with_capacity(dir.as_os_str().len() + 1 + file_name.len());
-            if !dir_is_dot {
+            // For "." the path and the displayed name are identical. Move the
+            // existing name into the path instead of allocating a second copy.
+            let (path, name) = if dir_is_dot {
+                (PathBuf::from(file_name), None)
+            } else {
+                let mut path = PathBuf::with_capacity(dir.as_os_str().len() + 1 + file_name.len());
                 path.push(dir);
-            }
-            path.push(&file_name);
+                path.push(&file_name);
+                (path, Some(file_name.into()))
+            };
             entries.push(PathData::new(
                 path.into(),
                 Some(dir_entry),
-                Some(file_name.into()),
+                name,
                 config,
                 false,
                 false,
@@ -1360,10 +834,10 @@ fn collect_directory_entries<O: LsOutput>(
         }
     }
 
-    sort_entries(entries, config);
-    // Shrinking an empty listing would free the buffer the next directory then regrows.
-    if !entries.is_empty() {
-        entries.shrink_to_fit();
+    // Handles empty directories and offsets beyond a concurrently shortened listing.
+    add_dots(usize::MAX, entries);
+    if config.sort != Sort::None {
+        sort_entries(entries, config);
     }
 
     Ok(())
@@ -1560,6 +1034,9 @@ pub fn list(locs: Vec<&Path>, config: &Config) -> UResult<()> {
 }
 
 fn sort_entries(entries: &mut [PathData], config: &Config) {
+    if entries.len() < 2 {
+        return;
+    }
     // The order the name sort uses. Sorting by time falls back on it so that
     // entries sharing a timestamp come out in a fixed order rather than in
     // whatever order the directory was read in, which is what GNU ls does and
@@ -1590,17 +1067,34 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
                 b.metadata()
                     .map_or(0, Metadata::len)
                     .cmp(&a.metadata().map_or(0, Metadata::len))
-                    .then(a.file_name().cmp(b.file_name()))
+                    .then_with(|| a.file_name().cmp(b.file_name()))
             });
         }
-        // The default sort in GNU ls is case insensitive
+        Sort::Name if !use_locale && entries.len() >= 128 => {
+            // PathData includes an inline Metadata cache. Sort indices instead
+            // of moving those large records on every comparison.
+            let mut order: Vec<_> = (0..entries.len()).collect();
+            order.sort_unstable_by_key(|&i| entries[i].display_name());
+            // Follow each permutation cycle once, marking visited positions
+            // by restoring their identity mapping.
+            for start in 0..order.len() {
+                let mut i = start;
+                while order[i] != start {
+                    let next = order[i];
+                    entries.swap(i, next);
+                    order[i] = i;
+                    i = next;
+                }
+                order[i] = i;
+            }
+        }
         Sort::Name => entries.sort_unstable_by(name_cmp),
         Sort::Version => entries.sort_unstable_by(|a, b| {
             version_cmp(
                 os_str_as_bytes_lossy(a.display_name()).as_ref(),
                 os_str_as_bytes_lossy(b.display_name()).as_ref(),
             )
-            .then(a.path().cmp(b.path()))
+            .then_with(|| a.path().cmp(b.path()))
         }),
         Sort::Extension => entries.sort_unstable_by(|a, b| {
             // The extension runs from the last dot, so ".", ".." and dotfiles have one too.
@@ -1610,12 +1104,31 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             });
             ext_a.cmp(ext_b).then_with(|| name_cmp(a, b))
         }),
-        Sort::Width => entries.sort_unstable_by(|a, b| {
-            a.display_name()
-                .len()
-                .cmp(&b.display_name().len())
-                .then(a.display_name().cmp(b.display_name()))
-        }),
+        Sort::Width
+            if matches!(
+                config.quoting_style,
+                uucore::quoting_style::QuotingStyle::Literal { .. }
+            ) && entries.iter().all(|e| {
+                e.display_name()
+                    .as_encoded_bytes()
+                    .iter()
+                    .all(|b| matches!(b, b' '..=b'~'))
+            }) =>
+        {
+            // Printable ASCII needs neither quoting nor width conversion.
+            entries.sort_unstable_by(|a, b| {
+                a.display_name()
+                    .len()
+                    .cmp(&b.display_name().len())
+                    .then_with(|| name_cmp(a, b))
+            });
+        }
+        Sort::Width => {
+            // Measure each escaped name once. Stable sorting preserves the
+            // name order for ties, including names with different byte lengths.
+            entries.sort_unstable_by(name_cmp);
+            entries.sort_by_cached_key(|entry| display::name_width(entry.display_name(), config));
+        }
         Sort::None => {}
     }
 
@@ -1624,24 +1137,22 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
     }
 
     if config.group_directories_first && config.sort != Sort::None {
-        entries.sort_by_key(|p| {
-            let ft = {
-                // We will always try to deref symlinks to group directories, so PathData.md
-                // is not always useful.
-                if p.must_dereference {
-                    p.file_type()
-                } else {
-                    None
-                }
+        // A symlink target lookup can be expensive and may change during
+        // sorting. Compute it just once and preserve the order within groups.
+        entries.sort_by_cached_key(|p| {
+            // read_dir already supplied the type for most entries. Only
+            // symlinks and unknown types require a target lookup here.
+            let known = if p.must_dereference {
+                p.file_type()
+            } else {
+                p.ft.get()
+                    .and_then(Option::as_ref)
+                    .filter(|ft| !ft.is_symlink())
             };
-
-            !match ft {
-                None => {
-                    // If it metadata cannot be determined, treat as a file.
-                    get_metadata(&p.p_buf, true).is_ok_and(|m| m.is_dir())
-                }
-                Some(ft) => ft.is_dir(),
-            }
+            !known.map_or_else(
+                || get_metadata(&p.p_buf, true).is_ok_and(|m| m.is_dir()),
+                FileType::is_dir,
+            )
         });
     }
 }
@@ -1666,7 +1177,7 @@ fn get_block_bytes(md: &Metadata) -> u64 {
     }
 }
 
-/// Scale an allocated size in bytes to `config.block_size`.
+/// Scale an allocated size in bytes to the configured allocation unit.
 ///
 /// A partly used block still occupies a whole block, so the division rounds
 /// up: with `--block-size=1000`, 4096 allocated bytes are five blocks, not
@@ -1676,12 +1187,7 @@ fn get_block_bytes(md: &Metadata) -> u64 {
 fn scale_block_bytes(bytes: u64, config: &Config) -> u64 {
     #[cfg(unix)]
     {
-        use uucore::format::human::SizeFormat;
-
-        match config.size_format {
-            SizeFormat::Binary | SizeFormat::Decimal => bytes,
-            SizeFormat::Bytes => bytes.div_ceil(config.block_size),
-        }
+        bytes.div_ceil(config.allocation_unit.divisor)
     }
     // On non-unix `get_block_bytes` falls back to the file size rather than an
     // allocation figure, which was never scaled here. Left as it was.
@@ -1715,11 +1221,7 @@ fn file_is_executable(md: &Metadata) -> bool {
     )),
     allow(unused_variables)
 )]
-fn get_security_context<'a>(
-    path: &'a Path,
-    must_dereference: bool,
-    config: &'a Config,
-) -> Cow<'a, str> {
+fn get_security_context(path: &Path, must_dereference: bool, config: &Config) -> Cow<'static, str> {
     static SUBSTITUTE_STRING: &str = "?";
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]

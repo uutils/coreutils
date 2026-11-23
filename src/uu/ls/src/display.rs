@@ -48,7 +48,7 @@ use uucore::{
     format::human::human_readable,
     fs::display_permissions,
     fsext::metadata_get_time,
-    i18n::decimal::locale_grouping_separator,
+    i18n::{UEncoding, decimal::locale_grouping_separator, get_ctype_encoding},
     line_ending::LineEnding,
     os_str_as_bytes_lossy, os_string_from_vec,
     quoting_style::{QuotingStyle, locale_aware_escape_dir_name, locale_aware_escape_name},
@@ -99,30 +99,29 @@ pub(crate) struct DisplayItemName {
     /// Where the name sits inside `displayed`, for `--dired`.
     pub(crate) dired_name: NameSpan,
 
-    /// Keep track of whether the quoted name started with a quote, so when
-    /// needed, we don't have to look at the `displayed` field and skip
-    /// the ANSI color codes that were added afterwards.
-    pub(crate) starts_with_quote: bool,
+    /// Opening quote before coloring, hyperlinks and other prefixes.
+    quoted: bool,
 }
 
-/// Same as above, but without the `dired_name` field.
-pub(crate) struct DisplayWithQuote {
-    pub(crate) displayed: OsString,
-    pub(crate) starts_with_quote: bool,
+/// Only the information needed to print a non-long listing.
+struct DisplayWithQuote<'a> {
+    displayed: Cow<'a, OsStr>,
+    quoted: bool,
+    reset_before_first_style: bool,
 }
 
-impl From<DisplayItemName> for DisplayWithQuote {
-    fn from(
-        DisplayItemName {
-            displayed,
-            dired_name: _,
-            starts_with_quote,
-        }: DisplayItemName,
-    ) -> Self {
-        Self {
-            displayed,
-            starts_with_quote,
+// A quote that belongs to the filename must not trigger alignment. Only
+// styles that sometimes add quotes can mix padded and unpadded names.
+fn is_quoted(name: &OsStr, style: QuotingStyle) -> bool {
+    match style {
+        QuotingStyle::C_MAYBE => name.as_encoded_bytes().starts_with(b"\""),
+        QuotingStyle::Shell {
+            always_quote: false,
+            ..
+        } => {
+            matches!(name.as_encoded_bytes().first(), Some(b'\'' | b'"'))
         }
+        _ => false,
     }
 }
 
@@ -169,8 +168,9 @@ pub fn show_dir_name(
     let escaped_name =
         locale_aware_escape_dir_name(path_data.path().as_os_str(), config.quoting_style);
 
+    let escaped_name = protect_line_breaks(escaped_name, config);
     let name = if config.hyperlink && !config.dired {
-        create_hyperlink(&escaped_name, path_data)
+        create_hyperlink(&escaped_name, &hyperlink_prefix(path_data))
     } else {
         escaped_name
     };
@@ -199,11 +199,20 @@ fn escape_name_with_locale(name: &OsStr, config: &Config) -> OsString {
         escaped
     };
 
-    if config.format == Format::Commas
-        && config.line_ending == LineEnding::Newline
+    protect_line_breaks(escaped, config)
+}
+
+// Preserve the line boundaries of ordinary listings. Explicit raw output,
+// dired offsets and unlimited single-row layouts permit embedded newlines.
+fn hide_line_breaks(config: &Config) -> bool {
+    config.line_ending == LineEnding::Newline
         && !config.show_control_chars
-        && config.width != 0
-    {
+        && !config.dired
+        && (config.width != 0 || matches!(config.format, Format::Long | Format::OneLine))
+}
+
+fn protect_line_breaks(escaped: OsString, config: &Config) -> OsString {
+    if hide_line_breaks(config) {
         let bytes = os_str_as_bytes_lossy(&escaped);
         if bytes.contains(&b'\n') {
             return os_string_from_vec(
@@ -220,12 +229,14 @@ fn escape_name_with_locale(name: &OsStr, config: &Config) -> OsString {
 }
 
 pub fn should_display(entry: &DirEntry, file_name: &OsStr, config: &Config) -> bool {
-    // check if hidden
-    if config.files == Files::Normal && is_hidden(entry, file_name) {
+    (config.files != Files::Normal || !is_hidden(entry, file_name))
+        && !is_ignored(file_name, config)
+}
+
+pub(crate) fn is_ignored(file_name: &OsStr, config: &Config) -> bool {
+    if config.ignore_patterns.is_empty() {
         return false;
     }
-
-    // check if it is among ignore_patterns
     let options = MatchOptions {
         // setting require_literal_leading_dot to match behavior in GNU ls
         require_literal_leading_dot: true,
@@ -244,7 +255,7 @@ pub fn should_display(entry: &DirEntry, file_name: &OsStr, config: &Config) -> b
         None => file_name.to_string_lossy(),
     };
 
-    !config
+    config
         .ignore_patterns
         .iter()
         .any(|p| p.matches_with(&file_name, options))
@@ -333,15 +344,16 @@ fn alt_access_indicator(item: &PathData, config: &Config, is_acl_set: bool) -> u
 
 /// Checks if any item names will be displayed with quotes.
 fn has_quoted_names(items: &[PathData], config: &Config) -> bool {
-    // This style escapes a name to an unchanged copy, so check the name itself.
-    if config.quoting_style == (QuotingStyle::Literal { show_control: true }) {
-        return items
-            .iter()
-            .any(|item| os_str_starts_with(item.display_name(), b"'"));
-    }
-    items.iter().any(|item| {
+    matches!(
+        config.quoting_style,
+        QuotingStyle::C_MAYBE
+            | QuotingStyle::Shell {
+                always_quote: false,
+                ..
+            }
+    ) && items.iter().any(|item| {
         let name = escape_name_with_locale(item.display_name(), config);
-        os_str_starts_with(&name, b"'")
+        is_quoted(&name, config.quoting_style)
     })
 }
 
@@ -361,8 +373,8 @@ fn display_items_long(
     config: &Config,
     state: &mut ListState,
     dired: &mut DiredOutput,
-    quoted: bool,
 ) -> UResult<()> {
+    let quoted = has_quoted_names(items, config);
     let padding_collection = calculate_padding_collection(items, config, state);
 
     for item in items {
@@ -376,7 +388,6 @@ fn display_items_non_long(
     items: &[PathData],
     config: &Config,
     state: &mut ListState,
-    quoted: bool,
 ) -> UResult<()> {
     // `-Z`, `--context`:
     // Display the SELinux security context or '?' if none is found.
@@ -389,53 +400,111 @@ fn display_items_non_long(
     }
 
     let display_leading = config.should_display_leading_info();
-    let mut names: Vec<DisplayWithQuote> = Vec::with_capacity(items.len());
+    // Borrow literal names when there is no metadata or decoration to add.
+    let undecorated = !config.hyperlink
+        && config.indicator_style.is_none()
+        && !display_leading
+        && prefix_context.is_none()
+        && state.style_manager.is_none();
+    // Only grids need the complete set of names before printing.
+    let grid = matches!(config.format, Format::Columns | Format::Across);
+    let mut names = Vec::with_capacity(if grid { items.len() } else { 0 });
+    let commas = config.format == Format::Commas;
+    let width = usize::from(config.width);
+    let mut column = 0;
 
-    for item in items {
-        let more_info = if display_leading {
-            let mut s = Vec::new();
-            display_additional_leading_info(item, &padding, config, &mut s)?;
-            Some(String::from_utf8(s).unwrap()) // Should always be UTF-8
+    // Vertical grids are composed down columns but written across rows.
+    // Defer the initial reset until the first styled cell in output order.
+    // Use the renderer's prefix length, never a search in filename bytes.
+    let defer_reset = config.format == Format::Columns
+        && config.width != 0
+        && !display_leading
+        && prefix_context.is_none()
+        && state
+            .style_manager
+            .as_mut()
+            .is_some_and(|style| !std::mem::replace(&mut style.initial_reset_is_done, true));
+
+    let hide_newlines = hide_line_breaks(config);
+    for (index, item) in items.iter().enumerate() {
+        let name = item.display_name();
+        let name = if undecorated
+            && match config.quoting_style {
+                QuotingStyle::Literal { show_control: true } => {
+                    !(hide_newlines && name.as_encoded_bytes().contains(&b'\n'))
+                }
+                QuotingStyle::Escape => name
+                    .as_encoded_bytes()
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')),
+                _ => false,
+            } {
+            DisplayWithQuote {
+                displayed: Cow::Borrowed(name),
+                quoted: false,
+                reset_before_first_style: false,
+            }
         } else {
-            None
+            let more_info = if display_leading {
+                let mut s = Vec::new();
+                display_additional_leading_info(item, &padding, config, &mut s)?;
+                Some(String::from_utf8(s).unwrap()) // Always UTF-8
+            } else {
+                None
+            };
+            let cell = display_item_name(
+                item,
+                config,
+                prefix_context,
+                more_info,
+                state.style_manager.as_mut(),
+                LazyCell::new(|| 0),
+            );
+            DisplayWithQuote {
+                displayed: Cow::Owned(cell.displayed),
+                quoted: cell.quoted,
+                reset_before_first_style: defer_reset && cell.dired_name.offset != 0,
+            }
         };
-        // Column zero is used to decide whether text will wrap;
-        // grid/column formats place items on new lines if they wrap.
-        let cell = display_item_name(
-            item,
-            config,
-            prefix_context,
-            more_info,
-            state.style_manager.as_mut(),
-            LazyCell::new(|| 0),
-        );
-        names.push(cell.into());
+        if grid {
+            names.push(name);
+            continue;
+        }
+
+        let last = index + 1 == items.len();
+        if commas {
+            let cell_width = if width == 0 {
+                0
+            } else {
+                ansi_width(&grid_text(&name.displayed))
+            };
+            if index != 0 {
+                // Allow room for the trailing comma except on the last item.
+                if width != 0 && column + cell_width + usize::from(!last) > width {
+                    state.out.write_all(&[b',', config.line_ending as u8])?;
+                    column = 0;
+                } else {
+                    state.out.write_all(b", ")?;
+                }
+            }
+            column += cell_width + 2;
+        }
+        write_os_str(&mut state.out, &name.displayed)?;
+        if !commas || last {
+            state.out.write_all(&[config.line_ending as u8])?;
+        }
+    }
+    if defer_reset
+        && !names.iter().any(|name| name.reset_before_first_style)
+        && let Some(style) = &mut state.style_manager
+    {
+        style.initial_reset_is_done = false;
     }
 
     match config.format {
-        Format::Columns => display_grid(
-            names.into_iter(),
-            config.width,
-            Direction::TopToBottom,
-            &mut state.out,
-            quoted,
-            config.tab_size,
-        ),
-        Format::Across => display_grid(
-            names.into_iter(),
-            config.width,
-            Direction::LeftToRight,
-            &mut state.out,
-            quoted,
-            config.tab_size,
-        ),
-        Format::Commas => display_commas_format(
-            names.into_iter(),
-            config.width,
-            config.line_ending,
-            &mut state.out,
-        ),
-        _ => display_oneline_format(names.into_iter(), config.line_ending, &mut state.out),
+        Format::Columns => display_grid(names, config, Direction::TopToBottom, &mut state.out),
+        Format::Across => display_grid(names, config, Direction::LeftToRight, &mut state.out),
+        _ => Ok(()),
     }
 }
 
@@ -445,70 +514,42 @@ pub fn display_items(
     state: &mut ListState,
     dired: &mut DiredOutput,
 ) -> UResult<()> {
-    let quoted = has_quoted_names(items, config);
-
     if config.format == Format::Long {
-        display_items_long(items, config, state, dired, quoted)
+        display_items_long(items, config, state, dired)
     } else {
-        display_items_non_long(items, config, state, quoted)
+        display_items_non_long(items, config, state)
     }
 }
 
-/// Displays items in comma-separated format, wrapping at terminal width.
-fn display_commas_format(
-    names: impl Iterator<Item = DisplayWithQuote>,
-    width: u16,
-    line_ending: LineEnding,
-    out: &mut BufWriter<Stdout>,
-) -> UResult<()> {
-    let mut names = names.peekable();
-    let mut current_col = 0;
-    if let Some(name) = names.next() {
-        write_os_str(out, &name.displayed)?;
-        current_col = ansi_width(&name.displayed.to_string_lossy()) as u16 + 2;
+// The C locale measures printable ASCII only, even when a sequence of
+// high bytes happens to be valid UTF-8. Always write the original bytes.
+fn grid_text(name: &OsStr) -> Cow<'_, str> {
+    let bytes = name.as_encoded_bytes();
+    if !bytes.is_ascii() && get_ctype_encoding() == UEncoding::Ascii {
+        return Cow::Owned(
+            bytes
+                .iter()
+                .copied()
+                .filter(u8::is_ascii)
+                .map(char::from)
+                .collect(),
+        );
     }
-    while let Some(name) = names.next() {
-        let name_width = ansi_width(&name.displayed.to_string_lossy()) as u16;
-        // If the width is 0 we print one single line
-        if width != 0 && current_col + name_width + u16::from(names.peek().is_some()) > width {
-            current_col = name_width + 2;
-            writeln!(out, ",")?;
-        } else {
-            current_col += name_width + 2;
-            write!(out, ", ")?;
-        }
-        write_os_str(out, &name.displayed)?;
-    }
-    // Current col is never zero again if names have been printed.
-    // So we print a newline.
-    if current_col > 0 {
-        write!(out, "{line_ending}")?;
-    }
-    Ok(())
+    name.to_string_lossy()
 }
 
-/// Displays items one per line.
-fn display_oneline_format(
-    names: impl Iterator<Item = DisplayWithQuote>,
-    line_ending: LineEnding,
-    out: &mut BufWriter<Stdout>,
-) -> UResult<()> {
-    for name in names {
-        write_os_str(out, &name.displayed)?;
-        write!(out, "{line_ending}")?;
-    }
-    Ok(())
+pub(crate) fn name_width(name: &OsStr, config: &Config) -> usize {
+    let quoted = escape_name_with_locale(name, config);
+    ansi_width(&grid_text(&quoted))
 }
 
 fn display_grid(
-    names: impl Iterator<Item = DisplayWithQuote>,
-    width: u16,
+    mut names: Vec<DisplayWithQuote>,
+    config: &Config,
     direction: Direction,
     out: &mut BufWriter<Stdout>,
-    quoted: bool,
-    tab_size: usize,
 ) -> UResult<()> {
-    if width == 0 {
+    if config.width == 0 {
         // If the width is 0 we print one single line
         let mut printed_something = false;
         for name in names {
@@ -519,54 +560,96 @@ fn display_grid(
             write_os_str(out, &name.displayed)?;
         }
         if printed_something {
-            writeln!(out)?;
+            write!(out, "{}", config.line_ending)?;
         }
     } else {
-        let names: Vec<String> = {
-            let mut buf = Vec::new();
-            names
-                .map(|din| {
-                    // In case some names are quoted, GNU adds a space before each
-                    // entry that does not start with a quote to make it prettier
-                    // on multiline.
-                    //
-                    // Example:
-                    // ```
-                    // $ ls
-                    // 'a\nb'   bar
-                    //  foo     baz
-                    // ^       ^
-                    // These spaces is added
-                    // ```
-                    // FIXME: the Grid crate only supports &str, so can't display raw bytes
-                    buf.clear();
-                    if quoted && !din.starts_with_quote {
-                        buf.push(b' ');
-                    }
-                    buf.extend(din.displayed.as_encoded_bytes());
-                    String::from_utf8_lossy(&buf).into_owned()
-                })
-                .collect()
-        };
+        // Indent unquoted entries when aligning them with quoted names.
+        let align_quotes = names.iter().any(|name| name.quoted);
+        if align_quotes {
+            for name in &mut names {
+                if !name.quoted {
+                    let mut padded = OsString::with_capacity(name.displayed.len() + 1);
+                    padded.push(" ");
+                    padded.push(&*name.displayed);
+                    name.displayed = Cow::Owned(padded);
+                }
+            }
+        }
 
-        // Since tab_size=0 means no \t, use Spaces separator for optimization.
-        let filling = match tab_size {
-            0 => Filling::Spaces(DEFAULT_SEPARATOR_SIZE),
-            _ => Filling::Tabs {
-                spaces: DEFAULT_SEPARATOR_SIZE,
-                tab_size,
-            },
-        };
-
+        // The grid needs text to measure columns. Borrow UTF-8 names directly
+        // and keep the original bytes for output if any conversion was lossy.
+        let cells: Vec<_> = names
+            .iter()
+            .map(|name| grid_text(&name.displayed))
+            .collect();
         let grid = Grid::new(
-            names,
+            cells,
             GridOptions {
-                filling,
+                filling: Filling::Spaces(DEFAULT_SEPARATOR_SIZE),
                 direction,
-                width: width as usize,
+                width: usize::from(config.width),
             },
         );
-        write!(out, "{grid}")?;
+        write_grid(out, &names, &grid, direction, config, align_quotes)?;
+    }
+    Ok(())
+}
+
+// Grid measures the columns. Write the native names directly to preserve
+// undecodable bytes, and use the selected record terminator for every row.
+fn write_grid(
+    out: &mut impl Write,
+    names: &[DisplayWithQuote],
+    grid: &Grid<Cow<'_, str>>,
+    direction: Direction,
+    config: &Config,
+    align_quotes: bool,
+) -> std::io::Result<()> {
+    let tab_size = std::num::NonZeroUsize::new(config.tab_size);
+    let rows = grid.row_count();
+    let widths = grid.column_widths();
+    let mut padding = Vec::new();
+    let mut reset_written = false;
+    for row in 0..rows {
+        let mut cursor = 0;
+        let mut start = 0;
+        for (column, width) in widths.iter().enumerate() {
+            let index = match direction {
+                Direction::LeftToRight => row * widths.len() + column,
+                Direction::TopToBottom => column * rows + row,
+            };
+            let Some(name) = names.get(index) else { break };
+            // Tab stops are relative to the line, not to the previous cell.
+            padding.clear();
+            if let Some(tab_size) = tab_size
+                && start / tab_size > (cursor + 1) / tab_size
+            {
+                // Use tabs only while a stop more than one column away
+                // is reachable. With -T1 the last column is always a space.
+                let tabs = start / tab_size - cursor / tab_size - usize::from(tab_size.get() == 1);
+                padding.resize(tabs, b'\t');
+                cursor = (cursor / tab_size + tabs) * tab_size.get();
+            }
+            padding.resize(padding.len() + start - cursor, b' ');
+            out.write_all(&padding)?;
+            if !reset_written && name.reset_before_first_style {
+                // Only the first styled cell needs to split off the quote
+                // indent. Never infer padding from the filename bytes.
+                let bytes = os_str_as_bytes_lossy(&name.displayed);
+                let (indent, rest) = bytes.split_at(usize::from(align_quotes && !name.quoted));
+                out.write_all(indent)?;
+                out.write_all(crate::colors::ANSI_RESET.as_bytes())?;
+                out.write_all(rest)?;
+                reset_written = true;
+            } else {
+                write_os_str(out, &name.displayed)?;
+            }
+            if column + 1 < widths.len() {
+                cursor = start + ansi_width(&grid_text(&name.displayed));
+            }
+            start += width + DEFAULT_SEPARATOR_SIZE;
+        }
+        out.write_all(&[config.line_ending as u8])?;
     }
     Ok(())
 }
@@ -695,19 +778,19 @@ fn display_len_or_rdev(metadata: &Metadata, config: &Config) -> SizeOrDeviceId {
             return SizeOrDeviceId::Device(major.to_string(), minor.to_string());
         }
     }
-    let len_adjusted = {
-        let d = metadata.len() / config.file_size_block_size;
-        let r = metadata.len() % config.file_size_block_size;
-        if r == 0 { d } else { d + 1 }
-    };
-    SizeOrDeviceId::Size(display_size(len_adjusted, config))
+    let length = metadata.len().div_ceil(config.file_unit.divisor);
+    SizeOrDeviceId::Size(if config.digit_grouping {
+        group_digits(length)
+    } else {
+        human_readable(length, config.file_unit.format)
+    })
 }
 
 pub fn display_size(size: u64, config: &Config) -> String {
     if config.digit_grouping {
         return group_digits(size);
     }
-    human_readable(size, config.size_format)
+    human_readable(size, config.allocation_unit.format)
 }
 
 /// Add the locale grouping requested by a leading apostrophe in `--block-size`.
@@ -749,13 +832,15 @@ fn display_item_name(
 ) -> DisplayItemName {
     // This is our return value. We start by `&path.display_name` and modify it along the way.
     let mut name = escape_name_with_locale(path.display_name(), config);
-    let starts_with_quote = os_str_starts_with(&name, b"'") || os_str_starts_with(&name, b"\"");
+    let quoted = is_quoted(&name, config.quoting_style);
 
     let is_wrap =
         |namelen: usize| config.width != 0 && *current_column + namelen > config.width.into();
 
-    if config.hyperlink {
-        name = create_hyperlink(&name, path);
+    // Both halves of a long symlink entry link to the same resolved path.
+    let hyperlink = config.hyperlink.then(|| hyperlink_prefix(path));
+    if let Some(prefix) = &hyperlink {
+        name = create_hyperlink(&name, prefix);
     }
 
     // `--dired` reports the name only, so measure it before coloring.
@@ -807,7 +892,10 @@ fn display_item_name(
                 // We might as well color the symlink output after the arrow.
                 // This makes extra system calls, but provides important information that
                 // people run `ls -l --color` are very interested in.
-                let escaped_target = escape_name_with_locale(target_path.as_os_str(), config);
+                let mut escaped_target = escape_name_with_locale(target_path.as_os_str(), config);
+                if let Some(prefix) = &hyperlink {
+                    escaped_target = create_hyperlink(&escaped_target, prefix);
+                }
 
                 // We get the absolute path to be able to construct PathData with valid Metadata.
                 // This is because relative symlinks will fail to get_metadata.
@@ -880,6 +968,14 @@ fn display_item_name(
                     }
                 } else {
                     name.push(&escaped_target);
+                    // Grouping follows directory links, so -p also marks
+                    // directory targets in the long listing in this mode.
+                    if config.group_directories_first
+                        && config.indicator_style == Some(IndicatorStyle::Slash)
+                        && path.path().is_dir()
+                    {
+                        name.push("/");
+                    }
                 }
             }
             Err(err) => {
@@ -918,7 +1014,7 @@ fn display_item_name(
     DisplayItemName {
         displayed: name,
         dired_name,
-        starts_with_quote,
+        quoted,
     }
 }
 
@@ -976,29 +1072,15 @@ fn display_item_long(
     }
 
     if let Some(md) = item.metadata() {
-        #[cfg(not(any(
-            target_os = "freebsd",
-            target_os = "hurd",
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "netbsd"
-        )))]
-        let is_acl_set = false;
-        #[cfg(any(
-            target_os = "freebsd",
-            target_os = "hurd",
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "netbsd"
-        ))]
-        let is_acl_set = has_acl(item.path(), item.must_dereference);
         state
             .display_buf
             .extend(display_permissions(md, true).as_bytes());
         if padding.permissions > PERMISSIONS_WIDTH {
-            state
-                .display_buf
-                .push(alt_access_indicator(item, config, is_acl_set));
+            state.display_buf.push(alt_access_indicator(
+                item,
+                config,
+                item.acl.get().copied().unwrap_or(false),
+            ));
         }
         state.display_buf.push(b' ');
         state
@@ -1084,7 +1166,7 @@ fn display_item_long(
             LazyCell::new(|| ansi_width(&String::from_utf8_lossy(&state.display_buf))),
         );
 
-        let needs_space = quoted && !item_display.starts_with_quote;
+        let needs_space = quoted && !item_display.quoted;
 
         if config.dired {
             // The alignment space is not part of the name, it only shifts it.
@@ -1093,17 +1175,10 @@ fn display_item_long(
             update_dired_for_item(dired, state.display_buf.len(), displayed_len, dired_name);
         }
 
-        let item_name = item_display.displayed;
-        let displayed_item = if needs_space {
-            let mut ret = OsString::with_capacity(item_name.len() + 1);
-            let _ = ret.write_char(' ');
-            ret.push(&item_name);
-            ret
-        } else {
-            item_name
-        };
-
-        write_os_str(&mut state.display_buf, &displayed_item)?;
+        if needs_space {
+            state.display_buf.push(b' ');
+        }
+        write_os_str(&mut state.display_buf, &item_display.displayed)?;
         state.display_buf.push(config.line_ending as u8);
     } else {
         #[cfg(unix)]
@@ -1251,7 +1326,7 @@ fn classify_file(path: &PathData) -> Option<char> {
     }
 }
 
-fn create_hyperlink(name: &OsStr, path: &PathData) -> OsString {
+fn hyperlink_prefix(path: &PathData) -> OsString {
     // The `hostname` crate does not support WASI (no OS-level hostname API),
     // so we use an empty string for hyperlinks on WASI.
     #[cfg(not(target_os = "wasi"))]
@@ -1259,22 +1334,17 @@ fn create_hyperlink(name: &OsStr, path: &PathData) -> OsString {
     #[cfg(target_os = "wasi")]
     static HOSTNAME: LazyLock<OsString> = LazyLock::new(OsString::new);
 
-    // OSC 8 hyperlink format: \x1b]8;;URL\x1b\\TEXT\x1b]8;;\x1b\\
-    // \x1b = ESC, \x1b\\ = ESC backslash
-    // FIXME: switch to constants once OsStr::new() is const-stable and over our MSRV.
-    let osc_8_head = OsStr::new("\x1b]8;;file://");
-    let osc_8_tail = OsStr::new("\x1b]8;;\x1b\\");
-    let esc_bl = OsStr::new("\x1b\\");
-
-    let absolute_path = fs::canonicalize(path.path()).unwrap_or_default();
-    let mut ret = OsString::with_capacity(
-        osc_8_head.len()
-            + osc_8_tail.len()
-            + HOSTNAME.len()
-            + esc_bl.len()
-            + absolute_path.as_os_str().len(),
-    );
-    ret.push(osc_8_head);
+    let absolute_path = fs::canonicalize(path.path())
+        .or_else(|_| {
+            // A dangling link can still point to a useful absolute destination.
+            use uucore::fs::{MissingHandling, ResolveMode, canonicalize};
+            canonicalize(path.path(), MissingHandling::Missing, ResolveMode::Physical)
+        })
+        .unwrap_or_default();
+    let head = "\x1b]8;;file://";
+    let mut ret =
+        OsString::with_capacity(head.len() + HOSTNAME.len() + absolute_path.as_os_str().len() + 2);
+    ret.push(head);
     ret.push(HOSTNAME.as_os_str());
 
     // a set of safe ASCII bytes that don't need encoding
@@ -1283,17 +1353,32 @@ fn create_hyperlink(name: &OsStr, path: &PathData) -> OsString {
     #[cfg(windows)]
     let unencoded = |c| matches!(c, '_' | '-' | '.' | '~' | '/' | '\\' | ':');
 
-    for &b in absolute_path.as_os_str().as_encoded_bytes() {
-        if b.is_ascii_alphanumeric() || unencoded(b as char) {
-            let _ = ret.write_char(b as char);
-        } else {
-            let _ = write!(ret, "%{b:02x}");
+    if absolute_path
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || unencoded(b as char))
+    {
+        ret.push(absolute_path);
+    } else {
+        for &b in absolute_path.as_os_str().as_encoded_bytes() {
+            if b.is_ascii_alphanumeric() || unencoded(b as char) {
+                let _ = ret.write_char(b as char);
+            } else {
+                let _ = write!(ret, "%{b:02x}");
+            }
         }
     }
+    ret.push("\x1b\\");
+    ret
+}
 
-    ret.push(esc_bl);
+fn create_hyperlink(name: &OsStr, prefix: &OsStr) -> OsString {
+    let tail = "\x1b]8;;\x1b\\";
+    let mut ret = OsString::with_capacity(prefix.len() + name.len() + tail.len());
+    ret.push(prefix);
     ret.push(name);
-    ret.push(osc_8_tail);
+    ret.push(tail);
 
     ret
 }
@@ -1363,6 +1448,11 @@ fn calculate_padding_collection(
         permissions: PERMISSIONS_WIDTH,
     };
 
+    #[cfg(unix)]
+    if config.format != Format::Long && !config.should_display_leading_info() {
+        return padding_collections;
+    }
+
     for item in items {
         #[cfg(unix)]
         if config.inode {
@@ -1426,7 +1516,10 @@ fn calculate_padding_collection(
                 target_os = "macos",
                 target_os = "netbsd"
             ))]
-            let is_acl_set = has_acl(item.path(), item.must_dereference);
+            // Reuse the same ACL observation for padding and the actual indicator.
+            let is_acl_set = *item
+                .acl
+                .get_or_init(|| has_acl(item.path(), item.must_dereference));
             if context_len > 1 || is_acl_set {
                 padding_collections.permissions = PERMISSIONS_WIDTH + 1;
             }
@@ -1446,10 +1539,6 @@ fn calculate_padding_collection(
     }
 
     padding_collections
-}
-
-fn os_str_starts_with(haystack: &OsStr, needle: &[u8]) -> bool {
-    os_str_as_bytes_lossy(haystack).starts_with(needle)
 }
 
 fn write_os_str<W: Write>(writer: &mut W, string: &OsStr) -> std::io::Result<()> {

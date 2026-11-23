@@ -79,6 +79,13 @@ fn test_literal_quoting_on_terminal() {
         .env("QUOTING_STYLE", "literal")
         .terminal_simulation(true)
         .succeeds()
+        .stdout_only("a?b\r\n");
+    scene
+        .ucmd()
+        .env("QUOTING_STYLE", "literal")
+        .arg("--show-control-chars")
+        .terminal_simulation(true)
+        .succeeds()
         .stdout_only("a\r\nb\r\n");
 }
 
@@ -172,5 +179,70 @@ mod diagnostics {
             .arg("--block-size=1fb")
             .fails_with_code(2)
             .stderr_is("dir: invalid --block-size argument '1fb'\n");
+    }
+}
+
+#[test]
+fn test_short_version() {
+    new_ucmd!()
+        .arg("-V")
+        .succeeds()
+        .stdout_only(format!("dir {}\n", uucore::crate_version!()));
+}
+
+#[test]
+fn test_posix_option_looking_operand_after_required_value() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("file");
+    scene.fixtures.touch("--help");
+    for value in ["", "1"] {
+        scene
+            .ucmd()
+            .env("POSIXLY_CORRECT", value)
+            .args(&["--width", "80", "-d1", "file", "--help"])
+            .succeeds()
+            .stdout_only("--help\nfile\n");
+    }
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_ignore_consumes_help_and_keeps_raw_column_names() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("--help");
+    scene.fixtures.touch("a");
+    scene
+        .fixtures
+        .touch(std::ffi::OsStr::from_bytes(b"raw-\xff"));
+    scene
+        .ucmd()
+        .env("QUOTING_STYLE", "literal")
+        .args(&["-w80", "-T0", "--ignore", "--help"])
+        .succeeds()
+        .stdout_only_bytes(b"a  raw-\xff\n");
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_column_aliases_keep_distinct_literal_names() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let scene = TestScenario::new(util_name!());
+    // Lossy conversion would print all three names as the same file.
+    for name in [b"r-\xef\xbf\xbd".as_slice(), b"r-\xfe", b"r-\xff"] {
+        scene.fixtures.touch(std::ffi::OsStr::from_bytes(name));
+    }
+    for flag in ["--format=columns", "-w=40", "-F=always", "-I=skip*"] {
+        scene
+            .ucmd()
+            .env("LC_ALL", "C")
+            .env("QUOTING_STYLE", "literal")
+            .args(&[flag, "-T=4"])
+            .succeeds()
+            .stdout_only_bytes(b"r-\xef\xbf\xbd\tr-\xfe\tr-\xff\n");
     }
 }
