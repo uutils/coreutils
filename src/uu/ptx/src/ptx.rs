@@ -38,13 +38,16 @@ fn escape_trailing_backslash(pattern: &str) -> String {
 }
 
 /// Compile a `-S` or `-W` pattern, naming it as given when it is invalid.
-fn compile_user_regex(pattern: &str) -> UResult<Regex> {
-    Regex::new(&escape_trailing_backslash(pattern)).map_err(|_| {
-        USimpleError::new(
-            1,
-            translate!("ptx-error-invalid-regexp", "pattern" => pattern.quote()),
-        )
-    })
+fn compile_user_regex(pattern: &str, ignore_case: bool) -> UResult<Regex> {
+    RegexBuilder::new(&escape_trailing_backslash(pattern))
+        .case_insensitive(ignore_case)
+        .build()
+        .map_err(|_| {
+            USimpleError::new(
+                1,
+                translate!("ptx-error-invalid-regexp", "pattern" => pattern.quote()),
+            )
+        })
 }
 
 #[derive(Debug, PartialEq)]
@@ -64,7 +67,6 @@ struct Config {
     ignore_case: bool,
     macro_name: String,
     trunc_str: String,
-    context_regex: String,
     line_width: usize,
     gap_size: usize,
     sentence_regex: Option<String>,
@@ -81,7 +83,6 @@ impl Default for Config {
             ignore_case: false,
             macro_name: "xx".to_owned(),
             trunc_str: "/".to_owned(),
-            context_regex: "\\w+".to_owned(),
             line_width: 72,
             gap_size: 3,
             sentence_regex: None,
@@ -129,17 +130,83 @@ fn read_char_filter_file(
 }
 
 #[derive(Debug)]
+enum WordMatcher {
+    Default,
+    Traditional,
+    Break(FxHashSet<char>),
+}
+
+fn word_ranges(line: &str, is_word: impl Fn(char) -> bool) -> impl Iterator<Item = Range<usize>> {
+    let mut chars = line.char_indices().peekable();
+    std::iter::from_fn(move || {
+        let (start, _) = chars.find(|&(_, c)| is_word(c))?;
+        while chars.peek().is_some_and(|&(_, c)| is_word(c)) {
+            chars.next();
+        }
+        Some(start..chars.peek().map_or(line.len(), |&(i, _)| i))
+    })
+}
+
+fn is_default_word_char(c: char) -> bool {
+    static WORD: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^\w$").unwrap());
+
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || c == '_';
+    }
+
+    // Rust can recognize newer letters than regex's \w. Only shortcut letters
+    // in the blocks through Cyrillic Supplement, CJK Unified Ideographs and Hangul Syllables.
+    let common_block =
+        matches!(c, '\u{80}'..='\u{052f}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}');
+    (common_block && c.is_alphabetic()) || WORD.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+impl WordMatcher {
+    fn default_for(gnu_ext: bool) -> Self {
+        if gnu_ext {
+            Self::Default
+        } else {
+            Self::Traditional
+        }
+    }
+
+    fn find_iter<'a>(&'a self, line: &'a str) -> Box<dyn Iterator<Item = Range<usize>> + 'a> {
+        match self {
+            Self::Default => Box::new(word_ranges(line, is_default_word_char)),
+            Self::Traditional => Box::new(word_ranges(line, |c| !matches!(c, ' ' | '\t' | '\n'))),
+            Self::Break(chars) => Box::new(word_ranges(line, |c| !chars.contains(&c))),
+        }
+    }
+}
+
+fn context_word(config: &Config, line: &str) -> (usize, usize) {
+    let matcher = WordMatcher::default_for(config.gnu_ext);
+    matcher
+        .find_iter(line)
+        .next()
+        .map_or((0, 0), |r| (r.start, r.end))
+}
+
 struct WordFilter {
     only_specified: bool,
     ignore_specified: bool,
     only_set: FxHashSet<String>,
     ignore_set: FxHashSet<String>,
-    word_regex: String,
+    matcher: WordMatcher,
     /// `-f` applies to the `-W` regexp, but not to the characters of `-b`.
-    word_regex_ignore_case: bool,
+    word_regex: Option<Regex>,
+    skip_nonletters: bool,
 }
 
 impl WordFilter {
+    fn find_iter<'a>(&'a self, line: &'a str) -> Box<dyn Iterator<Item = Range<usize>> + 'a> {
+        match &self.word_regex {
+            Some(regex) => Box::new(regex.find_iter(line).map(|m| m.range())),
+            None => self.matcher.find_iter(line),
+        }
+    }
+
     #[allow(clippy::cognitive_complexity)]
     fn new(matches: &clap::ArgMatches, config: &Config) -> UResult<Self> {
         let (o, oset): (bool, FxHashSet<String>) = if matches.contains_id(options::ONLY_FILE) {
@@ -172,35 +239,27 @@ impl WordFilter {
             None
         };
         // Ignore empty string regex from cmd-line-args
-        let arg_reg: Option<String> = matches
+        let word_regex = matches
             .get_one::<String>(options::WORD_REGEXP)
-            .filter(|v| !v.is_empty())
-            .map(|v| compile_user_regex(v))
-            .transpose()?
-            .map(|re| re.as_str().to_owned());
-        let word_regex_ignore_case = config.ignore_case && arg_reg.is_some();
-        let reg = match arg_reg {
-            Some(arg_reg) => arg_reg,
-            None => {
-                if let Some(break_set) = break_set {
-                    format!(
-                        "[^{}]+",
-                        regex::escape(&break_set.into_iter().collect::<String>())
-                    )
-                } else if config.gnu_ext {
-                    "\\w+".to_owned()
-                } else {
-                    "[^ \t\n]+".to_owned()
-                }
-            }
+            .filter(|pattern| !pattern.is_empty())
+            .map(|pattern| compile_user_regex(pattern, config.ignore_case))
+            .transpose()?;
+        let matcher = match break_set {
+            Some(chars) => WordMatcher::Break(chars),
+            None => WordMatcher::default_for(config.gnu_ext),
+        };
+        let skip_nonletters = match &word_regex {
+            Some(regex) => regex.as_str() == r"\w+",
+            None => matches!(matcher, WordMatcher::Default),
         };
         Ok(Self {
             only_specified: o,
             ignore_specified: i,
             only_set: oset,
             ignore_set: iset,
-            word_regex: reg,
-            word_regex_ignore_case,
+            matcher,
+            word_regex,
+            skip_nonletters,
         })
     }
 }
@@ -242,7 +301,6 @@ fn get_config(matches: &mut clap::ArgMatches) -> UResult<Config> {
     if matches.get_flag(options::TRADITIONAL) {
         config.gnu_ext = false;
         config.format = OutFormat::Roff;
-        "[^ \t\n]+".clone_into(&mut config.context_regex);
     }
     if let Some(regex) = matches.remove_one::<String>(options::SENTENCE_REGEXP) {
         // TODO: The regex crate used here is not fully compatible with GNU's regex implementation.
@@ -250,7 +308,7 @@ fn get_config(matches: &mut clap::ArgMatches) -> UResult<Config> {
         // In the future, we might want to switch to the fancy-regex crate for better compatibility.
 
         // Verify regex is valid and doesn't match empty string
-        let re = compile_user_regex(&regex)?;
+        let re = compile_user_regex(&regex, false)?;
         if re.is_match("") {
             return Err(USimpleError::new(1, translate!("ptx-error-empty-regexp")));
         }
@@ -372,38 +430,22 @@ fn create_word_refs<'a>(
     filter: &WordFilter,
     file_map: &'a FileMap,
 ) -> Vec<WordRef<'a>> {
-    let Some(reg) = RegexBuilder::new(&filter.word_regex)
-        .case_insensitive(filter.word_regex_ignore_case)
-        .build()
-        .ok()
-    else {
-        return Vec::new();
-    };
-    let Some(ref_reg) = Regex::new(&config.context_regex).ok() else {
-        return Vec::new();
-    };
-
     let mut word_refs = Vec::new();
     for (file_index, (_, lines)) in file_map.iter().enumerate() {
         let mut count: usize = 0;
         for line in &lines.lines {
-            // if -r, exclude reference from word set
-            let (ref_beg, ref_end) = match ref_reg.find(line) {
-                Some(x) => (x.start(), x.end()),
-                None => (0, 0),
-            };
+            let reference = config.input_ref.then(|| context_word(config, line));
             let mut last_counted_byte = 0;
             let mut char_start = 0;
-            // match words with given regex
-            for mat in reg.find_iter(line) {
-                let (mut beg, end) = (mat.start(), mat.end());
+            for range in filter.find_iter(line) {
+                let (mut beg, end) = (range.start, range.end);
                 if beg == end {
                     continue;
                 }
 
                 // GNU-compatible default behavior:
                 // with default regexp, keyword must start at first alphabetic char.
-                if filter.word_regex == Config::default().context_regex {
+                if filter.skip_nonletters {
                     let matched = &line[beg..end];
                     if let Some(pos) = matched.find(|c: char| c.is_alphabetic()) {
                         beg += pos;
@@ -412,7 +454,7 @@ fn create_word_refs<'a>(
                     }
                 }
 
-                if config.input_ref && ((beg, end) == (ref_beg, ref_end)) {
+                if reference == Some((beg, end)) {
                     continue;
                 }
                 let mut word = Cow::Borrowed(&line[beg..end]);
@@ -445,13 +487,7 @@ fn create_word_refs<'a>(
     word_refs
 }
 
-fn get_reference(
-    config: &Config,
-    word_ref: &WordRef,
-    filename: &OsStr,
-    line: &str,
-    context_reg: &Regex,
-) -> String {
+fn get_reference(config: &Config, word_ref: &WordRef, filename: &OsStr, line: &str) -> String {
     if config.auto_ref {
         if filename == "-" {
             format!(":{}", word_ref.local_line_nr + 1)
@@ -459,10 +495,7 @@ fn get_reference(
             format!("{}:{}", filename.maybe_quote(), word_ref.local_line_nr + 1)
         }
     } else if config.input_ref {
-        let (beg, end) = match context_reg.find(line) {
-            Some(x) => (x.start(), x.end()),
-            None => (0, 0),
-        };
+        let (beg, end) = context_word(config, line);
         line[beg..end].to_string()
     } else {
         String::new()
@@ -889,8 +922,6 @@ fn write_traditional_output(
             Box::new(file)
         });
 
-    let context_reg = Regex::new(&config.context_regex).unwrap();
-
     if !config.right_ref {
         let max_ref_len = if config.auto_ref {
             get_auto_max_reference_len(words, file_map)
@@ -905,13 +936,7 @@ fn write_traditional_output(
     for word_ref in words {
         let (filename, file_map_value) = &file_map[word_ref.file_index];
         let FileContent { lines, chars_lines } = file_map_value;
-        let reference = get_reference(
-            config,
-            word_ref,
-            filename,
-            &lines[word_ref.local_line_nr],
-            &context_reg,
-        );
+        let reference = get_reference(config, word_ref, filename, &lines[word_ref.local_line_nr]);
         let output_line: String = match config.format {
             OutFormat::Tex => format_tex_line(
                 config,
