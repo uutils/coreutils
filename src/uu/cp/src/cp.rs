@@ -2209,6 +2209,31 @@ fn backup_dest(dest: &Path, backup_path: &Path, is_dest_symlink: bool) -> CopyRe
     Ok(())
 }
 
+/// Restore a created backup over `dest` on a best-effort basis.
+///
+/// This restores the original destination's timestamps for non-symlink destinations,
+/// clears a read-only attribute on Windows, then renames the backup over `dest`.
+/// All operations ignore errors; the caller reports the original copy failure.
+/// Whether to call this is decided separately by the caller.
+fn restore_backup(dest: &Path, backup_path: &Path, metadata: Option<&Metadata>) {
+    if let Some(metadata) = metadata
+        && !metadata.file_type().is_symlink()
+        && let (Ok(atime), Ok(mtime)) = (metadata.accessed(), metadata.modified())
+    {
+        let _ = filetime::set_file_times(backup_path, FileTime::from(atime), FileTime::from(mtime));
+    }
+    #[cfg(windows)]
+    if let Ok(metadata) = fs::symlink_metadata(dest) {
+        let mut permissions = metadata.permissions();
+        if permissions.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            let _ = fs::set_permissions(dest, permissions);
+        }
+    }
+    let _ = fs::rename(backup_path, dest);
+}
+
 /// Only allow a backup or unlink of a hard link if the paths resolve to
 /// distinct entries. A failed lookup cannot establish that it is safe.
 fn paths_are_distinct_entries(source: &Path, dest: &Path) -> bool {
@@ -2899,6 +2924,26 @@ fn copy_file(
         return Err(translate!("cp-error-cannot-change-attribute", "dest" => dest.quote()).into());
     }
 
+    // GNU cp puts the backup back over `dest` when the copy failed after
+    // changing it. `dest` counts as changed when it is now missing or when
+    // its entry no longer matches the snapshot taken before it was touched;
+    // an untouched `dest` keeps its backup file instead.
+    let restore_created_backup = || {
+        if let Some(backup_path) = &backup_path {
+            let changed = match (&initial_dest_metadata, &dest.symlink_metadata().ok()) {
+                (Some(before), Some(after)) => {
+                    before.file_type() != after.file_type()
+                        || before.len() != after.len()
+                        || before.modified().ok() != after.modified().ok()
+                }
+                (before, after) => before.is_some() != after.is_some(),
+            };
+            if changed {
+                restore_backup(dest, backup_path, initial_dest_metadata.as_ref());
+            }
+        }
+    };
+
     // When using --link mode, hard link structure is automatically preserved
     // because we link to source files (which share inodes).
     if options.preserve_hard_links() && options.copy_mode != CopyMode::Link {
@@ -2912,9 +2957,10 @@ fn copy_file(
                         e,
                         translate!("cp-error-cannot-stat-context", "source" => source.quote()),
                     )
-                })?,
+                })
+                .inspect_err(|_| restore_created_backup())?,
         ) {
-            fs::hard_link(new_source, dest)?;
+            fs::hard_link(new_source, dest).inspect_err(|_| restore_created_backup())?;
 
             if options.verbose {
                 print_verbose_output(
@@ -2936,12 +2982,14 @@ fn copy_file(
 
     let source_metadata = {
         let result = get_metadata(source, options.dereference(source_in_command_line));
-        result.map_err(|err| {
-            CpError::IoErrContext(
-                err,
-                translate!("cp-error-cannot-stat-context", "source" => source.quote()),
-            )
-        })?
+        result
+            .inspect_err(|_| restore_created_backup())
+            .map_err(|err| {
+                CpError::IoErrContext(
+                    err,
+                    translate!("cp-error-cannot-stat-context", "source" => source.quote()),
+                )
+            })?
     };
 
     let dest_metadata = dest.symlink_metadata().ok();
@@ -2966,7 +3014,12 @@ fn copy_file(
         symlinked_files,
         source_in_command_line,
         created_parent_dirs,
-    )?;
+    )
+    .inspect_err(|err| {
+        if !matches!(err, CpError::Skipped) {
+            restore_created_backup();
+        }
+    })?;
 
     if options.verbose && performed_action != PerformedAction::Skipped {
         print_verbose_output(
