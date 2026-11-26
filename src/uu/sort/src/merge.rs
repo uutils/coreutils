@@ -188,12 +188,11 @@ pub fn merge_with_file_limit<
             let mut tmp_file =
                 Tmp::create(tmp_dir.next_file()?, settings.compress_prog.as_deref())?;
             let merger = merge_without_limit(files.by_ref().take(batch_size), settings)?;
-            merger.write_all_to(settings, tmp_file.as_write(), |error| {
-                SortError::WriteFailed {
-                    context: "write failed".into(),
-                    error,
-                }
-            })?;
+            let (write_result, reader_result) = merger.write_all_to(settings, tmp_file.as_write());
+            if let Err(error) = write_result {
+                return Err(tmp_file.write_failed(error).into());
+            }
+            reader_result?;
             temporary_files.push(tmp_file.finished_writing()?);
         }
         merge_with_file_limit::<_, _, Tmp>(
@@ -388,17 +387,19 @@ impl FileMerger<'_> {
     fn write_all(self, settings: &GlobalSettings, output: Output) -> UResult<()> {
         let write_failed = output.write_failed();
         let mut out = output.into_write()?;
-        self.write_all_to(settings, &mut out, &write_failed)?;
+        let (write_result, reader_result) = self.write_all_to(settings, &mut out);
+        write_result.map_err(&write_failed)?;
+        reader_result?;
         out.flush().map_err(|error| write_failed(error).into())
     }
 
-    /// Write the merged contents to `out`, mapping write errors with `write_failed`.
+    /// Write the merged contents to `out`. Returns the results of writing and of
+    /// reading the inputs.
     fn write_all_to(
         mut self,
         settings: &GlobalSettings,
         out: &mut impl Write,
-        write_failed: impl FnOnce(io::Error) -> SortError,
-    ) -> UResult<()> {
+    ) -> (io::Result<()>, UResult<()>) {
         let write_result = loop {
             match self.write_next(out, settings) {
                 Ok(true) => (),
@@ -435,9 +436,7 @@ impl FileMerger<'_> {
         let reader_result = reader_join_handle.join().unwrap();
         // A write failure is what the user needs to hear about; the reader hitting an error
         // on the way down is secondary.
-        write_result
-            .map_err(|error| write_failed(error).into())
-            .and(reader_result)
+        (write_result, reader_result)
     }
 
     fn write_next(
@@ -500,15 +499,30 @@ impl FileMerger<'_> {
     }
 }
 
+/// Close `file` and return an error from `close`, which `File`'s destructor ignores.
+#[cfg(unix)]
+fn close_tmp_file(file: File) -> io::Result<()> {
+    use std::os::fd::IntoRawFd as _;
+
+    let fd = file.into_raw_fd();
+    // SAFETY: `fd` is exclusively owned and is not used after this call.
+    // Do not retry on EINTR. On Linux the descriptor is already closed,
+    // and a retry could close a descriptor the process has reused.
+    if unsafe { libc::close(fd) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Wait for the child to exit and check its exit code.
-fn check_child_success(mut child: Child, program: &str) -> UResult<()> {
+fn check_child_success(mut child: Child, program: &str) -> Result<(), SortError> {
     if matches!(child.wait().map(|e| e.code()), Ok(Some(0) | None) | Err(_)) {
         Ok(())
     } else {
         Err(SortError::CompressProgTerminatedAbnormally {
             prog: program.to_owned(),
-        }
-        .into())
+        })
     }
 }
 
@@ -519,6 +533,8 @@ pub trait WriteableTmpFile: Sized {
     fn create(file: (File, TmpPath), compress_prog: Option<&str>) -> UResult<Self>;
     /// Closes the temporary file.
     fn finished_writing(self) -> UResult<Self::Closed>;
+    /// Gives up on the temporary file after `error`, and returns what to report.
+    fn write_failed(self, error: io::Error) -> SortError;
     fn as_write(&mut self) -> &mut Self::InnerWrite;
 }
 /// A temporary file that is (temporarily) closed, but can be reopened.
@@ -559,7 +575,27 @@ impl WriteableTmpFile for WriteablePlainTmpFile {
     }
 
     fn finished_writing(self) -> UResult<Self::Closed> {
+        let close_failed = |error| SortError::TmpFileCloseFailed {
+            path: self.path.path().to_owned(),
+            error,
+        };
+        // `BufWriter`'s destructor drops a flush error.
+        let file = self
+            .file
+            .into_inner()
+            .map_err(|err| close_failed(err.into_error()))?;
+        #[cfg(unix)]
+        close_tmp_file(file).map_err(close_failed)?;
+        #[cfg(not(unix))]
+        drop(file);
         Ok(ClosedPlainTmpFile { path: self.path })
+    }
+
+    fn write_failed(self, error: io::Error) -> SortError {
+        SortError::TmpFileCloseFailed {
+            path: self.path.path().to_owned(),
+            error,
+        }
     }
 
     fn as_write(&mut self) -> &mut Self::InnerWrite {
@@ -635,13 +671,28 @@ impl WriteableTmpFile for WriteableCompressedTmpFile {
         })
     }
 
-    fn finished_writing(self) -> UResult<Self::Closed> {
+    fn finished_writing(mut self) -> UResult<Self::Closed> {
+        if let Err(error) = self.child_stdin.flush() {
+            return Err(self.write_failed(error).into());
+        }
         drop(self.child_stdin);
         check_child_success(self.child, &self.compress_prog)?;
         Ok(ClosedCompressedTmpFile {
             path: self.path,
             compress_prog: self.compress_prog,
         })
+    }
+
+    fn write_failed(self, error: io::Error) -> SortError {
+        drop(self.child_stdin);
+        // A program that died early breaks the pipe; its exit is the real failure.
+        match check_child_success(self.child, &self.compress_prog) {
+            Ok(()) => SortError::TmpFileCloseFailed {
+                path: self.path.path().to_owned(),
+                error,
+            },
+            Err(terminated) => terminated,
+        }
     }
 
     fn as_write(&mut self) -> &mut Self::InnerWrite {

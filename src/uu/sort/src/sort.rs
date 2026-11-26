@@ -164,6 +164,13 @@ pub enum SortError {
     #[error("{}", translate!("sort-open-tmp-file-failed", "error" => strip_errno(.error)))]
     OpenTmpFileFailed { error: std::io::Error },
 
+    /// Writing, flushing, or closing a temporary file failed.
+    #[error("{}", translate_text!("sort-tmp-file-close-failed", "path" => format!("{}", .path.maybe_quote()), "error" => strip_errno(.error)))]
+    TmpFileCloseFailed {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+
     #[error("{}", translate!("sort-compress-prog-execution-failed", "prog" => .prog, "error" => strip_errno(.error)))]
     CompressProgExecutionFailed { prog: String, error: std::io::Error },
 

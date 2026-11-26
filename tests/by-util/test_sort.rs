@@ -1663,8 +1663,8 @@ fn test_merge_write_error_does_not_panic() {
     }
 }
 
-// Regression test: a full temporary filesystem must make external sort fail
-// cleanly instead of panicking while spilling a sorted chunk.
+// Regression test: a full temporary filesystem must name the temporary file,
+// exit 2, and must not panic while spilling a sorted chunk.
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 fn test_spill_write_error_does_not_panic() {
@@ -1687,13 +1687,17 @@ fn test_spill_write_error_does_not_panic() {
     scene
         .ucmd()
         .args(&[
-            "--buffer-size=1",
+            // Larger than the 8 KiB temporary-file buffer, so ENOSPC is hit
+            // while writing the chunk and not only on the final flush.
+            "--buffer-size=64K",
             "--temporary-directory",
             tmp_dir,
             "input.txt",
         ])
-        .fails_with_code(1)
+        .fails_with_code(2)
+        .stderr_contains("close failed:")
         .stderr_contains("No space left on device")
+        .stderr_contains(tmp_dir)
         .stderr_does_not_contain("panicked");
 }
 
@@ -2064,6 +2068,27 @@ fn test_compress_merge() {
         ])
         .succeeds()
         .stdout_only_fixture("merge_ints_interleaved.expected");
+}
+
+// The program exits without reading, which breaks the pipe that sort writes to.
+// With SIGPIPE ignored, sort gets that error and must blame the program for it.
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn test_compress_program_dies_early() {
+    let scene = TestScenario::new("sort");
+    let mut lines = String::new();
+    for line in 0..200_000 {
+        writeln!(lines, "{line:06}").expect("writing to a String cannot fail");
+    }
+    scene.fixtures.write("input.txt", &lines);
+
+    scene
+        .cmd("sh")
+        .arg("-c")
+        .arg("trap '' PIPE; exec \"$0\" sort -S 64K --compress-program false input.txt")
+        .arg(&scene.bin_path)
+        .fails_with_code(2)
+        .stderr_only("sort: 'false' terminated abnormally\n");
 }
 
 #[test]

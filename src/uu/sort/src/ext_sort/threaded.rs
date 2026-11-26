@@ -291,7 +291,9 @@ fn write<I: WriteableTmpFile>(
     separator: u8,
 ) -> UResult<I::Closed> {
     let mut tmp_file = I::create(file, compress_prog)?;
-    write_lines(chunk.lines(), tmp_file.as_write(), separator)?;
+    if let Err(error) = write_lines(chunk.lines(), tmp_file.as_write(), separator) {
+        return Err(tmp_file.write_failed(error).into());
+    }
     tmp_file.finished_writing()
 }
 
@@ -305,9 +307,12 @@ fn write_lines<T: Write>(lines: &[Line], writer: &mut T, separator: u8) -> std::
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
     use std::io;
 
     use super::*;
+    use crate::SortError;
+    use crate::chunks::{ChunkContents, LineData};
 
     struct FailingWriter(io::ErrorKind);
 
@@ -335,5 +340,50 @@ mod tests {
         );
 
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    }
+
+    /// Spill one line of `payload_len` bytes to a read-only temporary file, and
+    /// check that the failure names it.
+    fn assert_write_reports_close_failure(payload_len: usize) {
+        let mut data = vec![b'x'; payload_len];
+        data.push(b'\n');
+        let chunk = Chunk::try_new(data, |buffer| {
+            Ok::<_, std::convert::Infallible>(ChunkContents {
+                lines: vec![Line {
+                    line: &buffer[..payload_len],
+                    index: 0,
+                }],
+                line_data: LineData::default(),
+                token_buffer: Vec::new(),
+                line_count_hint: 1,
+            })
+        })
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut tmp_dir = TmpDirWrapper::new(dir.path().to_owned());
+        let (_, tmp_path) = tmp_dir.next_file().unwrap();
+        let expected = tmp_path.path().to_owned();
+        let read_only = File::open(&expected).unwrap();
+        let Err(err) = write::<WriteablePlainTmpFile>(&chunk, (read_only, tmp_path), None, b'\n')
+        else {
+            panic!("expected the temporary file write to fail");
+        };
+
+        assert_eq!(err.code(), 2, "{err}");
+        match (&*err as &(dyn Error + 'static)).downcast_ref::<SortError>() {
+            Some(SortError::TmpFileCloseFailed { path, .. }) => assert_eq!(*path, expected),
+            _ => panic!("expected a temporary-file close failure, got {err}"),
+        }
+    }
+
+    #[test]
+    fn buffered_temp_write_reports_close_failure_with_the_file_name() {
+        assert_write_reports_close_failure(4);
+    }
+
+    #[test]
+    fn large_temp_write_reports_close_failure_with_the_file_name() {
+        assert_write_reports_close_failure(20 * 1024);
     }
 }
