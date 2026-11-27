@@ -187,17 +187,17 @@ fn print_cksum_report(res: &ChecksumResult) {
         );
     }
 
-    if res.failed_cksum > 0 {
-        show_warning_caps!(
-            "{}",
-            translate!("checksum-failed-cksum", "count" => res.failed_cksum)
-        );
-    }
-
     if res.failed_open_file > 0 {
         show_warning_caps!(
             "{}",
             translate!("checksum-failed-open-file", "count" => res.failed_open_file)
+        );
+    }
+
+    if res.failed_cksum > 0 {
+        show_warning_caps!(
+            "{}",
+            translate!("checksum-failed-cksum", "count" => res.failed_cksum)
         );
     }
 }
