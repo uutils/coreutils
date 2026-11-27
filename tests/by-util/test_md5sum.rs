@@ -930,3 +930,11 @@ fn test_numeric_looking_file_names_are_kept_verbatim() {
              md5sum: WARNING: 1 line is improperly formatted\n",
         );
 }
+
+#[test]
+fn test_tag_with_text_help_hint() {
+    new_ucmd!()
+        .args(&["--tag", "--text"])
+        .fails_with_code(1)
+        .usage_error("--tag does not support --text mode");
+}
