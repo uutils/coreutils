@@ -665,12 +665,52 @@ impl<'a> Pager<'a> {
 
     /// Process user input events until exit
     fn process_events(&mut self, options: &Options) -> UResult<()> {
+        // Set after `:` so the next key is read as a colon command
+        let mut pending_colon = false;
         loop {
             if !event::poll(Duration::from_millis(100))? {
                 continue;
             }
+            let event = event::read()?;
+            // Skip key release events
+            if let Event::Key(KeyEvent {
+                kind: KeyEventKind::Release,
+                ..
+            }) = event
+            {
+                continue;
+            }
+            // Only a key press ends a pending colon command, not e.g. a resize
+            let after_colon = matches!(event, Event::Key(_)) && std::mem::take(&mut pending_colon);
             let mut wrong_key = None;
-            match event::read()? {
+            match event {
+                // --- Colon commands ---
+                // `:n` skips to the next file, or exits after the last one
+                Event::Key(KeyEvent {
+                    code: KeyCode::Char('n'),
+                    modifiers: KeyModifiers::NONE,
+                    ..
+                }) if after_colon => {
+                    if self.next_file.is_none() {
+                        reset_term()?;
+                        std::process::exit(0);
+                    }
+                    return self.skip_to_next_file();
+                }
+                // Like util-linux, drop any other key after `:`, except Ctrl+C
+                Event::Key(KeyEvent { modifiers, .. })
+                    if after_colon && !modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    continue;
+                }
+                Event::Key(KeyEvent {
+                    code: KeyCode::Char(':'),
+                    ..
+                }) => {
+                    pending_colon = true;
+                    continue;
+                }
+
                 // --- Quit commands ---
                 Event::Key(
                     KeyEvent {
@@ -733,12 +773,6 @@ impl<'a> Pager<'a> {
                     self.resize_page(col, row, options.lines);
                 }
 
-                // --- Skip key release events ---
-                Event::Key(KeyEvent {
-                    kind: KeyEventKind::Release,
-                    ..
-                }) => continue,
-
                 // --- Handle unknown keys ---
                 Event::Key(KeyEvent {
                     code: KeyCode::Char(k),
@@ -756,6 +790,69 @@ impl<'a> Pager<'a> {
                 return self.print_to_main_screen(first_line, false);
             }
         }
+    }
+
+    /// Announce the skip and wait at the `(Next file: ...)`
+    /// prompt before showing the next file.
+    fn skip_to_next_file(&mut self) -> UResult<()> {
+        let Some(next_file) = self.next_file else {
+            return Ok(());
+        };
+        self.clear_line()?;
+        write!(
+            self.stdout,
+            "\r\n{}\r\n{}\r\n\r\n",
+            translate!("more-skipping"),
+            translate!("more-skipping-to-file", "file" => next_file)
+        )?;
+        // Show `(Next file: ...)` in the status bar. The pager is dropped right
+        // after this prompt, so marking it as at EOF has no other effect.
+        self.eof_reached = true;
+        self.draw_prompt(None)?;
+        loop {
+            match event::read()? {
+                Event::Key(KeyEvent {
+                    kind: KeyEventKind::Release,
+                    ..
+                }) => {}
+                Event::Key(
+                    KeyEvent {
+                        code: KeyCode::Char('q'),
+                        modifiers: KeyModifiers::NONE,
+                        ..
+                    }
+                    | KeyEvent {
+                        code: KeyCode::Char('c'),
+                        modifiers: KeyModifiers::CONTROL,
+                        ..
+                    },
+                ) => {
+                    reset_term()?;
+                    std::process::exit(0);
+                }
+                // Forward keys show the next file
+                Event::Key(KeyEvent {
+                    code:
+                        KeyCode::Down | KeyCode::PageDown | KeyCode::Enter | KeyCode::Char(' ' | 'j'),
+                    modifiers: KeyModifiers::NONE,
+                    ..
+                }) => return Ok(()),
+                // Like util-linux, other keys ring the bell and keep waiting
+                Event::Key(KeyEvent {
+                    code: KeyCode::Char(k),
+                    ..
+                }) => self.draw_prompt(Some(k))?,
+                Event::Resize(..) => self.draw_prompt(None)?,
+                _ => {}
+            }
+        }
+    }
+
+    /// Redraw only the status bar, e.g. while waiting at the skip prompt.
+    fn draw_prompt(&mut self, wrong_key: Option<char>) -> std::io::Result<()> {
+        self.clear_line()?;
+        self.draw_status_bar(wrong_key)?;
+        self.stdout.flush()
     }
 
     fn page_down(&mut self) {
@@ -817,10 +914,9 @@ impl<'a> Pager<'a> {
     }
 
     /// Whether a forward key at the end of the file moves on to the next file.
-    /// With `exit_on_eof` off, stay on the last file. Other files still move on,
-    /// since there is no `:n` yet.
+    /// With `exit_on_eof` off, stay on the file; `:n` moves on instead.
     fn should_leave_file(&mut self) -> bool {
-        (self.exit_on_eof || self.next_file.is_some()) && self.at_eof()
+        self.exit_on_eof && self.at_eof()
     }
 
     /// Whether the page shown ends at the end of the input. Also true when the
