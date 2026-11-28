@@ -2667,7 +2667,19 @@ fn handle_copy_mode(
                         ));
                     }
                     UpdateMode::IfOlder => {
-                        let dest_metadata = fs::symlink_metadata(dest)?;
+                        // A regular file is written through a destination
+                        // symlink, so compare that target. A backup or
+                        // --remove-destination replaces the symlink itself.
+                        let replaces_symlink = options.backup != BackupMode::None
+                            || matches!(
+                                options.overwrite,
+                                OverwriteMode::Clobber(ClobberMode::RemoveDestination)
+                            );
+                        let dest_metadata = if source_metadata.is_file() && !replaces_symlink {
+                            fs::metadata(dest)?
+                        } else {
+                            fs::symlink_metadata(dest)?
+                        };
 
                         let src_time = source_metadata.modified()?;
                         let dest_time = dest_metadata.modified()?;

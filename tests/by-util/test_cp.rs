@@ -910,6 +910,47 @@ fn test_cp_arg_update_short_overwrite() {
     assert_eq!(at.read(old), "new content\n");
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::target_is_newer(&[], 20, "newer edits\n", "newer edits\n", true)]
+#[case::source_is_newer(&[], 40, "older draft\n", "older draft\n", true)]
+#[case::remove_destination(
+    &["--remove-destination"],
+    20,
+    "older draft\n",
+    "newer edits\n",
+    false
+)]
+fn test_cp_update_destination_symlink(
+    #[case] options: &[&str],
+    #[case] draft_time: i64,
+    #[case] expected_current: &str,
+    #[case] expected_report: &str,
+    #[case] keep_symlink: bool,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("draft", "older draft\n");
+    at.write("report", "newer edits\n");
+    at.symlink_file("report", "current");
+
+    let link_time = filetime::FileTime::from_unix_time(10, 0);
+    let draft_time = filetime::FileTime::from_unix_time(draft_time, 0);
+    let report_time = filetime::FileTime::from_unix_time(30, 0);
+    filetime::set_symlink_file_times(at.plus("current"), link_time, link_time).unwrap();
+    filetime::set_file_mtime(at.plus("draft"), draft_time).unwrap();
+    filetime::set_file_mtime(at.plus("report"), report_time).unwrap();
+
+    ucmd.arg("-u")
+        .args(options)
+        .args(&["draft", "current"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("current"), expected_current);
+    assert_eq!(at.read("report"), expected_report);
+    assert_eq!(at.is_symlink("current"), keep_symlink);
+}
+
 #[rstest]
 #[case::all(&["--update=all", "-u"])]
 #[case::none_with_backup(&["--update=none", "-u", "-b"])]
