@@ -3,6 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore setsid TIOCSCTTY
 #![cfg(all(unix, not(target_os = "redox")))]
 
 #[cfg(unix)]
@@ -13,12 +14,16 @@ use std::fs::File;
 use std::fs::{Permissions, set_permissions};
 #[cfg(unix)]
 use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt as _;
+#[cfg(unix)]
+use std::process::{Child, Command, Stdio};
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
-use uutests::util::{pty_path, read_until};
+use uutests::util::{get_tests_binary, pty_path, read_until};
 #[cfg(unix)]
 use uutests::{at_and_ucmd, new_ucmd};
 
@@ -295,7 +300,56 @@ fn test_exits_when_terminal_closes() {
 #[test]
 #[cfg(unix)]
 fn test_empty_file() {
-    let (child, mut controller, output) = run_more_with_pty(&[], "empty.txt", "");
+    let (child, controller, output) = run_more_with_pty(&[], "empty.txt", "");
     assert!(!output.contains("Cannot seek"), "{output:?}");
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_piped_stdin_shown_before_files() {
+    struct KillOnDrop(Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let (_path, mut controller, replica) = pty_path();
+    let (at, _ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a1\n");
+
+    // With stdin piped, keys are read from the controlling terminal, so make
+    // the PTY the child's controlling terminal. This needs the replica opened
+    // with the PTY rather than a fresh open of its path.
+    let mut command = Command::new(get_tests_binary());
+    command
+        .args(["more", "-n", "10", "a.txt"])
+        .current_dir(at.as_string())
+        .stdin(Stdio::piped())
+        .stdout(replica);
+    // SAFETY: only async-signal-safe calls between fork and exec
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(1, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = KillOnDrop(command.spawn().unwrap());
+    let mut stdin = child.0.stdin.take().unwrap();
+    stdin.write_all(b"piped\n").unwrap();
+    drop(stdin);
+
+    let first = read_until(&mut controller, "(Next file: a.txt)");
+    assert!(first.contains("\rpiped\n"), "{first:?}");
+    assert!(first.contains("(Next file: a.txt)"), "{first:?}");
+    assert!(!first.contains("a1"), "{first:?}");
+
+    controller.write_all(b" ").unwrap();
+    let second = read_until(&mut controller, "a1");
+    assert!(second.contains("\ra.txt\n"), "{second:?}");
+    assert!(second.contains("\ra1\n"), "{second:?}");
 }
