@@ -10,13 +10,12 @@ use uucore::{crate_version, show_error, translate};
 
 // uucore::main does not support no-result
 pub fn uumain(mut args: impl uucore::Args) -> i32 {
+    #[cfg(all(unix, not(target_os = "fuchsia")))]
+    uucore::init_startup_state_capture!();
     #[cold]
     #[inline(never)]
     fn cold_error(e: io::Error) -> i32 {
-        if e.kind() != io::ErrorKind::BrokenPipe {
-            show_error!("{}", strip_errno(&e));
-            return 1;
-        }
+        show_error!("{}", strip_errno(&e));
         1
     }
 
