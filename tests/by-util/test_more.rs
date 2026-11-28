@@ -291,3 +291,45 @@ fn test_exits_when_terminal_closes() {
     };
     result.signal_name_is("HUP");
 }
+
+#[test]
+#[cfg(unix)]
+fn test_page_down_after_multi_file_header() {
+    let (path, mut controller, _replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    let long = (1..=20)
+        .map(|i| format!("line{i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    at.write("long.txt", &long);
+    at.write("short.txt", "short\n");
+
+    let mut child = ucmd
+        .set_stdin(File::open(&path).unwrap())
+        .set_stdout(File::create(&path).unwrap())
+        .args(&["-n", "10", "long.txt", "short.txt"])
+        .run_no_wait();
+    child.delay(200);
+    let mut output = vec![0u8; 4096];
+    let n = controller.read(&mut output).unwrap();
+    let first = String::from_utf8_lossy(&output[..n]).to_string();
+    let last_shown = (1..=20)
+        .rev()
+        .find(|i| first.contains(&format!("\rline{i}\n")))
+        .unwrap();
+    // The header takes rows from the first page
+    assert!(last_shown < 10, "{first:?}");
+
+    // The next page starts right after the last line shown
+    controller.write_all(b" ").unwrap();
+    child.delay(200);
+    let n = controller.read(&mut output).unwrap();
+    let second = String::from_utf8_lossy(&output[..n]).to_string();
+    let next = format!("\rline{}\n", last_shown + 1);
+    assert!(
+        second.starts_with(&format!("\u{1b}[2K{next}")),
+        "{second:?}"
+    );
+    quit_more(&mut controller, child);
+}

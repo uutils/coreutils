@@ -453,6 +453,8 @@ struct Pager<'a> {
     content_rows: usize,
     /// Count of blank lines that have been condensed in the current view
     lines_squeezed: usize,
+    /// Index of the first line after the page shown
+    line_after_page: usize,
     pattern: Option<String>,
     file_name: Option<&'a str>,
     next_file: Option<&'a str>,
@@ -480,6 +482,7 @@ impl<'a> Pager<'a> {
             upper_mark: options.from_line,
             content_rows,
             lines_squeezed: 0,
+            line_after_page: options.from_line.saturating_add(content_rows),
             pattern: options.pattern.clone(),
             file_name,
             next_file,
@@ -729,8 +732,9 @@ impl<'a> Pager<'a> {
     }
 
     fn page_down(&mut self) {
-        // Move the viewing window down by the number of lines to display
-        self.upper_mark = self.upper_mark.saturating_add(self.content_rows);
+        // Start the next page after the last line shown, which may be fewer
+        // than a full page when a header took up rows
+        self.upper_mark = self.line_after_page;
     }
 
     fn next_line(&mut self) {
@@ -807,6 +811,7 @@ impl<'a> Pager<'a> {
             lines_printed += 1;
             index += 1;
         }
+        self.line_after_page = index;
         // Fill remaining lines with `~`
         while lines_printed < self.content_rows {
             self.stdout.write_all(b"\r~\n")?;
