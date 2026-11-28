@@ -21,6 +21,7 @@ crossterm = { workspace = true, features = ["events"] }
 fluent = { workspace = true }
 memchr = { workspace = true }
 uucore = { workspace = true }
+unicode-width = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 crossterm = { workspace = true, features = ["windows"] }

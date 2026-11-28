@@ -3674,6 +3674,7 @@ dependencies = [
  "fluent",
  "memchr",
  "tempfile",
+ "unicode-width",
  "uucore",
 ]
 

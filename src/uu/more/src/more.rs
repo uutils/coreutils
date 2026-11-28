@@ -32,6 +32,8 @@ use uucore::{display::Quotable, show};
 
 use uucore::translate;
 
+use unicode_width::UnicodeWidthChar;
+
 #[derive(Debug)]
 enum MoreError {
     IsDirectory(PathBuf),
@@ -434,11 +436,11 @@ fn more(
     // Ensure raw mode is disabled on drop
     let _guard = TerminalGuard;
     // Create pager
-    let (_cols, mut rows) = terminal::size()?;
+    let (cols, mut rows) = terminal::size()?;
     if let Some(number) = options.lines {
         rows = number;
     }
-    let mut pager = Pager::new(input, rows, file_name, next_file, options, out);
+    let mut pager = Pager::new(input, rows, cols, file_name, next_file, options, out);
     // Start from the specified line
     pager.handle_from_line()?;
     // Search for pattern
@@ -467,6 +469,63 @@ fn line_at<'t>(text: &'t [u8], line_ends: &[u64], index: usize) -> Option<&'t [u
     Some(text[start..end].trim_ascii_end())
 }
 
+/// Split `line` into the pieces shown on each screen row of width `cols`.
+/// An empty line still takes one row, and a `cols` of 0 disables wrapping.
+fn wrap_line(line: &[u8], cols: usize) -> Vec<&[u8]> {
+    const TAB_WIDTH: usize = 8;
+    if cols == 0 {
+        return vec![line];
+    }
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut width: usize = 0;
+    // Invalid UTF-8 bytes take one column each
+    let mut offset = 0;
+    let mut chars = line
+        .utf8_chunks()
+        .flat_map(|chunk| {
+            let (valid, invalid) = (chunk.valid(), chunk.invalid());
+            let base = offset;
+            offset += valid.len() + invalid.len();
+            let invalid_at = base + valid.len();
+            let valid = valid.char_indices().map(move |(i, c)| (base + i, c));
+            let invalid = (0..invalid.len()).map(move |i| (invalid_at + i, '\u{fffd}'));
+            valid.chain(invalid)
+        })
+        .peekable();
+    while let Some((i, c)) = chars.next() {
+        let char_width = match c {
+            // A tab moves to the next tab stop but stops at the end of the row
+            '\t' => (TAB_WIDTH - width % TAB_WIDTH).min(cols.saturating_sub(width)),
+            // Backspace steps back over the previous character (overstrike)
+            '\x08' => {
+                width = width.saturating_sub(1);
+                continue;
+            }
+            // Escape sequences such as colors take no room on screen
+            '\x1b' => {
+                if chars.next_if(|&(_, c)| c == '[').is_some() {
+                    while chars
+                        .next_if(|&(_, c)| !('\x40'..='\x7e').contains(&c))
+                        .is_some()
+                    {}
+                }
+                chars.next();
+                continue;
+            }
+            _ => c.width().unwrap_or(0),
+        };
+        if c != '\t' && width > 0 && width + char_width > cols {
+            pieces.push(&line[start..i]);
+            start = i;
+            width = 0;
+        }
+        width += char_width;
+    }
+    pieces.push(&line[start..]);
+    pieces
+}
+
 struct Pager<'a> {
     /// Source of the content (file, stdin); also holds the cached file size.
     input: Input,
@@ -477,8 +536,14 @@ struct Pager<'a> {
     cumulative_line_sizes: Vec<u64>,
     /// Index of the line currently displayed at the top of the screen
     upper_mark: usize,
+    /// Screen row of the top line where the page starts, when the line wraps
+    upper_row: usize,
+    /// Line and screen row where the page after the one shown starts
+    page_end: (usize, usize),
     /// Number of rows that can be displayed on the screen at once
     content_rows: usize,
+    /// Width of the screen, used to wrap long lines
+    cols: usize,
     /// Count of blank lines that have been condensed in the current view
     lines_squeezed: usize,
     pattern: Option<&'a str>,
@@ -494,6 +559,7 @@ impl<'a> Pager<'a> {
     fn new(
         input: Input,
         rows: u16,
+        cols: u16,
         file_name: Option<&'a str>,
         next_file: Option<&'a str>,
         options: &'a Options,
@@ -506,7 +572,10 @@ impl<'a> Pager<'a> {
             text: Vec::new(),
             cumulative_line_sizes: Vec::with_capacity(content_rows),
             upper_mark: options.from_line,
+            upper_row: 0,
+            page_end: (options.from_line.saturating_add(content_rows), 0),
             content_rows,
+            cols: cols.into(),
             lines_squeezed: 0,
             pattern: options.pattern.as_deref(),
             file_name,
@@ -550,7 +619,7 @@ impl<'a> Pager<'a> {
             write!(self.stdout, "\r{}", self.highlight_text(&msg))?;
             self.stdout.flush()?;
             self.wait_for_enter_key()?;
-            self.upper_mark = 0;
+            (self.upper_mark, self.upper_row) = (0, 0);
         }
         Ok(())
     }
@@ -598,7 +667,7 @@ impl<'a> Pager<'a> {
             return Ok(());
         }
         if let Some(line) = self.search_pattern_in_file() {
-            self.upper_mark = line;
+            (self.upper_mark, self.upper_row) = (line, 0);
         } else {
             self.pattern = None;
             let msg = format!(
@@ -757,21 +826,25 @@ impl<'a> Pager<'a> {
     }
 
     fn page_down(&mut self) {
-        // Move the viewing window down by the number of lines to display
-        self.upper_mark = self.upper_mark.saturating_add(self.content_rows);
+        // Start the next page where the one shown ended
+        (self.upper_mark, self.upper_row) = self.page_end;
     }
 
     fn next_line(&mut self) {
-        // Move the viewing window down by one line
-        self.upper_mark = self.upper_mark.saturating_add(1);
+        // Move the viewing window down by one screen row
+        if self.upper_row + 1 < self.row_count(self.upper_mark) {
+            self.upper_row += 1;
+        } else {
+            self.upper_mark = self.upper_mark.saturating_add(1);
+            self.upper_row = 0;
+        }
     }
 
     fn page_up(&mut self) {
         self.eof_reached = false;
-        // Move the viewing window up by the number of lines to display
-        self.upper_mark = self
-            .upper_mark
-            .saturating_sub(self.content_rows.saturating_add(self.lines_squeezed));
+        // Move the viewing window up by the number of rows to display
+        (self.upper_mark, self.upper_row) =
+            self.rows_before((self.upper_mark, self.upper_row), self.content_rows);
         if self.squeeze {
             // Move upper mark to the first non-empty line
             while self.upper_mark > 0 {
@@ -780,21 +853,54 @@ impl<'a> Pager<'a> {
                     break;
                 }
                 self.upper_mark = self.upper_mark.saturating_sub(1);
+                self.upper_row = 0;
             }
         }
     }
 
     fn prev_line(&mut self) {
         self.eof_reached = false;
-        // Move the viewing window up by one line
-        self.upper_mark = self.upper_mark.saturating_sub(1);
+        // Move the viewing window up by one screen row
+        (self.upper_mark, self.upper_row) = self.rows_before((self.upper_mark, self.upper_row), 1);
     }
 
-    // TODO: Deal with column size changes.
-    fn resize_page(&mut self, _col: u16, row: u16, option_line: Option<u16>) {
+    fn resize_page(&mut self, col: u16, row: u16, option_line: Option<u16>) {
         if option_line.is_none() {
             self.content_rows = row.saturating_sub(1) as usize;
         }
+        if usize::from(col) != self.cols {
+            self.cols = col.into();
+            // Row positions change with the width
+            self.upper_row = 0;
+            self.page_end.1 = 0;
+        }
+    }
+
+    /// Number of screen rows the line at `index` takes, or 1 if it isn't read yet.
+    fn row_count(&self, index: usize) -> usize {
+        line_at(&self.text, &self.cumulative_line_sizes, index)
+            .map_or(1, |line| wrap_line(line, self.cols).len())
+    }
+
+    /// The (line, row) position `n` screen rows before `pos`, skipping
+    /// squeezed lines.
+    fn rows_before(&self, pos: (usize, usize), mut n: usize) -> (usize, usize) {
+        let (mut line, mut row) = pos;
+        while n > 0 {
+            if row > 0 {
+                let step = row.min(n);
+                row -= step;
+                n -= step;
+            } else if line == 0 {
+                break;
+            } else {
+                line -= 1;
+                if !self.should_squeeze_line(line) {
+                    row = self.row_count(line);
+                }
+            }
+        }
+        (line, row)
     }
 
     fn draw(&mut self, wrong_key: Option<char>) -> UResult<()> {
@@ -809,40 +915,51 @@ impl<'a> Pager<'a> {
         self.clear_line()?;
         // Reset squeezed lines counter
         self.lines_squeezed = 0;
-        // Display lines until we've filled the screen
+        // Display screen rows until we've filled the screen
         let pattern = self.pattern.filter(|p| !p.is_empty());
         let highlighted = pattern.map(|p| self.highlight_text(p));
         let mut lines_printed = 0;
-        let mut index = self.upper_mark;
+        let (mut index, mut row) = (self.upper_mark, self.upper_row);
         while lines_printed < self.content_rows {
             // Load the required line or stop at EOF
             if !self.read_until_line(index)? {
                 self.eof_reached = true;
-                self.upper_mark = index.saturating_sub(self.content_rows);
+                (self.upper_mark, self.upper_row) = self.rows_before((index, 0), self.content_rows);
                 break;
             }
             // Skip line if it should be squeezed
-            if self.should_squeeze_line(index) {
+            if row == 0 && self.should_squeeze_line(index) {
                 self.lines_squeezed += 1;
                 index += 1;
                 continue;
             }
-            // Display the line, with the pattern highlighted
-            let mut line = line_at(&self.text, &self.cumulative_line_sizes, index)
+            // Display the rows of the line that fit, with the pattern highlighted
+            let line = line_at(&self.text, &self.cumulative_line_sizes, index)
                 .expect("line should be read");
-            self.stdout.write_all(b"\r")?;
-            if let (Some(pattern), Some(highlighted)) = (pattern, &highlighted) {
-                while let Some(at) = memmem::find(line, pattern.as_bytes()) {
-                    self.stdout.write_text(&line[..at])?;
-                    self.stdout.write_all(highlighted.as_bytes())?;
-                    line = &line[at + pattern.len()..];
+            let pieces = wrap_line(line, self.cols);
+            for mut piece in pieces.get(row..).unwrap_or_default().iter().copied() {
+                if lines_printed == self.content_rows {
+                    break;
                 }
+                self.stdout.write_all(b"\r")?;
+                if let (Some(pattern), Some(highlighted)) = (pattern, &highlighted) {
+                    while let Some(at) = memmem::find(piece, pattern.as_bytes()) {
+                        self.stdout.write_text(&piece[..at])?;
+                        self.stdout.write_all(highlighted.as_bytes())?;
+                        piece = &piece[at + pattern.len()..];
+                    }
+                }
+                self.stdout.write_text(piece)?;
+                self.stdout.write_all(b"\n")?;
+                lines_printed += 1;
+                row += 1;
             }
-            self.stdout.write_text(line)?;
-            self.stdout.write_all(b"\n")?;
-            lines_printed += 1;
-            index += 1;
+            if row >= pieces.len() {
+                index += 1;
+                row = 0;
+            }
         }
+        self.page_end = (index, row);
         // Fill remaining lines with `~`
         while lines_printed < self.content_rows {
             self.stdout.write_all(b"\r~\n")?;
@@ -864,8 +981,10 @@ impl<'a> Pager<'a> {
     }
 
     fn draw_status_bar(&mut self, wrong_key: Option<char>) -> std::io::Result<()> {
-        // Calculate the index of the last visible line
-        let lower_mark = (self.upper_mark + self.content_rows)
+        // Calculate the index of the line after the page
+        let lower_mark = self
+            .page_end
+            .0
             .min(self.cumulative_line_sizes.len().saturating_sub(1));
         // Determine progress information to display
         // - Show next file name when at EOF and there is a next file
@@ -877,11 +996,28 @@ impl<'a> Pager<'a> {
                 .unwrap_or_default()
         } else if let Some(file_size) = self.input.len() {
             // For files, show percentage or END
-            let position = self
-                .cumulative_line_sizes
-                .get(lower_mark)
-                .copied()
-                .unwrap_or_default();
+            let position = match self.page_end {
+                // The page ends inside a line: count only the rows shown
+                (line, row) if row > 0 => {
+                    let line_start = match line {
+                        0 => 0,
+                        _ => self.cumulative_line_sizes[line - 1],
+                    };
+                    let shown: usize = line_at(&self.text, &self.cumulative_line_sizes, line)
+                        .map_or(0, |text| {
+                            wrap_line(text, self.cols)[..row]
+                                .iter()
+                                .map(|piece| piece.len())
+                                .sum()
+                        });
+                    line_start + shown as u64
+                }
+                _ => self
+                    .cumulative_line_sizes
+                    .get(lower_mark)
+                    .copied()
+                    .unwrap_or_default(),
+            };
             if file_size == 0 {
                 " (END)".into()
             } else {
@@ -954,6 +1090,7 @@ mod tests {
         content: Vec<u8>,
         options: Options,
         rows: u16,
+        cols: u16,
         next_file: Option<&'static str>,
     }
 
@@ -974,6 +1111,7 @@ mod tests {
                     pattern: None,
                 },
                 rows: 10,
+                cols: 80,
                 next_file: None,
             }
         }
@@ -1001,11 +1139,17 @@ mod tests {
             Pager::new(
                 Input::from_file(tmpfile).unwrap(),
                 self.rows,
+                self.cols,
                 None,
                 self.next_file,
                 options,
                 out,
             )
+        }
+
+        fn cols(mut self, cols: u16) -> Self {
+            self.cols = cols;
+            self
         }
 
         fn silent(mut self) -> Self {
@@ -1094,6 +1238,69 @@ mod tests {
         stdout = String::from_utf8_lossy(&pager.stdout);
         assert!(stdout.contains("0\n"));
         assert!(!stdout.contains("9\n")); // only lines 0 to 8 should be displayed
+    }
+
+    #[test]
+    fn test_wrap_line() {
+        fn wrap_line(line: &str, cols: usize) -> Vec<&str> {
+            super::wrap_line(line.as_bytes(), cols)
+                .into_iter()
+                .map(|piece| std::str::from_utf8(piece).unwrap())
+                .collect()
+        }
+        assert_eq!(wrap_line("", 4), [""]);
+        assert_eq!(wrap_line("abcd", 4), ["abcd"]);
+        assert_eq!(wrap_line("abcdef", 4), ["abcd", "ef"]);
+        assert_eq!(wrap_line("abcdef", 0), ["abcdef"]);
+        // Wide characters don't get split across rows
+        assert_eq!(
+            wrap_line("\u{65e5}\u{672c}\u{8a9e}", 5),
+            ["\u{65e5}\u{672c}", "\u{8a9e}"]
+        );
+        // Tabs expand to the next tab stop
+        assert_eq!(wrap_line("a\t12 3456", 10), ["a\t12", " 3456"]);
+        // Colors and overstrike don't take extra columns
+        assert_eq!(wrap_line("\x1b[31mab c\x1b[m", 4), ["\x1b[31mab c\x1b[m"]);
+        assert_eq!(wrap_line("a\x08ab\x08bcd", 4), ["a\x08ab\x08bcd"]);
+        // Invalid UTF-8 bytes take one column each
+        assert_eq!(
+            super::wrap_line(b"ab\xffc", 2),
+            [b"ab".as_slice(), b"\xffc"]
+        );
+    }
+
+    #[test]
+    fn test_navigate_wrapped_lines() {
+        // A 10-column line on a 4-column screen takes 3 rows
+        let content = "1111222233\n4\n5\n";
+        // 2 content rows
+        let mut pager = TestPagerBuilder::new(content).lines(3).cols(4).build();
+        pager.draw(None).unwrap();
+        let stdout = String::from_utf8_lossy(&pager.stdout);
+        assert!(stdout.contains("\r1111\n\r2222\n"), "{stdout:?}");
+        assert!(!stdout.contains("33"), "{stdout:?}");
+
+        // The next page starts in the middle of the line
+        pager.page_down();
+        assert_eq!((pager.upper_mark, pager.upper_row), (0, 2));
+        pager.stdout.clear();
+        pager.draw(None).unwrap();
+        let stdout = String::from_utf8_lossy(&pager.stdout);
+        assert!(stdout.contains("\r33\n\r4\n"), "{stdout:?}");
+
+        // The first page showed 8 of the 15 bytes
+        let mut pager2 = TestPagerBuilder::new(content).lines(3).cols(4).build();
+        pager2.draw(None).unwrap();
+        let stdout = String::from_utf8_lossy(&pager2.stdout);
+        assert!(stdout.contains("(53%)"), "{stdout:?}");
+
+        pager.prev_line();
+        assert_eq!((pager.upper_mark, pager.upper_row), (0, 1));
+        pager.next_line();
+        pager.next_line();
+        assert_eq!((pager.upper_mark, pager.upper_row), (1, 0));
+        pager.page_up();
+        assert_eq!((pager.upper_mark, pager.upper_row), (0, 1));
     }
 
     #[test]

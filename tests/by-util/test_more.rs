@@ -19,7 +19,7 @@ use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
-use uutests::util::{pty_path, read_bytes_until, read_until};
+use uutests::util::{pty_path, read_bytes_until, read_until, sized_pty_path};
 #[cfg(unix)]
 use uutests::{at_and_ucmd, new_ucmd};
 
@@ -313,4 +313,28 @@ fn test_non_utf8_content() {
     assert!(contains(b"\rabc\xff\n"), "{output:?}");
     assert!(contains(b"\rok line\n"), "{output:?}");
     assert!(!contains(b"valid UTF-8"), "{output:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_long_lines_wrap_into_screen_rows() {
+    let (path, mut controller, _replica) = sized_pty_path(4, 10);
+    let (at, mut ucmd) = at_and_ucmd!();
+    // 25 columns take 3 rows of 10, so only that line fits on the first page
+    at.write("long.txt", "1111111111222222222233333\nnext\n");
+
+    let child = ucmd
+        .set_stdin(File::open(&path).unwrap())
+        .set_stdout(File::create(&path).unwrap())
+        .controlling_terminal()
+        .arg("long.txt")
+        .run_no_wait();
+    // The prompt, in reverse video, is drawn after the page
+    let output = read_until(&mut controller, "\x1b[7mlong.txt");
+    quit_more(controller, child);
+    assert!(
+        output.contains("\r1111111111\n\r2222222222\n\r33333\n"),
+        "{output:?}"
+    );
+    assert!(!output.contains("next"), "{output:?}");
 }
