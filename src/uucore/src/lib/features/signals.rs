@@ -761,7 +761,38 @@ pub unsafe extern "C" fn capture_startup_state() {
     }
 
     // Capture stdio state
-    let is_closed = |i: libc::c_int| unsafe { libc::fcntl(i, libc::F_GETFD) == -1 };
+    let mut polled_fds = [
+        libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            ..Default::default()
+        },
+        libc::pollfd {
+            fd: libc::STDOUT_FILENO,
+            ..Default::default()
+        },
+        libc::pollfd {
+            fd: libc::STDERR_FILENO,
+            ..Default::default()
+        },
+    ];
+    // apple does not report `POLLNVAL` for closed fd
+    let polled = cfg!(not(target_vendor = "apple"))
+    // SAFETY:
+    // - `polled_fds` is a valid slice of initialized `libc::pollfd`,
+    //   and length matches as `polled_fds.len()` is used.
+    // - Single-threaded; `poll` does not race.
+    && unsafe { libc::poll(polled_fds.as_mut_ptr(), polled_fds.len() as _, 0) } >= 0;
+    let is_closed = |i: libc::c_int| {
+        // try to avoid 3 `fcntl` calls
+        if polled {
+            polled_fds[i as usize].revents & libc::POLLNVAL != 0
+        } else {
+            // SAFETY:
+            // - `polled_fds[i as usize].fd` is a `libc::c_int` and
+            //   `F_GETFD` takes no pointers. Only getting state (including closed).
+            unsafe { libc::fcntl(polled_fds[i as usize].fd, libc::F_GETFD) == -1 }
+        }
+    };
     let stdin_was_closed = is_closed(libc::STDIN_FILENO);
     STDIN_WAS_CLOSED.store(stdin_was_closed, Ordering::Relaxed);
     let stdout_was_closed = is_closed(libc::STDOUT_FILENO);
