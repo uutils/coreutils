@@ -90,7 +90,60 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(embedded_file, "    }}")?;
     writeln!(embedded_file, "}}")?;
 
+    write_available_locales(&mut embedded_file, &project_root()?)?;
+
     embedded_file.flush()?;
+    Ok(())
+}
+
+/// Write `AVAILABLE_LOCALES`, the locales that have a `.ftl` file in the source
+/// tree. It is `None` when there is no source tree to scan (crates.io builds),
+/// so every locale is looked up at runtime there.
+///
+/// # Errors
+///
+/// Returns an error if a locales directory cannot be read or if writing to
+/// `embedded_file` fails.
+fn write_available_locales(
+    embedded_file: &mut File,
+    project_root: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    let src_uu_dir = project_root.join("src/uu");
+    if !src_uu_dir.exists() {
+        writeln!(
+            embedded_file,
+            "pub const AVAILABLE_LOCALES: Option<&[&str]> = None;"
+        )?;
+        return Ok(());
+    }
+
+    let mut locale_dirs = vec![project_root.join("src/uucore/locales")];
+    for entry in fs::read_dir(&src_uu_dir)? {
+        locale_dirs.push(entry?.path().join("locales"));
+    }
+
+    let mut locales = BTreeSet::new();
+    for dir in locale_dirs.iter().filter(|dir| dir.is_dir()) {
+        // A new translation adds a file here, so the list must be rebuilt
+        println!("cargo:rerun-if-changed={}", dir.display());
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "ftl")
+                && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+            {
+                locales.insert(stem.to_string());
+            }
+        }
+    }
+
+    let locales: Vec<_> = locales.into_iter().collect();
+    writeln!(
+        embedded_file,
+        "pub const AVAILABLE_LOCALES: Option<&[&str]> = Some(&{locales:?});"
+    )?;
     Ok(())
 }
 
