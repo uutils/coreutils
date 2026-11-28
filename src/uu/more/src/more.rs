@@ -539,8 +539,13 @@ impl<'a> Pager<'a> {
             let last_pos = self.cumulative_line_sizes.last().copied().unwrap_or(0);
             self.cumulative_line_sizes
                 .push(last_pos + bytes_read as u64);
-            // Remove trailing whitespace
-            line = line.trim_end().to_string();
+            // Remove the line ending, keeping other trailing whitespace
+            if line.ends_with('\n') {
+                line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+            }
             // Store the line (using mem::take to avoid clone)
             self.lines.push(std::mem::take(&mut line));
         }
@@ -748,7 +753,7 @@ impl<'a> Pager<'a> {
             // Move upper mark to the first non-empty line
             while self.upper_mark > 0 {
                 let line = self.lines.get(self.upper_mark).expect("line should exist");
-                if !line.trim().is_empty() {
+                if !line.is_empty() {
                     break;
                 }
                 self.upper_mark = self.upper_mark.saturating_sub(1);
