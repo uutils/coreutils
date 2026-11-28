@@ -334,6 +334,149 @@ fn test_exit_on_eof_by_default() {
 
 #[test]
 #[cfg(unix)]
+fn test_exit_on_eof_when_file_fills_page() {
+    let (mut child, mut controller, _replica) =
+        spawn_more_with_pty(false, &["-n", "3"], &[("test.txt", "1\n2\n3\n")]);
+    child.delay(200);
+    assert!(
+        !child.is_alive(),
+        "more should exit when the file exactly fills the page"
+    );
+    let mut output = vec![0u8; 4096];
+    let n = controller.read(&mut output).unwrap();
+    let output = String::from_utf8_lossy(&output[..n]);
+    let after_leave = output.split_once("\x1b[?1049l").unwrap().1;
+    assert!(after_leave.starts_with("1\r\n2\r\n3\r\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_exact_fit_keeps_end_marker_without_exit_on_eof() {
+    let (mut child, mut controller, _replica) =
+        spawn_more_with_pty(true, &["-n", "3"], &[("test.txt", "1\n2\n3\n")]);
+    child.delay(200);
+    let mut output = vec![0u8; 4096];
+    let n = controller.read(&mut output).unwrap();
+    assert!(String::from_utf8_lossy(&output[..n]).contains("(END)"));
+    assert!(child.is_alive());
+    quit_more(&mut controller, child);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_exit_on_eof_skips_squeezed_lines() {
+    let (mut child, _controller, _replica) =
+        spawn_more_with_pty(false, &["-s", "-n", "2"], &[("test.txt", "a\n\n\n\n")]);
+    child.delay(200);
+    assert!(
+        !child.is_alive(),
+        "only squeezed blank lines are left, so more should exit"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn test_exit_on_eof_after_exact_fit_on_first_file() {
+    // 6 rows minus the 3-row file header leaves exactly a.txt's 3 lines
+    let (mut child, mut controller, _replica) = spawn_more_with_pty(
+        false,
+        &["-n", "6"],
+        &[("a.txt", "1\n2\n3\n"), ("b.txt", "content_b\n")],
+    );
+    child.delay(200);
+    let mut output = vec![0u8; 4096];
+    let n = controller.read(&mut output).unwrap();
+    assert!(String::from_utf8_lossy(&output[..n]).contains("(Next file: b.txt)"));
+    // One Space moves on, as a.txt already ended on the first page
+    controller.write_all(b" ").unwrap();
+    child.delay(200);
+    let n = controller.read(&mut output).unwrap();
+    assert!(String::from_utf8_lossy(&output[..n]).contains("content_b"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_exact_fit_on_first_file_without_exit_on_eof() {
+    // 6 rows minus the 3-row file header leaves exactly a.txt's 3 lines
+    let (mut child, mut controller, _replica) = spawn_more_with_pty(
+        true,
+        &["-n", "6"],
+        &[("a.txt", "1\n2\n3\n"), ("b.txt", "content_b\n")],
+    );
+    child.delay(200);
+    let mut output = vec![0u8; 4096];
+    let n = controller.read(&mut output).unwrap();
+    assert!(String::from_utf8_lossy(&output[..n]).contains("(Next file: b.txt)"));
+    // One Space moves on, as a.txt already ended on the first page
+    controller.write_all(b" ").unwrap();
+    child.delay(200);
+    let n = controller.read(&mut output).unwrap();
+    assert!(String::from_utf8_lossy(&output[..n]).contains("content_b"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_read_error_after_page_is_reported() {
+    let (path, mut controller, _replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write_bytes("test.txt", b"1\n2\n3\n\xff\n4\n");
+    let mut child = MoreChild(
+        ucmd.set_stdin(File::open(&path).unwrap())
+            .set_stdout(File::create(&path).unwrap())
+            .args(&["-n", "3", "test.txt"])
+            .run_no_wait(),
+    );
+    child.delay(200);
+    // Checking ahead for EOF hits the invalid line, which must not be skipped
+    assert!(child.is_alive());
+    controller.write_all(b" ").unwrap();
+    child.delay(200);
+    assert!(!child.is_alive(), "more should stop at the unreadable line");
+    let mut output = vec![0u8; 4096];
+    let n = controller.read(&mut output).unwrap();
+    assert!(!String::from_utf8_lossy(&output[..n]).contains("\r4\n"));
+    assert!(!child.stderr_all().is_empty());
+}
+
+#[test]
+#[cfg(unix)]
+fn test_read_error_ahead_does_not_break_redraw() {
+    let (path, mut controller, _replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write_bytes("test.txt", b"1\n2\n3\n\xff\n4\n");
+    let mut child = MoreChild(
+        ucmd.set_stdin(File::open(&path).unwrap())
+            .set_stdout(File::create(&path).unwrap())
+            .args(&["-n", "3", "test.txt"])
+            .run_no_wait(),
+    );
+    child.delay(200);
+    // Redraws that only need lines already read keep working
+    controller.write_all(b"xk").unwrap();
+    child.delay(200);
+    assert!(child.is_alive());
+    quit_more(&mut controller, child);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_percentage_counts_only_lines_shown() {
+    // 6 rows minus the 3-row file header shows 3 of a.txt's 4 lines (6 of 8 bytes)
+    let (mut child, mut controller, _replica) = spawn_more_with_pty(
+        false,
+        &["-n", "6"],
+        &[("a.txt", "1\n2\n3\n4\n"), ("b.txt", "content_b\n")],
+    );
+    child.delay(200);
+    let mut output = vec![0u8; 4096];
+    let n = controller.read(&mut output).unwrap();
+    let output = String::from_utf8_lossy(&output[..n]);
+    assert!(output.contains("(75%)"), "got {output:?}");
+    quit_more(&mut controller, child);
+}
+
+#[test]
+#[cfg(unix)]
 fn test_exit_on_eof_flag_overrides_posixly_correct() {
     for flag in ["-e", "--exit-on-eof"] {
         let (mut child, _controller, _replica) =
