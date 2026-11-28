@@ -510,7 +510,8 @@ impl<'a> Pager<'a> {
     }
 
     fn handle_from_line(&mut self) -> UResult<()> {
-        if !self.read_until_line(self.upper_mark)? {
+        // An empty file has nothing to seek past
+        if self.upper_mark > 0 && !self.read_until_line(self.upper_mark)? {
             let msg = format!(
                 "{} ({})",
                 translate!(
