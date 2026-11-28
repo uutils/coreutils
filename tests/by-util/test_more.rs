@@ -273,3 +273,36 @@ fn test_lines_option_max_u16_no_overflow() {
     assert!(output.contains("line1"));
     quit_more(&mut controller, child);
 }
+
+#[cfg(unix)]
+fn redraw_after_space(args: &[&str]) -> String {
+    let content = "line1\nline2\nline3\nline4\nline5\nline6\n";
+    let (mut child, mut controller, _) = run_more_with_pty(args, "test.txt", content);
+    controller.write_all(b" ").unwrap();
+    child.delay(200);
+    let mut output = vec![0u8; 1024];
+    let n = controller.read(&mut output).unwrap();
+    quit_more(&mut controller, child);
+    String::from_utf8_lossy(&output[..n]).to_string()
+}
+
+#[test]
+#[cfg(unix)]
+fn test_print_over_redraws_from_top() {
+    // -c/--print-over draws over the old page from the top-left corner.
+    for flag in ["-c", "--print-over"] {
+        let output = redraw_after_space(&["-n", "2", flag]);
+        assert!(output.contains("\x1b[1;1H\x1b[J"), "{flag}: {output:?}");
+        assert!(!output.contains("\x1b[2J"), "{flag}: {output:?}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn test_clean_print_clears_screen() {
+    // -p/--clean-print clears the whole screen before drawing.
+    for flag in ["-p", "--clean-print"] {
+        let output = redraw_after_space(&["-n", "2", flag]);
+        assert!(output.contains("\x1b[2J\x1b[1;1H"), "{flag}: {output:?}");
+    }
+}
