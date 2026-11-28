@@ -291,3 +291,11 @@ fn test_exits_when_terminal_closes() {
     };
     result.signal_name_is("HUP");
 }
+
+#[test]
+#[cfg(unix)]
+fn test_empty_file() {
+    let (child, mut controller, output) = run_more_with_pty(&["-n", "10"], "empty.txt", "");
+    assert!(!output.contains("Cannot seek"), "{output:?}");
+    quit_more(&mut controller, child);
+}
