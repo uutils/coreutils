@@ -291,3 +291,26 @@ fn test_exits_when_terminal_closes() {
     };
     result.signal_name_is("HUP");
 }
+
+#[test]
+#[cfg(unix)]
+fn test_non_utf8_content() {
+    let (path, mut controller, _replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write_bytes("latin1.txt", b"abc\xff\nok line\n");
+
+    let mut child = ucmd
+        .set_stdin(File::open(&path).unwrap())
+        .set_stdout(File::create(&path).unwrap())
+        .args(&["-n", "10", "latin1.txt"])
+        .run_no_wait();
+    child.delay(200);
+    let mut output = vec![0u8; 1024];
+    let n = controller.read(&mut output).unwrap();
+    let output = String::from_utf8_lossy(&output[..n]).to_string();
+    let replaced = format!("\rabc{}\n", char::REPLACEMENT_CHARACTER);
+    assert!(output.contains(&replaced), "{output:?}");
+    assert!(output.contains("\rok line\n"), "{output:?}");
+    assert!(!output.contains("valid UTF-8"), "{output:?}");
+    quit_more(&mut controller, child);
+}

@@ -316,8 +316,13 @@ impl Input {
         }
     }
 
+    /// Read one line into `buf`, replacing invalid UTF-8 so any file can be shown.
+    /// Returns the number of bytes read from the input.
     fn read_line(&mut self, buf: &mut String) -> std::io::Result<usize> {
-        self.reader.read_line(buf)
+        let mut bytes = Vec::new();
+        let bytes_read = self.reader.read_until(b'\n', &mut bytes)?;
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        Ok(bytes_read)
     }
 
     fn len(&self) -> Option<u64> {
@@ -1068,6 +1073,20 @@ mod tests {
         pager.draw_status_bar(None).unwrap();
         let stdout = String::from_utf8_lossy(&pager.stdout);
         assert!(stdout.contains(&translate!("more-help-message")));
+    }
+
+    #[test]
+    fn test_non_utf8_content() {
+        let mut tmpfile = tempfile().unwrap();
+        tmpfile.write_all(b"abc\xff\nok\n").unwrap();
+        tmpfile.rewind().unwrap();
+        let mut input = Input::from_file(tmpfile).unwrap();
+        let mut line = String::new();
+        assert_eq!(input.read_line(&mut line).unwrap(), 5);
+        assert_eq!(line, format!("abc{}\n", char::REPLACEMENT_CHARACTER));
+        line.clear();
+        assert_eq!(input.read_line(&mut line).unwrap(), 3);
+        assert_eq!(line, "ok\n");
     }
 
     #[test]
