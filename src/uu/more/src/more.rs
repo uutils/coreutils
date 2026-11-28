@@ -697,7 +697,7 @@ impl<'a> Pager<'a> {
                     }
                     return self.skip_to_next_file();
                 }
-                // Like util-linux, drop any other key after `:`, except Ctrl+C
+                // Drop any other key after `:`, except Ctrl+C
                 Event::Key(KeyEvent { modifiers, .. })
                     if after_colon && !modifiers.contains(KeyModifiers::CONTROL) =>
                 {
@@ -837,7 +837,7 @@ impl<'a> Pager<'a> {
                     modifiers: KeyModifiers::NONE,
                     ..
                 }) => return Ok(()),
-                // Like util-linux, other keys ring the bell and keep waiting
+                // Other keys ring the bell and keep waiting
                 Event::Key(KeyEvent {
                     code: KeyCode::Char(k),
                     ..

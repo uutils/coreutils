@@ -541,7 +541,7 @@ fn test_colon_n_skips_to_next_file() {
     child.delay(200);
     let mut output = vec![0u8; 4096];
     assert!(controller.read(&mut output).unwrap() > 0);
-    // Like util-linux, `:n` announces the skip and waits at the next-file prompt
+    // `:n` announces the skip and waits at the next-file prompt
     controller.write_all(b":n").unwrap();
     child.delay(200);
     let n = controller.read(&mut output).unwrap();
@@ -607,7 +607,7 @@ fn test_colon_then_other_key_is_dropped() {
     let mut output = vec![0u8; 4096];
     assert!(controller.read(&mut output).unwrap() > 0);
     // `n` alone is not `:n`, a key between `:` and `n` cancels the colon command,
-    // and keys after `:` are dropped like in util-linux, so `:q` does not quit
+    // and keys after `:` are dropped, so `:q` does not quit
     controller.write_all(b"n:xn:q").unwrap();
     child.delay(200);
     let n = controller.read(&mut output).unwrap();
