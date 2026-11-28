@@ -15,6 +15,8 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 #[cfg(unix)]
 use uutests::util::pty_path;
 #[cfg(unix)]
@@ -33,6 +35,7 @@ fn run_more_with_pty(
     let mut child = ucmd
         .set_stdin(File::open(&path).unwrap())
         .set_stdout(File::create(&path).unwrap())
+        .controlling_terminal()
         .args(args)
         .arg(file)
         .run_no_wait();
@@ -49,8 +52,7 @@ fn run_more_with_pty(
 fn quit_more(controller: &mut File, mut child: uutests::util::UChild) {
     controller.write_all(b"q").unwrap();
     child.delay(50);
-    // Not all options quit on `q` here, and a `more` left behind spins once
-    // its terminal hangs up.
+    // Not all options quit on `q` here
     child.kill();
 }
 
@@ -106,6 +108,7 @@ fn test_alive(args: &[&str]) {
     let mut child = ucmd
         .set_stdin(File::open(&path).unwrap())
         .set_stdout(File::create(&path).unwrap())
+        .controlling_terminal()
         .args(args)
         .arg(file)
         .run_no_wait();
@@ -280,4 +283,20 @@ fn test_empty_file() {
     let (child, mut controller, output) = run_more_with_pty(&[], "empty.txt", "");
     assert!(!output.contains("Cannot seek"), "{output:?}");
     quit_more(&mut controller, child);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_exits_when_terminal_closes() {
+    let (mut child, controller, output) = run_more_with_pty(&[], "test.txt", "line1\n");
+    assert!(output.contains("line1"));
+    // Closing the controller hangs up the terminal
+    drop(controller);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.is_alive() && Instant::now() < deadline {
+        child.delay(50);
+    }
+    let alive = child.is_alive();
+    child.kill();
+    assert!(!alive, "more should exit when its terminal closes");
 }
