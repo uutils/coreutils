@@ -223,14 +223,14 @@ pub fn uu_app() -> Command {
         )
         .arg(
             Arg::new(options::PRINT_OVER)
-                .short('p')
+                .short('c')
                 .long(options::PRINT_OVER)
                 .action(ArgAction::SetTrue)
                 .help(translate!("more-help-print-over")),
         )
         .arg(
             Arg::new(options::CLEAN_PRINT)
-                .short('c')
+                .short('p')
                 .long(options::CLEAN_PRINT)
                 .action(ArgAction::SetTrue)
                 .help(translate!("more-help-clean-print")),
