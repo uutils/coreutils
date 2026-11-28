@@ -833,6 +833,35 @@ fn test_seek_do_not_overwrite() {
 }
 
 #[test]
+fn test_leading_zero_is_decimal() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("image", "0123456789ab");
+    ucmd.args(&[
+        "of=image",
+        "bs=1",
+        "seek=010",
+        "conv=notrunc",
+        "status=none",
+    ])
+    .pipe_in("X")
+    .succeeds()
+    .no_output();
+    assert_eq!(at.read("image"), "0123456789Xb");
+
+    new_ucmd!()
+        .args(&["bs=1", "skip=010", "status=none"])
+        .pipe_in("0123456789ab")
+        .succeeds()
+        .stdout_is("ab");
+
+    new_ucmd!()
+        .args(&["bs=1", "count=010", "status=none"])
+        .pipe_in("0123456789ab")
+        .succeeds()
+        .stdout_is("0123456789");
+}
+
+#[test]
 fn test_partial_records_out() {
     new_ucmd!()
         .args(&["bs=2", "status=noxfer"])
