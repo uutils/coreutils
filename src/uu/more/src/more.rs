@@ -846,15 +846,10 @@ impl<'a> Pager<'a> {
                 .get(lower_mark)
                 .copied()
                 .unwrap_or_default();
-            if file_size == 0 {
-                " (END)".to_string()
-            } else {
-                let percentage = (position as f64 / file_size as f64 * 100.0).round() as u16;
-                if percentage >= 100 {
-                    " (END)".to_string()
-                } else {
-                    format!(" ({percentage}%)")
-                }
+            // Round down, so (END) only shows once the whole file is read
+            match position.saturating_mul(100).checked_div(file_size) {
+                Some(percentage) if percentage < 100 => format!(" ({percentage}%)"),
+                _ => " (END)".to_string(),
             }
         } else {
             // For stdin, don't show percentage
@@ -1068,6 +1063,17 @@ mod tests {
         pager.draw_status_bar(None).unwrap();
         let stdout = String::from_utf8_lossy(&pager.stdout);
         assert!(stdout.contains(&translate!("more-help-message")));
+    }
+
+    #[test]
+    fn test_percentage_rounds_down() {
+        // The page ends at byte 995 of 1000
+        let content = format!("\n{}\nabcd\n", "x".repeat(993));
+        let mut pager = TestPagerBuilder::new(&content).lines(3).build();
+        pager.draw(None).unwrap();
+        let stdout = String::from_utf8_lossy(&pager.stdout);
+        assert!(stdout.contains("(99%)"), "{stdout:?}");
+        assert!(!stdout.contains("(END)"), "{stdout:?}");
     }
 
     #[test]
