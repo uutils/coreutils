@@ -142,28 +142,28 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }));
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
     let mut options = Options::from(&matches);
-    if let Some(files) = matches.get_many::<OsString>(options::FILES) {
+    let files: Vec<&OsString> = matches
+        .get_many::<OsString>(options::FILES)
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    if !stdout().is_terminal() {
+        return copy_to_stdout(&files, &options);
+    }
+    if files.is_empty() {
+        let stdin = stdin();
+        if stdin.is_terminal() {
+            // stdin is not a pipe
+            return Err(UUsageError::new(1, MoreError::BadUsage.to_string()));
+        }
+        more(Input::from_stdin(stdin), false, None, None, &mut options)?;
+    } else {
         let length = files.len();
 
-        let mut files_iter = files.peekable();
+        let mut files_iter = files.into_iter().peekable();
         while let (Some(file_os), next_file) = (files_iter.next(), files_iter.peek()) {
             let file = Path::new(file_os);
-            if file.is_dir() {
-                show!(UUsageError::new(
-                    0,
-                    MoreError::IsDirectory(file.into()).to_string(),
-                ));
+            let Some(opened_file) = open_file(file_os) else {
                 continue;
-            }
-            let opened_file = match File::open(file) {
-                Err(why) => {
-                    show!(USimpleError::new(
-                        0,
-                        MoreError::CannotOpen(file_os.into(), why).to_string(),
-                    ));
-                    continue;
-                }
-                Ok(opened_file) => opened_file,
             };
             let next_file_str = next_file.map(|f| f.to_string_lossy().into_owned());
             more(
@@ -174,16 +174,105 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 &mut options,
             )?;
         }
-    } else {
-        let stdin = stdin();
-        if stdin.is_terminal() {
-            // stdin is not a pipe
-            return Err(UUsageError::new(1, MoreError::BadUsage.to_string()));
-        }
-        more(Input::from_stdin(stdin), false, None, None, &mut options)?;
     }
 
     Ok(())
+}
+
+/// Open `file_os` for reading, reporting why it can't be shown if it fails.
+fn open_file(file_os: &OsString) -> Option<File> {
+    let file = Path::new(file_os);
+    if file.is_dir() {
+        show!(UUsageError::new(
+            0,
+            MoreError::IsDirectory(file.into()).to_string(),
+        ));
+        return None;
+    }
+    match File::open(file) {
+        Err(why) => {
+            show!(USimpleError::new(
+                0,
+                MoreError::CannotOpen(file_os.into(), why).to_string(),
+            ));
+            None
+        }
+        Ok(opened_file) => Some(opened_file),
+    }
+}
+
+/// Write the input to stdout unpaged, for when stdout is not a terminal.
+///
+/// Piped stdin is written first. A header with the file name comes before
+/// each file when there is more than one input.
+fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
+    let stdin = stdin();
+    let read_stdin = !stdin.is_terminal();
+    if files.is_empty() && !read_stdin {
+        return Err(UUsageError::new(1, MoreError::BadUsage.to_string()));
+    }
+    let mut out = stdout().lock();
+    // Only the first input starts at the requested line
+    let mut from_line = options.from_line;
+    if read_stdin {
+        std::io::copy(&mut stdin.lock(), &mut out)?;
+        from_line = 0;
+    }
+    let show_header = read_stdin || files.len() > 1;
+    for file_os in files {
+        let Some(file) = open_file(file_os) else {
+            continue;
+        };
+        if show_header {
+            out.write_all(b"::::::::::::::\n")?;
+            out.write_all(file_os.as_encoded_bytes())?;
+            out.write_all(b"\n::::::::::::::\n")?;
+        }
+        let mut reader = BufReader::new(file);
+        let copied = skip_to_start(&mut reader, from_line, options.pattern.as_deref())
+            .and_then(|start| out.write_all(&start))
+            .and_then(|()| std::io::copy(&mut reader, &mut out));
+        if let Err(e) = copied {
+            show!(USimpleError::new(
+                0,
+                format!("{}: {}", file_os.maybe_quote(), strip_errno(&e))
+            ));
+        }
+        from_line = 0;
+    }
+    out.flush()?;
+    Ok(())
+}
+
+/// Skip `from_line` lines, then up to the first line containing `pattern`.
+///
+/// Returns the lines read past that point, to be written before the rest of
+/// `reader`. When no line matches, nothing more is skipped.
+fn skip_to_start(
+    reader: &mut impl BufRead,
+    from_line: usize,
+    pattern: Option<&str>,
+) -> std::io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    for _ in 0..from_line {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(Vec::new());
+        }
+    }
+    let Some(pattern) = pattern else {
+        return Ok(Vec::new());
+    };
+    let mut scanned = Vec::new();
+    loop {
+        let line_start = scanned.len();
+        if reader.read_until(b'\n', &mut scanned)? == 0 {
+            return Ok(scanned);
+        }
+        if String::from_utf8_lossy(&scanned[line_start..]).contains(pattern) {
+            return Ok(scanned.split_off(line_start));
+        }
+    }
 }
 
 pub fn uu_app() -> Command {
