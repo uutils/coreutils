@@ -401,6 +401,26 @@ fn reset_term() -> UResult<()> {
     Ok(())
 }
 
+/// `q`, `Q` or Ctrl+C. SHIFT is ignored, since terminals differ in reporting it.
+fn is_quit_key(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Key(
+            KeyEvent {
+                code: KeyCode::Char('q' | 'Q'),
+                modifiers: KeyModifiers::NONE | KeyModifiers::SHIFT,
+                kind: KeyEventKind::Press,
+                ..
+            } | KeyEvent {
+                code: KeyCode::Char('c'),
+                modifiers: KeyModifiers::CONTROL,
+                kind: KeyEventKind::Press,
+                ..
+            },
+        )
+    )
+}
+
 struct TerminalGuard;
 
 impl Drop for TerminalGuard {
@@ -712,20 +732,7 @@ impl<'a> Pager<'a> {
                 }
 
                 // --- Quit commands ---
-                Event::Key(
-                    KeyEvent {
-                        code: KeyCode::Char('q'),
-                        modifiers: KeyModifiers::NONE,
-                        kind: KeyEventKind::Press,
-                        ..
-                    }
-                    | KeyEvent {
-                        code: KeyCode::Char('c'),
-                        modifiers: KeyModifiers::CONTROL,
-                        kind: KeyEventKind::Press,
-                        ..
-                    },
-                ) => {
+                ref event if is_quit_key(event) => {
                     reset_term()?;
                     std::process::exit(0);
                 }
@@ -815,18 +822,7 @@ impl<'a> Pager<'a> {
                     kind: KeyEventKind::Release,
                     ..
                 }) => {}
-                Event::Key(
-                    KeyEvent {
-                        code: KeyCode::Char('q'),
-                        modifiers: KeyModifiers::NONE,
-                        ..
-                    }
-                    | KeyEvent {
-                        code: KeyCode::Char('c'),
-                        modifiers: KeyModifiers::CONTROL,
-                        ..
-                    },
-                ) => {
+                ref event if is_quit_key(event) => {
                     reset_term()?;
                     std::process::exit(0);
                 }

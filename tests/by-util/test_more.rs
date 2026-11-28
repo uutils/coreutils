@@ -607,8 +607,8 @@ fn test_colon_then_other_key_is_dropped() {
     let mut output = vec![0u8; 4096];
     assert!(controller.read(&mut output).unwrap() > 0);
     // `n` alone is not `:n`, a key between `:` and `n` cancels the colon command,
-    // and keys after `:` are dropped, so `:q` does not quit
-    controller.write_all(b"n:xn:q").unwrap();
+    // and keys after `:` are dropped, so `:q` and `:Q` do not quit
+    controller.write_all(b"n:xn:q:Q").unwrap();
     child.delay(200);
     let n = controller.read(&mut output).unwrap();
     assert!(!String::from_utf8_lossy(&output[..n]).contains("content_b"));
@@ -668,6 +668,42 @@ fn test_exit_on_eof_pauses_before_next_file() {
     );
     let n = controller.read(&mut output).unwrap();
     assert!(String::from_utf8_lossy(&output[..n]).contains("content_b"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_uppercase_q_quits() {
+    let content = (1..=50)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (mut child, mut controller, _replica) =
+        spawn_more_with_pty(true, &["-n", "10"], &[("test.txt", &content)]);
+    child.delay(200);
+    assert!(child.is_alive());
+    controller.write_all(b"Q").unwrap();
+    child.delay(200);
+    assert!(!child.is_alive(), "`Q` should quit");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_uppercase_q_quits_at_skip_prompt() {
+    let (mut child, mut controller, _replica) = spawn_more_with_pty(
+        true,
+        &["-n", "10"],
+        &[("a.txt", "content_a\n"), ("b.txt", "content_b\n")],
+    );
+    child.delay(200);
+    let mut output = vec![0u8; 4096];
+    assert!(controller.read(&mut output).unwrap() > 0);
+    controller.write_all(b":n").unwrap();
+    child.delay(200);
+    let n = controller.read(&mut output).unwrap();
+    assert!(String::from_utf8_lossy(&output[..n]).contains("(Next file: b.txt)"));
+    controller.write_all(b"Q").unwrap();
+    child.delay(200);
+    assert!(!child.is_alive(), "`Q` at the skip prompt should quit");
 }
 
 #[test]
