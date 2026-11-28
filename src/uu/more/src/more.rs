@@ -981,11 +981,6 @@ impl<'a> Pager<'a> {
     }
 
     fn draw_status_bar(&mut self, wrong_key: Option<char>) -> std::io::Result<()> {
-        // Calculate the index of the line after the page
-        let lower_mark = self
-            .page_end
-            .0
-            .min(self.cumulative_line_sizes.len().saturating_sub(1));
         // Determine progress information to display
         // - Show next file name when at EOF and there is a next file
         // - Otherwise show percentage of the file read (if available)
@@ -996,28 +991,22 @@ impl<'a> Pager<'a> {
                 .unwrap_or_default()
         } else if let Some(file_size) = self.input.len() {
             // For files, show percentage or END
-            let position = match self.page_end {
-                // The page ends inside a line: count only the rows shown
-                (line, row) if row > 0 => {
-                    let line_start = match line {
-                        0 => 0,
-                        _ => self.cumulative_line_sizes[line - 1],
-                    };
-                    let shown: usize = line_at(&self.text, &self.cumulative_line_sizes, line)
-                        .map_or(0, |text| {
-                            wrap_line(text, self.cols)[..row]
-                                .iter()
-                                .map(|piece| piece.len())
-                                .sum()
-                        });
-                    line_start + shown as u64
-                }
-                _ => self
-                    .cumulative_line_sizes
-                    .get(lower_mark)
-                    .copied()
-                    .unwrap_or_default(),
+            // Count the bytes up to the end of the page
+            let (line, row) = self.page_end;
+            let line_start = line
+                .checked_sub(1)
+                .and_then(|last| self.cumulative_line_sizes.get(last))
+                .copied()
+                .unwrap_or_default();
+            // When the page ends inside a line, count only the rows shown
+            let shown: usize = match line_at(&self.text, &self.cumulative_line_sizes, line) {
+                Some(text) if row > 0 => wrap_line(text, self.cols)[..row]
+                    .iter()
+                    .map(|piece| piece.len())
+                    .sum(),
+                _ => 0,
             };
+            let position = line_start + shown as u64;
             if file_size == 0 {
                 " (END)".into()
             } else {
@@ -1301,6 +1290,20 @@ mod tests {
         assert_eq!((pager.upper_mark, pager.upper_row), (1, 0));
         pager.page_up();
         assert_eq!((pager.upper_mark, pager.upper_row), (0, 1));
+    }
+
+    #[test]
+    fn test_percentage_after_scrolling_back() {
+        // 8 bytes, one line per page
+        let mut pager = TestPagerBuilder::new("a\nb\nc\nd\n").lines(2).build();
+        pager.draw(None).unwrap();
+        pager.next_line();
+        pager.draw(None).unwrap();
+        pager.prev_line();
+        pager.stdout.clear();
+        pager.draw(None).unwrap();
+        let stdout = String::from_utf8_lossy(&pager.stdout);
+        assert!(stdout.contains("(25%)"), "{stdout:?}");
     }
 
     #[test]
