@@ -2756,9 +2756,11 @@ fn sort_by<'a>(unsorted: &mut Vec<Line<'a>>, settings: &GlobalSettings, line_dat
     // WASI does not support threads, so use non-parallel sort to avoid
     // rayon's thread pool which triggers an unreachable trap.
     if settings.stable || settings.unique {
-        #[cfg(not(target_os = "wasi"))]
-        // Retain stable ordering without a second allocation proportional to the chunk.
+        #[cfg(all(not(target_os = "wasi"), target_pointer_width = "32"))]
+        // Avoid a second chunk-sized allocation where address space is limited.
         unsorted.par_sort_unstable_by(|a, b| cmp(a, b).then_with(|| a.index.cmp(&b.index)));
+        #[cfg(all(not(target_os = "wasi"), not(target_pointer_width = "32")))]
+        unsorted.par_sort_by(cmp);
         #[cfg(target_os = "wasi")]
         unsorted.sort_by(cmp);
     } else {

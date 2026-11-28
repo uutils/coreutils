@@ -369,16 +369,18 @@ fn test_ignore_case_orders_punctuation_after_letters() {
 #[test]
 #[cfg(all(target_os = "linux", target_pointer_width = "32"))]
 fn test_unique_sort_under_address_space_limit() {
-    // Leave room for the EOF read inside the reader's 36 MiB allocation.
-    // Filling that allocation would make the reader grow it before sorting.
-    const MEMORY_LIMIT: u64 = 96 * 1024 * 1024;
-    const INPUT_SIZE: usize = 36 * 1024 * 1024 - 64 * 1024;
-    const RECORD_PAIR: &[u8] = b"zzzzzzzzzzzzzzz\naaaaaaaaaaaaaaa\n";
+    // The reader halves the explicit 32 MiB budget. Keep the input below
+    // 16 MiB so reading EOF never requires a second chunk.
+    // Four-byte records need about 45 MiB of 32-bit line descriptors.
+    // The input and descriptors fit, but a second descriptor array does not.
+    const MEMORY_LIMIT: u64 = 104 * 1024 * 1024;
+    const INPUT_SIZE: usize = 15 * 1024 * 1024;
+    const RECORD_PAIR: &[u8] = b"zzz\naaa\n";
     let (at, mut ucmd) = at_and_ucmd!();
     at.write_bytes("input", &RECORD_PAIR.repeat(INPUT_SIZE / RECORD_PAIR.len()));
 
     let result = ucmd
-        .args(&["--parallel=1", "--buffer-size=64M", "--unique"])
+        .args(&["--parallel=1", "--buffer-size=32M", "--unique"])
         .set_stdin(at.open("input"))
         .env("LC_ALL", "C")
         .env("MALLOC_ARENA_MAX", "1")
@@ -392,7 +394,7 @@ fn test_unique_sort_under_address_space_limit() {
         "sort failed under the address-space limit: {status}\nstderr: {}",
         result.stderr_str()
     );
-    result.stdout_only("aaaaaaaaaaaaaaa\nzzzzzzzzzzzzzzz\n");
+    result.stdout_only("aaa\nzzz\n");
 }
 
 #[test]
