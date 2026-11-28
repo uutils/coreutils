@@ -770,12 +770,34 @@ pub unsafe extern "C" fn capture_startup_state() {
     // open read-only stdout and stderr, and write-only stdin. Then `rustix::io` reports `EBADF`.
     // TODO(MSRV>=1.102): remove all of STD*_WAS_CLOSED <https://github.com/rust-lang/rust/pull/166117>
     let dev_null = c"/dev/null".as_ptr();
-    // SAFETY: `dev_null` is a valid NUL-terminated path.
-    if (stdin_was_closed && unsafe { libc::open(dev_null, libc::O_WRONLY) } != libc::STDIN_FILENO)
-        || (stdout_was_closed
-            && unsafe { libc::open(dev_null, libc::O_RDONLY) } != libc::STDOUT_FILENO)
-        || (stderr_was_closed
-            && unsafe { libc::open(dev_null, libc::O_RDONLY) } != libc::STDERR_FILENO)
+    let open_fake = |flags: libc::c_int| -> libc::c_int {
+        // SAFETY: `dev_null` is a valid NUL-terminated path.
+        let fd = unsafe { libc::open(dev_null, flags) };
+        #[cfg(not(target_os = "linux"))]
+        return fd;
+        #[cfg(target_os = "linux")]
+        if fd < 0 {
+            // Best effort to avoid `std` crash when `/dev` is not mounted, not `EBADF`.
+            // We cannot use pipe since it hangs with `cat /dev/stdin <&-`.
+            let name = c"".as_ptr();
+            // SAFETY: `name` is a valid NUL-terminated path.
+            let fd = unsafe { libc::memfd_create(name, libc::MFD_ALLOW_SEALING) };
+            if fd >= 0 {
+                let seals = libc::F_SEAL_SHRINK
+                    | libc::F_SEAL_GROW
+                    | libc::F_SEAL_WRITE
+                    | libc::F_SEAL_SEAL;
+                // SAFETY: `fd` is an open `memfd` with `MFD_ALLOW_SEALING`.
+                let _ = unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) };
+            }
+            fd
+        } else {
+            fd
+        }
+    };
+    if (stdin_was_closed && open_fake(libc::O_WRONLY) != libc::STDIN_FILENO)
+        || (stdout_was_closed && open_fake(libc::O_RDONLY) != libc::STDOUT_FILENO)
+        || (stderr_was_closed && open_fake(libc::O_RDONLY) != libc::STDERR_FILENO)
     {
         // `std` crashes when `/dev` is not mounted and stdio was closed.
         // SAFETY: no preconditions.

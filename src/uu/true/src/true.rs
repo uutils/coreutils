@@ -21,6 +21,9 @@ pub fn uumain(mut args: impl uucore::Args) -> i32 {
         } else {
             return 0;
         };
+        // `std` aborts when stdio was closed and /dev is not mounted since uucore::main is not used.
+        #[cfg(all(unix, not(target_os = "fuchsia")))]
+        uucore::init_startup_state_capture!();
         if let Err(e) = res
             && e.kind() != io::ErrorKind::BrokenPipe
         {
