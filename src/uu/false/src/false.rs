@@ -21,9 +21,9 @@ pub fn uumain(mut args: impl uucore::Args) -> i32 {
         } else {
             return 1;
         };
-        if let Err(e) = res
-            && e.kind() != io::ErrorKind::BrokenPipe
-        {
+        #[cfg(all(unix, not(target_os = "fuchsia")))]
+        uucore::init_startup_state_capture!();
+        if let Err(e) = res {
             show_error!("{}", strip_errno(&e));
         }
         1
