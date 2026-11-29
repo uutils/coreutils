@@ -872,6 +872,11 @@ trait ManageOutFiles {
     fn get_writer(&mut self, idx: usize, settings: &Settings) -> UResult<&mut Writer>;
     /// Wait for every filter command, then return the first failure.
     fn finish_all(&mut self) -> UResult<()>;
+    /// Create (or truncate) every output file that was never opened, e.g. because
+    /// [`Self::init`] deferred it due to the open files limit and it received no data.
+    /// Files are opened and closed one at a time to stay within that limit.
+    /// Does nothing when `elide_empty_files` is set.
+    fn create_unopened(&mut self, settings: &Settings) -> UResult<()>;
 }
 
 impl ManageOutFiles for OutFiles {
@@ -978,6 +983,22 @@ impl ManageOutFiles for OutFiles {
             }
         }
         result
+    }
+
+    fn create_unopened(&mut self, settings: &Settings) -> UResult<()> {
+        if settings.elide_empty_files {
+            return Ok(());
+        }
+        for idx in 0..self.len() {
+            if self[idx].is_new && self[idx].maybe_writer.is_none() {
+                let writer = self.instantiate_writer(idx, settings)?;
+                writer.flush()?;
+                writer.finish()?;
+                self[idx].maybe_writer = None;
+                self[idx].is_new = false;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1109,6 +1130,7 @@ fn n_chunks_by_byte(
             break;
         }
     }
+    out_files.create_unopened(settings)?;
     out_files.finish_all()
 }
 
@@ -1259,6 +1281,7 @@ fn n_chunks_by_line(
             break;
         }
     }
+    out_files.create_unopened(settings)?;
     out_files.finish_all()
 }
 
@@ -1355,6 +1378,7 @@ fn n_chunks_by_line_round_robin(
             i += 1;
         }
     }
+    out_files.create_unopened(settings)?;
     out_files.finish_all()
 }
 

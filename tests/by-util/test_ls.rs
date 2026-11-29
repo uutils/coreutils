@@ -5276,6 +5276,15 @@ fn test_ls_dangling_symlinks() {
         .succeeds()
         .stdout_contains("dangle");
 
+    // Non-unix targets look up every entry, so the dangling link is reported there.
+    #[cfg(unix)]
+    scene
+        .ucmd()
+        .arg("-L")
+        .arg("temp_dir")
+        .succeeds()
+        .stdout_only("dangle\n");
+
     scene
         .ucmd()
         .arg("-Li")
@@ -5330,6 +5339,29 @@ fn test_ls_dangling_symlinks() {
 
         assert_eq!(real_file_stdout_len, dangle_stdout_len);
     }
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest::rstest]
+#[case::recursive(&["-LR"], "temp_dir:\ndangle\nfile\n")]
+#[case::group_directories_first(&["-L", "--group-directories-first"], "dangle\nfile\n")]
+#[case::classify(&["-LF"], "dangle@\nfile\n")]
+#[case::file_type(&["-L", "--file-type"], "dangle@\nfile\n")]
+#[case::slash(&["-Lp"], "dangle\nfile\n")]
+fn test_ls_dereference_dangling_entry_type(#[case] args: &[&str], #[case] stdout: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("temp_dir");
+    at.symlink_file("does_not_exist", "temp_dir/dangle");
+    at.touch("temp_dir/file");
+
+    ucmd.args(args)
+        .arg("temp_dir")
+        .fails_with_code(1)
+        .stdout_is(stdout)
+        .stderr_is(format!(
+            "ls: cannot access 'temp_dir{}dangle': No such file or directory\n",
+            std::path::MAIN_SEPARATOR
+        ));
 }
 
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
@@ -6728,6 +6760,36 @@ fn test_ls_invalid_block_size() {
         .fails_with_code(2)
         .no_stdout()
         .stderr_is("ls: invalid --block-size argument '0'\n");
+}
+
+#[test]
+fn test_ls_block_size_locale_grouping() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("big", &"x".repeat(123_456));
+    ts.fixtures.write("small", "abc");
+
+    let out = ts
+        .ucmd()
+        .arg("-l")
+        .arg("--block-size='1")
+        .env("LC_ALL", "fr_FR.UTF-8")
+        .succeeds()
+        .stdout_move_str();
+    assert!(out.contains(" 123\u{202f}456 "), "{out}");
+    assert!(out.contains("       3 "), "{out}");
+
+    ts.ucmd()
+        .arg("-l")
+        .arg("--block-size='1")
+        .arg("big")
+        .env("LC_ALL", "C")
+        .succeeds()
+        .stdout_contains(" 123456 ");
+
+    new_ucmd!()
+        .arg("--block-size='")
+        .fails_with_code(2)
+        .stderr_contains("invalid --block-size argument");
 }
 
 #[cfg(all(unix, feature = "dd"))]

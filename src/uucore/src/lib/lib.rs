@@ -159,12 +159,6 @@ pub use crate::features::smack;
 
 //## core functions
 
-#[cfg(unix)]
-use nix::errno::Errno;
-#[cfg(unix)]
-use nix::sys::signal::{
-    SaFlags, SigAction, SigHandler::SigDfl, SigSet, Signal::SIGBUS, Signal::SIGSEGV, sigaction,
-};
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader};
@@ -175,25 +169,6 @@ use std::os::wasi::ffi::{OsStrExt, OsStringExt};
 use std::str::Utf8Chunk;
 use std::sync::{LazyLock, OnceLock, atomic::Ordering};
 use std::{iter, str};
-
-/// Disables the custom signal handlers installed by Rust for stack-overflow handling. With those custom signal handlers processes ignore the first SIGBUS and SIGSEGV signal they receive.
-/// See <https://github.com/rust-lang/rust/blob/8ac1525e091d3db28e67adcbbd6db1e1deaa37fb/src/libstd/sys/unix/stack_overflow.rs#L71-L92> for details.
-#[cfg(unix)]
-pub fn disable_rust_signal_handlers() -> Result<(), Errno> {
-    unsafe {
-        sigaction(
-            SIGSEGV,
-            &SigAction::new(SigDfl, SaFlags::empty(), SigSet::all()),
-        )
-    }?;
-    unsafe {
-        sigaction(
-            SIGBUS,
-            &SigAction::new(SigDfl, SaFlags::empty(), SigSet::all()),
-        )
-    }?;
-    Ok(())
-}
 
 pub fn get_canonical_util_name(util_name: &str) -> &str {
     // remove the "uu_" prefix
@@ -215,6 +190,7 @@ macro_rules! bin_inner {
             use uucore::locale;
 
             // Preserve inherited SIGPIPE settings (e.g., from env --default-signal=PIPE)
+            #[cfg(unix)]
             uucore::panic::preserve_inherited_sigpipe();
 
             // suppress extraneous error output for SIGPIPE failures/panics
@@ -469,7 +445,7 @@ pub fn stdout_writer() -> Box<dyn std::io::Write> {
 
         impl std::io::Write for ClosedStdout {
             fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-                Err(Errno::EBADF.into())
+                Err(std::io::Error::from_raw_os_error(libc::EBADF))
             }
 
             // With no output, a closed stdout is not an error.
