@@ -3204,6 +3204,12 @@ fn pty_path_from(pty: OpenptyResult) -> (String, File, File) {
 /// Returns everything read, lossily decoded.
 #[cfg(all(unix, not(target_os = "redox")))]
 pub fn read_until(controller: &mut File, needle: &str) -> String {
+    String::from_utf8_lossy(&read_bytes_until(controller, needle.as_bytes())).into_owned()
+}
+
+/// Like [`read_until`], for output that isn't valid UTF-8.
+#[cfg(all(unix, not(target_os = "redox")))]
+pub fn read_bytes_until(controller: &mut File, needle: &[u8]) -> Vec<u8> {
     use std::os::fd::AsRawFd;
     let fd = controller.as_raw_fd();
     // SAFETY: fcntl() on a valid fd we own
@@ -3217,7 +3223,9 @@ pub fn read_until(controller: &mut File, needle: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut output = Vec::new();
     let mut buf = [0u8; 1024];
-    while Instant::now() < deadline && !String::from_utf8_lossy(&output).contains(needle) {
+    let found =
+        |output: &[u8]| needle.is_empty() || output.windows(needle.len()).any(|w| w == needle);
+    while Instant::now() < deadline && !found(&output) {
         match controller.read(&mut buf) {
             Ok(n) if n > 0 => output.extend_from_slice(&buf[..n]),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => sleep(Duration::from_millis(20)),
@@ -3225,7 +3233,7 @@ pub fn read_until(controller: &mut File, needle: &str) -> String {
             _ => break,
         }
     }
-    String::from_utf8_lossy(&output).into_owned()
+    output
 }
 
 /// Add prefix 'g' for `util_name` if not on linux

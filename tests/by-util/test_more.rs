@@ -3,6 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore mlatin
 #![cfg(all(unix, not(target_os = "redox")))]
 
 #[cfg(unix)]
@@ -18,7 +19,7 @@ use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
-use uutests::util::{pty_path, read_until};
+use uutests::util::{pty_path, read_bytes_until, read_until};
 #[cfg(unix)]
 use uutests::{at_and_ucmd, new_ucmd};
 
@@ -299,16 +300,14 @@ fn test_non_utf8_content() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write_bytes("latin1.txt", b"abc\xff\nok line\n");
 
-    let mut child = ucmd
+    let child = ucmd
         .set_stdin(File::open(&path).unwrap())
         .set_stdout(File::create(&path).unwrap())
+        .controlling_terminal()
         .args(&["-n", "10", "latin1.txt"])
         .run_no_wait();
-    child.delay(200);
-    let mut output = vec![0u8; 1024];
-    let n = controller.read(&mut output).unwrap();
-    let output = &output[..n];
-    quit_more(&mut controller, child);
+    let output = read_bytes_until(&mut controller, b"\x1b[7mlatin1.txt");
+    quit_more(controller, child);
     // The invalid byte is written as it is
     let contains = |needle: &[u8]| output.windows(needle.len()).any(|w| w == needle);
     assert!(contains(b"\rabc\xff\n"), "{output:?}");
