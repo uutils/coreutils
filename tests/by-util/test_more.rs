@@ -392,9 +392,10 @@ fn test_pipe_output_read_error_continues() {
     // Reading /proc/self/mem at offset 0 fails, the next file is still shown
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("a.txt", "a\n");
+    let eio = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
     ucmd.args(&["/proc/self/mem", "a.txt"])
         .succeeds()
-        .stderr_is("more: /proc/self/mem: Input/output error\n")
+        .stderr_is(format!("more: /proc/self/mem: {eio}\n"))
         .stdout_contains("a.txt\n::::::::::::::\na\n");
 }
 
