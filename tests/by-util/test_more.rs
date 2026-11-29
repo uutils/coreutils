@@ -18,30 +18,34 @@ use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
-use uutests::util::{pty_path, read_until};
+use uutests::util::{pty_path, read_until, sized_pty_path};
 #[cfg(unix)]
 use uutests::{at_and_ucmd, new_ucmd};
 
+/// Write each (name, content) pair in `files_with_content`, then run `more`
+/// with `args` and those files on a 10x80 terminal. Returns the first screen.
 #[cfg(unix)]
 fn run_more_with_pty(
     args: &[&str],
-    file: &str,
-    content: &str,
+    files_with_content: &[(&str, &str)],
 ) -> (uutests::util::UChild, File, String) {
-    let (path, mut controller, _replica) = pty_path();
+    let (path, mut controller, _replica) = sized_pty_path(10, 80);
     let (at, mut ucmd) = at_and_ucmd!();
-    at.write(file, content);
+    ucmd.args(args);
+    for (name, content) in files_with_content {
+        at.write(name, content);
+        ucmd.arg(name);
+    }
 
     let child = ucmd
         .set_stdin(File::open(&path).unwrap())
         .set_stdout(File::create(&path).unwrap())
         .controlling_terminal()
-        .args(args)
-        .arg(file)
         .run_no_wait();
 
-    // The file name is in the prompt, drawn after the page
-    let output = read_until(&mut controller, file);
+    // The prompt, in reverse video, is drawn after the page
+    let prompt = format!("\x1b[7m{}", files_with_content[0].0);
+    let output = read_until(&mut controller, &prompt);
     (child, controller, output)
 }
 
@@ -227,7 +231,8 @@ fn test_more_non_utf8_paths() {
 #[test]
 #[cfg(unix)]
 fn test_basic_display() {
-    let (child, controller, output) = run_more_with_pty(&[], "test.txt", "line1\nline2\nline3\n");
+    let (child, controller, output) =
+        run_more_with_pty(&[], &[("test.txt", "line1\nline2\nline3\n")]);
     assert!(output.contains("line1"));
     quit_more(controller, child);
 }
@@ -236,7 +241,7 @@ fn test_basic_display() {
 #[cfg(unix)]
 fn test_squeeze_blank_lines() {
     let (child, controller, output) =
-        run_more_with_pty(&["-s"], "test.txt", "line1\n\n\n\nline2\n");
+        run_more_with_pty(&["-s"], &[("test.txt", "line1\n\n\n\nline2\n")]);
     assert!(output.contains("line1"));
     quit_more(controller, child);
 }
@@ -246,8 +251,7 @@ fn test_squeeze_blank_lines() {
 fn test_pattern_search() {
     let (child, controller, output) = run_more_with_pty(
         &["-P", "target"],
-        "test.txt",
-        "foo\nbar\nbaz\ntarget\nend\n",
+        &[("test.txt", "foo\nbar\nbaz\ntarget\nend\n")],
     );
     assert!(output.contains("target"));
     assert!(!output.contains("foo"));
@@ -257,8 +261,10 @@ fn test_pattern_search() {
 #[test]
 #[cfg(unix)]
 fn test_from_line_option() {
-    let (child, controller, output) =
-        run_more_with_pty(&["-F", "2"], "test.txt", "line1\nline2\nline3\nline4\n");
+    let (child, controller, output) = run_more_with_pty(
+        &["-F", "2"],
+        &[("test.txt", "line1\nline2\nline3\nline4\n")],
+    );
     assert!(output.contains("line2"));
     assert!(!output.contains("line1"));
     quit_more(controller, child);
@@ -271,7 +277,7 @@ fn test_lines_option_max_u16_no_overflow() {
     // When -n is u16::MAX (65535), adding 1 for the banner line used to
     // overflow. Verify that more starts and displays content without crashing.
     let (child, controller, output) =
-        run_more_with_pty(&["-n", "65535"], "test.txt", "line1\nline2\nline3\n");
+        run_more_with_pty(&["-n", "65535"], &[("test.txt", "line1\nline2\nline3\n")]);
     assert!(output.contains("line1"));
     quit_more(controller, child);
 }
@@ -279,7 +285,7 @@ fn test_lines_option_max_u16_no_overflow() {
 #[test]
 #[cfg(unix)]
 fn test_exits_when_terminal_closes() {
-    let (child, controller, output) = run_more_with_pty(&[], "test.txt", "line1\n");
+    let (child, controller, output) = run_more_with_pty(&[], &[("test.txt", "line1\n")]);
     assert!(output.contains("line1"));
     // Closing the controller hangs up the terminal
     drop(controller);
@@ -295,41 +301,20 @@ fn test_exits_when_terminal_closes() {
 #[test]
 #[cfg(unix)]
 fn test_page_down_after_multi_file_header() {
-    let (path, mut controller, _replica) = pty_path();
-    let (at, mut ucmd) = at_and_ucmd!();
     let long = (1..=20)
         .map(|i| format!("line{i}"))
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    at.write("long.txt", &long);
-    at.write("short.txt", "short\n");
-
-    let mut child = ucmd
-        .set_stdin(File::open(&path).unwrap())
-        .set_stdout(File::create(&path).unwrap())
-        .args(&["-n", "10", "long.txt", "short.txt"])
-        .run_no_wait();
-    child.delay(200);
-    let mut output = vec![0u8; 4096];
-    let n = controller.read(&mut output).unwrap();
-    let first = String::from_utf8_lossy(&output[..n]).to_string();
-    let last_shown = (1..=20)
-        .rev()
-        .find(|i| first.contains(&format!("\rline{i}\n")))
-        .unwrap();
-    // The header takes rows from the first page
-    assert!(last_shown < 10, "{first:?}");
+    let (child, mut controller, first) =
+        run_more_with_pty(&[], &[("long.txt", &long), ("short.txt", "short\n")]);
+    // The header takes 3 of the 9 content rows
+    assert!(first.contains("\rline6\n"), "{first:?}");
+    assert!(!first.contains("line7"), "{first:?}");
 
     // The next page starts right after the last line shown
     controller.write_all(b" ").unwrap();
-    child.delay(200);
-    let n = controller.read(&mut output).unwrap();
-    let second = String::from_utf8_lossy(&output[..n]).to_string();
-    let next = format!("\rline{}\n", last_shown + 1);
-    assert!(
-        second.starts_with(&format!("\u{1b}[2K{next}")),
-        "{second:?}"
-    );
-    quit_more(&mut controller, child);
+    let second = read_until(&mut controller, "\x1b[7mlong.txt");
+    quit_more(controller, child);
+    assert!(second.starts_with("\u{1b}[2K\rline7\n"), "{second:?}");
 }
