@@ -12,13 +12,13 @@ use std::fs::File;
 #[cfg(unix)]
 use std::fs::{Permissions, set_permissions};
 #[cfg(unix)]
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
-use uutests::util::pty_path;
+use uutests::util::{pty_path, read_until};
 #[cfg(unix)]
 use uutests::{at_and_ucmd, new_ucmd};
 
@@ -32,7 +32,7 @@ fn run_more_with_pty(
     let (at, mut ucmd) = at_and_ucmd!();
     at.write(file, content);
 
-    let mut child = ucmd
+    let child = ucmd
         .set_stdin(File::open(&path).unwrap())
         .set_stdout(File::create(&path).unwrap())
         .controlling_terminal()
@@ -40,12 +40,9 @@ fn run_more_with_pty(
         .arg(file)
         .run_no_wait();
 
-    child.delay(200);
-    let mut output = vec![0u8; 1024];
-    let n = controller.read(&mut output).unwrap();
-    let output_str = String::from_utf8_lossy(&output[..n]).to_string();
-
-    (child, controller, output_str)
+    // The file name is in the prompt, drawn after the page
+    let output = read_until(&mut controller, file);
+    (child, controller, output)
 }
 
 #[cfg(unix)]
