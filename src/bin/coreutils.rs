@@ -28,11 +28,11 @@ fn matched_utility<T>(name: &str, utils: &UtilityMap<T>) -> Option<&'static str>
         .copied()
 }
 
-fn utility_from_symlink<T>(
-    binary: &std::path::Path,
-    utils: &UtilityMap<T>,
-) -> Option<&'static str> {
-    let target = std::fs::read_link(binary).ok()?;
+fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
+    // resolve symlink chain to match with (path-based) AppArmor profile.
+    // Depending on /proc/self/exe is fine since this is an extension.
+    // GNUmakefile installs hardlinks by default.
+    let target = std::env::current_exe().ok()?;
     let name = validation::name(&target)?;
     matched_utility(name, utils)
 }
@@ -96,7 +96,7 @@ fn main() -> ExitCode {
         uucore::set_utility_is_second_arg();
         args.next()
     } else if cfg!(all(target_os = "linux", target_env = "gnu"))
-        && let Some(util) = utility_from_symlink(&binary, &utils)
+        && let Some(util) = utility_from_real(&utils)
     {
         Some(OsString::from(util))
     } else {

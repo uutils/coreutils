@@ -340,22 +340,30 @@ fn test_sorted_utils() {
 
 #[cfg(all(target_os = "linux", target_env = "gnu", feature = "echo"))]
 #[rstest::rstest]
-#[case::relative_target_absolute_alias(false, false, false)]
-#[case::relative_target_path_lookup(false, true, false)]
-#[case::absolute_target_absolute_alias(true, false, false)]
-#[case::absolute_target_path_lookup(true, true, false)]
-#[case::relative_target_without_path(false, false, true)]
+#[case::relative_target_absolute_alias(false, false, false, true)]
+#[case::relative_target_path_lookup(false, true, false, true)]
+#[case::absolute_target_absolute_alias(true, false, false, true)]
+#[case::absolute_target_path_lookup(true, true, false, true)]
+#[case::relative_target_without_path(false, false, true, true)]
+#[case::reject_symlink_chain(false, false, false, false)]
 fn test_utility_alias_symlink_chain(
     #[case] absolute_target: bool,
     #[case] path_lookup: bool,
     #[case] unset_path: bool,
+    #[case] real_binary_target: bool,
 ) {
     use std::os::unix::process::CommandExt;
     use std::process::Command;
     let scene = TestScenario::new("alias");
     let at = &scene.fixtures;
     at.mkdir("bin");
-    symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
+    if real_binary_target {
+        if std::fs::hard_link(&scene.bin_path, at.plus("bin/echo")).is_err() {
+            std::fs::copy(&scene.bin_path, at.plus("bin/echo")).unwrap();
+        }
+    } else {
+        symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
+    }
     let target = if absolute_target {
         at.plus("bin/echo")
     } else {
@@ -375,9 +383,15 @@ fn test_utility_alias_symlink_chain(
         command.env("PATH", at.root_dir_resolved());
     }
     let output = command.output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"hello world\n");
-    assert!(output.stderr.is_empty());
+    if real_binary_target {
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"hello world\n");
+        assert!(output.stderr.is_empty());
+    } else {
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty());
+        // no check for stderr since we could improve error message
+    }
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
