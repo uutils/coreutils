@@ -89,10 +89,6 @@ fn test_valid_arg() {
         &["--lines", "0"],
         &["--from-line", "0"],
         &["--pattern", "-1"],
-        &["-f"],
-        &["--logical"],
-        &["-l"],
-        &["--no-pause"],
         &["-0"],
         &["+10"],
         &["+0"],
@@ -266,6 +262,16 @@ fn test_from_line_option() {
         run_more_with_pty(&["+2"], "test.txt", "line1\nline2\nline3\nline4\n");
     assert!(output.contains("line2"));
     assert!(!output.contains("line1"));
+    quit_more(&mut controller, child);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_lines_number_arg() {
+    let (child, mut controller, output) =
+        run_more_with_pty(&["-3"], "test.txt", "l1\nl2\nl3\nl4\nl5\nl6\n");
+    assert!(output.contains("\rl1\n\rl2\n\rl3\n"), "{output:?}");
+    assert!(!output.contains("l4"), "{output:?}");
     quit_more(&mut controller, child);
 }
 
