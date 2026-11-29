@@ -10,7 +10,6 @@ use std::ffi::OsString;
 use crate::{NumberingStyle, options};
 
 // parse_options loads the options into the settings.
-#[allow(clippy::cognitive_complexity)]
 pub fn parse_options(settings: &mut crate::Settings, opts: &clap::ArgMatches) {
     settings.renumber = opts.get_flag(options::NO_RENUMBER);
 
