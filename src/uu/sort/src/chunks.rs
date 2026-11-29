@@ -215,6 +215,49 @@ pub enum ReadStatus {
 #[allow(clippy::too_many_arguments)]
 pub fn read<T: Read>(
     sender: &SyncSender<Chunk>,
+    recycled_chunk: RecycledChunk,
+    max_buffer_size: Option<usize>,
+    carry_over: &mut Vec<u8>,
+    file: &mut T,
+    next_files: &mut impl Iterator<Item = UResult<T>>,
+    separator: u8,
+    settings: &GlobalSettings,
+) -> UResult<ReadStatus> {
+    #[cfg(all(target_os = "linux", not(target_pointer_width = "32")))]
+    static LIMITED_ADDRESS_SPACE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        rlimit::getrlimit(rlimit::Resource::AS).is_ok_and(|(limit, _)| limit != libc::RLIM_INFINITY)
+    });
+    #[cfg(not(all(target_os = "linux", not(target_pointer_width = "32"))))]
+    const LIMITED_ADDRESS_SPACE: &bool = &false;
+
+    if cfg!(target_pointer_width = "32") || *LIMITED_ADDRESS_SPACE {
+        read_chunk::<_, true>(
+            sender,
+            recycled_chunk,
+            max_buffer_size,
+            carry_over,
+            file,
+            next_files,
+            separator,
+            settings,
+        )
+    } else {
+        read_chunk::<_, false>(
+            sender,
+            recycled_chunk,
+            max_buffer_size,
+            carry_over,
+            file,
+            next_files,
+            separator,
+            settings,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_chunk<T: Read, const CHECK_READ_MEMORY: bool>(
+    sender: &SyncSender<Chunk>,
     mut recycled_chunk: RecycledChunk,
     max_buffer_size: Option<usize>,
     carry_over: &mut Vec<u8>,
@@ -231,7 +274,7 @@ pub fn read<T: Read>(
         .checked_sub(buffer.len())
         .filter(|&size| size > 0)
     {
-        if !try_reserve(&mut buffer, additional) {
+        if CHECK_READ_MEMORY && !try_reserve(&mut buffer, additional) {
             return Err(out_of_memory().into());
         }
         // Separate carry_over and copy them to avoid cost of 0 fill buffer
@@ -244,7 +287,7 @@ pub fn read<T: Read>(
         filled,
         mut status,
         mut line_count,
-    } = read_to_buffer(
+    } = read_to_buffer::<_, CHECK_READ_MEMORY>(
         file,
         next_files,
         &mut buffer,
@@ -268,7 +311,8 @@ pub fn read<T: Read>(
     )?;
     // Full read windows have already reserved their metadata. At EOF only
     // the final partial window may still need space.
-    if read != 0
+    if CHECK_READ_MEMORY
+        && read != 0
         && status == ReadStatus::End
         && !recycled_chunk.try_reserve_lines(line_count, settings)
     {
@@ -281,10 +325,12 @@ pub fn read<T: Read>(
         read = fitted;
         line_count = fitted_line_count;
     }
-    recycled_chunk.line_count_hint = line_count;
+    if CHECK_READ_MEMORY {
+        recycled_chunk.line_count_hint = line_count;
+    }
     carry_over.clear();
     if status != ReadStatus::End {
-        if !try_reserve(carry_over, filled - read) {
+        if CHECK_READ_MEMORY && !try_reserve(carry_over, filled - read) {
             return Err(out_of_memory().into());
         }
         carry_over.extend_from_slice(&buffer[read..filled]);
@@ -326,7 +372,7 @@ pub fn read<T: Read>(
                 collation_key_buffer,
                 collation_key_ends,
             };
-            parse_lines(
+            parse_lines::<CHECK_READ_MEMORY>(
                 read,
                 &mut lines,
                 &mut line_data,
@@ -394,7 +440,7 @@ fn out_of_memory() -> SortError {
 }
 
 /// Split `read` into `Line`s, and add them to `lines`.
-fn parse_lines<'a>(
+fn parse_lines<'a, const CHECK_READ_MEMORY: bool>(
     read: &'a [u8],
     lines: &mut Vec<Line<'a>>,
     line_data: &mut LineData<'a>,
@@ -413,11 +459,15 @@ fn parse_lines<'a>(
     assert!(line_data.collation_key_buffer.is_empty());
     assert!(line_data.collation_key_ends.is_empty());
     token_buffer.clear();
-    let estimated = if *line_count_hint == 0 {
-        memchr_iter(separator, read).count() + 1
-    } else {
-        *line_count_hint
-    };
+    let estimated =
+        if *line_count_hint == 0 || (!CHECK_READ_MEMORY && read.len() <= ALLOC_CHUNK_SIZE) {
+            memchr_iter(separator, read).count() + 1
+        } else if !CHECK_READ_MEMORY && *line_count_hint == 1 {
+            const LINE_LEN_HINT: usize = 128;
+            (read.len() / LINE_LEN_HINT).clamp(1, 1024)
+        } else {
+            *line_count_hint
+        };
     lines.reserve(estimated);
     if settings.precomputed.selections_per_line > 0 {
         line_data
@@ -467,7 +517,7 @@ struct BufferRead {
 
 /// Fill the initialized buffer in stages so each stage can check its memory
 /// budget. The read window can grow past the budget to complete long records.
-fn read_to_buffer<T: Read>(
+fn read_to_buffer<T: Read, const CHECK_MEMORY: bool>(
     file: &mut T,
     next_files: &mut impl Iterator<Item = UResult<T>>,
     buffer: &mut Vec<u8>,
@@ -476,9 +526,13 @@ fn read_to_buffer<T: Read>(
     separator: u8,
 ) -> UResult<BufferRead> {
     let ReadBudget { limit, mut reserve } = budget;
-    // Keep the initialized bytes of recycled buffers. Advance a separate
-    // read window so that reusing them does not zero-fill the same bytes again.
-    let mut end = buffer.len().min(ALLOC_CHUNK_SIZE.max(start_offset));
+    // Keep read-ahead small when the last fitting prefix may need to spill.
+    // Otherwise use the whole initialized buffer in the next read.
+    let mut end = if CHECK_MEMORY {
+        buffer.len().min(ALLOC_CHUNK_SIZE.max(start_offset))
+    } else {
+        buffer.len()
+    };
     let mut read_target = &mut buffer[start_offset..end];
     let mut newline_search_offset = 0;
     let mut found_newline = false;
@@ -490,18 +544,18 @@ fn read_to_buffer<T: Read>(
         match file.read(read_target) {
             Ok(0) => {
                 if read_target.is_empty() {
-                    // Reserve metadata before growing again so the last fitting
-                    // prefix can be spilled without allocating a large read-ahead.
-                    let scanned_bytes = &buffer[scanned..end];
-                    line_count += memchr_iter(separator, scanned_bytes).count();
-                    if !reserve(line_count, end) {
-                        return spillable_prefix(reserved_end, end, reserved_line_count);
+                    if CHECK_MEMORY {
+                        let scanned_bytes = &buffer[scanned..end];
+                        line_count += memchr_iter(separator, scanned_bytes).count();
+                        if !reserve(line_count, end) {
+                            return spillable_prefix(reserved_end, end, reserved_line_count);
+                        }
+                        if let Some(pos) = memrchr(separator, scanned_bytes) {
+                            reserved_end = scanned + pos + 1;
+                            reserved_line_count = line_count;
+                        }
+                        scanned = end;
                     }
-                    if let Some(pos) = memrchr(separator, scanned_bytes) {
-                        reserved_end = scanned + pos + 1;
-                        reserved_line_count = line_count;
-                    }
-                    scanned = end;
 
                     if end >= limit {
                         let mut separators =
@@ -522,7 +576,7 @@ fn read_to_buffer<T: Read>(
 
                     let next_end = end + ALLOC_CHUNK_SIZE;
                     if next_end > buffer.len() {
-                        if !try_reserve(buffer, next_end - buffer.len()) {
+                        if CHECK_MEMORY && !try_reserve(buffer, next_end - buffer.len()) {
                             return spillable_prefix(reserved_end, end, reserved_line_count);
                         }
                         buffer.resize(next_end, 0);
@@ -549,7 +603,10 @@ fn read_to_buffer<T: Read>(
                     } else {
                         // This was the last file.
                         let read_len = end - leftover_len;
-                        line_count += memchr_iter(separator, &buffer[scanned..read_len]).count();
+                        if CHECK_MEMORY {
+                            line_count +=
+                                memchr_iter(separator, &buffer[scanned..read_len]).count();
+                        }
                         return Ok(BufferRead {
                             read: read_len,
                             filled: read_len,
@@ -584,7 +641,7 @@ pub fn parse_into_chunk<'a>(
     let mut line_data = LineData::default();
     let mut token_buffer = Vec::new();
     let mut line_count_hint = 0;
-    parse_lines(
+    parse_lines::<false>(
         buffer,
         &mut lines,
         &mut line_data,
@@ -606,10 +663,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unrestricted_read_uses_the_full_recycled_buffer() {
+        let mut buffer = vec![0; 2 * ALLOC_CHUNK_SIZE];
+        let input = b"x\n".repeat(3 * ALLOC_CHUNK_SIZE / 4);
+        let mut input = input.as_slice();
+        let mut largest_read = 0;
+        let mut reader = |output: &mut [u8]| {
+            largest_read = largest_read.max(output.len());
+            input.read(output)
+        };
+        struct Reader<F>(F);
+        impl<F: FnMut(&mut [u8]) -> std::io::Result<usize>> Read for Reader<F> {
+            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+                (self.0)(output)
+            }
+        }
+        let result = read_to_buffer::<_, false>(
+            &mut Reader(&mut reader),
+            &mut std::iter::empty(),
+            &mut buffer,
+            ReadBudget {
+                limit: 2 * ALLOC_CHUNK_SIZE,
+                reserve: |_, _| panic!("unexpected metadata reservation"),
+            },
+            0,
+            b'\n',
+        )
+        .unwrap();
+
+        assert!(result.status == ReadStatus::End);
+        assert_eq!(result.read, 3 * ALLOC_CHUNK_SIZE / 2);
+        assert_eq!(largest_read, buffer.len());
+    }
+
+    #[test]
     fn recycled_buffer_leaves_unused_initialized_bytes_untouched() {
         let mut buffer = vec![0xff; 2 * ALLOC_CHUNK_SIZE];
         let input = b"x\n".repeat(3 * ALLOC_CHUNK_SIZE / 4);
-        let result = read_to_buffer(
+        let result = read_to_buffer::<_, true>(
             &mut input.as_slice(),
             &mut std::iter::empty(),
             &mut buffer,
@@ -641,7 +732,7 @@ mod tests {
             (2 * ALLOC_CHUNK_SIZE, ReadStatus::Spill),
         ] {
             let mut buffer = vec![0; 2 * ALLOC_CHUNK_SIZE];
-            let result = read_to_buffer(
+            let result = read_to_buffer::<_, true>(
                 &mut input.as_slice(),
                 &mut std::iter::empty(),
                 &mut buffer,
@@ -663,7 +754,7 @@ mod tests {
     #[test]
     fn eof_counts_an_unterminated_record_once() {
         let mut buffer = vec![0; ALLOC_CHUNK_SIZE];
-        let result = read_to_buffer(
+        let result = read_to_buffer::<_, true>(
             &mut b"b\na".as_slice(),
             &mut std::iter::empty(),
             &mut buffer,
