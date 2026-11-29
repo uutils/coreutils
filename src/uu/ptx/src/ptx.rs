@@ -21,6 +21,7 @@ use rustc_hash::FxHashSet;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::format_usage;
+use uucore::parser::shortcut_value_parser::ShortcutValueParser;
 use uucore::translate;
 
 /// GNU's regex engine treats a trailing lone backslash as a literal backslash,
@@ -995,7 +996,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::FORMAT)
                 .long(options::FORMAT)
                 .hide(true)
-                .value_parser(["roff", "tex"])
+                .value_parser(ShortcutValueParser::new(["roff", "tex"]))
                 .overrides_with_all([options::FORMAT, options::format::ROFF, options::format::TEX]),
         )
         .arg(
