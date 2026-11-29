@@ -18,6 +18,16 @@ fn test_invalid_arg() {
 }
 
 #[test]
+fn test_help_describes_set_syntax() {
+    new_ucmd!()
+        .arg("--help")
+        .succeeds()
+        .stdout_contains("[c*N]")
+        .stdout_contains("[:class:]")
+        .stdout_contains("[=c=]");
+}
+
+#[test]
 fn test_invalid_input() {
     new_ucmd!()
         .args(&["1", "1", "<", "."])
