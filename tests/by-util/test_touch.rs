@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (formats) cymdhm cymdhms datetime filestat mdhm mdhms mktime preopen strtime tzdb ymdhm ymdhms
+// spell-checker:ignore (formats) cymdhm cymdhms datetime filestat mdhm mdhms mktime preopen strtime tzdb ymdhm ymdhms Shanghai Taipei Dublin Havana abbrev
 
 use filetime::FileTime;
 #[cfg(not(target_os = "freebsd"))]
@@ -691,6 +691,36 @@ fn test_touch_set_date_without_leading_zeroes() {
         .no_stderr();
 
     let expected = FileTime::from_unix_time(1_782_537_120, 0);
+    let (atime, mtime) = get_file_times(&at, file);
+    assert_eq!(atime, expected);
+    assert_eq!(mtime, expected);
+}
+
+#[uutests::wasi_ignore(NoTzdb)]
+#[rstest]
+#[case::shanghai_cst_before_year("Asia/Shanghai", "Sat Jun  1 12:00:00 CST 2024", 1_717_214_400)]
+#[case::shanghai_cst_trailing("Asia/Shanghai", "2024-06-01 12:00:00 CST", 1_717_214_400)]
+#[case::taipei_cst_before_year("Asia/Taipei", "Sat Jun  1 12:00:00 CST 2024", 1_717_214_400)]
+#[case::dublin_ist_before_year("Europe/Dublin", "Sat Jun  1 05:00:00 IST 2024", 1_717_214_400)]
+#[case::dublin_ist_trailing("Europe/Dublin", "2024-06-01 05:00:00 IST", 1_717_214_400)]
+#[case::havana_cdt_before_year("America/Havana", "Sat Jun  1 08:00:00 CDT 2024", 1_717_243_200)]
+#[case::new_york_cst_non_local("America/New_York", "Sat Jun  1 12:00:00 CST 2024", 1_717_264_800)]
+#[case::utc_cst_trailing("UTC0", "2024-06-01 12:00:00 CST", 1_717_264_800)]
+fn test_touch_date_local_tz_abbreviation(
+    #[case] tz: &str,
+    #[case] input: &str,
+    #[case] expected_epoch: i64,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let file = "test_touch_local_tz_abbrev";
+
+    ucmd.env("LC_ALL", "C")
+        .env("TZ", tz)
+        .args(&["-d", input, file])
+        .succeeds()
+        .no_stderr();
+
+    let expected = FileTime::from_unix_time(expected_epoch, 0);
     let (atime, mtime) = get_file_times(&at, file);
     assert_eq!(atime, expected);
     assert_eq!(mtime, expected);
