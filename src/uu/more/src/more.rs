@@ -917,8 +917,6 @@ mod tests {
     struct TestPagerBuilder {
         content: String,
         options: Options,
-        rows: u16,
-        next_file: Option<&'static str>,
     }
 
     impl Default for TestPagerBuilder {
@@ -937,13 +935,10 @@ mod tests {
                     from_line: 0,
                     pattern: None,
                 },
-                rows: 10,
-                next_file: None,
             }
         }
     }
 
-    #[allow(dead_code)]
     impl TestPagerBuilder {
         fn new(content: &str) -> Self {
             Self {
@@ -952,19 +947,16 @@ mod tests {
             }
         }
 
-        fn build(mut self) -> Pager<'static> {
+        fn build(self) -> Pager<'static> {
             let mut tmpfile = tempfile().unwrap();
             tmpfile.write_all(self.content.as_bytes()).unwrap();
             tmpfile.rewind().unwrap();
             let out = OutputType::Test(Vec::new());
-            if let Some(rows) = self.options.lines {
-                self.rows = rows;
-            }
             Pager::new(
                 Input::from_file(tmpfile).unwrap(),
-                self.rows,
+                self.options.lines.unwrap_or(10),
                 None,
-                self.next_file,
+                None,
                 &self.options,
                 out,
             )
@@ -972,16 +964,6 @@ mod tests {
 
         fn silent(mut self) -> Self {
             self.options.silent = true;
-            self
-        }
-
-        fn print_over(mut self) -> Self {
-            self.options.print_over = true;
-            self
-        }
-
-        fn clean_print(mut self) -> Self {
-            self.options.clean_print = true;
             self
         }
 
@@ -1003,16 +985,6 @@ mod tests {
 
         fn pattern(mut self, pattern: &str) -> Self {
             self.options.pattern = Some(pattern.to_owned());
-            self
-        }
-
-        fn rows(mut self, rows: u16) -> Self {
-            self.rows = rows;
-            self
-        }
-
-        fn next_file(mut self, next_file: &'static str) -> Self {
-            self.next_file = Some(next_file);
             self
         }
     }
