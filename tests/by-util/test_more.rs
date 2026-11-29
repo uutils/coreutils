@@ -322,9 +322,42 @@ fn test_pipe_output_pattern() {
     more_to_pipe(&["-P", "a2", "a.txt"])
         .success()
         .stdout_only("a2\n");
+    // The whole file follows the message
     more_to_pipe(&["-P", "none", "a.txt"])
         .success()
-        .stdout_only("a1\n\n\na2\n");
+        .stdout_only("Pattern not found\na1\n\n\na2\n");
+    // or the file from the start line, when one is given
+    more_to_pipe(&["-F", "2", "-P", "none", "a.txt"])
+        .success()
+        .stdout_only("Pattern not found\n\n\na2\n");
+    // Skipping past the end leaves nothing to search
+    more_to_pipe(&["-F", "100", "-P", "a1", "a.txt"])
+        .success()
+        .stdout_only("Pattern not found\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pipe_output_pattern_first_file_only() {
+    // b.txt isn't searched
+    more_to_pipe(&["-P", "b1", "a.txt", "b.txt"])
+        .success()
+        .stdout_only(
+            "Pattern not found\n::::::::::::::\na.txt\n::::::::::::::\na1\n\n\na2\n\
+             ::::::::::::::\nb.txt\n::::::::::::::\nb1\nb2",
+        );
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pipe_output_start_used_by_missing_file() {
+    // A first file that can't be opened still takes the start line and pattern
+    for args in [["-F", "2"], ["-P", "b2"], ["-P", "none"]] {
+        more_to_pipe(&[&args[..], &["missing.txt", "b.txt"]].concat())
+            .success()
+            .stderr_contains("missing.txt")
+            .stdout_is("::::::::::::::\nb.txt\n::::::::::::::\nb1\nb2");
+    }
 }
 
 #[test]
@@ -361,7 +394,7 @@ fn test_pipe_output_pattern_fifo() {
 #[test]
 #[cfg(unix)]
 fn test_pipe_output_pattern_fifo_not_found() {
-    // A FIFO can't be read again, so nothing is kept to show when no line matches
+    // A FIFO can't be read again, so nothing is left to show after the message
     let (path, _controller, _replica) = pty_path();
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkfifo("fifo");
@@ -370,7 +403,7 @@ fn test_pipe_output_pattern_fifo_not_found() {
     ucmd.set_stdin(File::open(&path).unwrap())
         .args(&["-P", "none", "fifo"])
         .succeeds()
-        .no_output();
+        .stdout_only("Pattern not found\n");
     writer.join().unwrap();
 }
 
@@ -384,6 +417,14 @@ fn test_pipe_output_piped_stdin_is_first_input() {
         .pipe_in("p1\np2\n")
         .succeeds()
         .stdout_only("p1\np2\n::::::::::::::\na.txt\n::::::::::::::\na1\na2\n");
+
+    // and the file isn't searched
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a1\na2\n");
+    ucmd.args(&["-P", "none", "a.txt"])
+        .pipe_in("p1\n")
+        .succeeds()
+        .stdout_only("p1\n::::::::::::::\na.txt\n::::::::::::::\na1\na2\n");
 }
 
 #[test]

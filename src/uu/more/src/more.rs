@@ -234,8 +234,10 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
         return Err(UUsageError::new(1, MoreError::BadUsage.to_string()));
     }
     let mut out = stdout().lock();
-    // Only the first input starts at the requested line
+    // Only the first input starts at the requested line or pattern, even one
+    // that can't be opened
     let mut from_line = options.from_line;
+    let mut pattern = options.pattern.as_deref();
     if read_stdin {
         if let Some(e) = copy_until_read_error(&mut stdin.lock(), &mut out)? {
             show!(USimpleError::new(
@@ -244,22 +246,30 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
             ));
         }
         from_line = 0;
+        pattern = None;
     }
     let show_header = read_stdin || files.len() > 1;
     for file_os in files {
+        let (start_line, start_pattern) = (from_line, pattern);
+        from_line = 0;
+        pattern = None;
         let Some(file) = open_file(file_os) else {
             continue;
         };
+        let mut reader = BufReader::new(file);
+        let start = skip_to_start(&mut reader, start_line, start_pattern);
+        if matches!(start, Ok(None)) {
+            writeln!(out, "{}", translate!("more-error-pattern-not-found"))?;
+        }
         if show_header {
             writeln!(out, "{HEADER_RULE}")?;
             out.write_all(file_os.as_encoded_bytes())?;
             writeln!(out, "\n{HEADER_RULE}")?;
         }
-        let mut reader = BufReader::new(file);
         // A read error only skips the rest of this file, a write error stops
-        let read_error = match skip_to_start(&mut reader, from_line, options.pattern.as_deref()) {
+        let read_error = match start {
             Ok(start) => {
-                out.write_all(&start)?;
+                out.write_all(start.as_deref().unwrap_or_default())?;
                 copy_until_read_error(&mut reader, &mut out)?
             }
             Err(e) => Some(e),
@@ -270,7 +280,6 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
                 MoreError::CannotRead(Some(file_os), e).to_string()
             ));
         }
-        from_line = 0;
     }
     out.flush()?;
     Ok(())
@@ -297,23 +306,24 @@ fn copy_until_read_error(
 
 /// Skip `from_line` lines, then up to the first line containing `pattern`.
 ///
-/// Returns the matching line, to be written before the rest of `reader`.
-/// When no line matches, `reader` goes back to where the search started if
-/// it can seek, so only one line is held in memory at a time.
+/// Returns the matching line, to be written before the rest of `reader`, or
+/// `None` when no line matches. Then `reader` goes back to where the search
+/// started if it can seek, so only one line is held in memory at a time.
 fn skip_to_start(
     reader: &mut (impl BufRead + Seek),
     from_line: usize,
     pattern: Option<&str>,
-) -> std::io::Result<Vec<u8>> {
+) -> std::io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
     for _ in 0..from_line {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
-            return Ok(Vec::new());
+            // Nothing is left to search
+            return Ok(pattern.is_none().then(Vec::new));
         }
     }
     let Some(pattern) = pattern else {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     };
     let search_start = reader.stream_position().ok();
     loop {
@@ -322,10 +332,10 @@ fn skip_to_start(
             if let Some(position) = search_start {
                 reader.seek(SeekFrom::Start(position))?;
             }
-            return Ok(Vec::new());
+            return Ok(None);
         }
         if String::from_utf8_lossy(&line).contains(pattern) {
-            return Ok(line);
+            return Ok(Some(line));
         }
     }
 }
