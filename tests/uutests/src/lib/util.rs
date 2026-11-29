@@ -1782,7 +1782,9 @@ impl UCommand {
 
     /// Run the child in a new session with its stdin terminal as the controlling terminal.
     ///
-    /// Stdin must be a terminal, such as the replica from [`pty_path`]. When the
+    /// Stdin must be a terminal, such as the replica from [`pty_path`]. If stdin
+    /// isn't a terminal, stdout is used instead, and must be open for reading,
+    /// such as the replica itself. When the
     /// controller is closed, the kernel sends SIGHUP to the child, so it can't
     /// outlive a test that panics or is killed.
     #[cfg(unix)]
@@ -2164,11 +2166,17 @@ impl UCommand {
         #[cfg(unix)]
         if self.controlling_terminal {
             // SAFETY: setsid() and signal() are async-signal-safe, and the
-            // ioctl() is a plain syscall that doesn't allocate or take locks.
-            // Stdin is already set up when the closure runs.
+            // isatty() and ioctl() are plain syscalls that don't allocate or take
+            // locks. Stdin and stdout are already set up when the closure runs.
             unsafe {
                 command.pre_exec(|| {
-                    if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                    let terminal = if libc::isatty(0) == 1 {
+                        libc::STDIN_FILENO
+                    } else {
+                        libc::STDOUT_FILENO
+                    };
+                    if libc::setsid() == -1 || libc::ioctl(terminal, libc::TIOCSCTTY as _, 0) == -1
+                    {
                         return Err(io::Error::last_os_error());
                     }
                     // The hangup must end the child even if the test runs under nohup
