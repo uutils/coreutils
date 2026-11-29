@@ -2438,7 +2438,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         });
     }
 
-    if !(settings.merge || settings.check) {
+    if !settings.check {
         check_inputs(&files)?;
     }
 
