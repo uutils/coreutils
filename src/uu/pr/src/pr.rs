@@ -472,6 +472,26 @@ fn recreate_arguments(args: &[OsString], cmd: &Command) -> (Vec<OsString>, Colum
         arguments.insert(pos + 2, could_be_file);
     }
 
+    // `-3Ts,` is a column count followed by short options. The digits are not a
+    // short option clap knows, so split them off before the other rewrites.
+    let mut i = 0;
+    while i < arguments.len() {
+        if arguments[i] == "--" {
+            break;
+        }
+        let split = arguments[i]
+            .to_str()
+            .and_then(split_column_cluster)
+            .map(|(digits, flags)| (digits.to_string(), flags.to_string()));
+        if let Some((digits, flags)) = split {
+            arguments[i] = OsString::from(format!("-{digits}"));
+            arguments.insert(i + 1, OsString::from(format!("-{flags}")));
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+
     // `-e` takes an optional attached argument, which clap cannot express, so it is filled in
     // here. Without it clap would report a missing value for `-tre`, or swallow the following
     // argument, usually a file name, for a bare `-e`. clap also drops the `=` of `-e=VALUE`,
@@ -578,6 +598,23 @@ fn takes_next_argument(cmd: &Command, arg: &str) -> bool {
 struct ColumnPageOperands {
     column: Option<String>,
     page: Option<String>,
+}
+
+/// Split `-3Ts,` into the column count `3` and the remaining flags `Ts,`.
+/// A token that is only digits stays whole, and so does a long option.
+fn split_column_cluster(arg: &str) -> Option<(&str, &str)> {
+    let rest = arg.strip_prefix('-')?;
+    if rest.starts_with('-') {
+        return None;
+    }
+    let digits_end = rest.find(|c: char| !c.is_ascii_digit())?;
+    if digits_end == 0 {
+        return None;
+    }
+    let flags = &rest[digits_end..];
+    flags
+        .starts_with(|c: char| c.is_ascii_alphabetic())
+        .then_some((&rest[..digits_end], flags))
 }
 
 /// Return the digits from a whole-token `-COLUMN` operand.
@@ -1089,13 +1126,14 @@ fn build_options(
     let columns_to_print =
         merge_files_print.unwrap_or_else(|| column_mode_options.as_ref().map_or(1, |i| i.columns));
 
-    // Like GNU pr, -s without -w or -W merges files unpadded and untruncated.
-    let merge_with_char_separator = merge_files_print.is_some()
-        && matches.contains_id(options::COLUMN_CHAR_SEPARATOR)
+    // Like GNU pr, -s without -w or -W neither pads nor truncates columns.
+    // -S keeps the alignment. -w and -W turn it back on.
+    let char_separator_unpadded = matches.contains_id(options::COLUMN_CHAR_SEPARATOR)
+        && !matches.contains_id(options::COLUMN_STRING_SEPARATOR)
         && !matches.contains_id(options::COLUMN_WIDTH)
         && !matches.contains_id(options::PAGE_WIDTH);
 
-    let line_width = if join_lines || merge_with_char_separator {
+    let line_width = if join_lines || char_separator_unpadded {
         None
     } else if columns_to_print > 1 {
         Some(
