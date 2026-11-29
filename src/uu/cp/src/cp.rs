@@ -24,7 +24,7 @@ use std::{fmt, io};
     target_os = "macos",
     target_os = "netbsd"
 ))]
-use uucore::fsxattr::{copy_acls, copy_xattrs_fd, copy_xattrs_skip_selinux};
+use uucore::fsxattr::{copy_acls, copy_xattrs_fd, copy_xattrs_skip_selinux, is_xattr_unsupported};
 use uucore::translate;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, builder::ValueParser, value_parser};
@@ -1876,9 +1876,40 @@ fn copy_extended_attrs(source: &Path, dest: &Path, skip_selinux: bool) -> CopyRe
     } else {
         copy_xattrs(source, dest)
     };
-    // Every attribute has been tried; report the first one that failed.
-    let copy_xattrs_result = copy_xattrs_result
-        .and_then(|failed| failed.into_iter().next().map_or(Ok(()), |(_, e)| Err(e)));
+    // An unsupported filesystem gets one error for the file; any other
+    // failure names its attribute.
+    let attribute_error = |name: OsString, error| {
+        let context = translate!(
+            "cp-error-setting-attribute",
+            "name" => name.quote(),
+            "path" => dest.quote()
+        );
+        CpError::IoErrContext(error, context)
+    };
+    let file_error = |error| {
+        let context = translate!("cp-error-setting-attributes", "path" => dest.quote());
+        CpError::IoErrContext(error, context)
+    };
+    let mut errors: Vec<CpError> = match copy_xattrs_result {
+        Ok(failed) => {
+            let (unsupported, named): (Vec<_>, Vec<_>) = failed
+                .into_iter()
+                .partition(|(_, error)| is_xattr_unsupported(error));
+            if named.is_empty() {
+                unsupported
+                    .into_iter()
+                    .take(1)
+                    .map(|(_, error)| file_error(error))
+                    .collect()
+            } else {
+                named
+                    .into_iter()
+                    .map(|(name, error)| attribute_error(name, error))
+                    .collect()
+            }
+        }
+        Err(error) => vec![file_error(error)],
+    };
 
     // Restore read-only if we changed it.
     if was_readonly {
@@ -1887,15 +1918,12 @@ fn copy_extended_attrs(source: &Path, dest: &Path, skip_selinux: bool) -> CopyRe
         fs::set_permissions(dest, revert_perms)?;
     }
 
-    // If copying xattrs failed, propagate that error now with context.
-    copy_xattrs_result.map_err(|e| {
-        CpError::IoErrContext(
-            e,
-            translate!("cp-error-setting-attributes", "path" => dest.quote()),
-        )
-    })?;
-
-    Ok(())
+    // Print every failure but the last, which the caller reports.
+    let last = errors.pop();
+    for error in &errors {
+        show_error_if_needed(error);
+    }
+    last.map_or(Ok(()), Err)
 }
 
 /// Whether a failure to preserve ownership must be reported. Permission-style
