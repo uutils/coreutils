@@ -153,10 +153,9 @@ fn test_df_follows_symlinks() {
     let filesystems = output.lines().skip(1).collect::<Vec<&str>>();
     assert!(filesystems.iter().all(|&x| {
         let uuid_like = x
-            .len()
-            .checked_sub(36)
-            .and_then(|start| x.get(start..))
-            .is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+            .as_bytes()
+            .last_chunk::<36>()
+            .is_some_and(|tail| tail.iter().all(|b| b.is_ascii_hexdigit() || *b == b'-'));
         !(uuid_like && std::path::Path::new(x).is_symlink())
     }));
 }

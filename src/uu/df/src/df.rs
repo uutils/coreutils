@@ -335,11 +335,9 @@ fn is_best(previous: &[MountInfo], mi: &MountInfo) -> bool {
 /// are kept instead of showing `/dev/dm-0`.
 fn has_uuid_like_suffix(dev_name: &str) -> bool {
     const UUID_LEN: usize = 36;
-    let bytes = dev_name.as_bytes();
-    bytes
-        .len()
-        .checked_sub(UUID_LEN)
-        .and_then(|start| bytes.get(start..))
+    dev_name
+        .as_bytes()
+        .last_chunk::<UUID_LEN>()
         .is_some_and(|tail| tail.iter().all(|b| b.is_ascii_hexdigit() || *b == b'-'))
 }
 
