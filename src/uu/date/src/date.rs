@@ -2100,21 +2100,48 @@ fn parse_in_input_zone(
     now: &ZonedDateTime,
 ) -> Result<(ParsedDateTime, Option<Abbreviation>), parse_datetime::ParseDateTimeError> {
     let normalized = normalize_parse_input(input);
-    if let Some((zoned, source)) = try_parse_with_abbreviation(&normalized, now) {
+    let local_tz_rewritten =
+        uucore::time::rewrite_local_tz_abbreviation(normalized.as_ref(), now, |probe| {
+            parse_datetime::parse_datetime_at_date(now.clone(), probe)
+                .ok()
+                .and_then(ParsedDateTime::into_zoned)
+        });
+    let has_local_tz_abbrev = local_tz_rewritten.is_some();
+    let parse_input = local_tz_rewritten.as_deref().unwrap_or(normalized.as_ref());
+
+    if !has_local_tz_abbrev
+        && let Some((zoned, source)) = try_parse_with_abbreviation(parse_input, now)
+    {
         return Ok((ParsedDateTime::InRange(zoned), Some(source)));
     }
 
-    let parsed = parse_relative_plus(&normalized, now).map_or_else(
-        || parse_datetime::parse_datetime_at_date(now.clone(), normalized.as_ref()),
+    let parsed = parse_relative_plus(parse_input, now).map_or_else(
+        || parse_datetime::parse_datetime_at_date(now.clone(), parse_input),
         Ok,
     )?;
     // Reject wall times normalized across a DST gap by parse_datetime.
-    if matches!(parsed, ParsedDateTime::InRange(_))
-        && nonexistent_local_time(input, &normalized, now).is_some()
+    if !has_local_tz_abbrev
+        && matches!(parsed, ParsedDateTime::InRange(_))
+        && nonexistent_local_time(input, parse_input, now).is_some()
     {
         return Err(parse_datetime::ParseDateTimeError::InvalidInput);
     }
-    Ok((parsed, None))
+    let source = if has_local_tz_abbrev
+        && let ParsedDateTime::InRange(date) = &parsed
+    {
+        let local_tz = input_timezone(input, now);
+        let info = local_tz.to_offset_info(date.timestamp());
+        if matches!(info.abbreviation(), "UTC" | "GMT") {
+            Some(Abbreviation::Explicit)
+        } else {
+            Some(Abbreviation::Local {
+                dst: info.dst().is_dst(),
+            })
+        }
+    } else {
+        None
+    };
+    Ok((parsed, source))
 }
 
 /// Debug diagnostics describe the original operand, even when it was expanded
