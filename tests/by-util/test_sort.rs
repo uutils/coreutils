@@ -371,11 +371,12 @@ fn test_ignore_case_orders_punctuation_after_letters() {
 fn test_unique_sort_under_address_space_limit() {
     // The reader halves the explicit 32 MiB budget. Keep the input below
     // 16 MiB so reading EOF never requires a second chunk.
-    // Four-byte records need about 45 MiB of 32-bit line descriptors.
-    // The input and descriptors fit, but a second descriptor array does not.
-    const MEMORY_LIMIT: u64 = 104 * 1024 * 1024;
+    // Two-byte records need 90 MiB of 32-bit line descriptors. The
+    // input and descriptors fit with room for the full test binary, but
+    // a second descriptor array alone would exhaust the address space.
+    const MEMORY_LIMIT: u64 = 180 * 1024 * 1024;
     const INPUT_SIZE: usize = 15 * 1024 * 1024;
-    const RECORD_PAIR: &[u8] = b"zzz\naaa\n";
+    const RECORD_PAIR: &[u8] = b"z\na\n";
     let (at, mut ucmd) = at_and_ucmd!();
     at.write_bytes("input", &RECORD_PAIR.repeat(INPUT_SIZE / RECORD_PAIR.len()));
 
@@ -394,7 +395,7 @@ fn test_unique_sort_under_address_space_limit() {
         "sort failed under the address-space limit: {status}\nstderr: {}",
         result.stderr_str()
     );
-    result.stdout_only("aaa\nzzz\n");
+    result.stdout_only("a\nz\n");
 }
 
 #[test]
