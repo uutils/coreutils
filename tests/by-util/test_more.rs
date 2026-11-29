@@ -49,9 +49,12 @@ fn run_more_with_pty(
 }
 
 #[cfg(unix)]
-fn quit_more(controller: &mut File, mut child: uutests::util::UChild) {
+fn quit_more(mut controller: File, mut child: uutests::util::UChild) {
     controller.write_all(b"q").unwrap();
     child.delay(50);
+    // Closing the controller hangs up the terminal and discards the output
+    // nobody read, so `more` doesn't wait for it to drain when it exits
+    drop(controller);
     // Not all options quit on `q` here
     child.kill();
 }
@@ -99,7 +102,7 @@ fn test_valid_arg() {
 #[cfg(unix)]
 fn test_alive(args: &[&str]) {
     let (at, mut ucmd) = at_and_ucmd!();
-    let (path, mut controller, _replica) = pty_path();
+    let (path, controller, _replica) = pty_path();
 
     let content = "test content";
     let file = "test_file";
@@ -118,7 +121,7 @@ fn test_alive(args: &[&str]) {
 
     assert!(child.is_alive(), "Command should still be alive");
 
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
@@ -227,42 +230,41 @@ fn test_more_non_utf8_paths() {
 #[test]
 #[cfg(unix)]
 fn test_basic_display() {
-    let (child, mut controller, output) =
-        run_more_with_pty(&[], "test.txt", "line1\nline2\nline3\n");
+    let (child, controller, output) = run_more_with_pty(&[], "test.txt", "line1\nline2\nline3\n");
     assert!(output.contains("line1"));
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
 #[cfg(unix)]
 fn test_squeeze_blank_lines() {
-    let (child, mut controller, output) =
+    let (child, controller, output) =
         run_more_with_pty(&["-s"], "test.txt", "line1\n\n\n\nline2\n");
     assert!(output.contains("line1"));
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
 #[cfg(unix)]
 fn test_pattern_search() {
-    let (child, mut controller, output) = run_more_with_pty(
+    let (child, controller, output) = run_more_with_pty(
         &["-P", "target"],
         "test.txt",
         "foo\nbar\nbaz\ntarget\nend\n",
     );
     assert!(output.contains("target"));
     assert!(!output.contains("foo"));
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
 #[cfg(unix)]
 fn test_from_line_option() {
-    let (child, mut controller, output) =
+    let (child, controller, output) =
         run_more_with_pty(&["-F", "2"], "test.txt", "line1\nline2\nline3\nline4\n");
     assert!(output.contains("line2"));
     assert!(!output.contains("line1"));
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
@@ -271,10 +273,10 @@ fn test_lines_option_max_u16_no_overflow() {
     // Regression test for https://github.com/uutils/coreutils/pull/12970
     // When -n is u16::MAX (65535), adding 1 for the banner line used to
     // overflow. Verify that more starts and displays content without crashing.
-    let (child, mut controller, output) =
+    let (child, controller, output) =
         run_more_with_pty(&["-n", "65535"], "test.txt", "line1\nline2\nline3\n");
     assert!(output.contains("line1"));
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
