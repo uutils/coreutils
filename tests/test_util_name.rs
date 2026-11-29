@@ -451,30 +451,24 @@ fn recognized_name_takes_precedence_over_coreutils_prog() {
         .no_output();
 }
 
-#[test]
-#[cfg(all(unix, feature = "true", feature = "echo"))]
-fn coreutils_prog_option_under_unknown_name() {
-    use std::process::Command;
+#[rstest::rstest]
+#[case(&[])]
+#[case(&["--help"])]
+#[cfg(all(unix, feature = "true"))]
+fn coreutils_prog_option_under_unknown_name(#[case] extra_args: &[&str]) {
     let scene = TestScenario::new("dispatch");
     let alias = scene.fixtures.plus("invalid_name");
     symlink_file(&scene.bin_path, &alias).unwrap();
-    let output = Command::new(&alias)
+    let output = std::process::Command::new(&alias)
         .arg("--coreutils-prog=true")
+        .args(extra_args)
         .output()
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
-
-    let output = Command::new(&alias)
-        .args(["--coreutils-prog=echo", "--help"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .contains("Usage: echo")
+    assert_eq!(
+        output.stderr,
+        b"coreutils: unknown program 'invalid_name'\n"
     );
 }
 

@@ -77,10 +77,11 @@ fn main() -> ExitCode {
     let is_coreutils = binary_as_util.ends_with("utils");
     let util_name = if let Some(util) = matched_utility(binary_as_util, &utils) {
         Some(OsString::from(util))
-    } else if let Some(util) = args
-        .peek()
-        .and_then(|arg| arg.to_str())
-        .and_then(|arg| arg.strip_prefix("--coreutils-prog="))
+    } else if is_coreutils
+        && let Some(util) = args
+            .peek()
+            .and_then(|arg| arg.to_str())
+            .and_then(|arg| arg.strip_prefix("--coreutils-prog="))
     {
         if !utils.contains_key(util) {
             return validation::not_found(&OsString::from(util));
