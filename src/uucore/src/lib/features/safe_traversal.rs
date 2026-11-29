@@ -6,7 +6,7 @@
 // spell-checker:ignore CLOEXEC RDONLY TOCTOU closedir dirp fdopendir fstatat openat REMOVEDIR unlinkat smallfile
 // spell-checker:ignore RAII dirfd fchownat fchown FchmodatFlags fchmodat fchmod mkdirat CREAT WRONLY ELOOP ENOTDIR EXCL EEXIST
 // spell-checker:ignore atimensec mtimensec ctimensec opath chmods fakeroot fakechroot EOVERFLOW chowned chmoded
-// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat FDCWD renameat
+// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat FDCWD renameat ENAMETOOLONG
 
 // Safe directory traversal using openat() and related syscalls
 // This module provides TOCTOU-safe filesystem operations for recursive traversal
@@ -22,7 +22,7 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 use std::{fs, io};
 
@@ -659,6 +659,11 @@ impl DirFd {
 /// Returns the existing ancestor path and a list of components that need to be created.
 /// Uses `metadata` (follows symlinks) so that symlinks to directories are treated as
 /// existing ancestors rather than components to create.
+///
+/// A path too long to be resolved (`ENAMETOOLONG`) is treated like a missing one,
+/// so that the deepest ancestor that still fits in `PATH_MAX` is returned. The
+/// rest is then walked relative to it, which also handles directories that
+/// already exist down there. A `..` component is kept in the list.
 fn find_existing_ancestor(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
     let mut current = path.to_path_buf();
     let mut components: Vec<OsString> = Vec::new();
@@ -675,11 +680,14 @@ fn find_existing_ancestor(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
             // A non-directory or a missing entry: record it as needing creation
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) => {}
             Err(e) => return Err(e),
         }
 
-        if let Some(file_name) = current.file_name() {
-            components.push(file_name.to_os_string());
+        match current.components().next_back() {
+            Some(Component::Normal(name)) => components.push(name.to_os_string()),
+            Some(Component::ParentDir) => components.push(OsString::from("..")),
+            _ => {}
         }
         if let Some(parent) = current.parent() {
             if parent.as_os_str().is_empty() {
@@ -711,10 +719,16 @@ fn find_existing_ancestor(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
 /// * `parent_fd` - The parent directory file descriptor
 /// * `name` - The name of the subdirectory to open or create
 /// * `mode` - The mode to use when creating a new directory
+/// * `on_create` - Called once the subdirectory is created, not when it existed
 ///
 /// # Returns
 /// A [`DirFd`] for the subdirectory
-fn open_or_create_subdir(parent_fd: &DirFd, name: &OsStr, mode: u32) -> io::Result<DirFd> {
+fn open_or_create_subdir(
+    parent_fd: &DirFd,
+    name: &OsStr,
+    mode: u32,
+    on_create: impl FnOnce(),
+) -> io::Result<DirFd> {
     match parent_fd.stat_at(name, SymlinkBehavior::NoFollow) {
         Ok(stat) => {
             let file_type = (stat.st_mode as libc::mode_t) & libc::S_IFMT;
@@ -736,7 +750,10 @@ fn open_or_create_subdir(parent_fd: &DirFd, name: &OsStr, mode: u32) -> io::Resu
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => match parent_fd.mkdir_at(name, mode) {
-            Ok(()) => parent_fd.open_subdir(name, SymlinkBehavior::NoFollow),
+            Ok(()) => {
+                on_create();
+                parent_fd.open_subdir(name, SymlinkBehavior::NoFollow)
+            }
             // Another process created `name` between the stat and the mkdir
             // (issue #12355). Open what it created; O_NOFOLLOW keeps a symlink
             // that raced into the name from being followed.
@@ -773,6 +790,7 @@ fn open_or_create_subdir(parent_fd: &DirFd, name: &OsStr, mode: u32) -> io::Resu
 ///   mode will be modified by the process umask.
 /// * `before_create` - Called with the path of each missing directory before it is
 ///   created; what it returns is dropped once that directory is open.
+/// * `created` - Each directory it creates is pushed to it, also when a later one fails.
 ///
 /// # Returns
 /// A [`DirFd`] for the final created directory, or the first existing parent if
@@ -782,14 +800,25 @@ pub fn create_dir_all_safe<G>(
     path: &Path,
     mode: u32,
     mut before_create: impl FnMut(&Path) -> io::Result<G>,
+    created: &mut Vec<PathBuf>,
 ) -> io::Result<DirFd> {
     let (mut current, components_to_create) = find_existing_ancestor(path)?;
     let mut dir_fd = DirFd::open_anchor(&current)?;
+    if !path.starts_with(&current) {
+        // The "." of a relative path is not part of the names below it.
+        current = PathBuf::new();
+    }
 
     for component in &components_to_create {
         current.push(component);
+        if component == ".." {
+            dir_fd = dir_fd.open_subdir(component, SymlinkBehavior::NoFollow)?;
+            continue;
+        }
         let _created_with = before_create(&current)?;
-        dir_fd = open_or_create_subdir(&dir_fd, component.as_os_str(), mode)?;
+        dir_fd = open_or_create_subdir(&dir_fd, component.as_os_str(), mode, || {
+            created.push(current.clone());
+        })?;
     }
 
     Ok(dir_fd)
@@ -1288,6 +1317,21 @@ mod tests {
         let (ancestor, missing) = find_existing_ancestor(&base.join("link/inner")).unwrap();
         assert_eq!(ancestor, base.join("link"));
         assert_eq!(missing, names(&["inner"]));
+
+        // `..` is kept, so the walk goes back up where the path does.
+        let (ancestor, missing) = find_existing_ancestor(&base.join("m1/../m2")).unwrap();
+        assert_eq!(ancestor, base);
+        assert_eq!(missing, names(&["m1", "..", "m2"]));
+
+        // A name too long to resolve is walked past like a missing entry.
+        let long = base.join("x".repeat(200)).join(
+            std::iter::repeat_n("y".repeat(200), 30)
+                .collect::<Vec<_>>()
+                .join("/"),
+        );
+        let (ancestor, missing) = find_existing_ancestor(&long).unwrap();
+        assert_eq!(ancestor, base);
+        assert_eq!(missing.len(), 31);
     }
 
     #[test]
@@ -1679,14 +1723,16 @@ mod tests {
         let nested_path = temp_dir.path().join("a/b/c");
 
         let mut seen = Vec::new();
-        let dir_fd = create_dir_all_safe(&nested_path, 0o755, |p| {
+        let mut created = Vec::new();
+        let before_create = |p: &Path| {
             seen.push(p.to_path_buf());
             Ok(())
-        })
-        .unwrap();
+        };
+        let dir_fd = create_dir_all_safe(&nested_path, 0o755, before_create, &mut created).unwrap();
         assert!(dir_fd.as_raw_fd() >= 0);
         assert!(nested_path.is_dir());
         assert_eq!(seen, [temp_dir.path().join("a/b"), nested_path]);
+        assert_eq!(created, seen);
     }
 
     #[test]
@@ -1742,7 +1788,8 @@ mod tests {
         let existing_path = temp_dir.path().join("existing");
         fs::create_dir(&existing_path).unwrap();
 
-        let dir_fd = create_dir_all_safe(&existing_path, 0o755, |_| Ok(())).unwrap();
+        let dir_fd =
+            create_dir_all_safe(&existing_path, 0o755, |_| Ok(()), &mut Vec::new()).unwrap();
         assert!(dir_fd.as_raw_fd() >= 0);
     }
 
@@ -1758,7 +1805,8 @@ mod tests {
         assert!(symlink_path.is_symlink());
 
         // create_dir_all_safe should follow the symlink (GNU coreutils behavior)
-        let dir_fd = create_dir_all_safe(&symlink_path, 0o755, |_| Ok(())).unwrap();
+        let dir_fd =
+            create_dir_all_safe(&symlink_path, 0o755, |_| Ok(()), &mut Vec::new()).unwrap();
         assert!(dir_fd.as_raw_fd() >= 0);
 
         // Verify the symlink is preserved (not replaced with a real directory)
@@ -1772,7 +1820,7 @@ mod tests {
         let file_path = temp_dir.path().join("file");
         fs::write(&file_path, "content").unwrap();
 
-        let result = create_dir_all_safe(&file_path, 0o755, |_| Ok(()));
+        let result = create_dir_all_safe(&file_path, 0o755, |_| Ok(()), &mut Vec::new());
         assert!(result.is_err());
     }
 
@@ -1792,7 +1840,7 @@ mod tests {
 
         // Try to create parent/link/subdir - the symlink should be followed (GNU behavior)
         let nested_path = symlink_in_path.join("subdir");
-        let dir_fd = create_dir_all_safe(&nested_path, 0o755, |_| Ok(())).unwrap();
+        let dir_fd = create_dir_all_safe(&nested_path, 0o755, |_| Ok(()), &mut Vec::new()).unwrap();
         assert!(dir_fd.as_raw_fd() >= 0);
 
         // The symlink should be preserved, not replaced

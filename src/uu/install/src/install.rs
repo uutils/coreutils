@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) rwxr sourcepath targetpath Isnt uioerror matchpathcon
+// spell-checker:ignore (ToDO) rwxr sourcepath targetpath Isnt uioerror matchpathcon ENAMETOOLONG fchown fchmod
 
 #![cfg(unix)]
 
@@ -558,6 +558,24 @@ fn directory(paths: &[OsString], b: &Behavior) -> UResult<()> {
                 &mut label_new_directories(b),
                 &mut new_dirs,
             );
+            // `mkdir(2)` rejects a path longer than PATH_MAX, even when every
+            // component is short. Create it relative to the deepest directory
+            // that still fits instead, and finish it through its descriptor.
+            #[cfg(not(target_os = "redox"))]
+            let mut deep_dir = None;
+            #[cfg(not(target_os = "redox"))]
+            let created = created.or_else(|e| {
+                if e.raw_os_error() != Some(uucore::libc::ENAMETOOLONG) {
+                    return Err(e);
+                }
+                deep_dir = Some(create_dir_all_safe(
+                    &path_to_create,
+                    DEFAULT_MODE,
+                    label_new_directories(b),
+                    &mut new_dirs,
+                )?);
+                Ok(())
+            });
             if b.verbose {
                 for dir in &new_dirs {
                     writeln!(
@@ -571,6 +589,11 @@ fn directory(paths: &[OsString], b: &Behavior) -> UResult<()> {
                 || translate!("install-error-create-dir-failed", "path" => path_to_create.quote()),
             ) {
                 show!(e);
+                continue;
+            }
+            #[cfg(not(target_os = "redox"))]
+            if let Some(dir) = deep_dir {
+                set_ownership_and_mode_at(&dir, path, b);
                 continue;
             }
         }
@@ -751,8 +774,12 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
 
                 #[cfg(not(target_os = "redox"))]
                 {
-                    let created =
-                        create_dir_all_safe(to_create, DEFAULT_MODE, label_new_directories(b));
+                    let created = create_dir_all_safe(
+                        to_create,
+                        DEFAULT_MODE,
+                        label_new_directories(b),
+                        &mut Vec::new(),
+                    );
                     // End the creation context before any file is created.
                     #[cfg(all(
                         feature = "selinux",
@@ -1524,6 +1551,29 @@ fn label_new_directories(
 #[cfg(not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))))]
 fn label_new_directories(_b: &Behavior) -> impl FnMut(&Path) -> std::io::Result<()> {
     |_| Ok(())
+}
+
+/// Ownership, then mode, of a directory made by `install -d` whose path is
+/// too long to name, through its descriptor `dir`.
+#[cfg(not(target_os = "redox"))]
+fn set_ownership_and_mode_at(dir: &DirFd, path: &Path, b: &Behavior) {
+    if b.privileged
+        && (b.owner_id.is_some() || b.group_id.is_some())
+        && let Err(e) = std::os::unix::fs::fchown(dir, b.owner_id, b.group_id)
+    {
+        show!(InstallError::ChownFailed(
+            path.to_path_buf(),
+            strip_errno(&e)
+        ));
+        return;
+    }
+    if let Err(e) = dir.fchmod(b.mode()) {
+        show_error!(
+            "{}",
+            translate!("install-error-chmod-failed-detailed", "path" => path.maybe_quote(), "error" => e)
+        );
+        uucore::error::set_exit_code(1);
+    }
 }
 
 /// Like [`fs::create_dir_all`], and in the same steps so errors match, but calls
