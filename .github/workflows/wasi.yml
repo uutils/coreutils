@@ -68,6 +68,8 @@ jobs:
       run: |
         # Build the WASI binary
         cargo build --target ${{ matrix.job.target }} --no-default-features --features feat_wasm
+        # Cache the compiled module before parallel tests start their 30-second timers.
+        wasmtime target/${{ matrix.job.target }}/debug/coreutils.wasm true
         # Run host-compiled integration tests against the WASI binary.
         # Tests incompatible with WASI are annotated with
         # #[uutests::wasi_ignore(ReasonKey)] in the test source files, which

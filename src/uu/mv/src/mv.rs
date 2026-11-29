@@ -25,6 +25,8 @@ use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 ))]
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
+#[cfg(unix)]
+use std::collections::hash_map::Entry;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -1099,7 +1101,7 @@ fn rename_with_fallback(
                 with_optional_hardlink_context(
                     hardlink_tracker,
                     hardlink_scanner,
-                    |tracker, scanner| rename_file_fallback(from, to, Some(tracker), Some(scanner)),
+                    |tracker, scanner| rename_file_fallback(from, to, tracker, scanner),
                 )
             }
             #[cfg(not(unix))]
@@ -1528,15 +1530,9 @@ fn copy_file_with_hardlinks_helper(
     hardlink_tracker: &mut HardlinkTracker,
     hardlink_scanner: &HardlinkGroupScanner,
 ) -> io::Result<()> {
-    // Check if this file should be a hardlink to an already-copied file
-    use crate::hardlink::HardlinkOptions;
-    let hardlink_options = HardlinkOptions::default();
-    // Create a hardlink instead of copying
-    if let Some(existing_target) =
-        hardlink_tracker.check_hardlink(from, to, hardlink_scanner, &hardlink_options)
-    {
-        fs::hard_link(&existing_target, to)?;
-        return Ok(());
+    let destination = hardlink_tracker.destination_entry(from, hardlink_scanner);
+    if let Some(Entry::Occupied(entry)) = destination {
+        return fs::hard_link(entry.get(), to);
     }
 
     if from.is_symlink() {
@@ -1568,14 +1564,17 @@ fn copy_file_with_hardlinks_helper(
         let _ = preserve_ownership(from, to);
     }
 
+    if let Some(Entry::Vacant(entry)) = destination {
+        entry.insert(to.to_path_buf());
+    }
     Ok(())
 }
 
 fn rename_file_fallback(
     from: &Path,
     to: &Path,
-    #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
-    #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
+    #[cfg(unix)] hardlink_tracker: &mut HardlinkTracker,
+    #[cfg(unix)] hardlink_scanner: &HardlinkGroupScanner,
 ) -> io::Result<()> {
     // Remove existing target file if it exists
     if to.is_symlink() {
@@ -1588,21 +1587,12 @@ fn rename_file_fallback(
         fs::remove_file(to)?;
     }
 
-    // Check if this file is part of a hardlink group and if so, create a hardlink instead of copying
     #[cfg(unix)]
-    {
-        if let (Some(tracker), Some(scanner)) = (hardlink_tracker, hardlink_scanner) {
-            use crate::hardlink::HardlinkOptions;
-            let hardlink_options = HardlinkOptions::default();
-            if let Some(existing_target) =
-                tracker.check_hardlink(from, to, scanner, &hardlink_options)
-            {
-                // Create a hardlink to the first moved file instead of copying
-                fs::hard_link(&existing_target, to)?;
-                fs::remove_file(from)?;
-                return Ok(());
-            }
-        }
+    let destination = hardlink_tracker.destination_entry(from, hardlink_scanner);
+    #[cfg(unix)]
+    if let Some(Entry::Occupied(entry)) = destination {
+        fs::hard_link(entry.get(), to)?;
+        return fs::remove_file(from);
     }
 
     // Open src/dst with O_NOFOLLOW and keep the fds alive across copy,
@@ -1642,6 +1632,10 @@ fn rename_file_fallback(
         let ownership_preserved = preserve_ownership(from, to).unwrap_or(false);
         let dest_mode = preserved_mode(src_mode, ownership_preserved);
         let _ = dst_file.set_permissions(Permissions::from_mode(dest_mode));
+
+        if let Some(Entry::Vacant(entry)) = destination {
+            entry.insert(to.to_path_buf());
+        }
     }
 
     #[cfg(not(unix))]
