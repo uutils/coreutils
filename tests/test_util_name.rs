@@ -21,28 +21,10 @@ fn init() {
     );
 }
 
-#[test]
-#[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
-))]
-fn binary_name_protection() {
-    let ts = TestScenario::new("env");
-    let bin = ts.bin_path.clone();
-    ts.ucmd()
-        .arg("-a")
-        .arg("hijacked")
-        .arg(&bin)
-        .arg("--version")
-        .succeeds()
-        .stdout_contains("coreutils");
-}
-
 #[rstest::rstest]
 #[case::memfd(true, "/proc/self/fd")] // /proc/self/exe points /memfd:
 #[case::dev_fd_pointing_file(false, "/dev/fd")] // /proc/self/exe points a real file
-#[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
+#[cfg(all(feature = "true", target_os = "linux"))]
 fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     use std::process::Command;
@@ -337,6 +319,7 @@ fn test_sorted_utils() {
     assert!(out.lines().filter(|s| !s.is_empty()).is_sorted());
 }
 
+// even false is enabled, false  -> ... -> echo mimics individual echo binary if echo is installed as hardlink
 #[cfg(all(target_os = "linux", feature = "echo"))]
 #[rstest::rstest]
 #[case::relative_target_absolute_alias(false, false, false, true)]
@@ -373,16 +356,16 @@ fn test_utility_alias_symlink_chain(
     } else {
         std::path::PathBuf::from("bin/echo")
     };
-    symlink_file(target, at.plus("dummy")).unwrap();
+    symlink_file(target, at.plus("not-false")).unwrap();
     let binary = if path_lookup {
-        std::path::PathBuf::from("dummy")
+        std::path::PathBuf::from("not-false")
     } else {
-        at.plus("dummy")
+        at.plus("not-false")
     };
     let mut command = Command::new(binary);
     command.args(["hello", "world"]).current_dir(at.plus("bin"));
     if unset_path {
-        command.arg0("dummy").env_remove("PATH");
+        command.arg0("not-false").env_remove("PATH");
     } else {
         command.env("PATH", at.root_dir_resolved());
     }

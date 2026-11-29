@@ -5,9 +5,9 @@
 
 // spell-checker:ignore prefixcat rsplit testcat atexit profraw Cprofile
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{Write, stderr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{self, ExitCode};
 
 use uucore::Args;
@@ -98,55 +98,6 @@ fn get_canonical_util_name(util_name: &str) -> &str {
     }
 }
 
-/// Gets the binary path from command line arguments
-/// Panics if the binary path cannot be determined
-#[cfg(any(
-    not(any(
-        target_os = "linux",
-        all(target_os = "android", target_pointer_width = "64")
-    )),
-    target_env = "musl"
-))]
-pub fn binary_path(argv0: OsString) -> PathBuf {
-    PathBuf::from(argv0)
-    // no fallback for empty args. current_exe() (/proc/self/exe) is valid only for hardlinks
-}
-/// Get actual binary path from kernel, not argv0, to prevent `env -a` from bypassing
-/// AppArmor, SELinux policies on hard-linked binaries
-#[cfg(all(
-    any(
-        target_os = "linux",
-        all(target_os = "android", target_pointer_width = "64")
-    ),
-    not(target_env = "musl")
-))]
-pub fn binary_path(argv0: OsString) -> PathBuf {
-    use std::fs::File;
-    use std::io::Read;
-    use std::os::unix::ffi::OsStrExt;
-    let execfn = rustix::param::linux_execfn();
-    let execfn_bytes = execfn.to_bytes();
-    let exec_path = Path::new(OsStr::from_bytes(execfn_bytes));
-    let mut shebang_buf = [0u8; 2];
-    // When the names match, keep the kernel path: argv0 may lack the directory after PATH lookup.
-    if execfn_bytes.rsplit(|&b| b == b'/').next() == argv0.as_bytes().rsplit(|&b| b == b'/').next()
-    {
-        return exec_path.into();
-    }
-    // exec_path is wrong when called from a shebang, or via fexecve/execveat:
-    // the kernel reports /dev/fd/* and memfd_create/glibc's fallback /proc/self/fd/*
-    if execfn_bytes.starts_with(b"/proc/")
-        || execfn_bytes.starts_with(b"/dev/fd/")
-        || (File::open(Path::new(exec_path))
-            .and_then(|mut f| f.read_exact(&mut shebang_buf))
-            .is_ok()
-            && &shebang_buf == b"#!")
-    {
-        argv0.into()
-    } else {
-        exec_path.into()
-    }
-}
 /// Extracts the binary name from a path
 pub fn name(binary_path: &Path) -> Option<&str> {
     binary_path.file_stem()?.to_str()

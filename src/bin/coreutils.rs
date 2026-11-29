@@ -16,25 +16,56 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
 
-fn matched_utility<T>(name: &str, utils: &UtilityMap<T>) -> Option<&'static str> {
-    if name.ends_with("utils") {
-        return None;
+/// Get actual binary to mimic individual binaries using hardlinks.
+/// As a side-effect, this honors AppArmor (path-based) policies on hard-linked binaries.
+/// returns `None` if argv0 is reliable, `coreutils` was copied to memfd,
+/// or the hardlink has an invalid name.
+/// Vioration might happen if /proc is broken, or the package contains links
+/// with an invalid name under /usr/bin.
+#[cfg(target_os = "linux")] // Android cannot use AppArmor
+fn utility_from_real<T>(argv0: &OsString, utils: &UtilityMap<T>) -> Option<&'static str> {
+    use std::os::unix::ffi::OsStrExt;
+    let execfn = rustix::param::linux_execfn();
+    let execfn_bytes = execfn.to_bytes();
+    // don't pay `readlink(2)` when called via PATH which is the most common usecase
+    if execfn_bytes.starts_with(b"/usr/bin")
+    // When the names match, keep the kernel path: argv0 may lack the directory after PATH lookup.
+    // one of execfn or argv0 is correct since
+    // - execfn is path to script.sh, and argv0 is interpreter with env -a fake script.sh
+    // - otherwise, execfn is (nofollow) path to the binary.
+    && execfn_bytes.rsplit(|&b| b == b'/').next() == argv0.as_bytes().rsplit(|&b| b == b'/').next()
+    {
+        None
+    // invalid name is coming from script by our assumption for the package.
+    // don't pay `readlink(2)` in the case.
+    } else if argv0.as_bytes().starts_with(b"/usr/bin")
+        && matched_utility(execfn_bytes, utils).is_none()
+    {
+        matched_utility(argv0.as_bytes(), utils)
+    } else {
+        // the hardlink `true` mimics individual `true` binary:
+        // the symlink chain `false -> ... -> true` selects `true`.
+        // only owner (root at the most cases) of the binary can cause race condition.
+        let exe = std::env::current_exe()
+            .ok()
+            .filter(|b| !b.as_os_str().as_encoded_bytes().starts_with(b"/memfd:"))?;
+        let name = validation::name(&exe)?;
+        matched_utility(name.as_bytes(), utils)
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn utility_from_real<T>(_: &OsString, _: &UtilityMap<T>) -> Option<&'static str> {
+    None
+}
+
+fn matched_utility<T>(name: &[u8], utils: &UtilityMap<T>) -> Option<&'static str> {
     // Prefer stty over tty, and never treat *utils as ls.
     utils
         .keys()
-        .filter(|&&util| name.ends_with(util))
+        .filter(|&&util| name.ends_with(util.as_bytes()) && !name.ends_with(b"utils"))
         .max_by_key(|util| util.len())
         .copied()
-}
-
-fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
-    // resolve symlink chain to match with (path-based) AppArmor profile.
-    // Depending on /proc/self/exe is fine since this is an extension.
-    // GNUmakefile installs hardlinks by default.
-    let target = std::env::current_exe().ok()?;
-    let name = validation::name(&target)?;
-    matched_utility(name, utils)
 }
 
 fn usage<T>(utils: &UtilityMap<T>, name: &str) {
@@ -66,8 +97,9 @@ Currently defined functions:
 fn main() -> ExitCode {
     let utils = util_map();
     let mut args = uucore::args_os().peekable();
+    let argv0 = args.next().unwrap();
 
-    let binary = validation::binary_path(args.next().unwrap());
+    let binary = std::path::PathBuf::from(&argv0);
     let Some(binary_as_util) = validation::name(&binary) else {
         usage(&utils, "<unknown binary name>");
         return ExitCode::SUCCESS;
@@ -75,7 +107,9 @@ fn main() -> ExitCode {
 
     // binary name ends with util name?
     let is_coreutils = binary_as_util.ends_with("utils");
-    let util_name = if let Some(util) = matched_utility(binary_as_util, &utils) {
+    let util_name = if let Some(util) = utility_from_real(&argv0, &utils) {
+        Some(OsString::from(util))
+    } else if let Some(util) = matched_utility(binary_as_util.as_bytes(), &utils) {
         Some(OsString::from(util))
     } else if is_coreutils
         && let Some(util) = args
@@ -95,10 +129,6 @@ fn main() -> ExitCode {
         // todo: Remove support of "*box" from binary
         uucore::set_utility_is_second_arg();
         args.next()
-    } else if cfg!(target_os = "linux")
-        && let Some(util) = utility_from_real(&utils)
-    {
-        Some(OsString::from(util))
     } else {
         return validation::not_found(&OsString::from(binary_as_util));
     };
