@@ -22,24 +22,23 @@ fn init() {
 }
 
 #[test]
-#[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
-))]
+#[cfg(all(feature = "env", target_os = "linux", target_env = "gnu"))]
 fn binary_name_protection() {
+    use std::fs;
     let ts = TestScenario::new("env");
-    let bin = ts.bin_path.clone();
+    let real_bin = ts.fixtures.plus("hard-env");
+    if fs::hard_link(&ts.bin_path, &real_bin).is_err() {
+        fs::copy(&ts.bin_path, &real_bin).unwrap();
+    }
     ts.ucmd()
         .arg("-a")
         .arg("hijacked")
-        .arg(&bin)
+        .arg(&real_bin)
         .arg("--version")
         .succeeds()
         .stdout_contains("coreutils");
 }
 
-// missing /proc/self/fd on Android?
 #[test]
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
 fn binary_name_memfd() {
@@ -357,6 +356,7 @@ fn test_sorted_utils() {
     assert!(out.lines().filter(|s| !s.is_empty()).is_sorted());
 }
 
+// even false is enabled, false  -> ... -> echo mimics individual echo binary if echo is installed as hardlink
 #[cfg(all(target_os = "linux", target_env = "gnu", feature = "echo"))]
 #[rstest::rstest]
 #[case::relative_target_absolute_alias(false, false, false, true)]
@@ -393,16 +393,16 @@ fn test_utility_alias_symlink_chain(
     } else {
         std::path::PathBuf::from("bin/echo")
     };
-    symlink_file(target, at.plus("dummy")).unwrap();
+    symlink_file(target, at.plus("not-false")).unwrap();
     let binary = if path_lookup {
-        std::path::PathBuf::from("dummy")
+        std::path::PathBuf::from("not-false")
     } else {
-        at.plus("dummy")
+        at.plus("not-false")
     };
     let mut command = Command::new(binary);
     command.args(["hello", "world"]).current_dir(at.plus("bin"));
     if unset_path {
-        command.arg0("dummy").env_remove("PATH");
+        command.arg0("not-false").env_remove("PATH");
     } else {
         command.env("PATH", at.root_dir_resolved());
     }
