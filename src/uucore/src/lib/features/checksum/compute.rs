@@ -137,7 +137,7 @@ fn write_legacy_checksum(
     options: &ChecksumComputeOptions,
     filename: &OsStr,
     sum: &DigestOutput,
-    size: usize,
+    size: u64,
 ) -> io::Result<()> {
     debug_assert!(options.algo_kind.is_legacy());
     debug_assert!(matches!(sum, DigestOutput::U16(_) | DigestOutput::Crc(_)));
@@ -149,19 +149,18 @@ fn write_legacy_checksum(
     };
 
     // Print the sum
+    let block_size = u64::try_from(options.algo_kind.bitlen()).unwrap_or(u64::MAX);
     match (options.algo_kind, sum) {
-        (SizedAlgoKind::Sysv, DigestOutput::U16(sum)) => write!(
-            w,
-            "{prefix}{sum} {}",
-            size.div_ceil(options.algo_kind.bitlen()),
-        )?,
+        (SizedAlgoKind::Sysv, DigestOutput::U16(sum)) => {
+            write!(w, "{prefix}{sum} {}", size.div_ceil(block_size))?;
+        }
         (SizedAlgoKind::Bsd, DigestOutput::U16(sum)) => {
             // The BSD checksum output is 5 digit integer
             let bsd_width = 5;
             write!(
                 w,
                 "{prefix}{sum:0bsd_width$} {:bsd_width$}",
-                size.div_ceil(options.algo_kind.bitlen()),
+                size.div_ceil(block_size),
             )?;
         }
         (SizedAlgoKind::Crc | SizedAlgoKind::Crc32b, DigestOutput::Crc(sum)) => {
@@ -338,4 +337,29 @@ where
     // The drop of the writer ignores a flush error.
     w.flush().map_err(ChecksumError::Write)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_crc_prints_full_byte_count() {
+        let options = ChecksumComputeOptions {
+            algo_kind: SizedAlgoKind::Crc,
+            output_format: OutputFormat::Legacy,
+            line_ending: LineEnding::Newline,
+            has_file_operands: true,
+        };
+        let mut output = Vec::new();
+        write_legacy_checksum(
+            &mut output,
+            &options,
+            OsStr::new("large.img"),
+            &DigestOutput::Crc(836_864_969),
+            4_294_967_313,
+        )
+        .unwrap();
+        assert_eq!(output, b"836864969 4294967313 large.img");
+    }
 }
