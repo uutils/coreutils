@@ -32,6 +32,7 @@ use uucore::translate;
 enum MoreError {
     IsDirectory(PathBuf),
     CannotOpen(PathBuf, std::io::Error),
+    CannotRead(PathBuf, std::io::Error),
     BadUsage,
 }
 
@@ -59,6 +60,17 @@ impl std::fmt::Display for MoreError {
                     )
                 )
             }
+            Self::CannotRead(path, error) => {
+                write!(
+                    f,
+                    "{}",
+                    translate!(
+                    "more-error-cannot-read",
+                    "path" => path.maybe_quote(),
+                    "error" => strip_errno(error)
+                    )
+                )
+            }
             Self::BadUsage => {
                 write!(f, "{}", translate!("more-error-bad-usage"))
             }
@@ -70,9 +82,11 @@ impl std::error::Error for MoreError {}
 
 const BELL: char = '\x07'; // Printing this character will ring the bell
 
-/// The prompt to be displayed at the top of the screen when viewing multiple files,
-/// with the file name in the middle
-const MULTI_FILE_TOP_PROMPT: &str = "\r::::::::::::::\n\r{}\n\r::::::::::::::\n";
+/// The line above and below the file name in the header shown before each
+/// file when there are several
+const HEADER_RULE: &str = "::::::::::::::";
+/// Number of rows the header takes
+const HEADER_ROWS: usize = 3;
 
 pub mod options {
     pub const SILENT: &str = "silent";
@@ -215,7 +229,16 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
     // Only the first input starts at the requested line
     let mut from_line = options.from_line;
     if read_stdin {
-        std::io::copy(&mut stdin.lock(), &mut out)?;
+        if let Some(e) = copy_until_read_error(&mut stdin.lock(), &mut out)? {
+            show!(USimpleError::new(
+                0,
+                translate!(
+                    "more-error-cannot-read",
+                    "path" => "standard input",
+                    "error" => strip_errno(&e)
+                )
+            ));
+        }
         from_line = 0;
     }
     let show_header = read_stdin || files.len() > 1;
@@ -224,24 +247,48 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
             continue;
         };
         if show_header {
-            out.write_all(b"::::::::::::::\n")?;
+            writeln!(out, "{HEADER_RULE}")?;
             out.write_all(file_os.as_encoded_bytes())?;
-            out.write_all(b"\n::::::::::::::\n")?;
+            writeln!(out, "\n{HEADER_RULE}")?;
         }
         let mut reader = BufReader::new(file);
-        let copied = skip_to_start(&mut reader, from_line, options.pattern.as_deref())
-            .and_then(|start| out.write_all(&start))
-            .and_then(|()| std::io::copy(&mut reader, &mut out));
-        if let Err(e) = copied {
+        // A read error only skips the rest of this file, a write error stops
+        let read_error = match skip_to_start(&mut reader, from_line, options.pattern.as_deref()) {
+            Ok(start) => {
+                out.write_all(&start)?;
+                copy_until_read_error(&mut reader, &mut out)?
+            }
+            Err(e) => Some(e),
+        };
+        if let Some(e) = read_error {
             show!(USimpleError::new(
                 0,
-                format!("{}: {}", file_os.maybe_quote(), strip_errno(&e))
+                MoreError::CannotRead(file_os.into(), e).to_string()
             ));
         }
         from_line = 0;
     }
     out.flush()?;
     Ok(())
+}
+
+/// Copy `reader` to `out`. A read error is returned as `Ok(Some(_))` so the
+/// caller can tell it from a write error.
+fn copy_until_read_error(
+    reader: &mut impl BufRead,
+    out: &mut impl Write,
+) -> std::io::Result<Option<std::io::Error>> {
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok([]) => return Ok(None),
+            Ok(buf) => buf,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Ok(Some(e)),
+        };
+        let len = buf.len();
+        out.write_all(buf)?;
+        reader.consume(len);
+    }
 }
 
 /// Skip `from_line` lines, then up to the first line containing `pattern`.
@@ -694,21 +741,17 @@ impl<'a> Pager<'a> {
 
     fn display_multi_file_header(&mut self) -> UResult<()> {
         self.clear_line()?;
-        self.stdout.write_all(
-            MULTI_FILE_TOP_PROMPT
-                .replace("{}", self.file_name.unwrap_or_default())
-                .as_bytes(),
+        write!(
+            self.stdout,
+            "\r{HEADER_RULE}\n\r{}\n\r{HEADER_RULE}\n",
+            self.file_name.unwrap_or_default()
         )?;
-        self.content_rows = self
-            .content_rows
-            .saturating_sub(MULTI_FILE_TOP_PROMPT.lines().count());
+        self.content_rows = self.content_rows.saturating_sub(HEADER_ROWS);
         Ok(())
     }
 
     fn reset_multi_file_header(&mut self) {
-        self.content_rows = self
-            .content_rows
-            .saturating_add(MULTI_FILE_TOP_PROMPT.lines().count());
+        self.content_rows = self.content_rows.saturating_add(HEADER_ROWS);
     }
 
     fn update_display(&mut self, options: &Options) -> UResult<()> {
