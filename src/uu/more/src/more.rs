@@ -259,7 +259,10 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
         let mut reader = BufReader::new(file);
         let start = skip_to_start(&mut reader, start_line, start_pattern);
         if matches!(start, Ok(None)) {
-            writeln!(out, "{}", translate!("more-error-pattern-not-found"))?;
+            write!(out, "{}", translate!("more-error-pattern-not-found"))?;
+            if show_header {
+                write!(out, "   ")?;
+            }
         }
         if show_header {
             writeln!(out, "{HEADER_RULE}")?;

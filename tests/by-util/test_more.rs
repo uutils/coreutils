@@ -3,6 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore founda
 #![cfg(all(unix, not(target_os = "redox")))]
 
 #[cfg(unix)]
@@ -322,28 +323,28 @@ fn test_pipe_output_pattern() {
     more_to_pipe(&["-P", "a2", "a.txt"])
         .success()
         .stdout_only("a2\n");
-    // The whole file follows the message
+    // The message runs into the file shown after it
     more_to_pipe(&["-P", "none", "a.txt"])
         .success()
-        .stdout_only("Pattern not found\na1\n\n\na2\n");
+        .stdout_only("Pattern not founda1\n\n\na2\n");
     // or the file from the start line, when one is given
     more_to_pipe(&["-F", "2", "-P", "none", "a.txt"])
         .success()
-        .stdout_only("Pattern not found\n\n\na2\n");
+        .stdout_only("Pattern not found\n\na2\n");
     // Skipping past the end leaves nothing to search
     more_to_pipe(&["-F", "100", "-P", "a1", "a.txt"])
         .success()
-        .stdout_only("Pattern not found\n");
+        .stdout_only("Pattern not found");
 }
 
 #[test]
 #[cfg(unix)]
 fn test_pipe_output_pattern_first_file_only() {
-    // b.txt isn't searched
+    // b.txt isn't searched, and three spaces come before the header
     more_to_pipe(&["-P", "b1", "a.txt", "b.txt"])
         .success()
         .stdout_only(
-            "Pattern not found\n::::::::::::::\na.txt\n::::::::::::::\na1\n\n\na2\n\
+            "Pattern not found   ::::::::::::::\na.txt\n::::::::::::::\na1\n\n\na2\n\
              ::::::::::::::\nb.txt\n::::::::::::::\nb1\nb2",
         );
 }
@@ -403,7 +404,7 @@ fn test_pipe_output_pattern_fifo_not_found() {
     ucmd.set_stdin(File::open(&path).unwrap())
         .args(&["-P", "none", "fifo"])
         .succeeds()
-        .stdout_only("Pattern not found\n");
+        .stdout_only("Pattern not found");
     writer.join().unwrap();
 }
 
