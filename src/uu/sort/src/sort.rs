@@ -1707,6 +1707,39 @@ fn legacy_key_to_k(from: &LegacyKeyPart, to: Option<&LegacyKeyPart>) -> String {
     keydef
 }
 
+/// Whether `arg` is an option that takes the next argument as its value.
+fn takes_next_value(command: &Command, arg: &str) -> bool {
+    let takes_value = |opt: &Arg| opt.get_action().takes_values() && !opt.is_require_equals_set();
+    if let Some(name) = arg.strip_prefix("--") {
+        if let Some(opt) = command
+            .get_arguments()
+            .find(|opt| opt.get_long() == Some(name))
+        {
+            return takes_value(opt);
+        }
+        let mut matches = command
+            .get_arguments()
+            .filter(|opt| opt.get_long().is_some_and(|long| long.starts_with(name)));
+        return matches
+            .next()
+            .is_some_and(|opt| takes_value(opt) && matches.next().is_none());
+    }
+    let Some(mut flags) = arg.strip_prefix('-').map(str::chars) else {
+        return false;
+    };
+    while let Some(flag) = flags.next() {
+        match command
+            .get_arguments()
+            .find(|opt| opt.get_short() == Some(flag))
+        {
+            Some(opt) if takes_value(opt) => return flags.as_str().is_empty(),
+            Some(_) => {}
+            None => return false,
+        }
+    }
+    false
+}
+
 /// Preprocess argv to handle legacy +POS1 [-POS2] syntax by converting it into -k forms
 /// before clap sees the arguments.
 fn preprocess_legacy_args<I>(args: I) -> (Vec<OsString>, Vec<LegacyKeyWarning>)
@@ -1714,13 +1747,19 @@ where
     I: IntoIterator,
     I::Item: Into<OsString>,
 {
-    if !allows_traditional_usage() {
-        return (args.into_iter().map(Into::into).collect(), Vec::new());
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    if !allows_traditional_usage()
+        || !args
+            .iter()
+            .any(|arg| arg.as_encoded_bytes().starts_with(b"+"))
+    {
+        return (args, Vec::new());
     }
 
+    let command = uu_app();
     let mut processed = Vec::new();
     let mut legacy_warnings = Vec::new();
-    let mut iter = args.into_iter().map(Into::into).peekable();
+    let mut iter = args.into_iter().peekable();
 
     while let Some(arg) = iter.next() {
         if arg == "--" {
@@ -1730,6 +1769,12 @@ where
         }
 
         let as_str = arg.to_string_lossy();
+        // The value of an option, as in `-o +1`, is not a key.
+        if takes_next_value(&command, &as_str) {
+            processed.push(arg);
+            processed.extend(iter.next());
+            continue;
+        }
         if let Some(from_spec) = as_str.strip_prefix('+')
             && let Some(from) = parse_legacy_part(from_spec)
         {
