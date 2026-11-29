@@ -15,8 +15,6 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-#[cfg(target_os = "linux")]
-use std::time::{Duration, Instant};
 #[cfg(unix)]
 use uutests::util::pty_path;
 #[cfg(unix)]
@@ -280,17 +278,17 @@ fn test_lines_option_max_u16_no_overflow() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn test_exits_when_terminal_closes() {
-    let (mut child, controller, output) = run_more_with_pty(&[], "test.txt", "line1\n");
+    let (child, controller, output) = run_more_with_pty(&[], "test.txt", "line1\n");
     assert!(output.contains("line1"));
     // Closing the controller hangs up the terminal
     drop(controller);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while child.is_alive() && Instant::now() < deadline {
-        child.delay(50);
+    let pid = nix::unistd::Pid::from_raw(child.id().try_into().unwrap());
+    let result = child.wait();
+    if result.is_err() {
+        // Timed out: the child isn't reaped, so the pid is still its own
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
     }
-    let alive = child.is_alive();
-    child.kill();
-    assert!(!alive, "more should exit when its terminal closes");
+    result.unwrap().signal_name_is("HUP");
 }
