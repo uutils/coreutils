@@ -1174,6 +1174,7 @@ fn n_chunks_by_line(
         Some(file) => Box::new(BufReader::with_capacity(io_blksize, file)),
         None => Box::new(initial_buf.chain(reader)),
     };
+    let reader = reader.take(num_bytes);
 
     // If input file is empty and we would not have determined the Kth chunk
     // in the Kth chunk of N chunk mode, then terminate immediately.

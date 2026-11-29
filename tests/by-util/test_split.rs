@@ -2775,3 +2775,41 @@ fn test_number_filter_exiting_early_keeps_other_chunks() {
     .no_output();
     assert_eq!(at.read("xaa") + &at.read("xab") + &at.read("xac"), "kmn");
 }
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+fn test_number_by_lines_appended_bytes_discarded() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("log", "one\ntwo\n");
+    at.mkfifo("xaa");
+    at.mkfifo("xab");
+
+    let xaa_path = at.plus("xaa");
+    let xab_path = at.plus("xab");
+    let log_path = at.plus("log");
+
+    let t1 = std::thread::spawn(move || {
+        let mut f = File::open(xaa_path).unwrap();
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).unwrap();
+        let mut log = fs::OpenOptions::new().append(true).open(log_path).unwrap();
+        log.write_all(b"alpha\nbeta\n").unwrap();
+        buf
+    });
+
+    let t2 = std::thread::spawn(move || {
+        let mut f = File::open(xab_path).unwrap();
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).unwrap();
+        buf
+    });
+
+    ucmd.args(&["-n", "l/2", "log"]).succeeds();
+
+    let xaa = t1.join().unwrap();
+    let xab = t2.join().unwrap();
+
+    assert_eq!(String::from_utf8(xaa).unwrap(), "one\n");
+    assert_eq!(String::from_utf8(xab).unwrap(), "two\n");
+}
