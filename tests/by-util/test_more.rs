@@ -277,7 +277,7 @@ fn test_lines_option_max_u16_no_overflow() {
 #[test]
 #[cfg(unix)]
 fn test_empty_file() {
-    let (child, mut controller, output) = run_more_with_pty(&["-n", "10"], "empty.txt", "");
+    let (child, mut controller, output) = run_more_with_pty(&[], "empty.txt", "");
     assert!(!output.contains("Cannot seek"), "{output:?}");
     quit_more(&mut controller, child);
 }
