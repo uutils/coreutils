@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (paths) atim sublink subwords azerty azeaze xcwww azeaz amaz azea qzerty tazerty tsublink testfile1 testfile2 filelist fpath testdir testfile
-// spell-checker:ignore selfref ELOOP smallfile xstrtoumax fiemap dedupe reflinks
+// spell-checker:ignore selfref ELOOP smallfile xstrtoumax fiemap dedupe reflinks statted
 
 #[cfg(not(windows))]
 use regex::Regex;
@@ -813,6 +813,50 @@ fn test_du_dedupe_reflinks_ignores_non_regular_files() {
         .arg("fifo")
         .succeeds()
         .stdout_contains("fifo");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_du_dedupe_reflinks_does_not_open_empty_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Root can open the file regardless of its mode.
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.touch("empty");
+    std::fs::set_permissions(at.plus("empty"), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    ts.ucmd()
+        .arg("--dedupe-reflinks")
+        .arg("empty")
+        .succeeds()
+        .stdout_is("0\tempty\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_du_dedupe_reflinks_reports_unreadable_file_once() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Root can open the file regardless of its mode.
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.write_bytes("secret", &[1_u8; 64 * 1024]);
+    std::fs::set_permissions(at.plus("secret"), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = ts
+        .ucmd()
+        .arg("--dedupe-reflinks")
+        .arg("secret")
+        .arg("secret")
+        .fails();
+    assert_eq!(result.stderr_str().matches("cannot access").count(), 1);
 }
 
 #[test]

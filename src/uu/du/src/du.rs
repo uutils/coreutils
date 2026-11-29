@@ -163,12 +163,9 @@ impl TraversalState {
         }
     }
 
-    fn has_seen_inode(&self, inode: &FileInfo) -> bool {
-        self.seen_inodes.contains(inode)
-    }
-
-    fn record_inode(&mut self, inode: FileInfo) {
-        self.seen_inodes.insert(inode);
+    /// Record `inode` as seen. Returns `false` if it was already recorded.
+    fn insert_inode(&mut self, inode: FileInfo) -> bool {
+        self.seen_inodes.insert(inode)
     }
 
     #[cfg(target_os = "linux")]
@@ -226,6 +223,10 @@ fn adjust_reflink_blocks_with_open<F>(
 where
     F: FnOnce() -> io::Result<File>,
 {
+    // No allocated blocks means no extents to claim, so skip the open.
+    if blocks == 0 {
+        return Ok(0);
+    }
     let file = open()?;
     state.adjust_reflink_blocks(&file, expected, blocks)
 }
@@ -714,7 +715,7 @@ fn safe_du(
 
         // Handle inodes
         if let Some(inode) = this_stat.inode
-            && state.has_seen_inode(&inode)
+            && !state.insert_inode(inode)
             && !options.count_links
         {
             continue;
@@ -740,10 +741,6 @@ fn safe_du(
                     continue;
                 }
             }
-        }
-
-        if let Some(inode) = this_stat.inode {
-            state.record_inode(inode);
         }
 
         // Process directories recursively
@@ -938,16 +935,13 @@ fn du_regular(
                             }
 
                             if let Some(inode) = this_stat.inode
-                                && state.has_seen_inode(&inode)
+                                && !state.insert_inode(inode)
                                 && !options.count_links
                             {
                                 continue;
                             }
 
                             if this_stat.metadata.is_dir() {
-                                if let Some(inode) = this_stat.inode {
-                                    state.record_inode(inode);
-                                }
                                 if options.one_file_system
                                     && let (Some(this_inode), Some(my_inode)) =
                                         (this_stat.inode, my_stat.inode)
@@ -1006,10 +1000,6 @@ fn du_regular(
                                             continue;
                                         }
                                     }
-                                }
-
-                                if let Some(inode) = this_stat.inode {
-                                    state.record_inode(inode);
                                 }
 
                                 my_stat.size += this_stat.size;
@@ -1534,16 +1524,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
         // Pre-populate seen_inodes with the starting directory to detect cycles
         let stat = Stat::new(&path, None, &traversal_options);
-        let root_inode = stat.as_ref().ok().and_then(|stat| stat.inode);
-        let defer_root_inode = traversal_options.dedupe_reflinks
-            && stat.as_ref().is_ok_and(|stat| stat.metadata.is_file());
-        if let Some(inode) = root_inode {
-            if !traversal_options.count_links && state.has_seen_inode(&inode) {
-                continue 'loop_file;
-            }
-            if !defer_root_inode {
-                state.record_inode(inode);
-            }
+        if let Ok(stat) = stat.as_ref()
+            && let Some(inode) = stat.inode
+            && !traversal_options.count_links
+            && !state.insert_inode(inode)
+        {
+            continue 'loop_file;
         }
 
         if use_safe_traversal {
@@ -1560,9 +1546,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     Some(stat),
                 ) {
                     Ok(stat) => {
-                        if defer_root_inode && let Some(inode) = root_inode {
-                            state.record_inode(inode);
-                        }
                         let is_dir = stat.metadata.is_dir();
                         print_tx
                             .send(Ok(StatPrintInfo {
@@ -1597,9 +1580,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     None,
                 ) {
                     Ok(stat) => {
-                        if defer_root_inode && let Some(inode) = root_inode {
-                            state.record_inode(inode);
-                        }
                         let is_dir = stat.metadata.is_dir();
                         print_tx
                             .send(Ok(StatPrintInfo {
