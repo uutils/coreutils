@@ -369,3 +369,45 @@ fn test_pipe_output_piped_stdin_is_first_input() {
         .succeeds()
         .stdout_only("p1\np2\n::::::::::::::\na.txt\n::::::::::::::\na1\na2\n");
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_pipe_output_write_error_stops() {
+    // A write error is not blamed on the file being read
+    let (path, _controller, _replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a\n");
+    // A terminal on stdin, so the file is the only input and has no header
+    ucmd.arg("a.txt")
+        .set_stdin(File::open(&path).unwrap())
+        .set_stdout(File::create("/dev/full").unwrap())
+        .fails()
+        .stderr_does_not_contain("a.txt")
+        .stderr_contains("No space left on device");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_pipe_output_read_error_continues() {
+    // Reading /proc/self/mem at offset 0 fails, the next file is still shown
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a\n");
+    ucmd.args(&["/proc/self/mem", "a.txt"])
+        .succeeds()
+        .stderr_is("more: /proc/self/mem: Input/output error\n")
+        .stdout_contains("a.txt\n::::::::::::::\na\n");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_pipe_output_stdin_read_error_continues() {
+    // Reading a directory fails, the file is still shown
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("a.txt", "a\n");
+    ucmd.arg("a.txt")
+        .set_stdin(File::open(at.plus("dir")).unwrap())
+        .succeeds()
+        .stderr_is("more: standard input: Is a directory\n")
+        .stdout_contains("a.txt\n::::::::::::::\na\n");
+}
