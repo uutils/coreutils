@@ -6,6 +6,7 @@
 // spell-checker:ignore memmem xfffoo
 
 use std::{
+    borrow::Cow,
     ffi::OsString,
     fs::File,
     io::{BufRead, BufReader, IsTerminal as _, Stdin, Stdout, Write, stdin, stdout},
@@ -435,7 +436,15 @@ fn more(
     if let Some(number) = options.lines {
         rows = number;
     }
-    let mut pager = Pager::new(input, rows, file_name, next_file, options, out);
+    let mut pager = Pager::new(
+        input,
+        rows,
+        file_name,
+        next_file,
+        options.pattern.as_deref(),
+        options,
+        out,
+    );
     // Start from the specified line
     pager.handle_from_line()?;
     // Search for pattern
@@ -479,7 +488,7 @@ struct Pager<'a> {
     content_rows: usize,
     /// Count of blank lines that have been condensed in the current view
     lines_squeezed: usize,
-    pattern: Option<String>,
+    pattern: Option<&'a str>,
     file_name: Option<&'a str>,
     next_file: Option<&'a str>,
     eof_reached: bool,
@@ -494,6 +503,7 @@ impl<'a> Pager<'a> {
         rows: u16,
         file_name: Option<&'a str>,
         next_file: Option<&'a str>,
+        pattern: Option<&'a str>,
         options: &Options,
         stdout: OutputType,
     ) -> Self {
@@ -506,7 +516,7 @@ impl<'a> Pager<'a> {
             upper_mark: options.from_line,
             content_rows,
             lines_squeezed: 0,
-            pattern: options.pattern.clone(),
+            pattern,
             file_name,
             next_file,
             eof_reached: false,
@@ -527,11 +537,11 @@ impl<'a> Pager<'a> {
 
     /// Wrap `text` in the reverse-video attribute when stdout is a tty; return
     /// the plain text otherwise.
-    fn highlight_text(&self, text: &str) -> String {
+    fn highlight_text<'t>(&self, text: &'t str) -> Cow<'t, str> {
         if self.stdout.is_tty() {
-            format!("{}{text}{}", Attribute::Reverse, Attribute::Reset)
+            format!("{}{text}{}", Attribute::Reverse, Attribute::Reset).into()
         } else {
-            text.to_string()
+            text.into()
         }
     }
 
@@ -612,7 +622,7 @@ impl<'a> Pager<'a> {
     }
 
     fn search_pattern_in_file(&mut self) -> Option<usize> {
-        let pattern = self.pattern.clone().expect("pattern should be set");
+        let pattern = self.pattern.expect("pattern should be set");
         let mut line_num = self.upper_mark;
         loop {
             match self.get_line(line_num)? {
@@ -808,8 +818,8 @@ impl<'a> Pager<'a> {
         // Reset squeezed lines counter
         self.lines_squeezed = 0;
         // Display lines until we've filled the screen
-        let pattern = self.pattern.clone().filter(|p| !p.is_empty());
-        let highlighted = pattern.as_deref().map(|p| self.highlight_text(p));
+        let pattern = self.pattern.filter(|p| !p.is_empty());
+        let highlighted = pattern.map(|p| self.highlight_text(p));
         let mut lines_printed = 0;
         let mut index = self.upper_mark;
         while lines_printed < self.content_rows {
@@ -829,7 +839,7 @@ impl<'a> Pager<'a> {
             let mut line = line_at(&self.text, &self.cumulative_line_sizes, index)
                 .expect("line should be read");
             self.stdout.write_all(b"\r")?;
-            if let (Some(pattern), Some(highlighted)) = (&pattern, &highlighted) {
+            if let (Some(pattern), Some(highlighted)) = (pattern, &highlighted) {
                 while let Some(at) = memmem::find(line, pattern.as_bytes()) {
                     self.stdout.write_text(&line[..at])?;
                     self.stdout.write_all(highlighted.as_bytes())?;
@@ -871,7 +881,7 @@ impl<'a> Pager<'a> {
         let progress_info = if self.eof_reached {
             self.next_file
                 .as_ref()
-                .map(|next_file| format!(" (Next file: {next_file})"))
+                .map(|next_file| format!(" (Next file: {next_file})").into())
                 .unwrap_or_default()
         } else if let Some(file_size) = self.input.len() {
             // For files, show percentage or END
@@ -881,18 +891,18 @@ impl<'a> Pager<'a> {
                 .copied()
                 .unwrap_or_default();
             if file_size == 0 {
-                " (END)".to_string()
+                " (END)".into()
             } else {
                 let percentage = (position as f64 / file_size as f64 * 100.0).round() as u16;
                 if percentage >= 100 {
-                    " (END)".to_string()
+                    " (END)".into()
                 } else {
-                    format!(" ({percentage}%)")
+                    format!(" ({percentage}%)").into()
                 }
             }
         } else {
             // For stdin, don't show percentage
-            String::new()
+            Cow::Borrowed("")
         };
         // Base status message with progress info
         let file_name = self.file_name.unwrap_or(":");
@@ -953,6 +963,7 @@ mod tests {
         options: Options,
         rows: u16,
         next_file: Option<&'static str>,
+        pattern: Option<&'static str>,
     }
 
     impl Default for TestPagerBuilder {
@@ -973,6 +984,7 @@ mod tests {
                 },
                 rows: 10,
                 next_file: None,
+                pattern: None,
             }
         }
     }
@@ -999,6 +1011,7 @@ mod tests {
                 self.rows,
                 None,
                 self.next_file,
+                self.pattern,
                 &self.options,
                 out,
             )
@@ -1035,8 +1048,8 @@ mod tests {
             self
         }
 
-        fn pattern(mut self, pattern: &str) -> Self {
-            self.options.pattern = Some(pattern.to_owned());
+        fn pattern(mut self, pattern: &'static str) -> Self {
+            self.pattern = Some(pattern);
             self
         }
 
