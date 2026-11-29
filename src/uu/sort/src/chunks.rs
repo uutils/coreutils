@@ -664,6 +664,13 @@ mod tests {
 
     #[test]
     fn unrestricted_read_uses_the_full_recycled_buffer() {
+        struct Reader<F>(F);
+        impl<F: FnMut(&mut [u8]) -> std::io::Result<usize>> Read for Reader<F> {
+            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+                (self.0)(output)
+            }
+        }
+
         let mut buffer = vec![0; 2 * ALLOC_CHUNK_SIZE];
         let input = b"x\n".repeat(3 * ALLOC_CHUNK_SIZE / 4);
         let mut input = input.as_slice();
@@ -672,12 +679,6 @@ mod tests {
             largest_read = largest_read.max(output.len());
             input.read(output)
         };
-        struct Reader<F>(F);
-        impl<F: FnMut(&mut [u8]) -> std::io::Result<usize>> Read for Reader<F> {
-            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
-                (self.0)(output)
-            }
-        }
         let result = read_to_buffer::<_, false>(
             &mut Reader(&mut reader),
             &mut std::iter::empty(),
