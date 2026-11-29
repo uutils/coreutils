@@ -306,25 +306,27 @@ fn test_pipe_output_multiple_files() {
 
 #[test]
 #[cfg(unix)]
-fn test_pipe_output_from_line() {
-    // Only the first file starts at the requested line
-    more_to_pipe(&["-F", "4", "a.txt", "b.txt"])
+fn test_pipe_output_ignores_start() {
+    // The start line and pattern only apply when paging
+    more_to_pipe(&["-F", "4", "-P", "a2", "a.txt", "b.txt"])
         .success()
         .stdout_only(
-            "::::::::::::::\na.txt\n::::::::::::::\na2\n\
+            "::::::::::::::\na.txt\n::::::::::::::\na1\n\n\na2\n\
              ::::::::::::::\nb.txt\n::::::::::::::\nb1\nb2",
         );
-}
 
-#[test]
-#[cfg(unix)]
-fn test_pipe_output_pattern() {
-    more_to_pipe(&["-P", "a2", "a.txt"])
-        .success()
-        .stdout_only("a2\n");
-    more_to_pipe(&["-P", "none", "a.txt"])
-        .success()
-        .stdout_only("a1\n\n\na2\n");
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a1\na2\n");
+    ucmd.args(&["-F", "2", "a.txt"])
+        .pipe_in("p1\np2\n")
+        .succeeds()
+        .stdout_only("p1\np2\n::::::::::::::\na.txt\n::::::::::::::\na1\na2\n");
+
+    new_ucmd!()
+        .args(&["-F", "2", "-P", "p2"])
+        .pipe_in("p1\np2\n")
+        .succeeds()
+        .stdout_only("p1\np2\n");
 }
 
 #[test]
@@ -341,49 +343,6 @@ fn test_pipe_output_piped_stdin() {
         .pipe_in("piped\n")
         .succeeds()
         .stdout_only("piped\n::::::::::::::\na.txt\n::::::::::::::\na1\n");
-}
-
-#[test]
-#[cfg(unix)]
-fn test_pipe_output_pattern_fifo() {
-    let (path, _controller, _replica) = pty_path();
-    let (at, mut ucmd) = at_and_ucmd!();
-    at.mkfifo("fifo");
-    let fifo = at.plus("fifo");
-    let writer = std::thread::spawn(move || std::fs::write(fifo, "x\ny\nz\n").unwrap());
-    ucmd.set_stdin(File::open(&path).unwrap())
-        .args(&["-P", "y", "fifo"])
-        .succeeds()
-        .stdout_only("y\nz\n");
-    writer.join().unwrap();
-}
-
-#[test]
-#[cfg(unix)]
-fn test_pipe_output_pattern_fifo_not_found() {
-    // A FIFO can't be read again, so nothing is kept to show when no line matches
-    let (path, _controller, _replica) = pty_path();
-    let (at, mut ucmd) = at_and_ucmd!();
-    at.mkfifo("fifo");
-    let fifo = at.plus("fifo");
-    let writer = std::thread::spawn(move || std::fs::write(fifo, "x\ny\nz\n").unwrap());
-    ucmd.set_stdin(File::open(&path).unwrap())
-        .args(&["-P", "none", "fifo"])
-        .succeeds()
-        .no_output();
-    writer.join().unwrap();
-}
-
-#[test]
-#[cfg(unix)]
-fn test_pipe_output_piped_stdin_is_first_input() {
-    // stdin is the first input, so the file is shown from its first line
-    let (at, mut ucmd) = at_and_ucmd!();
-    at.write("a.txt", "a1\na2\n");
-    ucmd.args(&["-F", "2", "a.txt"])
-        .pipe_in("p1\np2\n")
-        .succeeds()
-        .stdout_only("p1\np2\n::::::::::::::\na.txt\n::::::::::::::\na1\na2\n");
 }
 
 #[test]
