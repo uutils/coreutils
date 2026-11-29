@@ -3,13 +3,14 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore memmem xfffoo
+// spell-checker:ignore abcdefab cdef fffd memmem xffc xfffoo
 
 use std::{
     borrow::Cow,
     ffi::OsString,
     fs::File,
     io::{BufRead, BufReader, IsTerminal as _, Stdin, Stdout, Write, stdin, stdout},
+    ops::Range,
     panic::set_hook,
     path::{Path, PathBuf},
     time::Duration,
@@ -471,19 +472,16 @@ fn line_at<'t>(text: &'t [u8], line_ends: &[u64], index: usize) -> Option<&'t [u
 
 /// Split `line` into the pieces shown on each screen row of width `cols`.
 /// An empty line still takes one row, and a `cols` of 0 disables wrapping.
-fn wrap_line(line: &[u8], cols: usize) -> Vec<&[u8]> {
+fn wrap_line(line: &[u8], cols: usize) -> impl Iterator<Item = &[u8]> {
     const TAB_WIDTH: usize = 8;
-    if cols == 0 {
-        return vec![line];
-    }
-    let mut pieces = Vec::new();
-    let mut start = 0;
+    // Where the next piece starts, or `None` once the last one is returned
+    let mut start = Some(0);
     let mut width: usize = 0;
     // Invalid UTF-8 bytes take one column each
     let mut offset = 0;
     let mut chars = line
         .utf8_chunks()
-        .flat_map(|chunk| {
+        .flat_map(move |chunk| {
             let (valid, invalid) = (chunk.valid(), chunk.invalid());
             let base = offset;
             offset += valid.len() + invalid.len();
@@ -493,37 +491,74 @@ fn wrap_line(line: &[u8], cols: usize) -> Vec<&[u8]> {
             valid.chain(invalid)
         })
         .peekable();
-    while let Some((i, c)) = chars.next() {
-        let char_width = match c {
-            // A tab moves to the next tab stop but stops at the end of the row
-            '\t' => (TAB_WIDTH - width % TAB_WIDTH).min(cols.saturating_sub(width)),
-            // Backspace steps back over the previous character (overstrike)
-            '\x08' => {
-                width = width.saturating_sub(1);
-                continue;
-            }
-            // Escape sequences such as colors take no room on screen
-            '\x1b' => {
-                if chars.next_if(|&(_, c)| c == '[').is_some() {
-                    while chars
-                        .next_if(|&(_, c)| !('\x40'..='\x7e').contains(&c))
-                        .is_some()
-                    {}
-                }
-                chars.next();
-                continue;
-            }
-            _ => c.width().unwrap_or(0),
-        };
-        if c != '\t' && width > 0 && width + char_width > cols {
-            pieces.push(&line[start..i]);
-            start = i;
-            width = 0;
+    std::iter::from_fn(move || {
+        let piece_start = start?;
+        if cols == 0 {
+            start = None;
+            return Some(line);
         }
-        width += char_width;
+        while let Some((i, c)) = chars.next() {
+            let char_width = match c {
+                // A tab moves to the next tab stop but stops at the end of the row
+                '\t' => (TAB_WIDTH - width % TAB_WIDTH).min(cols.saturating_sub(width)),
+                // Backspace steps back over the previous character (overstrike)
+                '\x08' => {
+                    width = width.saturating_sub(1);
+                    continue;
+                }
+                // Escape sequences such as colors take no room on screen
+                '\x1b' => {
+                    if chars.next_if(|&(_, c)| c == '[').is_some() {
+                        while chars
+                            .next_if(|&(_, c)| !('\x40'..='\x7e').contains(&c))
+                            .is_some()
+                        {}
+                    }
+                    chars.next();
+                    continue;
+                }
+                _ => c.width().unwrap_or(0),
+            };
+            if c != '\t' && width > 0 && width + char_width > cols {
+                start = Some(i);
+                width = char_width;
+                return Some(&line[piece_start..i]);
+            }
+            width += char_width;
+        }
+        start = None;
+        Some(&line[piece_start..])
+    })
+}
+
+/// Split `row` into parts, each paired with whether it is inside one of
+/// `matches`.
+///
+/// `row` starts at byte `start` of its line, and `matches` are byte ranges in
+/// that line, so a match that wraps onto the next row is highlighted on both.
+fn highlight_row<'r>(
+    row: &'r [u8],
+    start: usize,
+    matches: &[Range<usize>],
+) -> Vec<(&'r [u8], bool)> {
+    let end = start + row.len();
+    let mut parts = Vec::new();
+    let mut shown = start;
+    for m in matches {
+        let (from, to) = (m.start.max(shown), m.end.min(end));
+        if from >= to {
+            continue;
+        }
+        if shown < from {
+            parts.push((&row[shown - start..from - start], false));
+        }
+        parts.push((&row[from - start..to - start], true));
+        shown = to;
     }
-    pieces.push(&line[start..]);
-    pieces
+    if shown < end || parts.is_empty() {
+        parts.push((&row[shown - start..], false));
+    }
+    parts
 }
 
 struct Pager<'a> {
@@ -544,8 +579,6 @@ struct Pager<'a> {
     content_rows: usize,
     /// Width of the screen, used to wrap long lines
     cols: usize,
-    /// Count of blank lines that have been condensed in the current view
-    lines_squeezed: usize,
     pattern: Option<&'a str>,
     file_name: Option<&'a str>,
     next_file: Option<&'a str>,
@@ -576,7 +609,6 @@ impl<'a> Pager<'a> {
             page_end: (options.from_line.saturating_add(content_rows), 0),
             content_rows,
             cols: cols.into(),
-            lines_squeezed: 0,
             pattern: options.pattern.as_deref(),
             file_name,
             next_file,
@@ -879,7 +911,7 @@ impl<'a> Pager<'a> {
     /// Number of screen rows the line at `index` takes, or 1 if it isn't read yet.
     fn row_count(&self, index: usize) -> usize {
         line_at(&self.text, &self.cumulative_line_sizes, index)
-            .map_or(1, |line| wrap_line(line, self.cols).len())
+            .map_or(1, |line| wrap_line(line, self.cols).count())
     }
 
     /// The (line, row) position `n` screen rows before `pos`, skipping
@@ -913,11 +945,11 @@ impl<'a> Pager<'a> {
     fn draw_lines(&mut self) -> UResult<()> {
         // Clear current prompt line
         self.clear_line()?;
-        // Reset squeezed lines counter
-        self.lines_squeezed = 0;
         // Display screen rows until we've filled the screen
-        let pattern = self.pattern.filter(|p| !p.is_empty());
-        let highlighted = pattern.map(|p| self.highlight_text(p));
+        // Matches are only shown in reverse video on a terminal
+        let pattern = self
+            .pattern
+            .filter(|p| !p.is_empty() && self.stdout.is_tty());
         let mut lines_printed = 0;
         let (mut index, mut row) = (self.upper_mark, self.upper_row);
         while lines_printed < self.content_rows {
@@ -929,32 +961,41 @@ impl<'a> Pager<'a> {
             }
             // Skip line if it should be squeezed
             if row == 0 && self.should_squeeze_line(index) {
-                self.lines_squeezed += 1;
                 index += 1;
                 continue;
             }
             // Display the rows of the line that fit, with the pattern highlighted
             let line = line_at(&self.text, &self.cumulative_line_sizes, index)
                 .expect("line should be read");
-            let pieces = wrap_line(line, self.cols);
-            for mut piece in pieces.get(row..).unwrap_or_default().iter().copied() {
-                if lines_printed == self.content_rows {
-                    break;
-                }
+            // Matches are found in the whole line, as they can span rows
+            let matches: Vec<_> = pattern.map_or_else(Vec::new, |pattern| {
+                memmem::find_iter(line, pattern.as_bytes())
+                    .map(|at| at..at + pattern.len())
+                    .collect()
+            });
+            let mut pieces = wrap_line(line, self.cols);
+            // Skip the rows above the top of the screen
+            let mut start: usize = pieces.by_ref().take(row).map(<[u8]>::len).sum();
+            let mut pieces = pieces.peekable();
+            while lines_printed < self.content_rows
+                && let Some(piece) = pieces.next()
+            {
                 self.stdout.write_all(b"\r")?;
-                if let (Some(pattern), Some(highlighted)) = (pattern, &highlighted) {
-                    while let Some(at) = memmem::find(piece, pattern.as_bytes()) {
-                        self.stdout.write_text(&piece[..at])?;
-                        self.stdout.write_all(highlighted.as_bytes())?;
-                        piece = &piece[at + pattern.len()..];
+                for (part, matched) in highlight_row(piece, start, &matches) {
+                    if matched {
+                        write!(self.stdout, "{}", Attribute::Reverse)?;
+                        self.stdout.write_text(part)?;
+                        write!(self.stdout, "{}", Attribute::Reset)?;
+                    } else {
+                        self.stdout.write_text(part)?;
                     }
                 }
-                self.stdout.write_text(piece)?;
                 self.stdout.write_all(b"\n")?;
+                start += piece.len();
                 lines_printed += 1;
                 row += 1;
             }
-            if row >= pieces.len() {
+            if pieces.peek().is_none() {
                 index += 1;
                 row = 0;
             }
@@ -1000,10 +1041,7 @@ impl<'a> Pager<'a> {
                 .unwrap_or_default();
             // When the page ends inside a line, count only the rows shown
             let shown: usize = match line_at(&self.text, &self.cumulative_line_sizes, line) {
-                Some(text) if row > 0 => wrap_line(text, self.cols)[..row]
-                    .iter()
-                    .map(|piece| piece.len())
-                    .sum(),
+                Some(text) => wrap_line(text, self.cols).take(row).map(<[u8]>::len).sum(),
                 _ => 0,
             };
             let position = line_start + shown as u64;
@@ -1233,7 +1271,6 @@ mod tests {
     fn test_wrap_line() {
         fn wrap_line(line: &str, cols: usize) -> Vec<&str> {
             super::wrap_line(line.as_bytes(), cols)
-                .into_iter()
                 .map(|piece| std::str::from_utf8(piece).unwrap())
                 .collect()
         }
@@ -1253,9 +1290,29 @@ mod tests {
         assert_eq!(wrap_line("a\x08ab\x08bcd", 4), ["a\x08ab\x08bcd"]);
         // Invalid UTF-8 bytes take one column each
         assert_eq!(
-            super::wrap_line(b"ab\xffc", 2),
+            super::wrap_line(b"ab\xffc", 2).collect::<Vec<_>>(),
             [b"ab".as_slice(), b"\xffc"]
         );
+    }
+
+    #[test]
+    fn test_highlight_row() {
+        // The row "cdef" starts at byte 2 of "abcdefab"
+        let matches = [1..3, 4..5];
+        assert_eq!(
+            highlight_row(b"cdef", 2, &matches),
+            [
+                (b"c".as_slice(), true),
+                (b"d", false),
+                (b"e", true),
+                (b"f", false)
+            ]
+        );
+        assert_eq!(
+            highlight_row(b"ab", 6, &matches),
+            [(b"ab".as_slice(), false)]
+        );
+        assert_eq!(highlight_row(b"", 0, &[]), [(b"".as_slice(), false)]);
     }
 
     #[test]

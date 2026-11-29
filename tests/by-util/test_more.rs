@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore mlatin
+// spell-checker:ignore mlatin mlong
 #![cfg(all(unix, not(target_os = "redox")))]
 
 #[cfg(unix)]
@@ -337,4 +337,26 @@ fn test_long_lines_wrap_into_screen_rows() {
         "{output:?}"
     );
     assert!(!output.contains("next"), "{output:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pattern_highlighted_across_wrapped_rows() {
+    let (path, mut controller, _replica) = sized_pty_path(4, 10);
+    let (at, mut ucmd) = at_and_ucmd!();
+    // The match is cut by the edge of the screen after "fo"
+    at.write("long.txt", "12345678foo\n");
+
+    let child = ucmd
+        .set_stdin(File::open(&path).unwrap())
+        .set_stdout(File::create(&path).unwrap())
+        .controlling_terminal()
+        .args(&["-P", "foo", "long.txt"])
+        .run_no_wait();
+    let output = read_until(&mut controller, "\x1b[7mlong.txt");
+    quit_more(controller, child);
+    assert!(
+        output.contains("\r12345678\x1b[7mfo\x1b[0m\n\r\x1b[7mo\x1b[0m\n"),
+        "{output:?}"
+    );
 }
