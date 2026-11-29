@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) ugoa cmode
+// spell-checker:ignore (ToDO) ugoa cmode mkdirat
 
 use clap::builder::ValueParser;
 use clap::parser::ValuesRef;
@@ -238,14 +238,16 @@ fn create_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
 
         // Second pass: create directories from root to leaf, without a
         // stat of each one first.
-        dirs_to_create
-            .iter()
-            .rev()
-            .try_for_each(|dir| create_single_dir(dir, true, config))?;
+        for dir in dirs_to_create.into_iter().rev() {
+            if let Err(err) = create_single_dir(dir, true, config) {
+                return create_beyond_path_max(dir, path, config, err);
+            }
+        }
     }
 
     // Create the target directory
     create_single_dir(path, is_parent, config)
+        .or_else(|err| create_beyond_path_max(path, path, config, err))
 }
 
 /// Create a directory with the exact mode specified, bypassing umask.
@@ -268,8 +270,9 @@ fn create_dir_with_mode(path: &Path, _mode: u32, _shaped_umask: u32) -> std::io:
     std::fs::create_dir(path)
 }
 
-// Helper function to create a single directory with appropriate permissions
-fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
+/// Mode to pass to `mkdir(2)`, and the umask to install while calling it.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn creation_mode(is_parent: bool, config: &Config) -> (u32, u32) {
     #[cfg(unix)]
     let (mkdir_mode, shaped_umask) = {
         let umask = mode::get_umask();
@@ -293,6 +296,38 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
     #[cfg(not(unix))]
     let (mkdir_mode, shaped_umask) = (config.mode.unwrap_or(DEFAULT_PERM), 0u32);
 
+    (mkdir_mode, shaped_umask)
+}
+
+/// Install the context that `-Z` or `--context` gives to a new directory.
+#[cfg(all(feature = "selinux", any(target_os = "android", target_os = "linux")))]
+fn creation_context(
+    path: &Path,
+    mkdir_mode: u32,
+    config: &Config,
+) -> UResult<uucore::selinux::FsCreateContext> {
+    let mode = uucore::libc::S_IFDIR | mkdir_mode as uucore::libc::mode_t;
+    uucore::selinux::FsCreateContext::new(path, Some(mode), config.context)
+        .map_err(|e| USimpleError::new(1, e.to_string()))
+}
+
+fn cannot_create(path: &Path) -> String {
+    translate_text!("mkdir-error-cannot-create-directory", "path" => locale_aware_c_single_escape(path))
+}
+
+fn print_created(path: &Path) -> UResult<()> {
+    writeln!(
+        stdout(),
+        "{}",
+        translate!("mkdir-verbose-created-directory", "util_name" => "mkdir", "path" => path.quote())
+    )?;
+    Ok(())
+}
+
+// Helper function to create a single directory with appropriate permissions
+fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
+    let (mkdir_mode, shaped_umask) = creation_mode(is_parent, config);
+
     // Label the directory at creation, as GNU does; relabelling after leaves a window.
     #[cfg(all(feature = "selinux", any(target_os = "android", target_os = "linux")))]
     let _selinux_guard = if config.set_security_context && uucore::selinux::is_selinux_enabled() {
@@ -301,11 +336,7 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
         if is_parent && config.context.is_none() && path.is_dir() {
             return Ok(());
         }
-        let mode = uucore::libc::S_IFDIR | mkdir_mode as uucore::libc::mode_t;
-        match uucore::selinux::FsCreateContext::new(path, Some(mode), config.context) {
-            Ok(guard) => Some(guard),
-            Err(e) => return Err(USimpleError::new(1, e.to_string())),
-        }
+        Some(creation_context(path, mkdir_mode, config)?)
     } else {
         None
     };
@@ -313,11 +344,7 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
     match create_dir_with_mode(path, mkdir_mode, shaped_umask) {
         Ok(()) => {
             if config.verbose {
-                writeln!(
-                    stdout(),
-                    "{}",
-                    translate!("mkdir-verbose-created-directory", "util_name" => "mkdir", "path" => path.quote())
-                )?;
+                print_created(path)?;
             }
 
             // Apply SMACK context if requested
@@ -338,9 +365,7 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
         Err(e) => {
             #[cfg(unix)]
             let (path, e) = blame_dangling_parent(path, e, config);
-            Err(e.map_err_context(|| {
-                translate_text!("mkdir-error-cannot-create-directory", "path" => locale_aware_c_single_escape(path))
-            }))
+            Err(e.map_err_context(|| cannot_create(path)))
         }
     }
 }
@@ -360,11 +385,119 @@ fn blame_dangling_parent<'a>(
     match path.parent() {
         Some(parent)
             if config.recursive
-                && parent.symlink_metadata().is_ok_and(|m| m.is_symlink())
+                && (is_too_long(parent)
+                    || parent.symlink_metadata().is_ok_and(|m| m.is_symlink()))
                 && !parent.exists() =>
         {
             (parent, std::io::Error::from_raw_os_error(errno))
         }
         _ => (path, err),
     }
+}
+
+/// Whether `path` itself is rejected with `ENAMETOOLONG`.
+#[cfg(unix)]
+fn is_too_long(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|e| e.kind() == ErrorKind::InvalidFilename)
+}
+
+/// With `-p`, create `first`, which failed with `err`, and the directories
+/// below it down to `target` when `first` is too long to be passed to
+/// `mkdir(2)`: each one is created relative to its parent instead.
+#[cfg(all(unix, not(target_os = "redox")))]
+fn create_beyond_path_max(
+    first: &Path,
+    target: &Path,
+    config: &Config,
+    err: Box<dyn uucore::error::UError>,
+) -> UResult<()> {
+    use uucore::safe_traversal::{DirFd, SymlinkBehavior::Follow};
+
+    let Some(anchor) = first
+        .parent()
+        .filter(|_| config.recursive && is_too_long(first))
+    else {
+        return Err(err);
+    };
+    let anchor_len = anchor.as_os_str().len();
+    let anchor = if anchor_len == 0 {
+        Path::new(".")
+    } else {
+        anchor
+    };
+    // The policy only lists absolute names, and the kernel cannot resolve a
+    // name this long, so extend the resolved name of the anchor.
+    #[cfg(all(feature = "selinux", any(target_os = "android", target_os = "linux")))]
+    let mut policy_path = std::fs::canonicalize(anchor).unwrap_or_else(|_| anchor.to_path_buf());
+
+    let dirs: Vec<&Path> = target
+        .ancestors()
+        .take_while(|dir| dir.as_os_str().len() > anchor_len)
+        .collect();
+    let mut opened = DirFd::open_anchor(anchor);
+    for (depth, dir) in dirs.into_iter().enumerate().rev() {
+        let is_parent = depth > 0;
+        let parent = match opened {
+            Ok(parent) => parent,
+            Err(e) => {
+                let (path, e) = blame_dangling_parent(dir, e, config);
+                return Err(e.map_err_context(|| cannot_create(path)));
+            }
+        };
+        // Only a path that ends in `..` has no file name.
+        let name = dir.file_name().unwrap_or("..".as_ref());
+        let (mkdir_mode, shaped_umask) = creation_mode(is_parent, config);
+
+        #[cfg(all(feature = "selinux", any(target_os = "android", target_os = "linux")))]
+        let _selinux_guard = {
+            if name == ".." {
+                policy_path.pop();
+            } else {
+                policy_path.push(name);
+            }
+            if config.set_security_context && uucore::selinux::is_selinux_enabled() {
+                Some(creation_context(&policy_path, mkdir_mode, config)?)
+            } else {
+                None
+            }
+        };
+
+        match mode::with_umask(shaped_umask, || parent.mkdir_at(name, mkdir_mode)) {
+            Ok(()) => {
+                if config.verbose {
+                    print_created(dir)?;
+                }
+                // Label it through its parent, as the path is too long.
+                #[cfg(all(feature = "smack", target_os = "linux"))]
+                if config.set_security_context {
+                    use std::os::fd::AsFd;
+                    let path = uucore::safe_traversal::proc_fd_path(parent.as_fd()).join(name);
+                    uucore::smack::set_smack_label_and_cleanup(path, config.context, |_| {
+                        parent.unlink_at(name, true)
+                    })?;
+                }
+            }
+            Err(e)
+                if is_parent && e.kind() == ErrorKind::AlreadyExists
+                    || parent.metadata_at(name, Follow).is_ok_and(|m| m.is_dir()) => {}
+            Err(e) => return Err(e.map_err_context(|| cannot_create(dir))),
+        }
+        if !is_parent {
+            break;
+        }
+        opened = parent.open_subdir(name, Follow);
+    }
+    Ok(())
+}
+
+/// Without `mkdirat`, a path that is too long cannot be created.
+#[cfg(not(all(unix, not(target_os = "redox"))))]
+fn create_beyond_path_max(
+    _first: &Path,
+    _target: &Path,
+    _config: &Config,
+    err: Box<dyn uucore::error::UError>,
+) -> UResult<()> {
+    Err(err)
 }

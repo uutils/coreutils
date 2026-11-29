@@ -28,6 +28,10 @@ WASI does not support creating or opening FIFOs (named pipes). Tests that use `m
 
 WASI does not support Unix signals or pipe creation. Tests that rely on `SIGPIPE`, broken pipe detection, or pipe-based I/O are skipped.
 
+## WASI: no PATH_MAX fallback
+
+On Unix, `mkdir -p` creates a path longer than `PATH_MAX` one level at a time through directory descriptors. The WASI build has no such fallback, so tests for paths that long are skipped.
+
 ## WASI: no subprocess spawning
 
 WASI does not support spawning child processes. Tests that shell out to other commands or invoke a second binary are skipped.
