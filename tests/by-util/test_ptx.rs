@@ -358,12 +358,13 @@ fn test_gnu_compatibility_truncation_width() {
 
 #[test]
 fn test_unicode_padding_alignment() {
+    // The two lines are one sentence, so é is indexed beside a.
     let input = "a\né";
     new_ucmd!()
         .args(&["-w", "10"])
         .pipe_in(input)
         .succeeds()
-        .stdout_only("        a\n        é\n");
+        .stdout_only("        a/\n    a   é\n");
 }
 
 #[test]
@@ -547,4 +548,44 @@ fn test_repeated_flags_are_accepted() {
             "                                       hello world\n",
             "                               hello   world\n"
         ));
+}
+
+#[test]
+fn test_gnu_mode_joins_lines_into_a_sentence() {
+    // No sentence-ending punctuation, so both lines are one sentence.
+    let out = new_ucmd!()
+        .pipe_in("one two\nthree four\n")
+        .succeeds()
+        .stdout_str()
+        .to_owned();
+    assert!(
+        out.contains("one two three four"),
+        "lines were not joined: {out}"
+    );
+    assert!(
+        out.contains("one two three"),
+        "context stopped at the line break: {out}"
+    );
+}
+
+#[test]
+fn test_sentence_regexp_keeps_the_matched_end() {
+    let out = new_ucmd!()
+        .args(&["-S", r"\.  "])
+        .pipe_in("Hello world.  Foo bar\n")
+        .succeeds()
+        .stdout_str()
+        .to_owned();
+    assert!(
+        out.contains("Hello world."),
+        "the sentence end was dropped: {out}"
+    );
+    assert!(
+        !out.contains("Foo bar/"),
+        "the final newline was turned into a truncation mark: {out}"
+    );
+    assert!(
+        out.contains("Foo bar"),
+        "missing the second sentence: {out}"
+    );
 }
