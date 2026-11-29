@@ -1088,7 +1088,7 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
     ))]
     {
         if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
-            show_xattr_failures(None, failed);
+            show_xattr_failures(Some(to), failed);
         }
     }
     let _ = preserve_ownership(from, to);
@@ -1489,7 +1489,7 @@ fn copy_file_with_hardlinks_helper(
         ))]
         {
             if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
-                show_xattr_failures(None, failed);
+                show_xattr_failures(Some(to), failed);
             }
         }
         // Preserve ownership (uid/gid) from the source
@@ -1623,14 +1623,20 @@ fn show_xattr_failures(to: Option<&Path>, failed: Vec<(OsString, io::Error)>) {
     };
 
     for (name, err) in failed {
-        show_error!(
-            "{}",
-            translate!(
+        let message = match to {
+            Some(path) => translate!(
+                "mv-error-setting-attribute-for",
+                "name" => name.quote(),
+                "path" => path.quote(),
+                "err" => strip_errno(&err)
+            ),
+            None => translate!(
                 "mv-error-setting-attribute",
                 "name" => name.quote(),
                 "err" => strip_errno(&err)
-            )
-        );
+            ),
+        };
+        show_error!("{}", message);
     }
 }
 
