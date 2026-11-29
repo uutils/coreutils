@@ -336,10 +336,11 @@ fn is_best(previous: &[MountInfo], mi: &MountInfo) -> bool {
 fn has_uuid_like_suffix(dev_name: &str) -> bool {
     const UUID_LEN: usize = 36;
     let bytes = dev_name.as_bytes();
-    bytes.len() >= UUID_LEN
-        && bytes[bytes.len() - UUID_LEN..]
-            .iter()
-            .all(|b| b.is_ascii_hexdigit() || *b == b'-')
+    bytes
+        .len()
+        .checked_sub(UUID_LEN)
+        .and_then(|start| bytes.get(start..))
+        .is_some_and(|tail| tail.iter().all(|b| b.is_ascii_hexdigit() || *b == b'-'))
 }
 
 /// Get all currently mounted filesystems.
