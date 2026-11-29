@@ -175,8 +175,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 length > 1,
                 Some(&file.to_string_lossy()),
                 next_file_str.as_deref(),
-                &mut options,
+                &options,
             )?;
+            // The start line only applies to the first file
+            options.from_line = 0;
         }
     } else {
         let stdin = stdin();
@@ -184,7 +186,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             // stdin is not a pipe
             return Err(UUsageError::new(1, MoreError::BadUsage.to_string()));
         }
-        more(Input::from_stdin(stdin), false, None, None, &mut options)?;
+        more(Input::from_stdin(stdin), false, None, None, &options)?;
     }
 
     Ok(())
@@ -425,7 +427,7 @@ fn more(
     multiple_file: bool,
     file_name: Option<&str>,
     next_file: Option<&str>,
-    options: &mut Options,
+    options: &Options,
 ) -> UResult<()> {
     // Initialize output
     let out = setup_term()?;
@@ -436,15 +438,7 @@ fn more(
     if let Some(number) = options.lines {
         rows = number;
     }
-    let mut pager = Pager::new(
-        input,
-        rows,
-        file_name,
-        next_file,
-        options.pattern.as_deref(),
-        options,
-        out,
-    );
+    let mut pager = Pager::new(input, rows, file_name, next_file, options, out);
     // Start from the specified line
     pager.handle_from_line()?;
     // Search for pattern
@@ -458,7 +452,6 @@ fn more(
     // Reset multi-file settings after initial display
     if multiple_file {
         pager.reset_multi_file_header();
-        options.from_line = 0;
     }
     // Main event loop
     pager.process_events(options)
@@ -503,8 +496,7 @@ impl<'a> Pager<'a> {
         rows: u16,
         file_name: Option<&'a str>,
         next_file: Option<&'a str>,
-        pattern: Option<&'a str>,
-        options: &Options,
+        options: &'a Options,
         stdout: OutputType,
     ) -> Self {
         // Reserve one line for the status bar, ensuring at least one content row
@@ -516,7 +508,7 @@ impl<'a> Pager<'a> {
             upper_mark: options.from_line,
             content_rows,
             lines_squeezed: 0,
-            pattern,
+            pattern: options.pattern.as_deref(),
             file_name,
             next_file,
             eof_reached: false,
@@ -963,7 +955,6 @@ mod tests {
         options: Options,
         rows: u16,
         next_file: Option<&'static str>,
-        pattern: Option<&'static str>,
     }
 
     impl Default for TestPagerBuilder {
@@ -984,7 +975,6 @@ mod tests {
                 },
                 rows: 10,
                 next_file: None,
-                pattern: None,
             }
         }
     }
@@ -1006,13 +996,14 @@ mod tests {
             if let Some(rows) = self.options.lines {
                 self.rows = rows;
             }
+            // Leaked so the pager can borrow the options for as long as the test runs
+            let options = Box::leak(Box::new(self.options));
             Pager::new(
                 Input::from_file(tmpfile).unwrap(),
                 self.rows,
                 None,
                 self.next_file,
-                self.pattern,
-                &self.options,
+                options,
                 out,
             )
         }
@@ -1048,8 +1039,8 @@ mod tests {
             self
         }
 
-        fn pattern(mut self, pattern: &'static str) -> Self {
-            self.pattern = Some(pattern);
+        fn pattern(mut self, pattern: &str) -> Self {
+            self.options.pattern = Some(pattern.to_owned());
             self
         }
 
