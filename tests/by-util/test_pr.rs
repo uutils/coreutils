@@ -748,6 +748,44 @@ fn test_with_join_lines_option() {
 }
 
 #[test]
+fn test_column_cluster_and_char_separator_are_unpadded() {
+    // `-3Ts,` is a column count and then -T -s,. -s does not pad; -S does.
+    let input = "A\n1\n2\n3\nB\n1\n2\n3\nC\n1\n2\n3\n";
+    new_ucmd!()
+        .args(&["-3Ts,"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("A,B,C\n1,1,1\n2,2,2\n3,3,3\n");
+    new_ucmd!()
+        .args(&["-3", "-T", "-S,", "-w", "12"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("A  ,B  ,C\n1  ,1  ,1\n2  ,2  ,2\n3  ,3  ,3\n");
+}
+
+#[rstest]
+#[case::short("-h")]
+#[case::long("--header")]
+#[case::after_column_count("-1h")]
+fn test_header_value_that_looks_like_a_column_cluster(#[case] option: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input", "line\n");
+    ucmd.args(&[option, "-2nd", "input"])
+        .succeeds()
+        .stdout_contains(" -2nd ")
+        .stdout_contains_line("line");
+}
+
+#[test]
+fn test_column_cluster_with_bare_expand_tabs() {
+    new_ucmd!()
+        .arg("-1Te")
+        .pipe_in("a\tb\n")
+        .succeeds()
+        .stdout_only("a       b\n");
+}
+
+#[test]
 fn test_join_lines_keeps_column_separator() {
     // -J only stops truncation and alignment; columns are still separated
     new_ucmd!()
