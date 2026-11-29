@@ -2200,10 +2200,17 @@ fn parse_date<S: AsRef<str>>(
 
     // Normalize parser-specific compatibility forms before parsing.
     let normalized = normalize_parse_input(input_str);
-    let parse_input = normalized.as_ref();
+    let local_tz_rewritten =
+        uucore::time::rewrite_local_tz_abbreviation(normalized.as_ref(), now, |probe| {
+            parse_datetime::parse_datetime_at_date(now.clone(), probe)
+                .ok()
+                .and_then(ParsedDateTime::into_zoned)
+        });
+    let has_local_tz_abbrev = local_tz_rewritten.is_some();
+    let parse_input = local_tz_rewritten.as_deref().unwrap_or(normalized.as_ref());
 
-    // First, try to parse any timezone abbreviations
-    if let Some(zoned) = try_parse_with_abbreviation(parse_input, now) {
+    // First, try to parse any non-local trailing timezone abbreviations
+    if !has_local_tz_abbrev && let Some(zoned) = try_parse_with_abbreviation(parse_input, now) {
         if dbg_opts.debug {
             let mut err = stderr().lock();
             let _ = writeln!(
@@ -2233,7 +2240,7 @@ fn parse_date<S: AsRef<str>>(
         Ok(ParsedDateTime::InRange(date)) => {
             // parse_datetime may normalize a nonexistent wall-clock time;
             // reject that result so DST gaps are not silently accepted.
-            if is_nonexistent_local_time(input_str, parse_input, now) {
+            if !has_local_tz_abbrev && is_nonexistent_local_time(input_str, parse_input, now) {
                 return Err((
                     escape_for_error(input_str.as_bytes()),
                     parse_datetime::ParseDateTimeError::InvalidInput,
