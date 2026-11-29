@@ -358,12 +358,13 @@ fn test_gnu_compatibility_truncation_width() {
 
 #[test]
 fn test_unicode_padding_alignment() {
+    // The two lines are one sentence, so é is indexed beside a.
     let input = "a\né";
     new_ucmd!()
         .args(&["-w", "10"])
         .pipe_in(input)
         .succeeds()
-        .stdout_only("        a\n        é\n");
+        .stdout_only("        a/\n    a   é\n");
 }
 
 #[test]
@@ -579,5 +580,65 @@ fn test_whitespace_in_fields_is_output_as_space() {
         .stdout_only(concat!(
             "                                       ab cd ef\n",
             "                               ab cd   ef\n",
+        ));
+}
+
+#[test]
+fn test_gnu_mode_joins_lines_into_a_sentence() {
+    // No sentence-ending punctuation, so both lines are one sentence.
+    new_ucmd!()
+        .pipe_in("one two\nthree four\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "                       one two three   four\n",
+            "                                       one two three four\n",
+            "                             one two   three four\n",
+            "                                 one   two three four\n",
+        ));
+}
+
+#[test]
+fn test_auto_reference_uses_the_input_line_of_the_keyword() {
+    new_ucmd!()
+        .arg("-A")
+        .pipe_in("one two\nthree four\n")
+        .succeeds()
+        .stdout_only(concat!(
+            ":2                       one two three   four\n",
+            ":1                                       one two three four\n",
+            ":2                             one two   three four\n",
+            ":1                                 one   two three four\n",
+        ));
+}
+
+#[test]
+fn test_sentence_regexp_keeps_the_matched_end() {
+    new_ucmd!()
+        .args(&["-S", r"\.  "])
+        .pipe_in("Hello world.  Foo bar\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "                                       Foo bar\n",
+            "                                       Hello world.\n",
+            "                                 Foo   bar\n",
+            "                               Hello   world.\n",
+        ));
+}
+
+#[test]
+fn test_sentence_regexp_skips_empty_matches() {
+    // `\b` also matches an empty string between words; only the `.  ` match
+    // ends a sentence, and the empty matches after it must not stop splitting.
+    new_ucmd!()
+        .args(&["-S", r"\.  |\b"])
+        .pipe_in("Hello world.  Foo bar.  Baz qux\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "                                       Baz qux\n",
+            "                                       Foo bar.\n",
+            "                                       Hello world.\n",
+            "                                 Foo   bar.\n",
+            "                                 Baz   qux\n",
+            "                               Hello   world.\n",
         ));
 }

@@ -14,6 +14,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdin, stdout};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use clap::{Arg, ArgAction, Command, value_parser};
 use regex::Regex;
@@ -208,6 +209,8 @@ struct WordRef {
     position: usize,
     position_end: usize,
     char_start: usize,
+    /// Input line of the keyword, for `-A`. A sentence can span lines.
+    input_line_nr: usize,
 }
 
 fn get_config(matches: &mut clap::ArgMatches) -> UResult<Config> {
@@ -274,6 +277,21 @@ fn get_config(matches: &mut clap::ArgMatches) -> UResult<Config> {
 struct FileContent {
     lines: Vec<String>,
     chars_lines: Vec<Vec<char>>,
+    line_numbers: Vec<LineNumbers>,
+}
+
+/// Where a context starts in the input and where its newlines were, so that
+/// `-A` can report the input line of a keyword rather than the context index.
+struct LineNumbers {
+    first: usize,
+    /// Byte offsets in the context of the newlines that were turned into spaces.
+    breaks: Vec<usize>,
+}
+
+impl LineNumbers {
+    fn line_at(&self, byte: usize) -> usize {
+        self.first + self.breaks.partition_point(|&b| b < byte)
+    }
 }
 
 type FileMap = Vec<(OsString, FileContent)>;
@@ -281,10 +299,16 @@ type FileMap = Vec<(OsString, FileContent)>;
 fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
     let mut file_map: FileMap = FileMap::new();
 
-    let sentence_splitter = config
+    let user_splitter = config
         .sentence_regex
-        .as_ref()
+        .as_deref()
         .and_then(|re_str| Regex::new(re_str).ok());
+    let sentence_splitter = match &user_splitter {
+        Some(re) => Some(re),
+        // GNU mode without -r splits on sentences. -G and -r keep lines.
+        None if config.gnu_ext && !config.input_ref => Some(&*GNU_SENTENCE_END),
+        None => None,
+    };
 
     for filename in input_files {
         let mut reader: BufReader<Box<dyn Read>> = BufReader::new(if filename == "-" {
@@ -297,22 +321,36 @@ fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
         });
 
         // Attach the quoted filename context if reading the contents fails
-        let lines = read_lines(sentence_splitter.as_ref(), &mut reader)
+        let (lines, line_numbers) = read_lines(sentence_splitter, &mut reader)
             .map_err_context(|| filename.maybe_quote().to_string())?;
 
         // Indexing UTF-8 string requires walking from the beginning, which can hurts performance badly when the line is long.
         // Since we will be jumping around the line a lot, we dump the content into a Vec<char>, which can be indexed in constant time.
         // Whitespace is mapped to the space it is printed as here, once per line, rather than in every field cut from it.
         let chars_lines: Vec<Vec<char>> = lines.iter().map(|x| output_chars(x)).collect();
-        file_map.push((filename.clone(), FileContent { lines, chars_lines }));
+        file_map.push((
+            filename.clone(),
+            FileContent {
+                lines,
+                chars_lines,
+                line_numbers,
+            },
+        ));
     }
     Ok(file_map)
 }
 
+/// Punctuation, optional closing quotes, then a line end, a tab, or two
+/// spaces. This is the documented GNU default when extensions are on and
+/// `-r` is not used.
+static GNU_SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)[.?!][]"')}]*($|\t|  )[ \t\n]*"#).expect("valid sentence regexp")
+});
+
 fn read_lines(
     sentence_splitter: Option<&Regex>,
     reader: &mut dyn BufRead,
-) -> std::io::Result<Vec<String>> {
+) -> std::io::Result<(Vec<String>, Vec<LineNumbers>)> {
     // GNU ptx works on bytes, so invalid UTF-8 input must not be an error.
     // Read everything and replace invalid sequences instead of failing.
     let mut bytes = Vec::new();
@@ -320,14 +358,64 @@ fn read_lines(
     let buffer = String::from_utf8_lossy(&bytes);
 
     if let Some(re) = sentence_splitter {
-        Ok(re
-            .split(&buffer)
-            .map(|s| s.replace('\n', " ")) // ptx behavior: newlines become spaces inside sentences
-            .filter(|s| !s.is_empty()) // remove empty sentences
-            .collect())
+        Ok(split_on_sentence_end(re, &buffer))
     } else {
-        Ok(buffer.lines().map(ToOwned::to_owned).collect())
+        Ok(buffer
+            .lines()
+            .enumerate()
+            .map(|(i, line)| {
+                let numbers = LineNumbers {
+                    first: i,
+                    breaks: Vec::new(),
+                };
+                (line.to_owned(), numbers)
+            })
+            .unzip())
     }
+}
+
+/// Keep the matched sentence end with the sentence. `Regex::split` would
+/// drop it. A newline inside a sentence becomes a space; a newline that
+/// only ended the sentence does not, or the next field looks truncated.
+fn split_on_sentence_end(re: &Regex, buffer: &str) -> (Vec<String>, Vec<LineNumbers>) {
+    let mut sentences = (Vec::new(), Vec::new());
+    let mut start = 0;
+    let mut line = 0;
+    for matched in re.find_iter(buffer) {
+        // An empty match cannot end a sentence; look for the next one.
+        if matched.is_empty() {
+            continue;
+        }
+        line = push_sentence(&mut sentences, &buffer[start..matched.end()], line);
+        start = matched.end();
+    }
+    if start < buffer.len() {
+        push_sentence(&mut sentences, &buffer[start..], line);
+    }
+    sentences
+}
+
+/// Add `piece`, which starts on input line `line`, and return the line the
+/// text after it starts on.
+fn push_sentence(
+    (sentences, line_numbers): &mut (Vec<String>, Vec<LineNumbers>),
+    piece: &str,
+    line: usize,
+) -> usize {
+    let breaks: Vec<usize> = piece.match_indices('\n').map(|(i, _)| i).collect();
+    let next_line = line + breaks.len();
+    let trimmed = piece.strip_suffix('\n').unwrap_or(piece);
+    let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+    let sentence = trimmed.replace('\n', " ");
+    let sentence = sentence.trim_end_matches([' ', '\t', '\r']);
+    if !sentence.is_empty() {
+        sentences.push(sentence.to_owned());
+        line_numbers.push(LineNumbers {
+            first: line,
+            breaks,
+        });
+    }
+    next_line
 }
 
 /// Go through every lines in the input files and record each match occurrence as a `WordRef`.
@@ -340,9 +428,10 @@ fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> 
     };
 
     let mut word_set: BTreeSet<WordRef> = BTreeSet::new();
-    for (file_index, (_, lines)) in file_map.iter().enumerate() {
-        let mut count: usize = 0;
-        for line in &lines.lines {
+    for (file_index, (_, content)) in file_map.iter().enumerate() {
+        for (count, (line, line_numbers)) in
+            content.lines.iter().zip(&content.line_numbers).enumerate()
+        {
             // if -r, exclude reference from word set
             let (ref_beg, ref_end) = match ref_reg.find(line) {
                 Some(x) => (x.start(), x.end()),
@@ -392,9 +481,9 @@ fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> 
                     position: beg,
                     position_end: end,
                     char_start,
+                    input_line_nr: line_numbers.line_at(beg),
                 });
             }
-            count += 1;
         }
     }
     word_set
@@ -409,9 +498,9 @@ fn get_reference(
 ) -> String {
     if config.auto_ref {
         if filename == "-" {
-            format!(":{}", word_ref.local_line_nr + 1)
+            format!(":{}", word_ref.input_line_nr + 1)
         } else {
-            format!("{}:{}", filename.maybe_quote(), word_ref.local_line_nr + 1)
+            format!("{}:{}", filename.maybe_quote(), word_ref.input_line_nr + 1)
         }
     } else if config.input_ref {
         let (beg, end) = match context_reg.find(line) {
@@ -856,7 +945,9 @@ fn write_traditional_output(
 
     for word_ref in words {
         let (filename, file_map_value) = &file_map[word_ref.file_index];
-        let FileContent { lines, chars_lines } = file_map_value;
+        let FileContent {
+            lines, chars_lines, ..
+        } = file_map_value;
         let reference = get_reference(
             config,
             word_ref,
@@ -903,10 +994,10 @@ fn get_auto_max_reference_len(words: &BTreeSet<WordRef>, file_map: &FileMap) -> 
     let line_num = words
         .iter()
         .map(|w| {
-            if w.local_line_nr == 0 {
+            if w.input_line_nr == 0 {
                 1
             } else {
-                (w.local_line_nr as f64).log10() as usize + 1
+                (w.input_line_nr as f64).log10() as usize + 1
             }
         })
         .max()
