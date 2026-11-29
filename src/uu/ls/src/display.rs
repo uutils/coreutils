@@ -48,6 +48,7 @@ use uucore::{
     format::human::human_readable,
     fs::display_permissions,
     fsext::metadata_get_time,
+    i18n::decimal::locale_grouping_separator,
     line_ending::LineEnding,
     os_str_as_bytes_lossy, os_string_from_vec,
     quoting_style::{QuotingStyle, locale_aware_escape_dir_name, locale_aware_escape_name},
@@ -260,7 +261,7 @@ fn display_dir_entry_size(
             SizeOrDeviceId::Device(major, minor) => {
                 (major.len() + minor.len() + 2usize, major.len(), minor.len())
             }
-            SizeOrDeviceId::Size(size) => (size.len(), 0usize, 0usize),
+            SizeOrDeviceId::Size(size) => (size.chars().count(), 0usize, 0usize),
         };
         #[cfg(unix)]
         let nlink_len = digits(md.nlink());
@@ -697,7 +698,24 @@ fn display_len_or_rdev(metadata: &Metadata, config: &Config) -> SizeOrDeviceId {
 }
 
 pub fn display_size(size: u64, config: &Config) -> String {
+    if config.digit_grouping {
+        return group_digits(size);
+    }
     human_readable(size, config.size_format)
+}
+
+/// Add the locale grouping requested by a leading apostrophe in `--block-size`.
+fn group_digits(size: u64) -> String {
+    let digits = size.to_string();
+    let separator = locale_grouping_separator();
+    let mut grouped = String::with_capacity(digits.len() * 2);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push_str(separator);
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 /// Takes a [`PathData`] struct and returns a cell with a name ready for displaying.
@@ -1017,7 +1035,11 @@ fn display_item_long(
         match display_len_or_rdev(md, config) {
             SizeOrDeviceId::Size(size) => {
                 state.display_buf.push(b' ');
-                state.display_buf.extend_pad_left(&size, padding.size);
+                let width = size.chars().count();
+                state
+                    .display_buf
+                    .extend(iter::repeat_n(b' ', padding.size.saturating_sub(width)));
+                state.display_buf.extend(size.as_bytes());
             }
             SizeOrDeviceId::Device(major, minor) => {
                 state.display_buf.push(b' ');
@@ -1350,7 +1372,9 @@ fn calculate_padding_collection(
         if config.alloc_size
             && let Some(md) = item.metadata()
         {
-            let block_size_len = display_size(get_block_size(md, config), config).len();
+            let block_size_len = display_size(get_block_size(md, config), config)
+                .chars()
+                .count();
             padding_collections.block_size = block_size_len.max(padding_collections.block_size);
         }
 

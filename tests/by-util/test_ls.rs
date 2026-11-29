@@ -6762,6 +6762,36 @@ fn test_ls_invalid_block_size() {
         .stderr_is("ls: invalid --block-size argument '0'\n");
 }
 
+#[test]
+fn test_ls_block_size_locale_grouping() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("big", &"x".repeat(123_456));
+    ts.fixtures.write("small", "abc");
+
+    let out = ts
+        .ucmd()
+        .arg("-l")
+        .arg("--block-size='1")
+        .env("LC_ALL", "fr_FR.UTF-8")
+        .succeeds()
+        .stdout_move_str();
+    assert!(out.contains(" 123\u{202f}456 "), "{out}");
+    assert!(out.contains("       3 "), "{out}");
+
+    ts.ucmd()
+        .arg("-l")
+        .arg("--block-size='1")
+        .arg("big")
+        .env("LC_ALL", "C")
+        .succeeds()
+        .stdout_contains(" 123456 ");
+
+    new_ucmd!()
+        .arg("--block-size='")
+        .fails_with_code(2)
+        .stderr_contains("invalid --block-size argument");
+}
+
 #[cfg(all(unix, feature = "dd"))]
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
