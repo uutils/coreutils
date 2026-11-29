@@ -125,8 +125,9 @@ fn du_summarize_balanced_tree(
 }
 
 /// Benchmark du --dedupe-reflinks on wide tree.
-/// Measures FIEMAP per-file overhead (files in `fs_tree` are not reflinked,
-/// so this is the worst-case syscall cost with zero dedup payoff).
+/// Measures the per-file open and identity check added by the flag. Files in
+/// `fs_tree` are empty, so FIEMAP itself is skipped here; see
+/// `du_dedupe_reflink_clones` for the extent query cost.
 #[cfg(target_os = "linux")]
 #[divan::bench(args = [(5000, 500)])]
 fn du_dedupe_reflinks_wide_tree(bencher: Bencher, (total_files, total_dirs): (usize, usize)) {

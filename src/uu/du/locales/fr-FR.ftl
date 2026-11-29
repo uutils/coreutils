@@ -71,6 +71,7 @@ du-error-invalid-suffix = suffixe invalide dans l'argument --{ $option } { $valu
 du-error-invalid-argument = argument --{ $option } invalide { $value }
 du-error-argument-too-large = argument --{ $option } { $value } trop grand
 du-error-hyphen-file-name-not-allowed = le nom de fichier '-' n'est pas autorisé lors de la lecture de l'entrée standard
+du-error-dedupe-reflinks-not-supported = --dedupe-reflinks n'est pris en charge que sous Linux
 
 # Messages verbeux/de statut
 du-verbose-ignored = { $path } ignoré
