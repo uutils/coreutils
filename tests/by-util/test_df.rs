@@ -147,17 +147,14 @@ fn test_df_follows_symlinks() {
         .succeeds()
         .stdout_str_lossy();
 
-    // Symlinked names that end in a UUID, such as /dev/disk/by-uuid/<uuid>,
-    // are replaced by their target. Others, such as /dev/mapper/<vg>-<lv>,
-    // are kept.
+    // /dev/disk/by-uuid/<uuid> names are replaced by their target. Others,
+    // such as /dev/mapper/<vg>-<lv>, are kept.
     let filesystems = output.lines().skip(1).collect::<Vec<&str>>();
-    assert!(filesystems.iter().all(|&x| {
-        let uuid_like = x
-            .as_bytes()
-            .last_chunk::<36>()
-            .is_some_and(|tail| tail.iter().all(|b| b.is_ascii_hexdigit() || *b == b'-'));
-        !(uuid_like && std::path::Path::new(x).is_symlink())
-    }));
+    assert!(
+        filesystems
+            .iter()
+            .all(|x| !x.starts_with("/dev/disk/by-uuid/"))
+    );
 }
 
 #[test]
