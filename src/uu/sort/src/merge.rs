@@ -516,7 +516,7 @@ impl WriteableTmpFile for WriteablePlainTmpFile {
 
     fn create((file, path): (File, TmpPath), _: Option<&str>) -> UResult<Self> {
         Ok(Self {
-            file: BufWriter::new(file),
+            file: BufWriter::with_capacity(64 * 1024, file),
             path,
         })
     }
