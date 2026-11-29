@@ -2438,8 +2438,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         });
     }
 
-    if !(settings.merge || settings.check) {
-        check_inputs(&files)?;
+    // Creating the output first could make a missing merge input appear to exist.
+    if !settings.check {
+        check_inputs(&files, settings.merge)?;
     }
 
     let output = Output::new(matches.get_one::<OsString>(options::OUTPUT))?;
@@ -3352,17 +3353,17 @@ fn print_sorted<'a, T: Iterator<Item = &'a Line<'a>>>(
     Ok(())
 }
 
-/// Check that all inputs are readable before sorting starts, like GNU sort's
-/// `check_inputs`. The inputs are probed with `access(2)` rather than opened:
+/// Check named inputs before creating the output, like GNU sort's
+/// `check_inputs`. Where available, probe with `access(2)` rather than opening:
 /// opening a FIFO here would block until a writer appears and lose data on the
 /// reopen, and keeping every input open would be bounded by `RLIMIT_NOFILE`.
-fn check_inputs(files: &[OsString]) -> UResult<()> {
+fn check_inputs(files: &[OsString], merge: bool) -> UResult<()> {
     for file in files {
         if file == STDIN_FILE {
             continue;
         }
         let path = Path::new(file);
-        check_readable(path).map_err(|error| SortError::ReadFailed {
+        check_readable(path, merge).map_err(|error| SortError::ReadFailed {
             path: path.to_owned(),
             error,
         })?;
@@ -3371,16 +3372,20 @@ fn check_inputs(files: &[OsString]) -> UResult<()> {
 }
 
 #[cfg(all(unix, not(target_os = "redox")))]
-fn check_readable(path: &Path) -> std::io::Result<()> {
+fn check_readable(path: &Path, _merge: bool) -> std::io::Result<()> {
     use rustix::fs::{Access, access};
 
     access(path, Access::READ_OK).map_err(|e| std::io::Error::from_raw_os_error(e.raw_os_error()))
 }
 
 #[cfg(any(not(unix), target_os = "redox"))]
-fn check_readable(path: &Path) -> std::io::Result<()> {
-    // No `rustix::fs::access` here, so open the file and close it right away.
-    File::open(path)?;
+fn check_readable(path: &Path, merge: bool) -> std::io::Result<()> {
+    if merge {
+        // Check existence without opening a stream twice. The merge opens it for reading.
+        path.metadata()?;
+    } else {
+        File::open(path)?;
+    }
     Ok(())
 }
 

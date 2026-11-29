@@ -2388,6 +2388,18 @@ fn test_output_is_input() {
     assert_eq!(at.read("file"), input);
 }
 
+#[test]
+fn test_merge_missing_input_is_output() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("today", "TX-1042\n");
+
+    ucmd.args(&["-mu", "-o", "ledger", "ledger", "today"])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("cannot read: ledger");
+    assert!(!at.file_exists("ledger"));
+}
+
 #[rstest]
 #[case::newline('\n', &[])]
 #[case::newline_unique('\n', &["-u"])]
