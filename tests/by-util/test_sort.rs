@@ -148,6 +148,11 @@ fn test_invalid_buffer_size() {
         .stderr_only("sort: invalid --buffer-size argument '+K'\n");
 
     new_ucmd!()
+        .arg("--buffer-size=++5")
+        .fails_with_code(2)
+        .stderr_only("sort: invalid --buffer-size argument '++5'\n");
+
+    new_ucmd!()
         .arg("-S")
         .arg("100f")
         .fails_with_code(2)
