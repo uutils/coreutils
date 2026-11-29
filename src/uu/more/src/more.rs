@@ -4,9 +4,11 @@
 // file that was distributed with this source code.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::File,
-    io::{BufRead, BufReader, IsTerminal as _, Stdin, Stdout, Write, stdin, stdout},
+    io::{
+        BufRead, BufReader, IsTerminal as _, Seek, SeekFrom, Stdin, Stdout, Write, stdin, stdout,
+    },
     panic::set_hook,
     path::{Path, PathBuf},
     time::Duration,
@@ -29,14 +31,14 @@ use uucore::{display::Quotable, show};
 use uucore::translate;
 
 #[derive(Debug)]
-enum MoreError {
+enum MoreError<'a> {
     IsDirectory(PathBuf),
     CannotOpen(PathBuf, std::io::Error),
-    CannotRead(PathBuf, std::io::Error),
+    CannotRead(Option<&'a OsStr>, std::io::Error),
     BadUsage,
 }
 
-impl std::fmt::Display for MoreError {
+impl std::fmt::Display for MoreError<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::IsDirectory(path) => {
@@ -61,15 +63,21 @@ impl std::fmt::Display for MoreError {
                 )
             }
             Self::CannotRead(path, error) => {
-                write!(
-                    f,
-                    "{}",
+                let error = strip_errno(error);
+                let message = if let Some(path) = path {
                     translate!(
-                    "more-error-cannot-read",
-                    "path" => path.maybe_quote(),
-                    "error" => strip_errno(error)
+                        "more-error-cannot-read",
+                        "path" => path.maybe_quote(),
+                        "error" => error
                     )
-                )
+                } else {
+                    translate!(
+                        "more-error-cannot-read",
+                        "path" => "standard input",
+                        "error" => error
+                    )
+                };
+                write!(f, "{message}")
             }
             Self::BadUsage => {
                 write!(f, "{}", translate!("more-error-bad-usage"))
@@ -78,7 +86,7 @@ impl std::fmt::Display for MoreError {
     }
 }
 
-impl std::error::Error for MoreError {}
+impl std::error::Error for MoreError<'_> {}
 
 const BELL: char = '\x07'; // Printing this character will ring the bell
 
@@ -232,11 +240,7 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
         if let Some(e) = copy_until_read_error(&mut stdin.lock(), &mut out)? {
             show!(USimpleError::new(
                 0,
-                translate!(
-                    "more-error-cannot-read",
-                    "path" => "standard input",
-                    "error" => strip_errno(&e)
-                )
+                MoreError::CannotRead(None, e).to_string()
             ));
         }
         from_line = 0;
@@ -263,7 +267,7 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
         if let Some(e) = read_error {
             show!(USimpleError::new(
                 0,
-                MoreError::CannotRead(file_os.into(), e).to_string()
+                MoreError::CannotRead(Some(file_os), e).to_string()
             ));
         }
         from_line = 0;
@@ -293,10 +297,11 @@ fn copy_until_read_error(
 
 /// Skip `from_line` lines, then up to the first line containing `pattern`.
 ///
-/// Returns the lines read past that point, to be written before the rest of
-/// `reader`. When no line matches, nothing more is skipped.
+/// Returns the matching line, to be written before the rest of `reader`.
+/// When no line matches, `reader` goes back to where the search started if
+/// it can seek, so only one line is held in memory at a time.
 fn skip_to_start(
-    reader: &mut impl BufRead,
+    reader: &mut (impl BufRead + Seek),
     from_line: usize,
     pattern: Option<&str>,
 ) -> std::io::Result<Vec<u8>> {
@@ -310,14 +315,17 @@ fn skip_to_start(
     let Some(pattern) = pattern else {
         return Ok(Vec::new());
     };
-    let mut scanned = Vec::new();
+    let search_start = reader.stream_position().ok();
     loop {
-        let line_start = scanned.len();
-        if reader.read_until(b'\n', &mut scanned)? == 0 {
-            return Ok(scanned);
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            if let Some(position) = search_start {
+                reader.seek(SeekFrom::Start(position))?;
+            }
+            return Ok(Vec::new());
         }
-        if String::from_utf8_lossy(&scanned[line_start..]).contains(pattern) {
-            return Ok(scanned.split_off(line_start));
+        if String::from_utf8_lossy(&line).contains(pattern) {
+            return Ok(line);
         }
     }
 }

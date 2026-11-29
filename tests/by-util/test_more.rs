@@ -360,6 +360,22 @@ fn test_pipe_output_pattern_fifo() {
 
 #[test]
 #[cfg(unix)]
+fn test_pipe_output_pattern_fifo_not_found() {
+    // A FIFO can't be read again, so nothing is kept to show when no line matches
+    let (path, _controller, _replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkfifo("fifo");
+    let fifo = at.plus("fifo");
+    let writer = std::thread::spawn(move || std::fs::write(fifo, "x\ny\nz\n").unwrap());
+    ucmd.set_stdin(File::open(&path).unwrap())
+        .args(&["-P", "none", "fifo"])
+        .succeeds()
+        .no_output();
+    writer.join().unwrap();
+}
+
+#[test]
+#[cfg(unix)]
 fn test_pipe_output_piped_stdin_is_first_input() {
     // stdin is the first input, so the file is shown from its first line
     let (at, mut ucmd) = at_and_ucmd!();
