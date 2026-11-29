@@ -392,6 +392,21 @@ fn test_class_in_set2_other_error(#[case] args: &[&str], #[case] err: &str) {
         .stderr_contains(err);
 }
 
+/// Complementing a class and then giving set2 more than one character is
+/// reported before a misaligned [:upper:]/[:lower:] in that same set2.
+#[test]
+fn test_complement_overlong_set2_before_misaligned_class() {
+    let set2 = format!("{}[:lower:]", "x".repeat(230));
+    new_ucmd!()
+        .args(&["-c", "[:upper:]", &set2])
+        .pipe_in("")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(
+            "when translating with complemented character classes,\nstring2 must map all characters in the domain to one",
+        );
+}
+
 #[test]
 fn test_delete_and_squeeze_one_set() {
     new_ucmd!()

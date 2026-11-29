@@ -420,6 +420,29 @@ impl Sequence {
             })
             .collect();
 
+        let set2_runs: Vec<(u8, usize)> = Self::runs(&set2).collect();
+        let set2_len = Self::runs_len(&set2_runs);
+
+        // Calculate the set of unique characters in set2
+        let set2_uniques = Self::unique_chars(&set2_runs);
+
+        let set1_has_class = set1.iter().any(|x| matches!(x, Self::Class(_)));
+        // If the complement flag is used in translate mode, only one unique
+        // character may appear in set2. Validate this with the set of uniques
+        // in set2 that we just generated.
+        // Also, set2 must not overgrow set1, otherwise the mapping can't be 1:1.
+        // GNU reports this before a misaligned [:upper:]/[:lower:], when both apply.
+        if set1_has_class
+            && translating
+            && complement_flag
+            && (set2_uniques.len() > 1 || set2_len > set1_len)
+        {
+            return Err(SequenceError::whole_set(
+                BadSequence::ComplementMoreThanOneUniqueInSet2,
+                2,
+            ));
+        }
+
         // For every upper/lower in set2, there must be an upper/lower in set1 at the same position. The position is calculated by expanding everything before the upper/lower in both sets
         // This only applies when translating. With `-d -s`, set2 is only the set to squeeze.
         if translating {
@@ -451,28 +474,6 @@ impl Sequence {
                     }
                 }
             }
-        }
-
-        let set2_runs: Vec<(u8, usize)> = Self::runs(&set2).collect();
-        let set2_len = Self::runs_len(&set2_runs);
-
-        // Calculate the set of unique characters in set2
-        let set2_uniques = Self::unique_chars(&set2_runs);
-
-        let set1_has_class = set1.iter().any(|x| matches!(x, Self::Class(_)));
-        // If the complement flag is used in translate mode, only one unique
-        // character may appear in set2. Validate this with the set of uniques
-        // in set2 that we just generated.
-        // Also, set2 must not overgrow set1, otherwise the mapping can't be 1:1.
-        if set1_has_class
-            && translating
-            && complement_flag
-            && (set2_uniques.len() > 1 || set2_len > set1_len)
-        {
-            return Err(SequenceError::whole_set(
-                BadSequence::ComplementMoreThanOneUniqueInSet2,
-                2,
-            ));
         }
 
         if set2_len < set1_len {
