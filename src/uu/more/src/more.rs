@@ -87,7 +87,7 @@ pub mod options {
     pub const PLAIN: &str = "plain";
     pub const LINES: &str = "lines";
     // PATTERN and FROM_LINE are uutils-only long flags hidden from --help;
-    // they exist as expansion targets for the GNU `+/pattern` and `+number` extra args.
+    // they exist as expansion targets for the `+/pattern` and `+number` extra args.
     pub const PATTERN: &str = "pattern";
     pub const FROM_LINE: &str = "from-line";
     pub const FILES: &str = "files";
