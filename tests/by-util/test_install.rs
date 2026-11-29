@@ -71,6 +71,78 @@ fn test_install_twice_dir() {
     assert!(at.dir_exists(dir));
 }
 
+#[cfg(not(target_os = "redox"))]
+#[test]
+fn test_install_dir_beyond_path_max() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let depth = 3000;
+    let mut path = std::path::PathBuf::from(".");
+    for _ in 0..depth {
+        path.push("a");
+    }
+
+    scene.ucmd().arg("-d").arg(&path).succeeds();
+    scene.ucmd().arg("-d").arg(&path).succeeds();
+
+    let start = std::ffi::CString::new(at.subdir.as_os_str().as_bytes()).unwrap();
+    let mut fd = unsafe { libc::open(start.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+    assert!(fd >= 0, "opening the fixture directory failed");
+    let name = std::ffi::CString::new("a").unwrap();
+    for level in 1..=depth {
+        let next = unsafe { libc::openat(fd, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+        unsafe { libc::close(fd) };
+        assert!(next >= 0, "missing directory at level {level}");
+        fd = next;
+    }
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::fstat(fd, &mut stat) };
+    unsafe { libc::close(fd) };
+    assert_eq!(rc, 0);
+    // The final directory is chmod'd to the default mode, not left at the umask.
+    assert_eq!(stat.st_mode as u32 & 0o777, 0o755);
+
+    let mut mode_path = std::path::PathBuf::from(".");
+    for _ in 0..600 {
+        mode_path.push("b");
+    }
+    scene
+        .ucmd()
+        .args(&["-d", "-m", "700"])
+        .arg(&mode_path)
+        .succeeds();
+    assert_eq!(mode_of_chain(&at.subdir, "b", 600) & 0o777, 0o700);
+
+    let long_name = "c".repeat(8 * 1024);
+    scene
+        .ucmd()
+        .args(&["-d", &long_name])
+        .fails()
+        .stderr_contains("File name too long");
+}
+
+#[cfg(not(target_os = "redox"))]
+fn mode_of_chain(root: &std::path::Path, name: &str, depth: u32) -> u32 {
+    use std::os::unix::ffi::OsStrExt;
+
+    let start = std::ffi::CString::new(root.as_os_str().as_bytes()).unwrap();
+    let mut fd = unsafe { libc::open(start.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+    let component = std::ffi::CString::new(name).unwrap();
+    for _ in 0..depth {
+        let next =
+            unsafe { libc::openat(fd, component.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+        unsafe { libc::close(fd) };
+        assert!(next >= 0);
+        fd = next;
+    }
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    unsafe { libc::fstat(fd, &mut stat) };
+    unsafe { libc::close(fd) };
+    stat.st_mode as u32
+}
+
 #[test]
 fn test_install_failing_not_dir() {
     let (at, mut ucmd) = at_and_ucmd!();
