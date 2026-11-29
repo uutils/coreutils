@@ -5,9 +5,8 @@
 
 // spell-checker:ignore prefixcat rsplit testcat atexit profraw Cprofile
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{Write, stderr};
-use std::path::PathBuf;
 use std::process::{self, ExitCode};
 
 use uucore::Args;
@@ -95,35 +94,6 @@ fn get_canonical_util_name(util_name: &str) -> &str {
 
         // Default case - return the util name as is
         _ => util_name,
-    }
-}
-
-/// Gets the binary path from command line arguments
-#[cfg(not(target_os = "linux"))]
-pub fn binary_path(argv0: OsString) -> PathBuf {
-    PathBuf::from(argv0)
-    // no fallback for empty args. current_exe() (/proc/self/exe) is valid only for hardlinks
-}
-/// Pick the path used to identify the utility.
-/// The kernel path (`AT_EXECFN`) is kept only when it plausibly matches argv0,
-/// e.g. after a PATH lookup; otherwise argv0 is trusted as-is.
-#[cfg(target_os = "linux")] // Android has no AppArmor
-pub fn binary_path(argv0: OsString) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
-    let execfn = rustix::param::linux_execfn();
-    let execfn_bytes = execfn.to_bytes();
-    let exec_path = Path::new(OsStr::from_bytes(execfn_bytes));
-    // When the names match, keep the kernel path: argv0 may lack the directory after PATH lookup.
-    if execfn_bytes.rsplit(|&b| b == b'/').next() == argv0.as_bytes().rsplit(|&b| b == b'/').next()
-    {
-        exec_path.into()
-    } else {
-        // Deliberately trust argv0 here: the former protection (shebang sniffing)
-        // was broken. Consequence: `env -a false /usr/bin/true` dispatches as
-        // `false` until the guard is restored via /proc/self/exe, making a
-        // hard-linked `true` behave like the individual `true` binary (#15785).
-        argv0.into()
     }
 }
 
