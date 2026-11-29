@@ -289,7 +289,7 @@ fn test_exits_when_terminal_closes() {
     let pid = Pid::from_raw(child.id().try_into().unwrap()).unwrap();
     let Ok(result) = child.wait() else {
         // Timed out: the waiting thread still owns the child, so kill it by pid
-        let _ = kill_process(pid, Signal::KILL);
+        kill_process(pid, Signal::KILL).ok();
         panic!("more did not exit when its terminal closed");
     };
     result.signal_name_is("HUP");
