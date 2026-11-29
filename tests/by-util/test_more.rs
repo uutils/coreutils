@@ -6,6 +6,8 @@
 #![cfg(all(unix, not(target_os = "redox")))]
 
 #[cfg(unix)]
+use rustix::process::{Pid, Signal, kill_process};
+#[cfg(unix)]
 use std::fs::File;
 #[cfg(unix)]
 use std::fs::{Permissions, set_permissions};
@@ -284,11 +286,11 @@ fn test_exits_when_terminal_closes() {
     assert!(output.contains("line1"));
     // Closing the controller hangs up the terminal
     drop(controller);
-    let pid = nix::unistd::Pid::from_raw(child.id().try_into().unwrap());
+    let pid = Pid::from_raw(child.id().try_into().unwrap()).unwrap();
     let result = child.wait();
     if result.is_err() {
-        // Timed out: the child isn't reaped, so the pid is still its own
-        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        // Timed out: the waiting thread still owns the child, so kill it by pid
+        let _ = kill_process(pid, Signal::KILL);
     }
     result.unwrap().signal_name_is("HUP");
 }
