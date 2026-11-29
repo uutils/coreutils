@@ -101,6 +101,7 @@ cp-error-invalid-attribute = invalid attribute { $value }
 cp-error-failed-to-create-whole-tree = failed to create whole tree
 cp-error-failed-to-create-directory = Failed to create directory: { $error }
 cp-error-setting-attributes = setting attributes for { $path }
+cp-error-setting-attribute = setting attribute { $name } for { $path }
 cp-error-write = write error
 
 # Debug enum strings
