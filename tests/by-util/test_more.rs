@@ -307,10 +307,11 @@ fn test_non_utf8_content() {
     child.delay(200);
     let mut output = vec![0u8; 1024];
     let n = controller.read(&mut output).unwrap();
-    let output = String::from_utf8_lossy(&output[..n]).to_string();
-    let replaced = format!("\rabc{}\n", char::REPLACEMENT_CHARACTER);
-    assert!(output.contains(&replaced), "{output:?}");
-    assert!(output.contains("\rok line\n"), "{output:?}");
-    assert!(!output.contains("valid UTF-8"), "{output:?}");
+    let output = &output[..n];
     quit_more(&mut controller, child);
+    // The invalid byte is written as it is
+    let contains = |needle: &[u8]| output.windows(needle.len()).any(|w| w == needle);
+    assert!(contains(b"\rabc\xff\n"), "{output:?}");
+    assert!(contains(b"\rok line\n"), "{output:?}");
+    assert!(!contains(b"valid UTF-8"), "{output:?}");
 }
