@@ -855,7 +855,14 @@ fn parse_date(ref_zoned: ZonedDateTime, s: &str) -> Result<FileTime, TouchError>
         return Ok(FileTime::from_unix_time(*ts, 0));
     }
 
-    if let Ok(parsed) = parse_datetime::parse_datetime_at_date(ref_zoned, s)
+    let rewritten = uucore::time::rewrite_local_tz_abbreviation(s, &ref_zoned, |probe| {
+        parse_datetime::parse_datetime_at_date(ref_zoned.clone(), probe)
+            .ok()
+            .and_then(parse_datetime::ParsedDateTime::into_zoned)
+    });
+    let date_str = rewritten.as_deref().unwrap_or(s);
+
+    if let Ok(parsed) = parse_datetime::parse_datetime_at_date(ref_zoned, date_str)
         && let Some(zoned) = parsed.into_zoned()
     {
         return Ok(timestamp_to_filetime(zoned.timestamp()));

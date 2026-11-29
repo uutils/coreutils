@@ -34,6 +34,7 @@ uucore = { workspace = true, features = [
   "i18n-datetime",
   "parser",
   "quoting-style",
+  "time",
 ] }
 
 [target.'cfg(unix)'.dependencies]
