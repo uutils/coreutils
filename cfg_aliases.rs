@@ -4,13 +4,5 @@
 // file that was distributed with this source code.
 
 pub fn register() {
-    cfg_aliases::cfg_aliases! {
-        bsd: { any(
-            target_vendor = "apple",
-            target_os = "freebsd",
-            target_os = "dragonfly",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        ) },
-    }
+    uucore_cfg_aliases::register();
 }

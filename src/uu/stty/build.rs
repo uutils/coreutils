@@ -3,9 +3,6 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-#[path = "../../../cfg_aliases.rs"]
-mod cfg_aliases;
-
 fn main() {
-    cfg_aliases::register();
+    uucore_cfg_aliases::register();
 }
