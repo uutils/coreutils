@@ -1837,6 +1837,98 @@ fn test_directory_input_file() {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_directory_input_file_error_before_count() {
+    // Repro for #16992: on read error, the error message must be printed
+    // before the byte count of the split in progress.
+    for pattern in ["1", "/^a/"] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkdir("test_directory");
+
+        ucmd.stderr_to_stdout()
+            .args(&["test_directory", pattern])
+            .fails_with_code(1)
+            .stdout_is("csplit: read error: Is a directory\n0\n");
+
+        assert!(!at.file_exists("xx00"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn test_directory_input_file_skip_pattern() {
+    // Skip patterns (`%REGEXP%`) do not create a split, so no byte count is printed.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("test_directory");
+
+    ucmd.stderr_to_stdout()
+        .args(&["test_directory", "%^a%"])
+        .fails_with_code(1)
+        .stdout_is("csplit: read error: Is a directory\n");
+
+    assert!(!at.file_exists("xx00"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_directory_input_file_keep_files() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("test_directory");
+
+    ucmd.stderr_to_stdout()
+        .args(&["-k", "test_directory", "1"])
+        .fails_with_code(1)
+        .stdout_is("csplit: read error: Is a directory\n0\n");
+
+    assert!(at.file_exists("xx00"));
+    assert_eq!(at.read("xx00"), "");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_directory_input_file_silent() {
+    for flag in ["-s", "--silent", "-q", "--quiet"] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkdir("test_directory");
+
+        ucmd.stderr_to_stdout()
+            .args(&[flag, "test_directory", "1"])
+            .fails_with_code(1)
+            .stdout_is("csplit: read error: Is a directory\n");
+
+        assert!(!at.file_exists("xx00"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn test_directory_input_file_elide_empty() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("test_directory");
+
+    ucmd.stderr_to_stdout()
+        .args(&["-z", "-k", "test_directory", "1"])
+        .fails_with_code(1)
+        .stdout_is("csplit: read error: Is a directory\n");
+
+    assert!(!at.file_exists("xx00"));
+}
+
+#[test]
+fn test_match_not_found_count_before_error() {
+    // Unlike read errors, a pattern miss finishes the split at EOF first and
+    // reports the error afterwards.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.stderr_to_stdout()
+        .args(&["-", "/^zzz/"])
+        .pipe_in("a\nb\n")
+        .fails_with_code(1)
+        .stdout_is("4\ncsplit: '/^zzz/': match not found\n");
+
+    assert!(!at.file_exists("xx00"));
+}
+
+#[test]
 fn test_stdin_no_trailing_newline() {
     new_ucmd!()
         .args(&["-", "2"])
