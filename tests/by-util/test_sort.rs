@@ -230,6 +230,16 @@ fn test_legacy_plus_as_output_file() {
 }
 
 #[test]
+fn test_legacy_plus_key_after_option_value() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input.txt", "a 2\nb 1\n");
+    ucmd.args(&["-o", "out", "+1", "input.txt"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("out"), "b 1\na 2\n");
+}
+
+#[test]
 fn test_ext_sort_stable() {
     new_ucmd!()
         .arg("-n")
