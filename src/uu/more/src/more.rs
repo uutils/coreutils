@@ -6,9 +6,7 @@
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    io::{
-        BufRead, BufReader, IsTerminal as _, Seek, SeekFrom, Stdin, Stdout, Write, stdin, stdout,
-    },
+    io::{BufRead, BufReader, IsTerminal as _, Stdin, Stdout, Write, stdin, stdout},
     panic::set_hook,
     path::{Path, PathBuf},
     time::Duration,
@@ -169,7 +167,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .map(Iterator::collect)
         .unwrap_or_default();
     if !stdout().is_terminal() {
-        return copy_to_stdout(&files, &options);
+        return copy_to_stdout(&files);
     }
     if files.is_empty() {
         let stdin = stdin();
@@ -226,24 +224,20 @@ fn open_file(file_os: &OsString) -> Option<File> {
 /// Write the input to stdout unpaged, for when stdout is not a terminal.
 ///
 /// Piped stdin is written first. A header with the file name comes before
-/// each file when there is more than one input.
-fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
+/// each file when there is more than one input. The start line and pattern
+/// are ignored, so every input is copied whole.
+fn copy_to_stdout(files: &[&OsString]) -> UResult<()> {
     let stdin = stdin();
     let read_stdin = !stdin.is_terminal();
     if files.is_empty() && !read_stdin {
         return Err(UUsageError::new(1, MoreError::BadUsage.to_string()));
     }
     let mut out = stdout().lock();
-    // Only the first input starts at the requested line
-    let mut from_line = options.from_line;
-    if read_stdin {
-        if let Some(e) = copy_until_read_error(&mut stdin.lock(), &mut out)? {
-            show!(USimpleError::new(
-                0,
-                MoreError::CannotRead(None, e).to_string()
-            ));
-        }
-        from_line = 0;
+    if read_stdin && let Some(e) = copy_until_read_error(&mut stdin.lock(), &mut out)? {
+        show!(USimpleError::new(
+            0,
+            MoreError::CannotRead(None, e).to_string()
+        ));
     }
     let show_header = read_stdin || files.len() > 1;
     for file_os in files {
@@ -255,22 +249,13 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
             out.write_all(file_os.as_encoded_bytes())?;
             writeln!(out, "\n{HEADER_RULE}")?;
         }
-        let mut reader = BufReader::new(file);
         // A read error only skips the rest of this file, a write error stops
-        let read_error = match skip_to_start(&mut reader, from_line, options.pattern.as_deref()) {
-            Ok(start) => {
-                out.write_all(&start)?;
-                copy_until_read_error(&mut reader, &mut out)?
-            }
-            Err(e) => Some(e),
-        };
-        if let Some(e) = read_error {
+        if let Some(e) = copy_until_read_error(&mut BufReader::new(file), &mut out)? {
             show!(USimpleError::new(
                 0,
                 MoreError::CannotRead(Some(file_os), e).to_string()
             ));
         }
-        from_line = 0;
     }
     out.flush()?;
     Ok(())
@@ -292,41 +277,6 @@ fn copy_until_read_error(
         let len = buf.len();
         out.write_all(buf)?;
         reader.consume(len);
-    }
-}
-
-/// Skip `from_line` lines, then up to the first line containing `pattern`.
-///
-/// Returns the matching line, to be written before the rest of `reader`.
-/// When no line matches, `reader` goes back to where the search started if
-/// it can seek, so only one line is held in memory at a time.
-fn skip_to_start(
-    reader: &mut (impl BufRead + Seek),
-    from_line: usize,
-    pattern: Option<&str>,
-) -> std::io::Result<Vec<u8>> {
-    let mut line = Vec::new();
-    for _ in 0..from_line {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
-            return Ok(Vec::new());
-        }
-    }
-    let Some(pattern) = pattern else {
-        return Ok(Vec::new());
-    };
-    let search_start = reader.stream_position().ok();
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
-            if let Some(position) = search_start {
-                reader.seek(SeekFrom::Start(position))?;
-            }
-            return Ok(Vec::new());
-        }
-        if String::from_utf8_lossy(&line).contains(pattern) {
-            return Ok(line);
-        }
     }
 }
 
