@@ -42,31 +42,50 @@ fn binary_name_protection() {
 // missing /proc/self/fd on Android?
 #[test]
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_execfn_fallback() {
+fn binary_name_memfd() {
+    use rustix::fs;
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     use std::process::Command;
     let ts = TestScenario::new("true");
-    let fd = rustix::fs::memfd_create("a", rustix::fs::MemfdFlags::empty()).unwrap();
+    let fd = fs::memfd_create("a", fs::MemfdFlags::empty()).unwrap();
     let mut file = std::fs::File::from(fd);
     let mut source = std::fs::File::open(&ts.bin_path).unwrap();
     std::io::copy(&mut source, &mut file).unwrap();
     let raw_fd = file.as_raw_fd();
+    // Use argv0 instead of memfd's name.
+    assert!(
+        Command::new(format!("/proc/self/fd/{raw_fd}"))
+            .arg0("true")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
 
-    // memfd has AT_EXECFN as below. Fallback to argv[0]
-    let res1 = Command::new(format!("/proc/self/fd/{raw_fd}"))
-        .arg0("true")
+#[test]
+#[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
+fn binary_name_fexecve() {
+    use std::process::Command;
+    if std::env::var_os("FEXECVE_CHILD").is_some() {
+        let coreutils = uutests::util::get_tests_binary();
+        let file = std::fs::File::open(coreutils).unwrap();
+        let empty_env: &[&std::ffi::CStr] = &[];
+        nix::unistd::fexecve(&file, &[c"true"], empty_env).unwrap();
+    }
+
+    let res = Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("binary_name_fexecve")
+        .env("FEXECVE_CHILD", "1")
         .output()
-        .unwrap()
-        .status
-        .success();
-    // fexecve uses /dev/fd which is symlink to /proc/self/fd/N
-    let res2 = Command::new(format!("/dev/fd/{raw_fd}"))
-        .arg0("true")
-        .output()
-        .unwrap()
-        .status
-        .success();
-    assert!(res1 && res2);
+        .unwrap();
+
+    assert_eq!(res.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&res.stdout);
+    assert!(stdout.contains("running 1 test"), "{res:#?}");
+    // fexecve replaces child. So we can not see the result.
+    assert!(!stdout.contains("test result:"), "{res:#?}");
 }
 
 #[rstest::rstest]
