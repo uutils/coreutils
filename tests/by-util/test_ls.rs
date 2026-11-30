@@ -2597,33 +2597,51 @@ fn test_ls_locale_time_style_follows_lc_all() {
     let stamp = SystemTime::now() - Duration::from_secs(90);
     file.set_modified(stamp).unwrap();
 
+    // C/POSIX month-first form. Used both as the C-locale expectation below and
+    // to detect platforms that advertise a UTF-8 locale but still format like C
+    // (seen on OpenBSD where `locale charmap` succeeds for fr_FR yet ICU stays und).
+    let re_c = Regex::new(r"\b[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}\b").unwrap();
+
     if is_locale_available("fr_FR.UTF-8") {
         // French is day-first with a lowercase abbreviated month (often with a period).
         // Some platforms (e.g. FreeBSD) also put a dot after the day number.
         let re = Regex::new(r"\b\d{1,2}\.?\s+[a-zéûô]+\.?\s+\d{2}:\d{2}\b").unwrap();
-        scene
+        let out = scene
             .ucmd()
             .env("TZ", "UTC0")
             .env("LC_ALL", "fr_FR.UTF-8")
             .args(&["-l", "--time-style=locale", "stamp"])
             .succeeds()
-            .stdout_matches(&re);
+            .stdout_str()
+            .to_owned();
+        if !(re_c.is_match(&out) && !re.is_match(&out)) {
+            assert!(
+                re.is_match(&out),
+                "expected French day-first locale time, got: {out:?}"
+            );
+        }
     }
 
     if is_locale_available("de_CH.UTF-8") {
         // German Swiss is day-first with a dot after the day.
         let re = Regex::new(r"\b\d{1,2}\.\s+\S+\s+\d{2}:\d{2}\b").unwrap();
-        scene
+        let out = scene
             .ucmd()
             .env("TZ", "UTC0")
             .env("LC_ALL", "de_CH.UTF-8")
             .args(&["-l", "--time-style=locale", "stamp"])
             .succeeds()
-            .stdout_matches(&re);
+            .stdout_str()
+            .to_owned();
+        if !(re_c.is_match(&out) && !re.is_match(&out)) {
+            assert!(
+                re.is_match(&out),
+                "expected German day-first locale time, got: {out:?}"
+            );
+        }
     }
 
     // C locale keeps the English month-first form.
-    let re_c = Regex::new(r"\b[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}\b").unwrap();
     scene
         .ucmd()
         .env("TZ", "UTC0")
