@@ -2789,26 +2789,23 @@ fn test_number_by_lines_appended_bytes_discarded() {
     let xab_path = at.plus("xab");
     let log_path = at.plus("log");
 
-    let t1 = std::thread::spawn(move || {
-        let mut f = File::open(xaa_path).unwrap();
-        let mut buf = Vec::new();
-        f.read_to_end(&mut buf).unwrap();
+    let t = std::thread::spawn(move || {
+        let mut xaa = File::open(xaa_path).unwrap();
         let mut log = fs::OpenOptions::new().append(true).open(log_path).unwrap();
         log.write_all(b"alpha\nbeta\n").unwrap();
-        buf
-    });
+        drop(log);
 
-    let t2 = std::thread::spawn(move || {
-        let mut f = File::open(xab_path).unwrap();
-        let mut buf = Vec::new();
-        f.read_to_end(&mut buf).unwrap();
-        buf
+        let mut xab = File::open(xab_path).unwrap();
+        let mut xaa_buf = Vec::new();
+        let mut xab_buf = Vec::new();
+        xab.read_to_end(&mut xab_buf).unwrap();
+        xaa.read_to_end(&mut xaa_buf).unwrap();
+        (xaa_buf, xab_buf)
     });
 
     ucmd.args(&["-n", "l/2", "log"]).succeeds();
 
-    let xaa = t1.join().unwrap();
-    let xab = t2.join().unwrap();
+    let (xaa, xab) = t.join().unwrap();
 
     assert_eq!(String::from_utf8(xaa).unwrap(), "one\n");
     assert_eq!(String::from_utf8(xab).unwrap(), "two\n");
