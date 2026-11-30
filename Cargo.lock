@@ -2534,15 +2534,14 @@ checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
 name = "selinux"
-version = "0.6.3"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e27b533f7b8e124356edfe653a21e5a5072585b4c0a67459519844c039bc4e1"
+checksum = "ff16d18bba65514bf63982dae0fba8451afa356e91fd444614643455d83fefd0"
 dependencies = [
  "bitflags",
  "errno",
  "libc",
  "once_cell",
- "parking_lot",
  "selinux-sys",
  "thiserror 2.0.21",
 ]
