@@ -5,7 +5,8 @@ name: Fuzzing
 
 env:
   CARGO_INCREMENTAL: "0"
-  GNU_COREUTILS_DEB_URL: "https://github.com/uutils/thirdparty-artifacts/releases/download/coreutils-ppa-9.12-0ubuntu1-ppa1/gnu-coreutils_9.12-0ubuntu1.ppa1_amd64.deb"
+  GNU_COREUTILS_RELEASE_TAG: "coreutils-ppa-9.12-0ubuntu1-ppa1"
+  GNU_COREUTILS_DEB_FILE: "gnu-coreutils_9.12-0ubuntu1.ppa1_amd64.deb"
   GNU_COREUTILS_DEB_SHA256: "c6f5b255a927d24d769a39d714cca8b41c6125b7e04a5186c0d99007ab296cf1"
 on:
   pull_request:
@@ -23,7 +24,7 @@ on:
     paths: *fuzz_paths
 
 permissions:
-  contents: read # to fetch code (actions/checkout)
+  contents: read
 
 # End the current execution if there is a new changeset in the PR.
 concurrency:
@@ -123,8 +124,13 @@ jobs:
       with:
         workspaces: "fuzz -> target"
     - name: fetch gnu-coreutils .deb
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        curl -fsSL --retry 2 -o coreutils.deb ${GNU_COREUTILS_DEB_URL}
+        gh release download "$GNU_COREUTILS_RELEASE_TAG" \
+          --repo uutils/thirdparty-artifacts \
+          --pattern "$GNU_COREUTILS_DEB_FILE" \
+          --output coreutils.deb
         echo $GNU_COREUTILS_DEB_SHA256 coreutils.deb | sha256sum -c
     - name: Use latest GNU coreutils as system coreutils
       run: |
@@ -197,9 +203,14 @@ jobs:
       with:
         persist-credentials: false
     - name: fetch gnu-coreutils .deb
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        curl -fsSL --retry 2 -o coreutils.deb ${GNU_COREUTILS_DEB_URL}
-        echo ${GNU_COREUTILS_DEB_SHA256} coreutils.deb | sha256sum -c
+        gh release download "$GNU_COREUTILS_RELEASE_TAG" \
+          --repo uutils/thirdparty-artifacts \
+          --pattern "$GNU_COREUTILS_DEB_FILE" \
+          --output coreutils.deb
+        echo $GNU_COREUTILS_DEB_SHA256 coreutils.deb | sha256sum -c
     - name: Use latest GNU coreutils as system coreutils
       run: |
         sudo dpkg -i coreutils.deb
