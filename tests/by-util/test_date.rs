@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore AEDT AEST EEST NZDT NZST Kolkata Iseconds févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros Wednes Ihours uppercases xffx
+// spell-checker:ignore AEDT AEST EEST CET EET NZDT NZST Kolkata Iseconds Shanghai Taipei Dublin Havana févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros Wednes Ihours uppercases xffx
 
 use std::cmp::Ordering;
 
@@ -174,6 +174,14 @@ fn test_date_accepts_gnu_timezone_abbreviations() {
         ("2024-01-15 12:00 KST", "03:00\n"),
         ("2024-01-15 12:00 EST", "17:00\n"),
         ("2024-01-15 12:00 IST", "06:30\n"),
+        // A standard-time abbreviation keeps its offset in summer too.
+        ("2020-06-01 12:00 WET", "12:00\n"),
+        ("2020-06-01 12:00 WEST", "11:00\n"),
+        ("2020-01-01 12:00 WEST", "11:00\n"),
+        ("2020-06-01 12:00 CET", "11:00\n"),
+        ("2020-06-01 12:00 MET", "11:00\n"),
+        ("2020-06-01 12:00 EET", "10:00\n"),
+        ("2020-01-01 12:00 CET", "11:00\n"),
     ] {
         new_ucmd!()
             .env("LC_ALL", "C")
@@ -182,6 +190,34 @@ fn test_date_accepts_gnu_timezone_abbreviations() {
             .succeeds()
             .stdout_is(expected);
     }
+}
+
+/// A zone abbreviation names several zones: `CST` is US Central, China and
+/// Cuba, `IST` is India, Israel and Ireland. GNU reads a trailing one as the
+/// current zone whenever the current zone goes by it, and only otherwise from
+/// its own table.
+#[rstest]
+// The current zone goes by the abbreviation, so it wins.
+#[case::shanghai_cst("Asia/Shanghai", "2024-06-01 12:00:00 CST", "1717214400\n")]
+#[case::taipei_cst("Asia/Taipei", "2024-06-01 12:00:00 CST", "1717214400\n")]
+#[case::dublin_ist("Europe/Dublin", "2024-06-01 05:00:00 IST", "1717214400\n")]
+#[case::havana_cdt("America/Havana", "2024-06-01 08:00:00 CDT", "1717243200\n")]
+// It does not, so the table decides: CST is US Central (UTC-6), IST is India
+// (UTC+5:30).
+#[case::utc_cst("UTC0", "2024-06-01 12:00:00 CST", "1717264800\n")]
+#[case::dublin_cst("Europe/Dublin", "2024-06-01 12:00:00 CST", "1717264800\n")]
+#[case::utc_ist("UTC0", "2024-01-15 12:00:00 IST", "1705300200\n")]
+fn test_date_trailing_abbreviation_resolved_against_current_zone(
+    #[case] tz: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .env("TZ", tz)
+        .args(&["-d", input, "+%s"])
+        .succeeds()
+        .stdout_is(expected);
 }
 
 #[test]
@@ -2476,9 +2512,11 @@ fn test_date_format_locale_date_and_time_no_pad_large_width() {
 
 /// `%p` and `%P` use the locale's AM/PM markers, also inside `%r`. The Linux
 /// values are GNU date's, the macOS ones follow its locale data.
-#[uutests::wasi_ignore(NoTzdb)]
 #[rstest]
-#[cfg(any(target_vendor = "apple", all(target_os = "linux", target_env = "gnu")))]
+#[cfg(all(
+    not(wasi_runner),
+    any(target_vendor = "apple", all(target_os = "linux", target_env = "gnu"))
+))]
 #[cfg_attr(
     target_os = "linux",
     case::spanish("es_ES.UTF-8", "%p", "p.\u{202f}m."),
@@ -2508,6 +2546,28 @@ fn test_date_format_locale_ampm_markers(
     if !is_locale_available(locale) {
         return;
     }
+    new_ucmd!()
+        .env("LC_ALL", locale)
+        .arg("-d")
+        .arg("1997-01-19 20:17:48")
+        .arg(format!("+{format}"))
+        .succeeds()
+        .stdout_only(format!("{expected}\n"));
+}
+
+/// The WASI guest has no locale data, so it uses the C locale markers for every locale.
+#[rstest]
+#[cfg(wasi_runner)]
+#[case::spanish("es_ES.UTF-8", "%p", "PM")]
+#[case::spanish_upper("es_ES.UTF-8", "%^p", "PM")]
+#[case::spanish_time("es_ES.UTF-8", "%r", "08:17:48 PM")]
+#[case::british_lower("en_GB.UTF-8", "%P", "pm")]
+#[case::japanese("ja_JP.UTF-8", "%p", "PM")]
+fn test_date_format_ampm_markers_use_c_locale_on_wasi(
+    #[case] locale: &str,
+    #[case] format: &str,
+    #[case] expected: &str,
+) {
     new_ucmd!()
         .env("LC_ALL", locale)
         .arg("-d")

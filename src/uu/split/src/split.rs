@@ -279,6 +279,9 @@ struct Settings {
     /// chunks. If this is `false`, then empty files will not be
     /// created.
     elide_empty_files: bool,
+    /// `-u`: with `-n r/...`, pass input on as soon as it is read, even part
+    /// of a record. Output files and filters are not buffered anyway.
+    unbuffered: bool,
     io_blksize: Option<u64>,
 }
 
@@ -324,7 +327,12 @@ impl SettingsError {
         matches!(
             self,
             Self::Strategy(StrategyError::MultipleWays)
-                | Self::Suffix(SuffixError::ContainsSeparator(_) | SuffixError::StartTooLarge)
+                | Self::Suffix(
+                    SuffixError::ContainsSeparator(_)
+                        | SuffixError::StartTooLarge
+                        | SuffixError::InvalidNumericStart(_)
+                        | SuffixError::InvalidHexStart(_)
+                )
         )
     }
 }
@@ -374,6 +382,7 @@ impl Settings {
             verbose: matches.value_source(options::VERBOSE) == Some(ValueSource::CommandLine),
             separator,
             elide_empty_files: matches.get_flag(options::ELIDE_EMPTY_FILES),
+            unbuffered: matches.get_flag(options::UNBUFFERED),
             io_blksize,
         };
 
@@ -591,7 +600,7 @@ impl<'a> ByteChunkWriter<'a> {
             USimpleError::new(1, translate!("split-error-output-file-suffixes-exhausted"))
         })?;
         if settings.verbose {
-            print_creating_file(&filename)?;
+            print_verbose_chunk(settings, &filename)?;
         }
         let inner = settings.instantiate_current_writer(&filename, true)?;
         Ok(ByteChunkWriter {
@@ -651,7 +660,7 @@ impl ByteChunkWriter<'_> {
         // different underlying writers. In that case, each iteration of
         // this loop writes to the underlying writer that corresponds to
         // the current chunk number.
-        let mut io_blk = vec![0u8; io_blksize];
+        let mut io_blk = uucore::zeroed_alloc::try_new_vec(io_blksize)?;
         while let mut buf = reader.read(&mut io_blk).map(|n| &io_blk[..n])?
             && !buf.is_empty()
         {
@@ -670,7 +679,7 @@ impl ByteChunkWriter<'_> {
                         io::Error::other(translate!("split-error-output-file-suffixes-exhausted"))
                     })?;
                     if self.settings.verbose {
-                        print_creating_file(&filename)?;
+                        print_verbose_chunk(self.settings, &filename)?;
                     }
                     self.inner = self.settings.instantiate_current_writer(&filename, true)?;
                     self.current_filename = filename;
@@ -762,51 +771,67 @@ impl<'a> LineChunkWriter<'a> {
             io::Error::other(translate!("split-error-output-file-suffixes-exhausted"))
         })?;
         if settings.verbose {
-            print_creating_file(&filename)?;
+            print_verbose_chunk(settings, &filename)?;
         }
         settings.instantiate_current_writer(&filename, true)
     }
+    /// Writes `buf[start..end]` to the current chunk, then starts a new one.
+    fn flush_and_start_new_chunk(
+        &mut self,
+        buf: &[u8],
+        start: usize,
+        end: usize,
+    ) -> io::Result<()> {
+        if start < end {
+            custom_write_all(&buf[start..end], &mut self.inner, self.settings)?;
+        }
+        self.inner = Self::start_new_chunk(self.settings, &mut self.filename_iterator)?;
+        self.num_lines_remaining_in_current_chunk = self.chunk_size;
+        Ok(())
+    }
+
     /// Implements `--lines=NUMBER`. GNU is unbuffered.
+    ///
+    /// Like GNU, all the lines of `buf` that belong to the same chunk are
+    /// written with a single call instead of one write per line.
     fn copy(&mut self, mut reader: impl Read, io_blksize: usize) -> io::Result<()> {
         // If the number of lines in `buf` exceeds the number of lines
         // remaining in the current chunk, we will need to write to
         // multiple different underlying writers. In that case, each
-        // iteration of this loop writes to the underlying writer that
-        // corresponds to the current chunk number.
-        let mut io_blk = vec![0u8; io_blksize];
+        // run of lines is written to the underlying writer that
+        // corresponds to its chunk number.
+        let mut io_blk = uucore::zeroed_alloc::try_new_vec(io_blksize)?;
         while let buf = reader.read(&mut io_blk).map(|n| &io_blk[..n])?
             && !buf.is_empty()
         {
+            // Start of the bytes not yet written to the current chunk.
+            let mut start = 0;
+            // Position right *after* the last separator seen.
             let mut prev = 0;
             let sep = self.settings.separator;
             for i in memchr::memchr_iter(sep, buf) {
                 // If we have exceeded the number of lines to write in the
-                // current chunk, then start a new chunk and its
-                // corresponding writer.
+                // current chunk, then write the pending lines and start a
+                // new chunk and its corresponding writer.
                 if self.num_lines_remaining_in_current_chunk == 0 {
+                    self.flush_and_start_new_chunk(buf, start, prev)?;
+                    start = prev;
                     self.num_chunks_written += 1;
-                    self.inner = Self::start_new_chunk(self.settings, &mut self.filename_iterator)?;
-                    self.num_lines_remaining_in_current_chunk = self.chunk_size;
                 }
 
-                // Write the line, starting from *after* the previous
-                // separator character and ending *after* the current
-                // separator character.
-                custom_write_all(&buf[prev..=i], &mut self.inner, self.settings)?;
                 prev = i + 1;
                 self.num_lines_remaining_in_current_chunk -= 1;
             }
 
-            // There might be bytes remaining in the buffer, and we write
-            // them to the current chunk. But first, we may need to rotate
-            // the current chunk in case it has already reached its line
-            // limit.
-            if prev < buf.len() {
-                if self.num_lines_remaining_in_current_chunk == 0 {
-                    self.inner = Self::start_new_chunk(self.settings, &mut self.filename_iterator)?;
-                    self.num_lines_remaining_in_current_chunk = self.chunk_size;
-                }
-                custom_write_all(&buf[prev..], &mut self.inner, self.settings)?;
+            // There might be bytes remaining in the buffer after the last
+            // separator. They go to the current chunk, unless it has
+            // already reached its line limit, in which case we rotate.
+            if prev < buf.len() && self.num_lines_remaining_in_current_chunk == 0 {
+                self.flush_and_start_new_chunk(buf, start, prev)?;
+                start = prev;
+            }
+            if start < buf.len() {
+                custom_write_all(&buf[start..], &mut self.inner, self.settings)?;
             }
         }
         Ok(())
@@ -845,6 +870,11 @@ trait ManageOutFiles {
     /// instead of created anew if we need to keep writing into them later,
     /// i.e. in case of round robin distribution as in [`n_chunks_by_line_round_robin`]
     fn get_writer(&mut self, idx: usize, settings: &Settings) -> UResult<&mut Writer>;
+    /// Create (or truncate) every output file that was never opened, e.g. because
+    /// [`Self::init`] deferred it due to the open files limit and it received no data.
+    /// Files are opened and closed one at a time to stay within that limit.
+    /// Does nothing when `elide_empty_files` is set.
+    fn create_unopened(&mut self, settings: &Settings) -> UResult<()>;
 }
 
 impl ManageOutFiles for OutFiles {
@@ -940,6 +970,20 @@ impl ManageOutFiles for OutFiles {
             // Instantiate it and record for future use.
             self.instantiate_writer(idx, settings)
         }
+    }
+
+    fn create_unopened(&mut self, settings: &Settings) -> UResult<()> {
+        if settings.elide_empty_files {
+            return Ok(());
+        }
+        for idx in 0..self.len() {
+            if self[idx].is_new && self[idx].maybe_writer.is_none() {
+                self.instantiate_writer(idx, settings)?.flush()?;
+                self[idx].maybe_writer = None;
+                self[idx].is_new = false;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1065,12 +1109,13 @@ fn n_chunks_by_byte(
             } else {
                 let idx = (i - 1) as usize;
                 let writer = out_files.get_writer(idx, settings)?;
-                writer.write_all(&buf)?;
+                custom_write_all(&buf, writer, settings)?;
             }
         } else {
             break;
         }
     }
+    out_files.create_unopened(settings)?;
     Ok(())
 }
 
@@ -1221,6 +1266,7 @@ fn n_chunks_by_line(
             break;
         }
     }
+    out_files.create_unopened(settings)?;
     Ok(())
 }
 
@@ -1275,40 +1321,63 @@ fn n_chunks_by_line_round_robin(
         out_files = OutFiles::init(num_chunks, settings, settings.elide_empty_files)?;
     }
 
-    let num_chunks: usize = num_chunks.try_into().unwrap();
     let sep = settings.separator;
     let mut closed_writers = 0;
 
-    let mut i = 0;
+    let mut i: u64 = 0;
     let mut line = Vec::new();
     loop {
         line.clear();
-        let num_bytes_read = reader.by_ref().read_until(sep, &mut line)?;
+        let record_complete = if settings.unbuffered {
+            read_available(&mut reader, sep, &mut line)?
+        } else {
+            reader.by_ref().read_until(sep, &mut line)?;
+            true
+        };
 
         // if there is nothing else to read - exit the loop
-        if num_bytes_read == 0 {
+        if line.is_empty() {
             break;
         }
 
         let bytes = line.as_slice();
         if let Some(chunk_number) = kth_chunk {
-            if (i % num_chunks) == (chunk_number - 1) as usize {
+            if (i % num_chunks) == chunk_number - 1 {
                 stdout_writer.write_all(bytes)?;
+                if settings.unbuffered {
+                    stdout_writer.flush()?;
+                }
             }
         } else {
-            let writer = out_files.get_writer(i % num_chunks, settings)?;
+            let writer = out_files.get_writer((i % num_chunks) as usize, settings)?;
             let writer_stdin_open = custom_write_all(bytes, writer, settings)?;
             if !writer_stdin_open {
                 closed_writers += 1;
             }
+            if closed_writers == num_chunks {
+                // all writers are closed - stop reading
+                break;
+            }
         }
-        i += 1;
-        if closed_writers == num_chunks {
-            // all writers are closed - stop reading
-            break;
+        if record_complete {
+            i += 1;
         }
     }
+    out_files.create_unopened(settings)?;
     Ok(())
+}
+
+/// For `-u`: append to `line` what has been read so far, up to and including
+/// `sep`, without waiting for the rest of the record. Returns whether the
+/// record is complete. Kept out of line so the buffered loop stays as fast.
+#[inline(never)]
+fn read_available(reader: &mut impl BufRead, sep: u8, line: &mut Vec<u8>) -> io::Result<bool> {
+    let available = reader.fill_buf()?;
+    let end = memchr::memchr(sep, available).map(|pos| pos + 1);
+    let len = end.unwrap_or(available.len());
+    line.extend_from_slice(&available[..len]);
+    reader.consume(len);
+    Ok(end.is_some())
 }
 
 /// Like `io::Lines`, but includes the line ending character.
@@ -1365,7 +1434,7 @@ fn line_bytes(
             USimpleError::new(1, translate!("split-error-output-file-suffixes-exhausted"))
         })?;
         if settings.verbose {
-            print_creating_file(&name)?;
+            print_verbose_chunk(settings, &name)?;
         }
         Ok(settings.instantiate_current_writer(&name, true)?)
     };
@@ -1496,10 +1565,11 @@ fn split(settings: &Settings) -> UResult<()> {
     }
 }
 
-fn print_creating_file(name: &OsString) -> io::Result<()> {
-    writeln!(
-        io::stdout(),
-        "{}",
+fn print_verbose_chunk(settings: &Settings, name: &OsString) -> io::Result<()> {
+    let message = if settings.filter.is_some() {
+        translate!("split-executing-with-file", "file" => name.maybe_quote())
+    } else {
         translate!("split-creating-file", "file" => name.quote())
-    )
+    };
+    writeln!(io::stdout(), "{message}")
 }

@@ -6,7 +6,7 @@
 // spell-checker:ignore CLOEXEC RDONLY TOCTOU closedir dirp fdopendir fstatat openat REMOVEDIR unlinkat smallfile
 // spell-checker:ignore RAII dirfd fchownat fchown FchmodatFlags fchmodat fchmod mkdirat CREAT WRONLY ELOOP ENOTDIR EXCL EEXIST
 // spell-checker:ignore atimensec mtimensec ctimensec opath chmods fakeroot fakechroot EOVERFLOW chowned chmoded
-// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat
+// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat FDCWD
 
 // Safe directory traversal using openat() and related syscalls
 // This module provides TOCTOU-safe filesystem operations for recursive traversal
@@ -33,7 +33,7 @@ use nix::libc;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::sys::stat::fstatat;
 use nix::sys::stat::{FchmodatFlags, Mode, fchmodat, mkdirat};
-use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, fchownat, unlinkat};
+use nix::unistd::{Gid, Uid, UnlinkatFlags, fchownat, unlinkat};
 use os_display::Quotable;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use rustix::fs::{RawDir, fstat, statat};
@@ -326,6 +326,16 @@ impl DirFd {
         Ok(Self { fd })
     }
 
+    /// Hold the file `name` relative to this directory, see [`PinnedFile`]
+    #[cfg(target_os = "linux")]
+    pub fn pin_at(
+        &self,
+        name: &OsStr,
+        symlink_behavior: SymlinkBehavior,
+    ) -> io::Result<PinnedFile> {
+        PinnedFile::open_at(&self.fd, name, symlink_behavior)
+    }
+
     /// Get raw stat data for a file relative to this directory
     pub fn stat_at(&self, name: &OsStr, symlink_behavior: SymlinkBehavior) -> io::Result<FileStat> {
         let name_cstr =
@@ -419,16 +429,6 @@ impl DirFd {
 
         fchownat(&self.fd, name_cstr.as_c_str(), uid, gid, flags)
             .map_err(|e| io::Error::from_raw_os_error(e as i32))?;
-
-        Ok(())
-    }
-
-    /// Change ownership of this directory
-    pub fn fchown(&self, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
-        let uid = uid.map(Uid::from_raw);
-        let gid = gid.map(Gid::from_raw);
-
-        fchown(&self.fd, uid, gid).map_err(|e| io::Error::from_raw_os_error(e as i32))?;
 
         Ok(())
     }
@@ -556,19 +556,10 @@ impl DirFd {
         // these raw syscalls, invisible to LD_PRELOAD wrappers.
         use std::os::unix::fs::PermissionsExt;
 
-        let fd = openat(
-            &self.fd,
-            name,
-            OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|e| io::Error::from_raw_os_error(e as i32))?;
+        let fd = open_path_at(&self.fd, name, SymlinkBehavior::NoFollow)?;
 
         // set_permissions goes through the libc chmod() symbol.
-        fs::set_permissions(
-            format!("/proc/self/fd/{}", fd.as_raw_fd()),
-            fs::Permissions::from_mode(mode),
-        )
+        fs::set_permissions(proc_fd_path(fd.as_fd()), fs::Permissions::from_mode(mode))
     }
 
     /// Change mode of this directory
@@ -791,12 +782,77 @@ impl AsFd for DirFd {
     }
 }
 
-/// File information for tracking inodes
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
-pub struct FileInfo {
-    pub dev: u64,
-    pub ino: u64,
+/// Open `name`, relative to `dir`, as an `O_PATH` handle.
+///
+/// The handle grants neither read nor write access, but it pins the object:
+/// operations done through it cannot be redirected by renaming or replacing
+/// the entry. With [`SymlinkBehavior::NoFollow`], a symlink is opened itself.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn open_path_at<P: ?Sized + nix::NixPath>(
+    dir: impl AsFd,
+    name: &P,
+    symlink_behavior: SymlinkBehavior,
+) -> io::Result<OwnedFd> {
+    let mut flags = OFlag::O_PATH | OFlag::O_CLOEXEC;
+    if !symlink_behavior.should_follow() {
+        flags |= OFlag::O_NOFOLLOW;
+    }
+    openat(dir, name, flags, Mode::empty()).map_err(|e| io::Error::from_raw_os_error(e as i32))
 }
+
+/// A file of any type held without opening it (`O_PATH`), so that what is learned
+/// about it and done to it concern the same file, whatever its name points to.
+#[cfg(target_os = "linux")]
+pub struct PinnedFile {
+    fd: OwnedFd,
+}
+
+#[cfg(target_os = "linux")]
+impl PinnedFile {
+    /// Hold the file at `path`
+    pub fn open(path: &Path, symlink_behavior: SymlinkBehavior) -> io::Result<Self> {
+        Self::open_at(nix::fcntl::AT_FDCWD, path, symlink_behavior)
+    }
+
+    fn open_at<P: ?Sized + nix::NixPath>(
+        dir: impl AsFd,
+        path: &P,
+        symlink_behavior: SymlinkBehavior,
+    ) -> io::Result<Self> {
+        open_path_at(dir, path, symlink_behavior).map(|fd| Self { fd })
+    }
+
+    /// Get metadata for the held file
+    pub fn metadata(&self) -> io::Result<Metadata> {
+        fstat_fd(&self.fd).map(Metadata::from_stat)
+    }
+
+    /// Change ownership of the held file
+    /// Use uid/gid of None to keep the current value
+    pub fn chown(&self, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+        // fchown refuses an O_PATH descriptor; an empty path names the
+        // descriptor itself.
+        fchownat(
+            &self.fd,
+            c"",
+            uid.map(Uid::from_raw),
+            gid.map(Gid::from_raw),
+            nix::fcntl::AtFlags::AT_EMPTY_PATH,
+        )
+        .map_err(|e| io::Error::from_raw_os_error(e as i32))
+    }
+}
+
+/// A path naming the object behind `fd`, for calls that only take a path.
+///
+/// Resolving it lands on the object the descriptor refers to, even when that
+/// object is a symlink opened by [`open_path_at`].
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn proc_fd_path(fd: BorrowedFd<'_>) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+}
+
+pub use crate::features::fs::FileInfo;
 
 impl FileInfo {
     pub fn from_stat(stat: &FileStat) -> Self {
@@ -806,21 +862,6 @@ impl FileInfo {
             dev: stat.st_dev as u64,
             ino: stat.st_ino as u64,
         }
-    }
-
-    /// Create [`FileInfo`] from device and inode numbers
-    pub fn new(dev: u64, ino: u64) -> Self {
-        Self { dev, ino }
-    }
-
-    /// Get the device number
-    pub fn device(&self) -> u64 {
-        self.dev
-    }
-
-    /// Get the inode number
-    pub fn inode(&self) -> u64 {
-        self.ino
     }
 }
 
@@ -1331,6 +1372,23 @@ mod tests {
             dir_fd.read_dir().unwrap().into_iter().collect();
 
         assert_eq!(entries, expected);
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn test_open_path_at_symlink() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("target"), "x").unwrap();
+        symlink("target", temp_dir.path().join("link")).unwrap();
+        let dir_fd = DirFd::open(temp_dir.path(), SymlinkBehavior::Follow).unwrap();
+
+        let link = open_path_at(&dir_fd, OsStr::new("link"), SymlinkBehavior::NoFollow).unwrap();
+        let meta = fs::metadata(proc_fd_path(link.as_fd())).unwrap();
+        assert!(meta.file_type().is_symlink());
+
+        let target = open_path_at(&dir_fd, OsStr::new("link"), SymlinkBehavior::Follow).unwrap();
+        let meta = fs::metadata(proc_fd_path(target.as_fd())).unwrap();
+        assert!(meta.is_file());
     }
 
     #[test]
