@@ -394,10 +394,6 @@ selinux = { workspace = true, optional = true }
 chcon = { optional = true, version = "0.13.0", package = "uu_chcon", path = "src/uu/chcon" }
 runcon = { optional = true, version = "0.13.0", package = "uu_runcon", path = "src/uu/runcon" }
 
-# * pinned transitive dependencies
-# Not needed for now. Keep as examples:
-#pin_cc = { version="1.0.61, < 1.0.62", package="cc" } ## cc v1.0.62 has compiler errors for MinRustV v1.32.0, requires 1.34 (for `std::str::split_ascii_whitespace()`)
-
 [target.'cfg(any(target_vendor = "apple", target_os = "cygwin", target_os = "freebsd", target_os = "linux", target_os = "netbsd"))'.dependencies]
 pinky = { optional = true, version = "0.13.0", package = "uu_pinky", path = "src/uu/pinky" }
 who = { optional = true, version = "0.13.0", package = "uu_who", path = "src/uu/who" }
