@@ -579,6 +579,30 @@ fn test_mv_update_dir_onto_newer_symlink_fails() {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_mv_update_dir_onto_newer_empty_dir() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    // -u only skips a non-directory source, so an older directory is still moved
+    at.mkdir("release");
+    at.write("release/manifest", "package\n");
+    std::fs::File::open(at.plus("release"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    at.mkdir_all("stage/release");
+
+    ucmd.arg("-u")
+        .arg("release")
+        .arg("stage")
+        .succeeds()
+        .no_output();
+
+    assert!(!at.dir_exists("release"));
+    assert_eq!(at.read("stage/release/manifest"), "package\n");
+}
+
+#[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_file_backs_up_broken_symlink() {
     let (at, mut ucmd) = at_and_ucmd!();
