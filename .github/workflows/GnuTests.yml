@@ -316,6 +316,8 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y qemu-system-x86 zstd cpio
     - name: Run GNU SMACK/ROOTFS tests
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
         cd uutils
         bash util/run-gnu-tests-smack-ci.sh "$GITHUB_WORKSPACE/gnu" "$GITHUB_WORKSPACE/gnu/tests-qemu"
