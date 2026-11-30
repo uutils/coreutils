@@ -191,6 +191,16 @@ fn tail_file(
                     // Dropping this reader loses nothing: unbounded_tail reads to EOF or not at all.
                     unbounded_tail(&mut BufReader::new((&file).take(remaining)), settings)?;
                 }
+                // The follow loop serves every file from one thread, so a FIFO
+                // whose writer is connected but silent must not block its reads.
+                // The startup open and read above stay blocking, as in GNU tail.
+                #[cfg(unix)]
+                if settings.follow.is_some() && !input.is_stdin() && {
+                    use std::os::unix::fs::FileTypeExt;
+                    st.file_type().is_fifo()
+                } {
+                    set_nonblocking(&file, true)?;
+                }
                 let reader = BufReader::new(file);
                 if input.is_tailable() {
                     observer.add_path(
@@ -237,6 +247,21 @@ fn open_file(path: &Path, nonblocking: bool) -> io::Result<File> {
 #[cfg(not(unix))]
 fn open_file(path: &Path, _nonblocking: bool) -> io::Result<File> {
     File::open(path)
+}
+
+/// Set or clear `O_NONBLOCK` on a descriptor handed to the follow loop.
+#[cfg(unix)]
+pub(crate) fn set_nonblocking(file: &File, nonblocking: bool) -> io::Result<()> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+
+    let flags = fcntl_getfl(file)?;
+    let flags = if nonblocking {
+        flags | OFlags::NONBLOCK
+    } else {
+        flags & !OFlags::NONBLOCK
+    };
+    fcntl_setfl(file, flags)?;
+    Ok(())
 }
 
 /// Whether `file` is the file that standard output writes to.
