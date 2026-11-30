@@ -314,8 +314,14 @@ impl<'parser> Parser<'parser> {
         if unit == "%" {
             let number: u128 = Self::parse_number(&numeric_string, 10, size)?;
             return match total_physical_memory() {
-                Ok(total) => (number / 100)
+                // Multiply before dividing so that percentages below 100%
+                // (e.g. `50%`) yield a non-zero size. Dividing first would
+                // truncate any `number < 100` to zero. Use checked math so
+                // that a huge percentage with a non-trivial total is reported
+                // as too big instead of overflowing.
+                Ok(total) => number
                     .checked_mul(total)
+                    .map(|product| product / 100)
                     .ok_or_else(|| ParseSizeError::size_too_big(size)),
                 Err(_) => Err(ParseSizeError::PhysicalMem(size.to_string())),
             };
@@ -1001,6 +1007,23 @@ mod tests {
         assert!(parse_size_u64("-1%").is_err());
         assert!(parse_size_u64("1.0%").is_err());
         assert!(parse_size_u64("0x1%").is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn parse_percent_below_hundred_is_nonzero() {
+        // Regression test: a percentage below 100% must not be truncated to
+        // zero. The old code computed `(number / 100) * total`, so any
+        // `number < 100` (e.g. `50%`) evaluated to `0`. Multiply first, then
+        // divide, so that `50%` yields roughly half of the total memory.
+        let total = total_physical_memory().unwrap_or(0);
+        let half = parse_size_u128("50%").expect("50% parses");
+        assert_eq!(half, total / 2);
+        assert!(half > 0, "50% of physical memory must be non-zero");
+
+        // A small non-zero percentage of a non-trivial total is also non-zero.
+        let one = parse_size_u128("1%").expect("1% parses");
+        assert_eq!(one, total / 100);
     }
 
     #[test]
