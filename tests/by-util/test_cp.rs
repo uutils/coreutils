@@ -4547,6 +4547,125 @@ fn test_cp_dir_vs_dangling_symlink(#[case] flags: &str) {
     assert!(!at.dir_exists("nowhere"));
 }
 
+#[rstest]
+#[case::archive("-a")]
+#[case::with_backup("-ab")]
+fn test_cp_archive_cannot_overwrite_directory_with_symlink(#[case] flags: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("src/v2");
+    at.write("src/v2/version", "new");
+    at.relative_symlink_dir("v2", "src/current");
+    at.mkdir_all("backup/src/current");
+    at.write("backup/src/current/version", "old");
+    at.write("backup/src/current~", "previous backup");
+
+    let dest = path!("backup", "src", "current");
+    ucmd.arg(flags);
+    // WASI cannot preserve the mode of the copied version file.
+    #[cfg(wasi_runner)]
+    ucmd.arg("--no-preserve=mode");
+    let expected = if flags == "-a" {
+        format!(
+            "cannot overwrite directory {} with non-directory {}",
+            dest.quote(),
+            path!("src", "current").quote()
+        )
+    } else {
+        format!("cannot create symbolic link {}: File exists", dest.quote())
+    };
+    ucmd.args(&["src", "backup"])
+        .fails_with_code(1)
+        .stderr_only(format!("cp: {expected}\n"));
+
+    assert!(!at.is_symlink("backup/src/current"));
+    assert_eq!(at.read("backup/src/current/version"), "old");
+    assert_eq!(at.read("backup/src/current~"), "previous backup");
+    assert_eq!(at.read("backup/src/v2/version"), "new");
+}
+
+#[rstest]
+#[case::older_symlink(&["-au"], 1, true)]
+#[case::newer_symlink(&["-a", "--update=older"], 3, false)]
+fn test_cp_archive_update_symlink_over_directory(
+    #[case] flags: &[&str],
+    #[case] link_mtime: i64,
+    #[case] skipped: bool,
+) {
+    use filetime::FileTime;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("src");
+    at.mkdir("target");
+    at.relative_symlink_dir("../target", "src/current");
+    at.mkdir_all("backup/src/current");
+    at.write("backup/src/current/version", "old");
+    let time = FileTime::from_unix_time(link_mtime, 0);
+    filetime::set_symlink_file_times(at.plus("src/current"), time, time).unwrap();
+    filetime::set_file_mtime(
+        at.plus("backup/src/current"),
+        FileTime::from_unix_time(2, 0),
+    )
+    .unwrap();
+
+    ucmd.args(flags);
+    #[cfg(wasi_runner)]
+    ucmd.arg("--no-preserve=mode");
+    ucmd.args(&["src", "backup"]);
+    if skipped {
+        ucmd.succeeds().no_stderr();
+    } else {
+        ucmd.fails_with_code(1).stderr_only(format!(
+            "cp: cannot overwrite directory {} with non-directory {}\n",
+            path!("backup", "src", "current").quote(),
+            path!("src", "current").quote()
+        ));
+    }
+    assert!(!at.is_symlink("backup/src/current"));
+    assert_eq!(at.read("backup/src/current/version"), "old");
+}
+
+#[test]
+fn test_cp_archive_link_backup_symlink_over_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("src");
+    at.mkdir("target");
+    at.relative_symlink_dir("../target", "src/current");
+    at.mkdir_all("backup/src/current");
+    at.write("backup/src/current/version", "old");
+    at.write("backup/src/current~", "previous backup");
+
+    ucmd.args(&["-a", "--link", "--backup"]);
+    #[cfg(wasi_runner)]
+    ucmd.arg("--no-preserve=mode");
+    ucmd.args(&["src", "backup"])
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "cp: cannot create hard link {} to {}: File exists\n",
+            path!("backup", "src", "current").quote(),
+            path!("src", "current").quote()
+        ));
+    assert!(!at.is_symlink("backup/src/current"));
+    assert_eq!(at.read("backup/src/current/version"), "old");
+    assert_eq!(at.read("backup/src/current~"), "previous backup");
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+fn test_cp_archive_deref_symlink_over_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("src");
+    at.mkdir("target");
+    at.write("target/version", "new");
+    at.relative_symlink_dir("../target", "src/current");
+    at.mkdir_all("backup/src/current");
+    at.touch("backup/src/current/keep");
+
+    ucmd.args(&["-aL", "src", "backup"]).succeeds().no_stderr();
+    assert!(!at.is_symlink("backup/src/current"));
+    assert!(at.file_exists("backup/src/current/keep"));
+    assert_eq!(at.read("backup/src/current/version"), "new");
+}
+
 #[test]
 fn test_cp_recursive_dest_subdir_is_file() {
     // A directory whose destination already exists as a file is reported
