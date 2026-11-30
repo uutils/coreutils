@@ -2580,5 +2580,6 @@ fn test_chmod_reports_stdout_write_error_after_other_errors() {
              chmod: write error: No space left on device\n",
         );
 
+    assert_eq!(at.metadata("a").permissions().mode() & 0o777, 0o755);
     assert_eq!(at.metadata("b").permissions().mode() & 0o777, 0o755);
 }
