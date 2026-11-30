@@ -1008,17 +1008,17 @@ impl Config {
 }
 
 fn parse_time_style(options: &clap::ArgMatches) -> Result<(String, Option<String>), LsError> {
-    // Locale formats follow LC_TIME / LC_ALL (month names and day/month order).
-    let locale_format = || {
-        let (recent, older) = uucore::i18n::datetime::locale_ls_time_formats();
-        (recent, Some(older))
-    };
-
     // Convert time_styles references to owned String/option.
     #[expect(clippy::unnecessary_wraps, reason = "internal result helper")]
     fn ok((recent, older): (&str, Option<&str>)) -> Result<(String, Option<String>), LsError> {
         Ok((recent.to_string(), older.map(String::from)))
     }
+
+    // Locale formats follow LC_TIME / LC_ALL (month names and day/month order).
+    let locale_format = || {
+        let (recent, older) = uucore::i18n::datetime::locale_ls_time_formats();
+        (recent, Some(older))
+    };
 
     if let Some(field) = options
         .get_one::<String>(options::TIME_STYLE)
