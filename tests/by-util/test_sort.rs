@@ -4893,3 +4893,25 @@ fn test_c_locale_byte_order(
         .succeeds()
         .stdout_only_bytes(expected);
 }
+
+#[rstest::rstest]
+#[case("en_US.UTF-8", &["-hu"], "50,Kelly\n500,Acme\n50K,West\n", "50,Kelly\n500,Acme\n50K,West\n")]
+#[case("en_US.UTF-8", &["-hu"], "1,000,K\n1,000K\n500\n", "500\n1,000,K\n1,000K\n")]
+#[case("en_US.UTF-8", &["-hu"], "-50,K\n-50K\n-500\n", "-50K\n-500\n-50,K\n")]
+#[case("en_US.UTF-8", &["-hfu"], "50,m\n500,a\n50m,w\n", "50,m\n500,a\n50m,w\n")]
+#[case("en_US.UTF-8", &["-hu"], ",50K\n50,,1K\n50,.5K\n50K\n", ",50K\n50,.5K\n50,,1K\n50K\n")]
+#[case("en_US.UTF-8", &["-hu"], "50.K\n50.5,K\n500\n", "50.5,K\n500\n50.K\n")]
+#[case("de_DE.UTF-8", &["-hu"], "50.Kelly\n500.Acme\n50K.West\n", "50.Kelly\n500.Acme\n50K.West\n")]
+fn test_human_numeric_thousands_sep_before_unit(
+    #[case] locale: &str,
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .env("LC_ALL", locale)
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
