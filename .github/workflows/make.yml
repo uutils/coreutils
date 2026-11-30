@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest , features: feat_os_unix }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -384,7 +384,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest }
+          - { os: incredibuild-ubuntu-latest }
     steps:
     - name: Initialize workflow variables
       id: vars
@@ -468,7 +468,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest }
+          - { os: incredibuild-ubuntu-latest }
     steps:
     - name: Initialize workflow variables
       id: vars

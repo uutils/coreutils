@@ -23,7 +23,7 @@ concurrency:
 jobs:
   style:
     name: Style and Lint
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v7.0.1
@@ -56,7 +56,7 @@ jobs:
 
   test:
     name: Tests
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     timeout-minutes: 45
     env:
       mem: 4096

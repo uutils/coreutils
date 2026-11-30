@@ -19,7 +19,7 @@ concurrency:
 jobs:
   test:
     name: Verify devcontainer
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v7.0.1
