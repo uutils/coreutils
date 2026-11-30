@@ -180,9 +180,9 @@ impl TraversalState {
             || metadata.dev() != expected.dev_id
             || u128::from(metadata.ino()) != expected.file_id
         {
-            return Err(io::Error::other(
-                "file changed while collecting reflink extents",
-            ));
+            return Err(io::Error::other(translate!(
+                "du-error-file-changed-during-reflink-scan"
+            )));
         }
 
         self.reflinks.as_mut().map_or(Ok(blocks), |deduper| {
@@ -227,7 +227,11 @@ where
     if blocks == 0 {
         return Ok(0);
     }
-    let file = open()?;
+    let file = match open() {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(blocks),
+        Err(error) => return Err(error),
+    };
     state.adjust_reflink_blocks(&file, expected, blocks)
 }
 
@@ -557,7 +561,7 @@ fn safe_du(
                 report_access_error(
                     print_tx,
                     &my_stat.path,
-                    io::Error::other("could not determine file identity"),
+                    io::Error::other(translate!("du-error-unknown-file-identity")),
                 )?;
                 return Err(already_reported_error());
             };
@@ -727,7 +731,7 @@ fn safe_du(
                 report_access_error(
                     print_tx,
                     &this_stat.path,
-                    io::Error::other("could not determine file identity"),
+                    io::Error::other(translate!("du-error-unknown-file-identity")),
                 )?;
                 continue;
             };
@@ -827,7 +831,7 @@ fn du_regular(
                 report_access_error(
                     print_tx,
                     &my_stat.path,
-                    io::Error::other("could not determine file identity"),
+                    io::Error::other(translate!("du-error-unknown-file-identity")),
                 )?;
                 return Err(already_reported_error());
             };
@@ -983,7 +987,9 @@ fn du_regular(
                                         report_access_error(
                                             print_tx,
                                             &this_stat.path,
-                                            io::Error::other("could not determine file identity"),
+                                            io::Error::other(translate!(
+                                                "du-error-unknown-file-identity"
+                                            )),
                                         )?;
                                         continue;
                                     };
@@ -2025,10 +2031,26 @@ mod test_du {
         };
 
         let result = adjust_reflink_blocks_with_open(&mut state, expected, 8, || {
+            Err(io::Error::new(io::ErrorKind::NotFound, "gone"))
+        });
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reflink_unreadable_file_keeps_its_blocks() {
+        let mut state = TraversalState::new(true);
+        let expected = FileInfo {
+            file_id: 1,
+            dev_id: 1,
+        };
+
+        let result = adjust_reflink_blocks_with_open(&mut state, expected, 8, || {
             Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
         });
 
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(result.unwrap(), 8);
     }
 
     #[cfg(target_os = "linux")]

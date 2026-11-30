@@ -10,6 +10,8 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 
+use uucore::translate;
+
 const POSIX_BLOCK_SIZE: u64 = 512;
 const FIEMAP_EXTENT_COUNT: usize = 128;
 
@@ -111,7 +113,15 @@ impl ReflinkDeduper {
 
         // Collect the complete file first. A later page failure must not let
         // this file claim extents that callers were unable to account for.
-        let extents = collect_shared_extents(device, query)?;
+        let extents = match collect_shared_extents(device, query) {
+            Ok(extents) => extents,
+            // Without FIEMAP the filesystem exposes no shared extents, so
+            // there is nothing to deduplicate.
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOTTY)) => {
+                return Ok(blocks);
+            }
+            Err(error) => return Err(error),
+        };
         let mut unique_in_file = HashSet::default();
         let duplicate_bytes = extents.iter().fold(0_u64, |total, extent| {
             let is_duplicate = self.seen.contains(extent) || !unique_in_file.insert(*extent);
@@ -167,7 +177,7 @@ where
         if last_end <= offset {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "FIEMAP pagination made no progress",
+                translate!("du-error-fiemap-no-progress"),
             ));
         }
         offset = last_end;
@@ -205,7 +215,7 @@ where
                 if mapped > buffer.extents.len() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "FIEMAP returned too many extents",
+                        translate!("du-error-fiemap-too-many-extents"),
                     ));
                 }
                 return Ok(FiemapPage {
@@ -233,6 +243,30 @@ mod tests {
 
     fn page(extents: Vec<FiemapExtent>) -> FiemapPage {
         FiemapPage { extents }
+    }
+
+    #[test]
+    fn unsupported_fiemap_keeps_blocks() {
+        for errno in [libc::EOPNOTSUPP, libc::ENOTTY] {
+            let mut deduper = ReflinkDeduper::default();
+            let query = |_| Err(io::Error::from_raw_os_error(errno));
+
+            assert_eq!(deduper.adjust_with_query(7, 8, query).unwrap(), 8);
+        }
+    }
+
+    #[test]
+    fn other_fiemap_errors_are_propagated() {
+        let mut deduper = ReflinkDeduper::default();
+        let query = |_| Err(io::Error::from_raw_os_error(libc::EIO));
+
+        assert_eq!(
+            deduper
+                .adjust_with_query(7, 8, query)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EIO)
+        );
     }
 
     #[test]

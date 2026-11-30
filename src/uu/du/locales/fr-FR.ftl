@@ -72,6 +72,10 @@ du-error-invalid-argument = argument --{ $option } invalide { $value }
 du-error-argument-too-large = argument --{ $option } { $value } trop grand
 du-error-hyphen-file-name-not-allowed = le nom de fichier '-' n'est pas autorisé lors de la lecture de l'entrée standard
 du-error-dedupe-reflinks-not-supported = --dedupe-reflinks n'est pris en charge que sous Linux
+du-error-unknown-file-identity = impossible de déterminer l'identité du fichier
+du-error-file-changed-during-reflink-scan = le fichier a changé pendant la collecte des extents reflink
+du-error-fiemap-no-progress = la pagination FIEMAP n'a pas progressé
+du-error-fiemap-too-many-extents = FIEMAP a renvoyé trop d'extents
 
 # Messages verbeux/de statut
 du-verbose-ignored = { $path } ignoré

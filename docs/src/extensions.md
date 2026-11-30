@@ -68,9 +68,8 @@ line operands retain their given order. Only exact extent matches are
 deduplicated; partially overlapping CoW extents remain counted separately.
 FIEMAP adds one or more system calls per regular file, so this mode can be
 significantly slower. It conflicts with `--apparent-size`, `--bytes`, `--inodes`,
-and `--count-links`. If a regular file cannot be opened or queried, `du` reports
-the error, omits that file from the totals, continues traversal, and exits
-nonzero.
+and `--count-links`. A file that cannot be read, or that sits on a filesystem
+without FIEMAP, is counted at its full size, as without the option.
 
 ## `env`
 

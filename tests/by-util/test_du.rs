@@ -838,7 +838,7 @@ fn test_du_dedupe_reflinks_does_not_open_empty_files() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn test_du_dedupe_reflinks_reports_unreadable_file_once() {
+fn test_du_dedupe_reflinks_counts_unreadable_file() {
     use std::os::unix::fs::PermissionsExt;
 
     // Root can open the file regardless of its mode.
@@ -850,13 +850,12 @@ fn test_du_dedupe_reflinks_reports_unreadable_file_once() {
     at.write_bytes("secret", &[1_u8; 64 * 1024]);
     std::fs::set_permissions(at.plus("secret"), std::fs::Permissions::from_mode(0o000)).unwrap();
 
-    let result = ts
-        .ucmd()
+    let expected = ts.ucmd().arg("secret").succeeds().stdout_move_str();
+    ts.ucmd()
         .arg("--dedupe-reflinks")
         .arg("secret")
-        .arg("secret")
-        .fails();
-    assert_eq!(result.stderr_str().matches("cannot access").count(), 1);
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
