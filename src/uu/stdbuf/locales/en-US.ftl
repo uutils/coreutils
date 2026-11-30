@@ -25,7 +25,8 @@ stdbuf-error-line-buffering-stdin-meaningless = line buffering stdin is meaningl
 stdbuf-error-invalid-mode = invalid mode {$error}
 stdbuf-error-value-too-large = invalid mode '{$value}': Value too large for defined data type
 stdbuf-error-external-libstdbuf-not-found = External libstdbuf not found at configured path: {$path}
-stdbuf-error-preload-path-separator = libstdbuf path {$path} contains ':' or whitespace, which cannot be represented in {$var}
+stdbuf-error-preload-path-separator = libstdbuf path contains an insecure character: {$path}
   stdbuf: set TMPDIR to a directory whose path has no ':' or whitespace
+stdbuf-error-no-private-temp-dir = other users can replace both $TMPDIR and /tmp
 stdbuf-error-failed-to-execute = failed to execute process: {$error}
 stdbuf-error-killed-by-signal = process killed by signal {$signal}
