@@ -32,7 +32,7 @@ jobs:
         job:
           - { os: incredibuild-ubuntu-latest  , features: "feat_os_unix" }
           - { os: macos-latest   , features: "feat_os_unix" }
-          - { os: windows-latest , features: "feat_os_windows" }
+          - { os: incredibuild-windows-2022 , features: "feat_os_windows" }
     steps:
     - uses: actions/checkout@v7.0.1
       with:

@@ -76,7 +76,7 @@ jobs:
         job:
           - { os: incredibuild-ubuntu-latest  , features: all , workspace: true , arg: "--all-targets -p uucore" }
           - { os: macos-latest   , features: all , workspace: true , arg: "--all-targets -p uucore" }
-          - { os: windows-latest , uu: 1 , features: feat_os_windows , target: x86_64-pc-windows-msvc , arg: "--features=feat_diagnostics --all-targets -p coreutils -p uucore" }
+          - { os: incredibuild-windows-2022 , uu: 1 , features: feat_os_windows , target: x86_64-pc-windows-msvc , arg: "--features=feat_diagnostics --all-targets -p coreutils -p uucore" }
           - { os: incredibuild-ubuntu-latest  , features: feat_os_unix_redox , target: x86_64-unknown-redox }
           - { os: incredibuild-ubuntu-latest , features: feat_os_unix , target: powerpc64le-unknown-linux-gnu }
           - { os: incredibuild-ubuntu-latest , features: feat_os_unix_illumos , target: x86_64-unknown-illumos }
