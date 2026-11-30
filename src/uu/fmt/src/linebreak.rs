@@ -232,7 +232,7 @@ fn find_kp_breakpoints<'a, T: Clone + Iterator<Item = &'a WordInfo<'a>>>(
     let minlength = if args.opts.goal <= 10 {
         1
     } else {
-        args.opts.goal.max(stretch + 1) - stretch
+        args.opts.goal.saturating_sub(2 * stretch).max(1)
     };
     let mut new_linebreaks = vec![];
     // the first word was written before this, so work out here whether the
@@ -410,7 +410,7 @@ const DR_MULT: f32 = 600.0;
 // DL_MULT is penalty multiplier for short words at end of line
 const DL_MULT: f32 = 10.0;
 // Penalize breaks that leave the first word on the next line as the sentence-final word.
-const ORPHAN_BREAK_PENALTY: i64 = 250_000_000;
+const ORPHAN_BREAK_PENALTY: i64 = 4_000_000_000;
 
 fn is_word_sentence_final(current: &WordInfo, next: Option<&WordInfo>) -> bool {
     match next {

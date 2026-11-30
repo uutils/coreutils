@@ -808,3 +808,38 @@ fn test_fmt_tagged_one_line_paragraph_indent() {
             .stdout_only(expected);
     }
 }
+
+#[test]
+fn test_fmt_balances_lines_before_a_lone_last_word() {
+    for (width, input, expected) in [
+        (
+            "20",
+            "The quick brown fox jumps over the lazy dog.\n",
+            "The quick brown\nfox jumps over the\nlazy dog.\n",
+        ),
+        (
+            "15",
+            "one two three four five six seven\n",
+            "one two three\nfour five\nsix seven\n",
+        ),
+        ("10", "aaa bbb ccc ddd eee\n", "aaa\nbbb ccc\nddd eee\n"),
+        // already balanced, must stay as is
+        ("8", "aa bb cc dd ee\n", "aa bb cc\ndd ee\n"),
+        (
+            "10",
+            "aaa bbb ccc ddd eee fff\n",
+            "aaa bbb\nccc ddd\neee fff\n",
+        ),
+        (
+            "25",
+            "The quick brown fox jumps over the lazy dog.\n",
+            "The quick brown fox jumps\nover the lazy dog.\n",
+        ),
+    ] {
+        new_ucmd!()
+            .args(&["-w", width])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
