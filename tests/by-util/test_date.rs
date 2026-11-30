@@ -604,6 +604,19 @@ fn test_date_relative_plus_after_today() {
     }
 }
 
+#[rstest]
+#[case::after_zone_days("2025-01-15 12:00:00 EST +7 days", "2025-01-22 17:00:00 UTC\n")]
+#[case::after_zone_hours("2025-01-15 12:00:00 CET +2 hours", "2025-01-15 13:00:00 UTC\n")]
+#[case::after_clock_is_offset("2025-01-15 12:00:00 +7 days", "2025-01-16 05:00:00 UTC\n")]
+fn test_date_relative_plus_after_zone(#[case] input: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC0")
+        .args(&["-u", "-d", input, "+%F %T %Z"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_date_utc_stdin() {
     new_ucmd!()
