@@ -2057,7 +2057,7 @@ pub(crate) fn copy_attributes(
             )
         })?;
         if let Some(context) = context {
-            context.set_for_path(dest, false, false).map_err(|e| {
+            context.set_for_path(dest, false).map_err(|e| {
                 // Keep the errno: the ENOTSUP of a mount with a fixed context is
                 // what -a and --preserve=all have to stay quiet about.
                 let source = match e {

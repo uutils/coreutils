@@ -747,8 +747,7 @@ fn set_file_context(path: impl AsRef<Path>, context: &str) -> Result<(), selinux
     })?;
 
     let path = path.as_ref();
-    let r =
-        selinux::SecurityContext::from_c_str(&c_context, false).set_for_path(path, false, false);
+    let r = selinux::SecurityContext::from_c_str(&c_context, false).set_for_path(path, false);
     if let Err(r) = &r {
         println!(
             "set_file_context failed: '{context}' => '{}': {r}.",
