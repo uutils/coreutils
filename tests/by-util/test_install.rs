@@ -2452,7 +2452,7 @@ fn test_selinux() {
 
         // Try to get SELinux context, skip test if getfattr is not available
         let context_value =
-            std::panic::catch_unwind(|| get_selinux_context(&at.plus_as_string(dest)));
+            std::panic::catch_unwind(|| get_selinux_context(at.plus_as_string(dest)));
 
         let Ok(context_value) = context_value else {
             println!("Skipping SELinux test: getfattr not available or failed");

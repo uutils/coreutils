@@ -3084,7 +3084,7 @@ fn test_mv_selinux_context() {
         assert!(!at.file_exists(src));
 
         // Verify SELinux context was set using getfattr
-        let context_value = get_selinux_context(&at.plus_as_string(dest));
+        let context_value = get_selinux_context(at.plus_as_string(dest));
         if !context_value.is_empty()
             && let Some(expected) = expected_context
         {

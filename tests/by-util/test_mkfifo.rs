@@ -185,7 +185,7 @@ fn test_mkfifo_selinux() {
         ts.ucmd().arg(arg).arg(dest).succeeds();
         assert!(at.is_fifo("test_file"));
 
-        let context_value = get_selinux_context(&at.plus_as_string(dest));
+        let context_value = get_selinux_context(at.plus_as_string(dest));
         assert!(
             context_value.contains("unconfined_u"),
             "Expected 'unconfined_u' not found in getfattr output:\n{context_value}"

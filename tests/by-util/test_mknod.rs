@@ -312,7 +312,7 @@ fn test_mknod_selinux() {
         assert!(ts.fixtures.is_fifo("test_file"));
         assert!(ts.fixtures.metadata("test_file").permissions().readonly());
 
-        let context_value = get_selinux_context(&at.plus_as_string(dest));
+        let context_value = get_selinux_context(at.plus_as_string(dest));
         assert!(
             context_value.contains("unconfined_u"),
             "Expected 'unconfined_u' not found in getfattr output:\n{context_value}"
