@@ -64,10 +64,15 @@ fn cp_recursive_wide_tree(bencher: Bencher, (total_files, total_dirs): (usize, u
     });
 }
 
-#[divan::bench(args = [(120, 4)])]
-fn cp_recursive_deep_tree(bencher: Bencher, (depth, files_per_level): (usize, usize)) {
+/// Each directory but the deepest holds only the next one: with files beside
+/// `d`, peak memory depends on the order readdir returns them in, which varies
+/// between filesystems.
+#[divan::bench(args = [(120, 480)])]
+fn cp_recursive_deep_tree(bencher: Bencher, (depth, files_in_leaf): (usize, usize)) {
     bench_cp_directory(bencher, &["-R"], |source| {
-        fs_tree::create_deep_tree(source, depth, files_per_level);
+        let leaf = (1..depth).fold(source.to_path_buf(), |dir, _| dir.join("d"));
+        fs::create_dir_all(&leaf).unwrap();
+        fs_tree::create_wide_tree(&leaf, files_in_leaf, 0);
     });
 }
 
