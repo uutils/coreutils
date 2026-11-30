@@ -48,6 +48,7 @@ use uucore::{
     format::human::human_readable,
     fs::display_permissions,
     fsext::metadata_get_time,
+    i18n::datetime::localize_ls_time_format,
     i18n::decimal::locale_grouping_separator,
     line_ending::LineEnding,
     os_str_as_bytes_lossy, os_string_from_vec,
@@ -673,8 +674,9 @@ fn display_date(
         Some(time_format_older) if !recent_time_range.contains(&time) => time_format_older,
         _ => &config.time_format_recent,
     };
+    let fmt = localize_ls_time_format(fmt, time);
 
-    format_system_time(out, time, fmt, FormatSystemTimeFallback::Integer)
+    format_system_time(out, time, &fmt, FormatSystemTimeFallback::Integer)
 }
 
 fn display_len_or_rdev(metadata: &Metadata, config: &Config) -> SizeOrDeviceId {

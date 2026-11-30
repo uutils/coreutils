@@ -1008,8 +1008,11 @@ impl Config {
 }
 
 fn parse_time_style(options: &clap::ArgMatches) -> Result<(String, Option<String>), LsError> {
-    // TODO: Using correct locale string is not implemented.
-    const LOCALE_FORMAT: (&str, Option<&str>) = ("%b %e %H:%M", Some("%b %e  %Y"));
+    // Locale formats follow LC_TIME / LC_ALL (month names and day/month order).
+    let locale_format = || {
+        let (recent, older) = uucore::i18n::datetime::locale_ls_time_formats();
+        (recent, Some(older))
+    };
 
     // Convert time_styles references to owned String/option.
     #[expect(clippy::unnecessary_wraps, reason = "internal result helper")]
@@ -1038,7 +1041,7 @@ fn parse_time_style(options: &clap::ArgMatches) -> Result<(String, Option<String
                 if std::env::var_os("LC_TIME").as_deref() == Some(OsStr::new("POSIX"))
                     || std::env::var_os("LC_ALL").as_deref() == Some(OsStr::new("POSIX"))
                 {
-                    return ok(LOCALE_FORMAT);
+                    return ok(locale_format());
                 }
                 field
             } else {
@@ -1063,7 +1066,7 @@ fn parse_time_style(options: &clap::ArgMatches) -> Result<(String, Option<String
                     "%m-%d %H:%M".to_string(),
                     Some(format::ISO.to_string() + " "),
                 )),
-                "locale" => ok(LOCALE_FORMAT),
+                "locale" => ok(locale_format()),
                 // `field` can be empty here (e.g. --time-style=posix-), so test
                 // the prefix instead of unwrapping the first char.
                 _ if field.starts_with('+') => {
@@ -1083,6 +1086,6 @@ fn parse_time_style(options: &clap::ArgMatches) -> Result<(String, Option<String
     } else if options.get_flag(options::FULL_TIME) {
         ok((format::FULL_ISO, None))
     } else {
-        ok(LOCALE_FORMAT)
+        ok(locale_format())
     }
 }

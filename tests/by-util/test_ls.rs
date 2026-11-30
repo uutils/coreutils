@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (words) READMECAREFULLY birthtime doesntexist oneline onetwo somebackup lrwx somefile somegroup somehiddenbackup somehiddenfile tabsize aaaaaaaa bbbb cccc dddddddd ncccc neee naaaaa nbcdef nfffff dired subdired tmpfs mdir COLORTERM mexe bcdef mfoo timefile
-// spell-checker:ignore (words) fakeroot setcap drwxr bcdlps mdangling mentry awith acolons NOFILE NOTCAPABLE iproduct newfstatat isox
+// spell-checker:ignore (words) fakeroot setcap drwxr bcdlps mdangling mentry awith acolons NOFILE NOTCAPABLE iproduct newfstatat isox nov
 
 #![allow(
     clippy::similar_names,
@@ -2582,6 +2582,72 @@ fn test_ls_time_styles() {
         .arg("--time-style=long-iso")
         .succeeds()
         .stdout_matches(&re_long_recent);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_ls_locale_time_style_follows_lc_all() {
+    use uutests::util::is_locale_available;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("stamp");
+    let file = at.make_file("stamp");
+    // Recent stamp derived from now() so the fixture does not age out.
+    let stamp = SystemTime::now() - Duration::from_secs(90);
+    file.set_modified(stamp).unwrap();
+
+    if is_locale_available("fr_FR.UTF-8") {
+        // French is day-first with a lowercase abbreviated month (often with a period).
+        // Some platforms (e.g. FreeBSD) also put a dot after the day number.
+        let re = Regex::new(r"\b\d{1,2}\.?\s+[a-zéûô]+\.?\s+\d{2}:\d{2}\b").unwrap();
+        scene
+            .ucmd()
+            .env("TZ", "UTC0")
+            .env("LC_ALL", "fr_FR.UTF-8")
+            .args(&["-l", "--time-style=locale", "stamp"])
+            .succeeds()
+            .stdout_matches(&re);
+    }
+
+    if is_locale_available("de_CH.UTF-8") {
+        // German Swiss is day-first with a dot after the day.
+        let re = Regex::new(r"\b\d{1,2}\.\s+\S+\s+\d{2}:\d{2}\b").unwrap();
+        scene
+            .ucmd()
+            .env("TZ", "UTC0")
+            .env("LC_ALL", "de_CH.UTF-8")
+            .args(&["-l", "--time-style=locale", "stamp"])
+            .succeeds()
+            .stdout_matches(&re);
+    }
+
+    // C locale keeps the English month-first form.
+    let re_c = Regex::new(r"\b[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}\b").unwrap();
+    scene
+        .ucmd()
+        .env("TZ", "UTC0")
+        .env("LC_ALL", "C")
+        .args(&["-l", "--time-style=locale", "stamp"])
+        .succeeds()
+        .stdout_matches(&re_c);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_ls_time_style_plus_escaped_percent_b() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("stamp");
+
+    // `%%b` must print a literal `%b`, not a localized month name.
+    scene
+        .ucmd()
+        .env("TZ", "UTC0")
+        .env("LC_ALL", "C")
+        .args(&["-l", "--time-style=+%%b", "stamp"])
+        .succeeds()
+        .stdout_contains("%b");
 }
 
 #[test]
