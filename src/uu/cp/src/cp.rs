@@ -1309,6 +1309,18 @@ impl Options {
         Ok(options)
     }
 
+    /// Whether to process an existing destination and whether that can replace a link.
+    fn existing_destination_handling(&self) -> (bool, bool) {
+        let remove_destination = matches!(
+            self.overwrite,
+            OverwriteMode::Clobber(ClobberMode::RemoveDestination)
+        );
+        let handle_existing = !self.attributes_only || remove_destination;
+        let can_replace_link =
+            remove_destination || (handle_existing && self.backup != BackupMode::None);
+        (handle_existing, can_replace_link)
+    }
+
     fn dereference(&self, in_command_line: bool) -> bool {
         self.dereference || (in_command_line && self.cli_dereference)
     }
@@ -2828,6 +2840,8 @@ fn copy_file(
         .as_ref()
         .is_some_and(|md| md.file_type().is_symlink());
     let dest_target_exists = dest.try_exists().unwrap_or(false);
+    let (handle_existing, can_replace_link) = options.existing_destination_handling();
+
     // Fail if dest is a dangling symlink or a symlink this program created previously
     if dest_is_symlink {
         if FileInformation::from_path(dest, false).is_ok_and(|info| symlinked_files.contains(&info))
@@ -2846,15 +2860,9 @@ fn copy_file(
         }
 
         let copy_contents = options.dereference(source_in_command_line) || !source_is_symlink;
-        // With a backup, the link is renamed out of the way first, so nothing
-        // is written through it.
         if copy_contents
             && !dest_target_exists
-            && !matches!(
-                options.overwrite,
-                OverwriteMode::Clobber(ClobberMode::RemoveDestination)
-            )
-            && options.backup == BackupMode::None
+            && !can_replace_link
             && !is_symlink_loop(dest)
             && std::env::var_os("POSIXLY_CORRECT").is_none()
         {
@@ -2885,13 +2893,7 @@ fn copy_file(
         fs::remove_file(dest)?;
     }
 
-    if initial_dest_metadata.is_some()
-        && (!options.attributes_only
-            || matches!(
-                options.overwrite,
-                OverwriteMode::Clobber(ClobberMode::RemoveDestination)
-            ))
-    {
+    if initial_dest_metadata.is_some() && handle_existing {
         if paths_refer_to_same_file(source, dest, true) && options.copy_mode == CopyMode::Link {
             if source_is_symlink {
                 if !dest_is_symlink {
@@ -3372,8 +3374,27 @@ fn disk_usage_directory(p: &Path) -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
 
-    use crate::{Attributes, Preserve, aligned_ancestors, localize_to_target};
+    use crate::{
+        Attributes, BackupMode, ClobberMode, Options, OverwriteMode, Preserve, aligned_ancestors,
+        localize_to_target,
+    };
     use std::path::Path;
+
+    #[test]
+    fn test_existing_destination_handling() {
+        let mut options = Options::default();
+        assert_eq!(options.existing_destination_handling(), (true, false));
+
+        options.backup = BackupMode::Simple;
+        assert_eq!(options.existing_destination_handling(), (true, true));
+
+        options.attributes_only = true;
+        assert_eq!(options.existing_destination_handling(), (false, false));
+
+        options.backup = BackupMode::None;
+        options.overwrite = OverwriteMode::Clobber(ClobberMode::RemoveDestination);
+        assert_eq!(options.existing_destination_handling(), (true, true));
+    }
 
     #[test]
     fn test_cp_localize_to_target() {
