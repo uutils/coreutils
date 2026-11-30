@@ -843,3 +843,21 @@ fn test_fmt_balances_lines_before_a_lone_last_word() {
             .stdout_only(expected);
     }
 }
+
+#[test]
+fn test_fmt_default_width_sentence_end_mid_paragraph() {
+    // Only the last word of the paragraph is kept off a line of its own. A
+    // sentence that ends mid-paragraph may start a line, as in GNU fmt.
+    new_ucmd!()
+        .pipe_in(
+            "The coreutils should be very reliable.  This means that we should never panic.  \
+             Therefore, you should avoid using unwrap and expect in the code.  \
+             Sometimes the use of unreachable can be justified with a comment.\n",
+        )
+        .succeeds()
+        .stdout_only(
+            "The coreutils should be very reliable.  This means that we should never\n\
+             panic.  Therefore, you should avoid using unwrap and expect in the code.\n\
+             Sometimes the use of unreachable can be justified with a comment.\n",
+        );
+}
