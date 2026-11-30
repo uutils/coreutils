@@ -1212,16 +1212,13 @@ fn test_df_hides_binfmt_misc_by_default() {
 
 /// Run df inside a mount namespace where /proc is masked with tmpfs.
 /// Returns (success, stdout, stderr).
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 fn run_df_with_masked_proc(args: &str) -> Option<(bool, String, String)> {
     use std::process::Command;
 
-    // Check if user namespaces are available
-    Command::new("unshare")
-        .args(["-rm", "true"])
-        .status()
-        .ok()
-        .filter(std::process::ExitStatus::success)?;
+    if !uutests::util::unshare_mountable() {
+        return None;
+    }
 
     let df_path = TestScenario::new("df").bin_path.clone();
     let output = Command::new("unshare")
@@ -1242,7 +1239,7 @@ fn run_df_with_masked_proc(args: &str) -> Option<(bool, String, String)> {
 
 /// Test df fallback when /proc is masked - should work with path, fail without or with filters.
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 fn test_df_masked_proc_fallback() {
     if let Some((ok, stdout, stderr)) = run_df_with_masked_proc(".") {
         assert!(ok, "df . should succeed: {stderr}");
