@@ -2964,36 +2964,57 @@ fn test_mv_cross_device_permission_denied() {
         .expect("Unable to restore directory permissions");
 }
 
+#[cfg(target_os = "linux")]
+fn assert_cross_device_mv_permission_error(
+    setup: impl FnOnce(
+        &uutests::util::AtPath,
+        &Path,
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        u32,
+        String,
+    ),
+) {
+    use std::fs::set_permissions;
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let other_fs_tempdir =
+        TempDir::new_in("/dev/shm/").expect("Unable to create temp directory in /dev/shm");
+
+    let (src, dst, restore_path, restore_mode, expected_stderr) =
+        setup(at, other_fs_tempdir.path());
+
+    let result = scene.ucmd().arg(&src).arg(&dst).run();
+
+    set_permissions(&restore_path, PermissionsExt::from_mode(restore_mode))
+        .expect("Unable to restore permissions");
+
+    result.failure().stderr_is(expected_stderr);
+}
+
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_mv_cross_device_source_unreadable() {
     use std::fs::set_permissions;
     use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
-    use uutests::util::TestScenario;
 
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-
-    at.write("unreadable_src", "source content");
-    set_permissions(at.plus("unreadable_src"), PermissionsExt::from_mode(0o000))
-        .expect("Unable to set permissions");
-
-    let other_fs_tempdir =
-        TempDir::new_in("/dev/shm/").expect("Unable to create temp directory in /dev/shm");
-    let target = other_fs_tempdir.path().join("target");
-
-    scene
-        .ucmd()
-        .arg(at.plus("unreadable_src"))
-        .arg(&target)
-        .fails()
-        .stderr_contains("cannot open")
-        .stderr_contains("for reading: Permission denied");
-
-    set_permissions(at.plus("unreadable_src"), PermissionsExt::from_mode(0o644))
-        .expect("Unable to restore permissions");
+    assert_cross_device_mv_permission_error(|at, other_fs| {
+        at.write("unreadable_src", "source content");
+        let src = at.plus("unreadable_src");
+        set_permissions(&src, PermissionsExt::from_mode(0o000)).expect("Unable to set permissions");
+        let dst = other_fs.join("target");
+        let expected = format!(
+            "mv: cannot open '{}' for reading: Permission denied\n",
+            src.display()
+        );
+        (src.clone(), dst, src, 0o644, expected)
+    });
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
@@ -3002,30 +3023,24 @@ fn test_mv_cross_device_source_unreadable() {
 fn test_mv_cross_device_dest_directory_unwritable() {
     use std::fs::set_permissions;
     use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
-    use uutests::util::TestScenario;
 
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-
-    at.write("src_file", "source content");
-
-    let other_fs_tempdir =
-        TempDir::new_in("/dev/shm/").expect("Unable to create temp directory in /dev/shm");
-    set_permissions(other_fs_tempdir.path(), PermissionsExt::from_mode(0o555))
-        .expect("Unable to set directory permissions");
-    let target = other_fs_tempdir.path().join("nonexistent_target");
-
-    scene
-        .ucmd()
-        .arg(at.plus("src_file"))
-        .arg(&target)
-        .fails()
-        .stderr_contains("cannot create regular file")
-        .stderr_contains("Permission denied");
-
-    set_permissions(other_fs_tempdir.path(), PermissionsExt::from_mode(0o755))
-        .expect("Unable to restore directory permissions");
+    assert_cross_device_mv_permission_error(|at, other_fs| {
+        at.write("src_file", "source content");
+        set_permissions(other_fs, PermissionsExt::from_mode(0o555))
+            .expect("Unable to set directory permissions");
+        let dst = other_fs.join("nonexistent_target");
+        let expected = format!(
+            "mv: cannot create regular file '{}': Permission denied\n",
+            dst.display()
+        );
+        (
+            at.plus("src_file"),
+            dst,
+            other_fs.to_path_buf(),
+            0o755,
+            expected,
+        )
+    });
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
@@ -3034,31 +3049,18 @@ fn test_mv_cross_device_dest_directory_unwritable() {
 fn test_mv_cross_device_source_directory_unwritable() {
     use std::fs::set_permissions;
     use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
-    use uutests::util::TestScenario;
 
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-
-    at.mkdir("readonly_dir");
-    at.write("readonly_dir/src", "source content");
-    set_permissions(at.plus("readonly_dir"), PermissionsExt::from_mode(0o555))
-        .expect("Unable to set directory permissions");
-
-    let other_fs_tempdir =
-        TempDir::new_in("/dev/shm/").expect("Unable to create temp directory in /dev/shm");
-    let target = other_fs_tempdir.path().join("target");
-
-    scene
-        .ucmd()
-        .arg(at.plus("readonly_dir/src"))
-        .arg(&target)
-        .fails()
-        .stderr_contains("cannot remove")
-        .stderr_contains("Permission denied");
-
-    set_permissions(at.plus("readonly_dir"), PermissionsExt::from_mode(0o755))
-        .expect("Unable to restore directory permissions");
+    assert_cross_device_mv_permission_error(|at, other_fs| {
+        at.mkdir("readonly_dir");
+        at.write("readonly_dir/src", "source content");
+        let readonly_dir = at.plus("readonly_dir");
+        set_permissions(&readonly_dir, PermissionsExt::from_mode(0o555))
+            .expect("Unable to set directory permissions");
+        let src = at.plus("readonly_dir/src");
+        let dst = other_fs.join("target");
+        let expected = format!("mv: cannot remove '{}': Permission denied\n", src.display());
+        (src, dst, readonly_dir, 0o755, expected)
+    });
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
@@ -3067,31 +3069,25 @@ fn test_mv_cross_device_source_directory_unwritable() {
 fn test_mv_cross_device_dir_dest_directory_unwritable() {
     use std::fs::set_permissions;
     use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
-    use uutests::util::TestScenario;
 
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-
-    at.mkdir("src_dir");
-    at.write("src_dir/file", "content");
-
-    let other_fs_tempdir =
-        TempDir::new_in("/dev/shm/").expect("Unable to create temp directory in /dev/shm");
-    set_permissions(other_fs_tempdir.path(), PermissionsExt::from_mode(0o555))
-        .expect("Unable to set directory permissions");
-    let target = other_fs_tempdir.path().join("dest_dir");
-
-    scene
-        .ucmd()
-        .arg(at.plus("src_dir"))
-        .arg(&target)
-        .fails()
-        .stderr_contains("cannot create directory")
-        .stderr_contains("Permission denied");
-
-    set_permissions(other_fs_tempdir.path(), PermissionsExt::from_mode(0o755))
-        .expect("Unable to restore directory permissions");
+    assert_cross_device_mv_permission_error(|at, other_fs| {
+        at.mkdir("src_dir");
+        at.write("src_dir/file", "content");
+        set_permissions(other_fs, PermissionsExt::from_mode(0o555))
+            .expect("Unable to set directory permissions");
+        let dst = other_fs.join("dest_dir");
+        let expected = format!(
+            "mv: cannot create directory '{}': Permission denied\n",
+            dst.display()
+        );
+        (
+            at.plus("src_dir"),
+            dst,
+            other_fs.to_path_buf(),
+            0o755,
+            expected,
+        )
+    });
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
@@ -3100,37 +3096,20 @@ fn test_mv_cross_device_dir_dest_directory_unwritable() {
 fn test_mv_cross_device_dir_file_unreadable() {
     use std::fs::set_permissions;
     use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
-    use uutests::util::TestScenario;
 
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-
-    at.mkdir("src_dir");
-    at.write("src_dir/unreadable_file", "content");
-    set_permissions(
-        at.plus("src_dir/unreadable_file"),
-        PermissionsExt::from_mode(0o000),
-    )
-    .expect("Unable to set permissions");
-
-    let other_fs_tempdir =
-        TempDir::new_in("/dev/shm/").expect("Unable to create temp directory in /dev/shm");
-    let target = other_fs_tempdir.path().join("dest_dir");
-
-    scene
-        .ucmd()
-        .arg(at.plus("src_dir"))
-        .arg(&target)
-        .fails()
-        .stderr_contains("cannot open")
-        .stderr_contains("for reading: Permission denied");
-
-    set_permissions(
-        at.plus("src_dir/unreadable_file"),
-        PermissionsExt::from_mode(0o644),
-    )
-    .expect("Unable to restore permissions");
+    assert_cross_device_mv_permission_error(|at, other_fs| {
+        at.mkdir("src_dir");
+        at.write("src_dir/unreadable_file", "content");
+        let unreadable = at.plus("src_dir/unreadable_file");
+        set_permissions(&unreadable, PermissionsExt::from_mode(0o000))
+            .expect("Unable to set permissions");
+        let dst = other_fs.join("dest_dir");
+        let expected = format!(
+            "mv: cannot open '{}' for reading: Permission denied\n",
+            unreadable.display()
+        );
+        (at.plus("src_dir"), dst, unreadable, 0o644, expected)
+    });
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
@@ -3139,37 +3118,20 @@ fn test_mv_cross_device_dir_file_unreadable() {
 fn test_mv_cross_device_dir_subdir_unreadable() {
     use std::fs::set_permissions;
     use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
-    use uutests::util::TestScenario;
 
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-
-    at.mkdir("src_dir");
-    at.mkdir("src_dir/unreadable_subdir");
-    set_permissions(
-        at.plus("src_dir/unreadable_subdir"),
-        PermissionsExt::from_mode(0o000),
-    )
-    .expect("Unable to set permissions");
-
-    let other_fs_tempdir =
-        TempDir::new_in("/dev/shm/").expect("Unable to create temp directory in /dev/shm");
-    let target = other_fs_tempdir.path().join("dest_dir");
-
-    scene
-        .ucmd()
-        .arg(at.plus("src_dir"))
-        .arg(&target)
-        .fails()
-        .stderr_contains("cannot access")
-        .stderr_contains("Permission denied");
-
-    set_permissions(
-        at.plus("src_dir/unreadable_subdir"),
-        PermissionsExt::from_mode(0o755),
-    )
-    .expect("Unable to restore permissions");
+    assert_cross_device_mv_permission_error(|at, other_fs| {
+        at.mkdir("src_dir");
+        at.mkdir("src_dir/unreadable_subdir");
+        let unreadable_dir = at.plus("src_dir/unreadable_subdir");
+        set_permissions(&unreadable_dir, PermissionsExt::from_mode(0o000))
+            .expect("Unable to set permissions");
+        let dst = other_fs.join("dest_dir");
+        let expected = format!(
+            "mv: cannot access '{}': Permission denied\n",
+            unreadable_dir.display()
+        );
+        (at.plus("src_dir"), dst, unreadable_dir, 0o755, expected)
+    });
 }
 
 /// Regression for #10015. The cross-device fallback unlinks the destination
