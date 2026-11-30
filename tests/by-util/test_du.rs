@@ -2105,6 +2105,40 @@ fn test_du_exclude_invalid_syntax() {
 }
 
 #[test]
+fn test_du_option_values_starting_with_hyphen() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.mkdir("dir");
+    at.write("dir/-skip", "content");
+    at.write("dir/keep", "content");
+    at.write("-patterns", "-skip\n");
+    at.write("-list", "dir/keep\0");
+
+    ts.ucmd()
+        .args(&["-a", "--exclude", "-skip", "dir"])
+        .succeeds()
+        .stdout_contains("keep")
+        .stdout_does_not_contain("-skip");
+
+    ts.ucmd()
+        .args(&["-a", "-X", "-patterns", "dir"])
+        .succeeds()
+        .stdout_contains("keep")
+        .stdout_does_not_contain("-skip");
+
+    ts.ucmd()
+        .args(&["-a", "--exclude-from", "-patterns", "dir"])
+        .succeeds()
+        .stdout_does_not_contain("-skip");
+
+    ts.ucmd()
+        .args(&["--files0-from", "-list"])
+        .succeeds()
+        .stdout_contains("keep");
+}
+
+#[test]
 fn test_du_exclude_from_nonexistent_file() {
     new_ucmd!()
         .arg("--exclude-from=nonexistent-file")
