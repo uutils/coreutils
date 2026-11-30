@@ -7,6 +7,18 @@
 
 use uutests::util::TestScenario;
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn hard_link_or_copy(src: &std::path::Path, dest: &std::path::Path) {
+    if std::fs::hard_link(src, dest).is_err() {
+        // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
+        std::process::Command::new("cp")
+            .arg(src)
+            .arg(dest)
+            .status()
+            .unwrap();
+    }
+}
+
 #[cfg(unix)]
 use std::os::unix::fs::symlink as symlink_file;
 
@@ -22,24 +34,42 @@ fn init() {
 }
 
 #[test]
-#[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
-))]
+#[cfg(all(feature = "env", target_os = "linux", target_env = "gnu"))]
 fn binary_name_protection() {
     let ts = TestScenario::new("env");
-    let bin = ts.bin_path.clone();
+    let real_bin = ts.fixtures.plus("hard-env");
+    hard_link_or_copy(&ts.bin_path, &real_bin);
     ts.ucmd()
         .arg("-a")
         .arg("hijacked")
-        .arg(&bin)
+        .arg(&real_bin)
         .arg("--version")
         .succeeds()
         .stdout_contains("coreutils");
 }
 
-// missing /proc/self/fd on Android?
+#[test]
+#[cfg(all(feature = "env", target_os = "linux", target_env = "gnu"))]
+fn binary_name_shebang_symlink() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    let ts = TestScenario::new("env");
+    let at = &ts.fixtures;
+    let real_bin = at.plus("env");
+    let symlink = at.plus("false");
+    let script = at.plus("script.sh");
+    hard_link_or_copy(&ts.bin_path, &real_bin);
+    symlink_file(&real_bin, &symlink).unwrap();
+    at.write(&script, &format!("#!{} echo\n", symlink.display()));
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = std::process::Command::new(&script).output().unwrap();
+    // the symlinked shebang `false` -> `env` mimics individual `env` binary
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("/script.sh"));
+}
+
 #[test]
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
 fn binary_name_memfd() {
@@ -377,14 +407,7 @@ fn test_utility_alias_symlink_chain(
     let at = &scene.fixtures;
     at.mkdir("bin");
     if real_binary_target {
-        if std::fs::hard_link(&scene.bin_path, at.plus("bin/echo")).is_err() {
-            // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
-            scene
-                .cmd("cp")
-                .arg(&scene.bin_path)
-                .arg(at.plus("bin/echo"))
-                .succeeds();
-        }
+        hard_link_or_copy(&scene.bin_path, &at.plus("bin/echo"));
     } else {
         symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
     }
