@@ -70,25 +70,13 @@ impl<'a> BufferedOutput<'a> {
     pub(crate) fn write_blocks(&mut self, buf: &[u8]) -> std::io::Result<WriteStat> {
         let obs = self.inner.settings.obs;
 
-        // Avoid copying complete blocks through the internal buffer.
-        if self.buf.is_empty() {
-            let complete = buf.len() - buf.len() % obs;
-            if complete == 0 {
-                self.buf.extend_from_slice(buf);
-                return Ok(WriteStat::default());
-            }
-            let wstat = self.inner.write_blocks(&buf[..complete])?;
-            self.buf.extend_from_slice(&buf[complete..]);
-            return Ok(wstat);
-        }
-
         // Split the incoming buffer into two parts: the bytes to write
         // and the bytes to buffer for next time.
         //
         // If `buf` does not include enough bytes to form a full block,
         // just buffer the whole thing and write zero blocks.
         let n = self.buf.len() + buf.len();
-        if n < self.inner.settings.obs {
+        if n < obs {
             // Not even one complete block can be formed: buffer everything.
             // Falling through would pass the pending bytes to the inner
             // writer and emit them as a premature partial write (reachable
@@ -100,17 +88,21 @@ impl<'a> BufferedOutput<'a> {
         let i = buf.len().saturating_sub(rem);
         let (to_write, to_buffer) = buf.split_at(i);
 
-        // Concatenate the old partial block with the new bytes to form
-        // some number of complete blocks.
-        self.buf.extend_from_slice(to_write);
-
         // Write all complete blocks to the inner block writer.
         //
         // For example, if the output block size were 3, the buffered
         // partial block were `b"ab"` and the new incoming bytes were
         // `b"cdefg"`, then we would write blocks `b"abc"` and
         // b`"def"` to the inner block writer.
-        let wstat = self.inner.write_blocks(&self.buf)?;
+        let wstat = if self.buf.is_empty() {
+            // Nothing is pending, so the blocks need no copy through the buffer.
+            self.inner.write_blocks(to_write)?
+        } else {
+            // Concatenate the old partial block with the new bytes to form
+            // some number of complete blocks.
+            self.buf.extend_from_slice(to_write);
+            self.inner.write_blocks(&self.buf)?
+        };
 
         // Buffer any remaining bytes as a partial block.
         //
@@ -204,6 +196,25 @@ mod tests {
         assert_eq!(wstat.writes_partial, 0);
         assert_eq!(wstat.bytes_total, 3);
         assert_eq!(output.buf, b"d");
+    }
+
+    #[test]
+    fn test_buffered_output_write_blocks_exact_multiple() -> std::io::Result<()> {
+        let settings = Settings {
+            obs: 3,
+            ..Default::default()
+        };
+        let inner = Output {
+            dst: Dest::Sink,
+            settings: &settings,
+        };
+        let mut output = BufferedOutput::new(inner)?;
+        let wstat = output.write_blocks(b"abcdef")?;
+        assert_eq!(wstat.writes_complete, 2);
+        assert_eq!(wstat.writes_partial, 0);
+        assert_eq!(wstat.bytes_total, 6);
+        assert_eq!(output.buf, vec![]);
+        Ok(())
     }
 
     #[test]
