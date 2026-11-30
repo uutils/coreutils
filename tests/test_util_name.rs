@@ -28,15 +28,43 @@ fn init() {
     not(target_env = "musl")
 ))]
 fn binary_name_protection() {
+    use std::fs;
     let ts = TestScenario::new("env");
-    let bin = ts.bin_path.clone();
+    let real_bin = ts.fixtures.plus("hard-env");
+    if fs::hard_link(&ts.bin_path, &real_bin).is_err() {
+        fs::copy(&ts.bin_path, &real_bin).unwrap();
+    }
     ts.ucmd()
         .arg("-a")
         .arg("hijacked")
-        .arg(&bin)
+        .arg(&real_bin)
         .arg("--version")
         .succeeds()
         .stdout_contains("coreutils");
+}
+
+#[test]
+#[cfg(all(feature = "env", target_os = "linux", target_env = "gnu"))]
+fn binary_name_shebang_symlink() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    let ts = TestScenario::new("env");
+    let at = &ts.fixtures;
+    let real_bin = at.plus("env");
+    let symlink = at.plus("false");
+    let script = at.plus("script.sh");
+    if fs::hard_link(&ts.bin_path, &real_bin).is_err() {
+        fs::copy(&ts.bin_path, &real_bin).unwrap();
+    }
+    symlink_file(&real_bin, &symlink).unwrap();
+    at.write(&script, &format!("#!{} echo\n", symlink.display()));
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = std::process::Command::new(&script).output().unwrap();
+    // the symlinked shebang `false` -> `env` mimics individual `env` binary
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("/script.sh"));
 }
 
 // missing /proc/self/fd on Android?
