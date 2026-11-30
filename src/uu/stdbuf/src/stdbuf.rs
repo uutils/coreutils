@@ -153,36 +153,39 @@ fn set_command_env(command: &mut process::Command, buffer_name: &str, buffer_typ
     }
 }
 
-/// Whether nobody but root and the owner of `dir` can rename or replace `dir`
-/// or one of its ancestors. `dir` was just created by us, so its owner is our
-/// effective user.
-#[cfg(all(unix, not(feature = "feat_external_libstdbuf")))]
+/// Whether nobody but root and the effective user can rename or replace `dir`
+/// or one of its ancestors.
+#[cfg(all(
+    unix,
+    not(target_os = "android"),
+    not(feature = "feat_external_libstdbuf")
+))]
 fn is_out_of_reach_of_others(dir: &std::path::Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
-    let Ok(uid) = dir.metadata().map(|m| m.uid()) else {
-        return false;
-    };
-    dir.ancestors().skip(1).all(|ancestor| {
-        ancestor.metadata().is_ok_and(|m| {
+    let euid = rustix::process::geteuid().as_raw();
+    dir.ancestors().all(|path| {
+        path.metadata().is_ok_and(|m| {
             let writable_by_owner_only = m.mode() & 0o022 == 0;
             let sticky = m.mode() & 0o1000 != 0;
-            (m.uid() == uid || m.uid() == 0) && (writable_by_owner_only || sticky)
+            (m.uid() == euid || m.uid() == 0) && (writable_by_owner_only || sticky)
         })
     })
 }
 
-/// Create the directory the embedded libstdbuf is extracted to.
-///
-/// The path of that directory ends up in the preload variable of the command,
-/// so whoever can replace the directory or one of its ancestors chooses the
-/// code the command loads. `$TMPDIR` can be such a place when it is inherited
-/// across a privilege boundary, so it is only used when it is out of reach of
-/// other users, with `/tmp` as the second choice. The path is canonicalized
-/// first: the loader splits the variable as a string, `..` included.
+/// Whoever can replace the extracted directory chooses the library the command
+/// preloads, so use `$TMPDIR` or `/tmp` only when other users cannot.
 #[cfg(not(feature = "feat_external_libstdbuf"))]
 fn create_preload_dir() -> std::io::Result<TempDir> {
-    #[cfg(unix)]
+    // Android has no /tmp, and every writable directory there sits below the
+    // system-owned /data, so the check above would always fail.
+    #[cfg(target_os = "android")]
+    {
+        let mut builder = tempfile::Builder::new();
+        builder.permissions(Permissions::from_mode(0o700));
+        builder.tempdir_in(std::env::temp_dir().canonicalize()?)
+    }
+    #[cfg(all(unix, not(target_os = "android")))]
     {
         let mut builder = tempfile::Builder::new();
         builder.permissions(Permissions::from_mode(0o700));
@@ -201,7 +204,7 @@ fn create_preload_dir() -> std::io::Result<TempDir> {
         // /tmp bring the old behavior back.
         Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "other users can replace both $TMPDIR and /tmp",
+            translate!("stdbuf-error-no-private-temp-dir"),
         ))
     }
     #[cfg(not(unix))]
@@ -351,7 +354,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     {
         return Err(USimpleError::new(
             125,
-            translate!("stdbuf-error-preload-path-separator", "path" => libstdbuf.quote(), "var" => preload_env),
+            translate!("stdbuf-error-preload-path-separator", "path" => libstdbuf.quote()),
         ));
     }
     command.env(preload_env, libstdbuf);
