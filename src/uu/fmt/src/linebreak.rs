@@ -241,7 +241,8 @@ fn find_kp_breakpoints<'a, T: Clone + Iterator<Item = &'a WordInfo<'a>>>(
         .peek()
         .is_some_and(|w| w.sentence_start || (w.new_line && first_punct));
     while let Some(w) = iter.next() {
-        let next_word_sentence_final = is_next_word_sentence_final(iter.clone());
+        // is the word after this one the last word of the paragraph?
+        let next_is_last_word = iter.clone().nth(1).is_none();
         // if this is the last word, we don't add additional demerits for this break
         let (is_last_word, is_sentence_end) = match iter.peek() {
             None => (true, true),
@@ -280,7 +281,7 @@ fn find_kp_breakpoints<'a, T: Clone + Iterator<Item = &'a WordInfo<'a>>>(
                     w.word_nchars,
                     active.prev_rat,
                 );
-                if is_sentence_end {
+                if is_last_word {
                     new_demerits = new_demerits.saturating_add(ORPHAN_BREAK_PENALTY);
                 }
                 let total_demerits = active.demerits.saturating_add(new_demerits);
@@ -329,7 +330,7 @@ fn find_kp_breakpoints<'a, T: Clone + Iterator<Item = &'a WordInfo<'a>>>(
                         )
                     };
 
-                    if !is_last_word && next_word_sentence_final {
+                    if !is_last_word && next_is_last_word {
                         new_demerits = new_demerits.saturating_add(ORPHAN_BREAK_PENALTY);
                     }
 
@@ -409,22 +410,8 @@ const BAD_MULT: f32 = 200.0;
 const DR_MULT: f32 = 600.0;
 // DL_MULT is penalty multiplier for short words at end of line
 const DL_MULT: f32 = 10.0;
-// Penalize breaks that leave the first word on the next line as the sentence-final word.
+// Penalize breaks that leave the last word of the paragraph alone on its line.
 const ORPHAN_BREAK_PENALTY: i64 = 4_000_000_000;
-
-fn is_word_sentence_final(current: &WordInfo, next: Option<&WordInfo>) -> bool {
-    match next {
-        None => true,
-        Some(next_word) => next_word.sentence_start || (next_word.new_line && current.ends_punct),
-    }
-}
-
-fn is_next_word_sentence_final<'a, T: Iterator<Item = &'a WordInfo<'a>>>(mut iter: T) -> bool {
-    let Some(next_word) = iter.next() else {
-        return false;
-    };
-    is_word_sentence_final(next_word, iter.next())
-}
 
 fn compute_demerits(delta_len: isize, stretch: usize, wlen: usize, prev_rat: f32) -> (i64, f32) {
     // how much stretch are we using?
