@@ -5,13 +5,15 @@
 
 use divan::{Bencher, black_box};
 use std::ffi::OsStr;
-#[cfg(target_os = "linux")]
-use std::fs;
-#[cfg(target_os = "linux")]
-use std::process::{Command, Stdio};
 use tempfile::TempDir;
 use uu_du::uumain;
 use uucore::benchmark::{fs_tree, get_bench_args};
+
+#[cfg(target_os = "linux")]
+use std::{
+    fs,
+    process::{Command, Stdio},
+};
 
 /* too much variance
 /// Benchmark default du on balanced tree
