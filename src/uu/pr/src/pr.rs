@@ -529,11 +529,17 @@ fn recreate_arguments(args: &[OsString], cmd: &Command) -> (Vec<OsString>, Colum
             arguments.splice(pos..=pos, replacement.into_iter().map(OsString::from));
         }
     }
-    // Like `-i`, `--output-tabs` may be given without a value.
+    // Like `-i`, `--output-tabs` may be given without a value, also when it is
+    // cut short (`--output-tab`).
     if let Some(pos) = arguments
         .iter()
         .take_while(|arg| *arg != "--")
-        .position(|arg| arg == "--output-tabs")
+        .position(|arg| {
+            arg.to_str()
+                .and_then(|arg| arg.strip_prefix("--"))
+                .and_then(|name| long_option(cmd, name))
+                .is_some_and(|opt| opt.get_id() == options::OUTPUT_TABS)
+        })
     {
         arguments[pos] = "--output-tabs=\t8".into();
     }
@@ -567,6 +573,27 @@ fn recreate_arguments(args: &[OsString], cmd: &Command) -> (Vec<OsString>, Colum
     (clap_args, operands)
 }
 
+/// The option that `--NAME` stands for, without the leading dashes. `NAME` may
+/// be cut short to a prefix of one option only, as `uu_app()` sets
+/// `infer_long_args`, which clap has no getter for. `NAME=VALUE` is not matched.
+fn long_option<'a>(cmd: &'a Command, name: &str) -> Option<&'a Arg> {
+    if name.is_empty() || name.contains('=') {
+        return None;
+    }
+    let named = |opt: &&Arg| {
+        opt.get_long_and_visible_aliases()
+            .is_some_and(|longs| longs.contains(&name))
+    };
+    let prefixed = |opt: &&Arg| {
+        opt.get_long_and_visible_aliases()
+            .is_some_and(|longs| longs.iter().any(|long| long.starts_with(name)))
+    };
+    cmd.get_arguments().find(named).or_else(|| {
+        let mut options = cmd.get_arguments().filter(prefixed);
+        options.next().filter(|_| options.next().is_none())
+    })
+}
+
 /// Whether `arg` is an option whose value is the next argument, going by
 /// what `cmd` knows of its options.
 fn takes_next_argument(cmd: &Command, arg: &str) -> bool {
@@ -576,25 +603,8 @@ fn takes_next_argument(cmd: &Command, arg: &str) -> bool {
             && !opt.is_require_equals_set()
     };
     if let Some(name) = arg.strip_prefix("--") {
-        // `--NAME=VALUE` carries its value. `--NAME` may be cut short to a
-        // prefix of one option only, as `uu_app()` sets `infer_long_args`,
-        // which clap has no getter for.
-        if name.is_empty() || name.contains('=') {
-            return false;
-        }
-        let named = |opt: &&Arg| {
-            opt.get_long_and_visible_aliases()
-                .is_some_and(|longs| longs.contains(&name))
-        };
-        let prefixed = |opt: &&Arg| {
-            opt.get_long_and_visible_aliases()
-                .is_some_and(|longs| longs.iter().any(|long| long.starts_with(name)))
-        };
-        let option = cmd.get_arguments().find(named).or_else(|| {
-            let mut options = cmd.get_arguments().filter(prefixed);
-            options.next().filter(|_| options.next().is_none())
-        });
-        return option.is_some_and(takes_value);
+        // `--NAME=VALUE` carries its value.
+        return long_option(cmd, name).is_some_and(takes_value);
     }
     // In a cluster of short options, only the last one can take the next
     // argument: an earlier one has its value attached (`-tl5`).

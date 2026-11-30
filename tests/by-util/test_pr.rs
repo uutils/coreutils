@@ -1919,6 +1919,30 @@ fn test_output_tabs() {
 }
 
 #[test]
+fn test_output_tabs_abbreviated_does_not_take_file() {
+    // `--output-tabs` may be cut short, and without a value it still leaves
+    // the next argument as a file.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "ab      cd\n");
+    ucmd.args(&["-t", "--output-tab", "file"])
+        .succeeds()
+        .stdout_only("ab\tcd\n");
+    for abbreviation in ["--ou", "--output"] {
+        new_ucmd!()
+            .args(&["-t", abbreviation])
+            .pipe_in("ab      cd\n")
+            .succeeds()
+            .stdout_only("ab\tcd\n");
+    }
+    // An attached value is kept.
+    new_ucmd!()
+        .args(&["-t", "--output-tab=.4"])
+        .pipe_in("ab      cd\n")
+        .succeeds()
+        .stdout_only("ab..cd\n");
+}
+
+#[test]
 fn test_invalid_output_tab_arguments() {
     for (arg, field) in [("-i0", "0"), ("-iab", "b"), ("-i.0", "0")] {
         new_ucmd!()
