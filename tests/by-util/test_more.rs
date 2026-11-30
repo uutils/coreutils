@@ -273,3 +273,23 @@ fn test_lines_option_max_u16_no_overflow() {
     assert!(output.contains("line1"));
     quit_more(&mut controller, child);
 }
+
+#[test]
+#[cfg(unix)]
+fn test_trailing_whitespace_kept() {
+    let (child, mut controller, output) =
+        run_more_with_pty(&["-n", "10"], "test.txt", "foo  \t\nbar\r\n");
+    assert!(output.contains("\rfoo  \t\n"), "{output:?}");
+    assert!(output.contains("\rbar\n"), "{output:?}");
+    quit_more(&mut controller, child);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_squeeze_keeps_whitespace_only_lines() {
+    // Only empty lines are blank; lines with spaces are not squeezed.
+    let (child, mut controller, output) =
+        run_more_with_pty(&["-s", "-n", "10"], "test.txt", "a\n \n \nb\n");
+    assert!(output.contains("\ra\n\r \n\r \n\rb\n"), "{output:?}");
+    quit_more(&mut controller, child);
+}
