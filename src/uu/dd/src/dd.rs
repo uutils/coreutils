@@ -1240,11 +1240,7 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
     // Aligned read scratch sized to the block size (the max size needed).
     // 4 KiB alignment satisfies block devices that enforce a strict
     // `dma_alignment` for `iflag=direct` reads — see `AlignedBuf`.
-    //
-    // A `count=` smaller than the block size caps how much will ever be
-    // read, so allocate only that much: `ibs=16384 obs=16383 count=1`
-    // would otherwise reserve the least common multiple of the two block
-    // sizes (256 MiB) to copy 16 KiB.
+    // `count=` caps how much is ever read, so allocate no more than that.
     let bsize = calc_loop_bsize(i.settings.count, &rstat, i.settings.ibs, bsize);
     let mut buf = AlignedBuf::new(bsize)?;
     // Applies the `conv=` flags not handled by `read_helper`.

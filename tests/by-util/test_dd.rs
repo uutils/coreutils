@@ -154,8 +154,22 @@ fn test_count_limits_internal_buffer_allocation() {
     new_ucmd!()
         .limit(Resource::AS, AS_LIMIT, AS_LIMIT)
         .args(&["if=/dev/zero", "of=/dev/null"])
-        .args(&["ibs=16384", "obs=16383", "count=1", "status=none"])
-        .succeeds();
+        .args(&["ibs=16384", "obs=16383", "count=1"])
+        .succeeds()
+        .stderr_contains("1+0 records in\n1+1 records out\n");
+}
+
+// `count * ibs` overflows a u64; a product of exactly 2^64 used to copy nothing.
+#[rstest]
+#[case::u64_max("count=18446744073709551615")]
+#[case::product_is_2_pow_64("count=4503599627370496")]
+fn test_huge_count_does_not_overflow_buffer_size(#[case] count: &str) {
+    new_ucmd!()
+        .args(&[count, "ibs=4096", "status=noxfer"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_is("abc")
+        .stderr_is("0+1 records in\n0+1 records out\n");
 }
 
 #[test]
