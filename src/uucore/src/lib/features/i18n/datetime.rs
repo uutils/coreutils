@@ -487,19 +487,48 @@ pub fn get_locale_months() -> Option<&'static [Vec<u8>; 12]> {
     not(target_os = "redox")
 ))]
 fn get_locale_months_inner() -> Option<[Vec<u8>; 12]> {
-    let names = read_locale_abmon_names()?;
+    use core::ffi::CStr;
+
+    let abmon_items: [libc::nl_item; 12] = [
+        libc::ABMON_1,
+        libc::ABMON_2,
+        libc::ABMON_3,
+        libc::ABMON_4,
+        libc::ABMON_5,
+        libc::ABMON_6,
+        libc::ABMON_7,
+        libc::ABMON_8,
+        libc::ABMON_9,
+        libc::ABMON_10,
+        libc::ABMON_11,
+        libc::ABMON_12,
+    ];
+
+    // SAFETY: setlocale and nl_langinfo are standard POSIX functions.
+    // Keep the pre-helper byte path so `sort -M` stays bit-identical to main.
+    unsafe {
+        libc::setlocale(libc::LC_TIME, c"".as_ptr());
+    }
+
     let mut months: [Vec<u8>; 12] = Default::default();
-    for (i, name) in names.iter().enumerate() {
-        // Strip blanks and uppercase using ASCII case folding, matching GNU behavior
-        months[i] = name
-            .bytes()
-            .filter(|b| !b.is_ascii_whitespace())
-            .map(|b| b.to_ascii_uppercase())
-            .collect();
-        if months[i].is_empty() {
+    for (i, &item) in abmon_items.iter().enumerate() {
+        // SAFETY: nl_langinfo returns a valid C string pointer for valid nl_item values.
+        let ptr = unsafe { libc::nl_langinfo(item) };
+        if ptr.is_null() {
             return None;
         }
+        let name = unsafe { CStr::from_ptr(ptr) }.to_bytes();
+        if name.is_empty() {
+            return None;
+        }
+        // Strip blanks and uppercase using ASCII case folding, matching GNU behavior
+        months[i] = name
+            .iter()
+            .filter(|&&b| !b.is_ascii_whitespace())
+            .map(|&b| b.to_ascii_uppercase())
+            .collect();
     }
+
     Some(months)
 }
 
