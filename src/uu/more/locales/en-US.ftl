@@ -4,6 +4,7 @@ more-usage = more [OPTIONS] FILE...
 # Error messages
 more-error-is-directory = {$path}: Is a directory
 more-error-cannot-open = cannot open {$path}: {$error}
+more-error-cannot-read = {$path}: {$error}
 more-error-bad-usage = bad usage
 more-error-cannot-seek-to-line = Cannot seek to line number {$line}
 more-error-pattern-not-found = Pattern not found
