@@ -211,7 +211,7 @@ impl Montgomery {
     /// The Baillie-PSW test: a Miller-Rabin test to base 2 followed by a
     /// strong Lucas test.
     fn is_prime(&self) -> bool {
-        self.is_strong_probable_prime(self.add(self.one, self.one))
+        self.is_strong_probable_prime([self.add(self.one, self.one)])
             && self.is_strong_lucas_probable_prime()
     }
 

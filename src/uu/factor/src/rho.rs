@@ -11,71 +11,39 @@
 //! [`MontgomeryArithmetic`]; the code here is generic over it and
 //! monomorphized, so it costs nothing at run time.
 
-use std::ops::{Add, Mul, Shr, ShrAssign, Sub, SubAssign};
+use std::ops::{Shr, ShrAssign, SubAssign};
+
+use num_integer::{Integer, Roots};
+use num_traits::{ConstOne, ConstZero, PrimInt, WrappingMul, WrappingSub};
 
 /// An unsigned integer type that an engine works on.
 pub(crate) trait Word:
-    Copy
-    + Ord
-    + Add<Output = Self>
-    + Sub<Output = Self>
-    + SubAssign
-    + Mul<Output = Self>
+    PrimInt
+    + ConstZero
+    + ConstOne
+    + Integer
+    + Roots
+    + WrappingMul
+    + WrappingSub
     + Shr<u32, Output = Self>
     + ShrAssign<u32>
+    + SubAssign
 {
-    const ZERO: Self;
-    const ONE: Self;
-
-    fn trailing_zeros(self) -> u32;
-    fn abs_diff(self, other: Self) -> Self;
-    fn isqrt(self) -> Self;
-    fn is_odd(self) -> bool;
-    /// `a^2 - n` for `a^2 >= n`, or `None` when it cannot be computed.
-    fn square_minus(a: Self, n: Self) -> Option<Self>;
 }
 
-macro_rules! impl_word {
-    ($word:ty, |$a:ident, $n:ident| $square_minus:expr) => {
-        impl Word for $word {
-            const ZERO: Self = 0;
-            const ONE: Self = 1;
-
-            #[inline]
-            fn trailing_zeros(self) -> u32 {
-                <$word>::trailing_zeros(self)
-            }
-
-            #[inline]
-            fn abs_diff(self, other: Self) -> Self {
-                <$word>::abs_diff(self, other)
-            }
-
-            #[inline]
-            fn isqrt(self) -> Self {
-                <$word>::isqrt(self)
-            }
-
-            #[inline]
-            fn is_odd(self) -> bool {
-                self & 1 == 1
-            }
-
-            #[inline]
-            fn square_minus($a: Self, $n: Self) -> Option<Self> {
-                $square_minus
-            }
-        }
-    };
+impl<W> Word for W where
+    W: PrimInt
+        + ConstZero
+        + ConstOne
+        + Integer
+        + Roots
+        + WrappingMul
+        + WrappingSub
+        + Shr<u32, Output = Self>
+        + ShrAssign<u32>
+        + SubAssign
+{
 }
-
-// `a^2` can exceed `u64::MAX` when `n` is close to it, but `a^2 - n` cannot
-// for the `a` that Fermat's method tries.
-impl_word!(u64, |a, n| u64::try_from(
-    u128::from(a) * u128::from(a) - u128::from(n)
-)
-.ok());
-impl_word!(u128, |a, n| a.checked_mul(a).map(|square| square - n));
 
 /// Arithmetic modulo an odd `n`, on values kept in Montgomery form.
 pub(crate) trait MontgomeryArithmetic {
@@ -114,25 +82,32 @@ pub(crate) trait MontgomeryArithmetic {
         result
     }
 
-    /// Whether `n` passes the Miller-Rabin test for `base`, given in
-    /// Montgomery form.
-    fn is_strong_probable_prime(&self, base: Self::Word) -> bool {
+    /// Whether `n` passes the Miller-Rabin test for every base in `bases`,
+    /// given in Montgomery form.
+    fn is_strong_probable_prime(&self, bases: impl IntoIterator<Item = Self::Word>) -> bool {
         let n = self.modulus();
-        let one = self.one();
+        let mont_one = self.one();
+        let minus_one = n - mont_one;
         let shift = (n - Self::Word::ONE).trailing_zeros();
-        let minus_one = n - one;
+        let odd_part = (n - Self::Word::ONE) >> shift;
 
-        let mut x = self.pow(base, (n - Self::Word::ONE) >> shift);
-        if x == one || x == minus_one {
-            return true;
-        }
-        for _ in 1..shift {
-            x = self.mul(x, x);
-            if x == minus_one {
+        bases.into_iter().all(|base| {
+            // A multiple of `n` says nothing about it.
+            if base == Self::Word::ZERO {
                 return true;
             }
-        }
-        false
+            let mut x = self.pow(base, odd_part);
+            if x == mont_one || x == minus_one {
+                return true;
+            }
+            for _ in 1..shift {
+                x = self.mul(x, x);
+                if x == minus_one {
+                    return true;
+                }
+            }
+            false
+        })
     }
 
     /// A proper divisor of the composite `n`, found with Brent's variant of
@@ -143,15 +118,15 @@ pub(crate) trait MontgomeryArithmetic {
             return divisor;
         }
 
-        let one = Self::Word::ONE;
+        let unit = Self::Word::ONE;
         let mut increment = Self::Word::ZERO;
         loop {
             // A sequence can cycle without exposing a factor; another
             // polynomial `x^2 + increment` then gives a different sequence.
-            increment = increment + one;
+            increment = increment + unit;
             let step = |x| self.square_add(x, increment);
 
-            let mut y = one + one;
+            let mut y = unit + unit;
             let mut x;
             let mut batch_start;
             let mut product = self.one();
@@ -168,10 +143,10 @@ pub(crate) trait MontgomeryArithmetic {
                     let batch = Self::BATCH.min(round - done);
                     for _ in 0..batch {
                         y = step(y);
-                        product = self.mul(product, x.abs_diff(y));
+                        product = self.mul(product, abs_diff(x, y));
                     }
                     divisor = gcd(product, n);
-                    if divisor != one {
+                    if divisor != unit {
                         break 'search;
                     }
                     done += batch;
@@ -187,8 +162,8 @@ pub(crate) trait MontgomeryArithmetic {
                 // step at a time.
                 loop {
                     batch_start = step(batch_start);
-                    divisor = gcd(x.abs_diff(batch_start), n);
-                    if divisor != one {
+                    divisor = gcd(abs_diff(x, batch_start), n);
+                    if divisor != unit {
                         break;
                     }
                 }
@@ -209,22 +184,28 @@ pub(crate) trait MontgomeryArithmetic {
 pub(crate) fn fermat_divisor<W: Word>(n: W) -> Option<W> {
     const STEPS: usize = 4;
 
-    let root = n.isqrt();
+    let root = n.sqrt();
     if root * root == n {
         return Some(root);
     }
     let mut a = root;
     for _ in 0..STEPS {
         a = a + W::ONE;
-        // When `a^2 - n` cannot be computed, it cannot for a larger `a`
-        // either.
-        let square = W::square_minus(a, n)?;
-        let b = square.isqrt();
+        // `a^2` can wrap, but `a^2 - n` cannot: `a <= root + STEPS` and
+        // `n >= root^2`, so it is at most `2 * STEPS * root + STEPS^2`, far
+        // below the type's maximum. The wrapped result is then exact.
+        let square = a.wrapping_mul(&a).wrapping_sub(&n);
+        let b = square.sqrt();
         if b * b == square {
             return Some(a - b);
         }
     }
     None
+}
+
+#[inline]
+fn abs_diff<W: Word>(a: W, b: W) -> W {
+    if a > b { a - b } else { b - a }
 }
 
 /// The greatest common divisor of `a` and the odd number `b`.
@@ -266,7 +247,11 @@ mod tests {
         assert_eq!(fermat_divisor(p * p), Some(p));
         assert_eq!(fermat_divisor(p * q), Some(q));
         // 2^128 - 1 = (2^64 - 1) * (2^64 + 1), with `a^2` past `u128::MAX`.
-        assert_eq!(fermat_divisor(u128::MAX), None);
+        assert_eq!(fermat_divisor(u128::MAX), Some(u128::from(u64::MAX)));
+        // 2^64 - 2253 and 2^64 + 2253 are primes on either side of 2^64, so
+        // the first `a` tried is 2^64 and `a^2` wraps to 0.
+        let (p, q) = ((1_u128 << 64) - 2253, (1_u128 << 64) + 2253);
+        assert_eq!(fermat_divisor(p * q), Some(p));
         assert_eq!(fermat_divisor(4099 * p), None);
     }
 
