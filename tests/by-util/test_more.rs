@@ -273,3 +273,158 @@ fn test_lines_option_max_u16_no_overflow() {
     assert!(output.contains("line1"));
     quit_more(&mut controller, child);
 }
+
+#[cfg(unix)]
+fn more_to_pipe(args: &[&str]) -> uutests::util::CmdResult {
+    // stdin is a terminal so only the files are copied
+    let (path, _controller, _replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a1\n\n\na2\n");
+    at.write("b.txt", "b1\nb2");
+    ucmd.set_stdin(File::open(&path).unwrap()).args(args).run()
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pipe_output_single_file() {
+    more_to_pipe(&["-s", "-n", "1", "a.txt"])
+        .success()
+        .stdout_only("a1\n\n\na2\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pipe_output_multiple_files() {
+    more_to_pipe(&["b.txt", "missing.txt", "a.txt"])
+        .success()
+        .stdout_is(
+            "::::::::::::::\nb.txt\n::::::::::::::\nb1\nb2\
+             ::::::::::::::\na.txt\n::::::::::::::\na1\n\n\na2\n",
+        )
+        .stderr_contains("missing.txt");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pipe_output_from_line() {
+    // Only the first file starts at the requested line
+    more_to_pipe(&["-F", "4", "a.txt", "b.txt"])
+        .success()
+        .stdout_only(
+            "::::::::::::::\na.txt\n::::::::::::::\na2\n\
+             ::::::::::::::\nb.txt\n::::::::::::::\nb1\nb2",
+        );
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pipe_output_pattern() {
+    more_to_pipe(&["-P", "a2", "a.txt"])
+        .success()
+        .stdout_only("a2\n");
+    more_to_pipe(&["-P", "none", "a.txt"])
+        .success()
+        .stdout_only("a1\n\n\na2\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pipe_output_piped_stdin() {
+    new_ucmd!()
+        .pipe_in("piped\n")
+        .succeeds()
+        .stdout_only("piped\n");
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a1\n");
+    ucmd.arg("a.txt")
+        .pipe_in("piped\n")
+        .succeeds()
+        .stdout_only("piped\n::::::::::::::\na.txt\n::::::::::::::\na1\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pipe_output_pattern_fifo() {
+    let (path, _controller, _replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkfifo("fifo");
+    let fifo = at.plus("fifo");
+    let writer = std::thread::spawn(move || std::fs::write(fifo, "x\ny\nz\n").unwrap());
+    ucmd.set_stdin(File::open(&path).unwrap())
+        .args(&["-P", "y", "fifo"])
+        .succeeds()
+        .stdout_only("y\nz\n");
+    writer.join().unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pipe_output_pattern_fifo_not_found() {
+    // A FIFO can't be read again, so nothing is kept to show when no line matches
+    let (path, _controller, _replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkfifo("fifo");
+    let fifo = at.plus("fifo");
+    let writer = std::thread::spawn(move || std::fs::write(fifo, "x\ny\nz\n").unwrap());
+    ucmd.set_stdin(File::open(&path).unwrap())
+        .args(&["-P", "none", "fifo"])
+        .succeeds()
+        .no_output();
+    writer.join().unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn test_pipe_output_piped_stdin_is_first_input() {
+    // stdin is the first input, so the file is shown from its first line
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a1\na2\n");
+    ucmd.args(&["-F", "2", "a.txt"])
+        .pipe_in("p1\np2\n")
+        .succeeds()
+        .stdout_only("p1\np2\n::::::::::::::\na.txt\n::::::::::::::\na1\na2\n");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_pipe_output_write_error_stops() {
+    // A write error is not blamed on the file being read
+    let (path, _controller, _replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a\n");
+    // A terminal on stdin, so the file is the only input and has no header
+    ucmd.arg("a.txt")
+        .set_stdin(File::open(&path).unwrap())
+        .set_stdout(File::create("/dev/full").unwrap())
+        .fails()
+        .stderr_does_not_contain("a.txt")
+        .stderr_contains("No space left on device");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_pipe_output_read_error_continues() {
+    // Reading /proc/self/mem at offset 0 fails, the next file is still shown
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a\n");
+    let eio = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
+    ucmd.args(&["/proc/self/mem", "a.txt"])
+        .succeeds()
+        .stderr_is(format!("more: /proc/self/mem: {eio}\n"))
+        .stdout_contains("a.txt\n::::::::::::::\na\n");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_pipe_output_stdin_read_error_continues() {
+    // Reading a directory fails, the file is still shown
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("a.txt", "a\n");
+    ucmd.arg("a.txt")
+        .set_stdin(File::open(at.plus("dir")).unwrap())
+        .succeeds()
+        .stderr_is("more: standard input: Is a directory\n")
+        .stdout_contains("a.txt\n::::::::::::::\na\n");
+}
