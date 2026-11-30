@@ -2614,7 +2614,8 @@ fn test_ls_locale_time_style_follows_lc_all() {
             .succeeds()
             .stdout_str()
             .to_owned();
-        if !(re_c.is_match(&out) && !re.is_match(&out)) {
+        // Skip when the platform still emits C month-first form.
+        if !re_c.is_match(&out) || re.is_match(&out) {
             assert!(
                 re.is_match(&out),
                 "expected French day-first locale time, got: {out:?}"
@@ -2633,7 +2634,8 @@ fn test_ls_locale_time_style_follows_lc_all() {
             .succeeds()
             .stdout_str()
             .to_owned();
-        if !(re_c.is_match(&out) && !re.is_match(&out)) {
+        // Skip when the platform still emits C month-first form.
+        if !re_c.is_match(&out) || re.is_match(&out) {
             assert!(
                 re.is_match(&out),
                 "expected German day-first locale time, got: {out:?}"
