@@ -13,15 +13,19 @@
 //!
 //! Even though they are distinct classes, they share common functionality.
 //! Access to this common functionality is provided in `OwnedFileDescriptorOrHandle`.
+//!
+//! `InputReader`, `OutputWriter`, `ReadWriteError` and `read_and_discard`
+//! use only `std::io` and are always available; the file descriptor and
+//! handle types need the `fs` feature.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, IsTerminal};
-#[cfg(not(windows))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-#[cfg(windows)]
+#[cfg(all(feature = "fs", windows))]
 use std::os::windows::io::{AsHandle, OwnedHandle};
-use std::path::Path;
-use std::process::Stdio;
+#[cfg(all(feature = "fs", any(unix, windows, target_os = "wasi")))]
+use std::{fs::OpenOptions, path::Path, process::Stdio};
 
 /// Label error by read or write
 #[derive(Debug)]
@@ -38,9 +42,9 @@ impl From<ReadWriteError> for io::Error {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "fs", windows))]
 type NativeType = OwnedHandle;
-#[cfg(not(windows))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 type NativeType = OwnedFd;
 
 /// Represents an input source, either standard input or a file.
@@ -144,9 +148,9 @@ impl io::Write for OutputWriter {
 }
 
 // create reader without buffering
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 pub struct RawReader<T: AsFd>(pub T);
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 impl<T: AsFd> io::Read for RawReader<T> {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
         rustix::io::read(&self.0, b).map_err(Into::into)
@@ -155,27 +159,27 @@ impl<T: AsFd> io::Read for RawReader<T> {
 
 /// Stdin without buffering. Unlike [`io::Stdin`], a read error such as EBADF
 /// is returned instead of being read as end of file.
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 pub struct StdinRaw(io::Stdin);
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 impl StdinRaw {
     pub fn new() -> Self {
         Self(io::stdin())
     }
 }
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 impl Default for StdinRaw {
     fn default() -> Self {
         Self::new()
     }
 }
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 impl io::Read for StdinRaw {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
         rustix::io::read(&self.0, b).map_err(Into::into)
     }
 }
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 impl AsFd for StdinRaw {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
@@ -183,9 +187,9 @@ impl AsFd for StdinRaw {
 }
 
 // create writer without buffering
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 pub struct RawWriter<T: AsFd>(pub T);
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "fs", any(unix, target_os = "wasi")))]
 impl<T: AsFd> io::Write for RawWriter<T> {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         rustix::io::write(&self.0, b).map_err(Into::into)
@@ -197,10 +201,12 @@ impl<T: AsFd> io::Write for RawWriter<T> {
 
 /// abstraction wrapper for native file handle / file descriptor
 // todo: remove clone introducing additional syscall dependency
+#[cfg(all(feature = "fs", any(unix, windows, target_os = "wasi")))]
 pub struct OwnedFileDescriptorOrHandle {
     fx: NativeType,
 }
 
+#[cfg(all(feature = "fs", any(unix, windows, target_os = "wasi")))]
 impl OwnedFileDescriptorOrHandle {
     /// create from underlying native type
     pub fn new(x: NativeType) -> Self {
@@ -264,6 +270,7 @@ impl OwnedFileDescriptorOrHandle {
 }
 
 /// instantiates a corresponding `Stdio`
+#[cfg(all(feature = "fs", any(unix, windows, target_os = "wasi")))]
 impl From<OwnedFileDescriptorOrHandle> for Stdio {
     fn from(value: OwnedFileDescriptorOrHandle) -> Self {
         value.into_stdio()
