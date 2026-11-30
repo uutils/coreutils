@@ -4,9 +4,9 @@
 // file that was distributed with this source code.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UError, USimpleError};
+use uucore::error::{FromIo, UError, USimpleError, strip_errno};
 use uucore::translate;
 
 #[derive(Debug, thiserror::Error)]
@@ -33,63 +33,144 @@ pub enum MvError {
 
 impl UError for MvError {}
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum RenameError {
     /// A raw I/O error from `fs::rename` (or general failure) that should be
     /// contextualized as "cannot move 'source' to 'target': {err}" or
     /// "cannot overwrite 'target': Directory not empty".
-    Io(io::Error),
-    /// A specific diagnostic that already includes the file path and operation,
-    /// such as "cannot open 'src' for reading: Permission denied" or
-    /// "error writing 'dst': No space left on device".
-    Formatted(String),
-}
-
-impl std::fmt::Display for RenameError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "{e}"),
-            Self::Formatted(s) => write!(f, "{s}"),
-        }
-    }
-}
-
-impl std::error::Error for RenameError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(e) => Some(e),
-            Self::Formatted(_) => None,
-        }
-    }
-}
-
-impl From<io::Error> for RenameError {
-    fn from(err: io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
-impl From<RenameError> for io::Error {
-    fn from(err: RenameError) -> Self {
-        match err {
-            RenameError::Io(e) => e,
-            RenameError::Formatted(s) => Self::other(s),
-        }
-    }
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    #[error("")]
+    PromptDeclined,
+    #[error(
+        "{}",
+        translate!(
+            "mv-error-inter-device-move-failed",
+            "from" => .from.quote(),
+            "to" => .to.quote(),
+            "err" => strip_errno(.err)
+        )
+    )]
+    InterDeviceMoveFailed {
+        from: PathBuf,
+        to: PathBuf,
+        err: io::Error,
+    },
+    #[error(
+        "{}",
+        translate!(
+            "mv-error-cannot-open-for-reading",
+            "from" => .path.quote(),
+            "err" => strip_errno(.err)
+        )
+    )]
+    CannotOpenForReading { path: PathBuf, err: io::Error },
+    #[error(
+        "{}",
+        translate!(
+            "mv-error-cannot-create-regular-file",
+            "to" => .path.quote(),
+            "err" => strip_errno(.err)
+        )
+    )]
+    CannotCreateRegularFile { path: PathBuf, err: io::Error },
+    #[error(
+        "{}",
+        translate!(
+            "mv-error-cannot-create-directory",
+            "path" => .path.quote(),
+            "err" => strip_errno(.err)
+        )
+    )]
+    CannotCreateDirectory { path: PathBuf, err: io::Error },
+    #[error(
+        "{}",
+        translate!(
+            "mv-error-cannot-access",
+            "path" => .path.quote(),
+            "err" => strip_errno(.err)
+        )
+    )]
+    CannotAccess { path: PathBuf, err: io::Error },
+    #[cfg(unix)]
+    #[error(
+        "{}",
+        translate!(
+            "mv-error-error-writing",
+            "to" => .path.quote(),
+            "err" => strip_errno(.err)
+        )
+    )]
+    ErrorWriting { path: PathBuf, err: io::Error },
+    #[error(
+        "{}",
+        translate!(
+            "mv-error-cannot-remove",
+            "from" => .path.quote(),
+            "err" => strip_errno(.err)
+        )
+    )]
+    CannotRemove { path: PathBuf, err: io::Error },
 }
 
 impl RenameError {
-    pub fn is_empty(&self) -> bool {
-        match self {
-            Self::Io(e) => e.to_string().is_empty(),
-            Self::Formatted(s) => s.is_empty(),
+    pub fn inter_device_move_failed<'a>(
+        from: &'a Path,
+        to: &'a Path,
+    ) -> impl FnOnce(io::Error) -> Self + 'a {
+        move |err| Self::InterDeviceMoveFailed {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+            err,
+        }
+    }
+
+    pub fn cannot_open_for_reading(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
+        move |err| Self::CannotOpenForReading {
+            path: path.to_path_buf(),
+            err,
+        }
+    }
+
+    pub fn cannot_create_regular_file(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
+        move |err| Self::CannotCreateRegularFile {
+            path: path.to_path_buf(),
+            err,
+        }
+    }
+
+    pub fn cannot_create_directory(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
+        move |err| Self::CannotCreateDirectory {
+            path: path.to_path_buf(),
+            err,
+        }
+    }
+
+    pub fn cannot_access(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
+        move |err| Self::CannotAccess {
+            path: path.to_path_buf(),
+            err,
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn error_writing(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
+        move |err| Self::ErrorWriting {
+            path: path.to_path_buf(),
+            err,
+        }
+    }
+
+    pub fn cannot_remove(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
+        move |err| Self::CannotRemove {
+            path: path.to_path_buf(),
+            err,
         }
     }
 
     pub fn into_uerror(self, source: &Path, target: &Path) -> Box<dyn UError> {
         match self {
-            Self::Formatted(s) => USimpleError::new(1, s),
-            Self::Io(e) if e.to_string().is_empty() => USimpleError::new(1, ""),
+            Self::PromptDeclined => USimpleError::new(1, ""),
             Self::Io(e) => {
                 if e.kind() == io::ErrorKind::DirectoryNotEmpty {
                     e.map_err_context(|| {
@@ -110,6 +191,7 @@ impl RenameError {
                     USimpleError::new(1, format!("{e}"))
                 }
             }
+            other => USimpleError::new(1, other.to_string()),
         }
     }
 }
