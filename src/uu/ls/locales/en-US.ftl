@@ -58,10 +58,10 @@ ls-help-replace-control-chars = Replace control characters with '?' if they are 
 ls-help-show-control-chars = Show control characters 'as is' if they are not escaped.
 ls-help-time-type = If the long listing format (e.g., -l, -o) is being used, print the time corresponding to `<type>`.
   When explicitly sorting by time (--sort=time or -t) or when not using a long listing format, sort according to `<type>` (newest first).
-    access time (-u): atime, access, use;
-    change time (-c): ctime, status;
-    modification time (default): mtime, modification;
-    birth time: birth, creation;
+    access time (-u): atime, access, use
+    change time (-c): ctime, status
+    modification time (default): mtime, modification
+    birth time: birth, creation
 ls-help-time-change = If the long listing format (e.g., -l, -o) is being used, print the
   status change time (the 'ctime' in the inode) instead of the modification
   time. When explicitly sorting by time (--sort=time or -t) or when not

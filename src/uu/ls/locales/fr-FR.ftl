@@ -55,11 +55,11 @@ ls-help-c-quoting-style = Utiliser le style de citation C. Équivalent à `--quo
 ls-help-replace-control-chars = Remplacer les caractères de contrôle par '?' s'ils ne sont pas échappés.
 ls-help-show-control-chars = Afficher les caractères de contrôle 'tels quels' s'ils ne sont pas échappés.
 ls-help-time-type = Si le format d'affichage long (par ex. -l, -o) est utilisé, afficher l'heure correspondant à `<champ>`.
-  Lors d'un tri explicite par date (--sort=time ou -t) ou si le format d'affichage long n'est pas utilisé, trier selon `<champ>` (les plus récents en premier). :
-    heure d'accès (-u) : atime, access, use;
-    heure de changement (-t) : ctime, status;
-    heure de modification (défaut) : mtime, modification;
-    heure de création : birth, creation;
+  Lors d'un tri explicite par date (--sort=time ou -t) ou si le format d'affichage long n'est pas utilisé, trier selon `<champ>` (les plus récents en premier).
+    heure d'accès (-u) : atime, access, use ;
+    heure de changement (-c) : ctime, status ;
+    heure de modification (défaut) : mtime, modification ;
+    heure de création : birth, creation .
 ls-help-time-change = Si le format de liste long (par ex., -l, -o) est utilisé, afficher
   l'heure de changement de statut (le 'ctime' dans l'inode) au lieu de l'heure
   de modification. Lors du tri explicite par heure (--sort=time ou -t) ou lors
