@@ -856,6 +856,26 @@ fn test_du_dedupe_reflinks_counts_unreadable_file() {
         .arg("secret")
         .succeeds()
         .stdout_only(expected);
+
+    // Inside a directory: -P opens through the directory fd, -L by path.
+    at.mkdir("dir");
+    at.write_bytes("dir/secret", &[1_u8; 64 * 1024]);
+    std::fs::set_permissions(
+        at.plus("dir/secret"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    for traversal in ["-P", "-L"] {
+        let expected = ts
+            .ucmd()
+            .args(&["-a", traversal, "dir"])
+            .succeeds()
+            .stdout_move_str();
+        ts.ucmd()
+            .args(&["-a", traversal, "--dedupe-reflinks", "dir"])
+            .succeeds()
+            .stdout_only(expected);
+    }
 }
 
 #[test]
