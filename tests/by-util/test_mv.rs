@@ -8,7 +8,12 @@
 
 use rstest::rstest;
 use std::io::Write;
-#[cfg(not(windows))]
+#[cfg(not(any(
+    windows,
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_vendor = "apple"
+)))]
 use std::path::Path;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 use uucore::selinux::get_getfattr_output;
@@ -2944,19 +2949,32 @@ fn test_mv_mixed_hardlinks_and_regular_files() {
     assert_ne!(r1_meta.ino(), r2_meta.ino());
 }
 
-#[cfg(not(windows))]
-#[ignore = "requires access to a different filesystem"]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 #[test]
 fn test_special_file_different_filesystem() {
-    let (at, mut ucmd) = at_and_ucmd!();
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
     at.mkfifo("f");
-    // TODO Use `TestScenario::mount_temp_fs()` for this purpose and
-    // un-ignore this test.
-    std::fs::create_dir("/dev/shm/tmp").unwrap();
-    ucmd.args(&["f", "/dev/shm/tmp"]).succeeds().no_output();
+    at.mkdir("dest");
+    let fifo = at.plus_as_string("f");
+    let dest = at.plus_as_string("dest");
+    let coreutils = uutests::util::get_tests_binary();
+    ts.cmd("unshare")
+        .args(&[
+            "-rm",
+            "sh",
+            "-c",
+            &format!(
+                "mount -t tmpfs tmpfs {dest} && {coreutils} mv {fifo} {dest} && test -p {dest}/f"
+            ),
+        ])
+        .succeeds()
+        .no_output();
     assert!(!at.file_exists("f"));
-    assert!(Path::new("/dev/shm/tmp/f").exists());
-    std::fs::remove_dir_all("/dev/shm/tmp").unwrap();
 }
 
 /// Test cross-device move with permission denied error
