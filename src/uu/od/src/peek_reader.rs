@@ -93,19 +93,27 @@ impl<R: Read> PeekRead for PeekReader<R> {
     /// If `peek_size` is larger then the size of `out`
     fn peek_read(&mut self, out: &mut [u8], peek_size: usize) -> io::Result<(usize, usize)> {
         assert!(out.len() >= peek_size);
-        match self.read(out) {
-            Err(e) => Err(e),
-            Ok(bytes_in_buffer) => {
-                let unused = out.len() - bytes_in_buffer;
-                if peek_size <= unused {
-                    Ok((bytes_in_buffer, 0))
-                } else {
-                    let actual_peek_size = peek_size - unused;
-                    let real_size = bytes_in_buffer - actual_peek_size;
-                    self.write_to_tempbuffer(&out[real_size..bytes_in_buffer]);
-                    Ok((real_size, actual_peek_size))
-                }
+        // A single read may return fewer bytes than requested (for example at
+        // the end of a `BufReader`'s internal buffer) without being at the end
+        // of the input. Keep reading until `out` is full or the input ends, so
+        // that a line is not split in two.
+        let mut bytes_in_buffer = 0;
+        while bytes_in_buffer < out.len() {
+            match self.read(&mut out[bytes_in_buffer..]) {
+                Ok(0) => break,
+                Ok(n) => bytes_in_buffer += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
             }
+        }
+        let unused = out.len() - bytes_in_buffer;
+        if peek_size <= unused {
+            Ok((bytes_in_buffer, 0))
+        } else {
+            let actual_peek_size = peek_size - unused;
+            let real_size = bytes_in_buffer - actual_peek_size;
+            self.write_to_tempbuffer(&out[real_size..bytes_in_buffer]);
+            Ok((real_size, actual_peek_size))
         }
     }
 }
@@ -137,6 +145,38 @@ mod tests {
         let mut v = [0; 10];
         assert_eq!(sut.peek_read(v.as_mut(), 0).unwrap(), (8, 0));
         assert_eq!(v, [0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0, 0]);
+    }
+
+    /// A reader that returns at most `chunk` bytes per call, like a
+    /// `BufReader` that reaches the end of its internal buffer.
+    struct ShortReader<'a> {
+        data: &'a [u8],
+        chunk: usize,
+    }
+
+    impl Read for ShortReader<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let n = self.chunk.min(out.len()).min(self.data.len());
+            out[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn test_peek_read_fills_buffer_across_short_reads() {
+        let mut sut = PeekReader::new(ShortReader {
+            data: b"abcdefghij",
+            chunk: 3,
+        });
+
+        let mut v = [0; 8];
+        assert_eq!(sut.peek_read(v.as_mut(), 2).unwrap(), (6, 2));
+        assert_eq!(v, *b"abcdefgh");
+
+        let mut v2 = [0; 8];
+        assert_eq!(sut.peek_read(v2.as_mut(), 2).unwrap(), (4, 0));
+        assert_eq!(v2, [0x67, 0x68, 0x69, 0x6a, 0, 0, 0, 0]);
     }
 
     #[test]
