@@ -281,11 +281,7 @@ impl Montgomery {
             BASES_64
         };
 
-        bases.iter().all(|&base| {
-            let base = self.to_montgomery(base);
-            // A multiple of `n` says nothing about it.
-            base == 0 || self.is_strong_probable_prime(base)
-        })
+        self.is_strong_probable_prime(bases.iter().map(|&base| self.to_montgomery(base)))
     }
 }
 
@@ -318,6 +314,7 @@ impl MontgomeryArithmetic for Montgomery {
 #[cfg(test)]
 mod tests {
     use super::{Montgomery, SMALL_PRIMES, U64Factors, factorize};
+    use crate::rho::MontgomeryArithmetic;
     use num_prime::nt_funcs::{factorize64, is_prime64};
 
     fn pairs(factors: &U64Factors) -> Vec<(u64, usize)> {
@@ -449,6 +446,18 @@ mod tests {
             }
             assert_matches_reference(n);
         }
+    }
+
+    #[test]
+    fn a_base_that_is_a_multiple_of_n_is_skipped() {
+        // 7 and 61 are bases of the Miller-Rabin set used below 4_759_123_141.
+        assert!(Montgomery::new(7).is_prime());
+        assert!(Montgomery::new(61).is_prime());
+
+        let montgomery = Montgomery::new(61);
+        let multiple = montgomery.to_montgomery(2 * 61);
+        assert_eq!(multiple, 0);
+        assert!(montgomery.is_strong_probable_prime([multiple]));
     }
 
     #[test]
