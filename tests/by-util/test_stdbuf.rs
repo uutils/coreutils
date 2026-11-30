@@ -37,7 +37,7 @@ fn test_tmpdir_with_separator_is_rejected(#[case] name: &str) {
         .arg("-o0")
         .arg("true")
         .fails_with_code(125)
-        .stderr_contains("contains ':'");
+        .stderr_contains("contains an insecure character");
 }
 
 /// The loader splits the preload variable as a string, so a separator hidden
