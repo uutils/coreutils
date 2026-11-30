@@ -241,8 +241,9 @@ pub enum Sequence {
 
 /// Initialise the process locale from the environment, as `dd` does.
 /// Windows is excluded: setlocale selects the ANSI code page, classifying high bytes.
+/// Called once from `uumain`; parsing functions must not change the process locale.
 #[cfg(not(any(target_os = "wasi", target_os = "windows")))]
-fn init_locale() {
+pub(crate) fn init_locale() {
     // SAFETY: setlocale is called with a valid C string, as in `dd`.
     unsafe {
         libc::setlocale(libc::LC_CTYPE, c"".as_ptr());
@@ -250,7 +251,7 @@ fn init_locale() {
 }
 
 #[cfg(any(target_os = "wasi", target_os = "windows"))]
-fn init_locale() {}
+pub(crate) fn init_locale() {}
 
 /// Whether a high byte belongs to a class in the current locale.
 /// Only asked about bytes 128 and above; ASCII is handled separately.
@@ -525,8 +526,7 @@ impl Sequence {
         truncate_set1_flag: bool,
         translating: bool,
     ) -> Result<(Vec<u8>, Vec<u8>), SequenceError> {
-        // The class tables are built once here, after the locale is initialised.
-        init_locale();
+        // The class tables are built once here; the locale was initialised in uumain.
         let tables = LocaleTables::build();
 
         let is_char_star = |s: &&Self| -> bool { matches!(s, Self::CharStar(_)) };
@@ -610,20 +610,16 @@ impl Sequence {
             let mut converted_set2 = Vec::with_capacity(set2.len());
             let mut set2_prefix_len: u128 = 0;
             for set2_item in set2 {
-                let mut replacement = None;
-                if let Self::Class(to) = set2_item
+                let item = if let Self::Class(to) = set2_item
                     && matches!(to, Class::Upper | Class::Lower)
                     && Self::class_at(&set1, set2_prefix_len, &tables) == Some(to.opposite_case())
                 {
-                    replacement = Some(Self::CaseConverted(to));
-                }
-                if let Some(converted) = replacement {
-                    set2_prefix_len += converted.expanded_len(&tables) as u128;
-                    converted_set2.push(converted);
+                    Self::CaseConverted(to)
                 } else {
-                    set2_prefix_len += set2_item.expanded_len(&tables) as u128;
-                    converted_set2.push(set2_item);
-                }
+                    set2_item
+                };
+                set2_prefix_len += item.expanded_len(&tables) as u128;
+                converted_set2.push(item);
             }
             set2 = converted_set2;
         }
