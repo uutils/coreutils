@@ -1174,6 +1174,10 @@ fn n_chunks_by_line(
         Some(file) => Box::new(BufReader::with_capacity(io_blksize, file)),
         None => Box::new(initial_buf.chain(reader)),
     };
+    // The size was measured before the read loop. Limit the reader to that
+    // many bytes, like n_chunks_by_byte does, so records appended to a live
+    // input afterwards cannot leak into the output.
+    let reader = reader.take(num_bytes);
 
     // If input file is empty and we would not have determined the Kth chunk
     // in the Kth chunk of N chunk mode, then terminate immediately.

@@ -1559,6 +1559,74 @@ fn test_number_by_lines_kth() {
         .stdout_only("20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n");
 }
 
+/// `-n l/N` sizes the input before it starts reading. Bytes appended after
+/// that point must not become output records. Both outputs are FIFOs: opening
+/// the first one unblocks split after sizing but before the read loop, and
+/// opening the second one is impossible until split has finished writing the
+/// first chunk. Appending between the two opens is therefore deterministic.
+#[test]
+#[cfg(unix)]
+fn test_number_by_lines_ignores_input_appended_after_sizing() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("log", "one\ntwo\n");
+    at.mkfifo("xaa");
+    at.mkfifo("xab");
+
+    let child = ucmd.args(&["-n", "l/2", "log"]).run_no_wait();
+    let mut first = File::open(at.plus("xaa")).unwrap();
+
+    // split has sized the input and is about to create the next writer.
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .open(at.plus("log"))
+        .unwrap();
+    log.write_all(b"alpha\nbeta\n").unwrap();
+    drop(log);
+
+    let mut second = File::open(at.plus("xab")).unwrap();
+    let mut first_bytes = Vec::new();
+    let mut second_bytes = Vec::new();
+    first.read_to_end(&mut first_bytes).unwrap();
+    second.read_to_end(&mut second_bytes).unwrap();
+
+    assert!(child.wait().unwrap().succeeded());
+    assert_eq!(first_bytes, b"one\n");
+    assert_eq!(second_bytes, b"two\n");
+}
+
+/// A last line without a trailing separator that grows while splitting must
+/// still stop at the byte count measured before the read loop. Without the
+/// reader limit, the appended bytes join the last line (`two` + `three` ->
+/// `twothree`) even though they were never part of the sized input.
+#[test]
+#[cfg(unix)]
+fn test_number_by_lines_ignores_appended_bytes_in_last_line() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("log", "one\ntwo");
+    at.mkfifo("xaa");
+    at.mkfifo("xab");
+
+    let child = ucmd.args(&["-n", "l/2", "log"]).run_no_wait();
+    let mut first = File::open(at.plus("xaa")).unwrap();
+
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .open(at.plus("log"))
+        .unwrap();
+    log.write_all(b"three\n").unwrap();
+    drop(log);
+
+    let mut second = File::open(at.plus("xab")).unwrap();
+    let mut first_bytes = Vec::new();
+    let mut second_bytes = Vec::new();
+    first.read_to_end(&mut first_bytes).unwrap();
+    second.read_to_end(&mut second_bytes).unwrap();
+
+    assert!(child.wait().unwrap().succeeded());
+    assert_eq!(first_bytes, b"one\n");
+    assert_eq!(second_bytes, b"two");
+}
+
 /// Chunks smaller than one byte must not loop forever.
 ///
 /// When the input is shorter than the requested number of chunks, the trailing
