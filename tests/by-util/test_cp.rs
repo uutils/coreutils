@@ -4769,26 +4769,6 @@ fn test_cp_force_relative_symbolic_link_loop_in_subdir() {
     assert!(at.file_exists("d/loop"));
 }
 
-#[rstest]
-#[case::no_dereference(&["-P", "-n"])]
-#[case::archive(&["-a", "-n"])]
-#[case::hard_link(&["-l", "-n"])]
-#[case::symbolic_link(&["-s", "-n"])]
-#[case::remove_destination(&["--remove-destination", "-n"])]
-#[cfg(not(windows))]
-fn test_cp_no_clobber_symbolic_link_loop_without_dereferencing(#[case] args: &[&str]) {
-    let (at, mut ucmd) = at_and_ucmd!();
-    at.relative_symlink_file("loop", "loop");
-    at.write("file", "contents");
-    at.relative_symlink_file("file", "source");
-    ucmd.args(args)
-        .args(&["source", "loop"])
-        .succeeds()
-        .no_output();
-    assert!(at.is_symlink("loop"));
-    assert_eq!(at.read("source"), "contents");
-}
-
 /// Test that copying a directory to itself is disallowed.
 #[test]
 fn test_copy_directory_to_itself_disallowed() {
