@@ -242,8 +242,8 @@ fn ls_format_has_month_token(format: &str) -> bool {
             continue;
         }
         match chars.next() {
-            Some('%') => {}
             Some('b' | 'h') => return true,
+            // `%%` consumes the second `%` here and is not a month token.
             _ => {}
         }
     }
