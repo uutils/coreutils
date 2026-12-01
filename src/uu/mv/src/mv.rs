@@ -502,6 +502,15 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
     }
 }
 
+/// Whether `target` is one of several links to its inode.
+///
+/// The lookup does not follow a symlink, so a symlink is counted as itself.
+/// A missing path has no links.
+fn target_has_multiple_links(target: &Path) -> bool {
+    uucore::fs::FileInformation::from_path(target, false)
+        .is_ok_and(|info| info.number_of_links() > 1)
+}
+
 fn assert_not_same_file(
     source: &Path,
     target: &Path,
@@ -542,10 +551,20 @@ fn assert_not_same_file(
         }
     };
 
+    // A symlink moved onto a different hard link of its referent only
+    // replaces that directory entry. The file stays reachable through the
+    // other links, so the two operands are not the same file. Replacing the
+    // name the symlink points at, or the file's only link, still drops the
+    // data and is refused below.
+    let symlink_onto_other_link = source.is_symlink()
+        && canonicalized_source != canonicalized_target
+        && target_has_multiple_links(target);
+
     let same_file = opts.backup == BackupMode::None
         && (canonicalized_source.eq(&canonicalized_target)
             || are_hardlinks_to_same_file(source, target)
-            || are_hardlinks_or_one_way_symlink_to_same_file(source, target));
+            || (!symlink_onto_other_link
+                && are_hardlinks_or_one_way_symlink_to_same_file(source, target)));
 
     // get the expected target path to show in errors
     // this is based on the argument and not canonicalized
