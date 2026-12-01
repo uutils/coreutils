@@ -317,7 +317,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             "rm-prompt-remove-arguments"
         };
         let msg = translate!(prompt_key, "count" => files.len());
-        if !prompt_yes!("{}", msg) {
+        if !prompt_yes!("{msg}") {
             return Ok(());
         }
     }
@@ -921,6 +921,10 @@ fn prompt_dir(path: &Path, options: &Options) -> bool {
     }
 }
 
+fn prompt_path(key: &str, path: &Path) -> bool {
+    prompt_yes!("{}", translate!(key, "file" => path.quote()))
+}
+
 fn prompt_file(path: &Path, options: &Options) -> bool {
     // If interactive is Never we never want to send prompts
     if options.interactive == InteractiveMode::Never {
@@ -932,23 +936,14 @@ fn prompt_file(path: &Path, options: &Options) -> bool {
 
     if metadata.is_symlink() {
         return options.interactive != InteractiveMode::Always
-            || prompt_yes!(
-                "{}",
-                translate!("rm-prompt-remove-symbolic-link", "file" => path.quote())
-            );
+            || prompt_path("rm-prompt-remove-symbolic-link", path);
     }
 
     if options.interactive == InteractiveMode::Always && is_writable_metadata(&metadata) {
         return if metadata.len() == 0 {
-            prompt_yes!(
-                "{}",
-                translate!("rm-prompt-remove-regular-empty-file", "file" => path.quote())
-            )
+            prompt_path("rm-prompt-remove-regular-empty-file", path)
         } else {
-            prompt_yes!(
-                "{}",
-                translate!("rm-prompt-remove-file", "file" => path.quote())
-            )
+            prompt_path("rm-prompt-remove-file", path)
         };
     }
 
@@ -960,20 +955,10 @@ fn prompt_file_permission_readonly(path: &Path, options: &Options, metadata: &Me
     match (stdin_ok, options.interactive) {
         (false, InteractiveMode::PromptProtected) => true,
         _ if is_writable_metadata(metadata) => true,
-        _ if metadata.len() == 0 => prompt_yes!(
-            "{}",
-            translate!(
-                "rm-prompt-remove-write-protected-regular-empty-file",
-                "file" => path.quote()
-            )
-        ),
-        _ => prompt_yes!(
-            "{}",
-            translate!(
-                "rm-prompt-remove-write-protected-regular-file",
-                "file" => path.quote()
-            )
-        ),
+        _ if metadata.len() == 0 => {
+            prompt_path("rm-prompt-remove-write-protected-regular-empty-file", path)
+        }
+        _ => prompt_path("rm-prompt-remove-write-protected-regular-file", path),
     }
 }
 
@@ -1058,31 +1043,11 @@ fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata
         #[expect(clippy::match_same_arms)] // needs comment
         (false, _, _, InteractiveMode::PromptProtected) => true,
         (false, false, false, InteractiveMode::Never) => true, // Don't prompt when interactive is never
-        (_, false, false, _) => prompt_yes!(
-            "{}",
-            translate!(
-                "rm-prompt-attempt-remove-inaccessible-directory",
-                "path" => path.quote()
-            )
-        ),
-        (_, false, true, InteractiveMode::Always) => prompt_yes!(
-            "{}",
-            translate!(
-                "rm-prompt-attempt-remove-inaccessible-directory",
-                "path" => path.quote()
-            )
-        ),
-        (_, true, false, _) => prompt_yes!(
-            "{}",
-            translate!(
-                "rm-prompt-remove-write-protected-directory",
-                "path" => path.quote()
-            )
-        ),
-        (_, _, _, InteractiveMode::Always) => prompt_yes!(
-            "{}",
-            translate!("rm-prompt-remove-directory", "path" => path.quote())
-        ),
+        (_, false, false, _) | (_, false, true, InteractiveMode::Always) => {
+            prompt_path("rm-prompt-attempt-remove-inaccessible-directory", path)
+        }
+        (_, true, false, _) => prompt_path("rm-prompt-remove-write-protected-directory", path),
+        (_, _, _, InteractiveMode::Always) => prompt_path("rm-prompt-remove-directory", path),
         (_, _, _, _) => true,
     }
 }
@@ -1094,19 +1059,8 @@ fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata
     let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
     match (stdin_ok, not_user_writable, options.interactive) {
         (false, _, InteractiveMode::PromptProtected) => true,
-        (_, true, _) => prompt_yes!(
-            "{}",
-            translate!(
-                "rm-prompt-remove-write-protected-directory",
-                "path" => path.quote()
-            )
-        ),
-        (_, _, InteractiveMode::Always) => {
-            prompt_yes!(
-                "{}",
-                translate!("rm-prompt-remove-directory", "path" => path.quote())
-            )
-        }
+        (_, true, _) => prompt_path("rm-prompt-remove-write-protected-directory", path),
+        (_, _, InteractiveMode::Always) => prompt_path("rm-prompt-remove-directory", path),
         (_, _, _) => true,
     }
 }
@@ -1116,10 +1070,7 @@ fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata
 #[cfg(not(unix))]
 fn handle_writable_directory(path: &Path, options: &Options, _metadata: &Metadata) -> bool {
     if options.interactive == InteractiveMode::Always {
-        prompt_yes!(
-            "{}",
-            translate!("rm-prompt-remove-directory", "path" => path.quote())
-        )
+        prompt_path("rm-prompt-remove-directory", path)
     } else {
         true
     }
@@ -1160,10 +1111,7 @@ fn clean_trailing_slashes(path: &Path) -> &Path {
 }
 
 fn prompt_descend(path: &Path) -> bool {
-    prompt_yes!(
-        "{}",
-        translate!("rm-prompt-descend-into-directory", "path" => path.quote())
-    )
+    prompt_path("rm-prompt-descend-into-directory", path)
 }
 
 #[cfg(not(windows))]
