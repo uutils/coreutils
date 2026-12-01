@@ -4226,6 +4226,63 @@ fn test_when_argument_file_is_a_directory() {
         .stderr_only(expected);
 }
 
+#[cfg(unix)]
+#[test]
+fn test_unreadable_directory_is_an_open_error() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("dir");
+    at.write("next", "one\ntwo\n");
+    at.set_mode("dir", 0o111);
+    // Privileged users can still open this directory.
+    if File::open(at.plus("dir")).is_err() {
+        ts.ucmd()
+            .args(&["-n1", "dir", "next"])
+            .fails_with_code(1)
+            .stdout_is("==> next <==\ntwo\n")
+            .stderr_is("tail: cannot open 'dir' for reading: Permission denied\n");
+    }
+    at.set_mode("dir", 0o755);
+}
+
+// strace runs the native binary directly. The WASI test harness also builds on Linux.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case("-n1")]
+#[case("-c1")]
+#[case("-n+1")]
+#[case("-c+1")]
+fn test_directory_read_error(#[case] count: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("dir");
+    let Ok(output) = std::process::Command::new("strace")
+        .args([
+            "-qq",
+            "-o",
+            "/dev/null",
+            "-e",
+            "inject=read,splice:error=EIO",
+            "-P",
+        ])
+        .arg(ts.fixtures.plus("dir"))
+        .arg(&ts.bin_path)
+        .args(["tail", count, "dir"])
+        .current_dir(ts.fixtures.as_string())
+        .env("LC_ALL", "C")
+        .output()
+    else {
+        return; // strace is unavailable
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("ptrace") {
+        return; // tracing is restricted
+    }
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(stderr, format!("tail: error reading 'dir': {error}\n"));
+}
+
 // TODO: make this work on windows
 #[test]
 #[cfg(unix)]
