@@ -241,10 +241,9 @@ fn ls_format_has_month_token(format: &str) -> bool {
         if c != '%' {
             continue;
         }
-        match chars.next() {
-            Some('b' | 'h') => return true,
-            // `%%` consumes the second `%` here and is not a month token.
-            _ => {}
+        // `%%` consumes the second `%` here and is not a month token.
+        if let Some('b' | 'h') = chars.next() {
+            return true;
         }
     }
     false
