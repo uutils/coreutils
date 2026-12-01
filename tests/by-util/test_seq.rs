@@ -1011,7 +1011,8 @@ fn test_format_length_modifier() {
         new_ucmd!()
             .args(&["-f", format, "1"])
             .fails_with_code(1)
-            .no_stdout();
+            .no_stdout()
+            .stderr_contains("wrong % directive type was given");
     }
 }
 
