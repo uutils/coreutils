@@ -734,6 +734,42 @@ fn test_continue_after_missing_file() {
         .stderr_is("fold: absent.txt: No such file or directory\n");
 }
 
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::columns(&[], "ab c\ndnext\n")]
+#[case::bytes(&["-b"], "ab c\ndnext\n")]
+#[case::characters(&["-c"], "ab c\ndnext\n")]
+#[case::spaces(&["-s"], "ab \ncdnext\n")]
+fn test_partial_line_and_later_operands_after_read_error(
+    #[case] flags: &[&str],
+    #[case] expected: &str,
+) {
+    use std::io::Write;
+    use uutests::util::pty_path;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("input dir");
+    at.write("next", "next\n");
+    let (_, controller, mut replica) = pty_path();
+    replica.write_all(b"ab cd").unwrap();
+    // The controller returns the buffered bytes, followed by EIO.
+    drop(replica);
+
+    let read_error = if cfg!(target_env = "musl") {
+        "I/O error"
+    } else {
+        "Input/output error"
+    };
+    ucmd.args(flags)
+        .args(&["-w4", "-", "input dir", "next"])
+        .set_stdin(controller)
+        .fails_with_code(1)
+        .stdout_is(expected)
+        .stderr_is(format!(
+            "fold: -: {read_error}\nfold: 'input dir': Is a directory\n"
+        ));
+}
+
 #[test]
 fn test_obsolete_syntax() {
     new_ucmd!()
