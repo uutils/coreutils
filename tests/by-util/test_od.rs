@@ -1080,6 +1080,22 @@ fn test_skip_bytes_proc_file_without_seeking() {
         .stdout_only("   e\n");
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_skip_past_u32_max_across_inputs() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("header", "HEAD:");
+    let mut payload = at.make_file("payload");
+    payload.seek(SeekFrom::Start(4_294_967_291)).unwrap();
+    payload.write_all(b"DRAFTFINAL").unwrap();
+
+    ucmd.args(&["-Ad", "-tc", "-j4G", "-N5", "header", "payload"])
+        .succeeds()
+        .stdout_only("4294967296   D   R   A   F   T\n4294967301\n");
+}
+
 #[test]
 fn test_skip_bytes_error() {
     let input = "12345";
