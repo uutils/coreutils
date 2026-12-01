@@ -710,6 +710,33 @@ fn test_mv_same_hardlink() {
         .stderr_only(format!("mv: '{file_a}' and '{file_b}' are the same file\n"));
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_symlink_onto_hardlink_of_referent() {
+    // GNU mv (since coreutils 8.16) allows moving a symlink onto a hard link
+    // of the symlink's referent, as long as the target name is not the referent
+    // itself. The same-file check must key on the target *path/name*, not on a
+    // raw inode comparison that follows the source symlink. See uutils/coreutils#17040.
+    let (at, mut ucmd) = at_and_ucmd!();
+    let referent = "test_mv_symlink_hardlink_referent";
+    let hardlink = "test_mv_symlink_hardlink_target";
+    let symlink = "test_mv_symlink_hardlink_source";
+
+    at.write(referent, "data");
+    at.hard_link(referent, hardlink);
+    at.symlink_file(referent, symlink);
+
+    // `mv symlink hardlink` must succeed: the symlink replaces the hard link.
+    ucmd.arg(symlink).arg(hardlink).succeeds().no_output();
+
+    // The hard link name is now a symlink pointing at the referent...
+    assert!(at.symlink_exists(hardlink));
+    // ...and the original symlink name is gone.
+    assert!(!at.symlink_exists(symlink));
+    assert!(at.file_exists(referent));
+}
+
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_dangling_symlink_to_folder() {
