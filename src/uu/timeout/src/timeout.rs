@@ -320,7 +320,7 @@ fn timeout(
         } else {
             match duration.checked_sub(start.elapsed()) {
                 Some(remaining) if !remaining.is_zero() => remaining,
-                _ => break Ok(TimeoutRet::TimedOut),
+                _ => break Ok(None),
             }
         };
         match process.wait_or_timeout(remaining, false) {
@@ -359,15 +359,21 @@ fn timeout(
                     relayed_to_group.push(signal_to_send);
                 }
             }
-            other => break other,
+            Ok(TimeoutRet::Exited(status)) => break Ok(Some(status)),
+            Ok(TimeoutRet::TimedOut) => break Ok(None),
+            Err(e) => break Err(e),
         }
     };
-    // The child exited after we relayed a signal to it.
-    if let (Ok(TimeoutRet::Exited(_)), Some(signal_sent)) = (&result, relayed) {
+    // The child was killed after we relayed a signal to it. A child that
+    // survived the signal and exited normally keeps its own exit code, like
+    // GNU.
+    if let (Ok(Some(status)), Some(signal_sent)) = (&result, relayed)
+        && status.code().is_none()
+    {
         return Err(ExitStatus::SignalSent(signal_sent).into());
     }
     match result {
-        Ok(TimeoutRet::Exited(status)) => {
+        Ok(Some(status)) => {
             let exit_code = status.code().unwrap_or_else(|| {
                 platform::status_signal(status).map_or_else(
                     || ExitStatus::TimeoutFailed.into(),
@@ -376,7 +382,7 @@ fn timeout(
             });
             Err(exit_code.into())
         }
-        Ok(TimeoutRet::TimedOut) => {
+        Ok(None) => {
             report_if_verbose(signal, &cmd[0], verbose);
             platform::send_signal(process, signal, foreground, None, &spawn_state);
 
@@ -419,8 +425,6 @@ fn timeout(
                 Err(ExitStatus::CommandTimedOut.into())
             }
         }
-        // The loop above handles every relayed signal.
-        Ok(TimeoutRet::Interrupted(_)) => unreachable!(),
         Err(_) => {
             // We're going to return ERR_EXIT_STATUS regardless of
             // whether `send_signal()` succeeds or fails
