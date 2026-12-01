@@ -3,14 +3,18 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) strtime abbrev datetime LMT meridiem sept thur thurs tues Shanghai
+// spell-checker:ignore (ToDO) strtime abbrev datetime LMT Shanghai
 
 //! Set of functions related to time handling
 
+#[cfg(feature = "parse-datetime")]
+use jiff::Timestamp;
 use jiff::ZonedDateTime;
 use jiff::fmt::StdIoWrite;
 use jiff::fmt::strtime::{BrokenDownTime, Config};
-use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
+use jiff::tz::TimeZone;
+#[cfg(feature = "parse-datetime")]
+use jiff::tz::{AmbiguousOffset, Offset};
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -91,6 +95,8 @@ pub fn format_system_time<W: Write>(
 
 /// Extract an optional leading `TZ="..."` rule and return the byte offset
 /// immediately after it along with the effective [`TimeZone`].
+///
+/// Unknown zone names fall back to UTC, matching `parse_datetime` and GNU `date`.
 fn split_leading_tz(input: &str, default_tz: &TimeZone) -> (usize, TimeZone) {
     let trimmed_start = input.len() - input.trim_start().len();
     let Some(rest) = input[trimmed_start..].strip_prefix("TZ=\"") else {
@@ -123,105 +129,58 @@ fn split_leading_tz(input: &str, default_tz: &TimeZone) -> (usize, TimeZone) {
     (0, default_tz.clone())
 }
 
-/// Return whether `word` is a calendar, weekday, meridiem, ordinal, or relative
-/// keyword in GNU date syntax rather than a timezone abbreviation.
-fn is_date_keyword(word: &str) -> bool {
-    matches!(
-        word.to_ascii_lowercase().as_str(),
-        "jan"
-            | "feb"
-            | "mar"
-            | "apr"
-            | "may"
-            | "jun"
-            | "jul"
-            | "aug"
-            | "sep"
-            | "sept"
-            | "oct"
-            | "nov"
-            | "dec"
-            | "march"
-            | "april"
-            | "june"
-            | "july"
-            | "august"
-            | "mon"
-            | "tue"
-            | "tues"
-            | "wed"
-            | "thu"
-            | "thur"
-            | "thurs"
-            | "fri"
-            | "sat"
-            | "sun"
-            | "monday"
-            | "friday"
-            | "sunday"
-            | "am"
-            | "pm"
-            | "year"
-            | "years"
-            | "month"
-            | "months"
-            | "week"
-            | "weeks"
-            | "day"
-            | "days"
-            | "hour"
-            | "hours"
-            | "minute"
-            | "min"
-            | "mins"
-            | "second"
-            | "sec"
-            | "secs"
-            | "ago"
-            | "hence"
-            | "today"
-            | "now"
-            | "last"
-            | "this"
-            | "next"
-            | "first"
-            | "third"
-            | "fourth"
-            | "fifth"
-            | "sixth"
-            | "eighth"
-            | "ninth"
-            | "tenth"
-            | "dst"
-    )
+/// Return the effective [`TimeZone`] for a date string, honoring an optional
+/// leading `TZ="..."` rule (with unknown zone names falling back to UTC).
+pub fn input_timezone(input: &str, default_tz: &TimeZone) -> TimeZone {
+    split_leading_tz(input, default_tz).1
+}
+
+/// Return whether `tz` uses `abbrev` around `now` (current rule or neighboring
+/// transition), used to skip probing tokens that cannot match the local zone.
+#[cfg(feature = "parse-datetime")]
+fn zone_uses_abbreviation(tz: &TimeZone, now: Timestamp, abbrev: &str) -> bool {
+    if tz
+        .to_offset_info(now)
+        .abbreviation()
+        .eq_ignore_ascii_case(abbrev)
+    {
+        return true;
+    }
+    if let Some(next) = tz.following(now).next() {
+        return next.abbreviation().eq_ignore_ascii_case(abbrev);
+    }
+    tz.preceding(now)
+        .next()
+        .and_then(|prev| Timestamp::from_second(prev.timestamp().as_second() - 1).ok())
+        .is_some_and(|before| {
+            tz.to_offset_info(before)
+                .abbreviation()
+                .eq_ignore_ascii_case(abbrev)
+        })
 }
 
 /// If `tz` uses `abbrev` at `zoned`'s civil datetime (checking both sides of a
 /// DST fall-back fold), return the corresponding UTC offset.
-fn matching_local_offset(tz: &TimeZone, zoned: &Zoned, abbrev: &str) -> Option<Offset> {
+#[cfg(feature = "parse-datetime")]
+fn matching_local_offset(tz: &TimeZone, zoned: &ZonedDateTime, abbrev: &str) -> Option<Offset> {
     let dt = zoned.datetime();
-    match tz.to_ambiguous_zoned(dt).offset() {
-        AmbiguousOffset::Unambiguous { offset } => offset
-            .to_timestamp(dt)
-            .is_ok_and(|ts| {
-                tz.to_offset_info(ts)
-                    .abbreviation()
-                    .eq_ignore_ascii_case(abbrev)
-            })
-            .then_some(offset),
-        AmbiguousOffset::Fold { before, after } => [before, after].into_iter().find(|offset| {
-            offset.to_timestamp(dt).is_ok_and(|ts| {
-                tz.to_offset_info(ts)
-                    .abbreviation()
-                    .eq_ignore_ascii_case(abbrev)
-            })
-        }),
+    let matches = |offset: &Offset| {
+        offset.to_timestamp(dt).is_ok_and(|ts| {
+            tz.to_offset_info(ts)
+                .abbreviation()
+                .eq_ignore_ascii_case(abbrev)
+        })
+    };
+    match tz.to_ambiguous_zoned_datetime(dt).offset() {
+        AmbiguousOffset::Unambiguous { offset } => matches(&offset).then_some(offset),
+        AmbiguousOffset::Fold { before, after } => [before, after].into_iter().find(matches),
         AmbiguousOffset::Gap { .. } => None,
     }
 }
 
 /// Format an offset as an explicit `UTC±HH:MM` item for `parse_datetime`,
 /// falling back to `j` (local zone) for historical sub-minute LMT offsets.
+#[cfg(feature = "parse-datetime")]
 fn format_utc_offset(offset: Offset) -> String {
     let secs = offset.seconds();
     if secs % 60 != 0 {
@@ -234,27 +193,15 @@ fn format_utc_offset(offset: Offset) -> String {
     format!("UTC{sign}{hours:02}:{minutes:02}")
 }
 
-/// Rewrite a timezone abbreviation token in `input` into an explicit
-/// `UTC±HH:MM` offset when it matches the effective timezone's abbreviation at
-/// the parsed instant.
-///
-/// Ambiguous abbreviations such as `CST` (China/Cuba vs US Central) or `IST`
-/// (Ireland/Israel vs India) can appear either at the end of a date string or
-/// before the year as in default `date` output (`Sat Jun  1 12:00:00 CST 2024`).
-/// Resolving against the effective timezone first ensures round-tripping
-/// `date`'s output through `date -d` and `touch -d` preserves the instant while
-/// leaving non-local abbreviations to the underlying parser's fixed table.
-///
-/// `parse_probe` should parse a candidate string with the abbreviation slot
-/// replaced by `j` (local timezone item) and return the resulting [`Zoned`]
-/// value. Using `j` lets the underlying parser reject duplicate timezones,
-/// explicit offsets combined with an abbreviation, and epoch timestamps.
-pub fn rewrite_local_tz_abbreviation(
-    input: &str,
-    now: &Zoned,
-    mut parse_probe: impl FnMut(&str) -> Option<Zoned>,
-) -> Option<String> {
+/// Rewrite a timezone abbreviation in `input` to `UTC±HH:MM` when it matches
+/// the effective timezone's abbreviation at the parsed instant.
+#[cfg(feature = "parse-datetime")]
+pub fn rewrite_local_tz_abbreviation(input: &str, now: &ZonedDateTime) -> Option<String> {
     let (scan_start, effective_tz) = split_leading_tz(input, now.time_zone());
+    if effective_tz == TimeZone::UTC {
+        return None;
+    }
+    let now_ts = now.timestamp();
     let bytes = input.as_bytes();
     let mut i = scan_start;
 
@@ -269,19 +216,24 @@ pub fn rewrite_local_tz_abbreviation(
         let end = i;
         let token = &input[start..end];
 
-        if !(2..=6).contains(&token.len())
+        if token.len() < 2
             || !token.bytes().all(|b| b.is_ascii_alphabetic())
-            || is_date_keyword(token)
+            || !zone_uses_abbreviation(&effective_tz, now_ts, token)
         {
             continue;
         }
 
+        // Probe with `j` (local zone) so `parse_datetime` rejects duplicate
+        // timezones, explicit offsets combined with an abbreviation, and `@epoch`.
         let mut probe = String::with_capacity(input.len());
         probe.push_str(&input[..start]);
         probe.push('j');
         probe.push_str(&input[end..]);
 
-        let Some(zoned) = parse_probe(&probe) else {
+        let Some(zoned) = parse_datetime::parse_datetime_at_date(now.clone(), &probe)
+            .ok()
+            .and_then(parse_datetime::ParsedDateTime::into_zoned)
+        else {
             continue;
         };
         let Some(offset) = matching_local_offset(&effective_tz, &zoned, token) else {
@@ -405,8 +357,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parse-datetime")]
     fn test_rewrite_local_tz_abbreviation_matches_and_skips() {
-        use super::{format_utc_offset, is_date_keyword, rewrite_local_tz_abbreviation};
+        use super::{
+            format_utc_offset, input_timezone, rewrite_local_tz_abbreviation,
+            zone_uses_abbreviation,
+        };
         use jiff::{
             Timestamp,
             tz::{Offset, TimeZone},
@@ -415,30 +371,40 @@ mod tests {
         let shanghai = TimeZone::get("Asia/Shanghai").unwrap();
         let june_noon = Timestamp::from_second(1_717_214_400)
             .unwrap()
-            .to_zoned(shanghai);
+            .to_zoned_datetime(shanghai.clone());
 
-        let rewritten =
-            rewrite_local_tz_abbreviation("Sat Jun  1 12:00:00 CST 2024", &june_noon, |probe| {
-                (probe == "Sat Jun  1 12:00:00 j 2024").then(|| june_noon.clone())
-            });
+        let rewritten = rewrite_local_tz_abbreviation("Sat Jun  1 12:00:00 CST 2024", &june_noon);
         assert_eq!(
             rewritten.as_deref(),
             Some("Sat Jun  1 12:00:00 UTC+08:00 2024")
         );
 
         // Non-matching abbreviation is left alone.
-        let untouched =
-            rewrite_local_tz_abbreviation("Sat Jun  1 12:00:00 EST 2024", &june_noon, |_| {
-                Some(june_noon.clone())
-            });
+        let untouched = rewrite_local_tz_abbreviation("Sat Jun  1 12:00:00 EST 2024", &june_noon);
         assert_eq!(untouched, None);
 
-        // Date/weekday keywords are never treated as timezone abbreviations.
-        assert!(is_date_keyword("Sat"));
-        assert!(is_date_keyword("Jun"));
-        assert!(is_date_keyword("May"));
-        assert!(!is_date_keyword("CST"));
-        assert!(!is_date_keyword("IST"));
+        // Date/weekday words do not match the zone's abbreviations.
+        assert!(!zone_uses_abbreviation(
+            &shanghai,
+            june_noon.timestamp(),
+            "Sat"
+        ));
+        assert!(!zone_uses_abbreviation(
+            &shanghai,
+            june_noon.timestamp(),
+            "Jun"
+        ));
+        assert!(zone_uses_abbreviation(
+            &shanghai,
+            june_noon.timestamp(),
+            "CST"
+        ));
+
+        // Unknown TZ="..." falls back to UTC, matching parse_datetime and GNU date.
+        assert_eq!(
+            input_timezone("TZ=\"NoSuch/Zone\" 2024-06-01", &shanghai),
+            TimeZone::UTC
+        );
 
         // Sub-minute LMT offsets fall back to `j`.
         assert_eq!(
