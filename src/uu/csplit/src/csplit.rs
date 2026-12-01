@@ -150,7 +150,6 @@ where
     // streams share a terminal or file.
     let ret = match ret {
         Err(err) if !split_writer.split_finished => {
-            let _ = io::stdout().flush();
             let code = err.code();
             show!(err);
             let _ = split_writer.finish_split();
