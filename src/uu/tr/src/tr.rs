@@ -17,10 +17,9 @@ use simd::process_input;
 use std::ffi::OsString;
 #[cfg(not(any(unix, target_os = "wasi")))]
 use std::io::Write;
-use std::io::{stdin, stdout};
+use std::io::{Error, ErrorKind, Read, stdout};
 use uucore::display::Quotable;
-use uucore::error::{UResult, USimpleError, UUsageError};
-use uucore::fs::is_stdin_directory;
+use uucore::error::{UError, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::translate;
 use uucore::{format_usage, os_str_as_bytes, show};
 
@@ -99,8 +98,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
     }
 
-    let stdin = stdin();
-    let mut locked_stdin = stdin.lock();
     // Write straight to the file descriptor: `Stdout` is line buffered, which
     // costs a search for the last newline and an extra write per chunk.
     // Every chunk is written as soon as it is translated, so `-u` has nothing
@@ -135,39 +132,77 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
     };
 
-    if is_stdin_directory(&stdin) {
-        return Err(USimpleError::new(1, translate!("tr-error-read-directory")));
-    }
-
     // '*_op' are the operations that need to be applied, in order.
     if delete_flag {
         if squeeze_flag {
             let delete_op = DeleteOperation::new(set1);
             let squeeze_op = SqueezeOperation::new(set2);
             let op = delete_op.chain(squeeze_op);
-            translate_input(&mut locked_stdin, &mut output, op)?;
+            translate_input(&mut output, op)?;
         } else {
             let op = DeleteOperation::new(set1);
-            process_input(&mut locked_stdin, &mut output, &op)?;
+            process_input(&mut output, &op)?;
         }
     } else if squeeze_flag {
         if sets_len == 1 {
             let op = SqueezeOperation::new(set1);
-            translate_input(&mut locked_stdin, &mut output, op)?;
+            translate_input(&mut output, op)?;
         } else {
             let translate_op = TranslateOperation::new(set1, set2.clone())?;
             let squeeze_op = SqueezeOperation::new(set2);
             let op = translate_op.chain(squeeze_op);
-            translate_input(&mut locked_stdin, &mut output, op)?;
+            translate_input(&mut output, op)?;
         }
     } else {
         let op = TranslateOperation::new(set1, set2)?;
-        process_input(&mut locked_stdin, &mut output, &op)?;
+        process_input(&mut output, &op)?;
     }
 
     flush_output(&mut output)?;
 
     Ok(())
+}
+
+const BUFFER_SIZE: usize = 32768;
+
+fn for_each_stdin_chunk(mut process: impl FnMut(&[u8]) -> UResult<()>) -> UResult<()> {
+    // StdinLock treats EBADF as EOF, including when stdin is open write-only.
+    #[cfg(any(unix, target_os = "wasi"))]
+    let mut input = uucore::io::StdinRaw::new();
+    #[cfg(not(any(unix, target_os = "wasi")))]
+    let mut input = std::io::stdin().lock();
+
+    let mut buf = [0; BUFFER_SIZE];
+    let mut len = read_chunk(&mut input, &mut buf)?;
+    // Some Unix filesystems allow reading raw directory entries. Check after
+    // the first read so its error takes precedence and no entries reach stdout.
+    #[cfg(unix)]
+    if uucore::fs::is_stdin_directory(&std::io::stdin()) {
+        return Err(read_error(ErrorKind::IsADirectory.into()));
+    }
+    while len != 0 {
+        process(&buf[..len])?;
+        len = read_chunk(&mut input, &mut buf)?;
+    }
+    Ok(())
+}
+
+fn read_chunk(input: &mut impl Read, buf: &mut [u8]) -> UResult<usize> {
+    loop {
+        match input.read(buf) {
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            result => return result.map_err(read_error),
+        }
+    }
+}
+
+fn read_error(err: Error) -> Box<dyn UError> {
+    let reason = if err.kind() == ErrorKind::IsADirectory {
+        translate!("error-is-a-directory-text")
+    } else {
+        strip_errno(&err)
+    };
+    USimpleError::new(1, translate!("tr-error-read", "error" => reason))
 }
 
 /// `Stdout` holds back what follows the last newline; with `-u`, flush it
