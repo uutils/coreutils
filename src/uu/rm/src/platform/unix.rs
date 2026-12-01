@@ -16,14 +16,13 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, strip_errno};
-use uucore::prompt_yes;
 use uucore::safe_traversal::{DirFd, FileInfo, FileStat, SymlinkBehavior};
 use uucore::show_error;
 use uucore::translate;
 
 use super::super::{
-    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend, remove_file,
-    report_verbose_write_error, show_permission_denied_error, show_removal_error,
+    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend, prompt_path,
+    remove_file, report_verbose_write_error, show_permission_denied_error, show_removal_error,
     verbose_removed_directory, verbose_removed_file,
 };
 
@@ -53,22 +52,13 @@ fn prompt_file_with_stat(path: &Path, stat: &FileStat, options: &Options) -> boo
     //   otherwise fall through to protected wording.
     if options.interactive == InteractiveMode::Always {
         if is_symlink {
-            return prompt_yes!(
-                "{}",
-                translate!("rm-prompt-remove-symbolic-link", "file" => path.quote())
-            );
+            return prompt_path("rm-prompt-remove-symbolic-link", path);
         }
         if writable {
             return if len == 0 {
-                prompt_yes!(
-                    "{}",
-                    translate!("rm-prompt-remove-regular-empty-file", "file" => path.quote())
-                )
+                prompt_path("rm-prompt-remove-regular-empty-file", path)
             } else {
-                prompt_yes!(
-                    "{}",
-                    translate!("rm-prompt-remove-file", "file" => path.quote())
-                )
+                prompt_path("rm-prompt-remove-file", path)
             };
         }
         // Not writable: use protected wording below
@@ -78,20 +68,10 @@ fn prompt_file_with_stat(path: &Path, stat: &FileStat, options: &Options) -> boo
     match (stdin_ok, writable, len == 0) {
         (false, _, _) if options.interactive == InteractiveMode::PromptProtected => true,
         (_, true, _) => true,
-        (_, false, true) => prompt_yes!(
-            "{}",
-            translate!(
-                "rm-prompt-remove-write-protected-regular-empty-file",
-                "file" => path.quote()
-            )
-        ),
-        _ => prompt_yes!(
-            "{}",
-            translate!(
-                "rm-prompt-remove-write-protected-regular-file",
-                "file" => path.quote()
-            )
-        ),
+        (_, false, true) => {
+            prompt_path("rm-prompt-remove-write-protected-regular-empty-file", path)
+        }
+        _ => prompt_path("rm-prompt-remove-write-protected-regular-file", path),
     }
 }
 
@@ -108,33 +88,11 @@ fn prompt_dir_with_mode(path: &Path, mode: libc::mode_t, options: &Options) -> b
     match (stdin_ok, readable, writable, options.interactive) {
         (false, _, _, InteractiveMode::PromptProtected)
         | (false, false, false, InteractiveMode::Never) => true,
-        (_, false, false, _) => prompt_yes!(
-            "{}",
-            translate!(
-                "rm-prompt-attempt-remove-inaccessible-directory",
-                "path" => path.quote()
-            )
-        ),
-        (_, false, true, InteractiveMode::Always) => {
-            prompt_yes!(
-                "{}",
-                translate!(
-                    "rm-prompt-attempt-remove-inaccessible-directory",
-                    "path" => path.quote()
-                )
-            )
+        (_, false, false, _) | (_, false, true, InteractiveMode::Always) => {
+            prompt_path("rm-prompt-attempt-remove-inaccessible-directory", path)
         }
-        (_, true, false, _) => prompt_yes!(
-            "{}",
-            translate!(
-                "rm-prompt-remove-write-protected-directory",
-                "path" => path.quote()
-            )
-        ),
-        (_, _, _, InteractiveMode::Always) => prompt_yes!(
-            "{}",
-            translate!("rm-prompt-remove-directory", "path" => path.quote())
-        ),
+        (_, true, false, _) => prompt_path("rm-prompt-remove-write-protected-directory", path),
+        (_, _, _, InteractiveMode::Always) => prompt_path("rm-prompt-remove-directory", path),
         (_, _, _, _) => true,
     }
 }
