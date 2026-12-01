@@ -16,12 +16,14 @@ use std::num::IntErrorKind;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError};
 use uucore::format_usage;
+use uucore::io::InputReader;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
-use uucore::posix::{OBSOLETE, posix_version};
+use uucore::posix::allows_traditional_usage;
 use uucore::translate;
 
 pub mod options {
     pub static ALL_REPEATED: &str = "all-repeated";
+    pub static ALL_REPEATED_SHORT: &str = "all-repeated-short";
     pub static CHECK_CHARS: &str = "check-chars";
     pub static COUNT: &str = "count";
     pub static IGNORE_CASE: &str = "ignore-case";
@@ -140,9 +142,7 @@ impl Uniq {
             )?;
             first_line_printed = true;
         }
-        if (self.delimiters == Delimiters::Append || self.delimiters == Delimiters::Both)
-            && first_line_printed
-        {
+        if matches!(self.delimiters, Delimiters::Append | Delimiters::Both) && first_line_printed {
             writer
                 .write_all(&[line_terminator])
                 .map_err_context(|| translate!("uniq-error-write-line-terminator"))?;
@@ -176,8 +176,8 @@ impl Uniq {
 
     fn key_bounds(&self, line: &[u8]) -> (usize, usize) {
         let mut start = self.skip_fields_offset(line);
-        if let Some(skip_bytes) = self.slice_start {
-            start = start.saturating_add(skip_bytes).min(line.len());
+        if let Some(skip_chars) = self.slice_start {
+            start = self.char_offset(line, start, skip_chars);
         }
 
         let end = self.key_end_index(line, start);
@@ -186,15 +186,17 @@ impl Uniq {
 
     fn skip_fields_offset(&self, line: &[u8]) -> usize {
         if let Some(skip_fields) = self.skip_fields {
+            // Fields end at a blank or a newline; \r and \f are ordinary bytes.
+            let is_blank = |byte: u8| matches!(byte, b' ' | b'\t' | b'\n');
             let mut idx = 0;
             for _ in 0..skip_fields {
-                while idx < line.len() && line[idx].is_ascii_whitespace() {
+                while idx < line.len() && is_blank(line[idx]) {
                     idx += 1;
                 }
                 if idx >= line.len() {
                     return line.len();
                 }
-                while idx < line.len() && !line[idx].is_ascii_whitespace() {
+                while idx < line.len() && !is_blank(line[idx]) {
                     idx += 1;
                 }
                 if idx >= line.len() {
@@ -216,26 +218,21 @@ impl Uniq {
     }
 
     fn key_end_index(&self, line: &[u8], key_start: usize) -> usize {
-        let remainder = &line[key_start..];
         match self.slice_stop {
             None => line.len(),
-            Some(limit) => {
-                if remainder.is_empty() {
-                    return key_start;
-                }
-                if self.is_c_locale {
-                    // for C or POSIX we count bytes
-                    key_start + remainder.len().min(limit)
-                } else if let Ok(valid) = std::str::from_utf8(remainder) {
-                    // for UTF-8 we count characters
-                    let prefix_len = Self::char_prefix_len(valid, limit);
-                    key_start + prefix_len
-                } else {
-                    // for invalid UTF-8 we count bytes
-                    key_start + remainder.len().min(limit)
-                }
-            }
+            Some(limit) => self.char_offset(line, key_start, limit),
         }
+    }
+
+    /// The index `count` characters after `start`: bytes in the C locale or
+    /// for invalid UTF-8, characters otherwise, as for `-w`.
+    fn char_offset(&self, line: &[u8], start: usize, count: usize) -> usize {
+        if !self.is_c_locale
+            && let Ok(valid) = std::str::from_utf8(&line[start..])
+        {
+            return start + Self::char_prefix_len(valid, count);
+        }
+        start.saturating_add(count).min(line.len())
     }
 
     fn char_prefix_len(text: &str, limit: usize) -> usize {
@@ -500,7 +497,7 @@ fn should_extract_obs_skip_chars(
     preceding_short_opt_req_value: bool,
 ) -> bool {
     slice.starts_with('+')
-        && posix_version().is_some_and(|v| v <= OBSOLETE)
+        && allows_traditional_usage()
         && !preceding_long_opt_req_value
         && !preceding_short_opt_req_value
         && slice.chars().nth(1).is_some_and(|c| c.is_ascii_digit())
@@ -517,18 +514,15 @@ fn handle_preceding_options(
     // capture if current slice is a preceding long option that requires value and does not use '=' to assign that value
     // following slice should be treaded as value for this option
     // even if it starts with '-' (which would be treated as hyphen prefixed value)
-    if slice.starts_with("--") {
+    if let Some(opt) = slice.strip_prefix("--") {
         use options as O;
-        *preceding_long_opt_req_value = &slice[2..] == O::SKIP_CHARS
-            || &slice[2..] == O::SKIP_FIELDS
-            || &slice[2..] == O::CHECK_CHARS
-            || &slice[2..] == O::GROUP
-            || &slice[2..] == O::ALL_REPEATED;
+        *preceding_long_opt_req_value =
+            [O::SKIP_CHARS, O::SKIP_FIELDS, O::CHECK_CHARS].contains(&opt);
     }
     // capture if current slice is a preceding short option that requires value and does not have value in the same slice (value separated by whitespace)
     // following slice should be treaded as value for this option
     // even if it starts with '-' (which would be treated as hyphen prefixed value)
-    *preceding_short_opt_req_value = slice == "-s" || slice == "-f" || slice == "-w";
+    *preceding_short_opt_req_value = matches!(slice, "-s" | "-f" | "-w");
     // slice is a value
     // reset preceding option flags
     if !slice.starts_with('-') {
@@ -557,6 +551,10 @@ fn handle_extract_obs_skip_fields(
                 // The obsolete skip fields value should still be extracted, filtered out
                 // but the skip_fields_old should be set to None instead of Some(String) later on
                 obs_overwritten_by_new = true;
+            }
+            // Digits after -f, -s or -w are that option's value, as in `-cf2`
+            if matches!(*c, 'f' | 's' | 'w') {
+                obs_end_reached = true;
             }
             // To correctly process scenario like '-u20s4' or '-D1w3', etc
             // we need to stop extracting digits once alphabetic character is encountered
@@ -702,12 +700,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let skip_fields_modern: Option<usize> = opt_parsed(options::SKIP_FIELDS, &matches)?;
     let skip_chars_modern: Option<usize> = opt_parsed(options::SKIP_CHARS, &matches)?;
 
+    let all_repeated =
+        matches.contains_id(options::ALL_REPEATED) || matches.get_flag(options::ALL_REPEATED_SHORT);
     let uniq = Uniq {
-        repeats_only: matches.get_flag(options::REPEATED)
-            || matches.contains_id(options::ALL_REPEATED),
+        repeats_only: matches.get_flag(options::REPEATED) || all_repeated,
         uniques_only: matches.get_flag(options::UNIQUE),
-        all_repeated: matches.contains_id(options::ALL_REPEATED)
-            || matches.contains_id(options::GROUP),
+        all_repeated: all_repeated || matches.contains_id(options::GROUP),
         delimiters: get_delimiter(&matches),
         show_counts: matches.get_flag(options::COUNT),
         skip_fields: skip_fields_modern.or(skip_fields_old),
@@ -742,8 +740,14 @@ pub fn uu_app() -> Command {
         .after_help(translate!("uniq-after-help"));
     uucore::clap_localization::configure_localized_command(cmd)
         .arg(
-            Arg::new(options::ALL_REPEATED)
+            Arg::new(options::ALL_REPEATED_SHORT)
                 .short('D')
+                .help(translate!("uniq-help-all-repeated-short"))
+                .action(ArgAction::SetTrue)
+                .overrides_with(options::ALL_REPEATED),
+        )
+        .arg(
+            Arg::new(options::ALL_REPEATED)
                 .long(options::ALL_REPEATED)
                 .value_parser(ShortcutValueParser::new(["none", "prepend", "separate"]))
                 .help(translate!("uniq-help-all-repeated"))
@@ -752,7 +756,7 @@ pub fn uu_app() -> Command {
                 .default_missing_value("none")
                 .require_equals(true)
                 // Let the final occurrence select the delimiter method.
-                .overrides_with(options::ALL_REPEATED),
+                .overrides_with_all([options::ALL_REPEATED, options::ALL_REPEATED_SHORT]),
         )
         .arg(
             Arg::new(options::GROUP)
@@ -768,6 +772,7 @@ pub fn uu_app() -> Command {
                 .conflicts_with_all([
                     options::REPEATED,
                     options::ALL_REPEATED,
+                    options::ALL_REPEATED_SHORT,
                     options::UNIQUE,
                     options::COUNT,
                 ]),
@@ -859,13 +864,13 @@ fn get_delimiter(matches: &ArgMatches) -> Delimiters {
 }
 
 // None or "-" means stdin.
-fn open_input_file(in_file_name: Option<&OsStr>) -> UResult<Box<dyn BufRead>> {
+fn open_input_file(in_file_name: Option<&OsStr>) -> UResult<InputReader> {
     Ok(match in_file_name {
         Some(path) if path != "-" => {
             let in_file = File::open(path).map_err_context(|| path.maybe_quote().to_string())?;
-            Box::new(BufReader::with_capacity(OUTPUT_BUFFER_CAPACITY, in_file))
+            InputReader::File(BufReader::with_capacity(OUTPUT_BUFFER_CAPACITY, in_file))
         }
-        _ => Box::new(stdin().lock()),
+        _ => InputReader::Stdin(stdin().lock()),
     })
 }
 

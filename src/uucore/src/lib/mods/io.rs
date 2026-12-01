@@ -14,21 +14,69 @@
 //! Even though they are distinct classes, they share common functionality.
 //! Access to this common functionality is provided in `OwnedFileDescriptorOrHandle`.
 
+use std::fs::{File, OpenOptions};
+use std::io;
 #[cfg(not(windows))]
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, OwnedHandle};
-use std::{
-    fs::{File, OpenOptions},
-    io,
-    path::Path,
-    process::Stdio,
-};
+use std::path::Path;
+use std::process::Stdio;
+
+/// Label error by read or write
+#[derive(Debug)]
+pub enum ReadWriteError {
+    Read(io::Error),
+    Write(io::Error),
+}
+
+impl From<ReadWriteError> for io::Error {
+    fn from(error: ReadWriteError) -> Self {
+        match error {
+            ReadWriteError::Read(e) | ReadWriteError::Write(e) => e,
+        }
+    }
+}
 
 #[cfg(windows)]
 type NativeType = OwnedHandle;
 #[cfg(not(windows))]
 type NativeType = OwnedFd;
+
+/// Represents an input source, either standard input or a file.
+///
+/// By default, buffer files and retain the stdin lock, preserving buffered bytes
+/// between calls to `Read` and `BufRead`. The generic types also let callers
+/// preserve an existing outer `BufReader` around unbuffered input sources.
+pub enum InputReader<F = io::BufReader<File>, S = io::StdinLock<'static>> {
+    Stdin(S),
+    File(F),
+}
+
+impl<F: io::Read, S: io::Read> io::Read for InputReader<F, S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Stdin(input) => input.read(buf),
+            Self::File(input) => input.read(buf),
+        }
+    }
+}
+
+impl<F: io::BufRead, S: io::BufRead> io::BufRead for InputReader<F, S> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self {
+            Self::Stdin(input) => input.fill_buf(),
+            Self::File(input) => input.fill_buf(),
+        }
+    }
+
+    fn consume(&mut self, amount: usize) {
+        match self {
+            Self::Stdin(input) => input.consume(amount),
+            Self::File(input) => input.consume(amount),
+        }
+    }
+}
 
 // create reader without buffering
 #[cfg(any(unix, target_os = "wasi"))]
@@ -37,6 +85,35 @@ pub struct RawReader<T: AsFd>(pub T);
 impl<T: AsFd> io::Read for RawReader<T> {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
         rustix::io::read(&self.0, b).map_err(Into::into)
+    }
+}
+
+/// Stdin without buffering. Unlike [`io::Stdin`], a read error such as EBADF
+/// is returned instead of being read as end of file.
+#[cfg(any(unix, target_os = "wasi"))]
+pub struct StdinRaw(io::Stdin);
+#[cfg(any(unix, target_os = "wasi"))]
+impl StdinRaw {
+    pub fn new() -> Self {
+        Self(io::stdin())
+    }
+}
+#[cfg(any(unix, target_os = "wasi"))]
+impl Default for StdinRaw {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+#[cfg(any(unix, target_os = "wasi"))]
+impl io::Read for StdinRaw {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        rustix::io::read(&self.0, b).map_err(Into::into)
+    }
+}
+#[cfg(any(unix, target_os = "wasi"))]
+impl AsFd for StdinRaw {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
     }
 }
 

@@ -6,7 +6,7 @@
 // spell-checker:ignore CLOEXEC RDONLY TOCTOU closedir dirp fdopendir fstatat openat REMOVEDIR unlinkat smallfile
 // spell-checker:ignore RAII dirfd fchownat fchown FchmodatFlags fchmodat fchmod mkdirat CREAT WRONLY ELOOP ENOTDIR EXCL EEXIST
 // spell-checker:ignore atimensec mtimensec ctimensec opath chmods fakeroot fakechroot EOVERFLOW chowned chmoded
-// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat
+// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat FDCWD
 
 // Safe directory traversal using openat() and related syscalls
 // This module provides TOCTOU-safe filesystem operations for recursive traversal
@@ -17,8 +17,6 @@
 use std::os::unix::ffi::OsStringExt;
 
 use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fs;
-use std::io;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
@@ -26,6 +24,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use std::{fs, io};
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::dir::Dir;
@@ -34,7 +33,7 @@ use nix::libc;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::sys::stat::fstatat;
 use nix::sys::stat::{FchmodatFlags, Mode, fchmodat, mkdirat};
-use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, fchownat, unlinkat};
+use nix::unistd::{Gid, Uid, UnlinkatFlags, fchownat, unlinkat};
 use os_display::Quotable;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use rustix::fs::{RawDir, fstat, statat};
@@ -327,6 +326,16 @@ impl DirFd {
         Ok(Self { fd })
     }
 
+    /// Hold the file `name` relative to this directory, see [`PinnedFile`]
+    #[cfg(target_os = "linux")]
+    pub fn pin_at(
+        &self,
+        name: &OsStr,
+        symlink_behavior: SymlinkBehavior,
+    ) -> io::Result<PinnedFile> {
+        PinnedFile::open_at(&self.fd, name, symlink_behavior)
+    }
+
     /// Get raw stat data for a file relative to this directory
     pub fn stat_at(&self, name: &OsStr, symlink_behavior: SymlinkBehavior) -> io::Result<FileStat> {
         let name_cstr =
@@ -420,16 +429,6 @@ impl DirFd {
 
         fchownat(&self.fd, name_cstr.as_c_str(), uid, gid, flags)
             .map_err(|e| io::Error::from_raw_os_error(e as i32))?;
-
-        Ok(())
-    }
-
-    /// Change ownership of this directory
-    pub fn fchown(&self, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
-        let uid = uid.map(Uid::from_raw);
-        let gid = gid.map(Gid::from_raw);
-
-        fchown(&self.fd, uid, gid).map_err(|e| io::Error::from_raw_os_error(e as i32))?;
 
         Ok(())
     }
@@ -557,19 +556,10 @@ impl DirFd {
         // these raw syscalls, invisible to LD_PRELOAD wrappers.
         use std::os::unix::fs::PermissionsExt;
 
-        let fd = openat(
-            &self.fd,
-            name,
-            OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|e| io::Error::from_raw_os_error(e as i32))?;
+        let fd = open_path_at(&self.fd, name, SymlinkBehavior::NoFollow)?;
 
         // set_permissions goes through the libc chmod() symbol.
-        fs::set_permissions(
-            format!("/proc/self/fd/{}", fd.as_raw_fd()),
-            fs::Permissions::from_mode(mode),
-        )
+        fs::set_permissions(proc_fd_path(fd.as_fd()), fs::Permissions::from_mode(mode))
     }
 
     /// Change mode of this directory
@@ -652,58 +642,36 @@ fn find_existing_ancestor(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
         // Use metadata (follow symlinks) so that symlinks to directories are
         // treated as existing ancestors rather than components to create.
         match fs::metadata(&current) {
-            Ok(meta) => {
-                if meta.is_dir() {
-                    // Found a directory (real or via symlink)
-                    components.reverse();
-                    return Ok((current, components));
-                }
-                // It's a file or other non-directory - treat as needing creation
-                if let Some(file_name) = current.file_name() {
-                    components.push(file_name.to_os_string());
-                }
-                if let Some(parent) = current.parent() {
-                    if parent.as_os_str().is_empty() {
-                        // Reached empty parent (for relative paths), use "."
-                        components.reverse();
-                        return Ok((PathBuf::from("."), components));
-                    }
-                    current = parent.to_path_buf();
-                } else {
-                    // Reached filesystem root
-                    let root = if path.is_absolute() {
-                        PathBuf::from("/")
-                    } else {
-                        PathBuf::from(".")
-                    };
-                    components.reverse();
-                    return Ok((root, components));
-                }
+            Ok(meta) if meta.is_dir() => {
+                // Found a directory (real or via symlink)
+                components.reverse();
+                return Ok((current, components));
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                // Doesn't exist, record component and move up to parent
-                if let Some(file_name) = current.file_name() {
-                    components.push(file_name.to_os_string());
-                }
-                if let Some(parent) = current.parent() {
-                    if parent.as_os_str().is_empty() {
-                        // Reached empty parent (for relative paths), use "."
-                        components.reverse();
-                        return Ok((PathBuf::from("."), components));
-                    }
-                    current = parent.to_path_buf();
-                } else {
-                    // Reached filesystem root
-                    let root = if path.is_absolute() {
-                        PathBuf::from("/")
-                    } else {
-                        PathBuf::from(".")
-                    };
-                    components.reverse();
-                    return Ok((root, components));
-                }
-            }
+            // A non-directory or a missing entry: record it as needing creation
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
+        }
+
+        if let Some(file_name) = current.file_name() {
+            components.push(file_name.to_os_string());
+        }
+        if let Some(parent) = current.parent() {
+            if parent.as_os_str().is_empty() {
+                // Reached empty parent (for relative paths), use "."
+                components.reverse();
+                return Ok((PathBuf::from("."), components));
+            }
+            current = parent.to_path_buf();
+        } else {
+            // Reached filesystem root
+            let root = if path.is_absolute() {
+                PathBuf::from("/")
+            } else {
+                PathBuf::from(".")
+            };
+            components.reverse();
+            return Ok((root, components));
         }
     }
 }
@@ -778,16 +746,24 @@ fn open_or_create_subdir(parent_fd: &DirFd, name: &OsStr, mode: u32) -> io::Resu
 /// * `path` - The path to create directories for
 /// * `mode` - The mode to use when creating new directories (e.g., 0o755). The actual
 ///   mode will be modified by the process umask.
+/// * `before_create` - Called with the path of each missing directory before it is
+///   created; what it returns is dropped once that directory is open.
 ///
 /// # Returns
 /// A [`DirFd`] for the final created directory, or the first existing parent if
 /// all directories already exist.
 #[cfg(unix)]
-pub fn create_dir_all_safe(path: &Path, mode: u32) -> io::Result<DirFd> {
-    let (existing_ancestor, components_to_create) = find_existing_ancestor(path)?;
-    let mut dir_fd = DirFd::open_anchor(&existing_ancestor)?;
+pub fn create_dir_all_safe<G>(
+    path: &Path,
+    mode: u32,
+    mut before_create: impl FnMut(&Path) -> io::Result<G>,
+) -> io::Result<DirFd> {
+    let (mut current, components_to_create) = find_existing_ancestor(path)?;
+    let mut dir_fd = DirFd::open_anchor(&current)?;
 
     for component in &components_to_create {
+        current.push(component);
+        let _created_with = before_create(&current)?;
         dir_fd = open_or_create_subdir(&dir_fd, component.as_os_str(), mode)?;
     }
 
@@ -806,12 +782,77 @@ impl AsFd for DirFd {
     }
 }
 
-/// File information for tracking inodes
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
-pub struct FileInfo {
-    pub dev: u64,
-    pub ino: u64,
+/// Open `name`, relative to `dir`, as an `O_PATH` handle.
+///
+/// The handle grants neither read nor write access, but it pins the object:
+/// operations done through it cannot be redirected by renaming or replacing
+/// the entry. With [`SymlinkBehavior::NoFollow`], a symlink is opened itself.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn open_path_at<P: ?Sized + nix::NixPath>(
+    dir: impl AsFd,
+    name: &P,
+    symlink_behavior: SymlinkBehavior,
+) -> io::Result<OwnedFd> {
+    let mut flags = OFlag::O_PATH | OFlag::O_CLOEXEC;
+    if !symlink_behavior.should_follow() {
+        flags |= OFlag::O_NOFOLLOW;
+    }
+    openat(dir, name, flags, Mode::empty()).map_err(|e| io::Error::from_raw_os_error(e as i32))
 }
+
+/// A file of any type held without opening it (`O_PATH`), so that what is learned
+/// about it and done to it concern the same file, whatever its name points to.
+#[cfg(target_os = "linux")]
+pub struct PinnedFile {
+    fd: OwnedFd,
+}
+
+#[cfg(target_os = "linux")]
+impl PinnedFile {
+    /// Hold the file at `path`
+    pub fn open(path: &Path, symlink_behavior: SymlinkBehavior) -> io::Result<Self> {
+        Self::open_at(nix::fcntl::AT_FDCWD, path, symlink_behavior)
+    }
+
+    fn open_at<P: ?Sized + nix::NixPath>(
+        dir: impl AsFd,
+        path: &P,
+        symlink_behavior: SymlinkBehavior,
+    ) -> io::Result<Self> {
+        open_path_at(dir, path, symlink_behavior).map(|fd| Self { fd })
+    }
+
+    /// Get metadata for the held file
+    pub fn metadata(&self) -> io::Result<Metadata> {
+        fstat_fd(&self.fd).map(Metadata::from_stat)
+    }
+
+    /// Change ownership of the held file
+    /// Use uid/gid of None to keep the current value
+    pub fn chown(&self, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+        // fchown refuses an O_PATH descriptor; an empty path names the
+        // descriptor itself.
+        fchownat(
+            &self.fd,
+            c"",
+            uid.map(Uid::from_raw),
+            gid.map(Gid::from_raw),
+            nix::fcntl::AtFlags::AT_EMPTY_PATH,
+        )
+        .map_err(|e| io::Error::from_raw_os_error(e as i32))
+    }
+}
+
+/// A path naming the object behind `fd`, for calls that only take a path.
+///
+/// Resolving it lands on the object the descriptor refers to, even when that
+/// object is a symlink opened by [`open_path_at`].
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn proc_fd_path(fd: BorrowedFd<'_>) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+}
+
+pub use crate::features::fs::FileInfo;
 
 impl FileInfo {
     pub fn from_stat(stat: &FileStat) -> Self {
@@ -821,21 +862,6 @@ impl FileInfo {
             dev: stat.st_dev as u64,
             ino: stat.st_ino as u64,
         }
-    }
-
-    /// Create [`FileInfo`] from device and inode numbers
-    pub fn new(dev: u64, ino: u64) -> Self {
-        Self { dev, ino }
-    }
-
-    /// Get the device number
-    pub fn device(&self) -> u64 {
-        self.dev
-    }
-
-    /// Get the inode number
-    pub fn inode(&self) -> u64 {
-        self.ino
     }
 }
 
@@ -1102,8 +1128,7 @@ impl MetadataExt for Metadata {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::MetadataExt;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{MetadataExt, symlink};
     use std::os::unix::io::IntoRawFd;
     use tempfile::TempDir;
 
@@ -1215,6 +1240,32 @@ mod tests {
     }
 
     #[test]
+    fn test_find_existing_ancestor() {
+        let temp_dir = TempDir::new().unwrap();
+        let base = temp_dir.path();
+        fs::write(base.join("plain"), "").unwrap();
+        fs::create_dir(base.join("real")).unwrap();
+        symlink(base.join("real"), base.join("link")).unwrap();
+
+        let names = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+
+        // Missing entries are all left to create.
+        let (ancestor, missing) = find_existing_ancestor(&base.join("m1/m2/m3")).unwrap();
+        assert_eq!(ancestor, base);
+        assert_eq!(missing, names(&["m1", "m2", "m3"]));
+
+        // A non-directory is walked past like a missing entry.
+        let (ancestor, missing) = find_existing_ancestor(&base.join("plain")).unwrap();
+        assert_eq!(ancestor, base);
+        assert_eq!(missing, names(&["plain"]));
+
+        // A symlink to a directory is an existing ancestor.
+        let (ancestor, missing) = find_existing_ancestor(&base.join("link/inner")).unwrap();
+        assert_eq!(ancestor, base.join("link"));
+        assert_eq!(missing, names(&["inner"]));
+    }
+
+    #[test]
     fn test_dirfd_stat_at() {
         let temp_dir = TempDir::new().unwrap();
         let file_path = temp_dir.path().join("test_file");
@@ -1321,6 +1372,23 @@ mod tests {
             dir_fd.read_dir().unwrap().into_iter().collect();
 
         assert_eq!(entries, expected);
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn test_open_path_at_symlink() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("target"), "x").unwrap();
+        symlink("target", temp_dir.path().join("link")).unwrap();
+        let dir_fd = DirFd::open(temp_dir.path(), SymlinkBehavior::Follow).unwrap();
+
+        let link = open_path_at(&dir_fd, OsStr::new("link"), SymlinkBehavior::NoFollow).unwrap();
+        let meta = fs::metadata(proc_fd_path(link.as_fd())).unwrap();
+        assert!(meta.file_type().is_symlink());
+
+        let target = open_path_at(&dir_fd, OsStr::new("link"), SymlinkBehavior::Follow).unwrap();
+        let meta = fs::metadata(proc_fd_path(target.as_fd())).unwrap();
+        assert!(meta.is_file());
     }
 
     #[test]
@@ -1565,11 +1633,18 @@ mod tests {
     #[test]
     fn test_create_dir_all_safe_creates_nested_dirs() {
         let temp_dir = TempDir::new().unwrap();
+        fs::create_dir(temp_dir.path().join("a")).unwrap();
         let nested_path = temp_dir.path().join("a/b/c");
 
-        let dir_fd = create_dir_all_safe(&nested_path, 0o755).unwrap();
+        let mut seen = Vec::new();
+        let dir_fd = create_dir_all_safe(&nested_path, 0o755, |p| {
+            seen.push(p.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
         assert!(dir_fd.as_raw_fd() >= 0);
         assert!(nested_path.is_dir());
+        assert_eq!(seen, [temp_dir.path().join("a/b"), nested_path]);
     }
 
     #[test]
@@ -1625,7 +1700,7 @@ mod tests {
         let existing_path = temp_dir.path().join("existing");
         fs::create_dir(&existing_path).unwrap();
 
-        let dir_fd = create_dir_all_safe(&existing_path, 0o755).unwrap();
+        let dir_fd = create_dir_all_safe(&existing_path, 0o755, |_| Ok(())).unwrap();
         assert!(dir_fd.as_raw_fd() >= 0);
     }
 
@@ -1641,7 +1716,7 @@ mod tests {
         assert!(symlink_path.is_symlink());
 
         // create_dir_all_safe should follow the symlink (GNU coreutils behavior)
-        let dir_fd = create_dir_all_safe(&symlink_path, 0o755).unwrap();
+        let dir_fd = create_dir_all_safe(&symlink_path, 0o755, |_| Ok(())).unwrap();
         assert!(dir_fd.as_raw_fd() >= 0);
 
         // Verify the symlink is preserved (not replaced with a real directory)
@@ -1655,7 +1730,7 @@ mod tests {
         let file_path = temp_dir.path().join("file");
         fs::write(&file_path, "content").unwrap();
 
-        let result = create_dir_all_safe(&file_path, 0o755);
+        let result = create_dir_all_safe(&file_path, 0o755, |_| Ok(()));
         assert!(result.is_err());
     }
 
@@ -1675,7 +1750,7 @@ mod tests {
 
         // Try to create parent/link/subdir - the symlink should be followed (GNU behavior)
         let nested_path = symlink_in_path.join("subdir");
-        let dir_fd = create_dir_all_safe(&nested_path, 0o755).unwrap();
+        let dir_fd = create_dir_all_safe(&nested_path, 0o755, |_| Ok(())).unwrap();
         assert!(dir_fd.as_raw_fd() >= 0);
 
         // The symlink should be preserved, not replaced

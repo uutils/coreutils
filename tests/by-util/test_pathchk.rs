@@ -71,6 +71,20 @@ fn test_posix_mode() {
         .fails()
         .no_stdout();
 
+    // _POSIX_PATH_MAX (256) includes the terminating null byte, so 255 bytes
+    // is the longest portable file name
+    new_ucmd!()
+        .args(&["-p", &format!("{}a", "a/".repeat(127))])
+        .succeeds()
+        .no_output();
+    let path = format!("{}ab", "a/".repeat(127));
+    new_ucmd!()
+        .args(&["-p", &path])
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "pathchk: limit 255 exceeded by length 256 of file name '{path}'\n"
+        ));
+
     // fail on long filename
     new_ucmd!()
         .args(&[
@@ -191,20 +205,17 @@ fn test_empty_path_portability_message() {
     }
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_pathchk_non_utf8_paths() {
     let filename = std::ffi::OsString::from_vec(vec![0xFF, 0xFE]);
     new_ucmd!().arg(&filename).succeeds();
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: host paths (/dev/full) not visible"
-)]
 fn test_not_a_directory_clean() {
     // https://github.com/uutils/coreutils/issues/13888
     new_ucmd!()

@@ -17,15 +17,31 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         // tests/by-util/test_install.rs repeats the union of these targets.
         has_o_path: { any(target_os = "linux", target_os = "android") },
         has_o_search: { any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "tvos",
-            target_os = "watchos",
-            target_os = "visionos",
             target_os = "freebsd",
             target_os = "netbsd",
             target_os = "illumos",
-            target_os = "solaris"
+            target_os = "solaris",
+            target_vendor = "apple"
+        ) },
+        // Targets that build the signals module.
+        has_signals: { all(
+            feature = "signals",
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "aix",
+                target_os = "android",
+                target_os = "cygwin",
+                target_os = "freebsd",
+                target_os = "haiku",
+                target_os = "hurd",
+                target_os = "illumos",
+                target_os = "linux",
+                target_os = "netbsd",
+                target_os = "openbsd",
+                target_os = "redox",
+                target_os = "solaris"
+            )
         ) },
     }
 

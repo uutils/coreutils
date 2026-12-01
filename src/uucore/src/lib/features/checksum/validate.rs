@@ -16,14 +16,14 @@ use os_display::Quotable;
 
 use crate::checksum::{
     AlgoKind, BlakeLength, ChecksumError, HashLength, ReadingMode, ShaLength, SizedAlgoKind,
-    digest_reader, parse_blake_length, unescape_filename,
+    Xxh3Length, digest_reader, parse_blake_length, unescape_filename,
 };
 use crate::error::{FromIo, UError, UResult, USimpleError, strip_errno};
 use crate::quoting_style::locale_aware_shell_escape;
 use crate::sum::{self, Blake2b, Blake3, DigestOutput};
 use crate::{
-    os_str_as_bytes, os_str_from_bytes, read_os_string_lines, show, show_warning_caps, translate,
-    translate_text,
+    os_str_as_bytes, os_str_from_bytes, read_os_string_lines, show, show_warning_caps,
+    stdout_writer, translate, translate_text,
 };
 
 /// To what level should checksum validation print logging info.
@@ -66,12 +66,36 @@ impl ChecksumVerbose {
     }
 }
 
+/// The utility that reads the checksum list. Some rules for a line depend on it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ChecksumTool {
+    Cksum,
+    B2sum,
+    /// md5sum and sha*sum
+    #[default]
+    Other,
+}
+
+impl ChecksumTool {
+    /// An untagged line with no file name after the separator is a check of the file '' for
+    /// cksum and b2sum, and is improperly formatted for md5sum and sha*sum.
+    #[inline]
+    fn allows_empty_filename(self) -> bool {
+        matches!(self, Self::Cksum | Self::B2sum)
+    }
+
+    /// cksum reads a digest in hexadecimal or in base64. md5sum, sha*sum and b2sum read
+    /// hexadecimal only.
+    #[inline]
+    fn allows_base64_digest(self) -> bool {
+        self == Self::Cksum
+    }
+}
+
 /// This struct regroups CLI flags.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ChecksumValidateOptions {
-    /// An untagged line with no file name after the separator is a check of the file '' for
-    /// cksum and b2sum, and is improperly formatted for md5sum and sha*sum.
-    pub allow_empty_filename: bool,
+    pub tool: ChecksumTool,
     pub ignore_missing: bool,
     pub strict: bool,
     pub verbose: ChecksumVerbose,
@@ -247,10 +271,10 @@ fn write_file_report<W: Write>(
     filename: &OsStr,
     result: FileChecksumResult,
     verbose: ChecksumVerbose,
-) -> io::Result<()> {
+) -> Result<(), ChecksumError> {
     if result.can_display(verbose) {
         let filename = locale_aware_shell_escape(filename);
-        writeln!(w, "{filename}: {result}")?;
+        writeln!(w, "{filename}: {result}").map_err(ChecksumError::Write)?;
     }
     Ok(())
 }
@@ -277,9 +301,7 @@ impl LineFormat {
         //   r"\MD5 (a\\ b) = abc123",
         //   BLAKE2b(44)= a45a4c4883cce4b50d844fab460414cc2080ca83690e74d850a9253e757384366382625b218c8585daee80f34dc9eb2f2fde5fb959db81cd48837f9216e7b0fa
         // Other whitespace before the algorithm name makes a tagged line malformed.
-        let trimmed = line.trim_blanks_start();
-        let algo_start = usize::from(trimmed.starts_with(b"\\"));
-        let rest = &trimmed[algo_start..];
+        let (rest, escaped) = Self::strip_escape_marker(line);
 
         // find the next parenthesis  using byte search (not next whitespace) because openssl's
         // tagged format does not put a space before (filename)
@@ -348,6 +370,7 @@ impl LineFormat {
             algo_bit_len: algo_bits,
             checksum: checksum_utf8,
             filename: filename.to_vec(),
+            escaped,
             format: Self::AlgoBased,
         })
     }
@@ -359,7 +382,8 @@ impl LineFormat {
     ///
     /// [untagged output format]: https://www.gnu.org/software/coreutils/manual/html_node/cksum-output-modes.html#cksum-output-modes-1
     fn parse_untagged(line: &[u8]) -> Option<LineInfo> {
-        let line = line.trim_blanks_start();
+        // A leading backslash means the file name is escaped.
+        let (line, escaped) = Self::strip_escape_marker(line);
         let blank_idx = line.iter().position(|&b| b == b' ' || b == b'\t')?;
         let checksum = &line[..blank_idx];
 
@@ -378,6 +402,7 @@ impl LineFormat {
             algo_bit_len: None,
             checksum: checksum_utf8,
             filename: filename.to_vec(),
+            escaped,
             format: Self::Untagged,
         })
     }
@@ -393,7 +418,7 @@ impl LineFormat {
     ///
     /// [untagged output format]: https://www.gnu.org/software/coreutils/manual/html_node/cksum-output-modes.html#cksum-output-modes-1
     fn parse_single_blank(line: &[u8]) -> Option<LineInfo> {
-        let line = line.trim_blanks_start();
+        let (line, escaped) = Self::strip_escape_marker(line);
         let blank_idx = line.iter().position(|&b| b == b' ' || b == b'\t')?;
         let checksum = &line[..blank_idx];
         if !checksum.iter().all(|&b| b.is_ascii_hexdigit()) || checksum.is_empty() {
@@ -410,8 +435,19 @@ impl LineFormat {
             algo_bit_len: None,
             checksum: checksum_utf8,
             filename: filename.to_vec(),
+            escaped,
             format: Self::SingleSpace,
         })
+    }
+
+    /// Skip leading blanks and the optional backslash that marks an escaped
+    /// file name, telling whether it was there.
+    fn strip_escape_marker(line: &[u8]) -> (&[u8], bool) {
+        let line = line.trim_blanks_start();
+        match line.strip_prefix(b"\\") {
+            Some(rest) => (rest, true),
+            None => (line, false),
+        }
     }
 
     /// Ensure that the given checksum is syntactically valid (that it is either
@@ -492,6 +528,8 @@ struct LineInfo {
     algo_bit_len: Option<usize>,
     checksum: String,
     filename: Vec<u8>,
+    /// The line started with a backslash: the file name must be unescaped.
+    escaped: bool,
     format: LineFormat,
 }
 
@@ -537,7 +575,11 @@ impl LineInfo {
 }
 
 /// Extract the expected digest from the checksum string and decode it
-fn get_raw_expected_digest(checksum: &str, len_hint: Option<HashLength>) -> Option<Vec<u8>> {
+fn get_raw_expected_digest(
+    checksum: &str,
+    len_hint: Option<HashLength>,
+    tool: ChecksumTool,
+) -> Option<Vec<u8>> {
     // If the length of the digest is not a multiple of 2, then it must be
     // improperly formatted (1 byte is 2 hex digits, and base64 strings should
     // always be a multiple of 4).
@@ -553,6 +595,10 @@ fn get_raw_expected_digest(checksum: &str, len_hint: Option<HashLength>) -> Opti
         && let Ok(raw_ck) = hex::decode(checksum)
     {
         return Some(raw_ck);
+    }
+
+    if !tool.allows_base64_digest() {
+        return None;
     }
 
     // If the checksum cannot be decoded as hexadecimal, interpret it as Base64
@@ -586,17 +632,27 @@ fn get_file_to_check(
         Ok(Box::new(stdin())) // Use stdin if "-" is specified in the checksum file
     } else {
         let failed_open = || {
-            let _ = write_file_report(
-                io::stdout(),
+            write_file_report(
+                stdout_writer(),
                 filename,
                 FileChecksumResult::CantOpen,
                 opts.verbose,
-            );
+            )
         };
         let print_error = |err: io::Error| {
             show!(err.map_err_context(|| { locale_aware_shell_escape(filename) }));
         };
-        match File::open(filename) {
+        // WASI resolves an empty path to the preopened directory instead of
+        // failing with ENOENT.
+        let open_result = if filename.is_empty() {
+            Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                translate!("error-file-not-found"),
+            ))
+        } else {
+            File::open(filename)
+        };
+        match open_result {
             Ok(f) => {
                 if f.metadata()
                     .map_err(|_| LineCheckError::CantOpenFile)?
@@ -607,20 +663,27 @@ fn get_file_to_check(
                         "Is a directory",
                     ));
                     // also regarded as a failed open
-                    failed_open();
+                    failed_open()?;
                     Err(LineCheckError::FileIsDirectory)
                 } else {
                     Ok(Box::new(f))
                 }
             }
-            Err(err) => {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 if !opts.ignore_missing {
                     // yes, we have both stderr and stdout here
                     print_error(err);
-                    failed_open();
+                    failed_open()?;
                 }
                 // we could not open the file but we want to continue
                 Err(LineCheckError::FileNotFound)
+            }
+            Err(err) => {
+                // The file exists but cannot be opened. `--ignore-missing` does
+                // not cover this, so report it whether or not it is set.
+                print_error(err);
+                failed_open()?;
+                Err(LineCheckError::CantOpenFile)
             }
         }
     }
@@ -686,10 +749,15 @@ fn identify_algo_name_and_length(
                 Some(HashLength::from_bits(bitlen))
             }
             ak::Shake128 | ak::Shake256 => Some(HashLength::from_bits(bitlen)),
+            ak::Xxh3 => Some(
+                Xxh3Length::try_from(bitlen)
+                    .map_err(|_| LineCheckError::ImproperlyFormatted)?
+                    .into(),
+            ),
             // Either
             //  the algo based line is provided with a bit length with an
             //  algorithm that does not support it (only Blake2b, Blake3, sha2,
-            //  and sha3 do).
+            //  sha3, shake and xxh3 do).
             //
             //  eg: MD5-128 (foo.txt) = fffffffff
             //          ^ This is illegal
@@ -714,11 +782,17 @@ fn identify_algo_name_and_length(
 /// the expected one.
 fn compute_and_check_digest_from_file(
     filename: &[u8],
+    escaped: bool,
     expected_checksum: &[u8],
     algo: SizedAlgoKind,
     opts: ChecksumValidateOptions,
 ) -> Result<(), LineCheckError> {
-    let (filename_to_check_unescaped, _prefix) = unescape_filename(filename);
+    // Only names on lines starting with a backslash are escaped.
+    let filename_to_check_unescaped = if escaped {
+        unescape_filename(filename).0
+    } else {
+        filename.to_vec()
+    };
     let real_filename_to_check = os_str_from_bytes(&filename_to_check_unescaped)?;
 
     // Open the input file
@@ -739,12 +813,12 @@ fn compute_and_check_digest_from_file(
                     err.map_err_context(|| { locale_aware_shell_escape(real_filename_to_check) })
                 );
 
-                let _ = write_file_report(
-                    io::stdout(),
+                write_file_report(
+                    stdout_writer(),
                     real_filename_to_check,
                     FileChecksumResult::CantOpen,
                     opts.verbose,
-                );
+                )?;
                 return Err(LineCheckError::CantOpenFile);
             }
         };
@@ -755,12 +829,12 @@ fn compute_and_check_digest_from_file(
         DigestOutput::Crc(n) => n.to_be_bytes() == expected_checksum,
         DigestOutput::U16(n) => n.to_be_bytes() == expected_checksum,
     };
-    let _ = write_file_report(
-        io::stdout(),
+    write_file_report(
+        stdout_writer(),
         real_filename_to_check,
         FileChecksumResult::from_bool(checksum_correct),
         opts.verbose,
-    );
+    )?;
 
     if checksum_correct {
         Ok(())
@@ -769,48 +843,49 @@ fn compute_and_check_digest_from_file(
     }
 }
 
-/// Check a digest checksum with non-algo based pre-treatment.
+/// Get the expected digest and the algorithm of an algo-based line.
 fn process_algo_based_line(
     line_info: &LineInfo,
     cli_algo_kind: Option<AlgoKind>,
-    opts: ChecksumValidateOptions,
     last_algo: &mut Option<String>,
-) -> Result<(), LineCheckError> {
-    let filename_to_check = line_info.filename.as_slice();
-
+    tool: ChecksumTool,
+) -> Result<(Vec<u8>, SizedAlgoKind), LineCheckError> {
     let (algo_kind, algo_len) = identify_algo_name_and_length(line_info, cli_algo_kind, last_algo)?;
 
     // If the digest bitlen is known, we can check the format of the expected
     // checksum with it.
     let len_hint = match (algo_kind, algo_len) {
         (AlgoKind::Blake2b | AlgoKind::Blake3, Some(byte_len)) => Some(byte_len.as_bits()),
-        (AlgoKind::Shake128 | AlgoKind::Shake256, Some(bit_len)) => Some(bit_len.as_bits()),
+        (AlgoKind::Shake128 | AlgoKind::Shake256 | AlgoKind::Xxh3, Some(bit_len)) => {
+            Some(bit_len.as_bits())
+        }
         (AlgoKind::Shake128, None) => Some(sum::Shake128::DEFAULT_BIT_SIZE),
         (AlgoKind::Shake256, None) => Some(sum::Shake256::DEFAULT_BIT_SIZE),
+        (AlgoKind::Xxh3, None) => Some(sum::Xxh3::BIT_SIZE_64),
         _ => None,
     }
     .map(HashLength::from_bits);
 
-    let expected_checksum = get_raw_expected_digest(&line_info.checksum, len_hint)
+    let expected_checksum = get_raw_expected_digest(&line_info.checksum, len_hint, tool)
         .ok_or(LineCheckError::ImproperlyFormatted)?;
 
     let algo = SizedAlgoKind::from_unsized(algo_kind, algo_len)
         .map_err(|_| LineCheckError::ImproperlyFormatted)?;
 
-    compute_and_check_digest_from_file(filename_to_check, &expected_checksum, algo, opts)
+    Ok((expected_checksum, algo))
 }
 
-/// Check a digest checksum with non-algo based pre-treatment.
+/// Get the expected digest and the algorithm of a line without an algorithm name.
 fn process_non_algo_based_line(
     line_info: &LineInfo,
     cli_algo_kind: AlgoKind,
     cli_algo_length: Option<HashLength>,
-    opts: ChecksumValidateOptions,
-) -> Result<(), LineCheckError> {
+    tool: ChecksumTool,
+) -> Result<(Vec<u8>, SizedAlgoKind), LineCheckError> {
     use AlgoKind as ak;
 
     let expected_digest_sum = cli_algo_kind.expected_digest_bit_len();
-    let expected_checksum = get_raw_expected_digest(&line_info.checksum, expected_digest_sum)
+    let expected_checksum = get_raw_expected_digest(&line_info.checksum, expected_digest_sum, tool)
         .ok_or(LineCheckError::ImproperlyFormatted)?;
 
     // When a specific algorithm name is input, use it and use the provided
@@ -831,12 +906,17 @@ fn process_non_algo_based_line(
                     .into(),
             )
         }
+        ak::Xxh3 => Some(
+            Xxh3Length::try_from(expected_checksum.len() * 8)
+                .map_err(|_| LineCheckError::ImproperlyFormatted)?
+                .into(),
+        ),
         _ => cli_algo_length,
     };
 
     let algo = SizedAlgoKind::from_unsized(cli_algo_kind, algo_len)?;
 
-    compute_and_check_digest_from_file(&line_info.filename, &expected_checksum, algo, opts)
+    Ok((expected_checksum, algo))
 }
 
 /// Parses a checksum line, detect the algorithm to use, read the file and produce
@@ -850,6 +930,7 @@ fn process_checksum_line(
     cli_algo_name: Option<AlgoKind>,
     cli_algo_length: Option<HashLength>,
     opts: ChecksumValidateOptions,
+    input_is_stdin: bool,
     cached_line_format: &mut Option<LineFormat>,
     last_algo: &mut Option<String>,
 ) -> Result<(), LineCheckError> {
@@ -862,19 +943,37 @@ fn process_checksum_line(
 
     // Use `LineInfo` to extract the data of a line.
     // Then, depending on its format, apply a different pre-treatment.
-    let line_info = LineInfo::parse(line, cached_line_format, opts.allow_empty_filename)
+    // The detected format is kept once the digest and the algorithm are valid.
+    // A line rejected before that must not decide how the next ones are read.
+    let mut line_format = *cached_line_format;
+    let line_info = LineInfo::parse(line, &mut line_format, opts.tool.allows_empty_filename())
         .ok_or(LineCheckError::ImproperlyFormatted)?;
 
-    if line_info.format == LineFormat::AlgoBased {
-        process_algo_based_line(&line_info, cli_algo_name, opts, last_algo)
+    let (expected_checksum, algo) = if line_info.format == LineFormat::AlgoBased {
+        process_algo_based_line(&line_info, cli_algo_name, last_algo, opts.tool)?
     } else if let Some(cli_algo) = cli_algo_name {
         // If we match a non-algo based parser, we expect a cli argument
         // to give us the algorithm to use
-        process_non_algo_based_line(&line_info, cli_algo, cli_algo_length, opts)
+        process_non_algo_based_line(&line_info, cli_algo, cli_algo_length, opts.tool)?
     } else {
         // We have no clue of what algorithm to use
-        Err(LineCheckError::ImproperlyFormatted)
+        return Err(LineCheckError::ImproperlyFormatted);
+    };
+    *cached_line_format = line_format;
+
+    // When the list comes from stdin, a line naming '-' cannot be checked:
+    // count it as improperly formatted, but keep its format.
+    if input_is_stdin && line_info.filename == b"-" {
+        return Err(LineCheckError::ImproperlyFormatted);
     }
+
+    compute_and_check_digest_from_file(
+        &line_info.filename,
+        line_info.escaped,
+        &expected_checksum,
+        algo,
+        opts,
+    )
 }
 
 fn process_checksum_file(
@@ -908,6 +1007,14 @@ fn process_checksum_file(
 
     let reader = BufReader::new(file);
 
+    let filename_display = || {
+        if input_is_stdin {
+            "standard input".maybe_quote()
+        } else {
+            filename_input.maybe_quote()
+        }
+    };
+
     // cached_line_format is used to ensure that several non algo-based checksum line
     // will use the same parser.
     let mut cached_line_format = None;
@@ -926,6 +1033,7 @@ fn process_checksum_file(
             cli_algo_kind,
             cli_algo_length,
             opts,
+            input_is_stdin,
             &mut cached_line_format,
             &mut last_algo,
         );
@@ -957,7 +1065,7 @@ fn process_checksum_file(
                         stderr(),
                         "{}: {}",
                         util_name(),
-                        translate_text!("checksum-error-algo-bad-format", "file" => filename_input.maybe_quote(), "line" => i + 1, "algo" => algo)
+                        translate_text!("checksum-error-algo-bad-format", "file" => filename_display(), "line" => i + 1, "algo" => algo)
                     );
                 }
             }
@@ -966,14 +1074,6 @@ fn process_checksum_file(
             _ => (),
         }
     }
-
-    let filename_display = || {
-        if input_is_stdin {
-            "standard input".maybe_quote()
-        } else {
-            filename_input.maybe_quote()
-        }
-    };
 
     // not a single line correctly formatted found
     // return an error
@@ -1001,8 +1101,9 @@ fn process_checksum_file(
         return Err(FileCheckError::Failed);
     }
 
-    // If a file was missing, return an error unless we explicitly ignore it.
-    if res.failed_open_file > 0 && !opts.ignore_missing {
+    // Files we could not read are a failure. Missing files are only counted
+    // when they are not ignored, so this needs no further guard.
+    if res.failed_open_file > 0 {
         return Err(FileCheckError::Failed);
     }
 
@@ -1334,11 +1435,88 @@ mod tests {
         assert!(cached_line_format.is_none());
     }
 
+    fn check_md5_line(
+        line: &str,
+        cached_line_format: &mut Option<LineFormat>,
+    ) -> Result<(), LineCheckError> {
+        let opts = ChecksumValidateOptions {
+            ignore_missing: true,
+            ..Default::default()
+        };
+        process_checksum_line(
+            OsStr::new(line),
+            Some(AlgoKind::Md5),
+            None,
+            opts,
+            false,
+            cached_line_format,
+            &mut None,
+        )
+    }
+
+    #[test]
+    fn test_improperly_formatted_line_does_not_select_single_space_format() {
+        let mut cached_line_format = None;
+
+        let res = check_md5_line("2024 release", &mut cached_line_format);
+        assert!(matches!(res, Err(LineCheckError::ImproperlyFormatted)));
+        assert_eq!(cached_line_format, None);
+
+        let res = check_md5_line(
+            "d41d8cd98f00b204e9800998ecf8427e  missing",
+            &mut cached_line_format,
+        );
+        assert!(matches!(res, Err(LineCheckError::FileNotFound)));
+        assert_eq!(cached_line_format, Some(LineFormat::Untagged));
+    }
+
+    #[test]
+    fn test_improperly_formatted_line_does_not_select_untagged_format() {
+        let mut cached_line_format = None;
+
+        let res = check_md5_line("Checksums  for release", &mut cached_line_format);
+        assert!(matches!(res, Err(LineCheckError::ImproperlyFormatted)));
+        assert_eq!(cached_line_format, None);
+
+        let res = check_md5_line(
+            "d41d8cd98f00b204e9800998ecf8427e missing",
+            &mut cached_line_format,
+        );
+        assert!(matches!(res, Err(LineCheckError::FileNotFound)));
+        assert_eq!(cached_line_format, Some(LineFormat::SingleSpace));
+    }
+
+    #[test]
+    fn test_properly_formatted_line_selects_format_whatever_the_digest_check_outcome() {
+        let mut cached_line_format = None;
+        let res = check_md5_line(
+            "d41d8cd98f00b204e9800998ecf8427e  missing",
+            &mut cached_line_format,
+        );
+        assert!(matches!(res, Err(LineCheckError::FileNotFound)));
+        assert_eq!(cached_line_format, Some(LineFormat::Untagged));
+
+        let mut cached_line_format = None;
+        let res = check_md5_line(
+            "d41d8cd98f00b204e9800998ecf8427e Cargo.toml",
+            &mut cached_line_format,
+        );
+        assert!(matches!(res, Err(LineCheckError::DigestMismatch)));
+        assert_eq!(cached_line_format, Some(LineFormat::SingleSpace));
+
+        let res = check_md5_line(
+            "d41d8cd98f00b204e9800998ecf8427e  missing",
+            &mut cached_line_format,
+        );
+        assert!(matches!(res, Err(LineCheckError::FileNotFound)));
+        assert_eq!(cached_line_format, Some(LineFormat::SingleSpace));
+    }
+
     #[test]
     fn test_get_expected_digest() {
         let ck = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".to_owned();
 
-        let result = get_raw_expected_digest(&ck, None);
+        let result = get_raw_expected_digest(&ck, None, ChecksumTool::Cksum);
 
         assert_eq!(
             result.unwrap(),
@@ -1352,7 +1530,7 @@ mod tests {
         // The line misses a '=' at the end to be valid base64
         let ck = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".to_owned();
 
-        let result = get_raw_expected_digest(&ck, None);
+        let result = get_raw_expected_digest(&ck, None, ChecksumTool::Cksum);
 
         assert!(result.is_none());
     }

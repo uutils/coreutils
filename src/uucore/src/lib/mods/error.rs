@@ -55,13 +55,11 @@
 //! * Using [`ExitCode`] is not recommended but can be useful for converting utils to use
 //!   [`UResult`].
 
-use std::{
-    cell::Cell,
-    error::Error,
-    fmt::{Display, Formatter},
-    io::Write,
-    sync::atomic::{AtomicI32, Ordering},
-};
+use std::cell::Cell;
+use std::error::Error;
+use std::fmt::{Display, Formatter};
+use std::io::Write;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 
@@ -377,8 +375,8 @@ impl UError for UUsageError {
 /// The messages displayed by [`UIoError`] should match the error messages displayed by GNU
 /// coreutils.
 ///
-/// There are two ways to construct this type: with [`UIoError::new`] or by calling the
-/// [`FromIo::map_err_context`] method on a [`std::io::Result`] or [`std::io::Error`].
+/// This type is constructed by calling the [`FromIo::map_err_context`] method on a
+/// [`std::io::Result`] or [`std::io::Error`].
 /// ```
 /// use uucore::{
 ///     display::Quotable,
@@ -388,14 +386,6 @@ impl UError for UUsageError {
 /// use std::path::Path;
 /// let path = Path::new("test.txt");
 ///
-/// // Manual construction
-/// let e: Box<dyn UError> = UIoError::new(
-///     std::io::ErrorKind::NotFound,
-///     format!("cannot access {}", path.quote())
-/// );
-/// let res: UResult<()> = Err(e.into());
-///
-/// // Converting from an `std::io::Error`.
 /// let res: UResult<File> = File::open(path).map_err_context(|| format!("cannot access {}", path.quote()));
 /// ```
 #[derive(Debug)]
@@ -440,9 +430,7 @@ impl Display for UIoError {
                 // writable file owned by someone else) and "Permission denied"
                 // for EACCES. Prefer the errno when available (#15020).
                 #[cfg(unix)]
-                PermissionDenied
-                    if self.inner.raw_os_error() == Some(nix::errno::Errno::EPERM as i32) =>
-                {
+                PermissionDenied if self.inner.raw_os_error() == Some(libc::EPERM as _) => {
                     "Operation not permitted"
                 }
                 PermissionDenied => "Permission denied",
@@ -580,7 +568,7 @@ impl From<std::io::Error> for Box<dyn UError> {
 /// // prints "fix me please!: Permission denied"
 /// println!("{}", uio_result.unwrap_err());
 /// ```
-#[cfg(unix)]
+#[cfg(all(feature = "nix", unix))]
 impl<T> FromIo<UResult<T>> for Result<T, nix::Error> {
     fn map_err_context(self, context: impl FnOnce() -> String) -> UResult<T> {
         self.map_err(|e| {
@@ -592,7 +580,7 @@ impl<T> FromIo<UResult<T>> for Result<T, nix::Error> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "nix", unix))]
 impl<T> FromIo<UResult<T>> for nix::Error {
     fn map_err_context(self, context: impl FnOnce() -> String) -> UResult<T> {
         Err(Box::new(UIoError {
@@ -602,7 +590,7 @@ impl<T> FromIo<UResult<T>> for nix::Error {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "nix", unix))]
 impl From<nix::Error> for UIoError {
     fn from(f: nix::Error) -> Self {
         Self {
@@ -612,80 +600,13 @@ impl From<nix::Error> for UIoError {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "nix", unix))]
 impl From<nix::Error> for Box<dyn UError> {
     fn from(f: nix::Error) -> Self {
         let u_error: UIoError = f.into();
         Box::new(u_error) as Self
     }
 }
-
-/// Shorthand to construct [`UIoError`]-instances.
-///
-/// This macro serves as a convenience call to quickly construct instances of
-/// [`UIoError`]. It takes:
-///
-/// - An instance of [`std::io::Error`]
-/// - A `format!`-compatible string and
-/// - An arbitrary number of arguments to the format string
-///
-/// In exactly this order. It is equivalent to the more verbose code seen in the
-/// example.
-///
-/// # Examples
-///
-/// ```
-/// use uucore::error::UIoError;
-/// use uucore::uio_error;
-///
-/// let io_err = std::io::Error::new(
-///     std::io::ErrorKind::PermissionDenied, "fix me please!"
-/// );
-///
-/// let uio_err = UIoError::new(
-///     io_err.kind(),
-///     format!("Error code: {}", 2)
-/// );
-///
-/// let other_uio_err = uio_error!(io_err, "Error code: {}", 2);
-///
-/// // prints "fix me please!: Permission denied"
-/// println!("{uio_err}");
-/// // prints "Error code: 2: Permission denied"
-/// println!("{other_uio_err}");
-/// ```
-///
-/// The [`std::fmt::Display`] impl of [`UIoError`] will then ensure that an
-/// appropriate error message relating to the actual error kind of the
-/// [`std::io::Error`] is appended to whatever error message is defined in
-/// addition (as secondary argument).
-///
-/// If you want to show only the error message for the [`std::io::ErrorKind`]
-/// that's contained in [`UIoError`], pass the second argument as empty string:
-///
-/// ```
-/// use uucore::error::UIoError;
-/// use uucore::uio_error;
-///
-/// let io_err = std::io::Error::new(
-///     std::io::ErrorKind::PermissionDenied, "fix me please!"
-/// );
-///
-/// let other_uio_err = uio_error!(io_err, "");
-///
-/// // prints: ": Permission denied"
-/// println!("{other_uio_err}");
-/// ```
-//#[macro_use]
-#[macro_export]
-macro_rules! uio_error(
-    ($err:expr, $($args:tt)+) => ({
-        UIoError::new(
-            $err.kind(),
-            format!($($args)+)
-        )
-    })
-);
 
 /// A special error type that does not print any message when returned from
 /// `uumain`. Especially useful for porting utilities to using [`UResult`].
@@ -901,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(feature = "nix", unix))]
     fn test_nix_error_conversion() {
         use super::{FromIo, UIoError};
         use nix::errno::Errno;

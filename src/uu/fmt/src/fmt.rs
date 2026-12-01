@@ -12,6 +12,7 @@ use std::io::{BufReader, BufWriter, Read, Stdout, Write, stdin, stdout};
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
+use uucore::show;
 use uucore::translate;
 
 use uucore::format_usage;
@@ -36,8 +37,6 @@ enum FmtError {
     InvalidTabWidth(String),
     #[error("{}", translate!("fmt-error-first-option-width", "option" => .0))]
     FirstOptionWidth(char),
-    #[error("{}", translate!("fmt-error-read"))]
-    ReadError,
     #[error("{}", translate!("fmt-error-invalid-width-malformed", "width" => .0.quote()))]
     InvalidWidthMalformed(String),
 }
@@ -113,10 +112,8 @@ impl FmtOptions {
         let xprefix = matches.get_flag(options::EXACT_PREFIX);
         let xanti_prefix = matches.get_flag(options::EXACT_SKIP_PREFIX);
 
-        let prefix = matches.get_one::<String>(options::PREFIX).map(String::from);
-        let anti_prefix = matches
-            .get_one::<String>(options::SKIP_PREFIX)
-            .map(String::from);
+        let prefix = matches.get_one::<String>(options::PREFIX).cloned();
+        let anti_prefix = matches.get_one::<String>(options::SKIP_PREFIX).cloned();
 
         let width_opt = extract_width(matches)?;
         let goal_opt_str = matches.get_one::<String>(options::GOAL);
@@ -210,16 +207,31 @@ fn process_file(
         Box::new(stdin()) as Box<dyn Read + 'static>
     } else {
         let path = Path::new(file_name);
-        let f = File::open(path).map_err_context(
-            || translate!("fmt-error-cannot-open-for-reading", "file" => path.quote()),
-        )?;
-        if f.metadata()
-            .map_err_context(
-                || translate!("fmt-error-cannot-get-metadata", "file" => path.quote()),
-            )?
-            .is_dir()
-        {
-            return Err(FmtError::ReadError.into());
+        // Like GNU fmt, report a file that can't be read and go on with the next one.
+        let f = match File::open(path) {
+            Ok(f) => f,
+            Err(e) => {
+                show!(e.map_err_context(
+                    || translate!("fmt-error-cannot-open-for-reading", "file" => path.quote())
+                ));
+                return Ok(());
+            }
+        };
+        match f.metadata() {
+            Ok(m) if m.is_dir() => {
+                show!(USimpleError::new(
+                    1,
+                    translate!("fmt-error-reading-is-directory", "file" => path.quote())
+                ));
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                show!(e.map_err_context(
+                    || translate!("fmt-error-cannot-get-metadata", "file" => path.quote())
+                ));
+                return Ok(());
+            }
         }
 
         Box::new(f) as Box<dyn Read + 'static>
@@ -228,7 +240,13 @@ fn process_file(
     let p_stream = ParagraphStream::new(fmt_opts, &mut fp);
     for para_result in p_stream {
         match para_result {
-            Err(nfl) => {
+            Err(parasplit::ParagraphStreamError::IoError(e)) => {
+                show!(e.map_err_context(
+                    || translate!("fmt-error-read", "file" => Path::new(file_name).quote())
+                ));
+                break;
+            }
+            Err(parasplit::ParagraphStreamError::NoFormatLine(nfl)) => {
                 ostream
                     .write_all(&nfl.line)
                     .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
@@ -261,7 +279,7 @@ fn extract_files(matches: &ArgMatches) -> UResult<Vec<OsString>> {
     let in_first_pos = matches
         .index_of(options::FILES_OR_WIDTH)
         .is_some_and(|x| x == 1);
-    let is_neg = |s: &str| s.parse::<isize>().is_ok_and(|w| w < 0);
+    let is_width = |s: &str| s.starts_with('-') && s.parse::<isize>().is_ok_and(|w| w <= 0);
 
     let files: UResult<Vec<OsString>> = matches
         .get_many::<OsString>(options::FILES_OR_WIDTH)
@@ -270,7 +288,7 @@ fn extract_files(matches: &ArgMatches) -> UResult<Vec<OsString>> {
         .enumerate()
         .filter_map(|(i, x)| {
             let x_str = x.to_string_lossy();
-            if is_neg(&x_str) {
+            if is_width(&x_str) {
                 if in_first_pos && i == 0 {
                     None
                 } else {

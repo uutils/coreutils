@@ -7,6 +7,7 @@
 
 #![allow(clippy::similar_names)]
 
+use rstest::rstest;
 use std::path::{MAIN_SEPARATOR_STR, PathBuf};
 #[cfg(all(unix, not(target_os = "android")))]
 use std::time::Duration;
@@ -143,10 +144,10 @@ fn test_symlink_overwrite_force() {
 
 /// A forced replace must be atomic, so a concurrent creator always loses.
 /// Fails reliably if unlink-then-create ever comes back.
+#[uutests::wasi_ignore(RenameNotAtomicReplace)]
 #[test]
 // Android's app-private filesystem refuses hard links.
 #[cfg(all(unix, not(any(target_os = "redox", target_os = "android"))))]
-#[cfg_attr(wasi_runner, ignore)]
 fn test_force_replace_never_leaves_the_destination_name_free() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -223,12 +224,9 @@ fn test_force_replace_same_inode_leaves_no_temp_file() {
 /// The destination can sit inside a directory reached through a symlink, as
 /// when the target argument is a symlink to a directory. The replace must
 /// follow it the same way the first create attempt does.
+#[uutests::wasi_ignore(LinkInSymlinkedDirectoryDenied)]
 #[test]
 #[cfg(unix)]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: creating a link inside a symlinked directory is denied"
-)]
 fn test_force_replace_in_symlinked_directory() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("real");
@@ -241,13 +239,10 @@ fn test_force_replace_in_symlinked_directory() {
 }
 
 /// Same as above for a hard link, which goes through the same replace path.
+#[uutests::wasi_ignore(LinkInSymlinkedDirectoryDenied)]
 #[test]
 // Android's app-private filesystem refuses hard links.
 #[cfg(all(unix, not(any(target_os = "redox", target_os = "android"))))]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: creating a link inside a symlinked directory is denied"
-)]
 fn test_force_replace_hard_link_in_symlinked_directory() {
     use std::os::unix::fs::MetadataExt;
 
@@ -433,6 +428,25 @@ fn test_symlink_custom_backup_suffix() {
 }
 
 #[test]
+#[cfg(not(target_os = "android"))]
+fn test_ln_backup_empty_suffix_defaults_to_tilde() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    at.write("a", "a\n");
+    at.write("b", "b2\n");
+
+    scene
+        .ucmd()
+        .args(&["-b", "--suffix=", "a", "b"])
+        .succeeds()
+        .no_stderr();
+
+    assert_eq!(at.read("b"), "a\n");
+    assert_eq!(at.read("b~"), "b2\n");
+}
+
+#[test]
 fn test_symlink_suffix_without_backup_option() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
@@ -454,7 +468,7 @@ fn test_symlink_suffix_without_backup_option() {
     assert_eq!(at.read("a"), "a\n");
     assert_eq!(at.read("b"), "a\n");
     // we should have created backup for b file
-    assert_eq!(at.read(&format!("b{suffix}")), "b2\n");
+    assert_eq!(at.read(format!("b{suffix}")), "b2\n");
 }
 
 #[test]
@@ -566,12 +580,9 @@ fn test_symlink_target_dir() {
     assert_eq!(at.resolve_link(file_b_link), file_b);
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: non-utf8 arguments cannot be passed through the spawned test harness"
-)]
 fn test_symlink_target_dir_non_utf8_source_name() {
     use std::ffi::OsStr;
     use std::fs;
@@ -684,6 +695,23 @@ fn test_symlink_errors() {
 }
 
 #[test]
+#[cfg(not(target_os = "android"))]
+fn test_hard_link_verbose() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let file_a = "test_hard_link_verbose_file_a";
+    let file_b = "test_hard_link_verbose_file_b";
+
+    at.touch(file_a);
+
+    scene
+        .ucmd()
+        .args(&["-v", file_a, file_b])
+        .succeeds()
+        .stdout_only(format!("'{file_b}' => '{file_a}'\n"));
+}
+
+#[test]
 fn test_symlink_verbose() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
@@ -743,8 +771,8 @@ fn test_symlink_implicit_target_dir() {
     assert_eq!(at.resolve_link(filename), *file);
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths not visible")]
 fn test_symlink_to_dir_2args() {
     let (at, mut ucmd) = at_and_ucmd!();
     let filename = "test_symlink_to_dir_2args_file";
@@ -1020,11 +1048,8 @@ fn test_relative_dst_already_symlink() {
     at.is_symlink("file2");
 }
 
+#[uutests::wasi_ignore(ReadLinkAbsoluteFailsViaHarness)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: read_link on absolute paths fails under wasmtime via spawned test harness"
-)]
 fn test_relative_src_already_symlink() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.touch("file1");
@@ -1070,6 +1095,63 @@ fn test_backup_simple_numbered_same_file() {
             assert!(!at.file_exists("a.~1~"));
         }
     }
+}
+
+#[test]
+fn test_backup_force_interactive_refuse_directory() {
+    for args in [
+        vec!["-s", "-b", "-t", "site", "src/static"],
+        vec!["-s", "--backup=numbered", "-t", "site", "src/static"],
+        vec!["-s", "-S", ".bak", "-t", "site", "src/static"],
+        vec!["-s", "-f", "-b", "-t", "site", "src/static"],
+        vec!["-s", "-r", "-b", "-t", "site", "src/static"],
+        vec!["-s", "-f", "-t", "site", "src/static"],
+        vec!["-s", "-i", "-t", "site", "src/static"],
+        vec!["-s", "-b", "-T", "src/static", "site/static"],
+        vec!["-b", "-t", "site", "static"],
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkdir_all("site/static");
+        at.write("site/static/app.js", "original");
+        at.mkdir_all("src/static");
+        at.touch("static");
+
+        // ln refuses before reading the answer, so it may exit before the
+        // input is written.
+        ucmd.args(&args)
+            .pipe_in("y\n")
+            .ignore_stdin_write_error()
+            .fails_with_code(1)
+            .stderr_contains("static: cannot overwrite directory");
+
+        assert!(at.dir_exists("site/static"));
+        assert_eq!(at.read("site/static/app.js"), "original");
+        assert!(!at.dir_exists("site/static~"));
+        assert!(!at.dir_exists("site/static.~1~"));
+        assert!(!at.dir_exists("site/static.bak"));
+    }
+}
+
+#[test]
+fn test_backup_symlink_to_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("site");
+    at.mkdir_all("src/static");
+    at.mkdir("other");
+    at.relative_symlink_dir("../other", "site/static");
+
+    ucmd.args(&["-s", "-b", "-t", "site", "src/static"])
+        .succeeds()
+        .no_stderr();
+
+    assert_eq!(
+        at.read_symlink("site/static"),
+        "src/static".replace('/', MAIN_SEPARATOR_STR)
+    );
+    assert_eq!(
+        at.read_symlink("site/static~"),
+        "../other".replace('/', MAIN_SEPARATOR_STR)
+    );
 }
 
 #[test]
@@ -1186,13 +1268,13 @@ fn test_hard_logical_dir_fail() {
     at.mkdir(dir);
     let target = "link-to-dir";
 
-    scene.ucmd().args(&["-s", dir, target]);
+    scene.ucmd().args(&["-s", dir, target]).succeeds();
 
     scene
         .ucmd()
         .args(&["-L", target, "hard-to-dir-link"])
         .fails()
-        .stderr_contains("failed to create hard link 'hard-to-dir-link'");
+        .stderr_contains("hard link not allowed for directory");
 }
 
 #[test]
@@ -1304,9 +1386,9 @@ fn test_ln_seen_file() {
     }
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_ln_non_utf8_paths() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
@@ -1434,4 +1516,162 @@ fn test_hard_link_force_failed_link_keeps_destination() {
 
     assert!(at.file_exists("dst"));
     assert_eq!(at.read("dst"), "keep\n");
+}
+
+#[test]
+fn test_hard_link_inaccessible_source() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    ucmd.args(&["missing", "link"])
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'missing': No such file or directory\n");
+    assert!(!at.file_exists("link"));
+}
+
+#[test]
+fn test_hard_link_force_inaccessible_source_keeps_destination() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("link", "keep\n");
+
+    ucmd.args(&["-f", "missing", "link"])
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'missing': No such file or directory\n");
+    assert_eq!(at.read("link"), "keep\n");
+}
+
+#[test]
+#[cfg(not(windows))]
+fn test_hard_link_source_with_trailing_slash() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+
+    ucmd.args(&["f/", "link"])
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'f/': Not a directory\n");
+    assert!(!at.file_exists("link"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_hard_link_source_permission_denied() {
+    use rustix::process::geteuid;
+    use std::os::unix::fs::PermissionsExt;
+
+    // root can still look inside a mode 0 directory
+    if geteuid().is_root() {
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/x");
+    std::fs::set_permissions(at.plus("dir"), PermissionsExt::from_mode(0o000)).unwrap();
+
+    let result = ucmd.args(&["dir/x", "link"]).run();
+
+    std::fs::set_permissions(at.plus("dir"), PermissionsExt::from_mode(0o755)).unwrap();
+    result
+        .failure()
+        .code_is(1)
+        .stderr_only("ln: failed to access 'dir/x': Permission denied\n");
+    assert!(!at.file_exists("link"));
+}
+
+#[rstest]
+#[case::short_backup(&["-b", "missing", "report"])]
+#[case::simple_backup(&["--backup=simple", "missing", "report"])]
+#[case::numbered_backup(&["--backup=numbered", "missing", "report"])]
+#[case::force_backup(&["-f", "-b", "missing", "report"])]
+#[case::interactive_backup(&["-i", "-b", "missing", "report"])]
+fn test_backup_missing_source_preserves_existing_backup(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("report", "current\n");
+    at.write("report~", "previous\n");
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'missing': No such file or directory\n");
+
+    assert_eq!(at.read("report"), "current\n");
+    assert_eq!(at.read("report~"), "previous\n");
+    assert!(!at.file_exists("report.~1~"));
+}
+
+#[test]
+fn test_backup_directory_source_preserves_existing_backup() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("source_dir");
+    at.write("report", "current\n");
+    at.write("report~", "previous\n");
+
+    ucmd.args(&["-b", "source_dir", "report"])
+        .fails_with_code(1)
+        .stderr_only("ln: source_dir: hard link not allowed for directory\n");
+
+    assert_eq!(at.read("report"), "current\n");
+    assert_eq!(at.read("report~"), "previous\n");
+}
+
+#[test]
+fn test_backup_missing_source_symlink_still_replaces_backup() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("report", "current\n");
+    at.write("report~", "previous\n");
+
+    ucmd.args(&["-s", "-b", "missing", "report"])
+        .succeeds()
+        .no_stderr();
+
+    assert!(at.is_symlink("report"));
+    assert_eq!(at.resolve_link("report"), "missing");
+    assert_eq!(at.read("report~"), "current\n");
+}
+
+#[test]
+#[cfg(not(target_os = "android"))]
+fn test_backup_multiple_sources_missing_preserves_backup() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("good", "new\n");
+    at.write("dir/missing", "current\n");
+    at.write("dir/missing~", "previous\n");
+    at.write("dir/good", "old\n");
+
+    ucmd.args(&["-b", "missing", "good", "dir"])
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'missing': No such file or directory\n");
+
+    assert_eq!(at.read("dir/missing"), "current\n");
+    assert_eq!(at.read("dir/missing~"), "previous\n");
+    assert_eq!(at.read("dir/good"), "new\n");
+    assert_eq!(at.read("dir/good~"), "old\n");
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_backup_dangling_symlink_source_physical_vs_logical() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.relative_symlink_file("no_such_target", "dangle");
+    at.write("report", "current\n");
+    at.write("report~", "previous\n");
+
+    scene
+        .ucmd()
+        .args(&["-L", "-b", "dangle", "report"])
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'dangle': No such file or directory\n");
+
+    assert_eq!(at.read("report"), "current\n");
+    assert_eq!(at.read("report~"), "previous\n");
+
+    scene
+        .ucmd()
+        .args(&["-b", "dangle", "report"])
+        .succeeds()
+        .no_stderr();
+
+    assert!(at.is_symlink("report"));
+    assert_eq!(at.resolve_link("report"), "no_such_target");
+    assert_eq!(at.read("report~"), "current\n");
 }

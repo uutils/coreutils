@@ -71,6 +71,9 @@ pub enum LnError {
 
     #[error("{}", translate!("ln-failed-to-create-hard-link-dir", "source" => _0.to_string_lossy()))]
     FailedToCreateHardLinkDir(PathBuf),
+
+    #[error("{}", translate!("ln-error-cannot-overwrite-directory", "dest" => _0.maybe_quote()))]
+    CannotOverwriteDirectory(PathBuf),
 }
 
 impl UError for LnError {
@@ -390,6 +393,30 @@ fn is_same_entry(src: &Path, dst: &Path) -> bool {
     }
 }
 
+fn failed_to_access(source: &Path, err: io::Error) -> LnError {
+    LnError::IoContext(
+        UIoError::from(err),
+        translate!("ln-failed-to-access", "file" => source.quote()),
+    )
+}
+
+/// Validate and resolve a hard-link source before modifying the destination.
+fn resolve_hard_link_source(source: &Path, logical: bool) -> LnResult<PathBuf> {
+    let access_err = |e| failed_to_access(source, e);
+    let metadata = fs::symlink_metadata(source).map_err(access_err)?;
+    if logical && metadata.file_type().is_symlink() {
+        let resolved = fs::canonicalize(source).map_err(access_err)?;
+        if resolved.is_dir() {
+            return Err(LnError::FailedToCreateHardLinkDir(source.to_path_buf()));
+        }
+        Ok(resolved)
+    } else if metadata.is_dir() {
+        Err(LnError::FailedToCreateHardLinkDir(source.to_path_buf()))
+    } else {
+        Ok(source.to_path_buf())
+    }
+}
+
 /// Create symlink to src at dst with the given settings
 ///
 /// This is made public to allow other apps to use `ln` as a library.
@@ -404,7 +431,23 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         src.into()
     };
 
+    // Validate hard-link sources before prompting or backing up the
+    // destination, so a missing or directory source cannot clobber an
+    // existing backup file.
+    let hard_link_src = if settings.symbolic {
+        None
+    } else {
+        Some(resolve_hard_link_source(&source, settings.logical)?)
+    };
+
     if dst.is_symlink() || dst.exists() {
+        // Never move a directory aside or replace it to make room for a link,
+        // matching GNU. A symlink to a directory is a link and is replaced.
+        if (settings.backup != BackupMode::None || settings.overwrite != OverwriteMode::NoClobber)
+            && dst.symlink_metadata().is_ok_and(|m| m.is_dir())
+        {
+            return Err(LnError::CannotOverwriteDirectory(dst.to_owned()));
+        }
         backup_path = backup_control::get_backup_path(settings.backup, dst, &settings.suffix);
         if settings.backup != BackupMode::None && !settings.symbolic {
             // `ln --backup f f`: the backup would move `f` away before the
@@ -445,20 +488,6 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         }
     }
 
-    // Resolved once: this can fail independently of the destination.
-    let hard_link_src = if settings.symbolic {
-        None
-    } else if settings.logical && source.is_symlink() {
-        Some(fs::canonicalize(&source).map_err(|e| {
-            LnError::IoContext(
-                UIoError::from(e),
-                translate!("ln-failed-to-access", "file" => source.quote()),
-            )
-        })?)
-    } else {
-        Some(source.to_path_buf())
-    };
-
     // Link first, matching GNU. Replacing uses a temp name + `renameat`, so
     // `dst` is never briefly free for another user to claim.
     let link_target = hard_link_src.as_deref().unwrap_or(&source);
@@ -481,6 +510,9 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             )
         } else if hard_link_src.as_ref().is_some_and(|p| p.is_dir()) {
             LnError::FailedToCreateHardLinkDir(source.to_path_buf())
+        } else if let Err(stat_err) = fs::symlink_metadata(link_target) {
+            // The source itself can't be accessed: name it, not the link
+            failed_to_access(&source, stat_err)
         } else {
             LnError::IoContext(
                 UIoError::from(e),
@@ -507,7 +539,9 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
 
     if settings.verbose {
         let mut out = stdout();
-        write!(out, "{} -> {}", dst.quote(), source.quote())?;
+        // Like GNU, `->` marks a symbolic link and `=>` a hard link.
+        let arrow = if settings.symbolic { "->" } else { "=>" };
+        write!(out, "{} {arrow} {}", dst.quote(), source.quote())?;
         match backup_path {
             Some(path) => writeln!(
                 out,
