@@ -8771,15 +8771,18 @@ fn test_cp_recursive_no_dereference_symlink_to_directory() {
     assert_eq!(at.resolve_link("dest"), "source_dir");
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(unix)]
-#[uutests::wasi_ignore(NoPermissionBits)]
 fn test_cp_recursive_cli_dereference_directory_symlink() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("release");
     at.set_mode("release", 0o700);
     at.write("release/app", "app data");
     at.relative_symlink_file("app", "release/tool");
+    at.mkdir("release/sub");
+    at.write("release/sub/file", "sub data");
+    at.relative_symlink_dir("sub", "release/sublink");
     at.relative_symlink_dir("release", "current");
     at.mkdir("fresh");
 
@@ -8790,15 +8793,17 @@ fn test_cp_recursive_cli_dereference_directory_symlink() {
     assert!(!at.is_symlink("fresh/current"));
     assert_eq!(at.read("fresh/current/app"), "app data");
     assert_eq!(at.read_symlink("fresh/current/tool"), "app");
+    assert!(at.is_symlink("fresh/current/sublink"));
+    assert_eq!(at.read_symlink("fresh/current/sublink"), "sub");
     assert_eq!(
         at.metadata("fresh/current").permissions().mode() & 0o777,
         0o700
     );
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 #[cfg(unix)]
-#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 fn test_cp_recursive_cli_dereference_directory_symlink_refuses_file() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("release");
