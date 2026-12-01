@@ -47,10 +47,10 @@ rm-prompt-remove-regular-empty-file = supprimer le fichier ordinaire vide { $fil
 rm-prompt-remove-file = supprimer le fichier { $file } ?
 rm-prompt-remove-write-protected-regular-empty-file = supprimer le fichier ordinaire vide protégé en écriture { $file } ?
 rm-prompt-remove-write-protected-regular-file = supprimer le fichier ordinaire protégé en écriture { $file } ?
-rm-prompt-attempt-remove-inaccessible-directory = tenter de supprimer le répertoire inaccessible { $path } ?
-rm-prompt-remove-write-protected-directory = supprimer le répertoire protégé en écriture { $path } ?
-rm-prompt-remove-directory = supprimer le répertoire { $path } ?
-rm-prompt-descend-into-directory = descendre dans le répertoire { $path } ?
+rm-prompt-attempt-remove-inaccessible-directory = tenter de supprimer le répertoire inaccessible { $file } ?
+rm-prompt-remove-write-protected-directory = supprimer le répertoire protégé en écriture { $file } ?
+rm-prompt-remove-directory = supprimer le répertoire { $file } ?
+rm-prompt-descend-into-directory = descendre dans le répertoire { $file } ?
 
 # Messages d'erreur
 rm-error-missing-operand = opérande manquant
