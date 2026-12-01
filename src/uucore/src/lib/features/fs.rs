@@ -870,12 +870,47 @@ pub fn are_hardlinks_or_one_way_symlink_to_same_file(source: &Path, target: &Pat
     let Ok(target_stat) = rustix::fs::lstat(target) else {
         return false;
     };
-    // Follow symlinks on the source so a source symlink pointing at target matches.
-    let Ok(source_stat) = rustix::fs::stat(source) else {
+    let Ok(source_stat) = rustix::fs::lstat(source) else {
         return false;
     };
 
-    source_stat.st_ino == target_stat.st_ino && source_stat.st_dev == target_stat.st_dev
+    // The file-type field of st_mode, masked with S_IFMT (ala S_ISLNK).
+    const S_IFMT: u32 = 0o170_000;
+    const S_IFLNK: u32 = 0o120_000;
+    let source_is_symlink = source_stat.st_mode & S_IFMT == S_IFLNK;
+    let target_is_symlink = target_stat.st_mode & S_IFMT == S_IFLNK;
+
+    // If the source is not a symbolic link, this reduces to a plain hard-link
+    // comparison (matching `are_hardlinks_to_same_file`).
+    if !source_is_symlink {
+        return source_stat.st_ino == target_stat.st_ino
+            && source_stat.st_dev == target_stat.st_dev;
+    }
+
+    // The target is itself a symbolic link: fall back to comparing the fully
+    // resolved source against the target's own inode. This preserves the
+    // historical behavior for symlink-to-symlink moves.
+    if target_is_symlink {
+        let Ok(source_followed) = rustix::fs::stat(source) else {
+            return false;
+        };
+        return source_followed.st_ino == target_stat.st_ino
+            && source_followed.st_dev == target_stat.st_dev;
+    }
+
+    // The source is a symbolic link and the target is a regular file. GNU mv
+    // only treats this as "the same file" when the target *is* the referent the
+    // symlink resolves to (by path), not when the target merely shares an inode
+    // with that referent via a hard link. Comparing inodes here would wrongly
+    // reject `mv symlink hardlink_of_referent`, which GNU has allowed since
+    // coreutils 8.16. Resolve both paths and compare them instead.
+    let Ok(resolved) = std::fs::canonicalize(source) else {
+        return false;
+    };
+    let Ok(target_abs) = std::fs::canonicalize(target) else {
+        return false;
+    };
+    resolved == target_abs
 }
 
 /// Returns true if the passed `path` ends with a path terminator.
