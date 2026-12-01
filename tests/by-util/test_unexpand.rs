@@ -627,7 +627,7 @@ fn test_line_continues_past_unreadable_file() {
 #[test]
 fn test_multibyte_char_split_across_reads() {
     // A slow pipe delivers the two bytes of `é` in two reads.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(wasi_runner)))]
     {
         let scene = uutests::util::TestScenario::new(uutests::util_name!());
         scene
