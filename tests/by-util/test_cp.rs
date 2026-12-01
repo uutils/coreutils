@@ -4784,6 +4784,45 @@ fn test_cp_parents_2_deep_dir() {
     assert!(at.dir_exists("d/e/a/b/c"));
 }
 
+#[test]
+fn test_cp_parents_recursive_source_ending_in_dot() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("reports");
+    at.mkdir_all("backup/reports");
+    at.write("reports/ledger.csv", "current");
+    at.write("backup/reports/ledger.csv", "stale");
+    at.write("backup/ledger.csv", "summary");
+
+    ucmd.args(&["-R", "--parents", "reports/.", "backup"])
+        .succeeds();
+
+    assert_eq!(at.read("backup/ledger.csv"), "summary");
+    assert_eq!(at.read("backup/reports/ledger.csv"), "current");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest]
+#[case::directory("")]
+#[case::contents("/.")]
+fn test_cp_parents_recursive_absolute_source(#[case] suffix: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let reports = format!("{}/reports", at.root_dir_resolved());
+    let dest = format!("backup{reports}");
+    let ledger = format!("{dest}/ledger.csv");
+    at.mkdir("reports");
+    at.write("reports/ledger.csv", "current");
+    at.mkdir_all(&dest);
+    at.write(&ledger, "stale");
+    at.write("backup/ledger.csv", "summary");
+
+    ucmd.args(&["-R", "--parents", &format!("{reports}{suffix}"), "backup"])
+        .succeeds();
+
+    assert_eq!(at.read("backup/ledger.csv"), "summary");
+    assert_eq!(at.read(ledger), "current");
+}
+
 #[cfg(not(windows))]
 #[test]
 fn test_cp_parents_recursive_source_ending_in_parent_dir() {

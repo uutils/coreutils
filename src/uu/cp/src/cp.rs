@@ -1576,6 +1576,14 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
     }
 }
 
+/// Map a full source operand underneath the target for `--parents`.
+fn parents_destination(source: &Path, target: &Path) -> CopyResult<PathBuf> {
+    // Strip the filesystem root, including any Windows drive or UNC prefix,
+    // before joining. For a relative path the prefix is empty.
+    let root = source.ancestors().last().unwrap_or(source);
+    localize_to_target(root, source, target)
+}
+
 fn construct_dest_path(
     source_path: &Path,
     target: &Path,
@@ -1595,23 +1603,13 @@ fn construct_dest_path(
     }
 
     Ok(match target_type {
+        TargetType::Directory if options.parents => parents_destination(source_path, target)?,
         TargetType::Directory => {
-            let root = if options.parents {
-                if source_path.has_root() && cfg!(unix) {
-                    Path::new("/")
-                } else {
-                    Path::new("")
-                }
-            } else {
-                if source_path == Path::new(".") && target.is_dir() {
-                    // Special case: when copying current directory (.) to an existing directory,
-                    // return the target path directly instead of trying to construct a path
-                    // relative to the source's parent. This ensures we copy the contents of
-                    // the current directory into the target directory, not create a subdirectory.
-                    return Ok(target.to_path_buf());
-                }
-                source_path.parent().unwrap_or(source_path)
-            };
+            if source_path == Path::new(".") && target.is_dir() {
+                // Copy the contents of the current directory into the target.
+                return Ok(target.to_path_buf());
+            }
+            let root = source_path.parent().unwrap_or(source_path);
             localize_to_target(root, source_path, target)?
         }
         TargetType::File => target.to_path_buf(),
@@ -3396,6 +3394,18 @@ mod tests {
         let actual = localize_to_target(root, source, target).unwrap();
         let expected = Path::new("target/c.txt");
         assert_eq!(actual, expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_parents_destination_strips_windows_roots() {
+        let target = Path::new(r"D:\backup");
+        for source in [r"C:\dir\file", r"\\server\share\dir\file", r"\dir\file"] {
+            assert_eq!(
+                super::parents_destination(Path::new(source), target).unwrap(),
+                target.join(r"dir\file")
+            );
+        }
     }
 
     #[test]
