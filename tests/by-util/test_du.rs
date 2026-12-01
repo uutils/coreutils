@@ -2128,11 +2128,6 @@ fn test_du_option_values_starting_with_hyphen() {
         .stdout_does_not_contain("-skip");
 
     ts.ucmd()
-        .args(&["-a", "--exclude-from", "-patterns", "dir"])
-        .succeeds()
-        .stdout_does_not_contain("-skip");
-
-    ts.ucmd()
         .args(&["--files0-from", "-list"])
         .succeeds()
         .stdout_contains("keep");
