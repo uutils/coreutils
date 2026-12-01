@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn test_format_nusers() {
-        temp_env::with_var("LANG", Some("en_US.UTF-8"), || {
+        temp_env::with_var("LC_ALL", Some("en_US.UTF-8"), || {
             let _ = locale::setup_localization("uptime");
         });
         assert_eq!("0 users", format_nusers(0));
@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn test_human_readable_uptime_hours_not_zero_padded() {
-        temp_env::with_var("LANG", Some("en_US.UTF-8"), || {
+        temp_env::with_var("LC_ALL", Some("en_US.UTF-8"), || {
             let _ = locale::setup_localization("uptime");
         });
         // Hours below 10 are not zero-padded (issue #13027).

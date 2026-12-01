@@ -722,7 +722,7 @@ mod tests {
     fn test_french_localization() {
         use crate::locale::{get_message, setup_localization};
 
-        temp_env::with_var("LANG", Some("fr_FR.UTF-8"), || {
+        temp_env::with_var("LC_ALL", Some("fr_FR.UTF-8"), || {
             if setup_localization("test").is_ok() {
                 assert_eq!(get_message("common-error"), "erreur");
                 assert_eq!(get_message("common-usage"), "Utilisation");

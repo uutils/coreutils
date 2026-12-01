@@ -922,6 +922,19 @@ fn test_locale_collation() {
         .stdout_contains("ab:d 1 x");
 }
 
+#[test]
+fn test_collation_with_c_messages() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    // Sorted by UTF-8 byte value, but not by French collation.
+    at.write("keys", "z\né\n");
+    ucmd.env("LC_ALL", "")
+        .env("LANG", "fr_FR.UTF-8")
+        .env("LC_MESSAGES", "C")
+        .args(&["--check-order", "keys", "keys"])
+        .fails_with_code(1)
+        .stderr_is("join: keys:2: is not sorted: é\n");
+}
+
 #[uutests::wasi_ignore(Usize32BitOverflow)]
 #[test]
 fn test_incompatible_fields_reports_exact_field_number() {

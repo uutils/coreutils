@@ -580,7 +580,7 @@ mod tests {
     use crate::{BlockSize, Options};
 
     fn init() {
-        temp_env::with_var("LANG", Some("C"), || {
+        temp_env::with_var("LC_ALL", Some("C"), || {
             let _ = setup_localization("df");
         });
     }

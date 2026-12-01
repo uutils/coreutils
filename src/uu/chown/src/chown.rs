@@ -243,7 +243,7 @@ mod test {
 
     #[test]
     fn test_parse_spec() {
-        temp_env::with_var("LANG", Some("C"), || {
+        temp_env::with_var("LC_ALL", Some("C"), || {
             let _ = locale::setup_localization("chown");
         });
         assert!(matches!(parse_spec(":", ':'), Ok((None, None))));
