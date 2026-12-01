@@ -401,3 +401,88 @@ fn test_utility_alias_rejects_unknown_target(#[case] chain: bool) {
     assert!(output.stdout.is_empty());
     assert_eq!(output.stderr, b"coreutils: unknown program 'dummy'\n");
 }
+
+#[test]
+#[cfg(all(feature = "echo", feature = "true", feature = "false"))]
+fn coreutils_prog_option() {
+    use std::process::Command;
+    let scene = TestScenario::new("dispatch");
+    let output = Command::new(&scene.bin_path)
+        .args(["--coreutils-prog=echo", "hello", "world"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"hello world\n");
+    assert!(output.stderr.is_empty());
+    for (name, expected) in [("true", 0), ("false", 1)] {
+        let output = Command::new(&scene.bin_path)
+            .arg(format!("--coreutils-prog={name}"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{name}: {output:?}");
+    }
+    for name in ["missing_program", "", "--list", "--version"] {
+        let output = Command::new(&scene.bin_path)
+            .arg(format!("--coreutils-prog={name}"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        assert!(output.stdout.is_empty());
+        let expected = if name.is_empty() {
+            "coreutils: unknown program ''''\n".to_owned()
+        } else {
+            format!("coreutils: unknown program '{name}'\n")
+        };
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    }
+}
+
+#[test]
+#[cfg(all(unix, feature = "true", feature = "ls"))]
+fn recognized_name_takes_precedence_over_coreutils_prog() {
+    let scene = TestScenario::new("dispatch");
+    let true_path = scene.fixtures.plus("true");
+    symlink_file(&scene.bin_path, &true_path).unwrap();
+
+    scene
+        .cmd(true_path)
+        .arg("--coreutils-prog=ls")
+        .succeeds()
+        .no_output();
+}
+
+#[rstest::rstest]
+#[case(&[])]
+#[case(&["--help"])]
+#[cfg(all(unix, feature = "true"))]
+fn coreutils_prog_option_under_unknown_name(#[case] extra_args: &[&str]) {
+    let scene = TestScenario::new("dispatch");
+    let alias = scene.fixtures.plus("invalid_name");
+    symlink_file(&scene.bin_path, &alias).unwrap();
+    let output = std::process::Command::new(&alias)
+        .arg("--coreutils-prog=true")
+        .args(extra_args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        b"coreutils: unknown program 'invalid_name'\n"
+    );
+}
+
+#[test]
+#[cfg(feature = "ls")]
+fn coreutils_prog_diagnostics_use_selected_name() {
+    let scene = TestScenario::new("dispatch");
+    let output = std::process::Command::new(&scene.bin_path)
+        .args([
+            "--coreutils-prog=ls",
+            "/coreutils-nonexistent-diagnostic-path",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("ls:"));
+}

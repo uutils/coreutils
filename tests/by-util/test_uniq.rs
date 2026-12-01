@@ -139,6 +139,18 @@ fn test_stdin_skip_invalid_fields_obsolete() {
         .stderr_contains("error: unexpected argument '-q' found\n");
 }
 
+#[rstest]
+#[case::skip_fields("-cf2", "      3 a x 1\n      1 d z 2\n")]
+#[case::skip_chars("-us4", "d z 2\n")]
+#[case::check_chars("-cw1", "      2 a x 1\n      1 c y 1\n      1 d z 2\n")]
+fn test_clustered_option_value_is_not_obsolete(#[case] arg: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .arg(arg)
+        .pipe_in("a x 1\na y 1\nc y 1\nd z 2\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_stdin_all_repeated() {
     new_ucmd!()
@@ -202,6 +214,18 @@ fn test_all_repeated_followed_by_filename() {
     ucmd.args(&["--all-repeated", filename])
         .succeeds()
         .stdout_is("a\na\n");
+}
+
+#[rstest]
+#[case::all_repeated_skip_fields(&["--all-repeated", "-1"], "x a\ny a\nz b\nw b\n")]
+#[case::all_repeated_skip_chars(&["--all-repeated", "+1"], "x a\ny a\nz b\nw b\n")]
+#[case::group_skip_fields(&["--group", "-1"], "x a\ny a\n\nz b\nw b\n\nv c\n")]
+fn test_obsolete_skip_after_optional_method(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("x a\ny a\nz b\nw b\nv c\n")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]

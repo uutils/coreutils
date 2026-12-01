@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore xzaaa sixhundredfiftyonebytes ninetyonebytes threebytes asciilowercase ghijkl mnopq rstuv wxyz fivelines twohundredfortyonebytes onehundredlines nbbbb dxen ncccc rlimit NOFILE
+// spell-checker:ignore xzaaa sixhundredfiftyonebytes ninetyonebytes threebytes asciilowercase ghijkl mnopq rstuv wxyz fivelines twohundredfortyonebytes onehundredlines nbbbb dxen ncccc rlimit NOFILE xdigit FSIZE sigxfsz
 
 use rand::{RngExt as _, SeedableRng, rng};
 use regex::Regex;
@@ -1038,6 +1038,18 @@ fn test_suffix_start_past_number_of_chunks() {
         .stderr_only("split: output file suffixes exhausted\n");
 }
 
+/// Test that a suffix start below a huge number of chunks does not overflow
+/// the auto-width suffix length calculation
+#[rstest]
+#[case::numeric("r/1/18446744073709551615", "--numeric-suffixes=5")]
+#[case::hex("l/1/18446744073709551615", "--hex-suffixes=5")]
+fn test_suffix_start_with_huge_number_of_chunks(#[case] number: &str, #[case] suffix: &str) {
+    new_ucmd!()
+        .args(&["-n", number, suffix, "fivelines.txt"])
+        .succeeds()
+        .stdout_only("1\n");
+}
+
 /// Test for edge case of specifying 0 for suffix length
 #[test]
 fn test_suffix_length_zero() {
@@ -1189,7 +1201,6 @@ fn test_number_kth_of_n() {
         .args(&["--number=3/10", "/dev/null"])
         .succeeds()
         .stdout_only("");
-    #[cfg(target_pointer_width = "64")]
     new_ucmd!()
         .args(&[
             "--number=r/9223372036854775807/18446744073709551615",
@@ -1205,7 +1216,6 @@ fn test_number_kth_of_n() {
         .args(&["--number=10/5", "asciilowercase.txt"])
         .fails()
         .stderr_contains("split: invalid chunk number: '10'");
-    #[cfg(target_pointer_width = "64")]
     new_ucmd!()
         .args(&[
             "--number=9223372036854775807/18446744073709551616",
@@ -1229,7 +1239,10 @@ fn test_number_kth_of_n_round_robin() {
         .args(&["-e", "--number", "r/7/7", "fivelines.txt"])
         .succeeds()
         .stdout_only("");
-    #[cfg(target_pointer_width = "64")]
+    new_ucmd!()
+        .args(&["--number", "r/1/4294967296", "fivelines.txt"])
+        .succeeds()
+        .stdout_only("1\n");
     new_ucmd!()
         .args(&[
             "--number",
@@ -1238,7 +1251,6 @@ fn test_number_kth_of_n_round_robin() {
         ])
         .succeeds()
         .stdout_only("");
-    #[cfg(target_pointer_width = "64")]
     new_ucmd!()
         .args(&[
             "--number",
@@ -2003,6 +2015,43 @@ fn test_round_robin_limited_file_descriptors() {
         .succeeds();
 }
 
+// Chunks deferred because of the open files limit must still be created or
+// truncated when they receive no data, so a reused prefix keeps no stale bytes.
+#[rstest]
+#[case::bytes("20")]
+#[case::lines("l/20")]
+#[case::round_robin("r/20")]
+// TODO(#7542): Re-enable on Android once we figure out why rlimit is broken.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_limited_file_descriptors_truncates_unwritten_chunks(#[case] n: &str) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let chunks: Vec<String> = (b'a'..=b't').map(|c| format!("xa{}", c as char)).collect();
+
+    at.touch("empty");
+    scene
+        .ucmd()
+        .args(&["-n", n, "empty"])
+        .limit(Resource::NOFILE, 9, 9)
+        .succeeds();
+    for chunk in &chunks {
+        assert!(at.file_exists(chunk), "{chunk} missing");
+        assert_eq!(at.read(chunk), "", "{chunk} not empty");
+    }
+
+    at.write("long", &"a\n".repeat(20));
+    at.write("short", "!\n");
+    for input in ["long", "short"] {
+        scene
+            .ucmd()
+            .args(&["-n", n, input])
+            .limit(Resource::NOFILE, 9, 9)
+            .succeeds();
+    }
+    let reassembled: String = chunks.iter().map(|c| at.read(c)).collect();
+    assert_eq!(reassembled, "!\n");
+}
+
 // A short write on the last chunk must not be silently dropped: the rest
 // has to be retried so that the resulting error is reported.
 #[test]
@@ -2660,6 +2709,50 @@ fn test_number_with_plus_prefix(
         .map(|(name, contents)| (name.to_string(), contents.to_string()))
         .collect();
     assert_eq!(files, expected_files, "-n {number}");
+}
+
+#[test]
+fn test_unbuffered() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-u", "-n", "r/2"])
+        .pipe_in("1\n2\n3\n4\n5\n")
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("xaa"), "1\n3\n5\n");
+    assert_eq!(at.read("xab"), "2\n4\n");
+
+    new_ucmd!()
+        .args(&["--unbuffered", "-t", "\\0", "-n", "r/2/3"])
+        .pipe_in("1\x002\x003\x004\x005\x00")
+        .succeeds()
+        .stdout_is("2\x005\x00");
+
+    // The other modes accept it too, where it changes nothing.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-u", "-l", "2"])
+        .pipe_in("1\n2\n3\n")
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("xaa"), "1\n2\n");
+    assert_eq!(at.read("xab"), "3\n");
+}
+
+#[test]
+fn test_unbuffered_record_longer_than_buffer() {
+    let input = "abcde\nf\nghijk\nl\n";
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-u", "---io-blksize=2", "-n", "r/2"])
+        .pipe_in(input)
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("xaa"), "abcde\nghijk\n");
+    assert_eq!(at.read("xab"), "f\nl\n");
+
+    new_ucmd!()
+        .args(&["-u", "---io-blksize=2", "-n", "r/1/2"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only("abcde\nghijk\n");
 }
 
 #[cfg(unix)]

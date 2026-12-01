@@ -2155,6 +2155,26 @@ fn test_ls_sort_none() {
 }
 
 #[test]
+fn test_ls_sort_none_ignores_reverse() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    at.touch("b");
+    at.touch("a");
+    at.touch("c");
+
+    for args in [["-U", "-r"], ["-r", "--sort=none"], ["-f", "-r"]] {
+        scene
+            .ucmd()
+            .arg("-1")
+            .args(&args)
+            .args(&["b", "a", "c"])
+            .succeeds()
+            .stdout_only("b\na\nc\n");
+    }
+}
+
+#[test]
 fn test_ls_sort_name() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
@@ -4166,34 +4186,21 @@ fn test_ls_version_sort() {
         "b20",
         "b20a",
         "b20b",
-        "", // because of '\n' at the end of the output
     ];
 
     let result = scene.ucmd().arg("-1v").succeeds();
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 
     let result = scene.ucmd().arg("-1").arg("--sort=version").succeeds();
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 
     let result = scene.ucmd().arg("-1").arg("--sort=v").succeeds();
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 
     let result = scene.ucmd().arg("-a1v").succeeds();
     expected.insert(0, "..");
     expected.insert(0, ".");
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected,
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -5168,17 +5175,17 @@ fn test_ls_sort_extension() {
         "file.debug",
         "anotherFile.ext",
         "anotherFile.debug",
+        "file-1.ext",
     ] {
         at.touch(filename);
     }
 
     let expected = vec![
-        ".",
-        "..",
-        ".hidden",
         "anotherFile",
         "file1",
         "file2",
+        ".",
+        "..",
         ".file.1",
         "anotherFile.1",
         "file.1",
@@ -5188,21 +5195,16 @@ fn test_ls_sort_extension() {
         "anotherFile.debug",
         "file.debug",
         "anotherFile.ext",
+        "file-1.ext",
         "file.ext",
-        "", // because of '\n' at the end of the output
+        ".hidden",
     ];
 
     let result = scene.ucmd().arg("-1aX").succeeds();
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected,
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 
     let result = scene.ucmd().arg("-1a").arg("--sort=extension").succeeds();
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected,
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
@@ -5274,6 +5276,15 @@ fn test_ls_dangling_symlinks() {
         .succeeds()
         .stdout_contains("dangle");
 
+    // Non-unix targets look up every entry, so the dangling link is reported there.
+    #[cfg(unix)]
+    scene
+        .ucmd()
+        .arg("-L")
+        .arg("temp_dir")
+        .succeeds()
+        .stdout_only("dangle\n");
+
     scene
         .ucmd()
         .arg("-Li")
@@ -5328,6 +5339,29 @@ fn test_ls_dangling_symlinks() {
 
         assert_eq!(real_file_stdout_len, dangle_stdout_len);
     }
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest::rstest]
+#[case::recursive(&["-LR"], "temp_dir:\ndangle\nfile\n")]
+#[case::group_directories_first(&["-L", "--group-directories-first"], "dangle\nfile\n")]
+#[case::classify(&["-LF"], "dangle@\nfile\n")]
+#[case::file_type(&["-L", "--file-type"], "dangle@\nfile\n")]
+#[case::slash(&["-Lp"], "dangle\nfile\n")]
+fn test_ls_dereference_dangling_entry_type(#[case] args: &[&str], #[case] stdout: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("temp_dir");
+    at.symlink_file("does_not_exist", "temp_dir/dangle");
+    at.touch("temp_dir/file");
+
+    ucmd.args(args)
+        .arg("temp_dir")
+        .fails_with_code(1)
+        .stdout_is(stdout)
+        .stderr_is(format!(
+            "ls: cannot access 'temp_dir{}dangle': No such file or directory\n",
+            std::path::MAIN_SEPARATOR
+        ));
 }
 
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
@@ -6726,6 +6760,36 @@ fn test_ls_invalid_block_size() {
         .fails_with_code(2)
         .no_stdout()
         .stderr_is("ls: invalid --block-size argument '0'\n");
+}
+
+#[test]
+fn test_ls_block_size_locale_grouping() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("big", &"x".repeat(123_456));
+    ts.fixtures.write("small", "abc");
+
+    let out = ts
+        .ucmd()
+        .arg("-l")
+        .arg("--block-size='1")
+        .env("LC_ALL", "fr_FR.UTF-8")
+        .succeeds()
+        .stdout_move_str();
+    assert!(out.contains(" 123\u{202f}456 "), "{out}");
+    assert!(out.contains("       3 "), "{out}");
+
+    ts.ucmd()
+        .arg("-l")
+        .arg("--block-size='1")
+        .arg("big")
+        .env("LC_ALL", "C")
+        .succeeds()
+        .stdout_contains(" 123456 ");
+
+    new_ucmd!()
+        .arg("--block-size='")
+        .fails_with_code(2)
+        .stderr_contains("invalid --block-size argument");
 }
 
 #[cfg(all(unix, feature = "dd"))]
