@@ -33,6 +33,8 @@ pub enum MvError {
 
 impl UError for MvError {}
 
+pub type RenameResult<T = ()> = Result<T, Box<RenameError>>;
+
 #[derive(Debug, thiserror::Error)]
 pub enum RenameError {
     /// A raw I/O error from `fs::rename` (or general failure) that should be
@@ -113,58 +115,78 @@ pub enum RenameError {
     CannotRemove { path: PathBuf, err: io::Error },
 }
 
+impl From<io::Error> for Box<RenameError> {
+    fn from(err: io::Error) -> Self {
+        Self::new(RenameError::Io(err))
+    }
+}
+
 impl RenameError {
     pub fn inter_device_move_failed<'a>(
         from: &'a Path,
         to: &'a Path,
-    ) -> impl FnOnce(io::Error) -> Self + 'a {
-        move |err| Self::InterDeviceMoveFailed {
-            from: from.to_path_buf(),
-            to: to.to_path_buf(),
-            err,
+    ) -> impl FnOnce(io::Error) -> Box<Self> + 'a {
+        move |err| {
+            Box::new(Self::InterDeviceMoveFailed {
+                from: from.to_path_buf(),
+                to: to.to_path_buf(),
+                err,
+            })
         }
     }
 
-    pub fn cannot_open_for_reading(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
-        move |err| Self::CannotOpenForReading {
-            path: path.to_path_buf(),
-            err,
+    pub fn cannot_open_for_reading(path: &Path) -> impl FnOnce(io::Error) -> Box<Self> + '_ {
+        move |err| {
+            Box::new(Self::CannotOpenForReading {
+                path: path.to_path_buf(),
+                err,
+            })
         }
     }
 
-    pub fn cannot_create_regular_file(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
-        move |err| Self::CannotCreateRegularFile {
-            path: path.to_path_buf(),
-            err,
+    pub fn cannot_create_regular_file(path: &Path) -> impl FnOnce(io::Error) -> Box<Self> + '_ {
+        move |err| {
+            Box::new(Self::CannotCreateRegularFile {
+                path: path.to_path_buf(),
+                err,
+            })
         }
     }
 
-    pub fn cannot_create_directory(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
-        move |err| Self::CannotCreateDirectory {
-            path: path.to_path_buf(),
-            err,
+    pub fn cannot_create_directory(path: &Path) -> impl FnOnce(io::Error) -> Box<Self> + '_ {
+        move |err| {
+            Box::new(Self::CannotCreateDirectory {
+                path: path.to_path_buf(),
+                err,
+            })
         }
     }
 
-    pub fn cannot_access(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
-        move |err| Self::CannotAccess {
-            path: path.to_path_buf(),
-            err,
+    pub fn cannot_access(path: &Path) -> impl FnOnce(io::Error) -> Box<Self> + '_ {
+        move |err| {
+            Box::new(Self::CannotAccess {
+                path: path.to_path_buf(),
+                err,
+            })
         }
     }
 
     #[cfg(unix)]
-    pub fn error_writing(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
-        move |err| Self::ErrorWriting {
-            path: path.to_path_buf(),
-            err,
+    pub fn error_writing(path: &Path) -> impl FnOnce(io::Error) -> Box<Self> + '_ {
+        move |err| {
+            Box::new(Self::ErrorWriting {
+                path: path.to_path_buf(),
+                err,
+            })
         }
     }
 
-    pub fn cannot_remove(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
-        move |err| Self::CannotRemove {
-            path: path.to_path_buf(),
-            err,
+    pub fn cannot_remove(path: &Path) -> impl FnOnce(io::Error) -> Box<Self> + '_ {
+        move |err| {
+            Box::new(Self::CannotRemove {
+                path: path.to_path_buf(),
+                err,
+            })
         }
     }
 
