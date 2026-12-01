@@ -403,10 +403,9 @@ impl<'a> Iterator for WhitespaceSplitter<'a, '_> {
 
         // Only a field that gets converted can take the next one as its unit;
         // otherwise a word like "R" would shift the numbering of later fields.
-        let mergeable = uucore::ranges::contain(&self.options.fields, field_number)
-            .then(|| split_mergeable_suffix(rest, self.options))
-            .flatten();
-        if let Some((suffix_prefix, suffix_field)) = mergeable {
+        if uucore::ranges::contain(&self.options.fields, field_number)
+            && let Some((suffix_prefix, suffix_field)) = split_mergeable_suffix(rest, self.options)
+        {
             let merged_len = prefix.len() + field.len() + suffix_prefix.len() + suffix_field.len();
             let merged_field = &haystack[prefix.len()..merged_len];
             self.s = Some(&haystack[merged_len..]).filter(|rest| !rest.is_empty());
