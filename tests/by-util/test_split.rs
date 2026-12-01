@@ -448,6 +448,16 @@ fn test_split_lines_number() {
         .stderr_only("split: invalid number of lines: '0'\n");
     scene
         .ucmd()
+        .args(&["--lines", "00", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '00'\n");
+    scene
+        .ucmd()
+        .args(&["-00", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '0'\n");
+    scene
+        .ucmd()
         .args(&["--lines", "2fb", "file"])
         .fails_with_code(1)
         .stderr_only("split: invalid number of lines: '2fb'\n");
