@@ -973,6 +973,17 @@ fn test_form_feed_newlines() {
 }
 
 #[test]
+fn test_form_feed_and_omit_header() {
+    for args in [&["-t", "-f"], &["-t", "-F"], &["-T", "-F"], &["-T", "-f"]] {
+        new_ucmd!()
+            .args(args)
+            .pipe_in("a\nb\n")
+            .succeeds()
+            .stdout_is("a\nb\n");
+    }
+}
+
+#[test]
 fn test_new_line_followed_by_form_feed() {
     // Here we define the expected output.
     let whitespace = " ".repeat(50);
@@ -1216,17 +1227,12 @@ fn test_simple_expand_tab() {
 fn test_expand_tab_at_end_of_short_flag_cluster() {
     // `-e` closing a cluster of value-less short flags carries no attached argument, so it has
     // to fall back to the defaults rather than report a missing value.
-    for (arg, expected) in [
-        ("-tre", "oi\n"),
-        ("-tre8", "oi\n"),
-        ("-tfre", "oi\n\x0c"),
-        ("-tfre8", "oi\n\x0c"),
-    ] {
+    for arg in ["-tre", "-tre8", "-tfre", "-tfre8"] {
         new_ucmd!()
             .arg(arg)
             .pipe_in("oi\n")
             .succeeds()
-            .stdout_only(expected);
+            .stdout_only("oi\n");
     }
 }
 
