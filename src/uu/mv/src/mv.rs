@@ -71,7 +71,7 @@ use uucore::update_control;
 pub use uucore::{backup_control::BackupMode, update_control::UpdateMode};
 use uucore::{format_usage, prompt_yes, show};
 
-use crate::error::{MvError, RenameError};
+use crate::error::{MvError, RenameError, RenameResult};
 
 /// Options contains all the possible behaviors and flags for mv.
 ///
@@ -705,14 +705,8 @@ fn exchange_two_paths(from: &Path, to: &Path, opts: &Options) -> UResult<()> {
 
     if to.symlink_metadata().is_ok() {
         from.symlink_metadata()
-            .map_err(|e| cannot_move_error(e, from, to))?;
-        if !should_replace(from, to, opts).map_err(|e| {
-            if e.raw_os_error().is_some() {
-                cannot_move_error(e, from, to)
-            } else {
-                USimpleError::new(1, e.to_string())
-            }
-        })? {
+            .map_err(|e| RenameError::Io(e).into_uerror(from, to))?;
+        if !should_replace(from, to, opts).map_err(|e| e.into_uerror(from, to))? {
             return Ok(());
         }
     }
@@ -825,7 +819,7 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
             hardlink_params.0,
             hardlink_params.1,
         ) {
-            Err(RenameError::PromptDeclined) => set_exit_code(1),
+            Err(e) if matches!(*e, RenameError::PromptDeclined) => set_exit_code(1),
             Err(e) => {
                 let uerr = e.into_uerror(sourcepath, &targetpath);
                 if let Some(ref pb) = display_manager {
@@ -845,7 +839,7 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
     Ok(())
 }
 
-fn should_replace(from: &Path, to: &Path, opts: &Options) -> io::Result<bool> {
+fn should_replace(from: &Path, to: &Path, opts: &Options) -> RenameResult<bool> {
     if opts.update == UpdateMode::None {
         if opts.debug {
             println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
@@ -868,7 +862,7 @@ fn should_replace(from: &Path, to: &Path, opts: &Options) -> io::Result<bool> {
 
     if opts.update == UpdateMode::NoneFail {
         let err_msg = translate!("mv-error-not-replacing", "target" => to.quote());
-        return Err(io::Error::other(err_msg));
+        return Err(io::Error::other(err_msg).into());
     }
 
     match opts.overwrite {
@@ -900,7 +894,7 @@ fn rename(
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
-) -> Result<(), RenameError> {
+) -> RenameResult {
     let mut backup_path = None;
 
     // The destination entry itself is replaced, so look at it without
@@ -1007,25 +1001,20 @@ fn rename_with_fallback(
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
-) -> Result<(), RenameError> {
-    fs::rename(from, to)
-        .map_err(RenameError::Io)
-        .or_else(|err| {
+) -> RenameResult {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(io_err) => {
             // We will only copy if:
             // 1. Files are on different devices (CrossesDevices / EXDEV error)
             // 2. On Windows, if the target file exists and source file is opened by another process
             //    (MoveFileExW fails with "Access Denied" even if the source file has FILE_SHARE_DELETE permission)
-            let should_fallback = match &err {
-                RenameError::Io(io_err) => {
-                    io_err.kind() == io::ErrorKind::CrossesDevices
-                        || (io_err.kind() == io::ErrorKind::PermissionDenied
-                            && from.is_file()
-                            && can_delete_file(from))
-                }
-                _ => false,
-            };
+            let should_fallback = io_err.kind() == io::ErrorKind::CrossesDevices
+                || (io_err.kind() == io::ErrorKind::PermissionDenied
+                    && from.is_file()
+                    && can_delete_file(from));
             if !should_fallback {
-                return Err(err);
+                return Err(io_err.into());
             }
             // Get metadata without following symlinks
             let metadata = from.symlink_metadata()?;
@@ -1072,12 +1061,13 @@ fn rename_with_fallback(
                     rename_file_fallback(from, to)
                 }
             }
-        })
+        }
+    }
 }
 
 /// Replace the destination with a new pipe with the same name as the source.
 #[cfg(unix)]
-fn rename_fifo_fallback(from: &Path, to: &Path) -> Result<(), RenameError> {
+fn rename_fifo_fallback(from: &Path, to: &Path) -> RenameResult {
     if to.try_exists()? {
         match fs::remove_file(to) {
             Ok(()) => {}
@@ -1087,7 +1077,7 @@ fn rename_fifo_fallback(from: &Path, to: &Path) -> Result<(), RenameError> {
     }
     // rustix::fs::mkfifoat is linux only
     nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))
-        .map_err(|e| RenameError::Io(e.into()))?;
+        .map_err(|e| Box::new(RenameError::Io(e.into())))?;
     fs::remove_file(from).map_err(RenameError::cannot_remove(from))?;
     Ok(())
 }
@@ -1097,14 +1087,14 @@ fn rename_fifo_fallback(from: &Path, to: &Path) -> Result<(), RenameError> {
     clippy::unnecessary_wraps,
     reason = "fn sig must match on all platforms"
 )]
-fn rename_fifo_fallback(_from: &Path, _to: &Path) -> Result<(), RenameError> {
+fn rename_fifo_fallback(_from: &Path, _to: &Path) -> RenameResult {
     Ok(())
 }
 
 /// Move the given symlink to the given destination. On Windows, dangling
 /// symlinks return an error.
 #[cfg(unix)]
-fn rename_symlink_fallback(from: &Path, to: &Path) -> Result<(), RenameError> {
+fn rename_symlink_fallback(from: &Path, to: &Path) -> RenameResult {
     let path_symlink_points_to = fs::read_link(from)?;
 
     // On AlreadyExists, fall through to atomic temp-and-rename so the
@@ -1124,7 +1114,7 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> Result<(), RenameError> {
                 unix::fs::symlink(&path_symlink_points_to, to)?;
             }
         }
-        Err(e) => return Err(RenameError::Io(e)),
+        Err(e) => return Err(e.into()),
     }
     #[cfg(any(
         target_os = "freebsd",
@@ -1143,7 +1133,7 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> Result<(), RenameError> {
     Ok(())
 }
 #[cfg(windows)]
-fn rename_symlink_fallback(from: &Path, to: &Path) -> Result<(), RenameError> {
+fn rename_symlink_fallback(from: &Path, to: &Path) -> RenameResult {
     let path_symlink_points_to = fs::read_link(from)?;
     if path_symlink_points_to.exists() {
         if path_symlink_points_to.is_dir() {
@@ -1163,7 +1153,7 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> Result<(), RenameError> {
 }
 
 #[cfg(target_os = "wasi")]
-fn rename_symlink_fallback(_from: &Path, _to: &Path) -> Result<(), RenameError> {
+fn rename_symlink_fallback(_from: &Path, _to: &Path) -> RenameResult {
     Err(io::Error::other(translate!("mv-error-no-symlink-support")).into())
 }
 
@@ -1174,7 +1164,7 @@ fn rename_dir_fallback(
     verbose: bool,
     #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
-) -> Result<(), RenameError> {
+) -> RenameResult {
     // We remove the destination directory if it exists to match the
     // behavior of `fs::rename`.
     if to.exists() {
@@ -1266,17 +1256,17 @@ fn rename_dir_fallback(
 /// The directory starts private (0700): its real mode is applied only after its
 /// contents are copied, and until then, or for good if the copy fails, the
 /// umask-based 0755 would expose entries that a 0700 source kept hidden.
-fn create_dir_fail_closed(path: &Path) -> Result<(), RenameError> {
+fn create_dir_fail_closed(path: &Path) -> RenameResult {
     #[cfg(unix)]
     let created = unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(path);
     #[cfg(not(unix))]
     let created = fs::create_dir(path);
     created.map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
-            RenameError::Io(io::Error::new(
+            Box::new(RenameError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 translate!("mv-error-dest-appeared", "path" => path.quote()),
-            ))
+            )))
         } else {
             RenameError::cannot_create_directory(path)(e)
         }
@@ -1309,7 +1299,7 @@ fn copy_dir_contents(
     verbose: bool,
     progress_bar: Option<&ProgressBar>,
     display_manager: Option<&MultiProgress>,
-) -> Result<(), RenameError> {
+) -> RenameResult {
     // Create the destination directory
     create_dir_fail_closed(to)?;
 
@@ -1346,7 +1336,7 @@ fn copy_dir_contents_recursive(
     verbose: bool,
     progress_bar: Option<&ProgressBar>,
     display_manager: Option<&MultiProgress>,
-) -> Result<(), RenameError> {
+) -> RenameResult {
     // Helper closure to print verbose messages
     let print_verbose = |from: &Path, to: &Path| {
         if verbose {
@@ -1502,7 +1492,7 @@ fn copy_file_with_hardlinks_helper(
     to: &Path,
     hardlink_tracker: &mut HardlinkTracker,
     hardlink_scanner: &HardlinkGroupScanner,
-) -> Result<(), RenameError> {
+) -> RenameResult {
     // Check if this file should be a hardlink to an already-copied file
     use crate::hardlink::HardlinkOptions;
     let hardlink_options = HardlinkOptions::default();
@@ -1537,7 +1527,7 @@ fn copy_file_with_hardlinks_helper(
 }
 
 #[cfg(unix)]
-fn copy_regular_file(from: &Path, to: &Path) -> Result<(), RenameError> {
+fn copy_regular_file(from: &Path, to: &Path) -> RenameResult {
     use std::fs::Permissions;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use uucore::safe_copy::{create_dest_restrictive, open_source};
@@ -1572,7 +1562,7 @@ fn copy_regular_file(from: &Path, to: &Path) -> Result<(), RenameError> {
 }
 
 #[cfg(not(unix))]
-fn copy_regular_file(from: &Path, to: &Path) -> Result<(), RenameError> {
+fn copy_regular_file(from: &Path, to: &Path) -> RenameResult {
     fs::copy(from, to).map_err(|err| {
         if from.exists() {
             RenameError::cannot_create_regular_file(to)(err)
@@ -1588,7 +1578,7 @@ fn rename_file_fallback(
     to: &Path,
     #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
-) -> Result<(), RenameError> {
+) -> RenameResult {
     // Remove existing target file if it exists
     if to.is_symlink() || to.exists() {
         match fs::remove_file(to) {
@@ -1766,9 +1756,9 @@ fn get_interactive_prompt(to: &Path, _cached_mode: Option<u32>) -> String {
 }
 
 /// Prompts the user for confirmation and returns an error if declined.
-fn prompt_overwrite(to: &Path, cached_mode: Option<u32>) -> Result<(), RenameError> {
+fn prompt_overwrite(to: &Path, cached_mode: Option<u32>) -> RenameResult {
     if !prompt_yes!("{}", get_interactive_prompt(to, cached_mode)) {
-        return Err(RenameError::PromptDeclined);
+        return Err(Box::new(RenameError::PromptDeclined));
     }
     Ok(())
 }
