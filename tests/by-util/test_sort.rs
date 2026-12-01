@@ -121,6 +121,19 @@ fn test_buffer_size_trailing_whitespace_is_rejected() {
     }
 }
 
+#[rstest]
+#[case::plain("--buffer-size=+5")]
+#[case::unit("-S+1M")]
+#[case::abbreviated("--buf=+5b")]
+#[case::leading_blank("--buffer-size= +5K")]
+fn test_buffer_size_leading_plus(#[case] arg: &str) {
+    new_ucmd!()
+        .arg(arg)
+        .pipe_in("b\na\n")
+        .succeeds()
+        .stdout_only("a\nb\n");
+}
+
 #[test]
 fn test_invalid_buffer_size() {
     new_ucmd!()
@@ -128,6 +141,16 @@ fn test_invalid_buffer_size() {
         .arg("asd")
         .fails_with_code(2)
         .stderr_only("sort: invalid --buffer-size argument 'asd'\n");
+
+    new_ucmd!()
+        .arg("--buffer-size=+K")
+        .fails_with_code(2)
+        .stderr_only("sort: invalid --buffer-size argument '+K'\n");
+
+    new_ucmd!()
+        .arg("--buffer-size=++5")
+        .fails_with_code(2)
+        .stderr_only("sort: invalid --buffer-size argument '++5'\n");
 
     new_ucmd!()
         .arg("-S")
