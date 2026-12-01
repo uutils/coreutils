@@ -301,6 +301,42 @@ fn test_fmt_continues_after_directory() {
         );
 }
 
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_fmt_reads_input_when_stat_fails() {
+    use std::process::Command;
+
+    let (at, scene) = uutests::at_and_ts!();
+    let input = at.plus_as_string("one-word-per-line.txt");
+    let trace_args = [
+        "-o",
+        "/dev/null",
+        "-e",
+        "inject=%%stat:error=EOVERFLOW",
+        "-P",
+        &input,
+    ];
+
+    if !Command::new("strace")
+        .args(trace_args)
+        .arg("true")
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("skipping: strace fault injection is unavailable");
+        return;
+    }
+
+    scene
+        .cmd("strace")
+        .args(&trace_args)
+        .arg(&scene.bin_path)
+        .args(&["fmt", &input])
+        .succeeds()
+        .stdout_only("this is a file with one word per line\n");
+}
+
 #[test]
 fn test_fmt_continues_after_missing_file() {
     let (at, mut ucmd) = at_and_ucmd!();
