@@ -93,10 +93,8 @@ impl<R: Read> PeekRead for PeekReader<R> {
     /// If `peek_size` is larger then the size of `out`
     fn peek_read(&mut self, out: &mut [u8], peek_size: usize) -> io::Result<(usize, usize)> {
         assert!(out.len() >= peek_size);
-        // A single read may return fewer bytes than requested (for example at
-        // the end of a `BufReader`'s internal buffer) without being at the end
-        // of the input. Keep reading until `out` is full or the input ends, so
-        // that a line is not split in two.
+        // A single read can be short (BufReader boundary), fill `out` so a
+        // line is not split.
         let mut bytes_in_buffer = 0;
         while bytes_in_buffer < out.len() {
             match self.read(&mut out[bytes_in_buffer..]) {

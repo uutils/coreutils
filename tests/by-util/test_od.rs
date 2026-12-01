@@ -1778,21 +1778,17 @@ fn test_width_line_spans_read_buffer_boundary() {
     // boundary at 0x2000. It must still be printed as one line (#17024).
     let input = vec![0u8; 8200];
     let zeros = " 00".repeat(20);
-    let expected = format!("001fe0{zeros}
-001ff4{zeros}
-002008
-");
+    let mut expected: String = (0..8200)
+        .step_by(20)
+        .map(|offset| format!("{offset:06x}{zeros}\n"))
+        .collect();
+    expected.push_str("002008\n");
 
-    let result = new_ucmd!()
+    new_ucmd!()
         .args(&["-v", "-Ax", "-tx1", "-w20"])
         .pipe_in(input)
-        .succeeds();
-    assert!(
-        result.stdout_str().ends_with(&expected),
-        "unexpected tail: {:?}",
-        &result.stdout_str()[result.stdout_str().len().saturating_sub(200)..]
-    );
-    assert_eq!(result.stdout_str().lines().count(), 411);
+        .succeeds()
+        .stdout_is(expected);
 }
 
 #[test]
