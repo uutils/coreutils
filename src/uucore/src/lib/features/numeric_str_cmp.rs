@@ -113,7 +113,6 @@ impl NumInfo {
         let mut exponent = -1;
         let mut had_decimal_pt = false;
         let mut had_digit = false;
-        let mut allow_si_unit = parse_settings.accept_si_units;
         let mut start = None;
         let mut sign = Sign::Positive;
 
@@ -132,15 +131,10 @@ impl NumInfo {
             first_char = false;
 
             if !had_decimal_pt
+                && had_digit
                 && parse_settings.thousands_separator == Some(char)
-                && let Some(&next) = num.get(idx + 1)
-                && (next.is_ascii_digit()
-                    || Some(next) == parse_settings.decimal_pt
-                    || Some(next) == parse_settings.thousands_separator)
+                && num.get(idx + 1).is_some_and(u8::is_ascii_digit)
             {
-                if !had_digit || !next.is_ascii_digit() {
-                    allow_si_unit = false;
-                }
                 continue;
             }
 
@@ -151,7 +145,8 @@ impl NumInfo {
                     } else {
                         char
                     };
-                    let has_si_unit = allow_si_unit && b"kKMGTPEZYRQ".contains(&unit);
+                    let has_si_unit =
+                        parse_settings.accept_si_units && b"kKMGTPEZYRQ".contains(&unit);
                     (
                         Self { exponent, sign },
                         start..if has_si_unit { idx + 1 } else { idx },
@@ -584,9 +579,9 @@ mod tests {
         assert_eq!(NumInfo::parse(b"50.5,K", &settings).1, 0..4);
         assert_eq!(NumInfo::parse(b"-50,K", &settings).1, 1..3);
         assert_eq!(NumInfo::parse(b"0,5K", &settings).1, 2..4);
-        assert_eq!(NumInfo::parse(b",50K", &settings).1, 1..3);
-        assert_eq!(NumInfo::parse(b"50,,1K", &settings).1, 0..5);
-        assert_eq!(NumInfo::parse(b"50,.5K", &settings).1, 0..5);
+        assert_eq!(NumInfo::parse(b",50K", &settings).1, 0..0);
+        assert_eq!(NumInfo::parse(b"50,,1K", &settings).1, 0..2);
+        assert_eq!(NumInfo::parse(b"50,.5K", &settings).1, 0..2);
 
         let folded = NumInfoParseSettings {
             fold_si_units: true,
