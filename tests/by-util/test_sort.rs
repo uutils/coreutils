@@ -1227,6 +1227,40 @@ fn test_keys_invalid_number_formats() {
         .stderr_only("sort: invalid number after ',': invalid count at start of '-k0'\n");
 }
 
+#[rstest]
+#[case::field_plus("-k+2")]
+#[case::long_option("--key=+2")]
+#[case::end_and_char_plus("-k2.+1,+2.+2")]
+#[case::leading_blanks("-k\t2, 2")]
+fn test_keys_number_leading_plus_or_blank(#[case] key: &str) {
+    new_ucmd!()
+        .arg(key)
+        .pipe_in("b 2 z\na 3 y\nc 1 x\n")
+        .succeeds()
+        .stdout_only("c 1 x\nb 2 z\na 3 y\n");
+}
+
+#[rstest]
+#[case::plus_zero(
+    "-k+0",
+    "sort: field number is zero: invalid field specification '+0'\n"
+)]
+#[case::plus_blank(
+    "-k+ 2",
+    "sort: invalid number at field start: invalid count at start of '+ 2'\n"
+)]
+#[case::double_plus(
+    "-k++2",
+    "sort: invalid number at field start: invalid count at start of '++2'\n"
+)]
+#[case::plus_only(
+    "-k2.+",
+    "sort: invalid number after '.': invalid count at start of '+'\n"
+)]
+fn test_keys_number_bad_plus(#[case] key: &str, #[case] error: &str) {
+    new_ucmd!().arg(key).fails_with_code(2).stderr_only(error);
+}
+
 #[test]
 fn test_incompatible_options() {
     new_ucmd!()
