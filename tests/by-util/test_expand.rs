@@ -559,7 +559,7 @@ fn test_specifier_in_two_tabs_values() {
 #[test]
 fn test_multibyte_char_split_across_reads() {
     // A slow pipe delivers the two bytes of `é` in two reads.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(wasi_runner)))]
     {
         let scene = TestScenario::new(util_name!());
         scene
