@@ -802,7 +802,7 @@ fn test_printf_octal_out_of_range() {
 
 // \e and \v are escapes, while \' is not one and only gives a warning.
 #[test]
-fn test_printf_escape_and_vertical_tab_escapes() {
+fn test_printf_e_v_and_quote_escapes() {
     new_ucmd!()
         .args(&["--printf=\\e\\v\\'", "."])
         .succeeds()
