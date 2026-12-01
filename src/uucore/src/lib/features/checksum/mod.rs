@@ -6,21 +6,65 @@
 // spell-checker:ignore bitlen
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{self, Read};
 use std::num::IntErrorKind;
 
 use os_display::Quotable;
 
-use crate::error::{UError, UResult, strip_errno};
+use crate::error::{FromIo, UError, UResult, USimpleError, strip_errno};
+use crate::quoting_style::locale_aware_shell_escape;
 use crate::sum::{
     Blake2b, Blake3, Bsd, CRC32B, Crc, Digest, DigestOutput, DigestWriter, Md5, Sha1, Sha3_224,
     Sha3_256, Sha3_384, Sha3_512, Sha224, Sha256, Sha384, Sha512, Shake128, Shake256, Sm3, SysV,
     Xxh3,
 };
-use crate::{show_error, translate, translate_text};
+use crate::{show, show_error, translate, translate_text};
 
 pub mod compute;
 pub mod validate;
+
+fn open_data_file(filename: &OsStr) -> io::Result<File> {
+    let file = match File::open(filename) {
+        // Windows denies opening a directory before it can be read.
+        #[cfg(windows)]
+        Err(err)
+            if err.kind() == io::ErrorKind::PermissionDenied
+                && std::path::Path::new(filename).is_dir() =>
+        {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+        result => result?,
+    };
+    // Some filesystems on BSD and Solaris allow reading directory entries as
+    // bytes. WASI Preview 1 reports a bad descriptor on read. If we cannot
+    // establish that the input is a directory, try reading it normally.
+    #[cfg(any(
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "illumos",
+        target_os = "netbsd",
+        target_os = "solaris",
+        all(target_os = "wasi", target_env = "p1")
+    ))]
+    if file.metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(io::ErrorKind::IsADirectory.into());
+    }
+    Ok(file)
+}
+
+fn report_input_error(filename: &OsStr, err: io::Error) {
+    let file = locale_aware_shell_escape(filename);
+    // map_err_context uses a fixed English message for EISDIR.
+    if err.kind() == io::ErrorKind::IsADirectory {
+        show!(USimpleError::new(
+            1,
+            translate_text!("error-is-a-directory", "file" => file)
+        ));
+    } else {
+        show!(err.map_err_context(|| file));
+    }
+}
 
 pub const ALGORITHM_OPTIONS_SYSV: &str = "sysv";
 pub const ALGORITHM_OPTIONS_BSD: &str = "bsd";
