@@ -4062,6 +4062,7 @@ fn test_mv_exchange_missing_target() {
 
 #[test]
 #[cfg(unix)]
+#[cfg(not(wasi_runner))]
 fn test_mv_symlink_writability() {
     let (at, mut ucmd) = at_and_ucmd!();
 
