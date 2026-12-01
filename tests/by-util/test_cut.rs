@@ -361,6 +361,22 @@ fn test_is_a_directory() {
         .stderr_is("cut: some: Is a directory\n");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn test_directory_open_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("private");
+    at.set_mode("private", 0o300);
+    // Privileged processes can still open the directory.
+    if std::fs::File::open(at.plus("private")).is_ok() {
+        return;
+    }
+
+    ucmd.args(&["-b1", "private"])
+        .fails_with_code(1)
+        .stderr_only("cut: private: Permission denied\n");
+}
+
 #[test]
 fn test_no_such_file() {
     new_ucmd!()
@@ -442,6 +458,15 @@ fn test_newline_as_delimiter() {
             .succeeds()
             .stdout_only_bytes(expected_output);
     }
+}
+
+#[test]
+fn test_newline_as_delimiter_repeated_stdin() {
+    new_ucmd!()
+        .args(&["-d\n", "-f1", "-", "-"])
+        .pipe_in("a\nb\nc\nd\n")
+        .succeeds()
+        .stdout_only("a\n");
 }
 
 #[test]
@@ -1325,7 +1350,46 @@ fn test_read_error() {
     new_ucmd!()
         .args(&["-c1", "/proc/self/mem"])
         .fails_with_code(1)
-        .stderr_is("cut: Input/output error\n");
+        .stderr_is("cut: /proc/self/mem: Input/output error\n");
+}
+
+#[cfg(target_os = "linux")]
+#[rstest::rstest]
+#[case::bytes(&["-b2-4"], "sprout", "branch\n", "pro\nran\n")]
+#[case::characters(&["-c2-3"], "aéßz", "bcde\n", "éß\ncd\n")]
+#[case::open_ended_characters(&["-c2-"], "aéßz", "bcde\n", "éßz\ncde\n")]
+#[case::fields(&["-z", "-d:", "-f2"], "key:value", "tag:next\0", "value\0next\0")]
+#[case::newline_delimiter(&["-d\n", "-f2"], "sprout", "tag\nleaf\n", "sprout\nleaf\n")]
+fn test_read_error_finishes_record_before_next_file(
+    #[case] options: &[&str],
+    #[case] partial: &str,
+    #[case] next: &str,
+    #[case] expected: &str,
+) {
+    use std::io::Write;
+    use uutests::util::pty_path;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("next", next);
+    let (_, controller, mut replica) = pty_path();
+    replica.write_all(partial.as_bytes()).unwrap();
+    // On Linux the controller delivers the queued bytes, then EIO.
+    drop(replica);
+
+    let stderr = if cfg!(wasi_runner) {
+        // The guest sees EOF when it reads stdin again after the first error.
+        "cut: -: I/O error\n".to_owned()
+    } else {
+        let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
+        format!("cut: -: {error}\ncut: -: {error}\n")
+    };
+    ucmd.args(options)
+        .args(&["-", "next", "-"])
+        .env("LC_ALL", "C.UTF-8")
+        .set_stdin(controller)
+        .fails_with_code(1)
+        .stdout_is(expected)
+        .stderr_is(stderr);
 }
 
 #[cfg(unix)]
