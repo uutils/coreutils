@@ -401,6 +401,26 @@ fn test_leading_whitespace_should_imply_padding() {
 }
 
 #[test]
+fn test_rounding_past_top_suffix() {
+    new_ucmd!()
+        .args(&["--to=si", "999500000000000000000000000000000"])
+        .fails_with_code(2)
+        .stderr_only("numfmt: Number is too big and unsupported\n");
+    new_ucmd!()
+        .args(&["--to=iec", "999500000000000000000000000000000"])
+        .succeeds()
+        .stdout_only("789Q\n");
+    new_ucmd!()
+        .args(&[
+            "--to=si",
+            "--round=down",
+            "999500000000000000000000000000000",
+        ])
+        .succeeds()
+        .stdout_only("999Q\n");
+}
+
+#[test]
 fn test_to_si_should_truncate_output() {
     new_ucmd!()
         .args(&["--to=si"])
