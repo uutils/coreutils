@@ -603,6 +603,32 @@ fn test_mv_update_dir_onto_newer_empty_dir() {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_mv_update_dir_onto_newer_non_empty_dir_fails() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    // An older directory isn't skipped either: replacing a non-empty one fails
+    at.mkdir("release");
+    at.write("release/manifest", "package\n");
+    std::fs::File::open(at.plus("release"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    at.mkdir_all("stage/release");
+    at.write("stage/release/old", "old\n");
+
+    ucmd.arg("-u")
+        .arg("release")
+        .arg("stage")
+        .fails()
+        .stderr_contains("Directory not empty");
+
+    assert_eq!(at.read("release/manifest"), "package\n");
+    assert_eq!(at.read("stage/release/old"), "old\n");
+    assert!(!at.file_exists("stage/release/manifest"));
+}
+
+#[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_file_backs_up_broken_symlink() {
     let (at, mut ucmd) = at_and_ucmd!();
