@@ -37,7 +37,7 @@ pub mod options {
 ///
 /// Mapping table:
 /// - arm64, aarch64 → "arm"
-/// - x86_64, amd64 → "x86_64"
+/// - `x86_64`, amd64 → `"x86_64"`
 /// - i386, i486, i586, i686 → "i386"
 /// - ppc, ppc64, ppc64le → "powerpc"
 /// - riscv32, riscv64 → "riscv"
@@ -46,8 +46,7 @@ pub mod options {
 fn map_processor(machine: &str) -> String {
     match machine {
         // ARM architectures
-        "arm64" | "aarch64" => "arm".to_string(),
-        "arm" | "armv7l" | "armv8l" | "armv7" | "armv8" => "arm".to_string(),
+        "arm64" | "aarch64" | "arm" | "armv7l" | "armv8l" | "armv7" | "armv8" => "arm".to_string(),
         // x86 architectures
         "x86_64" | "amd64" => "x86_64".to_string(),
         "i386" | "i486" | "i586" | "i686" => "i386".to_string(),

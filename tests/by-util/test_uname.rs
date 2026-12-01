@@ -66,8 +66,7 @@ fn test_uname_processor() {
     // following the logic in src/uu/uname/src/uname.rs
     let expected = match machine {
         // ARM architectures
-        "arm64" | "aarch64" => "arm",
-        "arm" | "armv7l" | "armv8l" | "armv7" | "armv8" => "arm",
+        "arm64" | "aarch64" | "arm" | "armv7l" | "armv8l" | "armv7" | "armv8" => "arm",
         // x86 architectures
         "x86_64" | "amd64" => "x86_64",
         "i386" | "i486" | "i586" | "i686" => "i386",
