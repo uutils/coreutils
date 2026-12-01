@@ -1213,6 +1213,42 @@ fn test_simple_expand_tab() {
 }
 
 #[test]
+fn test_expand_tab_after_non_ascii_character() {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["-t", "-e4"])
+        .pipe_in("aé\tQ\n")
+        .succeeds()
+        .stdout_only("aé   Q\n");
+}
+
+#[test]
+fn test_backspace_at_start_of_column() {
+    new_ucmd!()
+        .arg("-t")
+        .pipe_in("\x08L\nx\x08\x08R\n\t\x08\x08Z\n")
+        .succeeds()
+        .stdout_only("L\nx\x08R\n\t\x08\x08Z\n");
+}
+
+#[rstest]
+#[case::tab("-e4", "ab\x08\tQ\n", "ab\x08   Q\n")]
+#[case::zero_width_control("-e4", "a\r\x08\tQ\n", "a\r\x08    Q\n")]
+#[case::custom_tab_then_tab("-e@3", "ab\x08@Q\tR\n", "ab\x08  Q    R\n")]
+#[case::backspace_as_input_tab("-e\x083", "\x08a\x08Q\n", "   a  Q\n")]
+fn test_tab_expansion_with_backspaces(
+    #[case] option: &str,
+    #[case] input: &str,
+    #[case] output: &str,
+) {
+    new_ucmd!()
+        .args(&["-t", option])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(output);
+}
+
+#[test]
 fn test_expand_tab_at_end_of_short_flag_cluster() {
     // `-e` closing a cluster of value-less short flags carries no attached argument, so it has
     // to fall back to the defaults rather than report a missing value.
