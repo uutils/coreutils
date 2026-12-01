@@ -218,7 +218,7 @@ pub fn locale_ls_time_formats() -> (&'static str, &'static str) {
 /// Keeps `%%` escaped for a later `strftime`. Falls back to `format` for
 /// C/POSIX or when month names cannot be loaded.
 pub fn localize_ls_time_format(format: &str, time: SystemTime) -> Cow<'_, str> {
-    if !should_use_icu_locale() || !ls_format_has_month_token(format) {
+    if !should_use_icu_locale() {
         return Cow::Borrowed(format);
     }
     let Ok(zoned) = Zoned::try_from(time) else {
@@ -231,22 +231,12 @@ pub fn localize_ls_time_format(format: &str, time: SystemTime) -> Cow<'_, str> {
     let Some(abbr) = months.get(month_idx) else {
         return Cow::Borrowed(format);
     };
-    Cow::Owned(replace_ls_month_tokens(format, abbr))
-}
-
-/// True when `format` contains an unescaped `%b` or `%h` (GNU `%%` escapes).
-fn ls_format_has_month_token(format: &str) -> bool {
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            continue;
-        }
-        // `%%` consumes the second `%` here and is not a month token.
-        if let Some('b' | 'h') = chars.next() {
-            return true;
-        }
+    let replaced = replace_ls_month_tokens(format, abbr);
+    if replaced == format {
+        Cow::Borrowed(format)
+    } else {
+        Cow::Owned(replaced)
     }
-    false
 }
 
 /// Expand unescaped `%b`/`%h` to `abbr`, leaving `%%` as `%%` for `strftime`.
@@ -661,9 +651,9 @@ mod tests {
         assert_eq!(replace_ls_month_tokens("+%%b", "nov."), "+%%b");
         assert_eq!(replace_ls_month_tokens("%b", "nov."), "nov.");
         assert_eq!(replace_ls_month_tokens("%%b %b", "nov."), "%%b nov.");
-        assert!(ls_format_has_month_token("%b"));
-        assert!(!ls_format_has_month_token("%%b"));
-        assert!(!ls_format_has_month_token("%%"));
+        // No unescaped month token: replace is a no-op (compare equal).
+        assert_eq!(replace_ls_month_tokens("%%b", "nov."), "%%b");
+        assert_eq!(replace_ls_month_tokens("%%", "nov."), "%%");
     }
 
     #[test]
