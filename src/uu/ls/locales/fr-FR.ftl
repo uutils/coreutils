@@ -8,7 +8,7 @@ vdir-about = Liste le contenu des répertoires.
   Les arguments obligatoires pour les options longues le sont aussi pour les options courtes.
 ls-usage = ls [OPTION]... [FICHIER]...
 dir-usage = dir [OPTION]... [FICHIER]...
-vdir-usage = vdir [OPTION]... [FICHIER]...
+vdir-usage = vdir [OPTION]... [FICHIER]...fv
 ls-after-help = L'argument TIME_STYLE peut être full-iso, long-iso, iso, locale ou +FORMAT. FORMAT est interprété comme dans date. De plus, la variable d'environnement TIME_STYLE définit le style par défaut à utiliser.
 
 # Messages d'erreur
@@ -59,7 +59,7 @@ ls-help-time-type = Si le format d'affichage long (par ex. -l, -o) est utilisé,
     heure d'accès (-u) : atime, access, use ;
     heure de changement (-c) : ctime, status ;
     heure de modification (défaut) : mtime, modification ;
-    heure de création : birth, creation .
+    heure de création : birth, creation.
 ls-help-time-change = Si le format de liste long (par ex., -l, -o) est utilisé, afficher
   l'heure de changement de statut (le 'ctime' dans l'inode) au lieu de l'heure
   de modification. Lors du tri explicite par heure (--sort=time ou -t) ou lors
