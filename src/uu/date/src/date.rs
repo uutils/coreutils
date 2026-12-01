@@ -1635,20 +1635,6 @@ fn try_parse_with_abbreviation<S: AsRef<str>>(
         parse_datetime::parse_datetime_at_date(now.clone(), format!("{date_part} EST")).ok()?;
     }
 
-    // An abbreviation can name several zones: "CST" is US Central, China and
-    // Cuba; "IST" is India, Israel and Ireland. GNU resolves it against the
-    // current zone before consulting its own table, so "CST" is +0800 under
-    // `TZ=Asia/Shanghai` and "IST" is +0100 under `TZ=Europe/Dublin`. Only when
-    // the current zone does not go by that abbreviation at this instant does
-    // the table decide. `zoned` is `date_part` read in `now`'s zone, so its
-    // timestamp is the instant to ask about.
-    let local = now.time_zone();
-    let tz = if local.to_offset_info(zoned.timestamp()).abbreviation() == last_word {
-        local.clone()
-    } else {
-        tz
-    };
-
     let zoned = zoned.datetime().to_zoned_datetime(tz).ok()?;
 
     // The trailing abbreviation only describes the *input* timezone. For display,
@@ -2135,20 +2121,6 @@ fn parse_local_datetime(input: &str) -> Option<jiff::civil::DateTime> {
     jiff::civil::DateTime::new(year, month, day, hour, minute, second, nanosecond).ok()
 }
 
-fn input_timezone(input: &str, now: &ZonedDateTime) -> TimeZone {
-    let trimmed = input.trim_start();
-    if let Some(rest) = trimmed.strip_prefix("TZ=\"")
-        && let Some(end) = rest.find('"')
-    {
-        let name = &rest[..end];
-        TimeZone::get(name)
-            .or_else(|_| TimeZone::posix(name))
-            .unwrap_or_else(|_| now.time_zone().clone())
-    } else {
-        now.time_zone().clone()
-    }
-}
-
 fn has_explicit_numeric_timezone(input: &str) -> bool {
     input.split_whitespace().any(|token| {
         if is_numeric_timezone(token) {
@@ -2180,7 +2152,7 @@ fn is_nonexistent_local_time(input: &str, normalized: &str, now: &ZonedDateTime)
         return false;
     };
     matches!(
-        input_timezone(input, now)
+        uucore::time::input_timezone(input, now.time_zone())
             .to_ambiguous_zoned_datetime(local)
             .offset(),
         AmbiguousOffset::Gap { .. }
@@ -2200,12 +2172,7 @@ fn parse_date<S: AsRef<str>>(
 
     // Normalize parser-specific compatibility forms before parsing.
     let normalized = normalize_parse_input(input_str);
-    let local_tz_rewritten =
-        uucore::time::rewrite_local_tz_abbreviation(normalized.as_ref(), now, |probe| {
-            parse_datetime::parse_datetime_at_date(now.clone(), probe)
-                .ok()
-                .and_then(ParsedDateTime::into_zoned)
-        });
+    let local_tz_rewritten = uucore::time::rewrite_local_tz_abbreviation(normalized.as_ref(), now);
     let has_local_tz_abbrev = local_tz_rewritten.is_some();
     let parse_input = local_tz_rewritten.as_deref().unwrap_or(normalized.as_ref());
 
