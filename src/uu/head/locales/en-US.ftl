@@ -26,6 +26,7 @@ head-error-invalid-lines = invalid number of lines: {$err}
 head-error-bad-argument-format = bad argument format: {$arg}
 head-error-writing-stdout = error writing 'standard output': {$err}
 head-error-cannot-open = cannot open {$name} for reading
+head-error-cannot-fstat = cannot fstat { $name }: { $err }
 
 # Output headers
 head-name-stdin = standard input
