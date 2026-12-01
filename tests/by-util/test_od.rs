@@ -1774,14 +1774,16 @@ fn test_octal_alias() {
 
 #[test]
 fn test_width_line_spans_read_buffer_boundary() {
+    use std::fmt::Write;
+
     // With -w20, the line at offset 0x1ff4 crosses the 8 KiB read buffer
     // boundary at 0x2000. It must still be printed as one line (#17024).
     let input = vec![0u8; 8200];
     let zeros = " 00".repeat(20);
-    let mut expected: String = (0..8200)
-        .step_by(20)
-        .map(|offset| format!("{offset:06x}{zeros}\n"))
-        .collect();
+    let mut expected = String::new();
+    for offset in (0..8200).step_by(20) {
+        writeln!(expected, "{offset:06x}{zeros}").unwrap();
+    }
     expected.push_str("002008\n");
 
     new_ucmd!()
