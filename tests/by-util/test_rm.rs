@@ -678,7 +678,7 @@ fn test_french_file_prompts() {
                 .pipe_in(answer)
                 .succeeds()
                 .no_stdout()
-                .stderr_is(format!("rm: supprimer {description} '{file}' ? (y/N) "));
+                .stderr_is(format!("rm: supprimer {description} '{file}' ? "));
 
             assert_eq!(at.file_exists(file), !removed);
         }
@@ -707,7 +707,7 @@ fn test_french_interactive_once_prompts() {
                 .pipe_in(answer)
                 .succeeds()
                 .no_stdout()
-                .stderr_is(format!("rm: supprimer {description} ? (y/N) "));
+                .stderr_is(format!("rm: supprimer {description} ? "));
 
             for file in &files {
                 assert_eq!(at.file_exists(file), !removed);
@@ -730,9 +730,9 @@ fn test_french_recursive_directory_prompts() {
         .succeeds()
         .no_stdout()
         .stderr_is(format!(
-            "rm: descendre dans le répertoire 'dir' ? (y/N) \
-             rm: supprimer le fichier ordinaire vide '{}' ? (y/N) \
-             rm: supprimer le répertoire 'dir' ? (y/N) ",
+            "rm: descendre dans le répertoire 'dir' ? \
+             rm: supprimer le fichier ordinaire vide '{}' ? \
+             rm: supprimer le répertoire 'dir' ? ",
             file_path.display(),
         ));
 
@@ -757,13 +757,13 @@ fn test_french_write_protected_file_prompts(
     at.set_mode(&file, 0o444);
 
     let answer = if approve { "y\n" } else { "n\n" };
-    let prompt = format!("rm: supprimer {description} '{}' ? (y/N) ", file.display());
+    let prompt = format!("rm: supprimer {description} '{}' ? ", file.display());
     let expected = if recursive {
         ucmd.args(&["-ri", "dir"])
             .pipe_in(format!("y\n{answer}n\n"));
         format!(
-            "rm: descendre dans le répertoire 'dir' ? (y/N) \
-             {prompt}rm: supprimer le répertoire 'dir' ? (y/N) "
+            "rm: descendre dans le répertoire 'dir' ? \
+             {prompt}rm: supprimer le répertoire 'dir' ? "
         )
     } else {
         ucmd.arg("-i").arg(&file).pipe_in(answer);
@@ -789,16 +789,13 @@ fn test_french_symbolic_link_prompts(
     at.symlink_file("target", &link);
 
     let answer = if approve { "y\n" } else { "n\n" };
-    let prompt = format!(
-        "rm: supprimer le lien symbolique '{}' ? (y/N) ",
-        link.display()
-    );
+    let prompt = format!("rm: supprimer le lien symbolique '{}' ? ", link.display());
     let expected = if recursive {
         ucmd.args(&["-ri", "dir"])
             .pipe_in(format!("y\n{answer}n\n"));
         format!(
-            "rm: descendre dans le répertoire 'dir' ? (y/N) \
-             {prompt}rm: supprimer le répertoire 'dir' ? (y/N) "
+            "rm: descendre dans le répertoire 'dir' ? \
+             {prompt}rm: supprimer le répertoire 'dir' ? "
         )
     } else {
         ucmd.arg("-i").arg(&link).pipe_in(answer);
@@ -828,15 +825,15 @@ fn test_french_write_protected_directory_prompts(
 
     let answer = if approve { "y\n" } else { "n\n" };
     let prompt = format!(
-        "rm: supprimer le répertoire protégé en écriture '{}' ? (y/N) ",
+        "rm: supprimer le répertoire protégé en écriture '{}' ? ",
         dir.display()
     );
     let expected = if recursive {
         ucmd.args(&["-ri", "parent"])
             .pipe_in(format!("y\n{answer}n\n"));
         format!(
-            "rm: descendre dans le répertoire 'parent' ? (y/N) \
-             {prompt}rm: supprimer le répertoire 'parent' ? (y/N) "
+            "rm: descendre dans le répertoire 'parent' ? \
+             {prompt}rm: supprimer le répertoire 'parent' ? "
         )
     } else {
         ucmd.arg("-di").arg(&dir).pipe_in(answer);
@@ -866,7 +863,7 @@ fn test_french_inaccessible_directory_prompts(#[values(false, true)] approve: bo
         .pipe_in(if approve { "y\n" } else { "n\n" })
         .succeeds()
         .no_stdout()
-        .stderr_is("rm: tenter de supprimer le répertoire inaccessible 'dir' ? (y/N) ");
+        .stderr_is("rm: tenter de supprimer le répertoire inaccessible 'dir' ? ");
     assert_eq!(at.dir_exists("dir"), !approve);
     if !approve {
         at.set_mode("dir", 0o755);
