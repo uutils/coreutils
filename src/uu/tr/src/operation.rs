@@ -358,7 +358,7 @@ impl Sequence {
     ) -> Result<(Vec<u8>, Vec<u8>), SequenceError> {
         let is_char_star = |s: &&Self| -> bool { matches!(s, Self::CharStar(_)) };
 
-        // Parse set2 before validating set1, so its warnings and syntax errors come first (as in GNU).
+        // Parse both sets before semantic validation to match GNU's diagnostic order.
         let set1 = Self::parse_set(set1_str).map_err(|(error, span)| SequenceError {
             error,
             set: 1,

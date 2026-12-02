@@ -1337,36 +1337,21 @@ fn test_trailing_backslash() {
         .stdout_is("abc");
 }
 
-#[test]
-fn test_trailing_backslash_warning_in_set2() {
+#[rstest]
+#[case::set2(&["X", r"\"], "X", 1)]
+#[case::both_sets(&[r"\", r"\"], "\\", 2)]
+#[case::escaped_set2(&[".", r"\\"], ".", 0)]
+fn test_trailing_backslash_warnings(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] warnings: usize,
+) {
+    let warning = "tr: warning: an unescaped backslash at end of string is not portable\n";
     new_ucmd!()
-        .args(&["X", r"\"])
-        .pipe_in("X")
+        .args(args)
+        .pipe_in(input)
         .succeeds()
-        .stderr_is("tr: warning: an unescaped backslash at end of string is not portable\n")
-        .stdout_is("\\");
-}
-
-#[test]
-fn test_trailing_backslash_warning_in_both_sets() {
-    new_ucmd!()
-        .args(&[r"\", r"\"])
-        .pipe_in("\\")
-        .succeeds()
-        .stderr_is(concat!(
-            "tr: warning: an unescaped backslash at end of string is not portable\n",
-            "tr: warning: an unescaped backslash at end of string is not portable\n",
-        ))
-        .stdout_is("\\");
-}
-
-#[test]
-fn test_escaped_trailing_backslash_in_set2_does_not_warn() {
-    new_ucmd!()
-        .args(&[".", r"\\"])
-        .pipe_in(".")
-        .succeeds()
-        .no_stderr()
+        .stderr_is(warning.repeat(warnings))
         .stdout_is("\\");
 }
 
