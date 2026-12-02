@@ -26,8 +26,8 @@ thiserror = { workspace = true }
 uucore = { workspace = true, features = ["parser-size"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
 libstdbuf = { package = "uu_stdbuf_libstdbuf", version = "0.13.0", path = "src/libstdbuf" }
+rustix = { workspace = true, features = ["process"] }
 
 # "feat_external_libstdbuf": use an external libstdbuf.so for stdbuf instead of embedding it into
 # the stdbuf binary.
