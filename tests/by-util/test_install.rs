@@ -2186,17 +2186,17 @@ fn test_install_symlink_same_file() {
 }
 
 #[rstest]
-#[case::plain(&["file", "dir/link"])]
-#[case::compare(&["-C", "file", "dir/link"])]
-#[case::create_leading(&["-D", "file", "dir/link"])]
-#[case::no_target_dir(&["-T", "file", "dir/link"])]
-#[case::chain(&["file", "dir/chain"])]
-#[case::into_dir(&["file", "dir"])]
-#[case::target_dir(&["-t", "dir", "file"])]
-#[case::other_link(&["other", "dir/link"])]
-#[case::other_link_create_leading(&["-D", "other", "dir/link"])]
-#[case::source_link_in_dir(&["dir/link", "other"])]
-fn test_install_replaces_symlink_to_source(#[case] args: &[&str]) {
+#[case::plain(&["file", "dir/link"], "dir/link")]
+#[case::compare(&["-C", "file", "dir/link"], "dir/link")]
+#[case::create_leading(&["-D", "file", "dir/link"], "dir/link")]
+#[case::no_target_dir(&["-T", "file", "dir/link"], "dir/link")]
+#[case::chain(&["file", "dir/chain"], "dir/chain")]
+#[case::into_dir(&["file", "dir"], "dir/file")]
+#[case::target_dir(&["-t", "dir", "file"], "dir/file")]
+#[case::other_link(&["other", "dir/link"], "dir/link")]
+#[case::other_link_create_leading(&["-D", "other", "dir/link"], "dir/link")]
+#[case::source_link_in_dir(&["dir/link", "other"], "other")]
+fn test_install_replaces_symlink_to_source(#[case] args: &[&str], #[case] dest: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("file", "content");
     at.relative_symlink_file("file", "other");
@@ -2204,12 +2204,6 @@ fn test_install_replaces_symlink_to_source(#[case] args: &[&str]) {
     at.relative_symlink_file("../file", "dir/link");
     at.relative_symlink_file("link", "dir/chain");
     at.relative_symlink_file("../file", "dir/file");
-    let dest = match args {
-        [.., "dir/chain"] => "dir/chain",
-        [.., "dir"] | ["-t", ..] => "dir/file",
-        [.., "other"] => "other",
-        _ => "dir/link",
-    };
 
     ucmd.args(args).succeeds().no_output();
 
