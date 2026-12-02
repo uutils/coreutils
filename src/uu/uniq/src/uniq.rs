@@ -426,27 +426,12 @@ fn filter_args(
             *after_double_dash = true;
             return Some(OsString::from(slice));
         }
-        // A later -f or -s overrides an earlier -N or +N, also when clustered
-        // as in `-uf2` or spelled as a long option.
-        if !*preceding_long_opt_req_value && !*preceding_short_opt_req_value {
-            let opt = match slice.strip_prefix("--") {
-                Some(long) => {
-                    let name = long.split_once('=').map_or(long, |(name, _)| name);
-                    [(options::SKIP_FIELDS, 'f'), (options::SKIP_CHARS, 's')]
-                        .into_iter()
-                        .find(|(full, _)| name.len() > "skip-".len() && full.starts_with(name))
-                        .map(|(_, short)| short)
-                }
-                None => slice
-                    .strip_prefix('-')
-                    .and_then(|opts| opts.chars().find(|c| matches!(c, 'f' | 's' | 'w'))),
-            };
-            match opt {
-                Some('f') => *skip_fields_old = None,
-                Some('s') => *skip_chars_old = None,
-                _ => {}
-            }
-        }
+        handle_skip_override(
+            slice,
+            skip_fields_old,
+            skip_chars_old,
+            *preceding_long_opt_req_value || *preceding_short_opt_req_value,
+        );
         if should_extract_obs_skip_fields(
             slice,
             *preceding_long_opt_req_value,
@@ -480,6 +465,37 @@ fn filter_args(
         filter = Some(os_slice);
     }
     filter
+}
+
+/// Helper function to [`filter_args`]
+/// A later -f or -s overrides an earlier -N or +N, also when clustered
+/// as in `-uf2` or spelled as a long option.
+fn handle_skip_override(
+    slice: &str,
+    skip_fields_old: &mut Option<String>,
+    skip_chars_old: &mut Option<String>,
+    is_option_value: bool,
+) {
+    if is_option_value {
+        return;
+    }
+    let opt = match slice.strip_prefix("--") {
+        Some(long) => {
+            let name = long.split_once('=').map_or(long, |(name, _)| name);
+            [(options::SKIP_FIELDS, 'f'), (options::SKIP_CHARS, 's')]
+                .into_iter()
+                .find(|(full, _)| name.len() > "skip-".len() && full.starts_with(name))
+                .map(|(_, short)| short)
+        }
+        None => slice
+            .strip_prefix('-')
+            .and_then(|opts| opts.chars().find(|c| matches!(c, 'f' | 's' | 'w'))),
+    };
+    match opt {
+        Some('f') => *skip_fields_old = None,
+        Some('s') => *skip_chars_old = None,
+        _ => {}
+    }
 }
 
 /// Helper function to [`filter_args`]
