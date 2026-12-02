@@ -1415,13 +1415,22 @@ fn test_warning_write_failures() {
     }
 }
 
-#[test]
-fn test_multibyte_octal_sequence() {
+#[rstest]
+#[case::english(
+    "en_US.UTF-8",
+    "tr: warning: the ambiguous octal escape \\501 is being interpreted as the 2-byte sequence \\050, 1\n"
+)]
+#[case::french(
+    "fr_FR.UTF-8",
+    "tr: avertissement : l'échappement octal ambigu \\501 est en cours d'interprétation comme la séquence de 2 octets \\050, 1\n"
+)]
+fn test_multibyte_octal_sequence(#[case] lang: &str, #[case] expected_stderr: &str) {
     new_ucmd!()
         .args(&["-d", r"\501"])
+        .env("LANG", lang)
         .pipe_in("(1Ł)")
         .succeeds()
-        .stderr_is("tr: warning: the ambiguous octal escape \\501 is being interpreted as the 2-byte sequence \\050, 1\n")
+        .stderr_is(expected_stderr)
         .stdout_is("Ł)");
 }
 
