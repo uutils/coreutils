@@ -1108,6 +1108,21 @@ fn test_unit_separator() {
 }
 
 #[test]
+fn test_unit_separator_does_not_shift_fields() {
+    // "R" is a valid suffix, but it is a field of its own, not the unit of "42"
+    new_ucmd!()
+        .args(&[
+            "--field=3",
+            "--from-unit=1024",
+            "--to=iec-i",
+            "--unit-separator= ",
+        ])
+        .pipe_in("41 S 8192 2048\n42 R 8192 2048\n")
+        .succeeds()
+        .stdout_only("41 S 8.0 Mi 2048\n42 R 8.0 Mi 2048\n");
+}
+
+#[test]
 fn test_debug_warnings() {
     new_ucmd!()
         .args(&["--debug", "4096"])
