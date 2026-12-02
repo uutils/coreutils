@@ -107,7 +107,8 @@ impl From<ParseIntError> for SystemError {
 #[cfg(target_os = "linux")]
 fn total_physical_memory() -> Result<u128, SystemError> {
     let info = Meminfo::current().map_err(|_| SystemError::IOError)?;
-    Ok((info.mem_total as u128).saturating_mul(1024))
+    // procfs already converts the values of `/proc/meminfo` to bytes.
+    Ok(info.mem_total as u128)
 }
 
 /// Return the number of bytes of memory that appear to be currently available.
@@ -115,19 +116,18 @@ fn total_physical_memory() -> Result<u128, SystemError> {
 pub fn available_memory_bytes() -> Option<u128> {
     let info = Meminfo::current().ok()?;
 
-    if let Some(available_kib) = info.mem_available {
-        let available_bytes = (available_kib as u128).saturating_mul(1024);
-        if available_bytes > 0 {
-            return Some(available_bytes);
+    if let Some(available) = info.mem_available {
+        if available > 0 {
+            return Some(available as u128);
         }
     }
 
-    let fallback_kib = (info.mem_free as u128)
+    let fallback_bytes = (info.mem_free as u128)
         .saturating_add(info.buffers as u128)
         .saturating_add(info.cached as u128);
 
-    if fallback_kib > 0 {
-        Some(fallback_kib.saturating_mul(1024))
+    if fallback_bytes > 0 {
+        Some(fallback_bytes)
     } else {
         total_physical_memory().ok()
     }
@@ -145,6 +145,14 @@ pub fn available_memory_bytes() -> Option<u128> {
 #[cfg(not(target_os = "linux"))]
 fn total_physical_memory() -> Result<u128, SystemError> {
     Err(SystemError::NotFound)
+}
+
+/// Compute `percent` percent of `total`, or `None` on overflow.
+///
+/// The multiplication must come before the division, otherwise any
+/// percentage below 100 would be truncated to 0.
+fn percent_of(percent: u128, total: u128) -> Option<u128> {
+    percent.checked_mul(total).map(|product| product / 100)
 }
 
 /// Parser for sizes in SI or IEC units (multiples of 1000 or 1024 bytes).
@@ -314,9 +322,9 @@ impl<'parser> Parser<'parser> {
         if unit == "%" {
             let number: u128 = Self::parse_number(&numeric_string, 10, size)?;
             return match total_physical_memory() {
-                Ok(total) => (number / 100)
-                    .checked_mul(total)
-                    .ok_or_else(|| ParseSizeError::size_too_big(size)),
+                Ok(total) => {
+                    percent_of(number, total).ok_or_else(|| ParseSizeError::size_too_big(size))
+                }
                 Err(_) => Err(ParseSizeError::PhysicalMem(size.to_string())),
             };
         }
@@ -996,11 +1004,25 @@ mod tests {
     fn parse_percent() {
         assert!(parse_size_u64("0%").is_ok());
         assert!(parse_size_u64("50%").is_ok());
+        let half = parse_size_u64("50%").unwrap();
+        let all = parse_size_u64("100%").unwrap();
+        assert!(half > 0);
+        assert_eq!(half, all / 2);
         assert!(parse_size_u64("100%").is_ok());
         assert!(parse_size_u64("100000%").is_ok());
         assert!(parse_size_u64("-1%").is_err());
         assert!(parse_size_u64("1.0%").is_err());
         assert!(parse_size_u64("0x1%").is_err());
+    }
+
+    #[test]
+    fn percent_of_scales_total() {
+        assert_eq!(percent_of(0, 1000), Some(0));
+        assert_eq!(percent_of(50, 1000), Some(500));
+        assert_eq!(percent_of(10, 1 << 30), Some((1 << 30) / 10));
+        assert_eq!(percent_of(100, 1000), Some(1000));
+        assert_eq!(percent_of(200, 1000), Some(2000));
+        assert_eq!(percent_of(u128::MAX, 2), None);
     }
 
     #[test]
