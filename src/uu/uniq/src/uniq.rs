@@ -426,6 +426,27 @@ fn filter_args(
             *after_double_dash = true;
             return Some(OsString::from(slice));
         }
+        // A later -f or -s overrides an earlier -N or +N, also when clustered
+        // as in `-uf2` or spelled as a long option.
+        if !*preceding_long_opt_req_value && !*preceding_short_opt_req_value {
+            let opt = match slice.strip_prefix("--") {
+                Some(long) => {
+                    let name = long.split_once('=').map_or(long, |(name, _)| name);
+                    [(options::SKIP_FIELDS, 'f'), (options::SKIP_CHARS, 's')]
+                        .into_iter()
+                        .find(|(full, _)| name.len() > "skip-".len() && full.starts_with(name))
+                        .map(|(_, short)| short)
+                }
+                None => slice
+                    .strip_prefix('-')
+                    .and_then(|opts| opts.chars().find(|c| matches!(c, 'f' | 's' | 'w'))),
+            };
+            match opt {
+                Some('f') => *skip_fields_old = None,
+                Some('s') => *skip_chars_old = None,
+                _ => {}
+            }
+        }
         if should_extract_obs_skip_fields(
             slice,
             *preceding_long_opt_req_value,
@@ -445,17 +466,6 @@ fn filter_args(
             // either not a short option
             // or a short option that cannot have obsolete lines value in it
             filter = Some(OsString::from(slice));
-            // Check and reset to None obsolete values extracted so far
-            // if corresponding new/documented options are encountered next.
-            // NOTE: For skip fields - occurrences of corresponding new/documented options
-            // inside combined short options ike '-u20s4' or '-D1w3', etc
-            // are also covered in `handle_extract_obs_skip_fields()` function
-            if slice.starts_with("-f") {
-                *skip_fields_old = None;
-            }
-            if slice.starts_with("-s") {
-                *skip_chars_old = None;
-            }
         }
         handle_preceding_options(
             slice,
@@ -708,8 +718,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         all_repeated: all_repeated || matches.contains_id(options::GROUP),
         delimiters: get_delimiter(&matches),
         show_counts: matches.get_flag(options::COUNT),
-        skip_fields: skip_fields_modern.or(skip_fields_old),
-        slice_start: skip_chars_modern.or(skip_chars_old),
+        // -N and +N are only kept when no -f or -s follows them
+        skip_fields: skip_fields_old.or(skip_fields_modern),
+        slice_start: skip_chars_old.or(skip_chars_modern),
         slice_stop: opt_parsed(options::CHECK_CHARS, &matches)?,
         ignore_case: matches.get_flag(options::IGNORE_CASE),
         zero_terminated: matches.get_flag(options::ZERO_TERMINATED),
