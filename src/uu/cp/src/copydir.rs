@@ -507,13 +507,20 @@ pub(crate) fn copy_directory(
                     let is_dir_for_permissions =
                         entry_is_dir_no_follow || (options.dereference && direntry_path.is_dir());
                     if is_dir_for_permissions {
-                        // For --link mode, copy attributes immediately to avoid O(n) memory
+                        // For --link mode, copy attributes immediately to avoid O(n) memory.
+                        // Pass `created` when `--no-preserve=mode` is set so directories created
+                        // with restricted permissions (e.g. 0700 for ownership preservation)
+                        // get their default umask-filtered mode restored.
                         if options.copy_mode == CopyMode::Link {
                             copy_attributes(
                                 &entry.source_absolute,
                                 &entry.local_to_target,
                                 &options.attributes,
-                                false,
+                                created
+                                    && matches!(
+                                        options.attributes.mode,
+                                        crate::Preserve::No { explicit: true }
+                                    ),
                                 options.set_selinux_context,
                             )?;
                             continue;
