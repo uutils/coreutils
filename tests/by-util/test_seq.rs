@@ -994,6 +994,29 @@ fn test_invalid_format() {
 }
 
 #[test]
+fn test_format_length_modifier() {
+    // GNU seq takes `L` in front of the conversion and no other length
+    // modifier.
+    new_ucmd!()
+        .args(&["-f", "%Lg", "1", "2"])
+        .succeeds()
+        .stdout_only("1\n2\n");
+    new_ucmd!()
+        .args(&["-f", "%.2Lf", "1"])
+        .succeeds()
+        .stdout_only("1.00\n");
+    for format in [
+        "%lg", "%llf", "%hg", "%hhe", "%jg", "%zg", "%tg", "%LLg", "%hLg",
+    ] {
+        new_ucmd!()
+            .args(&["-f", format, "1"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains("wrong % directive type was given");
+    }
+}
+
+#[test]
 fn test_parse_scientific_zero() {
     new_ucmd!()
         .args(&["0e15", "1"])
