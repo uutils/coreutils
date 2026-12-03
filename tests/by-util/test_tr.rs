@@ -1409,7 +1409,12 @@ fn test_warning_write_failures() {
         new_ucmd!()
             .args(&args)
             .pipe_in(input)
-            .set_stderr(std::fs::File::create("/dev/full").unwrap())
+            .set_stderr(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
             .fails_with_code(1)
             .stdout_is(expected_stdout);
     }
