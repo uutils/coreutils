@@ -29,9 +29,7 @@ nl-help-number-width = use NUMBER columns for line numbers
 
 # Error messages
 nl-error-invalid-arguments = Invalid arguments supplied.
-nl-error-could-not-read-line = could not read line
 nl-error-could-not-write = could not write output
 nl-error-line-number-overflow = line number overflow
 nl-error-invalid-regex = invalid regular expression
 nl-error-invalid-numbering-style = invalid numbering style: '{ $style }'
-nl-error-is-directory = { $path }: Is a directory

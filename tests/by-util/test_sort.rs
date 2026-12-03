@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) ints (linux) NOFILE dfgi abmon avril naab
+// spell-checker:ignore (words) ints (linux) NOFILE dfgi abmon avril naab Xena
 
 #![allow(clippy::cast_possible_wrap)]
 
@@ -121,6 +121,19 @@ fn test_buffer_size_trailing_whitespace_is_rejected() {
     }
 }
 
+#[rstest]
+#[case::plain("--buffer-size=+5")]
+#[case::unit("-S+1M")]
+#[case::abbreviated("--buf=+5b")]
+#[case::leading_blank("--buffer-size= +5K")]
+fn test_buffer_size_leading_plus(#[case] arg: &str) {
+    new_ucmd!()
+        .arg(arg)
+        .pipe_in("b\na\n")
+        .succeeds()
+        .stdout_only("a\nb\n");
+}
+
 #[test]
 fn test_invalid_buffer_size() {
     new_ucmd!()
@@ -128,6 +141,16 @@ fn test_invalid_buffer_size() {
         .arg("asd")
         .fails_with_code(2)
         .stderr_only("sort: invalid --buffer-size argument 'asd'\n");
+
+    new_ucmd!()
+        .arg("--buffer-size=+K")
+        .fails_with_code(2)
+        .stderr_only("sort: invalid --buffer-size argument '+K'\n");
+
+    new_ucmd!()
+        .arg("--buffer-size=++5")
+        .fails_with_code(2)
+        .stderr_only("sort: invalid --buffer-size argument '++5'\n");
 
     new_ucmd!()
         .arg("-S")
@@ -638,12 +661,56 @@ fn test_random_source_is_not_read_without_random_sort() {
 
 #[test]
 fn test_random_ignore_case() {
+    use uutests::util_name;
+
     let input = "ABC\nABc\nAbC\nAbc\naBC\naBc\nabC\nabc\n";
     new_ucmd!()
         .args(&["-fR"])
         .pipe_in(input)
         .succeeds()
         .stdout_is(input);
+
+    // Keys equal under -f must also hash equal, or a second key can split
+    // them and -u keeps both.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write_bytes("source", &[0; 16]);
+    ts.ucmd()
+        .args(&["-Rfu", "-k1,1", "--random-source=source"])
+        .pipe_in("Alice ticket-1\nalice ticket-2\nXena ticket-3\n")
+        .succeeds()
+        .stdout_str_check(|out| out.lines().count() == 2);
+}
+
+#[test]
+fn test_random_dictionary_order_unique() {
+    use uutests::util_name;
+
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write_bytes("source", &[0; 16]);
+    ts.ucmd()
+        .args(&["-Rdu", "--random-source=source"])
+        .pipe_in("Alice\nalice\nXena\n a\na\nb.\nb\n")
+        .succeeds()
+        .stdout_str_check(|out| out.lines().count() == 6);
+}
+
+#[test]
+fn test_random_unique_keys_of_different_lengths() {
+    use uutests::util_name;
+
+    // Keys that only differ in length must not hash equal, or -u drops one.
+    // The noise byte is one each option ignores.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write_bytes("source", &[0; 16]);
+    let keys = ["a", "aa", "aaa", "aaaa", "ab", "abb", "XZ", "XZZ"];
+    for (option, noise) in [("-Rfu", ""), ("-Rdu", "."), ("-Riu", "\x01")] {
+        let input = keys.join(&format!("{noise}\n")) + noise + "\n";
+        ts.ucmd()
+            .args(&[option, "--random-source=source"])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_str_check(|out| out.lines().count() == keys.len());
+    }
 }
 
 #[test]
@@ -1158,6 +1225,40 @@ fn test_keys_invalid_number_formats() {
         .args(&["-k", "1.1,-k0"])
         .fails_with_code(2)
         .stderr_only("sort: invalid number after ',': invalid count at start of '-k0'\n");
+}
+
+#[rstest]
+#[case::field_plus("-k+2")]
+#[case::long_option("--key=+2")]
+#[case::end_and_char_plus("-k2.+1,+2.+2")]
+#[case::leading_blanks("-k\t2, 2")]
+fn test_keys_number_leading_plus_or_blank(#[case] key: &str) {
+    new_ucmd!()
+        .arg(key)
+        .pipe_in("b 2 z\na 3 y\nc 1 x\n")
+        .succeeds()
+        .stdout_only("c 1 x\nb 2 z\na 3 y\n");
+}
+
+#[rstest]
+#[case::plus_zero(
+    "-k+0",
+    "sort: field number is zero: invalid field specification '+0'\n"
+)]
+#[case::plus_blank(
+    "-k+ 2",
+    "sort: invalid number at field start: invalid count at start of '+ 2'\n"
+)]
+#[case::double_plus(
+    "-k++2",
+    "sort: invalid number at field start: invalid count at start of '++2'\n"
+)]
+#[case::plus_only(
+    "-k2.+",
+    "sort: invalid number after '.': invalid count at start of '+'\n"
+)]
+fn test_keys_number_bad_plus(#[case] key: &str, #[case] error: &str) {
+    new_ucmd!().arg(key).fails_with_code(2).stderr_only(error);
 }
 
 #[test]
@@ -4090,6 +4191,56 @@ fn test_consistent_sorting_with_i18n_collate() {
         .arg("fix_i18n_collate_inconsistency_2.txt")
         .succeeds()
         .stdout_is(expected_output);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_unique_key_keeps_keys_the_collator_cannot_tell_apart() {
+    // The collator gives U+200B no weight, so these keys compare `Equal`
+    // there, but they are different strings and `-u` must keep both.
+    let locale = "en_US.UTF-8";
+    if !is_locale_available(locale) {
+        return;
+    }
+    let out = new_ucmd!()
+        .env("LC_ALL", locale)
+        .args(&["-u", "-k1,1"])
+        .pipe_in("ab x\na\u{200b}b y\n")
+        .succeeds()
+        .stdout_move_str();
+    // GNU orders the tie like a full sort does: by reversed bytes.
+    assert_eq!(out, "a\u{200b}b y\nab x\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_merge_breaks_collator_ties_like_a_full_sort() {
+    // The collator gives U+200B and `_` no weight, so these pairs tie there. A
+    // full sort orders such a tie by reversed bytes, and `-m` must do the same
+    // rather than fall back to the file order or to forward bytes.
+    let locale = "en_US.UTF-8";
+    if !is_locale_available(locale) {
+        return;
+    }
+    for (first, second, expected) in [
+        ("ab", "a\u{200b}b", "a\u{200b}b\nab\n"),
+        ("01", "0_1", "0_1\n01\n"),
+    ] {
+        let ts = TestScenario::new("sort");
+        ts.fixtures.write("a.txt", &format!("{first}\n"));
+        ts.fixtures.write("b.txt", &format!("{second}\n"));
+
+        ts.ucmd()
+            .env("LC_ALL", locale)
+            .args(&["a.txt", "b.txt"])
+            .succeeds()
+            .stdout_is(expected);
+        ts.ucmd()
+            .env("LC_ALL", locale)
+            .args(&["-m", "a.txt", "b.txt"])
+            .succeeds()
+            .stdout_is(expected);
+    }
 }
 
 #[test]

@@ -19,7 +19,7 @@ use std::{
     char,
     error::Error,
     fmt::{Debug, Display},
-    io::{BufRead, Write},
+    io::Write,
     ops::Range,
 };
 use uucore::error::{FromIo, UError, UResult};
@@ -422,10 +422,16 @@ impl Sequence {
 
         // For every upper/lower in set2, there must be an upper/lower in set1 at the same position. The position is calculated by expanding everything before the upper/lower in both sets
         // This only applies when translating. With `-d -s`, set2 is only the set to squeeze.
-        if translating {
+        // With -c, set1 positions are those of the complement, so there is nothing to match.
+        if translating && !complement_flag {
             for (set2_pos, set2_item) in set2.iter().enumerate() {
                 if matches!(set2_item, Self::Class(_)) {
                     let set2_part_solved_len = Self::expanded_len_of(&set2[..set2_pos]);
+                    // Like GNU, a class that starts past the end of set1 is never
+                    // used, so it needs no partner there.
+                    if set2_part_solved_len > set1_len {
+                        continue;
+                    }
 
                     let mut class_matches = false;
                     for (set1_pos, set1_item) in set1.iter().enumerate() {
@@ -455,20 +461,6 @@ impl Sequence {
         let set2_uniques = Self::unique_chars(&set2_runs);
 
         let set1_has_class = set1.iter().any(|x| matches!(x, Self::Class(_)));
-        // If the complement flag is used in translate mode, only one unique
-        // character may appear in set2. Validate this with the set of uniques
-        // in set2 that we just generated.
-        // Also, set2 must not overgrow set1, otherwise the mapping can't be 1:1.
-        if set1_has_class
-            && translating
-            && complement_flag
-            && (set2_uniques.len() > 1 || set2_len > set1_len)
-        {
-            return Err(SequenceError::whole_set(
-                BadSequence::ComplementMoreThanOneUniqueInSet2,
-                2,
-            ));
-        }
 
         if set2_len < set1_len {
             if truncate_set1_flag {
@@ -499,6 +491,21 @@ impl Sequence {
                     1,
                 ));
             }
+        }
+
+        // If the complement flag is used in translate mode, only one unique
+        // character may appear in set2. Validate this with the set of uniques
+        // in set2 that we just generated.
+        // Also, set2 must not overgrow set1, otherwise the mapping can't be 1:1.
+        if set1_has_class
+            && translating
+            && complement_flag
+            && (set2_uniques.len() > 1 || set2_len > set1_len)
+        {
+            return Err(SequenceError::whole_set(
+                BadSequence::ComplementMoreThanOneUniqueInSet2,
+                2,
+            ));
         }
 
         // Line the two sets up position by position, one run at a time. A run
@@ -983,38 +990,23 @@ impl SymbolTranslator for SqueezeOperation {
     }
 }
 
-pub fn translate_input<T, R, W>(input: &mut R, output: &mut W, mut translator: T) -> UResult<()>
-where
-    T: SymbolTranslator,
-    R: BufRead,
-    W: Write,
-{
-    const BUFFER_SIZE: usize = 32768; // Large buffer for better throughput
-    let mut buf = [0; BUFFER_SIZE];
-    let mut output_buf = Vec::with_capacity(BUFFER_SIZE);
-
-    loop {
-        let length = match input.read(&mut buf[..]) {
-            Ok(0) => break, // EOF reached
-            Ok(len) => len,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.map_err_context(|| translate!("tr-error-read-error"))),
-        };
-
-        // Process the buffer and collect translated chars to output
+pub fn translate_input<T: SymbolTranslator, W: Write>(
+    output: &mut W,
+    mut translator: T,
+) -> UResult<()> {
+    let mut output_buf = Vec::with_capacity(crate::BUFFER_SIZE);
+    crate::for_each_stdin_chunk(|chunk| {
         output_buf.clear();
-        for &byte in &buf[..length] {
+        for &byte in chunk {
             if let Some(translated) = translator.translate(byte) {
                 output_buf.push(translated);
             }
         }
-
         if !output_buf.is_empty() {
             crate::simd::write_output(output, &output_buf)?;
         }
-    }
-
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Platform-specific flush operation

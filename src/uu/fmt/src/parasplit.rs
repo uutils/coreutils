@@ -137,8 +137,10 @@ fn is_fmt_whitespace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C')
 }
 
+/// Blanks between words and in the indent. `\r`, `\v` and `\f` end a word
+/// but are kept as the start of the next one.
 fn is_fmt_whitespace_byte(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C)
+    matches!(b, b' ' | b'\t' | b'\n')
 }
 
 // lines with PSKIP, lacking PREFIX, or which are entirely blank are
@@ -272,9 +274,6 @@ impl Iterator for FileLines<'_> {
         let has_newline = buf.ends_with(b"\n");
         if has_newline {
             buf.pop();
-            if buf.ends_with(b"\r") {
-                buf.pop();
-            }
         }
 
         let n = buf;
@@ -684,7 +683,7 @@ impl WordSplit<'_> {
         while idx < self.length {
             let info = decode_char_info(self.bytes, idx);
             let is_whitespace = info.is_ascii && info.ch.is_some_and(is_fmt_whitespace);
-            if is_whitespace {
+            if is_whitespace && idx > word_start {
                 break;
             }
             word_nchars += info.width;

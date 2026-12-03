@@ -364,8 +364,8 @@ pub fn uu_app() -> Command {
     .arg(
         Arg::new(options::TIME)
             .long(options::TIME)
-            .help(translate!("ls-help-show-time-field"))
-            .value_name("field")
+            .help(translate!("ls-help-time-type"))
+            .value_name("type")
             .value_parser(ShortcutValueParser::new([
                 PossibleValue::new("atime").alias("access").alias("use"),
                 PossibleValue::new("ctime").alias("status"),
@@ -942,6 +942,11 @@ impl<'a> PathData<'a> {
     }
 
     fn file_type(&self) -> Option<&FileType> {
+        // A dangling link keeps its read_dir type, but the failed lookup
+        // of its target must still be reported.
+        if self.must_dereference {
+            self.metadata();
+        }
         self.ft
             .get_or_init(|| self.metadata().map(Metadata::file_type))
             .as_ref()
@@ -1565,10 +1570,12 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             .then(a.path().cmp(b.path()))
         }),
         Sort::Extension => entries.sort_unstable_by(|a, b| {
-            a.path()
-                .extension()
-                .cmp(&b.path().extension())
-                .then(a.path().file_stem().cmp(&b.path().file_stem()))
+            // The extension runs from the last dot, so ".", ".." and dotfiles have one too.
+            let [ext_a, ext_b] = [a, b].map(|p| {
+                let name = p.display_name().as_encoded_bytes();
+                &name[name.iter().rposition(|&c| c == b'.').unwrap_or(name.len())..]
+            });
+            ext_a.cmp(ext_b).then_with(|| name_cmp(a, b))
         }),
         Sort::Width => entries.sort_unstable_by(|a, b| {
             a.display_name()
@@ -1579,7 +1586,7 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
         Sort::None => {}
     }
 
-    if config.reverse {
+    if config.reverse && config.sort != Sort::None {
         entries.reverse();
     }
 
