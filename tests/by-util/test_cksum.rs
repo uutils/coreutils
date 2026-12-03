@@ -3628,6 +3628,15 @@ mod debug_flag {
                     .stderr_contains(expected);
             }
         }
+
+        if is_x86_feature_detected!("avx") && is_x86_feature_detected!("pclmulqdq") {
+            new_ucmd!()
+                .arg("--debug")
+                .arg("lorem_ipsum.txt")
+                .env("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX")
+                .succeeds()
+                .stderr_contains("cksum: pclmul support not detected");
+        }
     }
 
     #[uutests::wasi_ignore(HostSystemStateDiffers)]
@@ -3688,6 +3697,23 @@ fn test_check_checkfile_with_io_error() {
         .fails()
         .stderr_contains("/proc/self/mem: read error")
         .no_stdout();
+}
+
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(unix)]
+fn test_check_continues_after_checkfile_read_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.touch("f");
+    at.mkdir("d");
+    at.write("sums", "d41d8cd98f00b204e9800998ecf8427e  f\n");
+
+    // A directory gives a read error. cksum still checks the list after it.
+    ucmd.args(&["-a", "md5", "--check", "d", "sums"])
+        .fails_with_code(1)
+        .stdout_is("f: OK\n")
+        .stderr_is("cksum: d: read error\n");
 }
 
 #[rstest]

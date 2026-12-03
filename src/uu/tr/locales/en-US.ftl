@@ -2,6 +2,18 @@ tr-about = Translate or delete characters
 tr-usage = tr [OPTION]... SET1 [SET2]
 tr-after-help = Translate, squeeze, and/or delete characters from standard input, writing to standard output.
 
+  In SET1 and SET2 a character stands for itself, except:
+    \NNN       the byte with octal value NNN (1 to 3 digits)
+    \\ \a \b \f \n \r \t \v  backslash and C escapes
+    a-z        the characters from a to z
+  { "  [c*N]" }      c repeated N times; N is octal if it starts with 0
+  { "  [c*]" }       in SET2, c repeated until SET2 is as long as SET1
+  { "  [:class:]" }  alnum alpha blank cntrl digit graph lower print punct
+               space upper xdigit; when translating, SET2 may only use
+               lower and upper, in the same place as in SET1
+  { "  [=c=]" }      the character c; not in SET2 when translating
+  A shorter SET2 is padded with its last character; -t cuts SET1 instead.
+
 # Help messages
 tr-help-complement = use the complement of SET1
 tr-help-delete = delete characters in SET1, do not translate

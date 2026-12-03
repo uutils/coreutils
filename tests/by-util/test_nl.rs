@@ -922,6 +922,39 @@ fn test_empty_section_delimiter(#[case] args: &[&str], #[case] expected: &str) {
         .stdout_is(expected);
 }
 
+#[cfg(unix)]
+#[test]
+fn test_write_only_stdin_between_files() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("before", "one\n");
+    at.write("after", "two\n");
+    let error = if cfg!(wasip2_runner) {
+        "I/O error"
+    } else {
+        "Bad file descriptor"
+    };
+    ucmd.args(&["-w1", "before", "-", "after"])
+        .set_stdin(std::fs::File::create(at.plus("write-only")).unwrap())
+        .fails_with_code(1)
+        .stdout_is("1\tone\n2\ttwo\n")
+        .stderr_is(format!("nl: -: {error}\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_search_only_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("blocked");
+    at.set_mode("blocked", 0o111);
+    // Root can still open the directory, so the permission-denied assertion is skipped.
+    if std::fs::File::open(at.plus("blocked")).is_err() {
+        ucmd.arg("blocked")
+            .fails_with_code(1)
+            .stderr_only("nl: blocked: Permission denied\n");
+    }
+    at.set_mode("blocked", 0o755);
+}
+
 #[test]
 fn test_directory_as_input() {
     let (at, mut ucmd) = at_and_ucmd!();

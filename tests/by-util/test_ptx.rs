@@ -237,6 +237,17 @@ fn test_format() {
         .stdout_only("\\xx {}{}{a}{}{}\n");
 }
 
+#[rstest]
+#[case::roff("--format=r", ".xx \"\" \"\" \"a\" \"\"\n")]
+#[case::tex("--format=te", "\\xx {}{}{a}{}{}\n")]
+fn test_format_abbreviation(#[case] arg: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-G", arg])
+        .pipe_in("a")
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn test_failed_write_is_reported() {

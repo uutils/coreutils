@@ -1024,9 +1024,18 @@ fn process_checksum_file(
     let mut last_algo = Some(AlgoKind::Crc.to_uppercase().to_string());
 
     for (i, line_res) in read_os_string_lines(reader).enumerate() {
-        let line = line_res.map_err(|_| {
-            USimpleError::new(1, format!("{}: read error", filename_input.maybe_quote()))
-        })?;
+        let Ok(line) = line_res else {
+            // A read error ends this list. Report it and go on to the next list.
+            show!(USimpleError::new(
+                1,
+                format!(
+                    "{}: {}",
+                    filename_input.maybe_quote(),
+                    translate!("common-read-error")
+                )
+            ));
+            return Err(FileCheckError::Failed);
+        };
 
         let line_result = process_checksum_line(
             &line,

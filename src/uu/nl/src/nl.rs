@@ -6,12 +6,12 @@
 use clap::{Arg, ArgAction, Command};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write, stdin, stdout};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write, stdout};
 use std::num::{IntErrorKind, ParseIntError};
 use std::path::Path;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UResult, USimpleError, set_exit_code};
-use uucore::{format_usage, show_error, translate, translate_text};
+use uucore::error::{FromIo, UResult, USimpleError};
+use uucore::{format_usage, show, translate};
 
 mod helper;
 
@@ -259,33 +259,57 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     for file in &files {
         if file == "-" {
-            let mut buffer = BufReader::new(stdin());
-            nl(&mut buffer, &mut stats, &settings)?;
+            // std::io::Stdin treats a write-only descriptor as EOF.
+            #[cfg(any(unix, target_os = "wasi"))]
+            let input = uucore::io::StdinRaw::new();
+            #[cfg(not(any(unix, target_os = "wasi")))]
+            let input = io::stdin().lock();
+            nl(input, file, &mut stats, &settings)?;
         } else {
-            let path = Path::new(file);
-
-            if path.is_dir() {
-                show_error!(
-                    "{}",
-                    translate_text!("nl-error-is-directory", "path" => path.maybe_quote())
-                );
-                set_exit_code(1);
-            } else {
-                match File::open(path) {
-                    Ok(reader) => {
-                        let mut buffer = BufReader::new(reader);
-                        nl(&mut buffer, &mut stats, &settings)?;
-                    }
-                    Err(e) => {
-                        show_error!("{}", e.map_err_context(|| file.maybe_quote().to_string()));
-                        set_exit_code(1);
-                    }
-                }
+            match open_input(Path::new(file)) {
+                Ok(input) => nl(input, file, &mut stats, &settings)?,
+                Err(err) => show!(err.map_err_context(|| file.maybe_quote().to_string())),
             }
         }
     }
 
     Ok(())
+}
+
+fn open_input(name: &Path) -> io::Result<File> {
+    let file = File::open(name);
+    #[cfg(windows)]
+    if let Err(e) = &file
+        && e.kind() == io::ErrorKind::PermissionDenied
+        && name.is_dir()
+    {
+        return Err(io::Error::other(translate!("error-is-a-directory-text")));
+    }
+    // Linux, Apple platforms and OpenBSD report EISDIR on the normal read path.
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "openbsd"
+    )))]
+    if let Ok(mut dir) = file.as_ref()
+        && dir.metadata().is_ok_and(|m| m.is_dir())
+    {
+        // A filesystem may allow reading directory entries. Discard them, but
+        // preserve a read failure such as EIO.
+        use io::ErrorKind;
+        match dir.read_exact(&mut [0]) {
+            Ok(()) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::IsADirectory | ErrorKind::UnexpectedEof) => {}
+            // WASI Preview 1 reports EBADF for an opened directory.
+            #[cfg(all(target_os = "wasi", target_env = "p1"))]
+            Err(e) if e.raw_os_error() == Some(uucore::libc::EBADF) => {}
+            Err(e) => return Err(e),
+        }
+        return Err(io::Error::other(translate!("error-is-a-directory-text")));
+    }
+    file
 }
 
 pub fn uu_app() -> Command {
@@ -417,7 +441,8 @@ fn write_line(writer: &mut impl Write, line: &[u8]) -> io::Result<()> {
 }
 
 /// `nl` implements the main functionality for an individual buffer.
-fn nl<T: Read>(reader: &mut BufReader<T>, stats: &mut Stats, settings: &Settings) -> UResult<()> {
+fn nl(input: impl Read, name: &OsStr, stats: &mut Stats, settings: &Settings) -> UResult<()> {
+    let mut reader = BufReader::new(input);
     let mut writer = BufWriter::new(stdout());
     let mut line = Vec::new();
     // Written before every unnumbered line. Capped to avoid OOM on 32-bit targets
@@ -432,11 +457,7 @@ fn nl<T: Read>(reader: &mut BufReader<T>, stats: &mut Stats, settings: &Settings
             Ok(0) => break,
             Ok(bytes_read) => bytes_read,
             Err(err) => {
-                show_error!(
-                    "{}",
-                    err.map_err_context(|| translate!("nl-error-could-not-read-line"))
-                );
-                set_exit_code(1);
+                show!(err.map_err_context(|| name.maybe_quote().to_string()));
                 break;
             }
         };

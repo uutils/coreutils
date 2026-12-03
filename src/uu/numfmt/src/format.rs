@@ -373,6 +373,18 @@ fn split_mergeable_suffix<'a>(s: &'a str, options: &NumfmtOptions) -> Option<(&'
 struct WhitespaceSplitter<'a, 'b> {
     s: Option<&'a str>,
     options: &'b NumfmtOptions,
+    /// The number of the field returned by the next call.
+    field: usize,
+}
+
+impl<'a, 'b> WhitespaceSplitter<'a, 'b> {
+    fn new(s: &'a str, options: &'b NumfmtOptions) -> Self {
+        Self {
+            s: Some(s),
+            options,
+            field: 1,
+        }
+    }
 }
 
 impl<'a> Iterator for WhitespaceSplitter<'a, '_> {
@@ -381,13 +393,19 @@ impl<'a> Iterator for WhitespaceSplitter<'a, '_> {
     fn next(&mut self) -> Option<Self::Item> {
         let haystack = self.s?;
         let (prefix, field, rest) = split_next_field(haystack);
+        let field_number = self.field;
+        self.field += 1;
 
         if field.is_empty() {
             self.s = None;
             return Some((prefix, field));
         }
 
-        if let Some((suffix_prefix, suffix_field)) = split_mergeable_suffix(rest, self.options) {
+        // Only a field that gets converted can take the next one as its unit;
+        // otherwise a word like "R" would shift the numbering of later fields.
+        if uucore::ranges::contain(&self.options.fields, field_number)
+            && let Some((suffix_prefix, suffix_field)) = split_mergeable_suffix(rest, self.options)
+        {
             let merged_len = prefix.len() + field.len() + suffix_prefix.len() + suffix_field.len();
             let merged_field = &haystack[prefix.len()..merged_len];
             self.s = Some(&haystack[merged_len..]).filter(|rest| !rest.is_empty());
@@ -582,7 +600,11 @@ fn consider_suffix(
 
     // check if rounding pushed us into the next base
     if v.abs() >= bases[1] {
-        Ok((v / bases[1], Some((suffixes[i], with_i))))
+        // Rounding past the largest suffix leaves no suffix to promote to.
+        let Some(&suffix) = suffixes.get(i) else {
+            return Err(translate!("numfmt-error-number-too-big"));
+        };
+        Ok((v / bases[1], Some((suffix, with_i))))
     } else {
         Ok((v, Some((suffixes[i - 1], with_i))))
     }
@@ -1005,10 +1027,7 @@ pub fn write_formatted_with_whitespace<W: std::io::Write + ?Sized>(
     scratch: &mut FormatScratch,
 ) -> std::result::Result<bool, WriteError> {
     let mut saw_invalid = false;
-    for (n, (prefix, field)) in (1..).zip(WhitespaceSplitter {
-        s: Some(s),
-        options,
-    }) {
+    for (n, (prefix, field)) in (1..).zip(WhitespaceSplitter::new(s, options)) {
         let field_selected = uucore::ranges::contain(&options.fields, n);
 
         if field_selected {
@@ -1064,10 +1083,7 @@ pub fn write_unconverted_with_whitespace<W: std::io::Write + ?Sized>(
     s: &str,
     options: &NumfmtOptions,
 ) -> std::io::Result<()> {
-    for (n, (prefix, field)) in (1..).zip(WhitespaceSplitter {
-        s: Some(s),
-        options,
-    }) {
+    for (n, (prefix, field)) in (1..).zip(WhitespaceSplitter::new(s, options)) {
         let prefix = if n > 1 {
             write_separator(writer, prefix)?
         } else {
