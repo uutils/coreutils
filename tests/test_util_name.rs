@@ -233,12 +233,8 @@ fn util_invalid_name_help() {
 }
 
 #[test]
-// The exact set of permitted filenames depends on many factors. Non-UTF-8 strings
-// work on very few platforms, but linux works, especially because it also increases
-// the likelihood that a filesystem is being used that supports non-UTF-8 filenames.
 #[cfg(target_os = "linux")]
-fn util_non_utf8_name_help() {
-    // Make sure we don't crash even if the util name is invalid UTF-8.
+fn util_non_utf8_not_found() {
     use std::{
         ffi::OsStr,
         os::unix::ffi::OsStrExt,
@@ -247,10 +243,33 @@ fn util_non_utf8_name_help() {
 
     let scenario = TestScenario::new("invalid_name");
     let non_utf8_path = scenario.fixtures.plus(OsStr::from_bytes(b"\xff"));
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
+
+    symlink_file(&scenario.bin_path, &non_utf8_path).unwrap();
+    let child = Command::new(&non_utf8_path)
+        .arg("--help")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(stderr, "coreutils: unknown program '\u{FFFD}'\n");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn util_non_utf8_prefix_help() {
+    use std::{
+        ffi::OsStr,
+        os::unix::ffi::OsStrExt,
+        process::{Command, Stdio},
+    };
+
+    let scenario = TestScenario::new("invalid_name");
+    let non_utf8_path = scenario.fixtures.plus(OsStr::from_bytes(b"\xffcoreutils"));
 
     symlink_file(&scenario.bin_path, &non_utf8_path).unwrap();
     let child = Command::new(&non_utf8_path)
@@ -266,9 +285,36 @@ fn util_non_utf8_name_help() {
     let output_str = String::from_utf8(output.stdout).unwrap();
     assert!(output_str.contains("(multi-call binary)"), "{output_str:?}");
     assert!(
-        output_str.contains("Usage: <unknown binary name> [function "),
+        output_str.contains("Usage: \u{FFFD}coreutils [function [arguments...]]"),
         "{output_str:?}"
     );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", feature = "echo"))]
+fn util_non_utf8_dispatch() {
+    use std::{
+        ffi::OsStr,
+        os::unix::ffi::OsStrExt,
+        process::{Command, Stdio},
+    };
+
+    let scenario = TestScenario::new("invalid_name");
+    let non_utf8_path = scenario.fixtures.plus(OsStr::from_bytes(b"\xffecho"));
+
+    symlink_file(&scenario.bin_path, &non_utf8_path).unwrap();
+    let child = Command::new(&non_utf8_path)
+        .arg("hello")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout, "hello\n");
 }
 
 #[test]
