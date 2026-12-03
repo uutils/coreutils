@@ -3,7 +3,6 @@
 # uucore strings because every utility parses those at startup, and almost
 # no run ever needs one of these.
 
-checksum-error-failed-to-read-input = failed to read input
 checksum-error-algo-bad-format = { $file }: { $line }: improperly formatted { $algo } checksum line
 # Format string parsing messages (printf, seq, env, ...)
 format-error-invalid-spec = %{ $spec }: invalid conversion specification
@@ -32,6 +31,7 @@ checksum-error-invalid-length = invalid length: { $length }
 checksum-error-length-too-big-for-blake = maximum digest length for { $algorithm } is 512 bits
 checksum-error-length-not-multiple-of-8 = length is not a multiple of 8
 checksum-error-invalid-length-for-sha = digest length for { $algorithm } must be 224, 256, 384, or 512
+checksum-error-invalid-length-for-xxh3 = digest length for 'XXH3' must be 64 or 128
 checksum-error-length-required-for-sha = --algorithm={ $algorithm } requires specifying --length 224, 256, 384, or 512
 checksum-error-length-only-for-blake2b-sha2-sha3 = --length is only supported with --algorithm blake2b, sha2, or sha3
 checksum-error-binary-text-conflict = the --binary and --text options are meaningless when verifying checksums
@@ -54,3 +54,6 @@ size-diag-help-syntax = a size is a number and an optional unit: K, M, G and so 
 # in its own words.
 range-diag-label-too-large = this number is too large
 range-diag-label-inverted = this range ends before it starts
+
+# Invalid QUOTING_STYLE env var
+invalid-quoting-style-env-var = ignoring invalid value of environment variable QUOTING_STYLE: { $invalid }

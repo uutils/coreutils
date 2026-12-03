@@ -5,6 +5,7 @@
 
 // spell-checker:ignore (ToDO) multifile curr fnames fname xfrd fillloop mockstream
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 #[cfg(unix)]
@@ -16,7 +17,7 @@ use uucore::{display::Quotable, error::strip_errno, show_error, translate};
 const SKIP_BUFFER_SIZE: usize = 16 * 1024;
 
 pub enum InputSource<'a> {
-    FileName(&'a str),
+    FileName(&'a OsStr),
     Stdin,
 }
 
@@ -55,7 +56,7 @@ pub struct MultifileReader<'a> {
     ni: Vec<InputSource<'a>>,
     curr_file: Option<CurrentReader>,
     any_err: bool,
-    file_name: Option<&'a str>,
+    file_name: Option<&'a OsStr>,
 }
 
 pub trait HasError {
@@ -194,12 +195,11 @@ fn skip_in_file(curr: &mut CurrentReader, n_skip: u64) -> io::Result<u64> {
         }
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    match uucore::pipes::discard_n_bytes(&curr, n_skip as usize) {
-        Ok(spliced) => Ok(n_skip - spliced as u64),
+    match uucore::pipes::discard_n_bytes(&curr, n_skip) {
+        Ok(spliced) => Ok(n_skip - spliced),
         Err(spliced) => {
-            let read =
-                uucore::io::read_and_discard(curr, n_skip - spliced as u64, SKIP_BUFFER_SIZE)?;
-            Ok(n_skip - spliced as u64 - read)
+            let read = uucore::io::read_and_discard(curr, n_skip - spliced, SKIP_BUFFER_SIZE)?;
+            Ok(n_skip - spliced - read)
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -238,7 +238,10 @@ impl io::Read for MultifileReader<'_> {
                             Err(e) => {
                                 show_error!(
                                     "{}: {}",
-                                    self.file_name.unwrap_or("I/O"),
+                                    self.file_name
+                                        .unwrap_or(OsStr::new("I/O"))
+                                        .maybe_quote()
+                                        .external(true),
                                     strip_errno(&e)
                                 );
                                 self.any_err = true;
@@ -275,11 +278,11 @@ mod tests {
     fn test_multi_file_reader_one_read() {
         let mut file1 = NamedTempFile::new().unwrap();
         file1.write_all(b"abcd").unwrap();
-        let path1 = file1.path().to_str().unwrap();
+        let path1 = file1.path().as_os_str();
 
         let mut file2 = NamedTempFile::new().unwrap();
         file2.write_all(b"ABCD").unwrap();
-        let path2 = file2.path().to_str().unwrap();
+        let path2 = file2.path().as_os_str();
 
         let inputs = vec![InputSource::FileName(path1), InputSource::FileName(path2)];
         let mut v = [0; 10];
@@ -295,11 +298,11 @@ mod tests {
     fn test_multi_file_reader_two_reads() {
         let mut file1 = NamedTempFile::new().unwrap();
         file1.write_all(b"abcd").unwrap();
-        let path1 = file1.path().to_str().unwrap();
+        let path1 = file1.path().as_os_str();
 
         let mut file2 = NamedTempFile::new().unwrap();
         file2.write_all(b"ABCD").unwrap();
-        let path2 = file2.path().to_str().unwrap();
+        let path2 = file2.path().as_os_str();
 
         let inputs = vec![InputSource::FileName(path1), InputSource::FileName(path2)];
         let mut v = [0; 5];

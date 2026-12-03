@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) srcpath targetpath EEXIST
+// spell-checker:ignore (ToDO) srcpath targetpath EEXIST renameat
 
 use clap::{Arg, ArgAction, Command};
 use std::io::{self, Write, stdout};
@@ -19,7 +19,6 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
-use thiserror::Error;
 
 use std::path::{Path, PathBuf};
 use uucore::backup_control::{self, BackupMode};
@@ -47,7 +46,7 @@ pub enum OverwriteMode {
     Force,
 }
 
-#[derive(Error, Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum LnError {
     #[error("{}", translate!("ln-error-target-is-not-directory", "target" => _0.quote()))]
     TargetIsNotADirectory(PathBuf),
@@ -72,6 +71,9 @@ pub enum LnError {
 
     #[error("{}", translate!("ln-failed-to-create-hard-link-dir", "source" => _0.to_string_lossy()))]
     FailedToCreateHardLinkDir(PathBuf),
+
+    #[error("{}", translate!("ln-error-cannot-overwrite-directory", "dest" => _0.maybe_quote()))]
+    CannotOverwriteDirectory(PathBuf),
 }
 
 impl UError for LnError {
@@ -347,7 +349,10 @@ fn link_files_in_dir(files: &[PathBuf], target_dir: &Path, settings: &Settings) 
             );
             all_successful = false;
         } else if let Err(e) = link(srcpath, &targetpath, settings) {
-            show_error!("{e}");
+            // A declined prompt has nothing to report.
+            if !matches!(e, LnError::SomeLinksFailed) {
+                show_error!("{e}");
+            }
             all_successful = false;
         }
 
@@ -388,6 +393,30 @@ fn is_same_entry(src: &Path, dst: &Path) -> bool {
     }
 }
 
+fn failed_to_access(source: &Path, err: io::Error) -> LnError {
+    LnError::IoContext(
+        UIoError::from(err),
+        translate!("ln-failed-to-access", "file" => source.quote()),
+    )
+}
+
+/// Validate and resolve a hard-link source before modifying the destination.
+fn resolve_hard_link_source(source: &Path, logical: bool) -> LnResult<PathBuf> {
+    let access_err = |e| failed_to_access(source, e);
+    let metadata = fs::symlink_metadata(source).map_err(access_err)?;
+    if logical && metadata.file_type().is_symlink() {
+        let resolved = fs::canonicalize(source).map_err(access_err)?;
+        if resolved.is_dir() {
+            return Err(LnError::FailedToCreateHardLinkDir(source.to_path_buf()));
+        }
+        Ok(resolved)
+    } else if metadata.is_dir() {
+        Err(LnError::FailedToCreateHardLinkDir(source.to_path_buf()))
+    } else {
+        Ok(source.to_path_buf())
+    }
+}
+
 /// Create symlink to src at dst with the given settings
 ///
 /// This is made public to allow other apps to use `ln` as a library.
@@ -402,21 +431,30 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         src.into()
     };
 
+    // Validate hard-link sources before prompting or backing up the
+    // destination, so a missing or directory source cannot clobber an
+    // existing backup file.
+    let hard_link_src = if settings.symbolic {
+        None
+    } else {
+        Some(resolve_hard_link_source(&source, settings.logical)?)
+    };
+
     if dst.is_symlink() || dst.exists() {
+        // Never move a directory aside or replace it to make room for a link,
+        // matching GNU. A symlink to a directory is a link and is replaced.
+        if (settings.backup != BackupMode::None || settings.overwrite != OverwriteMode::NoClobber)
+            && dst.symlink_metadata().is_ok_and(|m| m.is_dir())
+        {
+            return Err(LnError::CannotOverwriteDirectory(dst.to_owned()));
+        }
         backup_path = backup_control::get_backup_path(settings.backup, dst, &settings.suffix);
-        if settings.backup == BackupMode::Existing && !settings.symbolic {
-            // when ln --backup f f, it should detect that it is the same file
+        if settings.backup != BackupMode::None && !settings.symbolic {
+            // `ln --backup f f`: the backup would move `f` away before the
+            // link is made, so detect the same file first, for any backup mode
             if paths_refer_to_same_file(src, dst, true) && is_same_entry(src, dst) {
                 return Err(LnError::SameFile(src.to_owned(), dst.to_owned()));
             }
-        }
-        if let Some(ref p) = backup_path {
-            fs::rename(dst, p).map_err(|e| {
-                LnError::IoContext(
-                    UIoError::from(e),
-                    translate!("ln-cannot-backup", "file" => dst.quote()),
-                )
-            })?;
         }
         match settings.overwrite {
             OverwriteMode::NoClobber => {}
@@ -428,7 +466,9 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
                 overwrite_on_conflict = true;
             }
             OverwriteMode::Force => {
-                if !dst.is_symlink()
+                // A backup moves the destination away before the link is made.
+                if backup_path.is_none()
+                    && !dst.is_symlink()
                     && paths_refer_to_same_file(src, dst, true)
                     && is_same_entry(src, dst)
                 {
@@ -438,21 +478,15 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
                 overwrite_on_conflict = true;
             }
         }
+        if let Some(ref p) = backup_path {
+            fs::rename(dst, p).map_err(|e| {
+                LnError::IoContext(
+                    UIoError::from(e),
+                    translate!("ln-cannot-backup", "file" => dst.quote()),
+                )
+            })?;
+        }
     }
-
-    // Resolved once: this can fail independently of the destination.
-    let hard_link_src = if settings.symbolic {
-        None
-    } else if settings.logical && source.is_symlink() {
-        Some(fs::canonicalize(&source).map_err(|e| {
-            LnError::IoContext(
-                UIoError::from(e),
-                translate!("ln-failed-to-access", "file" => source.quote()),
-            )
-        })?)
-    } else {
-        Some(source.to_path_buf())
-    };
 
     // Link first, matching GNU. Replacing uses a temp name + `renameat`, so
     // `dst` is never briefly free for another user to claim.
@@ -476,6 +510,9 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             )
         } else if hard_link_src.as_ref().is_some_and(|p| p.is_dir()) {
             LnError::FailedToCreateHardLinkDir(source.to_path_buf())
+        } else if let Err(stat_err) = fs::symlink_metadata(link_target) {
+            // The source itself can't be accessed: name it, not the link
+            failed_to_access(&source, stat_err)
         } else {
             LnError::IoContext(
                 UIoError::from(e),
@@ -502,7 +539,9 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
 
     if settings.verbose {
         let mut out = stdout();
-        write!(out, "{} -> {}", dst.quote(), source.quote())?;
+        // Like GNU, `->` marks a symbolic link and `=>` a hard link.
+        let arrow = if settings.symbolic { "->" } else { "=>" };
+        write!(out, "{} {arrow} {}", dst.quote(), source.quote())?;
         match backup_path {
             Some(path) => writeln!(
                 out,
@@ -518,14 +557,50 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
 #[cfg(windows)]
 pub fn symlink<P1: AsRef<Path>, P2: AsRef<Path>>(src: P1, dst: P2) -> io::Result<()> {
     use std::os::windows::fs::{symlink_dir, symlink_file};
-    if src.as_ref().is_dir() {
+    // Windows does not resolve `/` inside a symlink target, so store it with `\`.
+    let src = windows_link_target(src.as_ref());
+    if src.is_dir() {
         symlink_dir(src, dst)
     } else {
         symlink_file(src, dst)
     }
 }
 
+#[cfg(windows)]
+fn windows_link_target(src: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<u16> = src
+        .as_os_str()
+        .encode_wide()
+        .map(|c| {
+            if c == u16::from(b'/') {
+                u16::from(b'\\')
+            } else {
+                c
+            }
+        })
+        .collect();
+    PathBuf::from(OsString::from_wide(&wide))
+}
+
 #[cfg(any(unix, target_os = "wasi"))]
 pub fn symlink<P1: AsRef<Path>, P2: AsRef<Path>>(src: P1, dst: P2) -> io::Result<()> {
     rustix::fs::symlink(src.as_ref(), dst.as_ref()).map_err(io::Error::from)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_target_uses_backslashes() {
+        assert_eq!(
+            windows_link_target(Path::new("test/dir/file")),
+            PathBuf::from("test\\dir\\file")
+        );
+        assert_eq!(
+            windows_link_target(Path::new("..\\up/mixed\\sep/file")),
+            PathBuf::from("..\\up\\mixed\\sep\\file")
+        );
+    }
 }

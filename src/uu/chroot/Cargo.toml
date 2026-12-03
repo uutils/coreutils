@@ -18,10 +18,9 @@ doctest = false
 
 [dependencies]
 clap = { workspace = true }
-rustix = { workspace = true, features = ["process"] }
+fluent = { workspace = true }
 thiserror = { workspace = true }
 uucore = { workspace = true, features = ["entries", "fs"] }
-fluent = { workspace = true }
 
 [lints]
 workspace = true

@@ -20,7 +20,7 @@ ls-error-cannot-access-operation-not-permitted = cannot access {$path}: Operatio
 ls-error-cannot-open-directory-permission-denied = cannot open directory {$path}: Permission denied
 ls-error-cannot-access-permission-denied = cannot access {$path}: Permission denied
 ls-error-cannot-open-directory-bad-descriptor = cannot open directory {$path}: Bad file descriptor
-ls-error-unknown-io-error = unknown io error: {$path}, '{$error}'
+ls-error-cannot-access = cannot access {$path}: {$error}
 ls-error-invalid-block-size = invalid --block-size argument {$size}
 ls-error-dired-and-zero-incompatible = --dired and --zero are incompatible
 ls-error-not-directory = cannot access {$path}: Not a directory
@@ -51,17 +51,17 @@ ls-help-long-format-no-group = Long format without group information.
   Identical to --format=long with --no-group.
 ls-help-long-no-owner = Long format without owner information.
 ls-help-long-numeric-uid-gid = -l with numeric UIDs and GIDs.
-ls-help-set-quoting-style = Set quoting style.
 ls-help-literal-quoting-style = Use literal quoting style. Equivalent to `--quoting-style=literal`
 ls-help-escape-quoting-style = Use escape quoting style. Equivalent to `--quoting-style=escape`
 ls-help-c-quoting-style = Use C quoting style. Equivalent to `--quoting-style=c`
 ls-help-replace-control-chars = Replace control characters with '?' if they are not escaped.
 ls-help-show-control-chars = Show control characters 'as is' if they are not escaped.
-ls-help-show-time-field = Show time in `<field>`:
-    access time (-u): atime, access, use;
-    change time (-t): ctime, status.
-    modification time: mtime, modification.
-    birth time: birth, creation;
+ls-help-time-type = If the long listing format (e.g., -l, -o) is being used, print the time corresponding to `<type>`.
+  When explicitly sorting by time (--sort=time or -t) or when not using a long listing format, sort according to `<type>` (newest first).
+    access time (-u): atime, access, use
+    change time (-c): ctime, status
+    modification time (default): mtime, modification
+    birth time: birth, creation
 ls-help-time-change = If the long listing format (e.g., -l, -o) is being used, print the
   status change time (the 'ctime' in the inode) instead of the modification
   time. When explicitly sorting by time (--sort=time or -t) or when not
@@ -75,7 +75,7 @@ ls-help-ignore-pattern = do not list implied entries matching shell PATTERN
 ls-help-ignore-backups = Ignore entries which end with ~.
 ls-help-sort-by-field = Sort by `<field>`: name, none (-U), time (-t), size (-S), extension (-X) or width
 ls-help-sort-by-size = Sort by file size, largest first.
-ls-help-sort-by-time = Sort by modification time (the 'mtime' in the inode), newest first.
+ls-help-sort-by-time = Sort by time (see --time, mtime by default), newest first.
 ls-help-sort-by-version = Natural sort of (version) numbers in the filenames.
 ls-help-sort-by-extension = Sort alphabetically by entry extension.
 ls-help-sort-none = Do not sort; list the files in whatever order they are stored in the
@@ -129,7 +129,6 @@ ls-help-full-time = like -l --time-style=full-iso
 ls-help-context = print any security context of each file
 ls-help-group-directories-first = group directories before files; can be augmented with
   a --sort option, but any use of --sort=none (-U) disables grouping
-ls-invalid-quoting-style = {$program}: Ignoring invalid value of environment variable QUOTING_STYLE: '{$style}'
 ls-invalid-columns-width = ignoring invalid width in environment variable COLUMNS: {$width}
 ls-invalid-ignore-pattern = Invalid pattern for ignore: {$pattern}
 ls-invalid-hide-pattern = Invalid pattern for hide: {$pattern}

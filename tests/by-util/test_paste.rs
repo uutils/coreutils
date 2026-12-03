@@ -406,8 +406,8 @@ fn test_paste_delimiter_escape_sequences() {
 
 // As of 2024-10-09, only bsdutils (https://github.com/dcantrell/bsdutils, derived from FreeBSD) and toybox handle
 // multibyte delimiter characters in the way a user would likely expect. BusyBox and GNU Core Utilities do not.
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: the guest does not inherit LC_ALL")]
 fn test_multi_byte_delimiter() {
     for option_style in ["-d", "--delimiters"] {
         new_ucmd!()
@@ -433,8 +433,8 @@ fn test_multi_byte_delimiter() {
     }
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: the guest does not inherit LC_ALL")]
 fn test_data() {
     for example in EXAMPLE_DATA {
         let (at, mut ucmd) = at_and_ucmd!();
@@ -454,9 +454,9 @@ fn test_data() {
     }
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_non_utf8_delimiter() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("f1", "1\n2\n");
@@ -470,9 +470,9 @@ fn test_non_utf8_delimiter() {
         .stdout_only_bytes(b"1\xA2\xE3a\n2\xA2\xE3b\n");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_paste_non_utf8_paths() {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -497,9 +497,9 @@ fn make_broken_pipe() -> std::io::PipeWriter {
     write
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths (/dev) not visible")]
 fn test_dev_zero_write_error_dev_full() {
     use std::fs::File;
 
@@ -514,9 +514,9 @@ fn test_dev_zero_write_error_dev_full() {
         .stderr_contains("No space left on device");
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths (/dev) not visible")]
 fn test_dev_zero_closed_pipe() {
     new_ucmd!()
         .arg("/dev/zero")
@@ -533,4 +533,99 @@ fn test_repeated_delimiter_takes_the_last() {
         .pipe_in("a\nb\n")
         .succeeds()
         .stdout_is("a:b\n");
+}
+
+#[test]
+fn test_crlf_input_in_serial_mode() {
+    let expected = if cfg!(windows) {
+        "1,2,3\n"
+    } else {
+        "1\r,2\r,3\r\n"
+    };
+
+    new_ucmd!()
+        .args(&["-s", "-d", ","])
+        .pipe_in(b"1\r\n2\r\n3\r\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[test]
+fn test_crlf_input_in_parallel_mode() {
+    let expected = if cfg!(windows) {
+        "1\t3\n2\t4\n"
+    } else {
+        "1\r\t3\r\n2\r\t4\r\n"
+    };
+
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.write_bytes("a", b"1\r\n2\r\n");
+    at.write_bytes("b", b"3\r\n4\r\n");
+
+    ucmd.arg("a").arg("b").succeeds().stdout_is(expected);
+}
+
+#[test]
+fn test_crlf_kept_when_input_is_zero_terminated() {
+    new_ucmd!()
+        .args(&["-s", "-z", "-d", ","])
+        .pipe_in(b"1\r\n2\r\0")
+        .succeeds()
+        .stdout_is("1\r\n2\r\0");
+}
+
+#[test]
+fn test_crlf_input_of_a_single_file_is_copied() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.write_bytes("a", b"1\r\n2\r\n");
+
+    ucmd.arg("a").succeeds().stdout_is("1\r\n2\r\n");
+}
+
+#[test]
+fn test_crlf_kept_when_last_line_ends_with_cr_and_no_newline() {
+    let expected = if cfg!(windows) {
+        "1,2\r\n"
+    } else {
+        "1\r,2\r\n"
+    };
+
+    new_ucmd!()
+        .args(&["-s", "-d", ","])
+        .pipe_in(b"1\r\n2\r")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[test]
+fn test_crlf_delimiter_not_eaten_by_an_empty_line() {
+    let expected = if cfg!(windows) { "1\r\n" } else { "1\r\r\n" };
+
+    new_ucmd!()
+        .args(&["-s", "-d", "\\r"])
+        .pipe_in(b"1\r\n\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[test]
+fn test_missing_file_is_named_in_error() {
+    new_ucmd!()
+        .arg("missing.txt")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_only("paste: missing.txt: No such file or directory\n");
+}
+
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(not(windows))]
+fn test_read_error_names_the_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("sub");
+    ucmd.arg("sub")
+        .fails_with_code(1)
+        .stderr_only("paste: sub: Is a directory\n");
 }

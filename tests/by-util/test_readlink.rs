@@ -5,6 +5,7 @@
 
 // spell-checker:ignore regfile parentdir
 
+use rstest::rstest;
 use uutests::util::{TestScenario, get_root_path};
 use uutests::{at_and_ucmd, new_ucmd, path_concat, util_name};
 
@@ -33,11 +34,85 @@ fn test_resolve() {
     let (at, mut ucmd) = at_and_ucmd!();
 
     at.touch("foo");
-    at.symlink_file("foo", "bar");
+    at.relative_symlink_file("foo", "bar");
 
     ucmd.arg("bar").succeeds().stdout_contains("foo\n");
 }
 
+#[test]
+fn test_keeps_going_after_an_operand_that_cannot_be_read() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("foo");
+    at.relative_symlink_file("foo", "bar");
+    at.touch("baz");
+    at.relative_symlink_file("baz", "qux");
+
+    // GNU prints the links it could read and reports the failure through
+    // the exit status only, so nothing about `nope` stops `qux`.
+    scene
+        .ucmd()
+        .args(&["bar", "nope", "qux"])
+        .fails_with_code(1)
+        .stdout_is("foo\nbaz\n")
+        .no_stderr();
+
+    scene
+        .ucmd()
+        .args(&["-v", "bar", "nope", "qux"])
+        .fails_with_code(1)
+        .stdout_is("foo\nbaz\n")
+        .stderr_contains("nope: No such file or directory");
+}
+
+#[test]
+fn test_canonicalize_existing_keeps_going_after_a_missing_operand() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.touch("c");
+    let actual = ucmd
+        .args(&["-e", "a", "b", "c"])
+        .fails_with_code(1)
+        .stdout_move_str();
+    let expect = path_concat!(at.root_dir_resolved(), "a")
+        + "\n"
+        + &path_concat!(at.root_dir_resolved(), "c")
+        + "\n";
+    assert_eq!(actual, expect);
+}
+
+#[uutests::wasi_ignore(GuestRootPathResolution)]
+#[rstest]
+#[case::canonicalize("-f")]
+#[case::canonicalize_existing("-e")]
+#[case::canonicalize_missing("-m")]
+fn test_canonicalize_empty_operand(#[case] mode: &str) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("dir");
+    let dir = path_concat!(at.root_dir_resolved(), "dir") + "\n";
+
+    // An empty operand is a missing file, not the current directory, and
+    // does not stop the operands after it.
+    scene
+        .ucmd()
+        .args(&[mode, "", "dir"])
+        .fails_with_code(1)
+        .stdout_is(&dir)
+        .no_stderr();
+
+    let result = scene
+        .ucmd()
+        .args(&["-v", mode, "", "dir"])
+        .fails_with_code(1);
+    result.stdout_is(&dir);
+    #[cfg(not(windows))]
+    result.stderr_is("readlink: '': No such file or directory\n");
+    #[cfg(windows)]
+    result.stderr_contains("readlink: '': ");
+}
+
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_canonicalize() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -48,6 +123,7 @@ fn test_canonicalize() {
     assert_eq!(actual, expect);
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_canonicalize_existing() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -58,6 +134,7 @@ fn test_canonicalize_existing() {
     assert_eq!(actual, expect);
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_canonicalize_missing() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -68,6 +145,7 @@ fn test_canonicalize_missing() {
     assert_eq!(actual, expect);
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 #[cfg(unix)]
 fn test_canonicalize_symlink_before_parentdir() {
@@ -83,6 +161,7 @@ fn test_canonicalize_symlink_before_parentdir() {
     assert_eq!(actual, expect);
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_long_redirection_to_current_dir() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -398,6 +477,22 @@ fn test_canonicalize_trailing_slash_symlink_loop() {
 }
 
 #[test]
+fn test_canonicalize_growing_symlink_loop() {
+    // `link6 -> link6/more` grows the path on every expansion; it must fail
+    // instead of looping forever.
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.relative_symlink_file("link6/more", "link6");
+    for mode in ["-f", "-e", "-m"] {
+        scene
+            .ucmd()
+            .args(&[mode, "link6"])
+            .fails_with_code(1)
+            .no_stdout();
+    }
+}
+
+#[test]
 #[cfg(not(windows))]
 fn test_delimiters() {
     new_ucmd!()
@@ -428,6 +523,7 @@ fn test_delimiters() {
         .stdout_is("/a\n/a\n");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_readlink_non_utf8_paths() {

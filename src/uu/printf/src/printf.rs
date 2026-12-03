@@ -51,17 +51,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 /// swallow the first `--` wherever it appears, so insert one in front of the
 /// format operand when the caller did not write it there.
 fn mark_end_of_options(mut args: Vec<OsString>) -> Vec<OsString> {
-    let mut i = 1;
-    while i < args.len() {
-        // Both exit before FORMAT is looked at, and GNU honors them only here.
-        if args[i] == "--help" || args[i] == "--version" {
-            i += 1;
-            continue;
-        }
-        if args[i] != "--" {
-            args.insert(i, OsString::from("--"));
-        }
-        break;
+    // `--help` and `--version` are options only when they are the sole
+    // argument; otherwise they are the format.
+    let sole_option = args.len() == 2 && (args[1] == "--help" || args[1] == "--version");
+    if args.len() > 1 && args[1] != "--" && !sole_option {
+        args.insert(1, OsString::from("--"));
     }
     args
 }
@@ -100,7 +94,7 @@ fn print_formatted(args: impl uucore::Args) -> UResult<()> {
         if let Ok(FormatItem::Spec(_)) = item {
             format_seen = true;
         }
-        match item.map_err(&raise)?.write(stdout(), &mut args)? {
+        match item.map_err(raise)?.write(stdout(), &mut args)? {
             ControlFlow::Continue(()) => {}
             ControlFlow::Break(()) => return Ok(()),
         }
@@ -127,7 +121,7 @@ fn print_formatted(args: impl uucore::Args) -> UResult<()> {
 
     while !args.is_exhausted() {
         for item in parse_spec_and_escape(format) {
-            match item.map_err(&raise)?.write(stdout(), &mut args)? {
+            match item.map_err(raise)?.write(stdout(), &mut args)? {
                 ControlFlow::Continue(()) => {}
                 ControlFlow::Break(()) => return Ok(()),
             }

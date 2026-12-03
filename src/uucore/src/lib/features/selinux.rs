@@ -14,11 +14,10 @@ use std::path::Path;
 
 use crate::translate;
 use selinux::SecurityContext;
-use thiserror::Error;
 
 use crate::error::UError;
 
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum SeLinuxError {
     #[error("{}", translate!("selinux-error-not-enabled"))]
     SELinuxNotEnabled,
@@ -132,7 +131,7 @@ impl FsCreateContext {
             })?;
 
             SecurityContext::from_c_str(&c_context, false)
-                .set_for_new_file_system_objects(false)
+                .set_for_new_file_system_objects()
                 .map_err(|e| {
                     SeLinuxError::ContextSetFailure(
                         ctx_str.to_owned(),
@@ -147,8 +146,9 @@ impl FsCreateContext {
                         SeLinuxError::ContextRetrievalFailure(selinux_error_description(&e))
                     })?;
 
+            let path = absolute_for_policy_lookup(path);
             let default_context =
-                match labeler.look_up_by_path(path, mode.and_then(selinux::FileAccessMode::new)) {
+                match labeler.look_up_by_path(&path, mode.and_then(selinux::FileAccessMode::new)) {
                     Ok(context) => context,
                     Err(e) if is_ignorable_context_error(&e) => {
                         return Ok(Self {
@@ -164,7 +164,7 @@ impl FsCreateContext {
                 };
 
             default_context
-                .set_for_new_file_system_objects(false)
+                .set_for_new_file_system_objects()
                 .map_err(|e| {
                     SeLinuxError::ContextSetFailure(String::new(), selinux_error_description(&e))
                 })?;
@@ -282,7 +282,7 @@ pub fn set_selinux_security_context(
             })?,
             false,
         )
-        .set_for_path(path, false, false)
+        .set_for_path(path, false)
         .map_err(|e| match &e {
             selinux::errors::Error::IO1Path { source, .. }
                 if source.raw_os_error() == Some(libc::ENOTSUP) =>
@@ -396,16 +396,10 @@ pub fn get_selinux_security_context(
         }
     };
 
-    let context_c_string = context.to_c_string().map_err(|e| {
+    let context_c_string = context.to_c_str().map_err(|e| {
         SeLinuxError::ContextConversionFailure(String::new(), selinux_error_description(&e))
     })?;
-
-    if let Some(c_str) = context_c_string {
-        // Convert the C string to a Rust String
-        Ok(c_str.to_string_lossy().to_string())
-    } else {
-        Ok(String::new())
-    }
+    Ok(context_c_string.to_string_lossy().to_string())
 }
 
 /// Compares SELinux security contexts of two filesystem paths.
@@ -448,16 +442,16 @@ pub fn contexts_differ(from_path: &Path, to_path: &Path) -> bool {
         SecurityContext::of_path(to_path, false, false),
     ) {
         (Ok(Some(from_ctx)), Ok(Some(to_ctx))) => {
-            // Convert contexts to CString and compare
-            match (from_ctx.to_c_string(), to_ctx.to_c_string()) {
-                (Ok(Some(from_c_str)), Ok(Some(to_c_str))) => {
+            // Convert contexts to a string and compare
+            match (from_ctx.to_c_str(), to_ctx.to_c_str()) {
+                (Ok(from_c_str), Ok(to_c_str)) => {
                     from_c_str.to_string_lossy() != to_c_str.to_string_lossy()
                 }
-                // If contexts couldn't be converted to CString or were None, consider them different
+                // If contexts couldn't be converted to a string, consider them different
                 _ => true,
             }
         }
-        // If either context is None or an error occurred, assume contexts differ
+        // If an error occurred, assume contexts differ
         _ => true,
     }
 }
@@ -797,11 +791,14 @@ mod tests {
         let tmp_dir = tempdir().expect("Failed to create temporary directory");
         let dir_path = tmp_dir.path();
 
-        // Create a FIFO (pipe)
+        // Create a named FIFO
         let fifo_path = dir_path.join("my_fifo");
-        // todo: use rustix::fs::mkfifoat since selinux is linux specific
-        nix::unistd::mkfifo(&fifo_path, nix::sys::stat::Mode::from_bits_truncate(0o666))
-            .expect("Failed to create FIFO");
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &fifo_path,
+            rustix::fs::Mode::from_bits_truncate(0o666),
+        )
+        .expect("Failed to create FIFO");
 
         // Just getting a context is good enough
         get_selinux_security_context(&fifo_path, false).expect("Cannot get fifo context");

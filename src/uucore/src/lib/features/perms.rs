@@ -12,14 +12,13 @@ use crate::error::{UResult, USimpleError, strip_errno};
 pub use crate::features::entries;
 use crate::{show_error, translate};
 
-use thiserror::Error;
-
 use clap::{Arg, ArgMatches, Command};
 
-use libc::{gid_t, uid_t};
 use options::traverse;
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
+#[cfg(target_os = "linux")]
+use std::ffi::OsStr;
 use std::ffi::OsString;
 
 #[cfg(not(target_os = "linux"))]
@@ -27,23 +26,21 @@ use walkdir::WalkDir;
 
 #[cfg(target_os = "linux")]
 use crate::features::fs::FileInformation;
-use crate::features::fs::path_is_root_dir;
+use crate::features::fs::{metadata_is_root_dir, path_is_root_dir};
 #[cfg(target_os = "linux")]
-use crate::features::safe_traversal::{DirFd, FileInfo, SymlinkBehavior};
+use crate::features::safe_traversal::{
+    DirFd, FileInfo, Metadata as TraversalMetadata, PinnedFile, SymlinkBehavior,
+};
 
-use std::ffi::CString;
 use std::fs::Metadata;
-use std::io::Error as IOError;
 use std::io::Result as IOResult;
 use std::os::unix::fs::MetadataExt;
-
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 enum PermsError {
     #[error("{}: {}", translate!("common-write-error"), strip_errno(.0))]
-    Write(IOError),
+    Write(std::io::Error),
 }
 
 /// The various level of verbosity
@@ -70,24 +67,6 @@ impl Default for Verbosity {
     }
 }
 
-/// Actually perform the change of owner on a path
-fn chown<P: AsRef<Path>>(path: P, uid: uid_t, gid: gid_t, follow: bool) -> IOResult<()> {
-    let path = path.as_ref();
-    let s = CString::new(path.as_os_str().as_bytes()).unwrap();
-    let ret = unsafe {
-        if follow {
-            libc::chown(s.as_ptr(), uid, gid)
-        } else {
-            libc::lchown(s.as_ptr(), uid, gid)
-        }
-    };
-    if ret == 0 {
-        Ok(())
-    } else {
-        Err(IOError::last_os_error())
-    }
-}
-
 /// Perform the change of owner on a path
 /// with the various options
 /// and error messages management
@@ -99,48 +78,42 @@ pub fn wrap_chown<P: AsRef<Path>>(
     follow: bool,
     verbosity: Verbosity,
 ) -> Result<String, String> {
+    let path = path.as_ref();
+    report_chown(path, meta, dest_uid, dest_gid, verbosity, |uid, gid| {
+        if follow {
+            std::os::unix::fs::chown(path, Some(uid), Some(gid))
+        } else {
+            std::os::unix::fs::lchown(path, Some(uid), Some(gid))
+        }
+    })
+}
+
+/// Change the owner of the file `meta` describes through `change`, and
+/// describe the outcome as [`wrap_chown`] does.
+fn report_chown(
+    path: &Path,
+    meta: &Metadata,
+    dest_uid: Option<u32>,
+    dest_gid: Option<u32>,
+    verbosity: Verbosity,
+    change: impl FnOnce(u32, u32) -> IOResult<()>,
+) -> Result<String, String> {
     let dest_uid = dest_uid.unwrap_or_else(|| meta.uid());
     let dest_gid = dest_gid.unwrap_or_else(|| meta.gid());
-    let path = path.as_ref();
     let mut out: String = String::new();
 
-    if let Err(e) = chown(path, dest_uid, dest_gid, follow) {
-        match verbosity.level {
-            VerbosityLevel::Silent => (),
-            level => {
-                out = format!(
-                    "changing {} of {}: {}",
-                    if verbosity.groups_only {
-                        "group"
-                    } else {
-                        "ownership"
-                    },
-                    path.quote(),
-                    strip_errno(&e),
-                );
-                if level == VerbosityLevel::Verbose {
-                    out = if verbosity.groups_only {
-                        let gid = meta.gid();
-                        format!(
-                            "{out}\nfailed to change group of {} from {} to {}",
-                            path.quote(),
-                            entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()),
-                            entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-                        )
-                    } else {
-                        let uid = meta.uid();
-                        let gid = meta.gid();
-                        format!(
-                            "{out}\nfailed to change ownership of {} from {}:{} to {}:{}",
-                            path.quote(),
-                            entries::uid2usr(uid).unwrap_or_else(|_| uid.to_string()),
-                            entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()),
-                            entries::uid2usr(dest_uid).unwrap_or_else(|_| dest_uid.to_string()),
-                            entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-                        )
-                    };
-                }
-            }
+    if let Err(e) = change(dest_uid, dest_gid) {
+        if verbosity.level != VerbosityLevel::Silent {
+            out = format!(
+                "changing {} of {}: {}",
+                if verbosity.groups_only {
+                    "group"
+                } else {
+                    "ownership"
+                },
+                path.quote(),
+                strip_errno(&e),
+            );
         }
         return Err(out);
     }
@@ -228,13 +201,13 @@ pub fn check_root(path: &Path, would_recurse_symlink: bool) -> bool {
 ///
 /// Prohibit further traversal only if:
 ///     (--preserve-root and -R present) &&
-///     (path *is* "/" by (st_dev, st_ino), so a bind mount of "/" counts too) &&
+///     (path *is* "/" by (`st_dev`, `st_ino`), so a bind mount of "/" counts too) &&
 ///     (
 ///         (path is a symlink && would traverse/recurse this symlink) ||
 ///         (path is not a symlink)
 ///     )
 /// The first clause is checked by the caller, the second and third here.
-/// The caller has to evaluate -P/-H/-L into 'would_recurse_symlink'.
+/// The caller has to evaluate -P/-H/-L into `would_recurse_symlink`.
 fn is_root(path: &Path, would_traverse_symlink: bool) -> bool {
     // Compare by (st_dev, st_ino), not name: a bind mount of "/" is an ordinary
     // directory whose path never resolves to "/", so the old syntactic "looks
@@ -246,7 +219,11 @@ fn is_root(path: &Path, would_traverse_symlink: bool) -> bool {
     if !path_is_root_dir(path, would_traverse_symlink) {
         return false;
     }
+    report_root(path);
+    true
+}
 
+fn report_root(path: &Path) {
     if path.as_os_str() == "/" {
         show_error!("it is dangerous to operate recursively on '/'");
     } else {
@@ -256,7 +233,6 @@ fn is_root(path: &Path, would_traverse_symlink: bool) -> bool {
         );
     }
     show_error!("use --no-preserve-root to override this failsafe");
-    true
 }
 
 /// Whether `dir_fd` refers to the very object `meta` describes.
@@ -264,7 +240,7 @@ fn is_root(path: &Path, would_traverse_symlink: bool) -> bool {
 /// A pathname can be re-pointed between the stat and the open, so comparing
 /// (device, inode) is what detects the swap. The descriptor cannot be re-pointed after.
 #[cfg(target_os = "linux")]
-fn fd_is(dir_fd: &DirFd, meta: &Metadata) -> IOResult<bool> {
+fn fd_is(dir_fd: &DirFd, meta: &Metadata) -> std::io::Result<bool> {
     let opened = FileInfo::from_stat(&dir_fd.fstat()?);
     Ok(opened == FileInfo::new(meta.dev(), meta.ino()))
 }
@@ -308,10 +284,14 @@ impl ChownExecutor {
             return 1;
         };
 
+        // `meta` pins the descent below, so a later swap cannot slip "/" past; the
+        // path lookup still catches a symlink to "/", which `meta` did not follow.
         if self.recursive
             && self.preserve_root
-            && is_root(path, self.traverse_symlinks != TraverseSymlinks::None)
+            && (path_is_root_dir(path, self.traverse_symlinks != TraverseSymlinks::None)
+                || metadata_is_root_dir(&meta))
         {
+            report_root(path);
             // Fail-fast, do not attempt to recurse.
             return 1;
         }
@@ -357,16 +337,37 @@ impl ChownExecutor {
         let ret = if self.matched(meta.uid(), meta.gid()) {
             // Use safe syscalls for root directory to prevent TOCTOU attacks on Linux
             #[cfg(target_os = "linux")]
-            let chown_result = if meta.is_dir() {
-                match operand_fd.as_ref() {
-                    Some(dir_fd) => self
-                        .safe_chown_dir(dir_fd, path, &meta)
-                        .map(|_| String::new()),
-                    // The open failed; safe_dive_into reports it.
-                    None => Ok(String::new()),
-                }
+            let chown_result = if let Some(dir_fd) = operand_fd.as_ref() {
+                self.safe_chown_dir(dir_fd, path, &meta)
+                    .map(|_| String::new())
+            } else if meta.is_dir() && self.recursive {
+                // The open failed; safe_dive_into reports it. As with GNU,
+                // a directory that -R cannot read is left alone.
+                Ok(String::new())
+            } else if !matches!(self.filter, IfFrom::All) {
+                // `--from` was judged on `meta`, so change that very file, held
+                // open, and not whatever a rename may have put under `path` since.
+                let held = PinnedFile::open(path, self.dereference.into())
+                    .and_then(|file| self.hold(&meta, file));
+                // Replaced: as with GNU, fail with no error, only -v's line. There is
+                // nothing to recurse into, so return now.
+                let Some(file) = held.transpose() else {
+                    self.report_failed_change(path, &meta);
+                    return 1;
+                };
+                // A file gone since the stat fails the change, as it did by path. Only
+                // the parts asked for are passed, so one changed meanwhile isn't undone.
+                report_chown(
+                    path,
+                    &meta,
+                    self.dest_uid,
+                    self.dest_gid,
+                    self.verbosity.clone(),
+                    |_, _| file?.chown(self.dest_uid, self.dest_gid),
+                )
             } else {
-                // For non-directories (files, symlinks), use the regular wrap_chown method
+                // Change anything else, including a directory that could not
+                // be opened, by name.
                 wrap_chown(
                     path,
                     &meta,
@@ -401,6 +402,7 @@ impl ChownExecutor {
                     if self.verbosity.level != VerbosityLevel::Silent {
                         show_error!("{e}");
                     }
+                    self.report_failed_change(path, &meta);
                     1
                 }
             }
@@ -428,12 +430,8 @@ impl ChownExecutor {
 
     #[cfg(target_os = "linux")]
     fn safe_chown_dir(&self, dir_fd: &DirFd, path: &Path, meta: &Metadata) -> Result<(), String> {
-        let dest_uid = self.dest_uid.unwrap_or_else(|| meta.uid());
-        let dest_gid = self.dest_gid.unwrap_or_else(|| meta.gid());
-
-        // Use fchown (safe) to change the directory's ownership
-        if let Err(e) = dir_fd.fchown(self.dest_uid, self.dest_gid) {
-            let mut error_msg = format!(
+        std::os::unix::fs::fchown(dir_fd, self.dest_uid, self.dest_gid).map_err(|e| {
+            format!(
                 "changing {} of {}: {}",
                 if self.verbosity.groups_only {
                     "group"
@@ -442,37 +440,47 @@ impl ChownExecutor {
                 },
                 path.quote(),
                 strip_errno(&e),
-            );
-
-            if self.verbosity.level == VerbosityLevel::Verbose {
-                error_msg = if self.verbosity.groups_only {
-                    let gid = meta.gid();
-                    format!(
-                        "{error_msg}\nfailed to change group of {} from {} to {}",
-                        path.quote(),
-                        entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()),
-                        entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-                    )
-                } else {
-                    let uid = meta.uid();
-                    let gid = meta.gid();
-                    format!(
-                        "{error_msg}\nfailed to change ownership of {} from {}:{} to {}:{}",
-                        path.quote(),
-                        entries::uid2usr(uid).unwrap_or_else(|_| uid.to_string()),
-                        entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()),
-                        entries::uid2usr(dest_uid).unwrap_or_else(|_| dest_uid.to_string()),
-                        entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-                    )
-                };
-            }
-
-            return Err(error_msg);
-        }
+            )
+        })?;
 
         // Report the change if verbose (similar to wrap_chown)
         self.report_ownership_change_success(path, meta.uid(), meta.gid());
         Ok(())
+    }
+
+    /// Keep `file` if it is the one `meta` describes, which passed `--from`, and
+    /// still passes; `None` if a rename put another file under its name since.
+    #[cfg(target_os = "linux")]
+    fn hold(&self, meta: &impl MetadataExt, file: PinnedFile) -> IOResult<Option<PinnedFile>> {
+        let held = file.metadata()?;
+        let same = held.file_info() == FileInfo::new(meta.dev(), meta.ino());
+        Ok((same && self.matched(held.uid(), held.gid())).then_some(file))
+    }
+
+    /// Change the entry `name` of `dir_fd`, which `meta` describes and which passed
+    /// `--from`, held by [`Self::hold`] with `--from`; whether it was changed.
+    #[cfg(target_os = "linux")]
+    fn chown_entry(
+        &self,
+        dir_fd: &DirFd,
+        name: &OsStr,
+        meta: &TraversalMetadata,
+        follow: bool,
+    ) -> IOResult<bool> {
+        // Under -H a symlink is stat'd itself but changed through: the file
+        // changed is not the one `meta` describes, so there is none to hold.
+        if matches!(self.filter, IfFrom::All) || follow && meta.file_type().is_symlink() {
+            dir_fd.chown_at(name, self.dest_uid, self.dest_gid, follow.into())?;
+            return Ok(true);
+        }
+        let Some(file) = dir_fd
+            .pin_at(name, follow.into())
+            .and_then(|file| self.hold(meta, file))?
+        else {
+            return Ok(false);
+        };
+        file.chown(self.dest_uid, self.dest_gid)?;
+        Ok(true)
     }
 
     /// `operand_fd` is the descriptor `traverse` opened and verified against `meta`.
@@ -581,17 +589,15 @@ impl ChownExecutor {
 
             // Check if we should chown this entry
             if self.matched(meta.uid(), meta.gid()) {
-                // Use fchownat for the actual ownership change
                 let follow_symlinks =
                     self.dereference || self.traverse_symlinks == TraverseSymlinks::All;
 
-                // Only pass the IDs that should actually be changed
-                let chown_uid = self.dest_uid;
-                let chown_gid = self.dest_gid;
-
-                if let Err(e) =
-                    dir_fd.chown_at(&entry_name, chown_uid, chown_gid, follow_symlinks.into())
-                {
+                let changed = self.chown_entry(dir_fd, &entry_name, &meta, follow_symlinks);
+                if let Ok(false) = changed {
+                    // Replaced: as with GNU, fail with no error, only -v's line.
+                    *ret = 1;
+                    self.report_failed_change(&entry_path, &meta);
+                } else if let Err(e) = changed {
                     *ret = 1;
                     if self.verbosity.level != VerbosityLevel::Silent {
                         let msg = format!(
@@ -606,6 +612,7 @@ impl ChownExecutor {
                         );
                         show_error!("{msg}");
                     }
+                    self.report_failed_change(&entry_path, &meta);
                 } else {
                     // Report the successful ownership change using the shared helper
                     self.report_ownership_change_success(&entry_path, meta.uid(), meta.gid());
@@ -678,7 +685,7 @@ impl ChownExecutor {
                                 "error" => if let Some(error) = e.io_error() {
                                     strip_errno(error)
                                 } else {
-                                    translate!("perms-too-many-symlink-levels")
+                                    translate!("error-too-many-symlink-levels")
                                 }
                             )
                         );
@@ -738,6 +745,7 @@ impl ChownExecutor {
                     if self.verbosity.level != VerbosityLevel::Silent {
                         show_error!("{e}");
                     }
+                    self.report_failed_change(path, &meta);
                     1
                 }
             }
@@ -750,9 +758,19 @@ impl ChownExecutor {
         get_metadata(path, follow)
             .inspect_err(|e| {
                 if self.verbosity.level != VerbosityLevel::Silent {
+                    // Like GNU, only say "dereference" when the operand itself
+                    // exists and is a symlink whose target can't be reached.
+                    let dangling_symlink = follow
+                        && path
+                            .symlink_metadata()
+                            .is_ok_and(|m| m.file_type().is_symlink());
                     show_error!(
                         "cannot {} {}: {}",
-                        if follow { "dereference" } else { "access" },
+                        if dangling_symlink {
+                            "dereference"
+                        } else {
+                            "access"
+                        },
                         path.quote(),
                         strip_errno(e)
                     );
@@ -762,7 +780,7 @@ impl ChownExecutor {
     }
 
     #[inline]
-    fn matched(&self, uid: uid_t, gid: gid_t) -> bool {
+    fn matched(&self, uid: u32, gid: u32) -> bool {
         match self.filter {
             IfFrom::All => true,
             IfFrom::User(u) => u == uid,
@@ -776,6 +794,34 @@ impl ChownExecutor {
     fn write_verbose_line(&self, line: &str) -> i32 {
         use std::io::Write;
         i32::from(writeln!(std::io::stdout(), "{line}").is_err())
+    }
+
+    /// With -v, say on stdout which change of the owner of `path` was not made.
+    fn report_failed_change(&self, path: &Path, meta: &impl MetadataExt) {
+        if self.verbosity.level != VerbosityLevel::Verbose {
+            return;
+        }
+        let (uid, gid) = (meta.uid(), meta.gid());
+        let dest_uid = self.dest_uid.unwrap_or(uid);
+        let dest_gid = self.dest_gid.unwrap_or(gid);
+        let line = if self.verbosity.groups_only {
+            format!(
+                "failed to change group of {} from {} to {}",
+                path.quote(),
+                entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()),
+                entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
+            )
+        } else {
+            format!(
+                "failed to change ownership of {} from {}:{} to {}:{}",
+                path.quote(),
+                entries::uid2usr(uid).unwrap_or_else(|_| uid.to_string()),
+                entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()),
+                entries::uid2usr(dest_uid).unwrap_or_else(|_| dest_uid.to_string()),
+                entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
+            )
+        };
+        self.write_verbose_line(&line);
     }
 
     fn print_verbose_ownership_retained_as(&self, path: &Path, uid: u32, gid: Option<u32>) -> i32 {
@@ -1119,6 +1165,44 @@ mod tests {
         unix::fs::symlink(&dir, temp_dir.path().join("link")).unwrap();
         let link_fd = DirFd::open(&temp_dir.path().join("link"), SymlinkBehavior::Follow).unwrap();
         assert!(fd_is(&link_fd, &meta).unwrap());
+    }
+
+    /// `hold` must refuse a file renamed over the one that passed `--from`,
+    /// even one that would pass too, and a file that no longer passes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_hold_refuses_another_file() {
+        let temp_dir = tempdir().unwrap();
+        let item = temp_dir.path().join("item");
+        std::fs::write(&item, "").unwrap();
+        std::fs::write(temp_dir.path().join("other"), "").unwrap();
+        let meta = std::fs::metadata(&item).unwrap();
+        let dir_fd = DirFd::open(temp_dir.path(), SymlinkBehavior::Follow).unwrap();
+        let name = OsStr::new("item");
+        let entry_meta = dir_fd.metadata_at(name, SymlinkBehavior::NoFollow).unwrap();
+        let open = || PinnedFile::open(&item, SymlinkBehavior::Follow).unwrap();
+        let mut executor = ChownExecutor {
+            dest_uid: None,
+            dest_gid: None,
+            raw_owner: String::new(),
+            traverse_symlinks: TraverseSymlinks::None,
+            verbosity: Verbosity::default(),
+            filter: IfFrom::Group(meta.gid()),
+            files: Vec::new(),
+            recursive: false,
+            preserve_root: false,
+            dereference: true,
+        };
+        assert!(executor.hold(&meta, open()).unwrap().is_some());
+
+        std::fs::rename(temp_dir.path().join("other"), &item).unwrap();
+        assert!(executor.hold(&meta, open()).unwrap().is_none());
+        let pin = dir_fd.pin_at(name, SymlinkBehavior::NoFollow).unwrap();
+        assert!(executor.hold(&entry_meta, pin).unwrap().is_none());
+
+        let meta = std::fs::metadata(&item).unwrap();
+        executor.filter = IfFrom::Group(meta.gid().wrapping_add(1));
+        assert!(executor.hold(&meta, open()).unwrap().is_none());
     }
 
     #[test]

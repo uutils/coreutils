@@ -7,7 +7,7 @@
 
 //! Set of functions related to time handling
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::fmt::StdIoWrite;
 use jiff::fmt::strtime::{BrokenDownTime, Config};
 use std::io::Write;
@@ -17,7 +17,7 @@ use crate::error::{UResult, USimpleError};
 use crate::show_error;
 
 /// Format the given date according to this time format style.
-fn format_zoned<W: Write>(out: &mut W, zoned: Zoned, fmt: &str) -> UResult<()> {
+fn format_zoned<W: Write>(out: &mut W, zoned: ZonedDateTime, fmt: &str) -> UResult<()> {
     let tm = BrokenDownTime::from(&zoned);
     let mut out = StdIoWrite(out);
     let config = Config::new().lenient(true);
@@ -25,14 +25,16 @@ fn format_zoned<W: Write>(out: &mut W, zoned: Zoned, fmt: &str) -> UResult<()> {
         .map_err(|x| USimpleError::new(1, x.to_string()))
 }
 
-/// Convert a SystemTime` to a number of seconds since UNIX_EPOCH
+/// Convert a [`SystemTime`] to a number of seconds since [`UNIX_EPOCH`]
+#[must_use]
+#[inline]
 pub fn system_time_to_sec(time: SystemTime) -> (i64, u32) {
-    if time > UNIX_EPOCH {
-        let d = time.duration_since(UNIX_EPOCH).unwrap();
-        (d.as_secs() as i64, d.subsec_nanos())
-    } else {
-        let d = UNIX_EPOCH.duration_since(time).unwrap();
-        (-(d.as_secs() as i64), d.subsec_nanos())
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
+        Err(e) => {
+            let d = e.duration();
+            (-(d.as_secs() as i64), d.subsec_nanos())
+        }
     }
 }
 
@@ -56,11 +58,11 @@ pub fn format_system_time<W: Write>(
     fmt: &str,
     mode: FormatSystemTimeFallback,
 ) -> UResult<()> {
-    let zoned: Result<Zoned, _> = time.try_into();
+    let zoned: Result<ZonedDateTime, _> = time.try_into();
     if let Ok(zoned) = zoned {
         format_zoned(out, zoned, fmt)
     } else {
-        // Assume that if we cannot build a Zoned element, the timestamp is
+        // Assume that if we cannot build a ZonedDateTime element, the timestamp is
         // out of reasonable range, just print it then.
         // TODO: The range allowed by jiff is different from what GNU accepts,
         // but it still far enough in the future/past to be unlikely to matter:
@@ -94,31 +96,31 @@ mod tests {
     // Test epoch SystemTime get printed correctly at UTC0, with 2 simple formats.
     #[test]
     fn test_simple_system_time() {
-        unsafe { std::env::set_var("TZ", "UTC0") };
+        temp_env::with_var("TZ", Some("UTC0"), || {
+            let time = UNIX_EPOCH;
+            let mut out = Vec::new();
+            format_system_time(
+                &mut out,
+                time,
+                "%Y-%m-%d %H:%M",
+                FormatSystemTimeFallback::Integer,
+            )
+            .expect("Formatting error.");
+            assert_eq!(String::from_utf8(out).unwrap(), "1970-01-01 00:00");
 
-        let time = UNIX_EPOCH;
-        let mut out = Vec::new();
-        format_system_time(
-            &mut out,
-            time,
-            "%Y-%m-%d %H:%M",
-            FormatSystemTimeFallback::Integer,
-        )
-        .expect("Formatting error.");
-        assert_eq!(String::from_utf8(out).unwrap(), "1970-01-01 00:00");
-
-        let mut out = Vec::new();
-        format_system_time(
-            &mut out,
-            time,
-            "%Y-%m-%d %H:%M:%S.%N %z",
-            FormatSystemTimeFallback::Integer,
-        )
-        .expect("Formatting error.");
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            "1970-01-01 00:00:00.000000000 +0000"
-        );
+            let mut out = Vec::new();
+            format_system_time(
+                &mut out,
+                time,
+                "%Y-%m-%d %H:%M:%S.%N %z",
+                FormatSystemTimeFallback::Integer,
+            )
+            .expect("Formatting error.");
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                "1970-01-01 00:00:00.000000000 +0000"
+            );
+        });
     }
 
     // Test that very large (positive or negative) lead to just the timestamp being printed.

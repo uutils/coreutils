@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (methods) hexdigest funcs nprimes cmdline
+// spell-checker:ignore (methods) hexdigest funcs nprimes cmdline cofactor
 
 #![allow(
     clippy::similar_names,
@@ -59,6 +59,23 @@ fn test_repeated_exponents() {
 }
 
 #[test]
+fn test_argument_whitespace() {
+    new_ucmd!()
+        .args(&["  30", "  +7"])
+        .succeeds()
+        .stdout_only("30: 2 3 5\n7: 7\n");
+    new_ucmd!()
+        .args(&["30 ", "  x"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is(
+            "factor: '30 ' is not a valid positive integer\n\
+             factor: '  x' is not a valid positive integer\n",
+        );
+    new_ucmd!().arg("\t30").fails_with_code(1).no_stdout();
+}
+
+#[test]
 fn test_trim_null_chars() {
     new_ucmd!()
         .pipe_in("42\0")
@@ -67,10 +84,10 @@ fn test_trim_null_chars() {
         .no_stderr();
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(feature = "sort")]
 #[cfg(not(target_os = "android"))]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths not visible")]
 fn test_parallel() {
     use hex_literal::hex;
     use sha1::{Digest, Sha1};
@@ -1675,6 +1692,31 @@ fn succeeds_with_numbers_larger_than_u256() {
         );
 }
 
+// A 301-bit product of ten primes just above 2^30. This used to come back as
+// "Factorization incomplete. Remainders exist." because the Pollard's rho
+// budget underneath was shared by the whole factorization rather than by each
+// cofactor, so everything past the fourth split was given up on.
+#[test]
+fn factors_many_primes_of_similar_size_completely() {
+    const N: &str = "2037036890754971402431340509217469262474509779036256996849055359081480084266333562576864437";
+    new_ucmd!().arg(N).succeeds().stdout_is(format!(
+        "{N}: 1073741827 1073741831 1073741833 1073741839 1073741843 \
+         1073741857 1073741891 1073741909 1073741939 1073741953\n"
+    ));
+}
+
+// A prime power is the one shape Pollard's rho cannot split on its own: it
+// needs about sqrt(p) iterations on p^k. This is 34359738421^7.
+#[test]
+fn factors_a_wide_prime_power() {
+    const N: &str = "56539106683390492137844827055225747632151249167945695848217966183182073341";
+    new_ucmd!()
+        .arg("-h")
+        .arg(N)
+        .succeeds()
+        .stdout_is(format!("{N}: 34359738421^7\n"));
+}
+
 #[test]
 fn handles_non_unicode_data() {
     let input = b"\0 \xFF\0\xFF\xAA\0\xAA\x44 a&#2\n6 9\x003\xC024\t2\t\t4\x000+4\xFF \xF7\xC1";
@@ -1700,6 +1742,21 @@ fn invalid_cmdline_arg_continues() {
         .fails_with_code(1)
         .stdout_is("4: 2 2\n")
         .stderr_is("factor: 'a' is not a valid positive integer\n");
+}
+
+#[test]
+fn invalid_number_error_keeps_its_place_in_the_output() {
+    let expected = "4: 2 2\nfactor: 'a' is not a valid positive integer\n6: 2 3\n";
+    new_ucmd!()
+        .args(&["4", "a", "6"])
+        .stderr_to_stdout()
+        .fails_with_code(1)
+        .stdout_is(expected);
+    new_ucmd!()
+        .pipe_in("4 a 6\n")
+        .stderr_to_stdout()
+        .fails_with_code(1)
+        .stdout_is(expected);
 }
 
 #[cfg(unix)]

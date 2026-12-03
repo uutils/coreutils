@@ -1,4 +1,5 @@
 # spell-checker:ignore (libs) kqueue
+
 [package]
 name = "uu_tail"
 description = "tail ~ (uutils) display the last lines of input"
@@ -18,17 +19,18 @@ doctest = false
 
 [dependencies]
 clap = { workspace = true }
+fluent = { workspace = true }
+libc = { workspace = true }
 memchr = { workspace = true }
+rustc-hash = { workspace = true }
 uucore = { workspace = true, features = [
   "fs",
   "parser-size",
   "quoting-style",
   "signals",
 ] }
-fluent = { workspace = true }
 
 [target.'cfg(not(target_os = "wasi"))'.dependencies]
-libc = { workspace = true }
 notify = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

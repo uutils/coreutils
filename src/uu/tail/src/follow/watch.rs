@@ -7,7 +7,7 @@
 
 use crate::args::{FollowMode, Settings};
 use crate::follow::files::{FileHandling, PathData};
-use crate::paths::{Input, InputKind, MetadataExtTail, PathExtTail};
+use crate::paths::{Input, InputKind, MetadataExtTail, PathExtTail, stdin_is_regular};
 use crate::{platform, text};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher, WatcherKind};
 use std::io::BufRead;
@@ -17,7 +17,7 @@ use uucore::display::Quotable;
 use uucore::error::{UResult, USimpleError, set_exit_code};
 #[cfg(target_os = "linux")]
 use uucore::signals::ensure_stdout_not_broken;
-use uucore::translate;
+use uucore::{translate, translate_text};
 
 use uucore::show_error;
 
@@ -39,6 +39,12 @@ impl WatcherRx {
         let mut path = path.to_owned();
         #[cfg(target_os = "linux")]
         if path.is_file() {
+            // The directory watch reports a write to a symlink's target under
+            // the target's name, not the link's, so also watch the link: it is
+            // another inode than the directory and nothing is reported twice.
+            if path.is_symlink() {
+                self.watch(&path, RecursiveMode::NonRecursive)?;
+            }
             /*
             NOTE: Using the parent directory instead of the file is a workaround.
             This workaround follows the recommendation of the notify crate authors:
@@ -100,6 +106,9 @@ pub struct Observer {
     pub files: FileHandling,
 
     pub pid: platform::Pid,
+
+    /// Whether --debug already reported the switch to polling mode.
+    reported_polling: bool,
 }
 
 impl Observer {
@@ -124,6 +133,7 @@ impl Observer {
             orphans: Vec::new(),
             files,
             pid,
+            reported_polling: false,
         }
     }
 
@@ -153,7 +163,7 @@ impl Observer {
             let metadata = path.metadata().ok();
             self.files.insert(
                 &path,
-                PathData::new(reader, metadata, display_name),
+                PathData::new(reader, metadata, display_name, path.is_symlink()),
                 update_last,
             );
         }
@@ -291,6 +301,56 @@ impl Observer {
         Ok(())
     }
 
+    /// Open `path` again and, on Linux, watch the file it names now: a
+    /// watch on a symlink follows the link when it is added, so one added
+    /// before the link was changed still reports the old target.
+    fn reopen(&mut self, path: &Path) -> UResult<()> {
+        self.files.update_reader(path)?;
+        #[cfg(target_os = "linux")]
+        if path.is_symlink()
+            && let Some(watcher_rx) = &mut self.watcher_rx
+        {
+            let _ = watcher_rx.unwatch(path);
+            watcher_rx.watch(path, RecursiveMode::NonRecursive)?;
+        }
+        Ok(())
+    }
+
+    /// The directory holding `path` is gone, so no event will report the
+    /// file coming back: poll for it instead.
+    fn orphan_after_parent_removed(&mut self, path: &Path, settings: &Settings) {
+        show_error!(
+            "{}",
+            translate!("tail-status-directory-containing-watched-file-removed")
+        );
+        show_error!(
+            "{}",
+            translate!("tail-status-backend-cannot-be-used-reverting-to-polling", "backend" => text::BACKEND)
+        );
+        if settings.debug && !self.reported_polling {
+            self.reported_polling = true;
+            show_error!("{}", translate!("tail-debug-using-polling-mode"));
+        }
+        self.orphans.push(path.to_owned());
+        let _ = self.watcher_rx.as_mut().unwrap().unwatch(path);
+    }
+
+    /// A watched directory was removed. The removal of a followed file in it
+    /// may have been handled while the directory still existed, so poll for
+    /// the files it held that are not polled for yet.
+    fn handle_parent_removed(&mut self, dir: &Path, settings: &Settings) {
+        let lost: Vec<PathBuf> = self
+            .files
+            .keys()
+            .filter(|p| p.parent() == Some(dir) && !self.orphans.contains(p))
+            .cloned()
+            .collect();
+        for path in lost {
+            self.files.reset_reader(&path);
+            self.orphan_after_parent_removed(&path, settings);
+        }
+    }
+
     #[allow(clippy::cognitive_complexity)]
     fn handle_event(
         &mut self,
@@ -315,16 +375,18 @@ impl Observer {
             EventKind::Modify(ModifyKind::Any | ModifyKind::Metadata(MetadataKind::Any | MetadataKind::WriteTime) | ModifyKind::Data(DataChange::Any) | ModifyKind::Name(RenameMode::To)) |
             EventKind::Create(CreateKind::File | CreateKind::Folder | CreateKind::Any) => {
                 if let Ok(new_md) = event_path.metadata() {
+                    let pd = self.files.get(event_path);
                     // `metadata()` follows symlinks, so under --follow=name a
                     // watched file swapped for a symlink would otherwise be
-                    // silently followed to its target. GNU treats such a
-                    // replacement as untailable.
+                    // silently followed to its target, and is treated as
+                    // untailable instead. A path that already was a symlink
+                    // is followed to its target, as GNU does.
                     let replaced_by_symlink = self.follow_name()
+                        && !pd.symlink
                         && event_path
                             .symlink_metadata()
                             .is_ok_and(|m| m.file_type().is_symlink());
                     let is_tailable = !replaced_by_symlink && new_md.is_tailable();
-                    let pd = self.files.get(event_path);
                     if let Some(old_md) = &pd.metadata {
                         if is_tailable {
                             // The path was untailable (missing, or not a
@@ -335,29 +397,29 @@ impl Observer {
                                     "{}",
                                     translate!("tail-status-has-become-accessible", "file" => display_name.quote())
                                 );
-                                self.files.update_reader(event_path)?;
+                                self.reopen(event_path)?;
                             } else if pd.reader.is_none() {
                                 show_error!(
                                     "{}",
                                     translate!("tail-status-has-appeared-following-new-file", "file" => display_name.quote())
                                 );
-                                self.files.update_reader(event_path)?;
+                                self.reopen(event_path)?;
                             } else if event.kind == EventKind::Modify(ModifyKind::Name(RenameMode::To))
                             || (self.use_polling && !old_md.file_id_eq(&new_md)) {
                                 show_error!(
                                     "{}",
                                     translate!("tail-status-has-been-replaced-following-new-file", "file" => display_name.quote())
                                 );
-                                self.files.update_reader(event_path)?;
+                                self.reopen(event_path)?;
                             } else if old_md.got_truncated(&new_md)? {
                                 // A file that has lost content is read again
                                 // from offset zero, since shortening a log
                                 // almost always means it was emptied outright.
                                 show_error!(
                                     "{}",
-                                    translate!("tail-status-file-truncated", "file" => display_name)
+                                    translate_text!("tail-status-file-truncated", "file" => display_name)
                                 );
-                                self.files.update_reader(event_path)?;
+                                self.reopen(event_path)?;
                             }
                             paths.push(event_path.clone());
                         } else if !is_tailable && old_md.is_tailable() {
@@ -381,7 +443,7 @@ impl Observer {
                             "{}",
                             translate!("tail-status-has-appeared-following-new-file", "file" => display_name.quote())
                         );
-                        self.files.update_reader(event_path)?;
+                        self.reopen(event_path)?;
                         paths.push(event_path.clone());
                     } else if settings.retry {
                         if self.follow_descriptor() {
@@ -402,7 +464,16 @@ impl Observer {
                         }
                     }
                     self.files.update_metadata(event_path, Some(new_md));
+                } else if self.follow_descriptor() && self.files.get(event_path).reader.is_some() {
+                    // The link no longer resolves, but the file it led to is
+                    // still open and is what --follow=descriptor follows.
+                    paths.push(event_path.clone());
                 } else if event_path.is_symlink() && settings.retry {
+                    // The link no longer resolves. Say so if it was being
+                    // followed, and poll it until it resolves again.
+                    if self.files.get(event_path).reader.is_some() {
+                        report_inaccessible(&display_name);
+                    }
                     self.files.reset_reader(event_path);
                     self.orphans.push(event_path.clone());
                 }
@@ -413,21 +484,15 @@ impl Observer {
                     if settings.retry {
                         if self.files.get_mut_metadata(event_path).is_some_and(MetadataExtTail::is_tailable)
                             && self.files.get(event_path).reader.is_some() {
-                                show_error!(
-                                    "{} {}: {}",
-                                    display_name.quote(),
-                                    translate!("tail-become-inaccessible"),
-                                    translate!("tail-no-such-file-or-directory")
-                                );
+                                report_inaccessible(&display_name);
                         }
                         if !event_path.has_active_parent() && !self.orphans.contains(event_path) {
-                            show_error!("{}", translate!("tail-status-directory-containing-watched-file-removed"));
-                            show_error!(
-                                "{}",
-                                translate!("tail-status-backend-cannot-be-used-reverting-to-polling", "backend" => text::BACKEND)
-                            );
+                            self.orphan_after_parent_removed(event_path, settings);
+                        } else if event_path.is_symlink() && !self.orphans.contains(event_path) {
+                            // The target of the link is gone, and nothing
+                            // reports the name it will come back under: poll
+                            // the link until it resolves again.
                             self.orphans.push(event_path.clone());
-                            let _ = self.watcher_rx.as_mut().unwrap().unwatch(event_path);
                         }
                     } else {
                         show_error!(
@@ -435,8 +500,9 @@ impl Observer {
                             display_name,
                             translate!("tail-no-such-file-or-directory")
                         );
-                        if !self.files.files_remaining() && self.use_polling {
-                            // NOTE: GNU's tail exits here for `---disable-inotify`
+                        if !self.files.files_remaining() {
+                            // GNU's tail exits here for both inotify and polling when
+                            // --follow=name is used without --retry and no files remain.
                             return Err(USimpleError::new(1, translate!("tail-no-files-remaining")));
                         }
                     }
@@ -480,7 +546,9 @@ impl Observer {
                     let new_path = event.paths.last().unwrap();
                     paths.push(new_path.clone());
 
-                    let new_data = PathData::from_other_with_path(self.files.remove(event_path), new_path);
+                    let new_data = PathData::from_other_with_path(
+                        self.files.remove(event_path), new_path, self.files.nonblocking
+                    );
                     self.files.insert(
                         new_path,
                         new_data,
@@ -497,10 +565,43 @@ impl Observer {
     }
 }
 
+/// A followed name that no longer leads to a file.
+fn report_inaccessible(display_name: &str) {
+    show_error!(
+        "{} {}: {}",
+        display_name.quote(),
+        translate!("tail-become-inaccessible"),
+        translate!("tail-no-such-file-or-directory")
+    );
+}
+
+/// Report the follow implementation in use, for --debug.
+fn print_follow_mode(observer: &Observer, settings: &Settings) {
+    // Without a regular file (e.g. only devices or FIFOs) there is nothing to
+    // be notified about: following by name polls, by descriptor blocks.
+    // Stdin is classified by what fd 0 refers to.
+    let no_regular_file = settings.inputs.iter().all(|input| match input.kind() {
+        InputKind::File(path) => path.metadata().is_ok_and(|md| !md.is_file()),
+        InputKind::Stdin => !stdin_is_regular(),
+    });
+    let mode = if observer.use_polling || (no_regular_file && observer.follow_name()) {
+        translate!("tail-debug-using-polling-mode")
+    } else if no_regular_file {
+        translate!("tail-debug-using-blocking-mode")
+    } else {
+        translate!("tail-debug-using-notification-mode")
+    };
+    show_error!("{mode}");
+}
+
 #[allow(clippy::cognitive_complexity)]
 pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
     if observer.files.no_files_remaining(settings) && !observer.files.only_stdin_remaining() {
         return Err(USimpleError::new(1, translate!("tail-no-files-remaining")));
+    }
+
+    if settings.debug {
+        print_follow_mode(&observer, settings);
     }
 
     let process = platform::ProcessChecker::new(observer.pid);
@@ -579,6 +680,11 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
                         paths.push(p);
                     }
                 }
+            } else if observer.follow_name_retry()
+                && event.kind == notify::EventKind::Remove(notify::event::RemoveKind::Folder)
+                && let Some(dir) = event.paths.first()
+            {
+                observer.handle_parent_removed(dir, settings);
             }
             Ok(())
         };

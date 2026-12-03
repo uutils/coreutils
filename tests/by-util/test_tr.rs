@@ -3,8 +3,9 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore lowre punct aabbaa aabbcc aabc abbb abbbcddd abcc abcdefabcdef abcdefghijk abcdefghijklmn abcdefghijklmnop ABCDEFGHIJKLMNOPQRS abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ ABCDEFZZ abcxyz ABCXYZ abcxyzabcxyz ABCXYZABCXYZ acbdef alnum amzamz AMZXAMZ bbbd cclass cefgm cntrl compl dabcdef dncase fooclass Gzabcdefg PQRST upcase wxyzz xdigit XXXYYY xycde xyyye xyyz xyzzzzxyzzzz ZABCDEF Zamz Cdefghijkl Cdefghijklmn asdfqqwweerr qwerr asdfqwer qwer aassddffqwer asdfqwer
+// spell-checker:ignore lowre punct aabbaa aabbcc aabc abbb abbbcddd abcc abcdefabcdef abcdefghijk abcdefghijklmn abcdefghijklmnop ABCDEFGHIJKLMNOPQRS abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ ABCDEFZZ abcxyz ABCXYZ abcxyzabcxyz ABCXYZABCXYZ acbdef alnum amzamz AMZXAMZ bbbd cclass cefgm cntrl compl dabcdef dncase fooclass Gzabcdefg PQRST upcase wxyzz xdigit XXXYYY xycde xyyye xyyz xyzzzzxyzzzz ZABCDEF Zamz Cdefghijkl Cdefghijklmn asdfqqwweerr qwerr asdfqwer qwer aassddffqwer asdfqwer mnop mnopq pqopq pqqqq ppqqrr pqrr ppqr ppqqpp abcx xxaa aazz
 
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
@@ -17,6 +18,16 @@ fn test_invalid_arg() {
 }
 
 #[test]
+fn test_help_describes_set_syntax() {
+    new_ucmd!()
+        .arg("--help")
+        .succeeds()
+        .stdout_contains("[c*N]")
+        .stdout_contains("[:class:]")
+        .stdout_contains("[=c=]");
+}
+
+#[test]
 fn test_invalid_input() {
     new_ucmd!()
         .args(&["1", "1", "<", "."])
@@ -24,37 +35,185 @@ fn test_invalid_input() {
         .stderr_contains("tr: extra operand '<'");
     #[cfg(unix)]
     {
-        let cmd = new_ucmd!()
-            .args(&["1", "1"])
-            // will test "tr 1 1 < ."
-            .set_stdin(std::process::Stdio::from(std::fs::File::open(".").unwrap()))
-            .fails_with_code(1);
-        if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
-            // On WASI the fluent translation key may appear instead of the
-            // translated text, but the OS error string is still present.
-            cmd.stderr_contains("Is a directory");
+        // Wasmtime's Preview 2 stdin stream reports only a generic I/O error.
+        let error = if cfg!(wasip2_runner) {
+            "I/O error"
         } else {
-            cmd.stderr_contains("tr: read error: Is a directory");
-        }
+            "Is a directory"
+        };
+        new_ucmd!()
+            .args(&["1", "1"])
+            .set_stdin(std::fs::File::open(".").unwrap())
+            .fails_with_code(1)
+            .stderr_only(format!("tr: read error: {error}\n"));
     }
 }
 
-#[test]
-fn test_to_upper() {
-    new_ucmd!()
-        .args(&["a-z", "A-Z"])
-        .pipe_in("!abcd!")
-        .succeeds()
-        .stdout_is("!ABCD!");
+#[cfg(unix)]
+#[rstest]
+#[case::translate(&["a", "b"])]
+#[case::delete(&["-d", "a"])]
+#[case::squeeze(&["-s", "a"])]
+#[case::translate_and_squeeze(&["-s", "a", "b"])]
+#[case::delete_and_squeeze(&["-ds", "a", "b"])]
+fn test_write_only_stdin(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let error = if cfg!(wasip2_runner) {
+        "I/O error"
+    } else {
+        "Bad file descriptor"
+    };
+    ucmd.args(args)
+        .set_stdin(std::fs::File::create(at.plus("input")).unwrap())
+        .fails_with_code(1)
+        .stderr_only(format!("tr: read error: {error}\n"));
 }
 
-#[test]
-fn test_small_set2() {
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::translate(&["a", "b"], "bbXbb")]
+#[case::delete_and_squeeze(&["-ds", "X", "a"], "a")]
+fn test_read_error_after_data(#[case] args: &[&str], #[case] expected: &str) {
+    use std::io::Write;
+
+    let (_, controller, mut replica) = uutests::util::pty_path();
+    replica.write_all(b"aaXaa").unwrap();
+    // Closing the replica makes the controller return EIO after the queued bytes.
+    drop(replica);
+    // The Linux test harness also passes this PTY to Wasmtime when testing a WASI binary.
+    let error = if cfg!(wasi_runner) {
+        "I/O error".to_owned()
+    } else {
+        uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO))
+    };
     new_ucmd!()
-        .args(&["0-9", "X"])
-        .pipe_in("@0123456789")
+        .args(args)
+        .set_stdin(controller)
+        .fails_with_code(1)
+        .stdout_is(expected)
+        .stderr_is(format!("tr: read error: {error}\n"));
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[test]
+fn test_interrupted_stdin_reads() {
+    use std::fs::File;
+    use std::process::Command;
+
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("input", "aba\n");
+    let input = at.plus("input");
+    // Interrupt the first read and the read after the data, before EOF.
+    let Ok(output) = Command::new("strace")
+        .arg("-P")
+        .arg(&input)
+        .arg("-o")
+        .arg(at.plus("trace"))
+        .args(["-e", "inject=read:error=EINTR:when=1+2"])
+        .arg(&scene.bin_path)
+        .args(["tr", "a", "x"])
+        .stdin(File::open(input).unwrap())
+        .output()
+    else {
+        return; // missing strace
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("ptrace") || stderr.contains("invalid inject") {
+        return; // syscall injection unavailable
+    }
+
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(output.stdout, b"xbx\n");
+    let trace = at.read("trace");
+    assert_eq!(trace.matches("(INJECTED)").count(), 2, "{trace}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_invalid_set_before_read_error() {
+    new_ucmd!()
+        .args(&["a", ""])
+        .set_stdin(std::fs::File::open(".").unwrap())
+        .fails_with_code(1)
+        .stderr_only("tr: when not truncating set1, string2 must be non-empty\n");
+}
+
+#[rstest]
+#[case::to_upper(&["a-z", "A-Z"], "!abcd!", "!ABCD!")]
+#[case::small_set2(&["0-9", "X"], "@0123456789", "@XXXXXXXXXX")]
+#[case::delete(&["-d", "a-z"], "aBcD", "BD")]
+#[case::delete_afterwards_is_not_flag(&["a-z", "-d"], "aBcD", "-BdD")]
+#[case::delete_multi(&["-d", "-d", "a-z"], "aBcD", "BD")]
+#[case::delete_complement(&["-d", "-c", "a-z"], "aBcD", "ac")]
+#[case::complement1(&["-c", "a", "X"], "ab", "aX")]
+#[case::complement2(&["-c", "0-9", "x"], "Phone: 01234 567890", "xxxxxxx01234x567890")]
+#[case::complement3(&["-c", "abcdefgh", "123"], "the cat and the bat", "3he3ca33a3d33he3ba3")]
+#[case::complement_multi_early(&["-c", "-c", "a", "X"], "ab", "aX")]
+#[case::squeeze(&["-s", "a-z"], "aaBBcDcc", "aBBcDc")]
+#[case::squeeze_multi(&["-ss", "-s", "a-z"], "aaBBcDcc", "aBBcDc")]
+#[case::squeeze_complement(&["-sc", "a-z"], "aaBBcDcc", "aaBcDcc")]
+#[case::translate_and_squeeze(&["-s", "x", "y"], "xx", "y")]
+#[case::delete_and_squeeze(&["-ds", "a-z", "A-Z"], "abBcB", "B")]
+#[case::delete_and_squeeze_complement(&["-dsc", "a-z", "A-Z"], "abBcB", "abc")]
+#[case::delete_and_squeeze_complement_squeeze_set2(&["-dsc", "abX", "XYZ"], "abbbcdddXXXYYY", "abbbX")]
+// with -d and -s, set2 is only the set to squeeze, so any class is allowed
+#[case::delete_and_squeeze_digit_class_in_set2(&["-ds", "x", "[:digit:]"], "aab-x1122", "aab-12")]
+#[case::delete_and_squeeze_upper_class_in_set2(&["-ds", "a", "[:upper:]"], "aAAb", "Ab")]
+// the upper/lower alignment rule is about translating only
+#[case::delete_and_squeeze_misaligned_classes(&["-ds", "[:alpha:]", "[:upper:]"], "aZ1", "1")]
+#[case::set1_shorter_than_set2(&["ab", "xyz"], "abcde", "xycde")]
+#[case::truncate_multi(&["-tt", "-t", "abc", "xy"], "abcde", "xycde")]
+#[case::truncate_with_set1_shorter_than_set2(&["-t", "ab", "xyz"], "abcde", "xycde")]
+#[case::interpret_unrecognized_backslash_escape_as_character(&["qcz+=~-", r"\q\c\z\+\=\~\-"], "qcz+=~-", "qcz+=~-")]
+#[case::interpret_single_octal_escape(&["X", r"\015"], "X", "\r")]
+#[case::interpret_one_and_two_digit_octal_escape(&["XYZ", r"\0\11\77"], "XYZ", "\0\t?")]
+#[case::octal_escape_is_at_most_three_digits(&["XY", r"\0156"], "XY", "\r6")]
+#[case::non_octal_digit_ends_escape(&["rust", r"\08\11956"], "rust", "\08\t9")]
+#[case::interpret_backslash_at_eol_literally(&["X", r"\"], "X", "\\")]
+#[case::tr_translate_range_to_repeat_class_zero(&["abcd", "[]*]"], "abcd", "]]]]")]
+#[case::tr_translate_range_to_repeat_class(&["rst", "[%*]uvw"], "rst", "uvw")]
+#[case::tr_translate_empty_set1_noop(&["", "[.*]"], "rst", "rst")]
+#[case::tr_squeeze_range_to_special_chars(&["-s", "a-p", "%[.*]$"], "abcdefghijklmnop", "%.$")]
+#[case::tr_squeeze_range_to_repeat_class(&["-s", "a-p", "[.*]$"], "abcdefghijklmnop", ".$")]
+#[case::tr_squeeze_range_to_class_prefix(&["-s", "a-p", "%[.*]"], "abcdefghijklmnop", "%.")]
+#[case::tr_squeeze_char_class_alnum(&["-s", "[p-z]"], "ppqqrr", "pqr")]
+#[case::tr_squeeze_explicit_range(&["-s", "[p-r]"], "ppqqrr", "pqr")]
+#[case::tr_squeeze_partial_range(&["-s", "[p-q]"], "ppqqrr", "pqrr")]
+#[case::tr_squeeze_tail_range(&["-s", "[q-r]"], "ppqqrr", "ppqr")]
+#[case::tr_delete_equivalence_class_close(&["-d", "[=]=]"], "[[[[[[[]]]]]]]]", "[[[[[[[")]
+#[case::tr_delete_xdigit_leaves_non_hex(&["-d", "[:xdigit:]"], "w0x1y2z3456789acbdefABCDEFz", "wxyzz")]
+#[case::tr_delete_digit_leaves_alpha(&["-d", "[:digit:]"], "a0b1c2d3e4f5g6h7i8j9k", "abcdefghijk")]
+#[case::tr_delete_complement_alnum(&["-d", "[:alnum:]"], ".abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.", "..")]
+#[case::tr_delete_complement_alpha(&["-ds", "[:alnum:]", "."], ".abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.", ".")]
+#[case::tr_delete_squeeze_combined(&["-ds", "q", "p"], "ppqqpp", "p")]
+#[case::tr_delete_squeeze_xdigit(&["-ds", "[:xdigit:]", "Z"], "ZZ0123456789acbdefABCDEFZZ", "Z")]
+#[case::tr_squeeze_alnum_remove_spaces(&["-s", "abcdefghijklmn", "[:*016]"], "abcdefghijklmnop", ":op")]
+#[case::tr_translate_digits_to_letters(&["-d", "a-z"], "abc $code", " $")]
+#[case::tr_translate_control_chars(&["-ds", "a-z", "$."], "a.b.c $$$$code\\", ". $\\")]
+#[case::tr_translate_lower_to_upper(&["[:lower:]", "[:upper:]"], "abcxyzABCXYZ", "ABCXYZABCXYZ")]
+#[case::tr_translate_upper_to_lower(&["[:upper:]", "[:lower:]"], "abcxyzABCXYZ", "abcxyzabcxyz")]
+#[case::tr_repeat_complement_char_class(&["a[=*2][=c=]", "xyyz"], "a=c", "xyz")]
+#[case::tr_repeat_class_in_set2_basic(&["[:*3][:digit:]", "a-m"], ":1239", "cefgm")]
+#[case::tr_repeat_class_extends_set2(&["a[b*512]c", "1[x*]2"], "abc", "1x2")]
+#[case::tr_repeat_class_with_squeeze(&["a[b*513]c", "1[x*]2"], "abc", "1x2")]
+#[case::tr_translate_overlap_repeat_squeeze(&["[b*010]cd", "[a*7]BC[x*]"], "bcd", "BCx")]
+#[case::tr_translate_with_escape_sequence(&[r"a\-z", "A-Z"], "abc-z", "AbcBC")]
+#[case::tr_translate_octal_backslash(&["a\u{055}b", "def"], "a\u{055}b", "def")]
+#[case::tr_ross_translate_complement(&["-cs", "[:upper:]", "[X*]"], "AMZamz123.-+AMZ", "AMZXAMZ")]
+#[case::tr_ross_delete_complement(&["-dcs", "[:lower:]", "n-rs-z"], "amzAMZ123.-+amz", "amzamz")]
+#[case::tr_ross_delete_complement_squeeze(&["-ds", "[:xdigit:]", "[:alnum:]"], ".ZABCDEFGzabcdefg.0123456788899.GG", ".ZGzg..G")]
+#[case::tr_translate_repeat_zero_count(&["abc", "[b*0]"], "abcd", "bbbd")]
+#[case::tr_translate_repeat_multiple_zeros(&["abc", "[b*00000000000000000000]"], "abcd", "bbbd")]
+#[case::tr_translate_repeat_complement(&["-c", "[a*65536]\n", "[b*]"], "abcd", "abbb")]
+#[case::tr_translate_repeat_x_complement(&["-C", "[a*65536]\n", "[b*]"], "abcd", "abbb")]
+#[case::unbuffered_flag(&["-u", "a-z", "A-Z"], "hello\n", "HELLO\n")]
+fn test_tr_stdin(#[case] args: &[&str], #[case] input: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
         .succeeds()
-        .stdout_is("@XXXXXXXXXX");
+        .stdout_only(expected);
 }
 
 #[test]
@@ -64,15 +223,6 @@ fn test_invalid_unicode() {
         .pipe_in([0o200, b'a', b'b', b'c'])
         .succeeds()
         .stdout_is("abc");
-}
-
-#[test]
-fn test_delete() {
-    new_ucmd!()
-        .args(&["-d", "a-z"])
-        .pipe_in("aBcD")
-        .succeeds()
-        .stdout_is("BD");
 }
 
 #[test]
@@ -108,38 +258,11 @@ fn test_delete_complement_graph_and_print_match_gnu() {
 }
 
 #[test]
-fn test_delete_afterwards_is_not_flag() {
-    new_ucmd!()
-        .args(&["a-z", "-d"])
-        .pipe_in("aBcD")
-        .succeeds()
-        .stdout_is("-BdD");
-}
-
-#[test]
-fn test_delete_multi() {
-    new_ucmd!()
-        .args(&["-d", "-d", "a-z"])
-        .pipe_in("aBcD")
-        .succeeds()
-        .stdout_is("BD");
-}
-
-#[test]
 fn test_delete_late() {
     new_ucmd!()
         .args(&["-d", "a-z", "-d"])
         .fails()
         .stderr_contains("extra operand '-d'");
-}
-
-#[test]
-fn test_delete_complement() {
-    new_ucmd!()
-        .args(&["-d", "-c", "a-z"])
-        .pipe_in("aBcD")
-        .succeeds()
-        .stdout_is("ac");
 }
 
 #[test]
@@ -157,12 +280,84 @@ fn test_delete_complement_2() {
 }
 
 #[test]
-fn test_complement1() {
+fn test_delete_one_char_large_input() {
+    // Longer than one read, with no, few, many and only matches. `few` is
+    // sparse enough for the path that copies the runs between matches.
+    let none = vec![b'x'; 40_000];
+    let few = [[b'x'; 999].as_slice(), b","].concat().repeat(40);
+    let many = b"a,".repeat(20_000);
+    let only = vec![b','; 40_000];
+    for input in [none, few, many, only] {
+        let expected: Vec<u8> = input.iter().copied().filter(|&b| b != b',').collect();
+        new_ucmd!()
+            .args(&["-d", ","])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is_bytes(expected);
+    }
+}
+
+#[test]
+fn test_delete_set_large_input() {
+    let input: Vec<u8> = (0..=u8::MAX).cycle().take(40_000).collect();
+
+    let expected: Vec<u8> = input
+        .iter()
+        .copied()
+        .filter(|&b| !matches!(b, 0 | b'a'..=b'f' | u8::MAX))
+        .collect();
     new_ucmd!()
-        .args(&["-c", "a", "X"])
-        .pipe_in("ab")
+        .args(&["-d", "\\000a-f\\377"])
+        .pipe_in(input.clone())
         .succeeds()
-        .stdout_is("aX");
+        .stdout_is_bytes(expected);
+
+    let expected: Vec<u8> = input
+        .iter()
+        .copied()
+        .filter(u8::is_ascii_lowercase)
+        .collect();
+    new_ucmd!()
+        .args(&["-cd", "a-z"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is_bytes(expected);
+}
+
+#[test]
+fn test_delete_set_mostly_deleted() {
+    // Almost everything deleted, then half, then almost everything again.
+    let few_kept = [[b'a'; 99].as_slice(), b"\n"].concat().repeat(100);
+    let half_kept = b"a\n".repeat(5_000);
+    let input = [few_kept.as_slice(), &half_kept, &few_kept].concat();
+    let expected: Vec<u8> = input
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_lowercase())
+        .collect();
+    new_ucmd!()
+        .args(&["-d", "a-z"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is_bytes(expected);
+}
+
+#[test]
+fn test_translate_one_char_large_input() {
+    // Longer than one read, with no and some matches.
+    let none = vec![b'x'; 40_000];
+    let some = b"a,".repeat(20_000);
+    for input in [none, some] {
+        let expected: Vec<u8> = input
+            .iter()
+            .map(|&b| if b == b',' { b';' } else { b })
+            .collect();
+        new_ucmd!()
+            .args(&[",", ";"])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is_bytes(expected);
+    }
 }
 
 #[test]
@@ -171,24 +366,6 @@ fn test_complement_afterwards_is_not_flag() {
         .args(&["a", "X", "-c"])
         .fails()
         .stderr_contains("extra operand '-c'");
-}
-
-#[test]
-fn test_complement2() {
-    new_ucmd!()
-        .args(&["-c", "0-9", "x"])
-        .pipe_in("Phone: 01234 567890")
-        .succeeds()
-        .stdout_is("xxxxxxx01234x567890");
-}
-
-#[test]
-fn test_complement3() {
-    new_ucmd!()
-        .args(&["-c", "abcdefgh", "123"])
-        .pipe_in("the cat and the bat")
-        .succeeds()
-        .stdout_is("3he3ca33a3d33he3ba3");
 }
 
 #[test]
@@ -214,15 +391,6 @@ fn test_complement5() {
 }
 
 #[test]
-fn test_complement_multi_early() {
-    new_ucmd!()
-        .args(&["-c", "-c", "a", "X"])
-        .pipe_in("ab")
-        .succeeds()
-        .stdout_is("aX");
-}
-
-#[test]
 fn test_complement_multi_middle() {
     new_ucmd!()
         .args(&["-c", "a", "-c", "X"])
@@ -236,33 +404,6 @@ fn test_complement_multi_late() {
         .args(&["-c", "a", "X", "-c"])
         .fails()
         .stderr_contains("tr: extra operand '-c'");
-}
-
-#[test]
-fn test_squeeze() {
-    new_ucmd!()
-        .args(&["-s", "a-z"])
-        .pipe_in("aaBBcDcc")
-        .succeeds()
-        .stdout_is("aBBcDc");
-}
-
-#[test]
-fn test_squeeze_multi() {
-    new_ucmd!()
-        .args(&["-ss", "-s", "a-z"])
-        .pipe_in("aaBBcDcc")
-        .succeeds()
-        .stdout_is("aBBcDc");
-}
-
-#[test]
-fn test_squeeze_complement() {
-    new_ucmd!()
-        .args(&["-sc", "a-z"])
-        .pipe_in("aaBBcDcc")
-        .succeeds()
-        .stdout_is("aaBcDcc");
 }
 
 #[test]
@@ -284,15 +425,6 @@ fn test_squeeze_complement_two_sets() {
 }
 
 #[test]
-fn test_translate_and_squeeze() {
-    new_ucmd!()
-        .args(&["-s", "x", "y"])
-        .pipe_in("xx")
-        .succeeds()
-        .stdout_is("y");
-}
-
-#[test]
 fn test_translate_and_squeeze_multiple_lines() {
     new_ucmd!()
         .args(&["-s", "x", "y"])
@@ -301,40 +433,71 @@ fn test_translate_and_squeeze_multiple_lines() {
         .stdout_is("yaay\nyaay"); // spell-checker:disable-line
 }
 
+/// An 'upper'/'lower' in SET2 must line up with an 'upper'/'lower' in SET1;
+/// any other class there leaves the mapping undefined. GNU calls that a
+/// misaligned construct.
+#[rstest]
+#[case::alpha_to_upper(&["[:alpha:]", "[:upper:]"])]
+#[case::digit_to_upper(&["[:digit:]", "[:upper:]"])]
+#[case::chars_to_upper(&["abc", "[:upper:]"])]
+#[case::shifted_classes(&["a[:lower:]", "[:upper:]b"])]
+#[case::extra_class_in_set2(&["[:lower:]", "[:upper:][:lower:]"])]
+// A class that starts right where SET1 ends is still checked.
+#[case::class_at_end_of_set1(&["a", "b[:lower:]"])]
+#[case::class_at_end_of_longer_set1(&["ab", "xy[:lower:]"])]
+// -s alone still translates, so the alignment rule still applies.
+#[case::squeeze(&["-s", "[:alpha:]", "[:upper:]"])]
+fn test_misaligned_upper_lower_construct(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        // No input: the sets are validated before stdin is read, so tr exits
+        // while the harness is still writing and the write hits a broken pipe.
+        .pipe_in("")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("tr: misaligned [:upper:] and/or [:lower:] construct\n");
+}
+
+/// An 'upper'/'lower' that starts past the end of SET1 is never used, so GNU
+/// accepts it without a partner in SET1 and translates as if it were absent.
+#[rstest]
+#[case::past_a_one_char_set1(&["a", "ab[:lower:]"], "xaAbB\n")]
+#[case::two_past_set1(&["a", "bc[:lower:]"], "xbAbB\n")]
+#[case::past_a_range(&["a-c", "xyzw[:lower:]"], "xxAyB\n")]
+#[case::followed_by_a_char(&["a", "bc[:upper:]x"], "xbAbB\n")]
+fn test_unused_upper_lower_past_set1_is_accepted(#[case] args: &[&str], #[case] out: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("xaAbB\n")
+        .succeeds()
+        .stdout_is(out);
+}
+
+/// A class in SET2 that is rejected for another reason keeps that reason's
+/// message instead of the misaligned-construct one.
+#[rstest]
+// plain -d takes one set, so SET2 is an extra operand
+#[case::delete(&["-d", "[:alpha:]", "[:upper:]"], "extra operand '[:upper:]'")]
+#[case::set1_longer_than_set2(
+    &["[:upper:][:lower:]", "[:lower:]"],
+    "when translating with string1 longer than string2,\n"
+)]
+fn test_class_in_set2_other_error(#[case] args: &[&str], #[case] err: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(err);
+}
+
 #[test]
 fn test_delete_and_squeeze_one_set() {
     new_ucmd!()
         .args(&["-ds", "a-z"])
         .fails()
         .stderr_contains("missing operand after 'a-z'")
-        .stderr_contains("Two strings must be given when deleting and squeezing.");
-}
-
-#[test]
-fn test_delete_and_squeeze() {
-    new_ucmd!()
-        .args(&["-ds", "a-z", "A-Z"])
-        .pipe_in("abBcB")
-        .succeeds()
-        .stdout_is("B");
-}
-
-#[test]
-fn test_delete_and_squeeze_complement() {
-    new_ucmd!()
-        .args(&["-dsc", "a-z", "A-Z"])
-        .pipe_in("abBcB")
-        .succeeds()
-        .stdout_is("abc");
-}
-
-#[test]
-fn test_delete_and_squeeze_complement_squeeze_set2() {
-    new_ucmd!()
-        .args(&["-dsc", "abX", "XYZ"])
-        .pipe_in("abbbcdddXXXYYY")
-        .succeeds()
-        .stdout_is("abbbX");
+        .stderr_contains("Two strings must be given when both deleting and squeezing repeats.");
 }
 
 #[test]
@@ -344,15 +507,6 @@ fn test_set1_longer_than_set2() {
         .pipe_in("abcde")
         .succeeds()
         .stdout_is("xyyde"); // spell-checker:disable-line
-}
-
-#[test]
-fn test_set1_shorter_than_set2() {
-    new_ucmd!()
-        .args(&["ab", "xyz"])
-        .pipe_in("abcde")
-        .succeeds()
-        .stdout_is("xycde");
 }
 
 #[test]
@@ -366,21 +520,35 @@ fn test_truncate() {
 }
 
 #[test]
-fn test_truncate_multi() {
+fn test_ascii_flag() {
     new_ucmd!()
-        .args(&["-tt", "-t", "abc", "xy"])
-        .pipe_in("abcde")
+        .args(&["-A", "k-o", "K-O"])
+        .pipe_in("monkey")
         .succeeds()
-        .stdout_is("xycde");
+        .stdout_is("MONKey");
+
+    new_ucmd!()
+        .args(&["-AA", "-sAd", "[:digit:]", "q"])
+        .pipe_in("qq7q8qqr")
+        .succeeds()
+        .stdout_is("qr");
 }
 
 #[test]
-fn test_truncate_with_set1_shorter_than_set2() {
+fn test_ascii_flag_works_on_bytes() {
+    // 0xd6 is an upper case letter in Latin-1, but not in ASCII.
     new_ucmd!()
-        .args(&["-t", "ab", "xyz"])
-        .pipe_in("abcde")
+        .args(&["-A", "[:upper:]", "[:lower:]"])
+        .pipe_in([b'T', 0xd6, b'P'])
         .succeeds()
-        .stdout_is("xycde");
+        .stdout_is_bytes([b't', 0xd6, b'p']);
+
+    // The complement covers every byte value.
+    new_ucmd!()
+        .args(&["-Acd", "a-z"])
+        .pipe_in([b'w', 0xd6, b'k', 0xff])
+        .succeeds()
+        .stdout_is_bytes(*b"wk");
 }
 
 #[test]
@@ -414,60 +582,6 @@ fn test_interpret_backslash_escapes() {
         .pipe_in("abfnrtv") // spell-checker:disable-line
         .succeeds()
         .stdout_is("\u{7}\u{8}\u{c}\n\r\t\u{b}");
-}
-
-#[test]
-fn test_interpret_unrecognized_backslash_escape_as_character() {
-    new_ucmd!()
-        .args(&["qcz+=~-", r"\q\c\z\+\=\~\-"])
-        .pipe_in("qcz+=~-")
-        .succeeds()
-        .stdout_is("qcz+=~-");
-}
-
-#[test]
-fn test_interpret_single_octal_escape() {
-    new_ucmd!()
-        .args(&["X", r"\015"])
-        .pipe_in("X")
-        .succeeds()
-        .stdout_is("\r");
-}
-
-#[test]
-fn test_interpret_one_and_two_digit_octal_escape() {
-    new_ucmd!()
-        .args(&["XYZ", r"\0\11\77"])
-        .pipe_in("XYZ")
-        .succeeds()
-        .stdout_is("\0\t?");
-}
-
-#[test]
-fn test_octal_escape_is_at_most_three_digits() {
-    new_ucmd!()
-        .args(&["XY", r"\0156"])
-        .pipe_in("XY")
-        .succeeds()
-        .stdout_is("\r6");
-}
-
-#[test]
-fn test_non_octal_digit_ends_escape() {
-    new_ucmd!()
-        .args(&["rust", r"\08\11956"])
-        .pipe_in("rust")
-        .succeeds()
-        .stdout_is("\08\t9");
-}
-
-#[test]
-fn test_interpret_backslash_at_eol_literally() {
-    new_ucmd!()
-        .args(&["X", r"\"])
-        .pipe_in("X")
-        .succeeds()
-        .stdout_is("\\");
 }
 
 #[test]
@@ -576,33 +690,6 @@ fn alnum_expands_number_uppercase_lowercase() {
 }
 
 #[test]
-fn tr_translate_range_to_repeat_class_zero() {
-    new_ucmd!()
-        .args(&["abcd", "[]*]"])
-        .pipe_in("abcd")
-        .succeeds()
-        .stdout_is("]]]]");
-}
-
-#[test]
-fn tr_translate_range_to_repeat_class() {
-    new_ucmd!()
-        .args(&["rst", "[%*]uvw"])
-        .pipe_in("rst")
-        .succeeds()
-        .stdout_is("uvw");
-}
-
-#[test]
-fn tr_translate_empty_set1_noop() {
-    new_ucmd!()
-        .args(&["", "[.*]"])
-        .pipe_in("rst")
-        .succeeds()
-        .stdout_is("rst");
-}
-
-#[test]
 fn tr_truncate_set1_longer_than_set2() {
     // # Test --truncate-set1 behavior when string1 is longer than string2
     new_ucmd!()
@@ -633,69 +720,6 @@ fn tr_posix_repeat_class_extension() {
 }
 
 #[test]
-fn tr_squeeze_range_to_special_chars() {
-    new_ucmd!()
-        .args(&["-s", "a-p", "%[.*]$"])
-        .pipe_in("abcdefghijklmnop")
-        .succeeds()
-        .stdout_is("%.$");
-}
-
-#[test]
-fn tr_squeeze_range_to_repeat_class() {
-    new_ucmd!()
-        .args(&["-s", "a-p", "[.*]$"])
-        .pipe_in("abcdefghijklmnop")
-        .succeeds()
-        .stdout_is(".$");
-}
-
-#[test]
-fn tr_squeeze_range_to_class_prefix() {
-    new_ucmd!()
-        .args(&["-s", "a-p", "%[.*]"])
-        .pipe_in("abcdefghijklmnop")
-        .succeeds()
-        .stdout_is("%.");
-}
-
-#[test]
-fn tr_squeeze_char_class_alnum() {
-    new_ucmd!()
-        .args(&["-s", "[p-z]"])
-        .pipe_in("ppqqrr")
-        .succeeds()
-        .stdout_is("pqr");
-}
-
-#[test]
-fn tr_squeeze_explicit_range() {
-    new_ucmd!()
-        .args(&["-s", "[p-r]"])
-        .pipe_in("ppqqrr")
-        .succeeds()
-        .stdout_is("pqr");
-}
-
-#[test]
-fn tr_squeeze_partial_range() {
-    new_ucmd!()
-        .args(&["-s", "[p-q]"])
-        .pipe_in("ppqqrr")
-        .succeeds()
-        .stdout_is("pqrr");
-}
-
-#[test]
-fn tr_squeeze_tail_range() {
-    new_ucmd!()
-        .args(&["-s", "[q-r]"])
-        .pipe_in("ppqqrr")
-        .succeeds()
-        .stdout_is("ppqr");
-}
-
-#[test]
 fn tr_squeeze_nul_range() {
     new_ucmd!()
         .args(&["-s", r"[\0-\5]"])
@@ -717,15 +741,6 @@ fn tr_delete_equivalence_class_open() {
 }
 
 #[test]
-fn tr_delete_equivalence_class_close() {
-    new_ucmd!()
-        .args(&["-d", "[=]=]"])
-        .pipe_in("[[[[[[[]]]]]]]]")
-        .succeeds()
-        .stdout_is("[[[[[[[");
-}
-
-#[test]
 fn tr_delete_xdigit_all() {
     new_ucmd!()
         .args(&["-d", "[:xdigit:]"])
@@ -735,30 +750,12 @@ fn tr_delete_xdigit_all() {
 }
 
 #[test]
-fn tr_delete_xdigit_leaves_non_hex() {
-    new_ucmd!()
-        .args(&["-d", "[:xdigit:]"])
-        .pipe_in("w0x1y2z3456789acbdefABCDEFz")
-        .succeeds()
-        .stdout_is("wxyzz");
-}
-
-#[test]
 fn tr_delete_digit_all() {
     new_ucmd!()
         .args(&["-d", "[:digit:]"])
         .pipe_in("0123456789")
         .succeeds()
         .no_output();
-}
-
-#[test]
-fn tr_delete_digit_leaves_alpha() {
-    new_ucmd!()
-        .args(&["-d", "[:digit:]"])
-        .pipe_in("a0b1c2d3e4f5g6h7i8j9k")
-        .succeeds()
-        .stdout_is("abcdefghijk");
 }
 
 #[test]
@@ -807,24 +804,6 @@ fn tr_delete_space_class() {
 }
 
 #[test]
-fn tr_delete_complement_alnum() {
-    new_ucmd!()
-        .args(&["-d", "[:alnum:]"])
-        .pipe_in(".abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.")
-        .succeeds()
-        .stdout_is("..");
-}
-
-#[test]
-fn tr_delete_complement_alpha() {
-    new_ucmd!()
-        .args(&["-ds", "[:alnum:]", "."])
-        .pipe_in(".abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.")
-        .succeeds()
-        .stdout_is(".");
-}
-
-#[test]
 fn tr_squeeze_complement_alnum_to_newline_bsd() {
     // # The classic example, with string2 BSD-style
     new_ucmd!()
@@ -845,24 +824,6 @@ fn tr_squeeze_complement_alnum_to_newline_posix() {
 }
 
 #[test]
-fn tr_delete_squeeze_combined() {
-    new_ucmd!()
-        .args(&["-ds", "q", "p"])
-        .pipe_in("ppqqpp")
-        .succeeds()
-        .stdout_is("p");
-}
-
-#[test]
-fn tr_delete_squeeze_xdigit() {
-    new_ucmd!()
-        .args(&["-ds", "[:xdigit:]", "Z"])
-        .pipe_in("ZZ0123456789acbdefABCDEFZZ")
-        .succeeds()
-        .stdout_is("Z");
-}
-
-#[test]
 fn tr_translate_alnum_to_rot13_plus_space() {
     // # Try some data with 8th bit set in case something is mistakenly
     // # sign-extended.
@@ -872,33 +833,6 @@ fn tr_translate_alnum_to_rot13_plus_space() {
         .pipe_in([0o300, 0o301, 0o377, 0o345, 0o345, 0o350, 0o345])
         .succeeds()
         .stdout_is_bytes([0o300, 0o301, 0o377, 0o345]);
-}
-
-#[test]
-fn tr_squeeze_alnum_remove_spaces() {
-    new_ucmd!()
-        .args(&["-s", "abcdefghijklmn", "[:*016]"])
-        .pipe_in("abcdefghijklmnop")
-        .succeeds()
-        .stdout_is(":op");
-}
-
-#[test]
-fn tr_translate_digits_to_letters() {
-    new_ucmd!()
-        .args(&["-d", "a-z"])
-        .pipe_in("abc $code")
-        .succeeds()
-        .stdout_is(" $");
-}
-
-#[test]
-fn tr_translate_control_chars() {
-    new_ucmd!()
-        .args(&["-ds", "a-z", "$."])
-        .pipe_in("a.b.c $$$$code\\")
-        .succeeds()
-        .stdout_is(". $\\");
 }
 
 #[test]
@@ -922,60 +856,6 @@ fn tr_translate_with_null_byte() {
 }
 
 #[test]
-fn tr_translate_lower_to_upper() {
-    new_ucmd!()
-        .args(&["[:lower:]", "[:upper:]"])
-        .pipe_in("abcxyzABCXYZ")
-        .succeeds()
-        .stdout_is("ABCXYZABCXYZ");
-}
-
-#[test]
-fn tr_translate_upper_to_lower() {
-    new_ucmd!()
-        .args(&["[:upper:]", "[:lower:]"])
-        .pipe_in("abcxyzABCXYZ")
-        .succeeds()
-        .stdout_is("abcxyzabcxyz");
-}
-
-#[test]
-fn tr_repeat_complement_char_class() {
-    new_ucmd!()
-        .args(&["a[=*2][=c=]", "xyyz"])
-        .pipe_in("a=c")
-        .succeeds()
-        .stdout_is("xyz");
-}
-
-#[test]
-fn tr_repeat_class_in_set2_basic() {
-    new_ucmd!()
-        .args(&["[:*3][:digit:]", "a-m"])
-        .pipe_in(":1239")
-        .succeeds()
-        .stdout_is("cefgm");
-}
-
-#[test]
-fn tr_repeat_class_extends_set2() {
-    new_ucmd!()
-        .args(&["a[b*512]c", "1[x*]2"])
-        .pipe_in("abc")
-        .succeeds()
-        .stdout_is("1x2");
-}
-
-#[test]
-fn tr_repeat_class_with_squeeze() {
-    new_ucmd!()
-        .args(&["a[b*513]c", "1[x*]2"])
-        .pipe_in("abc")
-        .succeeds()
-        .stdout_is("1x2");
-}
-
-#[test]
 fn tr_translate_overlap_repeat() {
     // # Another couple octal repeat count tests.
     //  {ERR=>"$prog: invalid repeat count '08' in [c*n] construct\n"}],
@@ -984,15 +864,6 @@ fn tr_translate_overlap_repeat() {
         .pipe_in("")
         .fails()
         .stderr_is("tr: invalid repeat count '08' in [c*n] construct\n");
-}
-
-#[test]
-fn tr_translate_overlap_repeat_squeeze() {
-    new_ucmd!()
-        .args(&["[b*010]cd", "[a*7]BC[x*]"])
-        .pipe_in("bcd")
-        .succeeds()
-        .stdout_is("BCx");
 }
 
 #[test]
@@ -1016,24 +887,6 @@ fn non_octal_repeat_count_test() {
 }
 
 #[test]
-fn tr_translate_with_escape_sequence() {
-    new_ucmd!()
-        .args(&[r"a\-z", "A-Z"])
-        .pipe_in("abc-z")
-        .succeeds()
-        .stdout_is("AbcBC");
-}
-
-#[test]
-fn tr_translate_octal_backslash() {
-    new_ucmd!()
-        .args(&["a\u{055}b", "def"])
-        .pipe_in("a\u{055}b")
-        .succeeds()
-        .stdout_is("def");
-}
-
-#[test]
 // Fails on Windows because it will not separate '\' and 'x' as separate arguments
 #[cfg(unix)]
 fn tr_translate_backslash_at_end() {
@@ -1045,6 +898,62 @@ fn tr_translate_backslash_at_end() {
         .succeeds()
         .stdout_is("x")
         .stderr_is("tr: warning: an unescaped backslash at end of string is not portable\n");
+}
+
+#[test]
+fn test_complement_set1_longer_than_set2_ending_in_class() {
+    let msg = "tr: when translating with string1 longer than string2,\nthe latter string must not end with a character class\n";
+    for (flags, set1, set2) in [
+        ("-c", "[:upper:]", "[:lower:]"),
+        ("-c", "[:lower:]", "[:upper:]"),
+        ("-c", "[:upper:]", "x[:lower:]"),
+        ("-c", "[:digit:]", "[:upper:]"),
+        ("-c", "[:upper:]", "[:upper:]"),
+        ("-c", "a-z", "[:upper:]"),
+        ("-c", "a", "[:upper:]"),
+        ("-cs", "[:upper:]", "[:lower:]"),
+    ] {
+        new_ucmd!()
+            .args(&[flags, set1, set2])
+            .fails_with_code(1)
+            .stderr_only(msg);
+    }
+}
+
+#[test]
+fn test_complement_class_in_set2_without_class_in_set1() {
+    // The complement of everything is empty, so nothing is translated.
+    new_ucmd!()
+        .args(&["-c", "\\000-\\377", "[:upper:]"])
+        .pipe_in("AbC1z\n")
+        .succeeds()
+        .stdout_only("AbC1z\n");
+
+    new_ucmd!()
+        .args(&["-c", "\\000-\\375", "[:upper:]"])
+        .pipe_in(b"\xfe\xffAa\n".as_slice())
+        .succeeds()
+        .stdout_only("ABAa\n");
+
+    new_ucmd!()
+        .args(&["-c", "a-z", "[:upper:]x"])
+        .pipe_in("AbC1z\n")
+        .succeeds()
+        .stdout_only("xbxxzK");
+}
+
+#[test]
+fn test_complement_class_in_set2_unique_chars_error() {
+    let msg = "tr: when translating with complemented character classes,\nstring2 must map all characters in the domain to one\n";
+    for (flags, set1, set2) in [
+        ("-c", "[:upper:]", "[:lower:]x"),
+        ("-ct", "[:upper:]", "[:lower:]"),
+    ] {
+        new_ucmd!()
+            .args(&[flags, set1, set2])
+            .fails_with_code(1)
+            .stderr_only(msg);
+    }
 }
 
 #[test]
@@ -1069,39 +978,12 @@ fn tr_ross_delete_with_squeeze() {
 }
 
 #[test]
-fn tr_ross_translate_complement() {
-    new_ucmd!()
-        .args(&["-cs", "[:upper:]", "[X*]"])
-        .pipe_in("AMZamz123.-+AMZ")
-        .succeeds()
-        .stdout_is("AMZXAMZ");
-}
-
-#[test]
 fn tr_ross_translate_complement_squeeze() {
     new_ucmd!()
         .args(&["-cs", "[:upper:][:digit:]", "[Z*]"])
         .pipe_in("")
         .succeeds()
         .no_output();
-}
-
-#[test]
-fn tr_ross_delete_complement() {
-    new_ucmd!()
-        .args(&["-dcs", "[:lower:]", "n-rs-z"])
-        .pipe_in("amzAMZ123.-+amz")
-        .succeeds()
-        .stdout_is("amzamz");
-}
-
-#[test]
-fn tr_ross_delete_complement_squeeze() {
-    new_ucmd!()
-        .args(&["-ds", "[:xdigit:]", "[:alnum:]"])
-        .pipe_in(".ZABCDEFGzabcdefg.0123456788899.GG")
-        .succeeds()
-        .stdout_is(".ZGzg..G");
 }
 
 #[test]
@@ -1197,42 +1079,6 @@ fn tr_translate_repeat_octal() {
         .pipe_in("abcd")
         .succeeds()
         .stdout_is("[b*d");
-}
-
-#[test]
-fn tr_translate_repeat_zero_count() {
-    new_ucmd!()
-        .args(&["abc", "[b*0]"])
-        .pipe_in("abcd")
-        .succeeds()
-        .stdout_is("bbbd");
-}
-
-#[test]
-fn tr_translate_repeat_multiple_zeros() {
-    new_ucmd!()
-        .args(&["abc", "[b*00000000000000000000]"])
-        .pipe_in("abcd")
-        .succeeds()
-        .stdout_is("bbbd");
-}
-
-#[test]
-fn tr_translate_repeat_complement() {
-    new_ucmd!()
-        .args(&["-c", "[a*65536]\n", "[b*]"])
-        .pipe_in("abcd")
-        .succeeds()
-        .stdout_is("abbb");
-}
-
-#[test]
-fn tr_translate_repeat_x_complement() {
-    new_ucmd!()
-        .args(&["-C", "[a*65536]\n", "[b*]"])
-        .pipe_in("abcd")
-        .succeeds()
-        .stdout_is("abbb");
 }
 
 #[test]
@@ -1431,9 +1277,9 @@ fn check_complement_set2_too_big() {
         .stderr_contains("when translating with complemented character classes,\nstring2 must map all characters in the domain to one");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(unix)]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_truncate_non_utf8_set() {
     let stdin = b"\x01amp\xfe\xff";
     let set1 = OsStr::from_bytes(b"a\xfe\xffz"); // spell-checker:disable-line
@@ -1530,6 +1376,155 @@ fn test_backwards_range() {
         );
 }
 
+#[cfg(target_pointer_width = "64")]
+#[uutests::wasi_ignore(Usize32BitOverflow)]
+#[test]
+fn test_huge_repeat_count_in_set1() {
+    // A repeat count this large used to be expanded character by character,
+    // which aborted the process before it read any input.
+    new_ucmd!()
+        .args(&["[a*9223372036854775808]", "b"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_only("bbc");
+    new_ucmd!()
+        .args(&["[a*99999999999999]b", "xy"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_only("yyc");
+    new_ucmd!()
+        .args(&["-t", "[a*99999999999999]", "x"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_only("xbc");
+    new_ucmd!()
+        .args(&["-d", "[a*99999999999999]"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_only("bc");
+}
+
+#[cfg(target_pointer_width = "64")]
+#[uutests::wasi_ignore(Usize32BitOverflow)]
+#[test]
+fn test_huge_repeat_count_in_set2() {
+    new_ucmd!()
+        .args(&["abc", "[x*99999999999999]"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_only("xxx");
+    new_ucmd!()
+        .args(&["abcd", "[x*99999999999999]yz"])
+        .pipe_in("abcd")
+        .succeeds()
+        .stdout_only("xxxx");
+    new_ucmd!()
+        .args(&["-c", "a", "[x*99999999999999]"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_only("axx");
+}
+
+#[cfg(target_pointer_width = "64")]
+#[uutests::wasi_ignore(Usize32BitOverflow)]
+#[test]
+fn test_repeat_lengths_beyond_usize() {
+    // Set lengths are kept exact when repeat counts add up past usize::MAX,
+    // so positions past that point still line up the way they should.
+    new_ucmd!()
+        .args(&["-c", "[a*18446744073709551614]bc", "x"])
+        .pipe_in("abcd")
+        .succeeds()
+        .stdout_only("abcx");
+    new_ucmd!()
+        .args(&["[a*18446744073709551615]b", "[x*18446744073709551614][y*]z"])
+        .pipe_in("ab")
+        .succeeds()
+        .stdout_only("yz");
+    new_ucmd!()
+        .args(&[
+            "[a*18446744073709551615]b[:upper:]",
+            "[x*18446744073709551615][:upper:]",
+        ])
+        .fails()
+        .stderr_contains("misaligned [:upper:] and/or [:lower:] construct");
+}
+
+#[test]
+fn test_repeat_keeps_every_set2_character_for_squeeze() {
+    // The mappings a->x and a->y both come from the one run of `a`, and the
+    // last one wins, but x is still part of set2 and so still squeezed.
+    new_ucmd!()
+        .args(&["-s", "[a*2]", "xy"])
+        .pipe_in("xxaa")
+        .succeeds()
+        .stdout_only("xy");
+    new_ucmd!()
+        .args(&["-s", "a", "xyz"])
+        .pipe_in("aazz")
+        .succeeds()
+        .stdout_only("xz");
+}
+
+#[test]
+fn test_repeat_in_set1_padded_by_star_in_set2() {
+    // The star in set2 is padded to the length of the repeat in set1, and
+    // the last of the mappings for `a` wins.
+    new_ucmd!()
+        .args(&["[a*3]bc", "x[y*]z"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_only("yyz");
+}
+
+// With `-d -s` set2 is only the set to squeeze, which a star cannot fill.
+#[rstest]
+#[case::star("[b*]")]
+#[case::star_zero("[b*0]")]
+#[case::star_in_middle("b[b*]c")]
+#[case::star_after_equivalence("[=b=][b*]")]
+fn test_star_in_set2_only_when_translating(#[case] set2: &str) {
+    new_ucmd!()
+        .args(&["-ds", "a", set2])
+        .fails_with_code(1)
+        .stderr_only("tr: the [c*] construct may appear in string2 only when translating\n");
+}
+
+#[rstest]
+#[case::translate(&["a", "[=b=]"])]
+#[case::translate_after_char(&["a", "b[=b=]"])]
+#[case::translate_and_squeeze(&["-s", "a", "[=b=]"])]
+#[case::truncate(&["-t", "a", "[=b=]"])]
+#[case::complement(&["-c", "a", "[=b=]"])]
+#[case::before_class(&["a", "[=b=][:digit:]"])]
+fn test_equivalence_class_in_set2_only_with_delete_and_squeeze(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(1)
+        .stderr_only("tr: [=c=] expressions may not appear in string2 when translating\n");
+}
+
+// A repeat with a count still fills set2 with `-d -s`.
+#[rstest]
+#[case::repeat("[b*3]")]
+#[case::equivalence("[=b=]")]
+fn test_set2_constructs_allowed_with_delete_and_squeeze(#[case] set2: &str) {
+    new_ucmd!()
+        .args(&["-ds", "a", set2])
+        .pipe_in("xaabb")
+        .succeeds()
+        .stdout_only("xb");
+}
+
+#[test]
+fn test_equivalence_class_in_set1_when_translating() {
+    new_ucmd!()
+        .args(&["[=a=]", "b"])
+        .pipe_in("xaab")
+        .succeeds()
+        .stdout_only("xbbb");
+}
+
 #[test]
 fn test_non_digit_repeat() {
     new_ucmd!()
@@ -1539,9 +1534,9 @@ fn test_non_digit_repeat() {
         .stderr_only("tr: invalid repeat count 'c' in [c*n] construct\n");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(unix)]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_octal_escape_ambiguous_followed_by_non_utf8() {
     // This case does not trigger the panic
     let set1 = OsStr::from_bytes(b"\\501a");
@@ -1575,12 +1570,52 @@ fn test_failed_write_is_reported() {
         .stderr_is("tr: write error: No space left on device\n");
 }
 
+#[uutests::wasi_ignore(NoPipeSignalSupport)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: no pipe/signal support")]
+fn test_unbuffered_partial_line() {
+    // With -u, a chunk without a trailing newline must come out before more
+    // input arrives, as in `tail -f log | tr -u a-z A-Z | consumer`.
+    //
+    // Run in a separate thread so that the test fails via timeout rather
+    // than hanging if tr holds the output back.
+    let handle = std::thread::spawn(|| {
+        for (args, out1, out2) in [
+            (&["-u", "a-z", "A-Z"][..], "ABC", "DEF\nXY"),
+            (&["-u", "-d", "e"][..], "abc", "df\nxy"),
+            (&["-u", "-s", "a-z"][..], "abc", "def\nxy"),
+        ] {
+            let mut child = new_ucmd!()
+                .args(args)
+                .set_stdin(std::process::Stdio::piped())
+                .set_stdout(std::process::Stdio::piped())
+                .run_no_wait();
+            child.write_in(b"abc");
+            assert_eq!(child.stdout_exact_bytes(out1.len()), out1.as_bytes());
+            child.write_in(b"def\nxy");
+            assert_eq!(child.stdout_exact_bytes(out2.len()), out2.as_bytes());
+            child.wait().unwrap().success();
+        }
+    });
+
+    for _ in 0..500 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        if handle.is_finished() {
+            break;
+        }
+    }
+
+    assert!(handle.is_finished(), "tr -u held back a partial line");
+    handle.join().unwrap();
+}
+
+#[uutests::wasi_ignore(NoPipeSignalSupport)]
+#[test]
 fn test_broken_pipe_no_error() {
+    // More than a pipe buffer, so that the output blocks until the reader is gone.
     new_ucmd!()
         .args(&["e", "a"])
-        .pipe_in("hello".repeat(100))
+        .pipe_in("hello".repeat(100_000))
+        .ignore_stdin_write_error()
         .run_stdout_starts_with(b"")
         .fails_silently();
 }
@@ -1764,5 +1799,25 @@ string2 must map all characters in the domain to one
             .args(&["w[:lowre:]w", "x"])
             .fails_with_code(1)
             .stderr_only("tr: invalid character class 'lowre'\n");
+    }
+
+    #[test]
+    fn test_repeat_hyphen() {
+        new_ucmd!()
+            .args(&["-s", "[:blank:]", "[-*]"])
+            .pipe_in("Base Z\n")
+            .succeeds()
+            .stdout_only("Base-Z\n");
+
+        new_ucmd!()
+            .args(&["-s", "[:blank:]", "[-*5]"])
+            .pipe_in("Base Z\n")
+            .succeeds()
+            .stdout_only("Base-Z\n");
+
+        new_ucmd!()
+            .args(&["[-*]", "a"])
+            .fails_with_code(1)
+            .stderr_only("tr: the [c*] repeat construct may not appear in string1\n");
     }
 }

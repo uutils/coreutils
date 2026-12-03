@@ -5,6 +5,7 @@
 
 // spell-checker:ignore crème brûlée
 
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::unwrap_or_return;
@@ -71,6 +72,64 @@ fn test_fs_format() {
     ts.ucmd().args(&args).succeeds().stdout_is(expected_stdout);
 }
 
+// Like GNU, a file size is unsigned, so `+` and ` ` add no sign to it.
+#[rstest]
+#[case::plus("%+s", "12")]
+#[case::space("% s", "12")]
+#[case::plus_with_precision("%+.3s", "012")]
+fn test_printf_size_takes_no_sign(#[case] format: &str, #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(&["--printf", format, "f"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::plus("%.+5s", "?5s")]
+#[case::minus("%.-2s", "?2s")]
+#[case::with_width("%5.+3s|", "?3s|")]
+#[case::leading_zero("%.05s", "00012")]
+fn test_printf_precision_takes_no_sign(#[case] format: &str, #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(&["--printf", format, "f"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+// Like GNU, a width or precision above `INT_MAX` drops the whole directive.
+#[rstest]
+#[case::width("A%99999999999999999999sB")]
+#[case::precision("A%.99999999999999999999dB")]
+#[case::both("A%99999999999999999999.99999999999999999999sB")]
+#[case::width_above_int_max("A%2147483648sB")]
+#[case::precision_above_int_max("A%.2147483648sB")]
+#[case::unknown_conversion("A%99999999999999999999zB")]
+#[case::quoted_name("A%99999999999999999999QnB")]
+#[case::major_device("A%99999999999999999999HdB")]
+fn test_printf_width_above_int_max_drops_directive(#[case] format: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(&["--printf", format, "f"])
+        .succeeds()
+        .stdout_only("AB");
+}
+
+// GNU prints the free and total block and free node counts of `-f` as signed
+// numbers and the fundamental block size as an unsigned one.
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_fs_printf_sign() {
+    let ts = TestScenario::new(util_name!());
+    for format in ["%+a", "%+b", "%+d", "%+f"] {
+        let result = ts.ucmd().args(&["-f", "--printf", format, "."]).succeeds();
+        assert!(result.stdout_str().starts_with('+'), "{format}");
+    }
+    let result = ts.ucmd().args(&["-f", "--printf", "%+S", "."]).succeeds();
+    assert!(!result.stdout_str().starts_with('+'));
+}
+
 #[test]
 // `stat -f` is only implemented for these targets; elsewhere `fs_type` is
 // still `unimplemented!()`.
@@ -81,6 +140,23 @@ fn test_fs_default_format_block_size_label() {
         .args(&["-f", "/"])
         .succeeds()
         .stdout_contains("Block size:");
+}
+
+#[test]
+// `stat -f` is only implemented for these targets; elsewhere `fs_type` is
+// still `unimplemented!()`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_fs_default_format_quotes_name() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.touch("a b");
+    ts.ucmd()
+        .args(&["-f", "a b"])
+        .succeeds()
+        .stdout_contains("  File: 'a b'\n");
+    ts.ucmd()
+        .args(&["-f", "-t", "a b"])
+        .succeeds()
+        .stdout_str_check(|s| s.starts_with("'a b' "));
 }
 
 #[cfg(unix)]
@@ -312,6 +388,7 @@ fn test_timestamp_format_preserves_nanoseconds() {
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_timestamp_format_before_epoch() {
     let ts = TestScenario::new(util_name!());
     let path = ts.fixtures.plus("timestamp");
@@ -328,7 +405,30 @@ fn test_timestamp_format_before_epoch() {
     ts.ucmd()
         .args(&["-c", "%.1X %.3X %.9X %.1Y %.3Y %.9Y", "timestamp"])
         .succeeds()
-        .stdout_is("-0.9 -0.877 -0.876543211 -0.9 -0.877 -0.876543211\n");
+        .stdout_is("-0.8 -0.876 -0.876543211 -0.8 -0.876 -0.876543211\n");
+}
+
+#[test]
+fn test_timestamp_format_before_epoch_truncation() {
+    let ts = TestScenario::new(util_name!());
+    let file = File::create(ts.fixtures.plus("fractional-time")).unwrap();
+    let timestamp = UNIX_EPOCH - Duration::new(2, 234_567_891);
+    file.set_times(
+        FileTimes::new()
+            .set_accessed(timestamp)
+            .set_modified(timestamp),
+    )
+    .unwrap();
+
+    for directive in ['X', 'Y'] {
+        let format = format!(
+            "%{directive}|%.0{directive}|%.{directive}|%.2{directive}|%.6{directive}|%.12{directive}"
+        );
+        ts.ucmd()
+            .args(&["-c", &format, "fractional-time"])
+            .succeeds()
+            .stdout_is("-3|-3|-2.234567891|-2.23|-2.234567|-2.234567891000\n");
+    }
 }
 
 #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
@@ -499,6 +599,74 @@ fn test_without_argument() {
 }
 
 #[test]
+fn test_quoting_style_default() {
+    // By default, a name is only quoted when needed (shell-escape).
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.touch("plain");
+    at.touch("a b");
+    at.relative_symlink_file("plain", "link");
+    ts.ucmd()
+        .args(&["-c", "%N", "plain", "a b", "link"])
+        .succeeds()
+        .stdout_only("plain\n'a b'\nlink -> plain\n");
+
+    ts.ucmd()
+        .arg("a b")
+        .succeeds()
+        .stdout_contains("  File: 'a b'\n");
+}
+
+#[test]
+fn test_quoted_name_directive() {
+    // %Qn quotes the name like %N, without dereferencing a symbolic link.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.touch("a b");
+    at.relative_symlink_file("a b", "link");
+    ts.ucmd()
+        .args(&["-c", "%Qn|%-6Qn|", "a b", "link"])
+        .succeeds()
+        .stdout_only("'a b'|'a b' |\nlink|link  |\n");
+
+    ts.ucmd()
+        .env("QUOTING_STYLE", "c")
+        .args(&["-f", "-c", "%Qn", "a b"])
+        .succeeds()
+        .stdout_only("\"a b\"\n");
+
+    ts.ucmd()
+        .args(&["-t", "a b"])
+        .succeeds()
+        .stdout_str_check(|s| s.starts_with("'a b' "));
+}
+
+#[test]
+fn test_quoting_style_env() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.touch("it's");
+    at.touch("tab\there");
+    for (style, expected) in [
+        ("literal", "it's\ntab\there\n"),
+        ("shell", "\"it's\"\n'tab\there'\n"),
+        ("shell-always", "\"it's\"\n'tab\there'\n"),
+        ("shell-escape", "\"it's\"\n'tab'$'\\t''here'\n"),
+        ("shell-escape-always", "\"it's\"\n'tab'$'\\t''here'\n"),
+        ("c", "\"it's\"\n\"tab\\there\"\n"),
+        ("escape", "it's\ntab\\there\n"),
+        ("locale", "'it\\'s'\n'tab\\there'\n"),
+        ("clocale", "\"it's\"\n\"tab\\there\"\n"),
+    ] {
+        ts.ucmd()
+            .env("QUOTING_STYLE", style)
+            .args(&["-c", "%N", "it's", "tab\there"])
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
 fn test_quoting_style_locale() {
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
@@ -572,7 +740,7 @@ fn test_quoting_style_invalid_env() {
         .env("QUOTING_STYLE", "fromage")
         .args(&["-c", "nom=[%N]", "baguette", "Croissant", "Escargot"])
         .succeeds();
-    res.stdout_is("nom=['baguette']\nnom=['Croissant']\nnom=['Escargot']\n");
+    res.stdout_is("nom=[baguette]\nnom=[Croissant]\nnom=[Escargot]\n");
     assert_eq!(res.stderr_str().matches(needle).count(), 1);
 
     // An empty value is also invalid and must be reported with empty quotes.
@@ -580,7 +748,7 @@ fn test_quoting_style_invalid_env() {
         .env("QUOTING_STYLE", "")
         .args(&["-c", "%N", "baguette"])
         .succeeds()
-        .stdout_is("'baguette'\n")
+        .stdout_is("baguette\n")
         .stderr_is("stat: ignoring invalid value of environment variable QUOTING_STYLE: ''\n");
 
     // %%%N: a literal '%' followed by the quoted name, fallback style applies.
@@ -588,7 +756,7 @@ fn test_quoting_style_invalid_env() {
         .env("QUOTING_STYLE", "soufflé")
         .args(&["-c", "%%%N", "baguette"])
         .succeeds()
-        .stdout_is("%'baguette'\n")
+        .stdout_is("%baguette\n")
         .stderr_is(
             "stat: ignoring invalid value of environment variable QUOTING_STYLE: 'soufflé'\n",
         );
@@ -664,6 +832,87 @@ fn test_printf_invalid_directive() {
         .args(&["--printf=%9%", "."])
         .fails_with_code(1)
         .stderr_contains("'%9%': invalid directive");
+
+    ts.ucmd()
+        .args(&["--printf=%99999999999999999999%", "."])
+        .fails_with_code(1)
+        .stderr_contains("'%99999999999999999999%': invalid directive");
+}
+
+#[test]
+fn test_format_flags_closed_by_percent_are_invalid() {
+    // GNU rejects flag-only fragments ended by another '%', e.g. `%++-+%`.
+    new_ucmd!()
+        .args(&["--format=%++-+%1212x", "/"])
+        .fails_with_code(1)
+        .stderr_is("stat: '%++-+%': invalid directive\n");
+}
+
+#[test]
+fn test_format_adds_newline_after_trailing_newline() {
+    let ts = TestScenario::new(util_name!());
+    // `--format` prints a newline after the output even when the format
+    // already ends with one.
+    for (fmt, expected) in [
+        ("%n\n", ".\n\n"),
+        ("\n", "\n\n"),
+        ("%n\n\n", ".\n\n\n"),
+        ("%%\n", "%\n\n"),
+        // a directive that takes the newline as its conversion char
+        ("%\n", "?\n"),
+    ] {
+        ts.ucmd()
+            .args(&["-c", fmt, "."])
+            .succeeds()
+            .stdout_only(expected);
+    }
+    ts.ucmd()
+        .args(&["--format=%n\n", ".", "."])
+        .succeeds()
+        .stdout_only(".\n\n.\n\n");
+    ts.ucmd()
+        .args(&["-t", "-c", "%n\n", "."])
+        .succeeds()
+        .stdout_only(".\n\n");
+    // `--printf` adds nothing.
+    ts.ucmd()
+        .args(&["--printf=%n\n", "."])
+        .succeeds()
+        .stdout_only(".\n");
+}
+
+#[rstest]
+#[case::format_short(&["-c", "", "."], "\n")]
+#[case::format_long(&["--format=", "."], "\n")]
+#[case::format_two_files(&["-c", "", ".", "."], "\n\n")]
+#[case::format_terse(&["-t", "-c", "", "."], "\n")]
+#[case::printf(&["--printf=", "."], "")]
+fn test_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[rstest]
+#[case::format(&["-f", "-c", "", "."], "\n")]
+#[case::printf(&["-f", "--printf=", "."], "")]
+fn test_fs_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
+#[test]
+fn test_default_formats_end_with_a_single_newline() {
+    let ts = TestScenario::new(util_name!());
+    let mut cases: Vec<&[&str]> = vec![&["."], &["-t", "."]];
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        cases.extend([&["-f", "."][..], &["-f", "-t", "."]]);
+    }
+    for args in cases {
+        let out = ts.ucmd().args(args).succeeds().stdout_move_str();
+        assert!(
+            out.ends_with('\n') && !out.ends_with("\n\n"),
+            "{args:?}: {out:?}"
+        );
+    }
 }
 
 #[test]
@@ -679,6 +928,31 @@ fn test_invalid_directive_after_multibyte_char() {
             .stdout_is(before)
             .stderr_is(format!("stat: '{directive}': invalid directive\n"));
     }
+}
+
+#[test]
+fn test_unknown_multibyte_directive_keeps_trailing_bytes() {
+    let ts = TestScenario::new(util_name!());
+    // Only the first byte of a multibyte char after `%` is taken as the
+    // (unknown) directive, so the remaining bytes are still printed.
+    for (fmt, expected) in [
+        ("%\u{bf}", &b"?\xbf"[..]),
+        ("a%\u{e9}b", &b"a?\xa9b"[..]),
+        ("%\u{20ac}%n", &b"?\x82\xac."[..]),
+        ("%5\u{20ac}", &b"?\x82\xac"[..]),
+        // GNU keeps it even when the width would drop the directive.
+        ("%99999999999999999999\u{e9}", &b"?\xa9"[..]),
+    ] {
+        ts.ucmd()
+            .arg(format!("--printf={fmt}"))
+            .arg(".")
+            .succeeds()
+            .stdout_only_bytes(expected);
+    }
+    ts.ucmd()
+        .args(&["-c", "%\u{bf}", "."])
+        .succeeds()
+        .stdout_only_bytes(b"?\xbf\n");
 }
 
 #[test]
@@ -714,6 +988,27 @@ fn test_stat_selinux() {
     let result = ts.ucmd().arg("--printf='%C'").arg("/bin/").succeeds();
     let s: Vec<_> = result.stdout_str().split(':').collect();
     assert_eq!(s.len(), 4);
+}
+
+#[test]
+#[cfg(not(feature = "selinux"))]
+fn test_context_without_selinux() {
+    // A context that cannot be read is printed as "?" and reported, and the
+    // rest of the format is still used.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    let result = ucmd
+        .args(&["-c", "%n %3C|%-3C| %s", "f"])
+        .fails_with_code(1);
+    result.stdout_is("f   ?|?  | 0\n");
+    let stderr = result.stderr_str();
+    assert_eq!(stderr.lines().count(), 2, "{stderr}");
+    for line in stderr.lines() {
+        assert!(
+            line.starts_with("stat: failed to get security context of 'f': "),
+            "{line}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -775,6 +1070,7 @@ fn test_percent_escaping() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_correct_metadata() {
     use uucore::fs::{major, minor};
 
@@ -880,4 +1176,64 @@ stat: '%.3': invalid directive
             .fails_with_code(1)
             .stderr_is("stat: '%.3': invalid directive\n");
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn test_error_message_preserves_non_utf8_filename() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    for (bytes, quoted) in [
+        (b"missing-\xff".as_slice(), "'missing-'$'\\377'"),
+        (b"missing-\xc3\xa9".as_slice(), "'missing-'$'\\303\\251'"),
+    ] {
+        let name = OsStr::from_bytes(bytes);
+        for args in [vec![], vec!["-L"], vec!["-f"]] {
+            new_ucmd!()
+                .env("LC_ALL", "C")
+                .args(&args)
+                .arg(name)
+                .fails_with_code(1)
+                .stderr_contains(quoted);
+        }
+    }
+}
+
+// --format prints a trailing newline, --printf prints nothing. -c is the
+// short form of --format and follows the same rule: the last one wins.
+#[rstest]
+#[case::printf_then_format(&["--printf=X", "--format=Y"], "Y\n")]
+#[case::format_then_printf(&["--format=Y", "--printf=X"], "X")]
+#[case::short_format_then_printf(&["-c", "Y", "--printf=X"], "X")]
+#[case::printf_then_short_format(&["--printf=X", "-c", "Y"], "Y\n")]
+fn test_last_of_format_printf_wins(#[case] args: &[&str], #[case] expected: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("a.txt", "");
+
+    scene
+        .ucmd()
+        .args(args)
+        .arg("a.txt")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest]
+#[case::alternate("%#a", "0644\n0\n")]
+#[case::precision_with_zero("%#.4a", "0644\n0000\n")]
+#[case::precision_above("%#.5a", "00644\n00000\n")]
+#[case::precision_below("%#.2a", "0644\n00\n")]
+#[case::width("%#8.4a", "    0644\n    0000\n")]
+fn test_alternate_octal_adds_a_single_zero(#[case] format: &str, #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.set_mode("f", 0o644);
+    at.touch("z");
+    at.set_mode("z", 0o000);
+    ucmd.args(&["-c", format, "f", "z"])
+        .succeeds()
+        .stdout_is(expected);
 }

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) egid euid icacls pseudofloat
+// spell-checker:ignore (words) egid euid icacls pseudofloat boolop BOOLOP
 
 use uutests::util::TestScenario;
 use uutests::{at_and_ucmd, new_ucmd, util_name};
@@ -77,8 +77,11 @@ fn test_not_and_is_false() {
 }
 
 #[test]
-fn test_not_and_not_succeeds() {
-    new_ucmd!().args(&["!", "-a", "!"]).succeeds();
+fn test_not_and_not_is_a_syntax_error() {
+    new_ucmd!()
+        .args(&["!", "-a", "!"])
+        .fails_with_code(2)
+        .stderr_contains("'-a': unary operator expected");
 }
 
 #[test]
@@ -96,6 +99,18 @@ fn test_errors_miss_and_or() {
         .args(&["-a", "arg"])
         .fails()
         .stderr_contains("'-a': unary operator expected");
+}
+
+#[test]
+fn test_unknown_two_byte_operator_errors() {
+    new_ucmd!()
+        .args(&["-Q", "x"])
+        .fails_with_code(2)
+        .stderr_contains("'-Q': unary operator expected");
+    new_ucmd!()
+        .args(&["x", "-Q", "y"])
+        .fails_with_code(2)
+        .stderr_contains("'-Q': binary operator expected");
 }
 
 #[test]
@@ -175,12 +190,11 @@ fn test_string_comparison() {
 }
 
 #[test]
-#[ignore = "fixme: error reporting"]
 fn test_dangling_string_comparison_is_error() {
     new_ucmd!()
         .args(&["missing_something", "="])
         .fails_with_code(2)
-        .stderr_is("test: missing argument after '='");
+        .stderr_is("test: missing argument after '='\n");
 }
 
 #[test]
@@ -252,6 +266,40 @@ fn test_some_int_compares() {
     for test in &tests {
         scenario.ucmd().arg("!").args(&test[..]).fails_with_code(1);
     }
+}
+
+#[test]
+fn test_integer_length_operands() {
+    new_ucmd!().args(&["-l", "abc", "-eq", "3"]).succeeds();
+    new_ucmd!().args(&["3", "-eq", "-l", "abc"]).succeeds();
+    new_ucmd!().args(&["-l", "abc", "-ne", "4"]).succeeds();
+}
+
+#[test]
+fn test_file_operator_rejects_length_operand() {
+    new_ucmd!()
+        .args(&["-l", "a", "-nt", "b"])
+        .fails_with_code(2)
+        .stderr_contains("-nt does not accept -l");
+}
+
+#[test]
+fn test_tty_out_of_range_is_false() {
+    new_ucmd!()
+        .args(&["-t", "999999999999999999999999999999999999"])
+        .fails_with_code(1);
+}
+
+#[test]
+fn test_and_or_do_not_short_circuit() {
+    new_ucmd!()
+        .args(&["", "-a", "1", "-eq", "bad"])
+        .fails_with_code(2)
+        .stderr_contains("invalid integer 'bad'");
+    new_ucmd!()
+        .args(&["x", "-o", "1", "-eq", "bad"])
+        .fails_with_code(2)
+        .stderr_contains("invalid integer 'bad'");
 }
 
 #[test]
@@ -400,9 +448,9 @@ fn test_float_inequality_is_error() {
         .stderr_is("test: invalid integer '123.45'\n");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(not(windows))]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_invalid_utf8_integer_compare() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
@@ -462,8 +510,8 @@ fn test_file_is_itself() {
         .succeeds();
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths not visible")]
 // Disabled for android, since the temp dir doesn't allow creating hard links
 #[cfg(not(target_os = "android"))]
 fn test_hard_link_is_same_file() {
@@ -507,8 +555,8 @@ fn test_file_is_newer_than_non_existing_file() {
         .no_output();
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths not visible")]
 fn test_same_device_inode() {
     let scenario = TestScenario::new(util_name!());
     let at = &scenario.fixtures;
@@ -586,9 +634,9 @@ fn test_file_is_readable() {
     new_ucmd!().args(&["-r", "regular_file"]).succeeds();
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(not(windows))]
-#[cfg_attr(wasi_runner, ignore = "WASI: no permission bits")]
 fn test_file_is_not_readable() {
     let scenario = TestScenario::new(util_name!());
     let mut ucmd = scenario.ucmd();
@@ -600,8 +648,8 @@ fn test_file_is_not_readable() {
     ucmd.args(&["!", "-r", "crypto_file"]).succeeds();
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: no permission bits")]
 fn test_file_is_writable() {
     new_ucmd!().args(&["-w", "regular_file"]).succeeds();
 }
@@ -634,19 +682,16 @@ fn test_file_is_not_executable() {
         use std::os::unix::fs::PermissionsExt;
         let metadata = std::fs::metadata(at.plus("regular_file")).unwrap();
         let mut permissions = metadata.permissions();
-
-        // The conversion is useless on some platforms and casts from u16 to
-        // u32 on others
-        #[allow(clippy::useless_conversion)]
-        permissions.set_mode(permissions.mode() & !u32::from(libc::S_IXUSR));
+        #[allow(clippy::unnecessary_cast)]
+        permissions.set_mode(permissions.mode() & !(libc::S_IXUSR as u32));
         std::fs::set_permissions(at.plus("regular_file"), permissions).unwrap();
     }
     ucmd.args(&["!", "-x", "regular_file"]).succeeds();
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(not(windows))]
-#[cfg_attr(wasi_runner, ignore = "WASI: no permission bits")]
 fn test_file_is_executable() {
     let scenario = TestScenario::new(util_name!());
     let mut chmod = scenario.cmd("chmod");
@@ -707,8 +752,8 @@ fn test_file_is_executable_from_pathext_windows() {
         .succeeds();
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: no permission bits")]
 fn test_directory_is_executable() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("dir");
@@ -832,11 +877,11 @@ fn test_nonexistent_file_is_not_symlink() {
         .succeeds();
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 // Only the superuser is allowed to set the sticky bit on files on FreeBSD/OpenBSD.
 // Windows has no concept of sticky bit
 #[cfg(not(any(windows, target_os = "freebsd", target_os = "openbsd")))]
-#[cfg_attr(wasi_runner, ignore = "WASI: no permission bits")]
 fn test_file_is_sticky() {
     let scenario = TestScenario::new(util_name!());
     let mut ucmd = scenario.ucmd();
@@ -931,8 +976,8 @@ fn test_parenthesized_right_parenthesis_as_literal() {
     new_ucmd!().args(&["(", "-f", ")", ")"]).fails_with_code(1);
 }
 
+#[uutests::wasi_ignore(NoUidGid)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: no uid/gid")]
 fn test_file_owned_by_euid() {
     new_ucmd!().args(&["-O", "regular_file"]).succeeds();
 }
@@ -944,18 +989,18 @@ fn test_nonexistent_file_not_owned_by_euid() {
         .fails_with_code(1);
 }
 
+#[uutests::wasi_ignore(NoUidGid)]
 #[test]
 #[cfg(not(windows))]
-#[cfg_attr(wasi_runner, ignore = "WASI: no uid/gid")]
 fn test_file_not_owned_by_euid() {
     new_ucmd!()
         .args(&["-f", "/bin/sh", "-a", "!", "-O", "/bin/sh"])
         .succeeds();
 }
 
+#[uutests::wasi_ignore(NoUidGid)]
 #[test]
 #[cfg(not(windows))]
-#[cfg_attr(wasi_runner, ignore = "WASI: no uid/gid")]
 fn test_file_owned_by_egid() {
     // On some platforms (mostly the BSDs) the test fixture files copied to the
     // /tmp directory will have a different gid than the current egid (due to
@@ -972,7 +1017,8 @@ fn test_file_owned_by_egid() {
     if user_gid != file_gid {
         let file_uid = rustix::fs::Uid::from_raw(metadata.uid());
         let path = at.plus("regular_file");
-        rustix::fs::chown(&path, Some(file_uid), Some(user_gid)).expect("chown failed");
+        std::os::unix::fs::chown(&path, Some(file_uid.as_raw()), Some(user_gid.as_raw()))
+            .expect("chown failed");
     }
 
     scene.ucmd().args(&["-G", "regular_file"]).succeeds();
@@ -985,9 +1031,9 @@ fn test_nonexistent_file_not_owned_by_egid() {
         .fails_with_code(1);
 }
 
+#[uutests::wasi_ignore(NoUidGid)]
 #[test]
 #[cfg(not(windows))]
-#[cfg_attr(wasi_runner, ignore = "WASI: no uid/gid")]
 fn test_file_not_owned_by_egid() {
     let target_file = if cfg!(target_os = "freebsd") {
         // The coreutils test runner user has a primary group id of "wheel",
@@ -1118,7 +1164,6 @@ fn test_inverted_parenthetical_bool_op_precedence() {
 }
 
 #[test]
-#[ignore = "fixme: error reporting"]
 fn test_dangling_parenthesis() {
     new_ucmd!()
         .args(&["(", "(", "a", "!=", "b", ")", "-o", "-n", "c"])
@@ -1154,7 +1199,6 @@ fn test_or_as_filename() {
 }
 
 #[test]
-#[ignore = "TODO: Busybox has this working"]
 fn test_filename_or_with_equal() {
     new_ucmd!().args(&["-f", "=", "a", "-o", "b"]).succeeds();
 }

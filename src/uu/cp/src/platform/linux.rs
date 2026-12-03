@@ -3,9 +3,9 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore reflink ftruncate fiemap lseek nofollow
+// spell-checker:ignore reflink fiemap lseek nofollow
 
-use rustix::fs::{SeekFrom, ftruncate, ioctl_ficlone, seek};
+use rustix::fs::{SeekFrom, ioctl_ficlone, seek};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
@@ -15,6 +15,7 @@ use std::path::Path;
 
 use uucore::buf_copy;
 use uucore::display::Quotable;
+use uucore::fs::FileInfo;
 use uucore::safe_copy::{create_dest_restrictive, open_source};
 use uucore::translate;
 
@@ -112,7 +113,7 @@ fn path_still_refers_to(path: &Path, file: &File) -> bool {
     let (Ok(current), Ok(opened)) = (path.symlink_metadata(), file.metadata()) else {
         return false;
     };
-    current.dev() == opened.dev() && current.ino() == opened.ino()
+    FileInfo::from(&current) == FileInfo::from(&opened)
 }
 
 /// Checks whether a file contains any non null bytes i.e. any byte != 0x0
@@ -154,15 +155,15 @@ fn check_sparse_detection(src_file: &File) -> io::Result<bool> {
 fn sparse_copy_without_hole_fd(src_file: &File, dst_file: &File, context: &str) -> CopyResult<()> {
     let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_owned());
 
-    let size = src_file.metadata().map_err(&ctx_err)?.size();
-    ftruncate(dst_file, size).map_err(|e| CpError::IoErrContext(e.into(), context.to_owned()))?;
+    let size = src_file.metadata().map_err(ctx_err)?.size();
+    dst_file.set_len(size).map_err(ctx_err)?;
     let mut current_offset = 0;
     // Maximize the data read at once to 16 MiB to avoid memory hogging with large files
     // 16 MiB chunks should saturate an SSD
     // At least 1 byte, so that a source that was empty at fstat time but
     // gained data before the SEEK_DATA loop cannot make `step_by` panic.
     let step = size.clamp(1, 16 * 1024 * 1024) as usize;
-    let mut buf: Vec<u8> = vec![0x0; step];
+    let mut buf = uucore::zeroed_alloc::try_new_vec(step).map_err(ctx_err)?;
     while let Ok(data) = seek(src_file, SeekFrom::Data(current_offset)) {
         current_offset = data;
         let Ok(hole) = seek(src_file, SeekFrom::Hole(current_offset)) else {
@@ -178,10 +179,10 @@ fn sparse_copy_without_hole_fd(src_file: &File, dst_file: &File, context: &str) 
             let buf = &mut buf[..read_len];
             src_file
                 .read_exact_at(buf, current_offset + i)
-                .map_err(&ctx_err)?;
+                .map_err(ctx_err)?;
             dst_file
                 .write_all_at(buf, current_offset + i)
-                .map_err(&ctx_err)?;
+                .map_err(ctx_err)?;
         }
         current_offset = hole;
     }
@@ -194,10 +195,10 @@ fn sparse_copy_fd(src_file: &mut File, dst_file: &File, context: &str) -> CopyRe
 
     // Keep the size as u64: on 32-bit targets a usize conversion would
     // panic for sources of 4 GiB and more.
-    let size = src_file.metadata().map_err(&ctx_err)?.size();
-    ftruncate(dst_file, size).map_err(|e| CpError::IoErrContext(e.into(), context.to_owned()))?;
+    let size = src_file.metadata().map_err(ctx_err)?.size();
+    dst_file.set_len(size).map_err(ctx_err)?;
 
-    let blksize = dst_file.metadata().map_err(&ctx_err)?.blksize();
+    let blksize = dst_file.metadata().map_err(ctx_err)?.blksize();
     let mut buf: Vec<u8> = vec![0; blksize as usize];
     let mut current_offset: u64 = 0;
 
@@ -205,20 +206,19 @@ fn sparse_copy_fd(src_file: &mut File, dst_file: &File, context: &str) -> CopyRe
     // file extent mappings:
     // https://www.kernel.org/doc/html/latest/filesystems/fiemap.html
     while current_offset < size {
-        let this_read = src_file.read(&mut buf).map_err(&ctx_err)?;
+        let this_read = src_file.read(&mut buf).map_err(ctx_err)?;
         if this_read == 0 {
             // EOF before the size seen at fstat time (source truncated
             // concurrently): shrink the dest to the bytes actually copied
             // instead of leaving a zero-filled tail up to the stale size.
-            ftruncate(dst_file, current_offset)
-                .map_err(|e| CpError::IoErrContext(e.into(), context.to_owned()))?;
+            dst_file.set_len(current_offset).map_err(ctx_err)?;
             break;
         }
         let buf = &buf[..this_read];
         if buf.iter().any(|&x| x != 0) {
             dst_file
                 .write_all_at(buf, current_offset)
-                .map_err(&ctx_err)?;
+                .map_err(ctx_err)?;
         }
         current_offset += this_read as u64;
     }
@@ -269,15 +269,15 @@ where
 
     let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_owned());
 
-    let dest_is_stream = is_stream(&dst_file.metadata().map_err(&ctx_err)?);
+    let dest_is_stream = is_stream(&dst_file.metadata().map_err(ctx_err)?);
     if !dest_is_stream {
         // `copy_stream` doesn't clear the dest file, if dest is not a stream, we should clear it manually.
-        dst_file.set_len(0).map_err(&ctx_err)?;
+        dst_file.set_len(0).map_err(ctx_err)?;
     }
 
     buf_copy::copy_fast(&mut src_file, &mut dst_file)
         .map_err(|e| io::Error::other(format!("{e}")))
-        .map_err(&ctx_err)?;
+        .map_err(ctx_err)?;
 
     Ok(())
 }

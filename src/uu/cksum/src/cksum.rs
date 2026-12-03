@@ -5,19 +5,18 @@
 
 // spell-checker:ignore (ToDO) fname, algo, bitlen
 
-use std::io::{Write, stderr};
-
 use clap::Command;
 use uu_checksum_common::{ChecksumCommand, checksum_main, default_checksum_app, options};
 
-use uucore::checksum::compute::OutputFormat;
+use uucore::checksum::compute::{DigestFormat, OutputFormat};
+use uucore::checksum::validate::ChecksumTool;
 use uucore::checksum::{
-    AlgoKind, BlakeLength, ChecksumError, HashLength, parse_blake_length,
+    AlgoKind, BlakeLength, ChecksumError, HashLength, ReadingMode, Xxh3Length, parse_blake_length,
     sanitize_sha2_sha3_length_str,
 };
 use uucore::error::UResult;
 use uucore::hardware::{HasHardwareFeatures as _, SimdPolicy};
-use uucore::translate;
+use uucore::{show_error, translate};
 
 /// Print CPU hardware capability detection information to stderr
 /// 2>/dev/full does not abort
@@ -25,22 +24,24 @@ use uucore::translate;
 fn print_cpu_debug_info() {
     fn print_feature(name: &str, available: bool) {
         if available {
-            let _ = writeln!(stderr(), "using {name} hardware support");
+            show_error!("using {name} hardware support");
         } else {
-            let _ = writeln!(stderr(), "{name} support not detected");
+            show_error!("{name} support not detected");
         }
     }
 
     let features = SimdPolicy::detect();
 
     // x86/x86_64
-    print_feature("avx512", features.has_avx512());
-    print_feature("avx2", features.has_avx2());
-    print_feature("pclmul", features.has_pclmul());
+    if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+        print_feature("avx512", features.has_avx512());
+        print_feature("avx2", features.has_avx2());
+        print_feature("pclmul", features.has_avx() && features.has_pclmulqdq());
+    }
 
     // ARM aarch64
     if cfg!(target_arch = "aarch64") {
-        print_feature("vmull", features.has_vmull());
+        print_feature("vmull", features.has_pmull());
     }
 }
 
@@ -65,6 +66,13 @@ fn maybe_sanitize_length(
         (Some(AlgoKind::Shake128 | AlgoKind::Shake256), Some(len)) => match len.parse::<usize>() {
             Ok(0) => Ok(None),
             Ok(l) => Ok(Some(HashLength::from_bits(l))),
+            Err(_) => Err(ChecksumError::InvalidLength(len.into()).into()),
+        },
+
+        // XXH3 only exists in 64 and 128 bit variants; 0 means the default.
+        (Some(AlgoKind::Xxh3), Some(len)) => match len.parse::<usize>() {
+            Ok(0) => Ok(None),
+            Ok(bits) => Ok(Some(Xxh3Length::try_from(bits)?.into())),
             Err(_) => Err(ChecksumError::InvalidLength(len.into()).into()),
         },
 
@@ -103,12 +111,23 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         return Err(ChecksumError::TextWithoutUntagged.into());
     }
 
+    let reading_mode = if binary {
+        ReadingMode::Binary
+    } else {
+        ReadingMode::Text
+    };
+    let digest_format = if matches.get_flag(options::BASE64) {
+        DigestFormat::Base64
+    } else {
+        DigestFormat::Hexadecimal
+    };
+
     let output_format = OutputFormat::from_cksum(
         algo_cli.unwrap_or(AlgoKind::Crc),
         tag,
-        binary,
+        reading_mode,
         /* raw */ matches.get_flag(options::RAW),
-        /* base64 */ matches.get_flag(options::BASE64),
+        digest_format,
     );
 
     // Print hardware debug info if requested
@@ -116,7 +135,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         print_cpu_debug_info();
     }
 
-    checksum_main(algo_cli, length, matches, output_format)
+    checksum_main(
+        algo_cli,
+        length,
+        matches,
+        output_format,
+        ChecksumTool::Cksum,
+    )
 }
 
 pub fn uu_app() -> Command {

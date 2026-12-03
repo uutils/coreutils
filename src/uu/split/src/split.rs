@@ -24,7 +24,6 @@ use std::fs::{File, metadata};
 use std::io;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write, stdin};
 use std::path::Path;
-use thiserror::Error;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError, set_exit_code, strip_errno};
 use uucore::parser::parse_size::parse_size_u64;
@@ -76,6 +75,7 @@ fn handle_obsolete(args: impl uucore::Args) -> (Vec<OsString>, Option<String>) {
     let mut obs_lines = None;
     let mut preceding_long_opt_req_value = false;
     let mut preceding_short_opt_req_value = false;
+    let mut after_double_dash = false;
 
     let filtered_args = args
         .filter_map(|os_slice| {
@@ -84,6 +84,7 @@ fn handle_obsolete(args: impl uucore::Args) -> (Vec<OsString>, Option<String>) {
                 &mut obs_lines,
                 &mut preceding_long_opt_req_value,
                 &mut preceding_short_opt_req_value,
+                &mut after_double_dash,
             )
         })
         .collect();
@@ -98,9 +99,19 @@ fn filter_args(
     obs_lines: &mut Option<String>,
     preceding_long_opt_req_value: &mut bool,
     preceding_short_opt_req_value: &mut bool,
+    after_double_dash: &mut bool,
 ) -> Option<OsString> {
     let filter: Option<OsString>;
     if let Some(slice) = os_slice.to_str() {
+        if *after_double_dash {
+            // Past `--` everything is an operand, so `split -- -1` names a file
+            // rather than setting the line count.
+            return Some(OsString::from(slice));
+        }
+        if slice == "--" {
+            *after_double_dash = true;
+            return Some(OsString::from(slice));
+        }
         if should_extract_obs_lines(
             slice,
             *preceding_long_opt_req_value,
@@ -129,6 +140,9 @@ fn filter_args(
     filter
 }
 
+/// Short options that take a value, as in '-b 10' or '-b10'
+const SHORT_OPTS_WITH_VALUE: &[u8] = b"abClnt"; // spell-checker:disable-line
+
 /// Helper function to [`filter_args`]
 /// Checks if the slice is a true short option (and not hyphen prefixed value of an option)
 /// and if so, a short option that can contain obsolete lines value
@@ -140,7 +154,9 @@ fn should_extract_obs_lines(
     !preceding_long_opt_req_value
         && !preceding_short_opt_req_value
         && slice.strip_prefix("-").is_some_and(|s| {
-            !s.as_bytes().first().is_some_and(|s| b"-abClnt".contains(s)) // spell-checker:disable-line
+            !s.as_bytes()
+                .first()
+                .is_some_and(|s| *s == b'-' || SHORT_OPTS_WITH_VALUE.contains(s))
         })
 }
 
@@ -150,9 +166,18 @@ fn should_extract_obs_lines(
 fn handle_extract_obs_lines(slice: &str, obs_lines: &mut Option<String>) -> Option<OsString> {
     let mut obs_lines_extracted: Vec<char> = vec![];
     let mut obs_lines_end_reached = false;
+    let mut option_value_reached = false;
     let filtered_slice: Vec<char> = slice
         .chars()
         .filter(|c| {
+            // The rest of the argument after an option that takes a value,
+            // as in '-dn10', is that value and not an obsolete lines value
+            if option_value_reached {
+                return true;
+            }
+            if u8::try_from(*c).is_ok_and(|c| SHORT_OPTS_WITH_VALUE.contains(&c)) {
+                option_value_reached = true;
+            }
             // To correctly process scenario like '-x200a4'
             // we need to stop extracting digits once alphabetic character is encountered
             // after we already have something in obs_lines_extracted
@@ -214,10 +239,21 @@ fn handle_preceding_options(
                 | options::SEPARATOR
         );
     }
-    // capture if current slice is a preceding short option that requires value and does not have value in the same slice (value separated by whitespace)
+    // capture if current slice is a short option, alone or ending a group like '-dl', that requires value and does not have value in the same slice (value separated by whitespace)
     // following slice should be treaded as value for this option
     // even if it starts with '-' (which would be treated as hyphen prefixed value)
-    *preceding_short_opt_req_value = matches!(slice, "-b" | "-C" | "-l" | "-n" | "-a" | "-t");
+    // the first short option in the group that requires value takes the rest of the group as its value,
+    // so only a group where that option is the last character leaves the following slice to it
+    *preceding_short_opt_req_value = slice
+        .strip_prefix('-')
+        .filter(|shorts| !shorts.starts_with('-'))
+        .and_then(|shorts| {
+            shorts
+                .bytes()
+                .position(|c| SHORT_OPTS_WITH_VALUE.contains(&c))
+                .map(|i| i == shorts.len() - 1)
+        })
+        .unwrap_or(false);
 }
 
 /// Parameters that control how a file gets split.
@@ -243,11 +279,14 @@ struct Settings {
     /// chunks. If this is `false`, then empty files will not be
     /// created.
     elide_empty_files: bool,
+    /// `-u`: with `-n r/...`, pass input on as soon as it is read, even part
+    /// of a record. Output files and filters are not buffered anyway.
+    unbuffered: bool,
     io_blksize: Option<u64>,
 }
 
 /// An error when parsing settings from command-line arguments.
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 enum SettingsError {
     /// Invalid chunking strategy.
     #[error("{0}")]
@@ -288,7 +327,12 @@ impl SettingsError {
         matches!(
             self,
             Self::Strategy(StrategyError::MultipleWays)
-                | Self::Suffix(SuffixError::ContainsSeparator(_))
+                | Self::Suffix(
+                    SuffixError::ContainsSeparator(_)
+                        | SuffixError::StartTooLarge
+                        | SuffixError::InvalidNumericStart(_)
+                        | SuffixError::InvalidHexStart(_)
+                )
         )
     }
 }
@@ -338,6 +382,7 @@ impl Settings {
             verbose: matches.value_source(options::VERBOSE) == Some(ValueSource::CommandLine),
             separator,
             elide_empty_files: matches.get_flag(options::ELIDE_EMPTY_FILES),
+            unbuffered: matches.get_flag(options::UNBUFFERED),
             io_blksize,
         };
 
@@ -383,21 +428,10 @@ fn ignorable_io_error(error: &io::Error, settings: &Settings) -> bool {
     error.kind() == ErrorKind::BrokenPipe && settings.filter.is_some()
 }
 
-/// Custom wrapper for `write()` method
-/// Follows similar approach to GNU implementation
-/// If ignorable io error occurs, return number of bytes as if all bytes written
-/// Should not be used for Kth chunk number sub-strategies
-/// as those do not work with `--filter` option
-fn custom_write<T: Write>(bytes: &[u8], writer: &mut T, settings: &Settings) -> io::Result<usize> {
-    match writer.write(bytes) {
-        Ok(n) => Ok(n),
-        Err(e) if ignorable_io_error(&e, settings) => Ok(bytes.len()),
-        Err(e) => Err(e),
-    }
-}
-
 /// Custom wrapper for `write_all()` method
-/// Similar to [`custom_write`], but returns true or false
+/// Follows similar approach to GNU implementation: an ignorable io error is
+/// treated as if all bytes were written.
+/// Returns true or false
 /// depending on if `--filter` stdin is still open (no [`ErrorKind::BrokenPipe`] error)
 /// Should not be used for Kth chunk number sub-strategies
 /// as those do not work with `--filter` option
@@ -411,6 +445,11 @@ fn custom_write_all<T: Write>(
         Err(e) if ignorable_io_error(&e, settings) => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+struct InputSize {
+    size: u64,
+    spooled: Option<File>,
 }
 
 /// Get the size of the input file in bytes
@@ -429,9 +468,8 @@ fn custom_write_all<T: Write>(
 /// their actual content size, we will need to attempt to find the end of file
 /// with direct `seek()` on [`std::fs::File`].
 ///
-/// For STDIN stream - read into a buffer up to a limit
-/// If input stream does not EOF before that - return an error
-/// (i.e. "infinite" input as in `cat /dev/zero | split ...`, `yes | split ...` etc.).
+/// For STDIN stream - read into a buffer up to a limit. If the stream does not reach EOF,
+/// spool it to a temporary file so its size can be determined without keeping it in memory.
 ///
 /// Note: The `buf` might end up with either partial or entire input content.
 fn get_input_size(
@@ -439,7 +477,7 @@ fn get_input_size(
     reader: &mut impl Read,
     buf: &mut Vec<u8>,
     io_blksize: Option<u64>,
-) -> io::Result<u64> {
+) -> io::Result<InputSize> {
     // Set read limit to io_blksize if specified
     let read_limit: u64 = if let Some(custom_blksize) = io_blksize {
         custom_blksize
@@ -462,20 +500,31 @@ fn get_input_size(
         // empty STDIN stream,
         // and files with true file size 0
         // will also fit here
-        Ok(num_bytes)
+        Ok(InputSize {
+            size: num_bytes,
+            spooled: None,
+        })
     } else if input == "-" {
-        // STDIN stream that did not fit all content into a buffer
-        // Most likely continuous/infinite input stream
-        Err(io::Error::other(
-            translate!("split-error-cannot-determine-input-size", "input" => input.maybe_quote()),
-        ))
+        // STDIN stream that did not fit into the buffer. Spool it so the
+        // size-dependent --number strategies can read it again.
+        let mut spooled = tempfile::tempfile()?;
+        spooled.write_all(buf)?;
+        let size = num_bytes + io::copy(reader, &mut spooled)?;
+        spooled.seek(SeekFrom::Start(0))?;
+        Ok(InputSize {
+            size,
+            spooled: Some(spooled),
+        })
     } else {
         // Could be that file size is larger than set read limit
         // Get the file size from filesystem metadata
         let metadata = metadata(Path::new(input))?;
         let metadata_size = metadata.len();
         if num_bytes <= metadata_size {
-            Ok(metadata_size)
+            Ok(InputSize {
+                size: metadata_size,
+                spooled: None,
+            })
         } else {
             // Could be a file from locations like /dev, /sys, /proc or similar
             // which report filesystem metadata size that does not match
@@ -484,7 +533,10 @@ fn get_input_size(
             let mut tmp_fd = File::open(Path::new(input))?;
             let end = tmp_fd.seek(SeekFrom::End(0))?;
             if end > 0 {
-                Ok(end)
+                Ok(InputSize {
+                    size: end,
+                    spooled: None,
+                })
             } else {
                 // Edge case of either "infinite" file (i.e. /dev/zero)
                 // or some other "special" non-standard file type
@@ -543,12 +595,12 @@ struct ByteChunkWriter<'a> {
 
 impl<'a> ByteChunkWriter<'a> {
     fn new(chunk_size: u64, settings: &'a Settings) -> UResult<Self> {
-        let mut filename_iterator = FilenameIterator::new(&settings.prefix, &settings.suffix)?;
+        let mut filename_iterator = FilenameIterator::new(&settings.prefix, &settings.suffix);
         let filename = filename_iterator.next().ok_or_else(|| {
             USimpleError::new(1, translate!("split-error-output-file-suffixes-exhausted"))
         })?;
         if settings.verbose {
-            print_creating_file(&filename)?;
+            print_verbose_chunk(settings, &filename)?;
         }
         let inner = settings.instantiate_current_writer(&filename, true)?;
         Ok(ByteChunkWriter {
@@ -581,13 +633,13 @@ impl<'a> ByteChunkWriter<'a> {
     /// Without the flush, a write failure on a full device would only surface
     /// when the buffer happens to be flushed, by which point we have moved on
     /// to another chunk and would blame the wrong file.
-    fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = custom_write(bytes, &mut self.inner, self.settings)
-            .and_then(|n| self.inner.flush().map(|()| n));
+    fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let written = custom_write_all(bytes, &mut self.inner, self.settings)
+            .and_then(|_| self.inner.flush());
         match written {
-            Err(e) if ignorable_io_error(&e, self.settings) => Ok(bytes.len()),
+            Err(e) if ignorable_io_error(&e, self.settings) => Ok(()),
             Err(e) => Err(self.report_error(&e)),
-            ok => ok,
+            Ok(()) => Ok(()),
         }
     }
 }
@@ -608,7 +660,7 @@ impl ByteChunkWriter<'_> {
         // different underlying writers. In that case, each iteration of
         // this loop writes to the underlying writer that corresponds to
         // the current chunk number.
-        let mut io_blk = vec![0u8; io_blksize];
+        let mut io_blk = uucore::zeroed_alloc::try_new_vec(io_blksize)?;
         while let mut buf = reader.read(&mut io_blk).map(|n| &io_blk[..n])?
             && !buf.is_empty()
         {
@@ -627,7 +679,7 @@ impl ByteChunkWriter<'_> {
                         io::Error::other(translate!("split-error-output-file-suffixes-exhausted"))
                     })?;
                     if self.settings.verbose {
-                        print_creating_file(&filename)?;
+                        print_verbose_chunk(self.settings, &filename)?;
                     }
                     self.inner = self.settings.instantiate_current_writer(&filename, true)?;
                     self.current_filename = filename;
@@ -639,8 +691,8 @@ impl ByteChunkWriter<'_> {
                 // write enough bytes to fill the current chunk, then increment
                 // the chunk number and repeat.
                 if (buf.len() as u64) < self.num_bytes_remaining_in_current_chunk {
-                    let num_bytes_written = self.write_chunk(buf)?;
-                    self.num_bytes_remaining_in_current_chunk -= num_bytes_written as u64;
+                    self.write_chunk(buf)?;
+                    self.num_bytes_remaining_in_current_chunk -= buf.len() as u64;
                     break;
                 }
 
@@ -650,14 +702,8 @@ impl ByteChunkWriter<'_> {
                 // self.num_bytes_remaining_in_current_chunk is lower than
                 // n, which is already usize.
                 let i = self.num_bytes_remaining_in_current_chunk as usize;
-                let num_bytes_written = self.write_chunk(&buf[..i])?;
-                self.num_bytes_remaining_in_current_chunk -= num_bytes_written as u64;
-
-                // It's possible that the underlying writer did not
-                // write all the bytes.
-                if num_bytes_written < i {
-                    break;
-                }
+                self.write_chunk(&buf[..i])?;
+                self.num_bytes_remaining_in_current_chunk = 0;
 
                 // Move the window to look at only the remaining bytes.
                 buf = &buf[i..];
@@ -705,7 +751,7 @@ struct LineChunkWriter<'a> {
 
 impl<'a> LineChunkWriter<'a> {
     fn new(chunk_size: u64, settings: &'a Settings) -> UResult<Self> {
-        let mut filename_iterator = FilenameIterator::new(&settings.prefix, &settings.suffix)?;
+        let mut filename_iterator = FilenameIterator::new(&settings.prefix, &settings.suffix);
         let inner = Self::start_new_chunk(settings, &mut filename_iterator)?;
         Ok(LineChunkWriter {
             settings,
@@ -725,51 +771,67 @@ impl<'a> LineChunkWriter<'a> {
             io::Error::other(translate!("split-error-output-file-suffixes-exhausted"))
         })?;
         if settings.verbose {
-            print_creating_file(&filename)?;
+            print_verbose_chunk(settings, &filename)?;
         }
         settings.instantiate_current_writer(&filename, true)
     }
+    /// Writes `buf[start..end]` to the current chunk, then starts a new one.
+    fn flush_and_start_new_chunk(
+        &mut self,
+        buf: &[u8],
+        start: usize,
+        end: usize,
+    ) -> io::Result<()> {
+        if start < end {
+            custom_write_all(&buf[start..end], &mut self.inner, self.settings)?;
+        }
+        self.inner = Self::start_new_chunk(self.settings, &mut self.filename_iterator)?;
+        self.num_lines_remaining_in_current_chunk = self.chunk_size;
+        Ok(())
+    }
+
     /// Implements `--lines=NUMBER`. GNU is unbuffered.
+    ///
+    /// Like GNU, all the lines of `buf` that belong to the same chunk are
+    /// written with a single call instead of one write per line.
     fn copy(&mut self, mut reader: impl Read, io_blksize: usize) -> io::Result<()> {
         // If the number of lines in `buf` exceeds the number of lines
         // remaining in the current chunk, we will need to write to
         // multiple different underlying writers. In that case, each
-        // iteration of this loop writes to the underlying writer that
-        // corresponds to the current chunk number.
-        let mut io_blk = vec![0u8; io_blksize];
+        // run of lines is written to the underlying writer that
+        // corresponds to its chunk number.
+        let mut io_blk = uucore::zeroed_alloc::try_new_vec(io_blksize)?;
         while let buf = reader.read(&mut io_blk).map(|n| &io_blk[..n])?
             && !buf.is_empty()
         {
+            // Start of the bytes not yet written to the current chunk.
+            let mut start = 0;
+            // Position right *after* the last separator seen.
             let mut prev = 0;
             let sep = self.settings.separator;
             for i in memchr::memchr_iter(sep, buf) {
                 // If we have exceeded the number of lines to write in the
-                // current chunk, then start a new chunk and its
-                // corresponding writer.
+                // current chunk, then write the pending lines and start a
+                // new chunk and its corresponding writer.
                 if self.num_lines_remaining_in_current_chunk == 0 {
+                    self.flush_and_start_new_chunk(buf, start, prev)?;
+                    start = prev;
                     self.num_chunks_written += 1;
-                    self.inner = Self::start_new_chunk(self.settings, &mut self.filename_iterator)?;
-                    self.num_lines_remaining_in_current_chunk = self.chunk_size;
                 }
 
-                // Write the line, starting from *after* the previous
-                // separator character and ending *after* the current
-                // separator character.
-                custom_write(&buf[prev..=i], &mut self.inner, self.settings)?;
                 prev = i + 1;
                 self.num_lines_remaining_in_current_chunk -= 1;
             }
 
-            // There might be bytes remaining in the buffer, and we write
-            // them to the current chunk. But first, we may need to rotate
-            // the current chunk in case it has already reached its line
-            // limit.
-            if prev < buf.len() {
-                if self.num_lines_remaining_in_current_chunk == 0 {
-                    self.inner = Self::start_new_chunk(self.settings, &mut self.filename_iterator)?;
-                    self.num_lines_remaining_in_current_chunk = self.chunk_size;
-                }
-                custom_write(&buf[prev..buf.len()], &mut self.inner, self.settings)?;
+            // There might be bytes remaining in the buffer after the last
+            // separator. They go to the current chunk, unless it has
+            // already reached its line limit, in which case we rotate.
+            if prev < buf.len() && self.num_lines_remaining_in_current_chunk == 0 {
+                self.flush_and_start_new_chunk(buf, start, prev)?;
+                start = prev;
+            }
+            if start < buf.len() {
+                custom_write_all(&buf[start..], &mut self.inner, self.settings)?;
             }
         }
         Ok(())
@@ -808,14 +870,18 @@ trait ManageOutFiles {
     /// instead of created anew if we need to keep writing into them later,
     /// i.e. in case of round robin distribution as in [`n_chunks_by_line_round_robin`]
     fn get_writer(&mut self, idx: usize, settings: &Settings) -> UResult<&mut Writer>;
+    /// Create (or truncate) every output file that was never opened, e.g. because
+    /// [`Self::init`] deferred it due to the open files limit and it received no data.
+    /// Files are opened and closed one at a time to stay within that limit.
+    /// Does nothing when `elide_empty_files` is set.
+    fn create_unopened(&mut self, settings: &Settings) -> UResult<()>;
 }
 
 impl ManageOutFiles for OutFiles {
     fn init(num_files: u64, settings: &Settings, is_writer_optional: bool) -> UResult<Self> {
         // This object is responsible for creating the filename for each chunk
         let mut filename_iterator: FilenameIterator<'_> =
-            FilenameIterator::new(&settings.prefix, &settings.suffix)
-                .map_err(|e| io::Error::other(format!("{e}")))?;
+            FilenameIterator::new(&settings.prefix, &settings.suffix);
         let mut out_files: Self = Self::new();
         for _ in 0..num_files {
             let filename = filename_iterator.next().ok_or_else(|| {
@@ -905,6 +971,20 @@ impl ManageOutFiles for OutFiles {
             self.instantiate_writer(idx, settings)
         }
     }
+
+    fn create_unopened(&mut self, settings: &Settings) -> UResult<()> {
+        if settings.elide_empty_files {
+            return Ok(());
+        }
+        for idx in 0..self.len() {
+            if self[idx].is_new && self[idx].maybe_writer.is_none() {
+                self.instantiate_writer(idx, settings)?.flush()?;
+                self[idx].maybe_writer = None;
+                self[idx].is_new = false;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Split a file or STDIN into a specific number of chunks by byte.
@@ -943,8 +1023,13 @@ fn n_chunks_by_byte(
 ) -> UResult<()> {
     // Get the size of the input in bytes
     let initial_buf = &mut Vec::new();
-    let mut num_bytes = get_input_size(&settings.input, reader, initial_buf, settings.io_blksize)?;
-    let mut reader = initial_buf.chain(reader);
+    let InputSize { size, spooled } =
+        get_input_size(&settings.input, reader, initial_buf, settings.io_blksize)?;
+    let mut num_bytes = size;
+    let mut reader: Box<dyn Read> = match spooled {
+        Some(file) => Box::new(file),
+        None => Box::new(initial_buf.chain(reader)),
+    };
 
     // If input file is empty and we would not have determined the Kth chunk
     // in the Kth chunk of N chunk mode, then terminate immediately.
@@ -1024,12 +1109,13 @@ fn n_chunks_by_byte(
             } else {
                 let idx = (i - 1) as usize;
                 let writer = out_files.get_writer(idx, settings)?;
-                writer.write_all(&buf)?;
+                custom_write_all(&buf, writer, settings)?;
             }
         } else {
             break;
         }
     }
+    out_files.create_unopened(settings)?;
     Ok(())
 }
 
@@ -1075,13 +1161,20 @@ fn n_chunks_by_line(
     // Get the size of the input in bytes and compute the number
     // of bytes per chunk.
     let initial_buf = &mut Vec::new();
-    let num_bytes = get_input_size(
+    let InputSize {
+        size: num_bytes,
+        spooled,
+    } = get_input_size(
         &settings.input,
         &mut reader,
         initial_buf,
         settings.io_blksize,
     )?;
-    let reader = initial_buf.chain(reader);
+    let reader: Box<dyn BufRead> = match spooled {
+        Some(file) => Box::new(BufReader::with_capacity(io_blksize, file)),
+        None => Box::new(initial_buf.chain(reader)),
+    };
+    let reader = reader.take(num_bytes);
 
     // If input file is empty and we would not have determined the Kth chunk
     // in the Kth chunk of N chunk mode, then terminate immediately.
@@ -1116,6 +1209,7 @@ fn n_chunks_by_line(
     }
 
     let mut chunk_number = 1;
+    let mut file_index = 0;
     let sep = settings.separator;
     let mut num_bytes_should_be_written = chunk_size_base + (chunk_size_reminder > 0) as u64;
     let mut num_bytes_written = 0;
@@ -1136,8 +1230,7 @@ fn n_chunks_by_line(
             }
         } else {
             // Should write into a file
-            let idx = (chunk_number - 1) as usize;
-            let writer = out_files.get_writer(idx, settings)?;
+            let writer = out_files.get_writer(file_index, settings)?;
             custom_write_all(bytes, writer, settings)?;
         }
 
@@ -1164,17 +1257,17 @@ fn n_chunks_by_line(
             chunk_number += 1;
         }
 
-        // If a chunk was skipped and `elide_empty_files` flag is set,
-        // roll chunk_number back to preserve sequential continuity
-        // of file names for files written to,
-        // except for Kth chunk of N mode
-        if settings.elide_empty_files && kth_chunk.is_none() {
-            chunk_number = chunk_number.min(first_chunk_number + 1);
+        // Keep output names consecutive without changing the chunk boundaries.
+        if settings.elide_empty_files {
+            file_index += usize::from(chunk_number > first_chunk_number);
+        } else {
+            file_index = (chunk_number - 1) as usize;
         }
         if kth_chunk.is_some_and(|k| chunk_number > k) {
             break;
         }
     }
+    out_files.create_unopened(settings)?;
     Ok(())
 }
 
@@ -1229,40 +1322,63 @@ fn n_chunks_by_line_round_robin(
         out_files = OutFiles::init(num_chunks, settings, settings.elide_empty_files)?;
     }
 
-    let num_chunks: usize = num_chunks.try_into().unwrap();
     let sep = settings.separator;
     let mut closed_writers = 0;
 
-    let mut i = 0;
+    let mut i: u64 = 0;
     let mut line = Vec::new();
     loop {
         line.clear();
-        let num_bytes_read = reader.by_ref().read_until(sep, &mut line)?;
+        let record_complete = if settings.unbuffered {
+            read_available(&mut reader, sep, &mut line)?
+        } else {
+            reader.by_ref().read_until(sep, &mut line)?;
+            true
+        };
 
         // if there is nothing else to read - exit the loop
-        if num_bytes_read == 0 {
+        if line.is_empty() {
             break;
         }
 
         let bytes = line.as_slice();
         if let Some(chunk_number) = kth_chunk {
-            if (i % num_chunks) == (chunk_number - 1) as usize {
+            if (i % num_chunks) == chunk_number - 1 {
                 stdout_writer.write_all(bytes)?;
+                if settings.unbuffered {
+                    stdout_writer.flush()?;
+                }
             }
         } else {
-            let writer = out_files.get_writer(i % num_chunks, settings)?;
+            let writer = out_files.get_writer((i % num_chunks) as usize, settings)?;
             let writer_stdin_open = custom_write_all(bytes, writer, settings)?;
             if !writer_stdin_open {
                 closed_writers += 1;
             }
+            if closed_writers == num_chunks {
+                // all writers are closed - stop reading
+                break;
+            }
         }
-        i += 1;
-        if closed_writers == num_chunks {
-            // all writers are closed - stop reading
-            break;
+        if record_complete {
+            i += 1;
         }
     }
+    out_files.create_unopened(settings)?;
     Ok(())
+}
+
+/// For `-u`: append to `line` what has been read so far, up to and including
+/// `sep`, without waiting for the rest of the record. Returns whether the
+/// record is complete. Kept out of line so the buffered loop stays as fast.
+#[inline(never)]
+fn read_available(reader: &mut impl BufRead, sep: u8, line: &mut Vec<u8>) -> io::Result<bool> {
+    let available = reader.fill_buf()?;
+    let end = memchr::memchr(sep, available).map(|pos| pos + 1);
+    let len = end.unwrap_or(available.len());
+    line.extend_from_slice(&available[..len]);
+    reader.consume(len);
+    Ok(end.is_some())
 }
 
 /// Like `io::Lines`, but includes the line ending character.
@@ -1313,13 +1429,13 @@ fn line_bytes(
 ) -> UResult<()> {
     // todo: GNU is not buffered. So BufReader might wrong.
     let reader = BufReader::with_capacity(io_blksize, reader);
-    let mut filename_iterator = FilenameIterator::new(&settings.prefix, &settings.suffix)?;
+    let mut filename_iterator = FilenameIterator::new(&settings.prefix, &settings.suffix);
     let mut next_writer = || -> UResult<_> {
         let name = filename_iterator.next().ok_or_else(|| {
             USimpleError::new(1, translate!("split-error-output-file-suffixes-exhausted"))
         })?;
         if settings.verbose {
-            print_creating_file(&name)?;
+            print_verbose_chunk(settings, &name)?;
         }
         Ok(settings.instantiate_current_writer(&name, true)?)
     };
@@ -1375,7 +1491,7 @@ fn line_bytes(
 }
 
 fn split(settings: &Settings) -> UResult<()> {
-    let mut reader = if settings.input == "-" {
+    let reader = if settings.input == "-" {
         Box::new(stdin()) as Box<dyn Read>
     } else {
         let r = File::open(Path::new(&settings.input)).map_err_context(
@@ -1386,6 +1502,17 @@ fn split(settings: &Settings) -> UResult<()> {
         Box::new(r) as Box<dyn Read>
     };
     let io_blksize: usize = settings.io_blksize.unwrap_or(8 * 1024).try_into().unwrap();
+    let mut reader = BufReader::with_capacity(io_blksize, reader);
+
+    // Fixed-size modes only open an output when there is data to split.
+    // Keep the first block buffered so the selected strategy can consume it.
+    if matches!(
+        settings.strategy,
+        Strategy::Lines(_) | Strategy::Bytes(_) | Strategy::LineBytes(_)
+    ) && reader.fill_buf()?.is_empty()
+    {
+        return Ok(());
+    }
 
     match settings.strategy {
         Strategy::Number(NumberType::Bytes(num_chunks)) => {
@@ -1439,10 +1566,11 @@ fn split(settings: &Settings) -> UResult<()> {
     }
 }
 
-fn print_creating_file(name: &OsString) -> io::Result<()> {
-    writeln!(
-        io::stdout(),
-        "{}",
+fn print_verbose_chunk(settings: &Settings, name: &OsString) -> io::Result<()> {
+    let message = if settings.filter.is_some() {
+        translate!("split-executing-with-file", "file" => name.maybe_quote())
+    } else {
         translate!("split-creating-file", "file" => name.quote())
-    )
+    };
+    writeln!(io::stdout(), "{message}")
 }

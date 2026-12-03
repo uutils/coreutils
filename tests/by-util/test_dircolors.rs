@@ -5,10 +5,10 @@
 
 // spell-checker:ignore overridable colorterm
 
-#[cfg(target_os = "linux")]
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_dircolors_non_utf8_paths() {
@@ -51,6 +51,7 @@ fn test_internal_db() {
 #[test]
 fn test_ls_colors() {
     new_ucmd!()
+        .env("TERM", "screen")
         .arg("--print-ls-colors")
         .succeeds()
         .stdout_is_fixture("ls_colors.expected");
@@ -214,14 +215,26 @@ fn test_helper(file_name: &str, term: &str) {
         .stdout_is_fixture(format!("{file_name}.sh.expected"));
 }
 
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 fn test_dircolors_for_dir_as_file() {
-    let result = new_ucmd!().args(&["-c", "/"]).fails();
-    result.no_stdout();
-    assert_eq!(
-        result.stderr_str().trim(),
-        "dircolors: expected file, got directory '/'",
-    );
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(&["-c", "dir"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: dir: read error: Is a directory\n");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_dircolors_read_error() {
+    // The errno text comes from the libc (musl says "I/O error").
+    new_ucmd!()
+        .args(&["-b", "/proc/self/mem"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("dircolors: /proc/self/mem: read error: ");
 }
 
 #[test]
@@ -248,4 +261,80 @@ fn test_invalid_term_glob() {
         .args(&["-b", "-"])
         .succeeds()
         .stdout_only("LS_COLORS='';\nexport LS_COLORS\n");
+}
+
+#[test]
+fn test_builtin_database_unknown_term() {
+    for (arg, expected) in [
+        ("-b", "LS_COLORS='';\nexport LS_COLORS\n"),
+        ("-c", "setenv LS_COLORS ''\n"),
+    ] {
+        new_ucmd!()
+            .env("TERM", "no-such-terminal")
+            .arg(arg)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_builtin_database_no_term() {
+    new_ucmd!()
+        .arg("-b")
+        .succeeds()
+        .stdout_only("LS_COLORS='';\nexport LS_COLORS\n");
+}
+
+#[test]
+fn test_builtin_database_print_ls_colors_unknown_term() {
+    new_ucmd!()
+        .env("TERM", "no-such-terminal")
+        .arg("--print-ls-colors")
+        .succeeds()
+        .no_output();
+}
+
+#[test]
+fn test_builtin_database_known_term() {
+    new_ucmd!()
+        .env("TERM", "xterm")
+        .arg("-b")
+        .succeeds()
+        .stdout_is_fixture("bash_def.expected");
+}
+
+#[test]
+fn test_builtin_database_colorterm_without_term() {
+    new_ucmd!()
+        .env("TERM", "no-such-terminal")
+        .env("COLORTERM", "truecolor")
+        .arg("-b")
+        .succeeds()
+        .stdout_is_fixture("bash_def.expected");
+}
+
+#[test]
+fn test_print_database_ignores_term() {
+    // -p dumps the database itself, so it is not filtered by TERM.
+    new_ucmd!()
+        .env("TERM", "no-such-terminal")
+        .arg("-p")
+        .succeeds()
+        .stdout_is_fixture("internal.expected");
+}
+
+#[test]
+fn test_csh_output_escapes_bang() {
+    let scene = uutests::util::TestScenario::new(uutests::util_name!());
+    scene.fixtures.write("db", "*.hey! 01;33\n");
+    scene
+        .ucmd()
+        .args(&["-c", "db"])
+        .succeeds()
+        .stdout_only("setenv LS_COLORS '*.hey\\!=01;33:'\n");
+    scene
+        .ucmd()
+        .args(&["-b", "db"])
+        .succeeds()
+        .stdout_only("LS_COLORS='*.hey!=01;33:';\nexport LS_COLORS\n");
 }

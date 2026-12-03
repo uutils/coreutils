@@ -5,20 +5,20 @@
 
 // spell-checker:ignore (vars) intmax ptrdiff padlen
 
+use super::num_format::{
+    self, Case, FloatVariant, ForceDecimal, Formatter, NumberAlignment, PositiveSign, Prefix,
+    UnsignedIntVariant,
+};
 use super::{
     EscapeSet, ExtendedBigDecimal, FormatChar, FormatError, OctalParsing, check_precision,
-    num_format::{
-        self, Case, FloatVariant, ForceDecimal, Formatter, NumberAlignment, PositiveSign, Prefix,
-        UnsignedIntVariant,
-    },
     parse_escape_only,
 };
-use crate::{
-    format::FormatArguments,
-    os_str_as_bytes,
-    quoting_style::{QuotingStyle, locale_aware_escape_name},
-};
-use std::{io::Write, num::NonZero, ops::ControlFlow};
+use crate::format::FormatArguments;
+use crate::os_str_as_bytes;
+use crate::quoting_style::{QuotingStyle, locale_aware_escape_name};
+use std::io::Write;
+use std::num::NonZero;
+use std::ops::ControlFlow;
 
 /// A parsed specification for formatting a value
 ///
@@ -66,6 +66,7 @@ pub enum Spec {
         positive_sign: PositiveSign,
         alignment: NumberAlignment,
         precision: Option<CanAsterisk<usize>>,
+        length: Option<Length>,
     },
 }
 
@@ -83,11 +84,12 @@ pub enum CanAsterisk<T> {
     Asterisk(ArgumentLocation),
 }
 
-/// Size of the expected type (ignored)
+/// Size of the expected type
 ///
-/// We ignore this parameter entirely, but we do parse it.
-/// It could be used in the future if the need arises.
-enum Length {
+/// `printf` parses this and ignores it. `seq` only accepts `L` (or no
+/// length modifier at all) in front of its floating-point conversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Length {
     /// signed/unsigned char ("hh")
     Char,
     /// signed/unsigned short int ("h")
@@ -96,14 +98,16 @@ enum Length {
     Long,
     /// signed/unsigned long long int ("ll")
     LongLong,
-    /// intmax_t ("j")
+    /// `intmax_t` ("j")
     IntMaxT,
-    /// size_t ("z")
+    /// `size_t` ("z")
     SizeT,
-    /// ptrdiff_t ("t")
+    /// `ptrdiff_t` ("t")
     PtfDiffT,
     /// long double ("L")
     LongDouble,
+    /// More than one length modifier, as in "hL"
+    Several,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -188,8 +192,8 @@ impl Spec {
             NumberAlignment::RightSpace
         };
 
-        // We ignore the length. It's not really relevant to printf
-        let _ = Self::parse_length(rest, &mut index);
+        // printf ignores the length; seq checks it for float specs.
+        let length = Self::parse_length(rest, &mut index);
 
         let type_spec = rest.get(index).ok_or(&start[..index])?;
         index += 1;
@@ -274,6 +278,7 @@ impl Spec {
                     b'a' | b'A' => FloatVariant::Hexadecimal,
                     _ => unreachable!(),
                 },
+                length,
                 force_decimal: if flags.hash {
                     ForceDecimal::Yes
                 } else {
@@ -296,12 +301,9 @@ impl Spec {
     }
 
     fn parse_length(rest: &mut &[u8], index: &mut usize) -> Option<Length> {
-        // Parse 0..N length options, keep the last one
-        // Even though it is just ignored. We might want to use it later and we
-        // should parse those characters.
-        //
-        // TODO: This needs to be configurable: `seq` accepts only one length
-        //       param
+        // Parse 0..N length options. printf accepts any number of them and
+        // ignores them, but seq accepts only one `L`, so more than one is
+        // reported as `Length::Several`.
         let mut length = None;
         loop {
             let new_length = rest.get(*index).and_then(|c| {
@@ -317,9 +319,9 @@ impl Spec {
                     b'l' => {
                         if let Some(b'l') = rest.get(*index + 1) {
                             *index += 1;
-                            Length::Long
-                        } else {
                             Length::LongLong
+                        } else {
+                            Length::Long
                         }
                     }
                     b'j' => Length::IntMaxT,
@@ -331,7 +333,11 @@ impl Spec {
             });
             if new_length.is_some() {
                 *index += 1;
-                length = new_length;
+                length = if length.is_some() {
+                    Some(Length::Several)
+                } else {
+                    new_length
+                };
             } else {
                 break;
             }
@@ -373,7 +379,7 @@ impl Spec {
                 // For now, we let printf panic when we truncate within a code point.
                 // TODO: We need to not use Rust's formatting for aligning the output,
                 // so that we can just write bytes to stdout without panicking.
-                let precision = resolve_asterisk_precision(*precision, args);
+                let precision = resolve_asterisk_precision(*precision, args)?;
                 let os_str = args.next_string(*position);
                 let bytes = os_str_as_bytes(os_str)?;
 
@@ -406,12 +412,17 @@ impl Spec {
                 writer.write_all(&parsed).map_err(FormatError::IoError)
             }
             Self::QuotedString { position } => {
-                let s = locale_aware_escape_name(
-                    args.next_string(*position),
-                    QuotingStyle::SHELL_ESCAPE,
-                );
-                let bytes = os_str_as_bytes(&s)?;
-                writer.write_all(bytes).map_err(FormatError::IoError)
+                let value = args.next_string(*position);
+
+                let has_brace = os_str_as_bytes(value)
+                    .is_ok_and(|bytes| bytes.iter().any(|b| matches!(b, b'{' | b'}')));
+
+                let style = QuotingStyle::SHELL_ESCAPE.always_quote(has_brace);
+                let s = locale_aware_escape_name(value, style);
+
+                writer
+                    .write_all(s.as_encoded_bytes())
+                    .map_err(FormatError::IoError)
             }
             Self::SignedInt {
                 width,
@@ -421,7 +432,7 @@ impl Spec {
                 position,
             } => {
                 let (width, neg_width) = resolve_asterisk_width(*width, args).unwrap_or((0, false));
-                let precision = resolve_asterisk_precision(*precision, args);
+                let precision = resolve_asterisk_precision(*precision, args)?;
                 let i = args.next_i64(*position);
 
                 if let Some(precision) = precision {
@@ -449,7 +460,7 @@ impl Spec {
                 position,
             } => {
                 let (width, neg_width) = resolve_asterisk_width(*width, args).unwrap_or((0, false));
-                let precision = resolve_asterisk_precision(*precision, args);
+                let precision = resolve_asterisk_precision(*precision, args)?;
                 let i = args.next_u64(*position);
 
                 if let Some(precision) = precision {
@@ -478,9 +489,10 @@ impl Spec {
                 alignment,
                 precision,
                 position,
+                length: _,
             } => {
                 let (width, neg_width) = resolve_asterisk_width(*width, args).unwrap_or((0, false));
-                let precision = resolve_asterisk_precision(*precision, args);
+                let precision = resolve_asterisk_precision(*precision, args)?;
                 let f: ExtendedBigDecimal = args.next_extended_big_decimal(*position);
 
                 if let Some(precision) = precision {
@@ -531,18 +543,24 @@ fn resolve_asterisk_width(
 
 /// Determines the precision, which should (if defined)
 /// be a non-negative number.
+///
+/// A `*` precision is an int argument, so it is capped at `i32::MAX`; a
+/// precision written in the format is not capped here.
 fn resolve_asterisk_precision(
     option: Option<CanAsterisk<usize>>,
     args: &mut FormatArguments,
-) -> Option<usize> {
+) -> Result<Option<usize>, FormatError> {
     match option {
-        None => None,
+        None => Ok(None),
         Some(CanAsterisk::Asterisk(loc)) => match args.next_i64(loc) {
-            v if v >= 0 => usize::try_from(v).ok(),
+            // Compared as an i64, before any conversion to usize: on a 32-bit target
+            // a larger value does not fit and would pass for an omitted precision.
+            v if v > i64::from(i32::MAX) => Err(FormatError::InvalidPrecision(v.to_string())),
+            v if v >= 0 => Ok(usize::try_from(v).ok()),
             // A negative precision is treated as if the precision were omitted.
-            _ => None,
+            _ => Ok(None),
         },
-        Some(CanAsterisk::Fixed(w)) => Some(w),
+        Some(CanAsterisk::Fixed(w)) => Ok(Some(w)),
     }
 }
 
@@ -726,7 +744,7 @@ mod tests {
         fn no_width() {
             assert_eq!(
                 None,
-                resolve_asterisk_precision(None, &mut FormatArguments::new(&[]))
+                resolve_asterisk_precision(None, &mut FormatArguments::new(&[])).unwrap()
             );
         }
 
@@ -738,6 +756,7 @@ mod tests {
                     Some(CanAsterisk::Fixed(42)),
                     &mut FormatArguments::new(&[])
                 )
+                .unwrap()
             );
         }
 
@@ -749,6 +768,7 @@ mod tests {
                     Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
                     &mut FormatArguments::new(&[FormatArgument::SignedInt(42)]),
                 )
+                .unwrap()
             );
             assert_eq!(
                 Some(42),
@@ -756,6 +776,7 @@ mod tests {
                     Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
                     &mut FormatArguments::new(&[FormatArgument::Unparsed("42".into())]),
                 )
+                .unwrap()
             );
 
             assert_eq!(
@@ -764,6 +785,7 @@ mod tests {
                     Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
                     &mut FormatArguments::new(&[FormatArgument::SignedInt(-42)]),
                 )
+                .unwrap()
             );
             assert_eq!(
                 None,
@@ -771,6 +793,7 @@ mod tests {
                     Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
                     &mut FormatArguments::new(&[FormatArgument::Unparsed("-42".into())]),
                 )
+                .unwrap()
             );
             assert_eq!(
                 Some(2),
@@ -784,6 +807,31 @@ mod tests {
                         FormatArgument::Unparsed("3".into())
                     ]),
                 )
+                .unwrap()
+            );
+        }
+
+        #[test]
+        fn asterisk_above_i32_max_is_rejected() {
+            // 2^32 is where converting an i64 to usize starts to fail on 32-bit targets.
+            for value in ["2147483648", "4294967296", "9223372036854775807"] {
+                let result = resolve_asterisk_precision(
+                    Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
+                    &mut FormatArguments::new(&[FormatArgument::Unparsed(value.into())]),
+                );
+                match result {
+                    Err(FormatError::InvalidPrecision(reported)) => assert_eq!(reported, value),
+                    other => panic!("expected InvalidPrecision for {value}, got {other:?}"),
+                }
+            }
+
+            assert_eq!(
+                Some(2_147_483_647),
+                resolve_asterisk_precision(
+                    Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
+                    &mut FormatArguments::new(&[FormatArgument::Unparsed("2147483647".into())]),
+                )
+                .unwrap()
             );
         }
     }

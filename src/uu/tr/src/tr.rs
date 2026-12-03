@@ -15,18 +15,21 @@ use operation::{
 };
 use simd::process_input;
 use std::ffi::OsString;
-use std::io::{stdin, stdout};
+#[cfg(not(any(unix, target_os = "wasi")))]
+use std::io::Write;
+use std::io::{Error, ErrorKind, Read, stdout};
 use uucore::display::Quotable;
-use uucore::error::{UResult, USimpleError, UUsageError};
-use uucore::fs::is_stdin_directory;
+use uucore::error::{UError, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::translate;
 use uucore::{format_usage, os_str_as_bytes, show};
 
 mod options {
+    pub const ASCII: &str = "ascii";
     pub const COMPLEMENT: &str = "complement";
     pub const DELETE: &str = "delete";
     pub const SQUEEZE: &str = "squeeze-repeats";
     pub const TRUNCATE_SET1: &str = "truncate-set1";
+    pub const UNBUFFERED: &str = "unbuffered";
     pub const SETS: &str = "sets";
 }
 
@@ -95,9 +98,17 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
     }
 
-    let stdin = stdin();
-    let mut locked_stdin = stdin.lock();
-    let mut locked_stdout = stdout().lock();
+    // Write straight to the file descriptor: `Stdout` is line buffered, which
+    // costs a search for the last newline and an extra write per chunk.
+    // Every chunk is written as soon as it is translated, so `-u` has nothing
+    // left to do here.
+    #[cfg(any(unix, target_os = "wasi"))]
+    let mut output = uucore::io::RawWriter(stdout());
+    #[cfg(not(any(unix, target_os = "wasi")))]
+    let mut output = FlushEachChunk {
+        inner: stdout().lock(),
+        enabled: matches.get_flag(options::UNBUFFERED),
+    };
 
     // According to the man page: translating only happens if deleting or if a second set is given
     let translating = !delete_flag && sets.len() > 1;
@@ -121,39 +132,104 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
     };
 
-    if is_stdin_directory(&stdin) {
-        return Err(USimpleError::new(1, translate!("tr-error-read-directory")));
-    }
-
     // '*_op' are the operations that need to be applied, in order.
     if delete_flag {
         if squeeze_flag {
             let delete_op = DeleteOperation::new(set1);
             let squeeze_op = SqueezeOperation::new(set2);
             let op = delete_op.chain(squeeze_op);
-            translate_input(&mut locked_stdin, &mut locked_stdout, op)?;
+            translate_input(&mut output, op)?;
         } else {
             let op = DeleteOperation::new(set1);
-            process_input(&mut locked_stdin, &mut locked_stdout, &op)?;
+            process_input(&mut output, &op)?;
         }
     } else if squeeze_flag {
         if sets_len == 1 {
             let op = SqueezeOperation::new(set1);
-            translate_input(&mut locked_stdin, &mut locked_stdout, op)?;
+            translate_input(&mut output, op)?;
         } else {
             let translate_op = TranslateOperation::new(set1, set2.clone())?;
             let squeeze_op = SqueezeOperation::new(set2);
             let op = translate_op.chain(squeeze_op);
-            translate_input(&mut locked_stdin, &mut locked_stdout, op)?;
+            translate_input(&mut output, op)?;
         }
     } else {
         let op = TranslateOperation::new(set1, set2)?;
-        process_input(&mut locked_stdin, &mut locked_stdout, &op)?;
+        process_input(&mut output, &op)?;
     }
 
-    flush_output(&mut locked_stdout)?;
+    flush_output(&mut output)?;
 
     Ok(())
+}
+
+const BUFFER_SIZE: usize = 32768;
+
+fn for_each_stdin_chunk(mut process: impl FnMut(&[u8]) -> UResult<()>) -> UResult<()> {
+    // StdinLock treats EBADF as EOF, including when stdin is open write-only.
+    #[cfg(any(unix, target_os = "wasi"))]
+    let mut input = uucore::io::StdinRaw::new();
+    #[cfg(not(any(unix, target_os = "wasi")))]
+    let mut input = std::io::stdin().lock();
+
+    let mut buf = [0; BUFFER_SIZE];
+    let mut len = read_chunk(&mut input, &mut buf)?;
+    // Some Unix filesystems allow reading raw directory entries. Check after
+    // the first read so its error takes precedence and no entries reach stdout.
+    #[cfg(unix)]
+    if uucore::fs::is_stdin_directory(&std::io::stdin()) {
+        return Err(read_error(ErrorKind::IsADirectory.into()));
+    }
+    while len != 0 {
+        process(&buf[..len])?;
+        len = read_chunk(&mut input, &mut buf)?;
+    }
+    Ok(())
+}
+
+fn read_chunk(input: &mut impl Read, buf: &mut [u8]) -> UResult<usize> {
+    loop {
+        match input.read(buf) {
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            result => return result.map_err(read_error),
+        }
+    }
+}
+
+fn read_error(err: Error) -> Box<dyn UError> {
+    let reason = if err.kind() == ErrorKind::IsADirectory {
+        translate!("error-is-a-directory-text")
+    } else {
+        strip_errno(&err)
+    };
+    USimpleError::new(1, translate!("tr-error-read", "error" => reason))
+}
+
+/// `Stdout` holds back what follows the last newline; with `-u`, flush it
+/// after every chunk so that a partial line is not held back either.
+#[cfg(not(any(unix, target_os = "wasi")))]
+struct FlushEachChunk<W: Write> {
+    inner: W,
+    enabled: bool,
+}
+
+#[cfg(not(any(unix, target_os = "wasi")))]
+impl<W: Write> Write for FlushEachChunk<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        self.inner.write_all(buf)?;
+        if self.enabled {
+            self.inner.flush()?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 pub fn uu_app() -> Command {
@@ -165,6 +241,15 @@ pub fn uu_app() -> Command {
         .after_help(translate!("tr-after-help"))
         .infer_long_args(true)
         .trailing_var_arg(true)
+        .arg(
+            // GNU's undocumented -A acts like LC_ALL=C. Our classes are
+            // ASCII-only anyway, so there is nothing to switch.
+            Arg::new(options::ASCII)
+                .short('A')
+                .hide(true)
+                .action(ArgAction::SetTrue)
+                .overrides_with(options::ASCII),
+        )
         .arg(
             Arg::new(options::COMPLEMENT)
                 .visible_short_alias('C')
@@ -197,6 +282,13 @@ pub fn uu_app() -> Command {
                 .help(translate!("tr-help-truncate-set1"))
                 .action(ArgAction::SetTrue)
                 .overrides_with(options::TRUNCATE_SET1),
+        )
+        .arg(
+            Arg::new(options::UNBUFFERED)
+                .short('u')
+                .hide(true)
+                .help(translate!("tr-help-unbuffered"))
+                .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new(options::SETS)

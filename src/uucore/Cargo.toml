@@ -1,4 +1,4 @@
-# spell-checker:ignore (features) bigdecimal zerocopy extendedbigdecimal tzdb zoneinfo logind libcrypto
+# spell-checker:ignore (features) extendedbigdecimal tzdb zoneinfo logind libcrypto xxhash
 
 [package]
 name = "uucore"
@@ -42,6 +42,7 @@ unicode-width = { workspace = true }
 unit-prefix = { workspace = true, optional = true }
 uucore_procs = { workspace = true }
 z85 = { workspace = true, optional = true }
+zerocopy = { workspace = true, optional = true, features = ["alloc"] }
 
 # Benchmark dependencies (optional)
 tempfile = { workspace = true, optional = true }
@@ -57,8 +58,10 @@ shake = { workspace = true, optional = true }
 blake2b_simd = { workspace = true, optional = true }
 blake3 = { workspace = true, optional = true }
 sm3 = { workspace = true, optional = true }
+xxhash-rust = { workspace = true, optional = true }
 crc-fast = { workspace = true, optional = true, features = ["std"] }
 bigdecimal = { workspace = true, optional = true }
+num-bigint = { workspace = true, optional = true }
 num-traits = { workspace = true, optional = true }
 
 # icu stuff
@@ -84,8 +87,12 @@ fluent-syntax = { workspace = true }
 unic-langid = { workspace = true }
 thiserror = { workspace = true }
 
+[build-dependencies]
+cfg_aliases = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }
+temp-env = { workspace = true }
 
 [target.'cfg(any(target_os = "freebsd", target_os = "hurd", target_os = "linux", target_os = "android", target_os = "macos", target_os = "netbsd"))'.dependencies]
 xattr = { version = "1.3.1", optional = true }
@@ -103,6 +110,8 @@ dns-lookup = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+nix = { workspace = true, optional = true }
 # utmpx is unix-only, so its dependencies must not be pulled into other targets
 # (the uptime feature enables utmpx and now builds on windows too).
 time = { workspace = true, optional = true, features = [
@@ -110,8 +119,6 @@ time = { workspace = true, optional = true, features = [
   "local-offset",
   "macros",
 ] }
-nix = { workspace = true, optional = true }
-walkdir = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs = { workspace = true, optional = true }
@@ -145,14 +152,23 @@ openssl = { workspace = true, features = ["aws-lc"], optional = true }
 [target.'cfg(target_os = "openbsd")'.dependencies]
 utmp-classic = { workspace = true, optional = true }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+walkdir = { workspace = true, optional = true }
+
 [features]
 default = ["signals"]
 # * non-default features
-backup-control = []
+backup-control = ["fs"]
 colors = []
 diagnostics = ["dep:ariadne"]
-checksum = ["base64-simd", "quoting-style", "rustix/fs", "sum"]
-encoding = ["data-encoding", "data-encoding-macro", "z85", "base64-simd"]
+checksum = ["base64-simd", "quoting-style", "rustix/fs", "signals", "sum"]
+encoding = [
+  "data-encoding",
+  "data-encoding-macro",
+  "z85",
+  "base64-simd",
+  "num-bigint",
+]
 entries = ["libc", "rustix/fs", "rustix/process"]
 extendedbigdecimal = ["bigdecimal", "num-traits"]
 fast-inc = []
@@ -161,7 +177,6 @@ fsext = ["libc", "windows-sys", "bstr", "wide"]
 fsxattr = ["xattr", "itertools", "libc"]
 hardware = []
 lines = []
-feat_systemd_logind = ["utmpx", "libc"]
 format = [
   "bigdecimal",
   "extendedbigdecimal",
@@ -182,23 +197,24 @@ i18n-datetime = [
   "icu_datetime",
   "jiff-icu",
   "jiff",
+  "libc",
 ]
-mode = ["libc", "rustix/process"]
-perms = ["entries", "libc", "safe-traversal", "walkdir"]
+mode = ["libc", "quoting-style", "rustix/process"]
+numeric-str-cmp = ["i18n-decimal"]
+perms = ["entries", "safe-traversal", "walkdir"]
 buf-copy = ["pipes"]
 parser-num = ["extendedbigdecimal", "num-traits"]
 parser-size = ["parser-num", "procfs"]
 parser-glob = ["glob"]
 parser = ["parser-num", "parser-size", "parser-glob"]
 pipes = ["fs", "rustix/pipe"]
-process = ["libc", "nix/user", "rustix/process", "windows-sys"]
-proc-info = ["tty", "walkdir"]
+process = ["libc", "nix/signal", "nix/user", "rustix/process", "windows-sys"]
 quoting-style = ["i18n-common"]
 ranges = []
 ringbuffer = []
 safe-copy = ["rustix/fs"]
-safe-traversal = ["libc", "nix/fs", "nix/dir", "nix/user"]
-selinux = ["dep:selinux"]
+safe-traversal = ["fs", "libc", "nix/fs", "nix/dir", "nix/user", "rustix/fs"]
+selinux = ["dep:selinux", "libc"]
 smack = ["xattr"]
 signals = ["nix/fs", "nix/signal", "nix/poll"]
 sum = [
@@ -213,9 +229,12 @@ sum = [
   "blake2b_simd",
   "blake3",
   "sm3",
+  "xxhash-rust",
   "crc-fast",
   "data-encoding",
+  "zeroed-alloc",
 ]
+systemd_logind = ["utmpx", "libc"]
 # Use OpenSSL (libcrypto) for md5/sha1/sha2-family digests instead of the
 # pure-Rust crates. This dramatically speeds up checksum utilities on CPUs
 # without SHA-NI by using OpenSSL's optimized assembly implementations.
@@ -225,7 +244,7 @@ utf8 = []
 utmpx = ["time", "time/macros", "libc", "dns-lookup"]
 version-cmp = []
 wide = []
-tty = []
+zeroed-alloc = ["dep:zerocopy"]
 time = ["jiff"]
 uptime = ["jiff", "libc", "rustix/time", "utmp-classic", "utmpx", "windows-sys"]
 benchmark = ["itertools", "tempfile"]

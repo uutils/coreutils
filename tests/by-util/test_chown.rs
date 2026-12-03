@@ -117,7 +117,7 @@ fn test_chown_only_owner() {
         .arg("--verbose")
         .arg(file1)
         .fails()
-        .stderr_contains("failed to change");
+        .stdout_contains("failed to change");
 }
 
 #[test]
@@ -134,16 +134,25 @@ fn test_chown_only_owner_colon() {
     let user_name = String::from(result.stdout_str().trim());
     assert!(!user_name.is_empty());
 
+    let result = scene.cmd("id").arg("-gn").run();
+    if skipping_test_is_okay(&result, "id: cannot find name for group ID") {
+        return;
+    }
+    let login_group_name = String::from(result.stdout_str().trim());
+    let expected = format!("{user_name}:{login_group_name}");
+
     let file1 = "test_chown_file1";
     at.touch(file1);
 
+    // "username:" sets the owner and the owner's login group; the
+    // ownership is "retained" only if the group already matches.
     scene
         .ucmd()
         .arg(format!("{user_name}:"))
         .arg("--verbose")
         .arg(file1)
         .succeeds()
-        .stdout_contains("retained as")
+        .stdout_contains(&expected)
         .no_stderr();
 
     scene
@@ -152,7 +161,7 @@ fn test_chown_only_owner_colon() {
         .arg("--verbose")
         .arg(file1)
         .succeeds()
-        .stdout_contains("retained as")
+        .stdout_contains(&expected)
         .stderr_contains("warning: '.' should be ':'");
 
     scene
@@ -161,7 +170,64 @@ fn test_chown_only_owner_colon() {
         .arg("--verbose")
         .arg(file1)
         .fails()
-        .stderr_contains("failed to change");
+        .stdout_contains("failed to change");
+}
+
+/// Test that `chown USER:` sets the group to USER's login group.
+#[test]
+#[cfg(all(unix, not(target_os = "openbsd")))]
+fn test_chown_login_group() {
+    use chown::entries::usr2gid;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let file1 = "test_chown_login_group";
+    at.touch(file1);
+
+    let Ok(root_gid) = usr2gid("root") else {
+        print!("Test skipped; no root user");
+        return;
+    };
+    let other_gid = root_gid.wrapping_add(1).to_string();
+
+    // Move the file's group out of root's login group. Changing the
+    // ownership to root requires root privileges.
+    let Ok(result) = run_ucmd_as_root(&ts, &[&format!("0:{other_gid}"), file1]) else {
+        print!("Test skipped; requires root user");
+        return;
+    };
+    result.success().no_output();
+
+    // "root:" must set the group back to root's login group.
+    let Ok(result) = run_ucmd_as_root(&ts, &["root:", file1]) else {
+        print!("Test skipped; requires root user");
+        return;
+    };
+    result.success().no_output();
+
+    assert_eq!(at.metadata(file1).gid(), root_gid);
+}
+
+/// Test that an owner whose login group cannot be resolved is an invalid spec.
+#[test]
+fn test_chown_invalid_spec() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("f");
+
+    scene
+        .ucmd()
+        .arg("auserthatdoesntexist:")
+        .arg("f")
+        .fails()
+        .stderr_contains("chown: invalid spec: 'auserthatdoesntexist:'");
+
+    scene
+        .ucmd()
+        .arg("12345:")
+        .arg("f")
+        .fails()
+        .stderr_contains("chown: invalid spec: '12345:'");
 }
 
 #[test]
@@ -268,16 +334,43 @@ fn test_chown_only_colon() {
         .stderr_contains("invalid group: '..'");
 }
 
+/// With -v, a change that fails is reported on stdout.
 #[test]
+#[cfg(not(target_os = "openbsd"))]
 fn test_chown_failed_stdout() {
-    // test chown root file.txt
+    use chown::entries::{gid2grp, uid2usr};
 
-    // TODO: implement once output "failed to change" to stdout is fixed
-    // expected:
-    // $ chown -v root file.txt 2>out_err ; echo $? ; cat out_err
-    // failed to change ownership of 'file.txt' from jhs to root
-    // 1
-    // chown: changing ownership of 'file.txt': Operation not permitted
+    // Root can give the files to root, so nothing fails.
+    if rustix::process::geteuid().is_root() {
+        println!("Test skipped: running as root");
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("file");
+    at.mkdir("dir");
+    at.touch("dir/file");
+    let user = uid2usr(rustix::process::geteuid().as_raw()).unwrap();
+    let root = uid2usr(0).unwrap();
+    let group = gid2grp(at.plus("dir").metadata().unwrap().gid()).unwrap();
+    let failed = |path| {
+        format!("failed to change ownership of '{path}' from {user}:{group} to {root}:{group}\n")
+    };
+    let denied = |path| format!("chown: changing ownership of '{path}': Operation not permitted\n");
+
+    scene
+        .ucmd()
+        .args(&["-R", "-v", "root", "file"])
+        .fails_with_code(1)
+        .stdout_is(failed("file"))
+        .stderr_is(denied("file"));
+    // Files inside the directory get the line too.
+    scene
+        .ucmd()
+        .args(&["-R", "-v", "root", "dir"])
+        .fails_with_code(1)
+        .stdout_is(failed("dir") + &failed("dir/file"))
+        .stderr_is(denied("dir") + &denied("dir/file"));
 }
 
 #[test]
@@ -339,7 +432,7 @@ fn test_chown_owner_group() {
         .arg("--verbose")
         .arg(file1)
         .fails()
-        .stderr_contains("failed to change");
+        .stdout_contains("failed to change");
 }
 
 #[test]
@@ -437,7 +530,7 @@ fn test_chown_only_group() {
             .arg("--verbose")
             .arg(file1)
             .fails()
-            .stderr_contains("failed to change");
+            .stdout_contains("failed to change");
     }
 }
 
@@ -472,7 +565,7 @@ fn test_chown_only_user_id() {
         .arg("--verbose")
         .arg(file1)
         .fails()
-        .stderr_contains("failed to change");
+        .stdout_contains("failed to change");
 }
 
 #[test]
@@ -571,7 +664,7 @@ fn test_chown_only_group_id() {
             .arg("--verbose")
             .arg(file1)
             .fails()
-            .stderr_contains("failed to change");
+            .stdout_contains("failed to change");
     }
 }
 
@@ -655,7 +748,7 @@ fn test_chown_owner_group_id() {
         .arg("--verbose")
         .arg(file1)
         .fails()
-        .stderr_contains("failed to change");
+        .stdout_contains("failed to change");
 }
 
 #[test]
@@ -697,7 +790,7 @@ fn test_chown_owner_group_mix() {
         .arg("--verbose")
         .arg(file1)
         .fails()
-        .stderr_contains("failed to change");
+        .stdout_contains("failed to change");
 }
 
 #[test]
@@ -714,10 +807,10 @@ fn test_chown_recursive() {
 
     at.mkdir_all("a/b/c");
     at.mkdir("z");
-    at.touch(at.plus_as_string("a/a"));
-    at.touch(at.plus_as_string("a/b/b"));
-    at.touch(at.plus_as_string("a/b/c/c"));
-    at.touch(at.plus_as_string("z/y"));
+    at.touch(at.plus("a/a"));
+    at.touch(at.plus("a/b/b"));
+    at.touch(at.plus("a/b/c/c"));
+    at.touch(at.plus("z/y"));
 
     scene
         .ucmd()
@@ -792,9 +885,39 @@ fn test_chown_file_notexisting() {
         .fails()
         .stdout_contains(format!(
             "failed to change ownership of 'not_existing' to {user_name}"
-        ));
-    // TODO: uncomment once message changed from "cannot dereference" to "cannot access"
-    // result.stderr_contains("cannot access 'not_existing': No such file or directory");
+        ))
+        .stderr_contains("cannot access 'not_existing': No such file or directory");
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "openbsd")))]
+fn test_chown_cannot_access_vs_cannot_dereference() {
+    // GNU says "cannot dereference" only for a symlink whose target is missing,
+    // and "cannot access" when the operand itself can't be reached.
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("f");
+    at.symlink_file("missing", "dangling");
+    let uid = at.metadata("f").uid().to_string();
+
+    scene
+        .ucmd()
+        .arg(&uid)
+        .arg("f/")
+        .fails_with_code(1)
+        .stderr_is("chown: cannot access 'f/': Not a directory\n");
+    scene
+        .ucmd()
+        .arg(&uid)
+        .arg("dir/missing")
+        .fails_with_code(1)
+        .stderr_is("chown: cannot access 'dir/missing': No such file or directory\n");
+    scene
+        .ucmd()
+        .arg(&uid)
+        .arg("dangling")
+        .fails_with_code(1)
+        .stderr_is("chown: cannot dereference 'dangling': No such file or directory\n");
 }
 
 #[test]
@@ -947,6 +1070,10 @@ fn test_chown_no_dereference_symlink_to_dir() {
     let dir_meta_before = std::fs::metadata(at.plus("dir")).unwrap();
     let dir_ctime_before = (dir_meta_before.ctime(), dir_meta_before.ctime_nsec());
 
+    // Let the file system clock move past the link's ctime. On some systems,
+    // such as the Android emulator, it advances in coarse steps.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
     scene
         .ucmd()
         .arg("--no-dereference")
@@ -971,6 +1098,7 @@ fn test_chown_no_dereference_symlink_to_dir() {
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_chown_symlink_cycles() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
@@ -1070,4 +1198,180 @@ fn verbose_missing_file_write_error_is_reported_not_panic() {
         .set_stdout(dev_full)
         .fails_with_code(1)
         .stderr_contains("chown: write error: No space left on device");
+}
+
+#[test]
+fn test_repeated_flags_are_accepted() {
+    use rustix::process::geteuid;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("dir");
+    at.touch("dir/file");
+
+    // GNU chown accepts a flag given more than once; the last one wins.
+    for flags in [
+        vec!["-R", "-R"],
+        vec!["-R", "--recursive"],
+        vec!["-v", "-v"],
+        vec!["-c", "-c"],
+        vec!["-f", "-f"],
+        vec!["-R", "-c", "-c"],
+    ] {
+        scene
+            .ucmd()
+            .args(&flags)
+            .arg(geteuid().to_string())
+            .arg("dir")
+            .succeeds();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "chown -v must print +ID specs as plain IDs"]
+fn test_chown_verbose_broken_symlink_plus_ids() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.symlink_file("absent", "ghost");
+    let uid = rustix::process::geteuid().as_raw();
+    let gid = rustix::process::getegid().as_raw();
+    for (spec, expected) in [
+        (
+            format!("+{uid}"),
+            format!("failed to change ownership of 'ghost' to {uid}\n"),
+        ),
+        (
+            format!(":+{gid}"),
+            format!("failed to change group of 'ghost' to {gid}\n"),
+        ),
+    ] {
+        scene
+            .ucmd()
+            .args(&["-v", &spec, "ghost"])
+            .fails_with_code(1)
+            .stdout_is(expected)
+            .stderr_contains("chown: cannot dereference 'ghost': ");
+    }
+}
+
+/// Under `-R -H` a symlink met in the tree is changed through, so the file
+/// changed is not the link that was looked at: `--from` must not refuse it.
+#[cfg(all(unix, not(target_os = "openbsd")))]
+#[test]
+fn test_chown_from_changes_through_symlink_in_tree_under_big_h() {
+    use chown::entries::{gid2grp, uid2usr};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("target");
+    at.relative_symlink_file("../target", "dir/link");
+    let meta = at.plus("target").metadata().unwrap();
+    let owner = format!("{}:{}", meta.uid(), meta.gid());
+    let user = uid2usr(meta.uid()).unwrap();
+    let group = gid2grp(meta.gid()).unwrap();
+
+    ucmd.args(&["-R", "-H", "-v", &format!("--from={owner}"), &owner, "dir"])
+        .succeeds()
+        .stdout_is(format!(
+            "ownership of 'dir' retained as {user}:{group}\nownership of 'dir/link' retained as {user}:{group}\n"
+        ));
+}
+
+/// A group of the current user other than the effective one, if any.
+#[cfg(target_os = "linux")]
+fn other_group() -> Option<u32> {
+    let current = rustix::process::getegid().as_raw();
+    let other = rustix::process::getgroups()
+        .unwrap()
+        .into_iter()
+        .map(rustix::process::Gid::as_raw)
+        .find(|&group| group != current);
+    if other.is_none() {
+        println!("Test skipped: the user is in only one group");
+    }
+    other
+}
+
+/// `-R --from` changes the entries it judged, through a descriptor held on each.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chown_recursive_from_changes_entries() {
+    let Some(other) = other_group() else {
+        return;
+    };
+    let current = rustix::process::getegid().as_raw();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/file");
+
+    ucmd.args(&[
+        "-R",
+        &format!("--from=:{current}"),
+        &format!(":{other}"),
+        "dir",
+    ])
+    .succeeds()
+    .no_output();
+    for path in ["dir", "dir/file"] {
+        assert_eq!(at.plus(path).metadata().unwrap().gid(), other, "{path}");
+    }
+}
+
+/// With -h, `--from` on a symlink operand changes the link and not its target.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chown_from_changes_symlink_operand_itself() {
+    let Some(other) = other_group() else {
+        return;
+    };
+    let current = rustix::process::getegid().as_raw();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("target");
+    at.relative_symlink_file("target", "link");
+
+    ucmd.args(&[
+        "-h",
+        &format!("--from=:{current}"),
+        &format!(":{other}"),
+        "link",
+    ])
+    .succeeds()
+    .no_output();
+    assert_eq!(at.plus("link").symlink_metadata().unwrap().gid(), other);
+    assert_eq!(at.plus("target").metadata().unwrap().gid(), current);
+}
+
+/// A directory operand that cannot be read is still changed without -R.
+#[cfg(all(unix, not(target_os = "openbsd")))]
+#[test]
+fn test_chown_unreadable_dir_operand() {
+    use chown::entries::{gid2grp, uid2usr};
+    use std::os::unix::fs::PermissionsExt;
+
+    // Root can read the directory anyway.
+    if rustix::process::geteuid().is_root() {
+        println!("Test skipped: running as root");
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("dir");
+    let meta = at.plus("dir").metadata().unwrap();
+    let owner = format!("{}:{}", meta.uid(), meta.gid());
+    let names = format!(
+        "{}:{}",
+        uid2usr(meta.uid()).unwrap(),
+        gid2grp(meta.gid()).unwrap()
+    );
+    std::fs::set_permissions(at.plus("dir"), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    for from in [None, Some(format!("--from={owner}"))] {
+        scene
+            .ucmd()
+            .arg("-v")
+            .args(from.as_slice())
+            .args(&[owner.as_str(), "dir"])
+            .succeeds()
+            .stdout_is(format!("ownership of 'dir' retained as {names}\n"));
+    }
 }

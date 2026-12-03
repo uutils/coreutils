@@ -33,7 +33,7 @@ pub fn main(args: TokenStream, stream: TokenStream) -> TokenStream {
         // Initialize SIGPIPE state capture at process startup (Unix only).
         // This must be at module level to set up the .init_array static that runs
         // before main() to capture whether SIGPIPE was ignored by the parent process.
-        #[cfg(all(#signals, unix, not(any(target_os = "fuchsia", target_os = "haiku"))))]
+        #[cfg(all(#signals, unix, not(target_os = "fuchsia")))]
         uucore::init_startup_state_capture!();
 
         pub fn uumain(args: impl uucore::Args) -> i32 {
@@ -43,14 +43,17 @@ pub fn main(args: TokenStream, stream: TokenStream) -> TokenStream {
             // The Rust runtime ignores SIGPIPE, but we need to respect the parent's
             // signal disposition for proper pipeline behavior (GNU compatibility).
             // needed even for true --version
-            #[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "haiku"))))]
+            #[cfg(all(unix, not(target_os = "fuchsia")))]
             if !uucore::signals::sigpipe_was_ignored() {
                 let _ = uucore::signals::enable_pipe_errors();
             }
 
             // disable rust signal handlers (otherwise processes don't dump core after e.g. one SIGSEGV)
             #[cfg(all(#signals, unix))]
-            uucore::disable_rust_signal_handlers().expect("Disabling rust signal handlers failed");
+            // SAFETY: Single-threaded; no other signal handlers have been installed.
+            let ok = unsafe { uucore::signals::disable_rust_signal_handlers() }.is_ok();
+            #[cfg(all(#signals, unix))]
+            debug_assert!(ok, "Disabling rust signal handlers failed");
             let result = uumain(args);
             match result {
                 Ok(()) => uucore::error::get_exit_code(),

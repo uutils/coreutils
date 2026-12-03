@@ -12,10 +12,12 @@ use uutests::{at_and_ucmd, util_name};
 
 #[cfg(windows)]
 use regex::Regex;
+use rstest::rstest;
 use std::path::{MAIN_SEPARATOR, Path};
 
 static GIBBERISH: &str = "supercalifragilisticexpialidocious";
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_realpath_current_directory() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -23,6 +25,7 @@ fn test_realpath_current_directory() {
     ucmd.arg(".").succeeds().stdout_is(expect);
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_realpath_long_redirection_to_current_dir() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -40,6 +43,7 @@ fn test_realpath_long_redirection_to_root() {
     new_ucmd!().arg(dir).succeeds().stdout_is(expect);
 }
 
+#[uutests::wasi_ignore(AbsoluteSymlinkTargetsUnfollowable)]
 #[test]
 fn test_realpath_file_and_links() {
     let scene = TestScenario::new(util_name!());
@@ -52,6 +56,7 @@ fn test_realpath_file_and_links() {
     scene.ucmd().arg("bar").succeeds().stdout_contains("foo\n");
 }
 
+#[uutests::wasi_ignore(AbsoluteSymlinkTargetsUnfollowable)]
 #[test]
 fn test_realpath_file_and_links_zero() {
     let scene = TestScenario::new(util_name!());
@@ -129,6 +134,7 @@ fn test_realpath_file_and_links_strip_zero() {
     }
 }
 
+#[uutests::wasi_ignore(AbsoluteSymlinkTargetsUnfollowable)]
 #[test]
 fn test_realpath_physical_mode() {
     let scene = TestScenario::new(util_name!());
@@ -162,6 +168,23 @@ fn test_realpath_logical_mode() {
         .stdout_contains("dir1\n");
 }
 
+#[uutests::wasi_ignore(AbsoluteSymlinkTargetsUnfollowable)]
+#[rstest]
+#[case::strip_then_logical(&["-s", "-L"], "foo\n")]
+#[case::no_symlinks_then_logical(&["--no-symlinks", "--logical"], "foo\n")]
+#[case::logical_then_strip(&["-L", "-s"], "bar\n")]
+fn test_realpath_last_of_strip_and_logical_wins(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("foo");
+    at.symlink_file("foo", "bar");
+
+    ucmd.args(args)
+        .arg("bar")
+        .succeeds()
+        .stdout_contains(expected);
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_realpath_dangling() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -177,6 +200,7 @@ fn test_realpath_dangling() {
     assert_eq!(printed_dir, expect_dir);
 }
 
+#[uutests::wasi_ignore(AbsoluteSymlinkTargetsUnfollowable)]
 #[test]
 fn test_realpath_loop() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -188,6 +212,43 @@ fn test_realpath_loop() {
         .stderr_contains("Too many levels of symbolic links");
 }
 
+#[test]
+fn test_realpath_growing_loop() {
+    // `foo -> foo/bar` never repeats the same remaining path, so it must be
+    // stopped by the limit on followed symlinks rather than loop forever.
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.relative_symlink_file("foo/bar", "foo");
+    for args in [&[][..], &["-e"], &["-m"], &["-L"], &["-P"]] {
+        scene
+            .ucmd()
+            .args(args)
+            .arg("foo")
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains("Too many levels of symbolic links");
+    }
+}
+
+#[test]
+fn test_realpath_symlink_follow_limit() {
+    // Like the kernel, give up after following 40 symlinks.
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("target");
+    at.relative_symlink_file("target", "link1");
+    for i in 2..=41 {
+        at.relative_symlink_file(format!("link{}", i - 1), format!("link{i}"));
+    }
+    let expect = path_concat!(at.root_dir_resolved(), "target") + "\n";
+    scene.ucmd().arg("link40").succeeds().stdout_only(expect);
+    scene
+        .ucmd()
+        .arg("link41")
+        .fails_with_code(1)
+        .stderr_contains("Too many levels of symbolic links");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_realpath_default_allows_final_non_existent() {
     let p = Path::new("").join(GIBBERISH);
@@ -202,6 +263,7 @@ fn test_realpath_default_forbids_non_final_non_existent() {
     new_ucmd!().arg(p.to_str().unwrap()).fails();
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_realpath_existing() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -224,6 +286,7 @@ fn test_realpath_existing_error_quiet() {
         .no_output();
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_realpath_missing() {
     let p = Path::new("").join(GIBBERISH).join(GIBBERISH);
@@ -235,6 +298,7 @@ fn test_realpath_missing() {
         .stdout_only(expect);
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_realpath_when_symlink_is_absolute_and_enoent() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -266,6 +330,7 @@ fn test_realpath_when_symlink_is_absolute_and_enoent() {
         .stderr_is("realpath: dir1/foo2: No such file or directory\n");
 }
 
+#[uutests::wasi_ignore(AbsoluteSymlinkTargetsUnfollowable)]
 #[test]
 fn test_realpath_when_symlink_part_is_missing() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -519,6 +584,7 @@ fn test_realpath_empty() {
     new_ucmd!().fails_with_code(1);
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_realpath_non_utf8_paths() {

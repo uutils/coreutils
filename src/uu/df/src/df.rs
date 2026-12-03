@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore itotal iused iavail ipcent pcent tmpfs squashfs lofs sysfs
+// spell-checker:ignore itotal iused iavail ipcent pcent tmpfs squashfs lofs sysfs chroots
 
 mod blocks;
 mod columns;
@@ -16,7 +16,7 @@ use clap::builder::ValueParser;
 use table::HeaderMode;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
-use uucore::error::{UError, UResult, USimpleError, get_exit_code};
+use uucore::error::{FromIo, UError, UResult, USimpleError, get_exit_code};
 use uucore::fsext::{MountInfo, read_fs_list};
 use uucore::parser::parse_size::ParseSizeError;
 use uucore::translate;
@@ -27,7 +27,6 @@ use clap::{Arg, ArgAction, ArgMatches, Command, parser::ValueSource};
 use std::ffi::OsString;
 use std::io::{BufWriter, Write, stdout};
 use std::path::Path;
-use thiserror::Error;
 
 use crate::blocks::{BlockSize, read_block_size};
 use crate::columns::{Column, ColumnError};
@@ -133,7 +132,7 @@ impl Options {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 enum OptionsError {
     // TODO This needs to vary based on whether `--block-size`
     // or `-B` were provided.
@@ -170,6 +169,8 @@ enum OptionsError {
 /// * `error` - What the size parser rejected the value with.
 /// * `matches` - The parsed command line, for the value as it was typed.
 /// * `diag_args` - The arguments as typed, or `None` when they were not kept.
+#[cold]
+#[inline(never)]
 fn block_size_error(
     error: &ParseSizeError,
     matches: &ArgMatches,
@@ -405,16 +406,20 @@ where
                     result.push(fs);
                 }
             }
-            Err(FsError::InvalidPath) => {
-                show!(USimpleError::new(
-                    1,
-                    translate!("df-error-no-such-file-or-directory", "path" => path.as_ref().maybe_quote())
-                ));
+            Err(FsError::InvalidPath(e)) => {
+                show!(e.map_err_context(|| path.as_ref().maybe_quote().to_string()));
             }
             Err(FsError::MountMissing) => {
                 show!(USimpleError::new(
                     1,
                     translate!("df-error-no-file-systems-processed")
+                ));
+            }
+            #[cfg(not(windows))]
+            Err(FsError::StatFailed { path, error }) => {
+                show!(USimpleError::new(
+                    1,
+                    format!("{}: {error}", path.maybe_quote())
                 ));
             }
             #[cfg(not(windows))]
@@ -437,7 +442,7 @@ where
     Ok(result)
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 enum DfError {
     /// A problem while parsing command-line options.
     #[error("{}", .0)]
@@ -670,6 +675,12 @@ pub fn uu_app() -> Command {
                 .long("print-type")
                 .overrides_with(OPT_PRINT_TYPE)
                 .help(translate!("df-help-print-type"))
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("v")
+                .short('v')
+                .hide(true)
                 .action(ArgAction::SetTrue),
         )
         .arg(
