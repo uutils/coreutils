@@ -4662,11 +4662,32 @@ fn test_separator_errors() {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_separator_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    // a single byte is accepted even when it is not valid UTF-8
+    new_ucmd!()
+        .arg("-t")
+        .arg(OsStr::from_bytes(b"\xff"))
+        .arg("-k2")
+        .pipe_in(&b"b\xffa\na\xffb\n"[..])
+        .succeeds()
+        .stdout_only_bytes(b"b\xffa\na\xffb\n");
+    // more than one byte is a multi-character tab, with no usage hint
+    new_ucmd!()
+        .arg("-t")
+        .arg(OsStr::from_bytes(b"\xff\xfe"))
+        .fails_with_code(2)
+        .stderr_contains("sort: multi-character tab ")
+        .stderr_does_not_contain("--help");
+}
+
+#[test]
 fn test_check_extra_operand_has_no_usage_hint() {
-    let (at, mut ucmd) = at_and_ucmd!();
-    at.write("a", "x\n");
-    at.write("b", "y\n");
-    ucmd.args(&["-c", "a", "b"])
+    new_ucmd!()
+        .args(&["-c", "a", "b"])
         .fails_with_code(2)
         .stderr_only("sort: extra operand 'b' not allowed with -c\n");
 }
@@ -4674,10 +4695,8 @@ fn test_check_extra_operand_has_no_usage_hint() {
 #[test]
 fn test_check_silent_extra_operand_names_option() {
     for opt in ["-C", "--check=quiet"] {
-        let (at, mut ucmd) = at_and_ucmd!();
-        at.write("a", "x\n");
-        at.write("b", "y\n");
-        ucmd.args(&[opt, "a", "b"])
+        new_ucmd!()
+            .args(&[opt, "a", "b"])
             .fails_with_code(2)
             .stderr_only("sort: extra operand 'b' not allowed with -C\n");
     }

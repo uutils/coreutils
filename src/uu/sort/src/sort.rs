@@ -63,7 +63,7 @@ use uucore::show_error;
 use uucore::translate;
 use uucore::translate_text;
 use uucore::version_cmp::version_cmp;
-use uucore::{format_usage, i18n};
+use uucore::{format_usage, i18n, os_str_as_bytes};
 
 use crate::buffer_hint::automatic_buffer_size;
 use crate::tmp_dir::TmpDirWrapper;
@@ -2091,30 +2091,25 @@ where
     })
 }
 
-/// Parse one -t/--field-separator value the way GNU does.
-fn parse_separator(arg: &OsString) -> UResult<u8> {
-    let mut separator = arg.to_str().ok_or_else(|| {
-        UUsageError::new(
+/// Parse one -t/--field-separator value. Any single byte is accepted,
+/// valid UTF-8 or not, and errors are reported without the usage hint.
+fn parse_separator(arg: &OsStr) -> UResult<u8> {
+    let bytes = os_str_as_bytes(arg).map_err(|_| {
+        USimpleError::new(
             2,
             translate!("sort-separator-not-valid-unicode", "arg" => arg.quote()),
         )
     })?;
-    if separator == "\\0" {
-        separator = "\0";
+    // Multi-byte separators would need changes in tokenize_with_separator().
+    match bytes {
+        b"\\0" => Ok(b'\0'),
+        &[sep_char] => Ok(sep_char),
+        [] => Err(USimpleError::new(2, translate!("sort-empty-tab"))),
+        _ => Err(USimpleError::new(
+            2,
+            translate!("sort-multi-character-tab", "separator" => arg.quote()),
+        )),
     }
-    // This rejects non-ASCII codepoints, but perhaps we don't have to.
-    // On the other hand GNU accepts any single byte, valid unicode or not.
-    // (Supporting multi-byte chars would require changes in tokenize_with_separator().)
-    // GNU reports these without the usage hint.
-    let &[sep_char] = separator.as_bytes() else {
-        let message = if separator.is_empty() {
-            translate!("sort-empty-tab")
-        } else {
-            translate!("sort-multi-character-tab", "separator" => separator.quote())
-        };
-        return Err(USimpleError::new(2, message));
-    };
-    Ok(sep_char)
 }
 
 #[uucore::main]
