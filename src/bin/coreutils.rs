@@ -16,14 +16,14 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
 
-fn matched_utility<T>(name: &str, utils: &UtilityMap<T>) -> Option<&'static str> {
-    if name.ends_with("utils") {
+fn matched_utility<T>(name: &[u8], utils: &UtilityMap<T>) -> Option<&'static str> {
+    if name.ends_with(b"utils") {
         return None;
     }
     // Prefer stty over tty, and never treat *utils as ls.
     utils
         .keys()
-        .filter(|&&util| name.ends_with(util))
+        .filter(|&&util| name.ends_with(util.as_bytes()))
         .max_by_key(|util| util.len())
         .copied()
 }
@@ -33,11 +33,12 @@ fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
     // Depending on /proc/self/exe is fine since this is an extension.
     // GNUmakefile installs hardlinks by default.
     let target = std::env::current_exe().ok()?;
-    let name = validation::name(&target)?;
-    matched_utility(name, utils)
+    let name = target.file_stem()?;
+    matched_utility(name.as_encoded_bytes(), utils)
 }
 
-fn usage<T>(utils: &UtilityMap<T>, name: &str) {
+fn usage<T>(utils: &UtilityMap<T>, name: &[u8]) {
+    let name = String::from_utf8_lossy(name);
     let display_list = utils.keys().copied().join(", ");
     let width = cmp::min(textwrap::termwidth(), 100) - 8; // (opinion/heuristic) max 100 chars wide with 4 character side indentions
     let indent_list = textwrap::indent(&textwrap::fill(&display_list, width), "    ");
@@ -68,13 +69,14 @@ fn main() -> ExitCode {
     let mut args = uucore::args_os().peekable();
 
     let binary = validation::binary_path(args.next().unwrap());
-    let Some(binary_as_util) = validation::name(&binary) else {
-        usage(&utils, "<unknown binary name>");
+    let Some(file_stem) = binary.file_stem() else {
+        usage(&utils, b"<unknown binary name>");
         return ExitCode::SUCCESS;
     };
+    let binary_as_util = file_stem.as_encoded_bytes();
 
     // binary name ends with util name?
-    let is_coreutils = binary_as_util.ends_with("utils");
+    let is_coreutils = binary_as_util.ends_with(b"utils");
     let util_name = if let Some(util) = matched_utility(binary_as_util, &utils) {
         Some(OsString::from(util))
     } else if is_coreutils
@@ -91,7 +93,7 @@ fn main() -> ExitCode {
         uucore::set_utility_is_second_arg();
         args.next();
         Some(util)
-    } else if is_coreutils || binary_as_util.ends_with("box") {
+    } else if is_coreutils || binary_as_util.ends_with(b"box") {
         // todo: Remove support of "*box" from binary
         uucore::set_utility_is_second_arg();
         args.next()
@@ -100,7 +102,7 @@ fn main() -> ExitCode {
     {
         Some(OsString::from(util))
     } else {
-        return validation::not_found(&OsString::from(binary_as_util));
+        return validation::not_found(file_stem);
     };
 
     // 0th argument equals util name?
@@ -163,13 +165,16 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         } else if util.starts_with('-') {
             // Argument looks like an option but wasn't recognized
-            return validation::unrecognized_option(binary_as_util, &util_os);
+            return validation::unrecognized_option(
+                &String::from_utf8_lossy(binary_as_util),
+                &util_os,
+            );
         }
         return validation::not_found(&util_os);
     }
     // GNU just fails, but busybox tests needs usage
     // todo: patch the test suite instead
-    if binary_as_util.ends_with("box") {
+    if binary_as_util.ends_with(b"box") {
         usage(&utils, binary_as_util);
     } else {
         let _ = writeln!(io::stderr(), "coreutils: missing argument");
