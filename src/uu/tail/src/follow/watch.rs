@@ -10,7 +10,8 @@ use crate::follow::files::{FileHandling, PathData};
 use crate::paths::{Input, InputKind, MetadataExtTail, PathExtTail, stdin_is_regular};
 use crate::{platform, text};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher, WatcherKind};
-use std::io::BufRead;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, channel};
 use uucore::display::Quotable;
@@ -147,20 +148,32 @@ impl Observer {
         )
     }
 
+    /// Watch the same resolved stdin path that is used for the initial read.
+    pub fn watch_stdin_file(&mut self, path: &Path) -> UResult<()> {
+        if let Some(watcher_rx) = &mut self.watcher_rx {
+            watcher_rx.watch_with_parent(path)?;
+        }
+        Ok(())
+    }
+
     pub fn add_path(
         &mut self,
         path: &Path,
         display_name: &str,
-        reader: Option<Box<dyn BufRead>>,
+        reader: Option<BufReader<File>>,
         update_last: bool,
     ) -> UResult<()> {
         if self.follow.is_some() {
-            let path = if path.is_relative() {
+            let path = if path.is_relative() && !path.is_stdin() {
                 std::env::current_dir()?.join(path)
             } else {
                 path.to_owned()
             };
-            let metadata = path.metadata().ok();
+
+            let metadata = reader
+                .as_ref()
+                .and_then(|reader| reader.get_ref().metadata().ok())
+                .or_else(|| path.metadata().ok());
             self.files.insert(
                 &path,
                 PathData::new(reader, metadata, display_name, path.is_symlink()),
@@ -269,7 +282,9 @@ impl Observer {
         if let Some(watcher_rx) = &mut self.watcher_rx {
             for input in inputs {
                 match input.kind() {
+                    // stdin is watched when it is read, using the same resolved path.
                     InputKind::Stdin => (),
+                    InputKind::File(path) if cfg!(unix) && path == Path::new(text::DEV_STDIN) => (),
                     InputKind::File(path) => {
                         #[cfg(all(unix, not(target_os = "linux")))]
                         if !path.is_file() {
@@ -358,12 +373,15 @@ impl Observer {
         settings: &Settings,
     ) -> UResult<Vec<PathBuf>> {
         use notify::event::{
-            CreateKind, DataChange, EventKind, MetadataKind, ModifyKind, RemoveKind, RenameMode,
+            CreateKind, EventKind, MetadataKind, ModifyKind, RemoveKind, RenameMode,
         };
 
         let event_path = event.paths.first().unwrap();
         let mut paths: Vec<PathBuf> = vec![];
         let display_name = self.files.get(event_path).display_name.clone();
+
+        let follows_open_file =
+            self.follow_descriptor() && self.files.get(event_path).reader.is_some();
 
         match event.kind {
             // NOTE: `ModifyKind::Any` is emitted by the Windows `ReadDirectoryChangesW`
@@ -372,9 +390,13 @@ impl Observer {
             // appends are never followed on those platforms (see GH issue #4827).
             // Linux inotify and the polling fallback report the more specific
             // `Modify(Data(..))`/`Modify(Metadata(..))` instead, so this is a no-op there.
-            EventKind::Modify(ModifyKind::Any | ModifyKind::Metadata(MetadataKind::Any | MetadataKind::WriteTime) | ModifyKind::Data(DataChange::Any) | ModifyKind::Name(RenameMode::To)) |
+            EventKind::Modify(ModifyKind::Any | ModifyKind::Metadata(MetadataKind::Any | MetadataKind::WriteTime) | ModifyKind::Data(_) | ModifyKind::Name(RenameMode::To)) |
             EventKind::Create(CreateKind::File | CreateKind::Folder | CreateKind::Any) => {
-                if let Ok(new_md) = event_path.metadata() {
+                if follows_open_file {
+                    // The name may refer to a replacement. Check truncation against
+                    // the open descriptor when reading, without reopening the path.
+                    paths.push(event_path.clone());
+                } else if let Ok(new_md) = event_path.metadata() {
                     let pd = self.files.get(event_path);
                     // `metadata()` follows symlinks, so under --follow=name a
                     // watched file swapped for a symlink would otherwise be
@@ -464,10 +486,6 @@ impl Observer {
                         }
                     }
                     self.files.update_metadata(event_path, Some(new_md));
-                } else if self.follow_descriptor() && self.files.get(event_path).reader.is_some() {
-                    // The link no longer resolves, but the file it led to is
-                    // still open and is what --follow=descriptor follows.
-                    paths.push(event_path.clone());
                 } else if event_path.is_symlink() && settings.retry {
                     // The link no longer resolves. Say so if it was being
                     // followed, and poll it until it resolves again.
@@ -511,36 +529,11 @@ impl Observer {
                     // --retry only effective for the initial open
                     let _ = self.watcher_rx.as_mut().unwrap().unwatch(event_path);
                     self.files.remove(event_path);
-                } else if self.use_polling && event.kind == EventKind::Remove(RemoveKind::Any) {
-                    /*
-                    BUG: The watched file was removed. Since we're using Polling, this
-                    could be a rename. We can't tell because `notify::PollWatcher` doesn't
-                    recognize renames properly.
-                    Ideally we want to call seek to offset 0 on the file handle.
-                    But because we only have access to `PathData::reader` as `BufRead`,
-                    we cannot seek to 0 with `BufReader::seek_relative`.
-                    Also because we don't have the new name, we cannot work around this
-                    by simply reopening the file.
-                    */
                 }
             }
             EventKind::Modify(ModifyKind::Name(RenameMode::Both))
-                /*
-                NOTE: For `tail -f a`, keep tracking additions to b after `mv a b`
-                (gnu/tests/tail-2/descriptor-vs-rename.sh)
-                NOTE: The File/BufReader doesn't need to be updated.
-                However, we need to update our `files.map`.
-                This can only be done for inotify, because this EventKind does not
-                trigger for the PollWatcher.
-                BUG: As a result, there's a bug if polling is used:
-                $ tail -f file_a ---disable-inotify
-                $ mv file_a file_b
-                $ echo A >> file_b
-                $ echo A >> file_a
-                The last append to file_a is printed, however this shouldn't be because
-                after the "mv" tail should only follow "file_b".
-                TODO: [2022-05; jhscheer] add test for this bug
-                */
+                // Inotify can move the watch to the new path while keeping the reader.
+                // Other backends continue reading the descriptor on events or timeouts.
 
                 if self.follow_descriptor() => {
                     let new_path = event.paths.last().unwrap();
@@ -636,7 +629,9 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
                         );
                         observer.files.update_metadata(new_path, Some(md));
                         observer.files.update_reader(new_path)?;
-                        _read_some = observer.files.tail_file(new_path, settings.verbose)?;
+                        _read_some = observer
+                            .files
+                            .tail_file(new_path, settings.verbose, false)?;
                         observer
                             .watcher_rx
                             .as_mut()
@@ -762,7 +757,10 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
 
         // main print loop
         for path in &paths {
-            _read_some = observer.files.tail_file(path, settings.verbose)?;
+            _read_some =
+                observer
+                    .files
+                    .tail_file(path, settings.verbose, observer.follow_descriptor())?;
         }
 
         if timeout_counter == settings.max_unchanged_stats {
