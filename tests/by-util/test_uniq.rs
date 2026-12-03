@@ -1388,6 +1388,25 @@ fn test_repeated_skip_fields_takes_the_last() {
         .stdout_is("x y a\n");
 }
 
+#[rstest]
+#[case::fields_after_short(&["-f", "2", "-1"], "a x 1\nb y 1\nd z 2\n")]
+#[case::fields_after_long(&["--skip-fields=2", "-1"], "a x 1\nb y 1\nd z 2\n")]
+#[case::fields_after_in_cluster(&["-f", "0", "-u2"], "d z 2\n")]
+#[case::fields_between(&["-1", "-f", "0", "-2"], "a x 1\nd z 2\n")]
+#[case::fields_before_cluster(&["-1", "-uf", "2"], "d z 2\n")]
+#[case::fields_before_long(&["-1", "--skip-f", "2"], "a x 1\nd z 2\n")]
+#[case::chars_after_short(&["-s", "4", "+0"], "a x 1\nb y 1\nc y 1\nd z 2\n")]
+#[case::chars_after_long(&["--skip-c=4", "+0"], "a x 1\nb y 1\nc y 1\nd z 2\n")]
+#[case::chars_before_cluster(&["+0", "-us4"], "d z 2\n")]
+#[case::chars_before_long(&["+0", "--skip-chars", "4"], "a x 1\nd z 2\n")]
+fn test_last_of_obsolete_and_new_skip_wins(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a x 1\nb y 1\nc y 1\nd z 2\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_skip_fields_carriage_return_is_not_a_separator() {
     // Only space and tab separate fields, so each line is a single field.
