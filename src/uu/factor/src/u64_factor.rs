@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore REDC Jaeschke Sinclair cofactor Carmichael primorial funcs splitmix
+// spell-checker:ignore REDC Jaeschke Sinclair cofactor Carmichael primorial funcs
 
 //! Factorization of `u64` values, without heap allocation.
 //!
@@ -17,145 +17,11 @@
 //! Steps 2 and 3 work in Montgomery form, see [`Montgomery`]. The code they
 //! share with [`crate::u128_factor`] is in [`crate::rho`].
 
-use crate::rho::MontgomeryArithmetic;
-
-/// The prime factorization of a number, sorted by increasing prime.
-///
-/// `N` is the largest number of distinct primes a value of the type can have,
-/// so that no allocation is needed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Factors<T, const N: usize> {
-    primes: [T; N],
-    exponents: [u8; N],
-    len: usize,
-}
-
-impl<T: Copy + Ord + Default, const N: usize> Factors<T, N> {
-    pub(super) fn new() -> Self {
-        Self {
-            primes: [T::default(); N],
-            exponents: [0; N],
-            len: 0,
-        }
-    }
-
-    /// Record `exponent` more occurrences of `prime`, keeping the primes sorted.
-    pub(super) fn push(&mut self, prime: T, exponent: u8) {
-        let mut at = self.len;
-        while at > 0 && self.primes[at - 1] > prime {
-            at -= 1;
-        }
-        if at > 0 && self.primes[at - 1] == prime {
-            self.exponents[at - 1] += exponent;
-            return;
-        }
-        self.primes.copy_within(at..self.len, at + 1);
-        self.exponents.copy_within(at..self.len, at + 1);
-        self.primes[at] = prime;
-        self.exponents[at] = exponent;
-        self.len += 1;
-    }
-
-    /// The `(prime, exponent)` pairs, by increasing prime.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (T, usize)> + '_ {
-        self.primes[..self.len]
-            .iter()
-            .zip(&self.exponents[..self.len])
-            .map(|(&prime, &exponent)| (prime, usize::from(exponent)))
-    }
-}
+use crate::rho::{Factors, MontgomeryArithmetic, PRIME_BELOW, SMALL_PRIMES, inverse_mod_2_64};
 
 /// A `u64` has at most 15 distinct prime factors: the product of the first 16
 /// primes does not fit.
 pub(crate) type U64Factors = Factors<u64, 15>;
-
-/// Trial division covers the primes below this bound.
-const SMALL_PRIME_BOUND: usize = 1 << 12;
-
-/// An odd prime `p` together with what is needed to test divisibility by it
-/// with one multiplication: `n` is a multiple of `p` exactly when
-/// `n * inverse (mod 2^64) <= limit`, and that product is then `n / p`.
-#[derive(Clone, Copy)]
-pub(super) struct SmallPrime {
-    pub(super) prime: u64,
-    /// The inverse of `prime` modulo 2^64.
-    pub(super) inverse: u64,
-    /// `u64::MAX / prime`
-    limit: u64,
-}
-
-/// `sieve[i]` tells whether `i` is composite, for `i >= 2`.
-const fn composite_sieve() -> [bool; SMALL_PRIME_BOUND] {
-    let mut composite = [false; SMALL_PRIME_BOUND];
-    let mut i = 2;
-    while i * i < SMALL_PRIME_BOUND {
-        if !composite[i] {
-            let mut multiple = i * i;
-            while multiple < SMALL_PRIME_BOUND {
-                composite[multiple] = true;
-                multiple += i;
-            }
-        }
-        i += 1;
-    }
-    composite
-}
-
-const fn count_odd_primes() -> usize {
-    let composite = composite_sieve();
-    let mut count = 0;
-    let mut i = 3;
-    while i < SMALL_PRIME_BOUND {
-        if !composite[i] {
-            count += 1;
-        }
-        i += 2;
-    }
-    count
-}
-
-/// The inverse of the odd number `n` modulo 2^64.
-const fn inverse_mod_2_64(n: u64) -> u64 {
-    // `n * n = 1 (mod 8)`, so `n` is its own inverse on the low 3 bits. Each
-    // Newton step doubles the number of correct bits: 3, 6, 12, 24, 48, 96.
-    let mut inverse = n;
-    let mut step = 0;
-    while step < 5 {
-        inverse = inverse.wrapping_mul(2u64.wrapping_sub(n.wrapping_mul(inverse)));
-        step += 1;
-    }
-    inverse
-}
-
-const SMALL_PRIME_COUNT: usize = count_odd_primes();
-
-/// The odd primes below [`SMALL_PRIME_BOUND`].
-pub(super) static SMALL_PRIMES: [SmallPrime; SMALL_PRIME_COUNT] = {
-    let composite = composite_sieve();
-    let mut table = [SmallPrime {
-        prime: 0,
-        inverse: 0,
-        limit: 0,
-    }; SMALL_PRIME_COUNT];
-    let mut len = 0;
-    let mut i = 3;
-    while i < SMALL_PRIME_BOUND {
-        if !composite[i] {
-            let prime = i as u64;
-            table[len] = SmallPrime {
-                prime,
-                inverse: inverse_mod_2_64(prime),
-                limit: u64::MAX / prime,
-            };
-            len += 1;
-        }
-        i += 2;
-    }
-    table
-};
-
-/// Numbers below this bound with no factor in [`SMALL_PRIMES`] are prime.
-const PRIME_BELOW: u64 = (SMALL_PRIME_BOUND as u64) * (SMALL_PRIME_BOUND as u64);
 
 /// Factorize `n`. Zero and one have no prime factors.
 pub(crate) fn factorize(mut n: u64) -> U64Factors {
@@ -169,14 +35,29 @@ pub(crate) fn factorize(mut n: u64) -> U64Factors {
         factors.push(2, twos as u8);
         n >>= twos;
     }
+    factorize_odd(n, 0, &mut factors);
+    factors
+}
 
-    for small in &SMALL_PRIMES {
+/// Factorize an odd `n` that has no factor among the first `tried` primes of
+/// [`SMALL_PRIMES`], adding its prime factors to `factors`.
+///
+/// The `u128` engine also calls this, once what it has left fits in a `u64`,
+/// so that it does not try the same small primes again.
+pub(crate) fn factorize_odd<T, const N: usize>(
+    mut n: u64,
+    tried: usize,
+    factors: &mut Factors<T, N>,
+) where
+    T: From<u64> + Copy + Ord + Default,
+{
+    for small in &SMALL_PRIMES[tried..] {
         if small.prime * small.prime > n {
             // No prime up to the square root of `n` divides it.
             if n > 1 {
-                factors.push(n, 1);
+                factors.push(T::from(n), 1);
             }
-            return factors;
+            return;
         }
         let mut quotient = n.wrapping_mul(small.inverse);
         if quotient <= small.limit {
@@ -186,29 +67,31 @@ pub(crate) fn factorize(mut n: u64) -> U64Factors {
                 exponent += 1;
                 quotient = n.wrapping_mul(small.inverse);
             }
-            factors.push(small.prime, exponent);
+            factors.push(T::from(small.prime), exponent);
         }
     }
 
     if n == 1 {
-        return factors;
+        return;
     }
     if n < PRIME_BELOW {
-        factors.push(n, 1);
+        factors.push(T::from(n), 1);
     } else {
-        factorize_large(n, &mut factors);
+        factorize_large(n, factors);
     }
-    factors
 }
 
 /// Factorize an odd `n` that has no factor in [`SMALL_PRIMES`].
 ///
 /// The recursion is shallow: every prime factor is above 2^12, so there are
 /// at most five of them.
-fn factorize_large(n: u64, factors: &mut U64Factors) {
+fn factorize_large<T, const N: usize>(n: u64, factors: &mut Factors<T, N>)
+where
+    T: From<u64> + Copy + Ord + Default,
+{
     let modulus = Montgomery::new(n);
     if modulus.is_prime() {
-        factors.push(n, 1);
+        factors.push(T::from(n), 1);
         return;
     }
     let divisor = modulus.find_divisor();
@@ -313,29 +196,14 @@ impl MontgomeryArithmetic for Montgomery {
 
 #[cfg(test)]
 mod tests {
-    use super::{Montgomery, SMALL_PRIMES, U64Factors, factorize};
+    use super::{Montgomery, factorize};
     use crate::rho::MontgomeryArithmetic;
+    use crate::rho::SMALL_PRIMES;
+    use crate::rho::test_util::{assert_factors_eq, pairs, random_u64s as random_numbers};
     use num_prime::nt_funcs::{factorize64, is_prime64};
 
-    fn pairs(factors: &U64Factors) -> Vec<(u64, usize)> {
-        factors.iter().collect()
-    }
-
-    /// A small deterministic generator (splitmix64), so failures reproduce.
-    fn random_numbers(seed: u64) -> impl Iterator<Item = u64> {
-        let mut state = seed;
-        std::iter::repeat_with(move || {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        })
-    }
-
     fn assert_matches_reference(n: u64) {
-        let expected: Vec<(u64, usize)> = factorize64(n).into_iter().collect();
-        assert_eq!(pairs(&factorize(n)), expected, "factors of {n}");
+        assert_factors_eq(n, &factorize(n), factorize64(n));
     }
 
     #[test]
@@ -345,7 +213,6 @@ mod tests {
         assert_eq!(SMALL_PRIMES[SMALL_PRIMES.len() - 1].prime, 4093);
         for small in &SMALL_PRIMES {
             assert!(is_prime64(small.prime));
-            assert_eq!(small.prime.wrapping_mul(small.inverse), 1);
         }
     }
 
