@@ -122,3 +122,4 @@ cp-debug-copy-offload = copy offload : { $offload }, reflink : { $reflink }, spa
 # Invites
 cp-prompt-overwrite = écraser { $path } ?
 cp-prompt-overwrite-with-mode = remplacer { $path }, en écrasant le mode
+cp-prompt-unwritable = { $path } est protégé en écriture (mode { $details }) ; essayer quand même ?
