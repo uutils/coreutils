@@ -24,7 +24,7 @@ use nix::sys;
 #[cfg(not(windows))]
 use nix::sys::stat::{self, SFlag};
 use pretty_assertions::assert_eq;
-#[cfg(all(unix, not(target_os = "fuchsia")))]
+#[cfg(unix)]
 use rlimit::{Resource, setrlimit};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
@@ -99,12 +99,15 @@ fn find_tests_binary() -> Option<PathBuf> {
 /// Find the binary `name` (e.g. `coreutils` or `uudoc`) the same way as
 /// [`get_tests_binary`], the other binaries being next to `UUTESTS_BINARY_PATH`.
 pub fn find_binary(name: &str) -> Option<PathBuf> {
-    resolve_tests_binary(
-        name,
-        env::var_os("UUTESTS_BINARY_PATH"),
-        env::var_os(format!("CARGO_BIN_EXE_{name}")),
-        env::current_exe().ok(),
-    )
+    let uu_bin_path = env::var_os("UUTESTS_BINARY_PATH");
+    let hardcoded_exe = env::var_os(format!("CARGO_BIN_EXE_{name}"));
+    let cur_exe = if uu_bin_path.is_some() || hardcoded_exe.is_some() {
+        None
+    } else {
+        // cross built tests for openbsd panics without guarding this
+        env::current_exe().ok()
+    };
+    resolve_tests_binary(name, uu_bin_path, hardcoded_exe, cur_exe)
 }
 
 /// Set the binary to test (default: `coreutils`), resolved by [`get_tests_binary`].
@@ -1487,6 +1490,32 @@ impl TestScenario {
         UCommand::from_test_scenario(self)
     }
 
+    /// Builds a utility command in a user namespace with multiple unmapped groups.
+    /// Returns `None` if there are too few supplementary groups or `unshare -U` is unavailable.
+    #[cfg(target_os = "linux")]
+    pub fn ucmd_with_unmapped_groups(&self) -> Option<UCommand> {
+        // Multiple inherited groups all become the overflow GID in an unmapped namespace.
+        if rustix::process::getgroups().unwrap().len() < 2 {
+            eprintln!("Skipping: requires at least two supplementary groups");
+            return None;
+        }
+        if !Command::new("unshare")
+            .args(["-U", "true"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            eprintln!("Skipping: unshare -U does not work");
+            return None;
+        }
+
+        let mut command = self.cmd("unshare");
+        command
+            .args(&["-U", "--"])
+            .arg(&self.bin_path)
+            .arg(&self.util_name);
+        Some(command)
+    }
+
     /// Returns builder for invoking any system command. Paths given are treated
     /// relative to the environment's unique temporary test directory.
     pub fn cmd<S: Into<PathBuf>>(&self, bin_path: S) -> UCommand {
@@ -1594,7 +1623,7 @@ pub struct UCommand {
     stdout: Option<Stdio>,
     stderr: Option<Stdio>,
     bytes_into_stdin: Option<Vec<u8>>,
-    #[cfg(all(unix, not(target_os = "fuchsia")))]
+    #[cfg(unix)]
     limits: Vec<(Resource, u64, u64)>,
     #[cfg(unix)]
     ignore_sigxfsz: bool,
@@ -1759,7 +1788,7 @@ impl UCommand {
         self
     }
 
-    #[cfg(all(unix, not(target_os = "fuchsia")))]
+    #[cfg(unix)]
     pub fn limit(&mut self, resource: Resource, soft_limit: u64, hard_limit: u64) -> &mut Self {
         self.limits.push((resource, soft_limit, hard_limit));
         self
@@ -2114,7 +2143,7 @@ impl UCommand {
             }
         }
 
-        #[cfg(all(unix, not(target_os = "fuchsia")))]
+        #[cfg(unix)]
         if !self.limits.is_empty() {
             // just to be safe: move a copy of the limits list into the closure.
             // this way the closure is fully self-contained.
@@ -3857,7 +3886,7 @@ mod tests {
             .stdout_is("unlimited\nunlimited\n");
     }
 
-    #[cfg(all(unix, not(target_os = "fuchsia")))]
+    #[cfg(unix)]
     #[test]
     fn test_application_of_process_resource_limits_limited_file_size() {
         let unit_size_bytes = if cfg!(target_vendor = "apple") {

@@ -195,12 +195,11 @@ fn skip_in_file(curr: &mut CurrentReader, n_skip: u64) -> io::Result<u64> {
         }
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    match uucore::pipes::discard_n_bytes(&curr, n_skip as usize) {
-        Ok(spliced) => Ok(n_skip - spliced as u64),
+    match uucore::pipes::discard_n_bytes(&curr, n_skip) {
+        Ok(spliced) => Ok(n_skip - spliced),
         Err(spliced) => {
-            let read =
-                uucore::io::read_and_discard(curr, n_skip - spliced as u64, SKIP_BUFFER_SIZE)?;
-            Ok(n_skip - spliced as u64 - read)
+            let read = uucore::io::read_and_discard(curr, n_skip - spliced, SKIP_BUFFER_SIZE)?;
+            Ok(n_skip - spliced - read)
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]

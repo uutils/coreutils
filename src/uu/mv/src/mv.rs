@@ -207,9 +207,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let backup_suffix = backup_control::determine_backup_suffix(&matches);
 
-    let target_dir = matches
-        .get_one::<OsString>(OPT_TARGET_DIRECTORY)
-        .map(OsString::from);
+    let target_dir = matches.get_one::<OsString>(OPT_TARGET_DIRECTORY).cloned();
 
     if let Some(ref maybe_dir) = target_dir
         && !Path::new(&maybe_dir).is_dir()
@@ -635,9 +633,8 @@ pub fn mv(files: &[OsString], opts: &Options) -> UResult<()> {
 
 /// Atomically exchange two paths with `--exchange` (renameat2 `RENAME_EXCHANGE`).
 ///
-/// With more than two operands, the last operand must be a directory, and
-/// each of the other operands is exchanged with the file of the same name
-/// inside that directory (matching GNU `mv --exchange a b c dir/`).
+/// Unless `-T` is given, a directory destination selects the entry with the
+/// same name as each source.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
     match paths {
@@ -645,11 +642,8 @@ fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
             1,
             translate!("mv-error-exchange-two-operands"),
         )),
-        [from, to] => exchange_two_paths(from, to, opts),
-        [sources @ .., target_dir] => {
-            if !target_dir.is_dir() {
-                return Err(MvError::TargetNotADirectory(target_dir.quote().to_string()).into());
-            }
+        [from, to] if opts.no_target_dir => exchange_two_paths(from, to, opts),
+        [sources @ .., target_dir] if target_dir.is_dir() => {
             for source in sources {
                 let name = source
                     .file_name()
@@ -658,6 +652,8 @@ fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
             }
             Ok(())
         }
+        [from, to] => exchange_two_paths(from, to, opts),
+        [.., target] => Err(MvError::TargetNotADirectory(target.quote().to_string()).into()),
     }
 }
 
@@ -816,7 +812,9 @@ fn rename(
 ) -> io::Result<()> {
     let mut backup_path = None;
 
-    if to.exists() {
+    // The destination entry itself is replaced, so look at it without
+    // following symlinks: a dangling symlink is still there to protect.
+    if to.symlink_metadata().is_ok() {
         if opts.update == UpdateMode::None {
             if opts.debug {
                 println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
@@ -824,10 +822,18 @@ fn rename(
             return Ok(());
         }
 
-        if (opts.update == UpdateMode::IfOlder)
-            && fs::metadata(from)?.modified()? <= fs::metadata(to)?.modified()?
-        {
-            return Ok(());
+        if opts.update == UpdateMode::IfOlder {
+            let from_metadata = fs::symlink_metadata(from)?;
+            let to_metadata = fs::symlink_metadata(to)?;
+            let from_is_dir =
+                from_metadata.is_dir() || (path_ends_with_terminator(from) && from.is_dir());
+            // A directory can't replace a non-directory, so don't skip it as up to
+            // date: let the rename report the error, as GNU mv does.
+            if (!from_is_dir || to_metadata.is_dir())
+                && from_metadata.modified()? <= to_metadata.modified()?
+            {
+                return Ok(());
+            }
         }
 
         if opts.update == UpdateMode::NoneFail {
@@ -1679,7 +1685,7 @@ fn is_empty_dir(path: &Path) -> bool {
 /// Check if file is writable, returning the mode for potential reuse.
 #[cfg(unix)]
 fn is_writable(path: &Path) -> (bool, Option<u32>) {
-    if let Ok(metadata) = path.metadata() {
+    if let Ok(metadata) = path.symlink_metadata() {
         let mode = metadata.permissions().mode();
         // Check if user write bit is set
         ((mode & 0o200) != 0, Some(mode))
@@ -1691,7 +1697,7 @@ fn is_writable(path: &Path) -> (bool, Option<u32>) {
 /// Check if file is writable.
 #[cfg(not(unix))]
 fn is_writable(path: &Path) -> (bool, Option<u32>) {
-    if let Ok(metadata) = path.metadata() {
+    if let Ok(metadata) = path.symlink_metadata() {
         (!metadata.permissions().readonly(), None)
     } else {
         (false, None) // If we can't get metadata, prompt user to be safe
@@ -1701,7 +1707,7 @@ fn is_writable(path: &Path) -> (bool, Option<u32>) {
 #[cfg(unix)]
 fn get_interactive_prompt(to: &Path, cached_mode: Option<u32>) -> String {
     // Use cached mode if available, otherwise fetch it
-    let mode = cached_mode.or_else(|| to.metadata().ok().map(|m| m.permissions().mode()));
+    let mode = cached_mode.or_else(|| to.symlink_metadata().ok().map(|m| m.permissions().mode()));
     if let Some(mode) = mode {
         let file_mode = mode & 0o777;
         // Check if file is not writable by user

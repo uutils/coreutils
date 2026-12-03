@@ -28,11 +28,11 @@ fn matched_utility<T>(name: &str, utils: &UtilityMap<T>) -> Option<&'static str>
         .copied()
 }
 
-fn utility_from_symlink<T>(
-    binary: &std::path::Path,
-    utils: &UtilityMap<T>,
-) -> Option<&'static str> {
-    let target = std::fs::read_link(binary).ok()?;
+fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
+    // resolve symlink chain to match with (path-based) AppArmor profile.
+    // Depending on /proc/self/exe is fine since this is an extension.
+    // GNUmakefile installs hardlinks by default.
+    let target = std::env::current_exe().ok()?;
     let name = validation::name(&target)?;
     matched_utility(name, utils)
 }
@@ -65,7 +65,7 @@ Currently defined functions:
 #[allow(clippy::cognitive_complexity)]
 fn main() -> ExitCode {
     let utils = util_map();
-    let mut args = uucore::args_os();
+    let mut args = uucore::args_os().peekable();
 
     let binary = validation::binary_path(&mut args);
     let Some(binary_as_util) = validation::name(&binary) else {
@@ -77,12 +77,26 @@ fn main() -> ExitCode {
     let is_coreutils = binary_as_util.ends_with("utils");
     let util_name = if let Some(util) = matched_utility(binary_as_util, &utils) {
         Some(OsString::from(util))
+    } else if is_coreutils
+        && let Some(util) = args
+            .peek()
+            .and_then(|arg| arg.to_str())
+            .and_then(|arg| arg.strip_prefix("--coreutils-prog="))
+    {
+        if !utils.contains_key(util) {
+            return validation::not_found(&OsString::from(util));
+        }
+        uucore::set_utility_name(util.to_owned());
+        let util = OsString::from(util);
+        uucore::set_utility_is_second_arg();
+        args.next();
+        Some(util)
     } else if is_coreutils || binary_as_util.ends_with("box") {
         // todo: Remove support of "*box" from binary
         uucore::set_utility_is_second_arg();
         args.next()
     } else if cfg!(all(target_os = "linux", target_env = "gnu"))
-        && let Some(util) = utility_from_symlink(&binary, &utils)
+        && let Some(util) = utility_from_real(&utils)
     {
         Some(OsString::from(util))
     } else {
@@ -134,7 +148,13 @@ fn main() -> ExitCode {
             // #[cfg(not(feature = "only_english"))]
             validation::setup_localization_or_exit(util);
             let code = uumain(vec![util_os].into_iter().chain(args));
+            // `exit` remaps the code for WASI's `proc_exit`; preview 2 also maps
+            // every nonzero `ExitCode` returned from main to 1, so WASI always
+            // has to go through `exit` rather than return.
+            #[cfg(target_os = "wasi")]
+            exit(code);
             // ExitCode only holds a u8; larger codes (Windows) go through exit.
+            #[cfg(not(target_os = "wasi"))]
             return u8::try_from(code).map_or_else(|_| exit(code), ExitCode::from);
         }
         // GNU coreutils --help string shows help for coreutils

@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 use uucore::diagnostics::OptionValue;
-use uucore::error::{UError, UResult, USimpleError};
+use uucore::error::{UError, UResult, USimpleError, set_exit_code};
 use uucore::i18n::get_ctype_encoding;
 use uucore::quoting_style::{QuotingStyle, escape_name, quoting_style_from_env};
 use uucore::translate;
@@ -268,31 +268,17 @@ enum Token {
 }
 
 trait ScanUtil {
-    fn scan_num<F>(&self) -> Option<(F, usize)>
-    where
-        F: std::str::FromStr;
+    fn scan_int(&self) -> Option<(Option<usize>, usize)>;
     fn scan_char(&self, radix: u32) -> Option<(char, usize)>;
 }
 
 impl ScanUtil for str {
-    /// Scans for a number at the beginning of the string
-    /// Returns the parsed number and the character count
-    /// Since we only deal with ASCII characters (+, -, 0-9), character count equals byte count
-    fn scan_num<F>(&self) -> Option<(F, usize)>
-    where
-        F: std::str::FromStr,
-    {
-        let mut chars = self.chars();
-        let count = chars
-            .next()
-            .filter(|&c| c.is_ascii_digit() || c == '-' || c == '+')
-            .map_or(0, |_| 1 + chars.take_while(char::is_ascii_digit).count());
-
-        if count > 0 {
-            F::from_str(&self[..count]).ok().map(|x| (x, count))
-        } else {
-            None
-        }
+    /// Scans the digits at the beginning of the string as a width or precision.
+    /// Returns the value, or `None` when it is above `i32::MAX`, and the digit
+    /// count, which equals the byte count since digits are ASCII.
+    fn scan_int(&self) -> Option<(Option<usize>, usize)> {
+        let count = self.bytes().take_while(u8::is_ascii_digit).count();
+        (count > 0).then(|| (self[..count].parse::<i32>().ok().map(|n| n as usize), count))
     }
 
     fn scan_char(&self, radix: u32) -> Option<(char, usize)> {
@@ -497,6 +483,32 @@ fn print_os_str(s: &OsString, flags: Flags, width: usize, precision: Precision) 
         let lossy_string = s.to_string_lossy();
         print_str(&lossy_string, flags, width, precision);
     }
+}
+
+/// The SELinux security context of `file`, or why it cannot be read.
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn security_context(file: &OsStr, follow_symbolic_links: bool) -> Result<String, String> {
+    use uucore::selinux::{SeLinuxError, get_selinux_security_context};
+
+    match get_selinux_security_context(Path::new(file), follow_symbolic_links) {
+        Ok(context) => Ok(context),
+        Err(SeLinuxError::SELinuxNotEnabled) => Err(context_not_supported()),
+        // These wrap the cause in a sentence of their own; the caller
+        // already says what failed.
+        Err(
+            SeLinuxError::FileOpenFailure(cause) | SeLinuxError::ContextRetrievalFailure(cause),
+        ) => Err(cause),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))))]
+fn security_context(_file: &OsStr, _follow_symbolic_links: bool) -> Result<String, String> {
+    Err(context_not_supported())
+}
+
+fn context_not_supported() -> String {
+    strip_errno(&io::Error::from_raw_os_error(uucore::libc::ENOTSUP))
 }
 
 fn quote_file_name(file_name: &OsStr, quoting_style: QuotingStyle) -> String {
@@ -787,15 +799,15 @@ impl Stater {
         i: &mut usize,
         bound: usize,
         format_str: &str,
-    ) -> Result<Token, DirectiveError> {
+    ) -> Result<Option<Token>, DirectiveError> {
         let old = *i;
 
         *i += 1;
         if *i >= bound {
-            return Ok(Token::Char('%'));
+            return Ok(Some(Token::Char('%')));
         }
         if chars[*i] == '%' {
-            return Ok(Token::Char('%'));
+            return Ok(Some(Token::Char('%')));
         }
 
         let mut flag = Flags::default();
@@ -815,11 +827,13 @@ impl Stater {
 
         let mut width = 0;
         let mut precision = Precision::NotSpecified;
+        let mut too_large = false;
         let mut j = *i;
 
         let j_byte = char_index_to_byte_index(format_str, j);
-        if let Some((field_width, offset)) = format_str[j_byte..].scan_num::<usize>() {
-            width = field_width;
+        if let Some((field_width, offset)) = format_str[j_byte..].scan_int() {
+            too_large |= field_width.is_none();
+            width = field_width.unwrap_or(0);
             j += offset;
 
             // Reject directives like `%<NUMBER>` by checking if width has been parsed.
@@ -842,12 +856,10 @@ impl Stater {
 
             let j_byte = char_index_to_byte_index(format_str, j);
             // A sign after '.' is not part of the precision.
-            match format_str[j_byte..]
-                .scan_num::<i32>()
-                .filter(|_| chars[j].is_ascii_digit())
-            {
+            match format_str[j_byte..].scan_int() {
                 Some((value, offset)) => {
-                    precision = Precision::Number(value as usize);
+                    too_large |= value.is_none();
+                    precision = Precision::Number(value.unwrap_or(0));
                     j += offset;
                 }
                 None => precision = Precision::NoNumber,
@@ -858,7 +870,7 @@ impl Stater {
         *i = j;
 
         // Check for multi-character specifiers (e.g., `%Hd`, `%Lr`)
-        if *i + 1 < bound
+        let format = if *i + 1 < bound
             && let Some(&next_char) = chars.get(*i + 1).filter(|c| **c == 'd' || **c == 'r')
             && (chars[*i] == 'H' || chars[*i] == 'L')
         {
@@ -866,32 +878,27 @@ impl Stater {
             flag.major = is_major;
             flag.minor = !is_major; // chars[*i] == 'L'
             *i += 1;
-            return Ok(Token::Directive {
-                flag,
-                width,
-                precision,
-                format: next_char,
-            });
-        }
-
-        // `%Qn` is the quoted file name
-        if *i + 1 < bound && chars[*i] == 'Q' && chars[*i + 1] == 'n' {
+            next_char
+        } else if *i + 1 < bound && chars[*i] == 'Q' && chars[*i + 1] == 'n' {
+            // `%Qn` is the quoted file name
             flag.quote = true;
             *i += 1;
-            return Ok(Token::Directive {
-                flag,
-                width,
-                precision,
-                format: 'n',
-            });
-        }
+            'n'
+        } else {
+            chars[*i]
+        };
 
-        Ok(Token::Directive {
+        // GNU drops a directive whose width or precision is above `INT_MAX`,
+        // but still prints a multibyte conversion as an unknown `?`.
+        if too_large && format.is_ascii() {
+            return Ok(None);
+        }
+        Ok(Some(Token::Directive {
             flag,
             width,
             precision,
-            format: chars[*i],
-        })
+            format,
+        }))
     }
 
     fn handle_escape_sequences(
@@ -974,7 +981,8 @@ impl Stater {
         while i < bound {
             match chars.get(i) {
                 Some('%') => match Self::handle_percent_case(&chars, &mut i, bound, format_str) {
-                    Ok(token) => {
+                    Ok(None) => {}
+                    Ok(Some(token)) => {
                         // A directive takes a single byte as its conversion, so
                         // after a multibyte char (always an unknown directive,
                         // printed as `?`) the rest of its bytes are printed as is.
@@ -1032,19 +1040,17 @@ impl Stater {
         #[expect(clippy::unwrap_used, reason = "set as required by clap")]
         let files: Vec<OsString> = matches
             .get_many::<OsString>(options::FILES)
-            .map(|v| v.map(OsString::from).collect())
+            .map(|v| v.cloned().collect())
             .unwrap();
-        let format_str = if matches.contains_id(options::PRINTF) {
-            matches
-                .get_one::<String>(options::PRINTF)
-                .expect("Invalid format string")
-        } else {
-            matches
-                .get_one::<String>(options::FORMAT)
-                .map_or("", |s| s.as_str())
-        };
-
         let use_printf = matches.contains_id(options::PRINTF);
+        let format_option = if use_printf {
+            options::PRINTF
+        } else {
+            options::FORMAT
+        };
+        // An empty format given by the user is still used instead of the default.
+        let user_format = matches.get_one::<String>(format_option).map(String::as_str);
+        let format_str = user_format.unwrap_or_default();
         let terse = matches.get_flag(options::TERSE);
         let show_fs = matches.get_flag(options::FILE_SYSTEM);
 
@@ -1055,17 +1061,13 @@ impl Stater {
             OptionValue::with_names(
                 format_str,
                 if use_printf { None } else { Some('c') },
-                Some(if use_printf {
-                    options::PRINTF
-                } else {
-                    options::FORMAT
-                }),
+                Some(format_option),
             )
         };
         // A format stat built itself cannot hold an unknown directive, so an
         // error there is our bug, has nothing to point at, and is raised now.
         let mut format_error = None;
-        let default_tokens = if format_str.is_empty() {
+        let default_tokens = if user_format.is_none() {
             let (tokens, error) =
                 Self::generate_tokens(&Self::default_format(show_fs, terse, false), use_printf);
             if let Some(error) = error {
@@ -1098,7 +1100,7 @@ impl Stater {
         Ok(Self {
             follow: matches.get_flag(options::DEREFERENCE),
             show_fs,
-            from_user: !format_str.is_empty(),
+            from_user: user_format.is_some(),
             files,
             mount_list: OnceCell::new(),
             mount_list_needed,
@@ -1164,10 +1166,7 @@ impl Stater {
         display_name: &str,
         file: &OsString,
         file_type: FileType,
-        #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
         follow_symbolic_links: bool,
-        #[cfg(not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))))]
-        _: bool,
     ) -> Result<(), i32> {
         match *t {
             Token::Byte(byte) => print_raw_byte(byte),
@@ -1194,34 +1193,24 @@ impl Stater {
                     // See coreutils/gnulib/lib/stat-size.h ST_NBLOCKSIZE // spell-checker:disable-line
                     'B' => OutputType::Unsigned(512),
                     // SELinux security context string
-                    'C' => {
-                        #[cfg(all(
-                            feature = "selinux",
-                            any(target_os = "linux", target_os = "android")
-                        ))]
-                        {
-                            if uucore::selinux::is_selinux_enabled() {
-                                match uucore::selinux::get_selinux_security_context(
-                                    Path::new(file),
-                                    follow_symbolic_links,
-                                ) {
-                                    Ok(ctx) => OutputType::Str(ctx),
-                                    Err(_) => OutputType::Str(translate!(
-                                        "stat-selinux-failed-get-context"
-                                    )),
-                                }
-                            } else {
-                                OutputType::Str(translate!("stat-selinux-unsupported-system"))
-                            }
+                    'C' => match security_context(file, follow_symbolic_links) {
+                        Ok(context) => OutputType::Str(context),
+                        Err(error) => {
+                            show_error!(
+                                "{}",
+                                translate!(
+                                    "stat-selinux-failed-get-context",
+                                    "file" => quote_file_name(
+                                        OsStr::new(display_name),
+                                        QuotingStyle::SHELL_ESCAPE_ALWAYS
+                                    ),
+                                    "error" => error
+                                )
+                            );
+                            set_exit_code(1);
+                            OutputType::Str("?".to_string())
                         }
-                        #[cfg(not(all(
-                            feature = "selinux",
-                            any(target_os = "linux", target_os = "android")
-                        )))]
-                        {
-                            OutputType::Str(translate!("stat-selinux-unsupported-os"))
-                        }
-                    }
+                    },
                     // device number in decimal
                     'd' if flag.major => OutputType::Unsigned(major(meta.dev() as _) as u64),
                     'd' if flag.minor => OutputType::Unsigned(minor(meta.dev() as _) as u64),
@@ -1600,10 +1589,11 @@ mod tests {
 
     #[test]
     fn test_scanners() {
-        assert_eq!(Some((-5, 2)), "-5zxc".scan_num::<i32>());
-        assert_eq!(Some((51, 2)), "51zxc".scan_num::<u32>());
-        assert_eq!(Some((192, 4)), "+192zxc".scan_num::<i32>());
-        assert_eq!(None, "z192zxc".scan_num::<i32>());
+        assert_eq!(Some((Some(51), 2)), "51zxc".scan_int());
+        assert_eq!(Some((Some(2_147_483_647), 10)), "2147483647zxc".scan_int());
+        assert_eq!(Some((None, 10)), "2147483648zxc".scan_int());
+        assert_eq!(None, "+192zxc".scan_int());
+        assert_eq!(None, "z192zxc".scan_int());
 
         assert_eq!(Some(('a', 3)), "141zxc".scan_char(8));
         assert_eq!(Some(('\n', 2)), "12qzxc".scan_char(8)); // spell-checker:disable-line

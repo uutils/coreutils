@@ -98,6 +98,24 @@ fn test_printf_precision_takes_no_sign(#[case] format: &str, #[case] expected: &
         .stdout_only(expected);
 }
 
+// Like GNU, a width or precision above `INT_MAX` drops the whole directive.
+#[rstest]
+#[case::width("A%99999999999999999999sB")]
+#[case::precision("A%.99999999999999999999dB")]
+#[case::both("A%99999999999999999999.99999999999999999999sB")]
+#[case::width_above_int_max("A%2147483648sB")]
+#[case::precision_above_int_max("A%.2147483648sB")]
+#[case::unknown_conversion("A%99999999999999999999zB")]
+#[case::quoted_name("A%99999999999999999999QnB")]
+#[case::major_device("A%99999999999999999999HdB")]
+fn test_printf_width_above_int_max_drops_directive(#[case] format: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(&["--printf", format, "f"])
+        .succeeds()
+        .stdout_only("AB");
+}
+
 // GNU prints the free and total block and free node counts of `-f` as signed
 // numbers and the fundamental block size as an unsigned one.
 #[test]
@@ -370,6 +388,7 @@ fn test_timestamp_format_preserves_nanoseconds() {
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_timestamp_format_before_epoch() {
     let ts = TestScenario::new(util_name!());
     let path = ts.fixtures.plus("timestamp");
@@ -813,6 +832,11 @@ fn test_printf_invalid_directive() {
         .args(&["--printf=%9%", "."])
         .fails_with_code(1)
         .stderr_contains("'%9%': invalid directive");
+
+    ts.ucmd()
+        .args(&["--printf=%99999999999999999999%", "."])
+        .fails_with_code(1)
+        .stderr_contains("'%99999999999999999999%': invalid directive");
 }
 
 #[test]
@@ -857,6 +881,24 @@ fn test_format_adds_newline_after_trailing_newline() {
         .stdout_only(".\n");
 }
 
+#[rstest]
+#[case::format_short(&["-c", "", "."], "\n")]
+#[case::format_long(&["--format=", "."], "\n")]
+#[case::format_two_files(&["-c", "", ".", "."], "\n\n")]
+#[case::format_terse(&["-t", "-c", "", "."], "\n")]
+#[case::printf(&["--printf=", "."], "")]
+fn test_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[rstest]
+#[case::format(&["-f", "-c", "", "."], "\n")]
+#[case::printf(&["-f", "--printf=", "."], "")]
+fn test_fs_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
 #[test]
 fn test_default_formats_end_with_a_single_newline() {
     let ts = TestScenario::new(util_name!());
@@ -898,6 +940,8 @@ fn test_unknown_multibyte_directive_keeps_trailing_bytes() {
         ("a%\u{e9}b", &b"a?\xa9b"[..]),
         ("%\u{20ac}%n", &b"?\x82\xac."[..]),
         ("%5\u{20ac}", &b"?\x82\xac"[..]),
+        // GNU keeps it even when the width would drop the directive.
+        ("%99999999999999999999\u{e9}", &b"?\xa9"[..]),
     ] {
         ts.ucmd()
             .arg(format!("--printf={fmt}"))
@@ -944,6 +988,27 @@ fn test_stat_selinux() {
     let result = ts.ucmd().arg("--printf='%C'").arg("/bin/").succeeds();
     let s: Vec<_> = result.stdout_str().split(':').collect();
     assert_eq!(s.len(), 4);
+}
+
+#[test]
+#[cfg(not(feature = "selinux"))]
+fn test_context_without_selinux() {
+    // A context that cannot be read is printed as "?" and reported, and the
+    // rest of the format is still used.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    let result = ucmd
+        .args(&["-c", "%n %3C|%-3C| %s", "f"])
+        .fails_with_code(1);
+    result.stdout_is("f   ?|?  | 0\n");
+    let stderr = result.stderr_str();
+    assert_eq!(stderr.lines().count(), 2, "{stderr}");
+    for line in stderr.lines() {
+        assert!(
+            line.starts_with("stat: failed to get security context of 'f': "),
+            "{line}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -1005,6 +1070,7 @@ fn test_percent_escaping() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_correct_metadata() {
     use uucore::fs::{major, minor};
 

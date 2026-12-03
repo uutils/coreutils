@@ -18,6 +18,16 @@ fn test_invalid_arg() {
 }
 
 #[test]
+fn test_help_describes_set_syntax() {
+    new_ucmd!()
+        .arg("--help")
+        .succeeds()
+        .stdout_contains("[c*N]")
+        .stdout_contains("[:class:]")
+        .stdout_contains("[=c=]");
+}
+
+#[test]
 fn test_invalid_input() {
     new_ucmd!()
         .args(&["1", "1", "<", "."])
@@ -25,19 +35,108 @@ fn test_invalid_input() {
         .stderr_contains("tr: extra operand '<'");
     #[cfg(unix)]
     {
-        let cmd = new_ucmd!()
-            .args(&["1", "1"])
-            // will test "tr 1 1 < ."
-            .set_stdin(std::process::Stdio::from(std::fs::File::open(".").unwrap()))
-            .fails_with_code(1);
-        if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
-            // On WASI the fluent translation key may appear instead of the
-            // translated text, but the OS error string is still present.
-            cmd.stderr_contains("Is a directory");
+        // Wasmtime's Preview 2 stdin stream reports only a generic I/O error.
+        let error = if cfg!(wasip2_runner) {
+            "I/O error"
         } else {
-            cmd.stderr_contains("tr: read error: Is a directory");
-        }
+            "Is a directory"
+        };
+        new_ucmd!()
+            .args(&["1", "1"])
+            .set_stdin(std::fs::File::open(".").unwrap())
+            .fails_with_code(1)
+            .stderr_only(format!("tr: read error: {error}\n"));
     }
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::translate(&["a", "b"])]
+#[case::delete(&["-d", "a"])]
+#[case::squeeze(&["-s", "a"])]
+#[case::translate_and_squeeze(&["-s", "a", "b"])]
+#[case::delete_and_squeeze(&["-ds", "a", "b"])]
+fn test_write_only_stdin(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let error = if cfg!(wasip2_runner) {
+        "I/O error"
+    } else {
+        "Bad file descriptor"
+    };
+    ucmd.args(args)
+        .set_stdin(std::fs::File::create(at.plus("input")).unwrap())
+        .fails_with_code(1)
+        .stderr_only(format!("tr: read error: {error}\n"));
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::translate(&["a", "b"], "bbXbb")]
+#[case::delete_and_squeeze(&["-ds", "X", "a"], "a")]
+fn test_read_error_after_data(#[case] args: &[&str], #[case] expected: &str) {
+    use std::io::Write;
+
+    let (_, controller, mut replica) = uutests::util::pty_path();
+    replica.write_all(b"aaXaa").unwrap();
+    // Closing the replica makes the controller return EIO after the queued bytes.
+    drop(replica);
+    // The Linux test harness also passes this PTY to Wasmtime when testing a WASI binary.
+    let error = if cfg!(wasi_runner) {
+        "I/O error".to_owned()
+    } else {
+        uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO))
+    };
+    new_ucmd!()
+        .args(args)
+        .set_stdin(controller)
+        .fails_with_code(1)
+        .stdout_is(expected)
+        .stderr_is(format!("tr: read error: {error}\n"));
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[test]
+fn test_interrupted_stdin_reads() {
+    use std::fs::File;
+    use std::process::Command;
+
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("input", "aba\n");
+    let input = at.plus("input");
+    // Interrupt the first read and the read after the data, before EOF.
+    let Ok(output) = Command::new("strace")
+        .arg("-P")
+        .arg(&input)
+        .arg("-o")
+        .arg(at.plus("trace"))
+        .args(["-e", "inject=read:error=EINTR:when=1+2"])
+        .arg(&scene.bin_path)
+        .args(["tr", "a", "x"])
+        .stdin(File::open(input).unwrap())
+        .output()
+    else {
+        return; // missing strace
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("ptrace") || stderr.contains("invalid inject") {
+        return; // syscall injection unavailable
+    }
+
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(output.stdout, b"xbx\n");
+    let trace = at.read("trace");
+    assert_eq!(trace.matches("(INJECTED)").count(), 2, "{trace}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_invalid_set_before_read_error() {
+    new_ucmd!()
+        .args(&["a", ""])
+        .set_stdin(std::fs::File::open(".").unwrap())
+        .fails_with_code(1)
+        .stderr_only("tr: when not truncating set1, string2 must be non-empty\n");
 }
 
 #[rstest]
@@ -61,6 +160,8 @@ fn test_invalid_input() {
 // with -d and -s, set2 is only the set to squeeze, so any class is allowed
 #[case::delete_and_squeeze_digit_class_in_set2(&["-ds", "x", "[:digit:]"], "aab-x1122", "aab-12")]
 #[case::delete_and_squeeze_upper_class_in_set2(&["-ds", "a", "[:upper:]"], "aAAb", "Ab")]
+// the upper/lower alignment rule is about translating only
+#[case::delete_and_squeeze_misaligned_classes(&["-ds", "[:alpha:]", "[:upper:]"], "aZ1", "1")]
 #[case::set1_shorter_than_set2(&["ab", "xyz"], "abcde", "xycde")]
 #[case::truncate_multi(&["-tt", "-t", "abc", "xy"], "abcde", "xycde")]
 #[case::truncate_with_set1_shorter_than_set2(&["-t", "ab", "xyz"], "abcde", "xycde")]
@@ -330,6 +431,64 @@ fn test_translate_and_squeeze_multiple_lines() {
         .pipe_in("xxaax\nxaaxx") // spell-checker:disable-line
         .succeeds()
         .stdout_is("yaay\nyaay"); // spell-checker:disable-line
+}
+
+/// An 'upper'/'lower' in SET2 must line up with an 'upper'/'lower' in SET1;
+/// any other class there leaves the mapping undefined. GNU calls that a
+/// misaligned construct.
+#[rstest]
+#[case::alpha_to_upper(&["[:alpha:]", "[:upper:]"])]
+#[case::digit_to_upper(&["[:digit:]", "[:upper:]"])]
+#[case::chars_to_upper(&["abc", "[:upper:]"])]
+#[case::shifted_classes(&["a[:lower:]", "[:upper:]b"])]
+#[case::extra_class_in_set2(&["[:lower:]", "[:upper:][:lower:]"])]
+// A class that starts right where SET1 ends is still checked.
+#[case::class_at_end_of_set1(&["a", "b[:lower:]"])]
+#[case::class_at_end_of_longer_set1(&["ab", "xy[:lower:]"])]
+// -s alone still translates, so the alignment rule still applies.
+#[case::squeeze(&["-s", "[:alpha:]", "[:upper:]"])]
+fn test_misaligned_upper_lower_construct(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        // No input: the sets are validated before stdin is read, so tr exits
+        // while the harness is still writing and the write hits a broken pipe.
+        .pipe_in("")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("tr: misaligned [:upper:] and/or [:lower:] construct\n");
+}
+
+/// An 'upper'/'lower' that starts past the end of SET1 is never used, so GNU
+/// accepts it without a partner in SET1 and translates as if it were absent.
+#[rstest]
+#[case::past_a_one_char_set1(&["a", "ab[:lower:]"], "xaAbB\n")]
+#[case::two_past_set1(&["a", "bc[:lower:]"], "xbAbB\n")]
+#[case::past_a_range(&["a-c", "xyzw[:lower:]"], "xxAyB\n")]
+#[case::followed_by_a_char(&["a", "bc[:upper:]x"], "xbAbB\n")]
+fn test_unused_upper_lower_past_set1_is_accepted(#[case] args: &[&str], #[case] out: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("xaAbB\n")
+        .succeeds()
+        .stdout_is(out);
+}
+
+/// A class in SET2 that is rejected for another reason keeps that reason's
+/// message instead of the misaligned-construct one.
+#[rstest]
+// plain -d takes one set, so SET2 is an extra operand
+#[case::delete(&["-d", "[:alpha:]", "[:upper:]"], "extra operand '[:upper:]'")]
+#[case::set1_longer_than_set2(
+    &["[:upper:][:lower:]", "[:lower:]"],
+    "when translating with string1 longer than string2,\n"
+)]
+fn test_class_in_set2_other_error(#[case] args: &[&str], #[case] err: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(err);
 }
 
 #[test]
@@ -739,6 +898,62 @@ fn tr_translate_backslash_at_end() {
         .succeeds()
         .stdout_is("x")
         .stderr_is("tr: warning: an unescaped backslash at end of string is not portable\n");
+}
+
+#[test]
+fn test_complement_set1_longer_than_set2_ending_in_class() {
+    let msg = "tr: when translating with string1 longer than string2,\nthe latter string must not end with a character class\n";
+    for (flags, set1, set2) in [
+        ("-c", "[:upper:]", "[:lower:]"),
+        ("-c", "[:lower:]", "[:upper:]"),
+        ("-c", "[:upper:]", "x[:lower:]"),
+        ("-c", "[:digit:]", "[:upper:]"),
+        ("-c", "[:upper:]", "[:upper:]"),
+        ("-c", "a-z", "[:upper:]"),
+        ("-c", "a", "[:upper:]"),
+        ("-cs", "[:upper:]", "[:lower:]"),
+    ] {
+        new_ucmd!()
+            .args(&[flags, set1, set2])
+            .fails_with_code(1)
+            .stderr_only(msg);
+    }
+}
+
+#[test]
+fn test_complement_class_in_set2_without_class_in_set1() {
+    // The complement of everything is empty, so nothing is translated.
+    new_ucmd!()
+        .args(&["-c", "\\000-\\377", "[:upper:]"])
+        .pipe_in("AbC1z\n")
+        .succeeds()
+        .stdout_only("AbC1z\n");
+
+    new_ucmd!()
+        .args(&["-c", "\\000-\\375", "[:upper:]"])
+        .pipe_in(b"\xfe\xffAa\n".as_slice())
+        .succeeds()
+        .stdout_only("ABAa\n");
+
+    new_ucmd!()
+        .args(&["-c", "a-z", "[:upper:]x"])
+        .pipe_in("AbC1z\n")
+        .succeeds()
+        .stdout_only("xbxxzK");
+}
+
+#[test]
+fn test_complement_class_in_set2_unique_chars_error() {
+    let msg = "tr: when translating with complemented character classes,\nstring2 must map all characters in the domain to one\n";
+    for (flags, set1, set2) in [
+        ("-c", "[:upper:]", "[:lower:]x"),
+        ("-ct", "[:upper:]", "[:lower:]"),
+    ] {
+        new_ucmd!()
+            .args(&[flags, set1, set2])
+            .fails_with_code(1)
+            .stderr_only(msg);
+    }
 }
 
 #[test]
@@ -1232,7 +1447,7 @@ fn test_repeat_lengths_beyond_usize() {
             "[x*18446744073709551615][:upper:]",
         ])
         .fails()
-        .stderr_contains("must be matched by");
+        .stderr_contains("misaligned [:upper:] and/or [:lower:] construct");
 }
 
 #[test]
