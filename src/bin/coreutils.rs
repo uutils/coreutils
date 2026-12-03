@@ -67,7 +67,7 @@ fn main() -> ExitCode {
     let utils = util_map();
     let mut args = uucore::args_os().peekable();
 
-    let binary = validation::binary_path(&mut args);
+    let binary = validation::binary_path(args.next().unwrap());
     let Some(binary_as_util) = validation::name(&binary) else {
         usage(&utils, "<unknown binary name>");
         return ExitCode::SUCCESS;
