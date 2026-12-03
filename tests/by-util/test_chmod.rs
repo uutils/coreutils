@@ -1409,6 +1409,21 @@ fn test_chmod_invalid_mode_checked_before_any_file() {
 }
 
 #[test]
+fn test_chmod_dash_filename_read_as_mode_is_named() {
+    // What `chmod +x *` expands to, then with a second option-like mode, where
+    // GNU names the joined mode.
+    for (args, mode) in [
+        (["+x", "-XIy_vxI.pdf", "a"], "-XIy_vxI.pdf"),
+        (["-w", "-XIy_vxI.pdf", "a"], "-w,-XIy_vxI.pdf"),
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .fails_with_code(1)
+            .usage_error(format!("invalid mode: '{mode}'"));
+    }
+}
+
+#[test]
 #[cfg(not(target_os = "android"))]
 fn test_gnu_options() {
     let scene = TestScenario::new(util_name!());
