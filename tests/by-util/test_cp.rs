@@ -9829,23 +9829,12 @@ fn test_cp_source_in_unsearchable_dir() {
     assert!(!at.file_exists("dest"));
 }
 
-#[uutests::wasi_ignore(NoPermissionBits)]
 #[cfg(unix)]
-#[rstest]
-#[case::archive(&["-a", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
-#[case::preserve_recursive(&["-p", "-r", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
-#[case::preserve_ownership_first(&["-r", "--preserve=ownership", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
-#[case::preserve_ownership_after(&["-r", "--no-preserve=mode", "--preserve=ownership"], 0o022, 0o755, 0o644)]
-#[case::archive_link(&["-al", "--no-preserve=mode"], 0o022, 0o755, 0o640)]
-#[case::archive_umask_027(&["-a", "--no-preserve=mode"], 0o027, 0o750, 0o640)]
-#[case::archive_umask_002(&["-a", "--no-preserve=mode"], 0o002, 0o775, 0o664)]
-#[case::archive_umask_077(&["-a", "--no-preserve=mode"], 0o077, 0o700, 0o600)]
-#[case::recursive_only(&["-r", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
-fn test_cp_no_preserve_mode_with_ownership_restores_dir_mode(
-    #[case] args: &[&str],
-    #[case] umask: libc::mode_t,
-    #[case] expected_dir_mode: u32,
-    #[case] expected_file_mode: u32,
+fn assert_no_preserve_mode_dir_copy(
+    args: &[&str],
+    umask: libc::mode_t,
+    expected_dir_mode: u32,
+    expected_file_mode: u32,
 ) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir_all("tree/sub");
@@ -9871,6 +9860,34 @@ fn test_cp_no_preserve_mode_with_ownership_restores_dir_mode(
         at.metadata("copy/sub/f").permissions().mode() & 0o777,
         expected_file_mode
     );
+}
+
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[cfg(unix)]
+#[rstest]
+#[case::archive(&["-a", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
+#[case::preserve_recursive(&["-p", "-r", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
+#[case::preserve_ownership_first(&["-r", "--preserve=ownership", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
+#[case::preserve_ownership_after(&["-r", "--no-preserve=mode", "--preserve=ownership"], 0o022, 0o755, 0o644)]
+#[case::archive_umask_027(&["-a", "--no-preserve=mode"], 0o027, 0o750, 0o640)]
+#[case::archive_umask_002(&["-a", "--no-preserve=mode"], 0o002, 0o775, 0o664)]
+#[case::archive_umask_077(&["-a", "--no-preserve=mode"], 0o077, 0o700, 0o600)]
+#[case::recursive_only(&["-r", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
+fn test_cp_no_preserve_mode_with_ownership_restores_dir_mode(
+    #[case] args: &[&str],
+    #[case] umask: libc::mode_t,
+    #[case] expected_dir_mode: u32,
+    #[case] expected_file_mode: u32,
+) {
+    assert_no_preserve_mode_dir_copy(args, umask, expected_dir_mode, expected_file_mode);
+}
+
+// Android's app-private filesystem refuses hard links.
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_cp_no_preserve_mode_with_ownership_link_restores_dir_mode() {
+    assert_no_preserve_mode_dir_copy(&["-al", "--no-preserve=mode"], 0o022, 0o755, 0o640);
 }
 
 #[uutests::wasi_ignore(NoPermissionBits)]
