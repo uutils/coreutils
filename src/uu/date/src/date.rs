@@ -2016,6 +2016,11 @@ fn parse_relative_plus(input: &str, now: &ZonedDateTime) -> Option<ParsedDateTim
         let Some(number) = number.strip_prefix('+') else {
             continue;
         };
+        // Only a number right after the clock is its timezone offset; after a
+        // zone such as `EST`, `+7 days` is just a relative item.
+        if index == 0 || !is_clock_with_seconds(words[index - 1]) {
+            continue;
+        }
         if number.is_empty()
             || !number.chars().all(|c| c.is_ascii_digit())
             || !unit.chars().all(|c| c.is_ascii_alphabetic())
