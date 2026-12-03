@@ -3,9 +3,12 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore splitmix
+
 //! The parts of the `u64` and `u128` engines that only differ by the integer
-//! type: modular exponentiation, the Miller-Rabin round, Fermat's method,
-//! Pollard's rho and the GCD it needs.
+//! type: the list of factors, the table of small primes, modular inverses
+//! modulo a power of two, modular exponentiation, the Miller-Rabin round,
+//! Fermat's method, Pollard's rho and the GCD it needs.
 //!
 //! Each engine provides its own Montgomery arithmetic through
 //! [`MontgomeryArithmetic`]; the code here is generic over it and
@@ -15,6 +18,158 @@ use std::ops::{Shr, ShrAssign, SubAssign};
 
 use num_integer::{Integer, Roots};
 use num_traits::{ConstOne, ConstZero, PrimInt, WrappingMul, WrappingSub};
+
+/// The prime factorization of a number, sorted by increasing prime.
+///
+/// `N` is the largest number of distinct primes a value of the type can have,
+/// so that no allocation is needed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Factors<T, const N: usize> {
+    primes: [T; N],
+    exponents: [u8; N],
+    len: usize,
+}
+
+impl<T: Copy + Ord + Default, const N: usize> Factors<T, N> {
+    pub(crate) fn new() -> Self {
+        Self {
+            primes: [T::default(); N],
+            exponents: [0; N],
+            len: 0,
+        }
+    }
+
+    /// Record `exponent` more occurrences of `prime`, keeping the primes sorted.
+    pub(crate) fn push(&mut self, prime: T, exponent: u8) {
+        let mut at = self.len;
+        while at > 0 && self.primes[at - 1] > prime {
+            at -= 1;
+        }
+        if at > 0 && self.primes[at - 1] == prime {
+            self.exponents[at - 1] += exponent;
+            return;
+        }
+        self.primes.copy_within(at..self.len, at + 1);
+        self.exponents.copy_within(at..self.len, at + 1);
+        self.primes[at] = prime;
+        self.exponents[at] = exponent;
+        self.len += 1;
+    }
+
+    /// The `(prime, exponent)` pairs, by increasing prime.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (T, usize)> + '_ {
+        self.primes[..self.len]
+            .iter()
+            .zip(&self.exponents[..self.len])
+            .map(|(&prime, &exponent)| (prime, usize::from(exponent)))
+    }
+}
+
+/// Trial division covers the primes below this bound.
+const SMALL_PRIME_BOUND: usize = 1 << 12;
+
+/// Numbers below this bound with no factor in [`SMALL_PRIMES`] are prime.
+pub(crate) const PRIME_BELOW: u64 = (SMALL_PRIME_BOUND as u64) * (SMALL_PRIME_BOUND as u64);
+
+/// `sieve[i]` tells whether `i` is composite, for `i >= 2`.
+const fn composite_sieve() -> [bool; SMALL_PRIME_BOUND] {
+    let mut composite = [false; SMALL_PRIME_BOUND];
+    let mut i = 2;
+    while i * i < SMALL_PRIME_BOUND {
+        if !composite[i] {
+            let mut multiple = i * i;
+            while multiple < SMALL_PRIME_BOUND {
+                composite[multiple] = true;
+                multiple += i;
+            }
+        }
+        i += 1;
+    }
+    composite
+}
+
+const fn count_odd_primes() -> usize {
+    let composite = composite_sieve();
+    let mut count = 0;
+    let mut i = 3;
+    while i < SMALL_PRIME_BOUND {
+        if !composite[i] {
+            count += 1;
+        }
+        i += 2;
+    }
+    count
+}
+
+pub(crate) const SMALL_PRIME_COUNT: usize = count_odd_primes();
+
+/// The odd primes below [`SMALL_PRIME_BOUND`], in increasing order.
+pub(crate) const fn odd_small_primes() -> [u64; SMALL_PRIME_COUNT] {
+    let composite = composite_sieve();
+    let mut primes = [0; SMALL_PRIME_COUNT];
+    let mut len = 0;
+    let mut i = 3;
+    while i < SMALL_PRIME_BOUND {
+        if !composite[i] {
+            primes[len] = i as u64;
+            len += 1;
+        }
+        i += 2;
+    }
+    primes
+}
+
+/// The inverse of the odd number `n` modulo 2^128. Truncated to 64 bits, it
+/// is the inverse modulo 2^64.
+pub(crate) const fn inverse_mod_2_128(n: u128) -> u128 {
+    // `n * n = 1 (mod 8)`, so `n` is its own inverse on the low 3 bits. Each
+    // Newton step doubles the number of correct bits: 3, 6, ..., 192.
+    let mut inverse = n;
+    let mut step = 0;
+    while step < 6 {
+        inverse = inverse.wrapping_mul(2u128.wrapping_sub(n.wrapping_mul(inverse)));
+        step += 1;
+    }
+    inverse
+}
+
+/// The inverse of the odd number `n` modulo 2^64.
+pub(crate) const fn inverse_mod_2_64(n: u64) -> u64 {
+    inverse_mod_2_128(n as u128) as u64
+}
+
+/// An odd prime `p` together with what is needed to test divisibility by it
+/// with one multiplication: `n` is a multiple of `p` exactly when
+/// `n * inverse (mod 2^64) <= limit`, and that product is then `n / p`.
+#[derive(Clone, Copy)]
+pub(crate) struct SmallPrime {
+    pub(crate) prime: u64,
+    /// The inverse of `prime` modulo 2^64.
+    pub(crate) inverse: u64,
+    /// `u64::MAX / prime`
+    pub(crate) limit: u64,
+}
+
+/// The odd primes below [`SMALL_PRIME_BOUND`].
+pub(crate) static SMALL_PRIMES: [SmallPrime; SMALL_PRIME_COUNT] = {
+    let primes = odd_small_primes();
+    let mut table = [SmallPrime {
+        prime: 0,
+        inverse: 0,
+        limit: 0,
+    }; SMALL_PRIME_COUNT];
+    let mut i = 0;
+    while i < SMALL_PRIME_COUNT {
+        let prime = primes[i];
+        table[i] = SmallPrime {
+            prime,
+            inverse: inverse_mod_2_64(prime),
+            limit: u64::MAX / prime,
+        };
+        i += 1;
+    }
+    table
+};
 
 /// An unsigned integer type that an engine works on.
 pub(crate) trait Word:
@@ -226,9 +381,63 @@ pub(crate) fn gcd<W: Word>(mut a: W, mut b: W) -> W {
     }
 }
 
+/// Helpers shared by the tests of both engines.
+#[cfg(test)]
+pub(crate) mod test_util {
+    use super::Factors;
+    use std::fmt::{Debug, Display};
+
+    /// A small deterministic generator (splitmix64), so failures reproduce.
+    pub(crate) fn random_u64s(seed: u64) -> impl Iterator<Item = u64> {
+        let mut state = seed;
+        std::iter::repeat_with(move || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        })
+    }
+
+    pub(crate) fn pairs<T: Copy + Ord + Default, const N: usize>(
+        factors: &Factors<T, N>,
+    ) -> Vec<(T, usize)> {
+        factors.iter().collect()
+    }
+
+    /// Check the factors found for `n` against a reference factorization.
+    pub(crate) fn assert_factors_eq<T, const N: usize>(
+        n: T,
+        actual: &Factors<T, N>,
+        expected: impl IntoIterator<Item = (T, usize)>,
+    ) where
+        T: Copy + Ord + Default + Debug + Display,
+    {
+        let expected: Vec<(T, usize)> = expected.into_iter().collect();
+        assert_eq!(pairs(actual), expected, "factors of {n}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{fermat_divisor, gcd};
+    use super::{SMALL_PRIMES, fermat_divisor, gcd, inverse_mod_2_128};
+
+    #[test]
+    fn inverses_modulo_powers_of_two() {
+        for n in [
+            1_u128,
+            3,
+            4093,
+            u128::from(u64::MAX),
+            u128::MAX,
+            (1 << 127) + 1,
+        ] {
+            assert_eq!(n.wrapping_mul(inverse_mod_2_128(n)), 1, "{n}");
+        }
+        for small in &SMALL_PRIMES {
+            assert_eq!(small.prime.wrapping_mul(small.inverse), 1);
+        }
+    }
 
     #[test]
     fn fermat_finds_close_factors_only() {

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore REDC BPSW Baillie Selfridge Jacobi cofactor primorial funcs splitmix ilog modpow Mersenne
+// spell-checker:ignore REDC BPSW Baillie Selfridge Jacobi cofactor primorial funcs ilog modpow Mersenne
 
 //! Factorization of `u128` values, without heap allocation.
 //!
@@ -16,12 +16,28 @@
 //! primality is decided by the Baillie-PSW test instead. No composite number
 //! passing it is known.
 
-use crate::rho::MontgomeryArithmetic;
-use crate::u64_factor::{self, Factors, SMALL_PRIMES};
+use crate::rho::{
+    Factors, MontgomeryArithmetic, SMALL_PRIME_COUNT, SMALL_PRIMES, inverse_mod_2_128,
+    odd_small_primes,
+};
+use crate::u64_factor;
 
 /// A `u128` has at most 26 distinct prime factors: the product of the first
 /// 27 primes does not fit.
 pub(crate) type U128Factors = Factors<u128, 26>;
+
+/// The inverses modulo 2^128 of the primes of [`SMALL_PRIMES`], in the
+/// same order.
+static SMALL_INVERSES: [u128; SMALL_PRIME_COUNT] = {
+    let primes = odd_small_primes();
+    let mut inverses = [0; SMALL_PRIME_COUNT];
+    let mut i = 0;
+    while i < SMALL_PRIME_COUNT {
+        inverses[i] = inverse_mod_2_128(primes[i] as u128);
+        i += 1;
+    }
+    inverses
+};
 
 /// Factorize `n`. Zero and one have no prime factors.
 pub(crate) fn factorize(mut n: u128) -> U128Factors {
@@ -36,24 +52,20 @@ pub(crate) fn factorize(mut n: u128) -> U128Factors {
         n >>= twos;
     }
 
-    for small in &SMALL_PRIMES {
-        if u64::try_from(n).is_ok() {
-            // The `u64` code does the rest of the trial division faster.
-            break;
+    for (tried, (small, &inverse)) in SMALL_PRIMES.iter().zip(&SMALL_INVERSES).enumerate() {
+        if let Ok(n) = u64::try_from(n) {
+            // The `u64` code does the rest of the trial division faster,
+            // starting from the first prime not tried yet.
+            u64_factor::factorize_odd(n, tried, &mut factors);
+            return factors;
         }
-        // One more Newton step turns the inverse modulo 2^64 into the
-        // inverse modulo 2^128.
-        let prime = u128::from(small.prime);
-        let inverse = u128::from(small.inverse);
-        let inverse = inverse.wrapping_mul(2u128.wrapping_sub(prime.wrapping_mul(inverse)));
-
         let mut exponent = 0;
         while let Some(quotient) = exact_quotient(n, small.prime, inverse) {
             n = quotient;
             exponent += 1;
         }
         if exponent > 0 {
-            factors.push(prime, exponent);
+            factors.push(u128::from(small.prime), exponent);
         }
     }
 
@@ -74,16 +86,14 @@ fn exact_quotient(n: u128, prime: u64, inverse: u128) -> Option<u128> {
     (high >> 64 == 0).then_some(quotient)
 }
 
-/// Factorize an odd `n`, or 1.
+/// Factorize an odd `n` with no factor in [`SMALL_PRIMES`], or 1.
 ///
 /// The recursion is shallow: it only goes on while `n` does not fit in a
 /// `u64`, and each level splits `n` in two.
 fn factorize_cofactor(n: u128, factors: &mut U128Factors) {
     if let Ok(n) = u64::try_from(n) {
-        for (prime, exponent) in u64_factor::factorize(n).iter() {
-            // An exponent is at most 63 here.
-            factors.push(u128::from(prime), exponent as u8);
-        }
+        // Every small prime has been tried already.
+        u64_factor::factorize_odd(n, SMALL_PRIMES.len(), factors);
         return;
     }
 
@@ -133,12 +143,7 @@ impl Montgomery {
     fn new(n: u128) -> Self {
         debug_assert!(n % 2 == 1 && n > 1);
 
-        // Newton steps double the number of correct bits: 3, 6, ..., 192.
-        let mut n_inverse = n;
-        for _ in 0..6 {
-            n_inverse = n_inverse.wrapping_mul(2u128.wrapping_sub(n.wrapping_mul(n_inverse)));
-        }
-
+        let n_inverse = inverse_mod_2_128(n);
         let one = n.wrapping_neg() % n;
         let mut modulus = Self {
             n,
@@ -224,9 +229,12 @@ impl Montgomery {
     /// sequences of `P` and `Q` modulo `n`.
     fn is_strong_lucas_probable_prime(&self) -> bool {
         let n = self.n;
-        // A square has no `D` with Jacobi symbol -1. `n + 1` must not wrap.
+        // `n + 1` does not wrap: `n` has no small factor, and 3 divides
+        // `u128::MAX`.
+        debug_assert!(n != u128::MAX);
+        // A square has no `D` with Jacobi symbol -1.
         let root = n.isqrt();
-        if root * root == n || n == u128::MAX {
+        if root * root == n {
             return false;
         }
 
@@ -337,27 +345,20 @@ fn jacobi(mut a: u128, mut n: u128) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Montgomery, U128Factors, factorize, jacobi, mul_wide};
+    use super::{Montgomery, factorize, jacobi, mul_wide};
     use crate::rho::MontgomeryArithmetic;
+    use crate::rho::test_util::{assert_factors_eq, pairs, random_u64s};
     use num_bigint::BigUint;
     use num_prime::nt_funcs::{factorize128, is_prime};
     use num_prime::{Primality, PrimalityTestConfig};
 
-    fn pairs(factors: &U128Factors) -> Vec<(u128, usize)> {
-        factors.iter().collect()
-    }
-
-    /// A small deterministic generator (splitmix64), so failures reproduce.
+    /// Random `u128` values, each made of two draws of [`random_u64s`].
     fn random_numbers(seed: u64) -> impl Iterator<Item = u128> {
-        let mut state = seed;
-        let mut next = move || {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        };
-        std::iter::repeat_with(move || (u128::from(next()) << 64) | u128::from(next()))
+        let mut halves = random_u64s(seed);
+        std::iter::repeat_with(move || {
+            let high = halves.next().unwrap();
+            (u128::from(high) << 64) | u128::from(halves.next().unwrap())
+        })
     }
 
     fn reference_is_prime(n: u128) -> bool {
@@ -370,8 +371,7 @@ mod tests {
     }
 
     fn assert_matches_reference(n: u128) {
-        let expected: Vec<(u128, usize)> = factorize128(n).into_iter().collect();
-        assert_eq!(pairs(&factorize(n)), expected, "factors of {n}");
+        assert_factors_eq(n, &factorize(n), factorize128(n));
     }
 
     fn assert_factors_multiply_back(n: u128) {
@@ -573,6 +573,10 @@ mod tests {
         let above = (1 << 64) + 13;
         assert_eq!(pairs(&factorize(below * below)), [(below, 2)]);
         assert_eq!(pairs(&factorize(above * below)), [(below, 1), (above, 1)]);
+        // Two primes on either side of 2^64, which Fermat's method finds at
+        // once and Pollard's rho only after a long time.
+        let (below, above) = ((1 << 64) - 2253, (1 << 64) + 2253);
+        assert_eq!(pairs(&factorize(below * above)), [(below, 1), (above, 1)]);
         assert_eq!(pairs(&factorize(4099_u128.pow(10))), [(4099, 10)]);
         assert_eq!(pairs(&factorize(1_000_003_u128.pow(6))), [(1_000_003, 6)]);
         let p = next_prime(1 << 40);
