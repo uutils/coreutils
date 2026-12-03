@@ -3193,8 +3193,6 @@ fn test_mv_prompt_unwriteable_file_when_using_tty() {
         .arg("target")
         .terminal_sim_stdio(TerminalSimulation {
             stdin: true,
-            stdout: false,
-            stderr: false,
             ..Default::default()
         })
         .pipe_in("n\n")
@@ -3218,8 +3216,6 @@ fn test_mv_force_no_prompt_unwriteable_file() {
         .arg("target_f")
         .terminal_sim_stdio(TerminalSimulation {
             stdin: true,
-            stdout: false,
-            stderr: false,
             ..Default::default()
         })
         .succeeds()
