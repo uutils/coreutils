@@ -992,27 +992,15 @@ fn test_merge_input_form_feeds_without_headers() {
 
 #[test]
 fn test_form_feed_newlines() {
-    // Here we define the expected output.
-    //
-    // Each page should have the same number of blank lines before the
-    // form-feed character.
-    let whitespace = " ".repeat(50);
-    let datetime_pattern = r"\d\d\d\d-\d\d-\d\d \d\d:\d\d";
-    let page1 = format!("\n\n{datetime_pattern}{whitespace}Page 1\n\n\n\n\x0c");
-    let page2 = format!("\n\n{datetime_pattern}{whitespace}Page 2\n\n\n\n\x0c");
-    let pattern = format!("{page1}{page2}");
-    let regex = Regex::new(&pattern).unwrap();
-
-    // Command line: `printf "\f\f" | pr -f`.
-    //
-    // Escape code `\x0c` in a Rust string literal is the ASCII escape
-    // code `\f` for the "form feed" character (which appears like
-    // `^L` in the terminal).
+    // An empty page has a blank body line, even with numbering and indentation.
     new_ucmd!()
-        .arg("-f")
+        .args(&["-f", "-n", "-o3", "-W8", "-D", "date", "-h", "title"])
         .pipe_in("\x0c\x0c")
         .succeeds()
-        .stdout_matches(&regex);
+        .stdout_only(concat!(
+            "   \n\n   date title Page 1\n\n\n\n\x0c",
+            "   \n\n   date title Page 2\n\n\n\n\x0c",
+        ));
 }
 
 #[test]
@@ -1083,6 +1071,54 @@ fn test_line_numbers_continue_after_form_feed() {
         .pipe_in("a\n\x0cb\nc\n")
         .succeeds()
         .stdout_is("1:a\n2:b\n3:c\n");
+}
+
+#[test]
+fn test_empty_pages_do_not_consume_line_numbers() {
+    new_ucmd!()
+        .args(&["-T", "-n:1"])
+        .pipe_in("\x0c\x0c\nfirst\n\nsecond\n")
+        .succeeds()
+        .stdout_only("1:first\n2:\n3:second\n");
+}
+
+#[rstest]
+#[case::one_form_feed(2, "\x0c")]
+#[case::two_form_feeds(3, "\x0c\x0c")]
+fn test_form_feed_after_full_page(#[case] page: usize, #[case] form_feeds: &str) {
+    // A 12-line page leaves room for two lines between the header and trailer.
+    new_ucmd!()
+        .args(&["-l12", "-F", "-n:1", "-Ddate", "-htitle", "-W8"])
+        .arg(format!("+{page}:{page}"))
+        .pipe_in(format!("a\nb\n{form_feeds}\nc\n"))
+        .succeeds()
+        .stdout_only(format!("\n\ndate title Page {page}\n\n\n3:c\n\x0c"));
+}
+
+#[rstest]
+#[case::one_input("1\n2\n3\n")]
+#[case::both_inputs("1\n2\n\x0c\n3\n")]
+fn test_merge_form_feed_after_full_page(#[case] second_input: &str) {
+    let (at, mut cmd) = at_and_ucmd!();
+    // Both files fill the page. Their next rows should still line up.
+    at.write("one", "A\nB\n\x0cC\n");
+    at.write("two", second_input);
+    cmd.args(&["-mF", "-l12", "-DX", "-hH", "-W3", "-S:", "one", "two"])
+        .succeeds()
+        .stdout_only(concat!(
+            "\n\nX H Page 1\n\n\nA:1\nB:2\n\x0c",
+            "\n\nX H Page 2\n\n\nC:3\n\x0c",
+        ));
+}
+
+#[test]
+fn test_merge_files_containing_only_a_form_feed() {
+    let (at, mut cmd) = at_and_ucmd!();
+    at.write("one", "\x0c");
+    at.write("two", "\x0c");
+    cmd.args(&["-mF", "-DX", "-hH", "-W2", "--separator=", "one", "two"])
+        .succeeds()
+        .stdout_only("\n\nX H Page 1\n\n\n\n\x0c");
 }
 
 #[test]
