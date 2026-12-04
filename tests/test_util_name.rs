@@ -378,7 +378,12 @@ fn test_utility_alias_symlink_chain(
     at.mkdir("bin");
     if real_binary_target {
         if std::fs::hard_link(&scene.bin_path, at.plus("bin/echo")).is_err() {
-            std::fs::copy(&scene.bin_path, at.plus("bin/echo")).unwrap();
+            // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
+            scene
+                .cmd("cp")
+                .arg(&scene.bin_path)
+                .arg(at.plus("bin/echo"))
+                .succeeds();
         }
     } else {
         symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
