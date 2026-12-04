@@ -32,7 +32,7 @@ use std::ffi::OsString;
 use std::fs::Metadata;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::unix::{
@@ -52,7 +52,7 @@ use num_integer::Integer;
 use uucore::display::Quotable;
 #[cfg(unix)]
 use uucore::error::USimpleError;
-use uucore::error::{FromIo, UResult, set_exit_code};
+use uucore::error::{FromIo, UResult, set_exit_code, strip_errno};
 use uucore::show_if_err;
 use uucore::{format_usage, show_error};
 
@@ -363,6 +363,9 @@ struct Input<'a> {
     /// The source from which bytes will be read.
     src: Source,
 
+    /// Saved until any records read before the error have been written.
+    read_error: Option<io::Error>,
+
     /// Configuration settings for how to read the data.
     settings: &'a Settings,
 }
@@ -398,10 +401,29 @@ impl<'a> Input<'a> {
             ));
         }
 
+        #[cfg(unix)]
+        if settings.iflags.nonblock {
+            use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+
+            let stdin = io::stdin();
+            fcntl_getfl(&stdin)
+                .and_then(|flags| fcntl_setfl(&stdin, flags | OFlags::NONBLOCK))
+                .map_err(|err| {
+                    USimpleError::new(
+                        1,
+                        translate!("dd-error-setting-stdin-flags", "error" => strip_errno(&err.into())),
+                    )
+                })?;
+        }
+
         if settings.skip > 0 {
             src.skip(settings.skip, settings.ibs)?;
         }
-        Ok(Self { src, settings })
+        Ok(Self {
+            src,
+            settings,
+            read_error: None,
+        })
     }
 
     /// Instantiate this struct with the named file as a source.
@@ -410,8 +432,8 @@ impl<'a> Input<'a> {
             let mut opts = OpenOptions::new();
             opts.read(true);
 
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            if let Some(libc_flags) = make_linux_iflags(&settings.iflags) {
+            #[cfg(unix)]
+            if let Some(libc_flags) = make_unix_iflags(&settings.iflags) {
                 opts.custom_flags(libc_flags);
             }
 
@@ -424,7 +446,11 @@ impl<'a> Input<'a> {
         if settings.skip > 0 {
             src.skip(settings.skip, settings.ibs)?;
         }
-        Ok(Self { src, settings })
+        Ok(Self {
+            src,
+            settings,
+            read_error: None,
+        })
     }
 
     /// Instantiate this struct with the named pipe as a source.
@@ -432,72 +458,80 @@ impl<'a> Input<'a> {
     fn new_fifo(filename: &Path, settings: &'a Settings) -> UResult<Self> {
         let mut opts = OpenOptions::new();
         opts.read(true);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        opts.custom_flags(make_linux_iflags(&settings.iflags).unwrap_or(0));
+        opts.custom_flags(make_unix_iflags(&settings.iflags).unwrap_or(0));
         let mut src = Source::Fifo(opts.open(filename)?);
         if settings.skip > 0 {
             src.skip(settings.skip, settings.ibs)?;
         }
-        Ok(Self { src, settings })
+        Ok(Self {
+            src,
+            settings,
+            read_error: None,
+        })
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn make_linux_iflags(iflags: &IFlags) -> Option<core::ffi::c_int> {
+#[cfg(unix)]
+fn make_unix_iflags(iflags: &IFlags) -> Option<core::ffi::c_int> {
     let mut flag = 0;
 
-    if iflags.direct {
-        flag |= libc::O_DIRECT;
-    }
-    if iflags.directory {
-        flag |= libc::O_DIRECTORY;
-    }
-    if iflags.dsync {
-        flag |= libc::O_DSYNC;
-    }
-    if iflags.noatime {
-        flag |= libc::O_NOATIME;
-    }
-    if iflags.noctty {
-        flag |= libc::O_NOCTTY;
-    }
-    if iflags.nofollow {
-        flag |= libc::O_NOFOLLOW;
-    }
     if iflags.nonblock {
         flag |= libc::O_NONBLOCK;
     }
-    if iflags.sync {
-        flag |= libc::O_SYNC;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        if iflags.direct {
+            flag |= libc::O_DIRECT;
+        }
+        if iflags.directory {
+            flag |= libc::O_DIRECTORY;
+        }
+        if iflags.dsync {
+            flag |= libc::O_DSYNC;
+        }
+        if iflags.noatime {
+            flag |= libc::O_NOATIME;
+        }
+        if iflags.noctty {
+            flag |= libc::O_NOCTTY;
+        }
+        if iflags.nofollow {
+            flag |= libc::O_NOFOLLOW;
+        }
+        if iflags.sync {
+            flag |= libc::O_SYNC;
+        }
     }
 
     if flag == 0 { None } else { Some(flag) }
 }
 
-impl Read for Input<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+impl Input<'_> {
+    /// A failed read ends the fill like EOF, leaving earlier records ready to write.
+    fn read_record(&mut self, buf: &mut [u8]) -> usize {
         let mut base_idx = 0;
         let target_len = buf.len();
         loop {
             match self.src.read(&mut buf[base_idx..]) {
-                Ok(0) => return Ok(base_idx),
+                Ok(0) => return base_idx,
                 Ok(rlen) if self.settings.iflags.fullblock => {
                     base_idx += rlen;
 
                     if base_idx >= target_len {
-                        return Ok(target_len);
+                        return target_len;
                     }
                 }
-                Ok(len) => return Ok(len),
+                Ok(len) => return len,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
-                Err(_) if self.settings.iconv.noerror => return Ok(base_idx),
-                Err(e) => return Err(e),
+                Err(_) if self.settings.iconv.noerror => return base_idx,
+                Err(e) => {
+                    self.read_error = Some(e);
+                    return 0;
+                }
             }
         }
     }
-}
 
-impl Input<'_> {
     /// Discard the system file cache for the given portion of the input.
     ///
     /// `offset` and `len` specify a contiguous portion of the input.
@@ -513,13 +547,13 @@ impl Input<'_> {
     /// The start of each ibs-sized read follows the previous one; a short
     /// read ends the fill, so the bytes received so far form one partial
     /// record for the copy loop (as in GNU dd).
-    fn fill_consecutive(&mut self, buf: &mut [u8]) -> io::Result<ReadStat> {
+    fn fill_consecutive(&mut self, buf: &mut [u8]) -> ReadStat {
         let mut reads_complete = 0;
         let mut reads_partial = 0;
         let mut bytes_total = 0;
 
         for chunk in buf.chunks_mut(self.settings.ibs) {
-            match self.read(chunk)? {
+            match self.read_record(chunk) {
                 rlen if rlen == self.settings.ibs => {
                     bytes_total += rlen;
                     reads_complete += 1;
@@ -538,20 +572,20 @@ impl Input<'_> {
                 _ => break,
             }
         }
-        Ok(ReadStat {
+        ReadStat {
             reads_complete,
             reads_partial,
             // Records are not truncated when filling.
             records_truncated: 0,
             bytes_total: bytes_total.try_into().unwrap(),
-        })
+        }
     }
 
     /// Fills a given buffer.
     /// Reads in increments of 'self.ibs'.
     /// The start of each ibs-sized read is aligned to multiples of ibs; remaining space is filled with the 'pad' byte.
     /// Returns the read statistics and the total filled length (reads + padding).
-    fn fill_blocks(&mut self, buf: &mut [u8], pad: u8) -> io::Result<(ReadStat, usize)> {
+    fn fill_blocks(&mut self, buf: &mut [u8], pad: u8) -> (ReadStat, usize) {
         let mut reads_complete = 0;
         let mut reads_partial = 0;
         let mut base_idx = 0;
@@ -561,7 +595,7 @@ impl Input<'_> {
             let next_blk = cmp::min(base_idx + self.settings.ibs, buf.len());
             let target_len = next_blk - base_idx;
 
-            match self.read(&mut buf[base_idx..next_blk])? {
+            match self.read_record(&mut buf[base_idx..next_blk]) {
                 0 => break,
                 rlen if rlen < target_len => {
                     bytes_total += rlen;
@@ -577,7 +611,7 @@ impl Input<'_> {
             base_idx += self.settings.ibs;
         }
 
-        Ok((
+        (
             ReadStat {
                 reads_complete,
                 reads_partial,
@@ -585,7 +619,7 @@ impl Input<'_> {
                 bytes_total: bytes_total.try_into().unwrap(),
             },
             base_idx,
-        ))
+        )
     }
 }
 
@@ -1136,8 +1170,8 @@ fn flush_caches_full_length(i: &Input, o: &Output) {
 ///
 /// # Errors
 ///
-/// If there is a problem reading from the input or writing to
-/// this output.
+/// If setting up the copy or writing to the output fails. Read errors are
+/// reported before the final statistics and set a failing exit code.
 fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
     // The read and write statistics.
     //
@@ -1258,19 +1292,15 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
     // each iteration and cumulative statistics are reported to
     // the progress reporting thread.
     // A failure ends the loop, so the statistics gathered so far still get reported.
-    let mut copy_error = None;
-    while below_count_limit(i.settings.count, &rstat) {
+    let mut write_error = None;
+    while i.read_error.is_none() && below_count_limit(i.settings.count, &rstat) {
         // Read a block from the input then write the block to the output.
         //
         // As an optimization, make an educated guess about the
         // best buffer size for reading based on the number of
         // blocks already read and the number of blocks remaining.
         let loop_bsize = calc_loop_bsize(i.settings.count, &rstat, i.settings.ibs, bsize);
-        let Ok((rstat_update, data)) =
-            read_helper(&mut i, &mut buf, loop_bsize).map_err(|e| copy_error = Some(e))
-        else {
-            break;
-        };
+        let (rstat_update, data) = read_helper(&mut i, &mut buf, loop_bsize);
         if rstat_update.is_empty() {
             // Dropping the cache is best-effort: a failure (a pipe cannot
             // drop its cache at all) must not fail or diagnose a copy that
@@ -1287,7 +1317,7 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
             None => o.write_blocks(data),
             Some(c) => write_converted(c, data, &mut conv_rstat, &mut conv_wstat, &mut o),
         };
-        let Ok(wstat_update) = written.map_err(|e| copy_error = Some(e)) else {
+        let Ok(wstat_update) = written.map_err(|e| write_error = Some(e)) else {
             break;
         };
 
@@ -1337,17 +1367,29 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
         prog_tx.send(prog_update).unwrap_or(());
     }
 
+    if let Some(e) = i.read_error {
+        let input = i.settings.infile.as_ref().map_or_else(
+            || translate!("dd-standard-input"),
+            |name| name.quote().to_string(),
+        );
+        show_error!(
+            "{}",
+            translate!("dd-error-reading", "file" => input, "error" => strip_errno(&e))
+        );
+        set_exit_code(1);
+    }
+
     wstat += conv_wstat;
     // The input may end in the middle of a `conv=block` record.
-    if copy_error.is_none()
+    if write_error.is_none()
         && let Some(c) = &mut converter
         && let Err(e) = c.finish(&mut write_to(&mut o, &mut wstat))
     {
-        copy_error = Some(e);
+        write_error = Some(e);
     }
 
     rstat.records_truncated = conv_rstat.records_truncated;
-    if let Some(e) = copy_error {
+    if let Some(e) = write_error {
         // Flushing and syncing are pointless now, but the caller still wants the statistics.
         let prog_update = ProgUpdate::new(rstat, wstat, start.elapsed(), ProgUpdateType::Final);
         prog_tx.send(prog_update).unwrap_or(());
@@ -1471,7 +1513,7 @@ fn read_helper<'a>(
     i: &mut Input,
     read_buf: &'a mut AlignedBuf,
     bsize: usize,
-) -> io::Result<(ReadStat, &'a [u8])> {
+) -> (ReadStat, &'a [u8]) {
     fn perform_swab(buf: &mut [u8]) {
         for base in (1..buf.len()).step_by(2) {
             buf.swap(base, base - 1);
@@ -1481,9 +1523,9 @@ fn read_helper<'a>(
     let (rstat, data_len) = {
         let scratch = &mut read_buf.as_mut_bytes()[..bsize];
         let (rstat, data_len) = if let Some(ch) = i.settings.iconv.sync {
-            i.fill_blocks(scratch, ch)?
+            i.fill_blocks(scratch, ch)
         } else {
-            let s = i.fill_consecutive(scratch)?;
+            let s = i.fill_consecutive(scratch);
             let n = s.bytes_total as usize;
             (s, n)
         };
@@ -1494,10 +1536,10 @@ fn read_helper<'a>(
     };
 
     if rstat.is_empty() {
-        return Ok((rstat, &[]));
+        return (rstat, &[]);
     }
 
-    Ok((rstat, &read_buf.as_bytes()[..data_len]))
+    (rstat, &read_buf.as_bytes()[..data_len])
 }
 
 // Calculate a 'good' internal buffer size.
@@ -1682,6 +1724,7 @@ mod tests {
         let src = Source::File(file.try_clone().unwrap());
         let i = Input {
             src,
+            read_error: None,
             settings: &settings,
         };
         let o = Output {

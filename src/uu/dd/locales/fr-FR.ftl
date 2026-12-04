@@ -81,6 +81,8 @@ dd-standard-output = 'sortie standard'
 
 # Error messages
 dd-error-failed-to-open = échec de l'ouverture de { $path }
+dd-error-setting-stdin-flags = définition des indicateurs pour { dd-standard-input } : { $error }
+dd-error-reading = erreur de lecture de { $file } : { $error }
 dd-error-write-error = erreur d'écriture
 dd-error-failed-to-seek = échec de la recherche dans le fichier de sortie
 dd-error-failed-to-truncate = échec de la troncature à { $size } octets du fichier de sortie { $file }
