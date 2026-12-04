@@ -2905,6 +2905,36 @@ fn test_date_strftime_o_modifier() {
 }
 
 #[test]
+fn test_date_strftime_timezone_offset_seconds_and_minutes() {
+    // The seconds of an offset are dropped in `%z` and `%:z`, and `-` strips
+    // `%z` as one number (-0020 becomes -20)
+    let format = "+%z %:z %::z %:::z %-z %-:z %_z";
+    for (tz, expected) in [
+        (
+            "LMT0:44:30",
+            "-0044 -00:44 -00:44:30 -00:44:30 -44 -0:44   -44\n",
+        ),
+        (
+            "LMT-4:56:02",
+            "+0456 +04:56 +04:56:02 +04:56:02 +456 +4:56  +456\n",
+        ),
+        (
+            "AMT-0:20",
+            "+0020 +00:20 +00:20:00 +00:20 +20 +0:20   +20\n",
+        ),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .env("TZ", tz)
+            .arg("-d")
+            .arg("2024-06-15")
+            .arg(format)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
 fn test_date_bare_timezone_abbreviation() {
     // GNU and uutils accept bare UT/GMT abbreviations as UTC.
     for input in ["ut", "UT", "gmt", "GMT"] {
