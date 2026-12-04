@@ -2212,3 +2212,21 @@ fn test_repeated_field_is_an_error() {
         .fails_with_code(1)
         .stderr_only("numfmt: multiple field specifications\n");
 }
+
+#[rstest]
+#[case::leading_zero(&["01K"], "rejecting suffix in input: '01K' (consider using --from)")]
+#[case::trailing_zero(&["1.50K"], "rejecting suffix in input: '1.50K' (consider using --from)")]
+#[case::leading_dot(&[".5K"], "rejecting suffix in input: '.5K' (consider using --from)")]
+#[case::from_unit(&["--from-unit=512", "1K"], "rejecting suffix in input: '1K' (consider using --from)")]
+#[case::from_unit_negative(&["--from-unit=3", "--", "-0.5K"], "rejecting suffix in input: '-0.5K' (consider using --from)")]
+#[case::unit_separator(&["--unit-separator=:", "--from-unit=2", "1:K"], "rejecting suffix in input: '1:K' (consider using --from)")]
+#[case::with_i(&["1.0Ki"], "rejecting suffix in input: '1.0Ki' (consider using --from)")]
+#[case::unit_separator_no_separator(&["--unit-separator=:", "01K"], "rejecting suffix in input: '01K' (consider using --from)")]
+#[case::missing_i(&["--from=iec-i", "1.50K"], "missing 'i' suffix in input: '1.50K' (e.g Ki/Mi/Gi)")]
+#[case::missing_i_from_unit(&["--from=iec-i", "--from-unit=2", "1K"], "missing 'i' suffix in input: '1K' (e.g Ki/Mi/Gi)")]
+fn test_suffix_error_shows_input_as_given(#[case] args: &[&str], #[case] message: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(2)
+        .stderr_only(format!("numfmt: {message}\n"));
+}
