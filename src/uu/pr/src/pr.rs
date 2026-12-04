@@ -1443,7 +1443,7 @@ fn write_page(
             writer.write_all(line_separator)?;
         }
     }
-    if options.display_header_and_trailer || options.form_feed_used {
+    if options.display_header_and_trailer {
         writer.write_all(page_separator)?;
     }
     writer.flush()?;
