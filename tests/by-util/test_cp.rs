@@ -9203,6 +9203,33 @@ fn test_cp_to_existing_file_permissions() {
     assert_eq!(dst_mode, new_dst_mode);
 }
 
+/// A destination that refuses an xattr must name that attribute and the
+/// destination. /dev/null takes the file bytes and rejects the attribute.
+#[test]
+#[cfg(target_os = "macos")]
+fn test_cp_xattr_error_names_the_attribute_and_dest() {
+    use rustc_hash::FxHashMap;
+    use std::ffi::OsString;
+    use uucore::fsxattr::apply_xattrs;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let attrs = FxHashMap::from_iter([(OsString::from("user.color"), b"blue".to_vec())]);
+    at.write("notes", "hi");
+    if apply_xattrs(at.plus("notes"), attrs).is_err() {
+        println!("test skipped: cannot set a user xattr");
+        return;
+    }
+
+    // /dev/null accepts the bytes and refuses every attribute, including
+    // user.color. macOS also attaches its own attribute; both are named.
+    scene
+        .ucmd()
+        .args(&["--preserve=xattr", "notes", "/dev/null"])
+        .fails()
+        .stderr_contains("setting attribute 'user.color' for '/dev/null'");
+}
+
 /// Test xattr ENOTSUP handling: -a/--preserve=all silent, --preserve=xattr errors
 #[test]
 #[cfg(target_os = "linux")]
@@ -9307,7 +9334,7 @@ fn test_cp_xattr_failure_keeps_dest_contents() {
         .arg(&source)
         .arg(&out)
         .fails()
-        .stderr_contains("setting attributes");
+        .stderr_contains("setting attribute '");
     assert_eq!(std_fs::read_to_string(&out).unwrap(), "kept content");
 
     // A read-only source propagates its mode to the destination; the failure
@@ -9320,7 +9347,7 @@ fn test_cp_xattr_failure_keeps_dest_contents() {
         .arg(&source)
         .arg(&out_ro)
         .fails()
-        .stderr_contains("setting attributes");
+        .stderr_contains("setting attribute '");
     assert_eq!(std_fs::read_to_string(&out_ro).unwrap(), "kept content");
     assert_eq!(
         std_fs::metadata(&out_ro).unwrap().mode() & 0o777,
@@ -9390,7 +9417,8 @@ fn test_cp_preserve_xattr_failure_keeps_the_rest() {
             .arg(src)
             .arg(dest)
             .fails_with_code(1)
-            .stderr_contains(format!("cp: setting attributes for '{dest}"));
+            .stderr_contains("setting attribute '")
+            .stderr_contains(format!("for '{dest}'"));
 
         let copied = retrieve_xattrs(at.plus(dest)).unwrap();
         for name in ["user.a_kept", "user.c_kept", "user.e_kept"] {
