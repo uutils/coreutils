@@ -377,8 +377,11 @@ pub(crate) fn copy_directory(
         return Err(translate!("cp-error-omitting-directory", "dir" => root.quote()).into());
     }
 
-    // check if root is a prefix of target
-    if path_has_prefix(target, root)? {
+    if path_has_prefix(target, root)?
+        && !(options.one_file_system
+            && !options.parents
+            && is_on_different_file_system(target, root))
+    {
         let dest_name = root.file_name().unwrap_or(root.as_os_str());
         return Err(translate!("cp-error-cannot-copy-directory-into-itself", "source" => root.quote(), "dest" => target.join(dest_name).quote())
         .into());
@@ -629,6 +632,26 @@ pub fn path_has_prefix(p1: &Path, p2: &Path) -> io::Result<bool> {
     let pathbuf2 = canonicalize(p2, MissingHandling::Normal, ResolveMode::Logical)?;
 
     Ok(pathbuf1.starts_with(pathbuf2))
+}
+
+fn is_on_different_file_system(target: &Path, root: &Path) -> bool {
+    let Ok(source) = FileInformation::from_path(root, true) else {
+        return false;
+    };
+    // A new destination will be on the filesystem of its closest existing ancestor.
+    for ancestor in target.ancestors() {
+        let ancestor = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        match FileInformation::from_path(ancestor, true) {
+            Ok(dest) => return dest.dev() != source.dev(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Builds a directory at the specified path with the given options.
