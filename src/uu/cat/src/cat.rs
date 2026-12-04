@@ -420,6 +420,13 @@ where
     };
     let mut error_messages: Vec<String> = Vec::new();
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if options.can_print_fast() {
+        // All operands share stdout. Try to resize it once.
+        let _ =
+            rustix::pipe::fcntl_setpipe_size(io::stdout(), uucore::pipes::MAX_ROOTLESS_PIPE_SIZE);
+    }
+
     for path in files {
         if let Err(err) = cat_path(path, options, &mut state) {
             if let CatError::Write(ref io_err) = err {
@@ -497,7 +504,7 @@ fn print_fast<R: FdReadable>(handle: &mut InputHandle<R>) -> CatResult<()> {
     let mut stdout = stdout;
     // Try to use the splice() system call for faster writing. If it works, we're done.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if uucore::pipes::splice_unbounded_auto(&handle.reader, &mut stdout)?.is_ok() {
+    if uucore::pipes::splice_unbounded_broker(&handle.reader, &mut stdout)?.is_ok() {
         return Ok(());
     }
 
