@@ -1308,10 +1308,8 @@ fn get_pages(
             continue;
         }
 
-        // A form feed on its own ends a page without adding a numbered
-        // blank line in headerless output.
-        let blank_body = options.display_header_and_trailer && (i == 0 || buf[i - 1] == FF);
-        if !form_feed || !content.is_empty() || blank_body {
+        // A form feed alone ends a page without consuming a line number.
+        if !form_feed || !content.is_empty() {
             // TODO Count lines on skipped pages without storing their contents.
             let mut line = FileLine::from_buf(file_id, page_num, line_num, content, options)?;
             line.unterminated = form_feed;
@@ -1322,9 +1320,8 @@ fn get_pages(
             if page.len() < lines_needed_per_page {
                 continue;
             }
-            if !options.display_header_and_trailer {
-                next_column = 0;
-            }
+            // A form feed after the last newline belongs to the full page.
+            next_column = 0;
         } else if options.keep_input_form_feeds {
             if let Some(last) = page.last_mut() {
                 last.followed_by_form_feed = true;
@@ -1402,6 +1399,7 @@ fn get_file_line_groups(
 ) -> Result<Vec<(usize, Vec<FileLine>)>, PrError> {
     let num_files = paths.len();
     let mut all_lines = vec![];
+    let mut empty_first_column = false;
     for (file_id, path) in paths.iter().enumerate() {
         // Read the entire contents of the file into a buffer.
         //
@@ -1411,14 +1409,58 @@ fn get_file_line_groups(
         // Split the text into pages and collect each line for
         // subsequent grouping.
         let (pages, _) = get_pages(options, file_id, &buf)?;
-        for (_, mut page) in pages {
+        for (page_number, mut page) in pages {
+            // Keep the page when flattening the files, without numbering it.
+            if page.is_empty() && options.display_header_and_trailer {
+                empty_first_column |= file_id == 0;
+                all_lines.push(FileLine {
+                    file_id,
+                    page_number,
+                    ..FileLine::default()
+                });
+            }
             all_lines.append(&mut page);
         }
     }
     // Sort each line by group number and then by line number.
     all_lines.sort_by_key(|l| (group_key(num_files, l), l.line_number));
 
-    Ok(group_lines(num_files, all_lines))
+    let mut groups = group_lines(num_files, all_lines);
+    if empty_first_column && options.number.is_some() {
+        number_empty_columns(&mut groups);
+    }
+    Ok(groups)
+}
+
+/// Only the first column prints numbers. If a form feed left it empty,
+/// count the rows supplied by the other files, but not an entirely empty page.
+fn number_empty_columns(groups: &mut [(usize, Vec<FileLine>)]) {
+    let mut next_number = None;
+    for page in groups.chunk_by_mut(|a, b| a.1[0].page_number == b.1[0].page_number) {
+        let [(_, first), rest @ ..] = page else {
+            continue;
+        };
+        if first[0].file_id != 0 {
+            continue;
+        }
+        if let Some(number) = first[0].line_number {
+            next_number.get_or_insert(number);
+        } else {
+            let Some((_, column)) = rest
+                .iter()
+                .filter(|(_, lines)| lines[0].line_number.is_some())
+                .max_by_key(|(_, lines)| lines.len())
+            else {
+                continue;
+            };
+            first.resize(column.len(), first[0].clone());
+            next_number = next_number.or(column[0].line_number);
+        }
+        for line in first {
+            line.line_number = next_number;
+            next_number = next_number.map(|n| n + 1);
+        }
+    }
 }
 
 fn mpr(paths: &[&OsStr], options: &OutputOptions) -> Result<i32, PrError> {
@@ -1441,7 +1483,10 @@ fn mpr(paths: &[&OsStr], options: &OutputOptions) -> Result<i32, PrError> {
                 lines = Vec::new();
                 page_counter = new_page_number;
             }
-            lines.push(file_line);
+            // A marker keeps the page in the merge, but contributes no rows.
+            if !options.display_header_and_trailer || file_line.line_number.is_some() {
+                lines.push(file_line);
+            }
         }
     }
 
@@ -1486,7 +1531,10 @@ fn write_page(
             )
         })
     };
-    if print_columns {
+    if lines.is_empty() && options.display_header_and_trailer && options.form_feed_used {
+        // An empty page has one blank body row without a line number or margin.
+        writer.write_all(options.content_line_separator.as_bytes())?;
+    } else if print_columns {
         write_columns(writer, lines, options)?;
     }
 
