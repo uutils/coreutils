@@ -787,6 +787,11 @@ fn test_infinite_sequence(#[case] args: &[&str], #[case] expected_start: &[u8]) 
 #[test]
 fn test_ignore_leading_whitespace() {
     new_ucmd!().arg("   1").succeeds().stdout_only("1\n");
+    // like strtod, any whitespace C's isspace() accepts, '\v' included
+    new_ucmd!()
+        .arg("\u{b}\u{c}\r 1")
+        .succeeds()
+        .stdout_only("1\n");
 }
 
 #[test]
