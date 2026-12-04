@@ -1375,3 +1375,25 @@ fn test_chown_unreadable_dir_operand() {
             .stdout_is(format!("ownership of 'dir' retained as {names}\n"));
     }
 }
+
+#[test]
+fn test_unknown_non_utf8_account_reports_lookup_error() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    for (spec, message) in [
+        (b"unknown_\xff".as_slice(), "invalid user:"),
+        (b":unknown_\xff".as_slice(), "invalid group:"),
+    ] {
+        new_ucmd!()
+            .arg(OsStr::from_bytes(spec))
+            .arg("file")
+            .fails_with_code(1)
+            .stderr_contains(message);
+        new_ucmd!()
+            .arg("--from")
+            .arg(OsStr::from_bytes(spec))
+            .args(&["0", "file"])
+            .fails_with_code(1)
+            .stderr_contains(message);
+    }
+}
