@@ -1569,6 +1569,20 @@ fn test_cp_arg_force() {
     assert_eq!(at.read(TEST_HELLO_WORLD_DEST), "Hello, World!\n");
 }
 
+#[test]
+#[cfg(not(windows))]
+#[uutests::wasi_ignore(NoPermissionBits)]
+fn test_cp_force_overwrites_non_writable_destination() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "new content");
+    at.write("dest", "old content");
+    at.set_mode("dest", 0o020);
+
+    ucmd.args(&["-f", "source", "dest"]).succeeds();
+
+    assert_eq!(at.read("dest"), "new content");
+}
+
 /// TODO: write a better test that differentiates --remove-destination
 /// from --force. Also this test currently doesn't work on
 /// Windows. This test originally checked file timestamps, which
