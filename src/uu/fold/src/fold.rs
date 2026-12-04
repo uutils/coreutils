@@ -146,14 +146,23 @@ pub fn uu_app() -> Command {
         )
 }
 
-/// Whether `arg` is the obsolete `-WIDTH` form, such as `-5`.
+/// Split an argument holding the obsolete `-WIDTH` form into the flags that
+/// come before the width in the same cluster and the width itself: `-5` is
+/// `("", "5")` and `-s5` is `("s", "5")`. Like GNU, the width starts at the
+/// first digit after the `-b`, `-c` and `-s` flags and takes the rest of the
+/// argument.
 ///
 /// The check is deliberately loose: GNU rejects `-5x` with
 /// `invalid number of columns: '5x'` rather than treating it as a file, so
 /// anything starting with a digit is taken as a (possibly invalid) width.
-fn is_obsolete_width(arg: &OsStr) -> bool {
-    let bytes = arg.as_encoded_bytes();
-    bytes.first() == Some(&b'-') && bytes.get(1).is_some_and(u8::is_ascii_digit)
+fn split_obsolete_width(arg: &OsStr) -> Option<(&[u8], &[u8])> {
+    let cluster = arg.as_encoded_bytes().strip_prefix(b"-")?;
+    let start = cluster
+        .iter()
+        .position(|b| !matches!(b, b'b' | b'c' | b's'))?;
+    cluster[start]
+        .is_ascii_digit()
+        .then(|| cluster.split_at(start))
 }
 
 /// Whether `arg` is a `-w`/`--width` spelling that consumes the *next*
@@ -177,7 +186,8 @@ fn takes_width_value(arg: &OsStr) -> bool {
     }
 }
 
-/// Rewrite the obsolete `-WIDTH` syntax into the equivalent `--width=WIDTH`.
+/// Rewrite the obsolete `-WIDTH` syntax into the equivalent `--width=WIDTH`,
+/// keeping any flags before it in the same cluster (`-s5` becomes `-s --width=5`).
 ///
 /// GNU processes options left to right, so the last width given wins no matter
 /// which spelling was used (`fold -w3 -5` folds at 5). Rewriting in place keeps
@@ -206,10 +216,14 @@ fn handle_obsolete(args: &[OsString]) -> Vec<OsString> {
             expecting_width = false;
         } else if arg == "--" {
             end_of_options = true;
-        } else if is_obsolete_width(arg) {
-            let width = arg.to_string_lossy();
-            let width = width.trim_start_matches('-');
-
+        } else if let Some((flags, width)) = split_obsolete_width(arg) {
+            if !flags.is_empty() {
+                result.push(OsString::from(format!(
+                    "-{}",
+                    String::from_utf8_lossy(flags)
+                )));
+            }
+            let width = String::from_utf8_lossy(width);
             result.push(OsString::from(format!("--{}={width}", options::WIDTH)));
             continue;
         } else {
