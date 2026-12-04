@@ -13,7 +13,7 @@ use num_traits::{Signed, Zero};
 use std::cmp::min;
 use std::io::Write;
 
-use super::spec::{CanAsterisk, Spec};
+use super::spec::{CanAsterisk, Length, Spec};
 use super::{ExtendedBigDecimal, FormatError, check_precision};
 
 pub trait Formatter<T> {
@@ -334,10 +334,17 @@ impl Formatter<&ExtendedBigDecimal> for Float {
             alignment,
             precision,
             position: _position,
+            length,
         } = s
         else {
             return Err(FormatError::WrongSpecType);
         };
+
+        // Like GNU seq, take no length modifier or a single `L`: `%Lg` is
+        // fine, `%lg`, `%hg` or `%LLg` is not.
+        if !matches!(length, None | Some(Length::LongDouble)) {
+            return Err(FormatError::WrongSpecType);
+        }
 
         let width = match width {
             Some(CanAsterisk::Fixed(x)) => x,

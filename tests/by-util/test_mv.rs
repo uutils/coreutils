@@ -533,6 +533,70 @@ fn test_mv_file_to_broken_symlink_file() {
     assert!(!at.file_exists("file"));
 }
 
+#[rstest]
+#[case::no_clobber(&["-n"], true)]
+#[case::update_none(&["--update=none"], true)]
+#[case::update_none_fail(&["--update=none-fail"], false)]
+#[case::update_older(&["-u"], true)]
+#[case::interactive(&["-i"], false)]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_file_keeps_broken_symlink(#[case] args: &[&str], #[case] succeeds: bool) {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    // The link is created last, so it is not older than the file for -u
+    at.touch("file");
+    at.symlink_file("missing-target", "broken");
+
+    // Only -i reads the answer; the others may exit before stdin is written
+    let result = ucmd
+        .args(args)
+        .arg("file")
+        .arg("broken")
+        .pipe_in("n")
+        .ignore_stdin_write_error()
+        .run();
+    assert_eq!(result.succeeded(), succeeds);
+
+    assert!(at.is_symlink("broken"));
+    assert!(at.file_exists("file"));
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_update_dir_onto_newer_symlink_fails() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    // The link is created last, so it is not older than the directory for -u,
+    // but a directory still can't replace it
+    at.mkdir("dir");
+    at.mkdir("target");
+    at.symlink_file("missing-target", "target/dir");
+
+    ucmd.arg("-u").arg("dir").arg("target").fails();
+
+    assert!(at.is_symlink("target/dir"));
+    assert!(at.dir_exists("dir"));
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_file_backs_up_broken_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.touch("file");
+    at.symlink_file("missing-target", "broken");
+
+    ucmd.arg("-b")
+        .arg("file")
+        .arg("broken")
+        .succeeds()
+        .no_stderr();
+
+    assert!(at.is_symlink("broken~"));
+    assert!(at.file_exists("broken"));
+    assert!(!at.is_symlink("broken"));
+}
+
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_file_to_broken_symlink_directory() {
@@ -1297,6 +1361,28 @@ fn test_mv_arg_update_short_no_overwrite() {
     assert_eq!(at.read(new), new_content);
 }
 
+#[rstest]
+#[case::none(&["--update=none", "-u"])]
+#[case::none_fail(&["--update=none-fail", "-u"])]
+#[case::none_with_backup(&["--update=none", "-u", "-b"])]
+#[case::short_twice(&["--update=none", "-u", "-u"])]
+fn test_mv_arg_update_short_after_long(#[case] args: &[&str]) {
+    // the last of -u and --update decides
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("src", "src\n");
+    at.make_file("dest")
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+
+    ucmd.args(args)
+        .args(&["src", "dest"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("dest"), "src\n");
+    assert_eq!(at.file_exists("dest~"), args.contains(&"-b"));
+}
+
 #[test]
 fn test_mv_target_dir() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1515,7 +1601,7 @@ fn test_mv_verbose() {
         ));
 }
 
-#[uutests::wasi_ignore(PathCreateDirectoryNoModeParam)]
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))] // mkdir does not support -m on windows. Freebsd doesn't return a permission error either.
 #[cfg(feature = "mkdir")]
@@ -1766,7 +1852,6 @@ fn test_mv_seen_multiple_files_to_directory() {
     assert!(at.plus("c").join("g").exists());
 }
 
-#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 fn test_mv_dir_into_file_where_both_are_files() {
     let scene = TestScenario::new(util_name!());
@@ -3842,6 +3927,45 @@ fn test_mv_exchange_file_and_dir() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_single_source_into_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("staging");
+    at.write("staging/manifest", "staged");
+    at.mkdir("release");
+    at.write("release/manifest", "current");
+    at.write("release/notes", "other");
+
+    ucmd.args(&["--exchange", "staging/manifest", "release/"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("staging/manifest"), "current");
+    assert_eq!(at.read("release/manifest"), "staged");
+    assert_eq!(at.read("release/notes"), "other");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_single_source_missing_directory_entry() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("manifest", "staged");
+    at.mkdir("release");
+    at.write("release/notes", "other");
+
+    ucmd.args(&["--exchange", "manifest", "release"])
+        .fails()
+        .code_is(1)
+        .stderr_contains("release/manifest");
+
+    assert_eq!(at.read("manifest"), "staged");
+    assert_eq!(at.read("release/notes"), "other");
+    assert!(!at.plus("release/manifest").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 #[cfg(not(wasi_runner))]
 fn test_mv_exchange_verbose() {
@@ -3858,6 +3982,172 @@ fn test_mv_exchange_verbose() {
 
     assert_eq!(at.read("first"), "2");
     assert_eq!(at.read("second"), "1");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_interactive() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a", "source");
+    at.write("b", "destination");
+
+    scene
+        .ucmd()
+        .args(&["--exchange", "-i", "a", "b"])
+        .pipe_in("n\n")
+        .fails_with_code(1)
+        .stderr_only("mv: overwrite 'b'? ");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+
+    scene
+        .ucmd()
+        .args(&["--exchange", "-i", "a", "b"])
+        .pipe_in("y\n")
+        .succeeds()
+        .stderr_only("mv: overwrite 'b'? ");
+    assert_eq!(at.read("a"), "destination");
+    assert_eq!(at.read("b"), "source");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case("-n")]
+#[case("--update=none")]
+fn test_mv_exchange_no_replace(#[case] flag: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "source");
+    at.write("b", "destination");
+
+    ucmd.args(&["--exchange", flag, "a", "b"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case(0, true)]
+#[case(120, false)]
+#[case(60, false)]
+fn test_mv_exchange_update(#[case] destination_seconds: u64, #[case] exchange: bool) {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    for (path, contents, seconds) in [
+        ("a", "source", 60),
+        ("b", "destination", destination_seconds),
+    ] {
+        let mut file = at.make_file(path);
+        file.write_all(contents.as_bytes()).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    ucmd.args(&["--exchange", "--update", "a", "b"])
+        .succeeds()
+        .no_output();
+    let (a, b) = if exchange {
+        ("destination", "source")
+    } else {
+        ("source", "destination")
+    };
+    assert_eq!(at.read("a"), a);
+    assert_eq!(at.read("b"), b);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case(&["-b"])]
+#[case(&["--backup=none"])]
+#[case(&["-S", ".bak"])]
+fn test_mv_exchange_rejects_backup(#[case] flags: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "source");
+    at.write("b", "destination");
+
+    ucmd.arg("--exchange")
+        .args(flags)
+        .args(&["a", "b"])
+        .fails_with_code(1)
+        .usage_error("cannot combine --backup with --exchange, -n, or --update=none-fail");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case(&["a"])]
+#[case(&["a", "b"])]
+fn test_mv_exchange_explicit_target_directory(#[case] sources: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    for name in ["a", "b"] {
+        at.write(name, "source");
+        at.write(format!("dir/{name}"), "destination");
+    }
+
+    ucmd.args(&["--exchange", "-t", "dir"])
+        .args(sources)
+        .succeeds()
+        .no_output();
+    for name in ["a", "b"] {
+        let expected = if sources.contains(&name) {
+            ("destination", "source")
+        } else {
+            ("source", "destination")
+        };
+        assert_eq!(at.read(name), expected.0);
+        assert_eq!(at.read(format!("dir/{name}")), expected.1);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_explicit_target_directory_interactive() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    for name in ["a", "b"] {
+        at.write(name, "source");
+        at.write(format!("dir/{name}"), "destination");
+    }
+
+    ucmd.args(&["--exchange", "-i", "-t", "dir", "a", "b"])
+        .pipe_in("n\ny\n")
+        .fails_with_code(1)
+        .stderr_only("mv: overwrite 'dir/a'? mv: overwrite 'dir/b'? ");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("dir/a"), "destination");
+    assert_eq!(at.read("b"), "destination");
+    assert_eq!(at.read("dir/b"), "source");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_no_target_directory_rejects_extra_operand() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "source");
+    at.write("b", "destination");
+    at.mkdir("dir");
+    at.write("dir/a", "third");
+    at.write("dir/b", "fourth");
+
+    ucmd.args(&["--exchange", "-T", "a", "b", "dir"])
+        .fails_with_code(1)
+        .usage_error("extra operand 'dir'");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+    assert_eq!(at.read("dir/a"), "third");
+    assert_eq!(at.read("dir/b"), "fourth");
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

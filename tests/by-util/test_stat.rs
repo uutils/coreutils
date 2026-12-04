@@ -388,6 +388,7 @@ fn test_timestamp_format_preserves_nanoseconds() {
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_timestamp_format_before_epoch() {
     let ts = TestScenario::new(util_name!());
     let path = ts.fixtures.plus("timestamp");
@@ -880,6 +881,24 @@ fn test_format_adds_newline_after_trailing_newline() {
         .stdout_only(".\n");
 }
 
+#[rstest]
+#[case::format_short(&["-c", "", "."], "\n")]
+#[case::format_long(&["--format=", "."], "\n")]
+#[case::format_two_files(&["-c", "", ".", "."], "\n\n")]
+#[case::format_terse(&["-t", "-c", "", "."], "\n")]
+#[case::printf(&["--printf=", "."], "")]
+fn test_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[rstest]
+#[case::format(&["-f", "-c", "", "."], "\n")]
+#[case::printf(&["-f", "--printf=", "."], "")]
+fn test_fs_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
 #[test]
 fn test_default_formats_end_with_a_single_newline() {
     let ts = TestScenario::new(util_name!());
@@ -971,6 +990,27 @@ fn test_stat_selinux() {
     assert_eq!(s.len(), 4);
 }
 
+#[test]
+#[cfg(not(feature = "selinux"))]
+fn test_context_without_selinux() {
+    // A context that cannot be read is printed as "?" and reported, and the
+    // rest of the format is still used.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    let result = ucmd
+        .args(&["-c", "%n %3C|%-3C| %s", "f"])
+        .fails_with_code(1);
+    result.stdout_is("f   ?|?  | 0\n");
+    let stderr = result.stderr_str();
+    assert_eq!(stderr.lines().count(), 2, "{stderr}");
+    for line in stderr.lines() {
+        assert!(
+            line.starts_with("stat: failed to get security context of 'f': "),
+            "{line}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn test_mount_point_basic() {
@@ -1030,6 +1070,7 @@ fn test_percent_escaping() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_correct_metadata() {
     use uucore::fs::{major, minor};
 

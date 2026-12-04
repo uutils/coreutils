@@ -40,13 +40,27 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     #[cfg(unix)]
     let name = rustix::termios::ttyname(std::io::stdin(), Vec::with_capacity(8));
     #[cfg(unix)]
-    let write_result = if let Ok(name) = name {
-        let mut buf = name.as_bytes().to_vec();
-        buf.push(b'\n');
-        stdout.write_all(&buf)
-    } else {
-        set_exit_code(1);
-        writeln!(stdout, "{}", translate!("tty-not-a-tty"))
+    let write_result = match name {
+        Ok(name) => {
+            let mut buf = name.as_bytes().to_vec();
+            buf.push(b'\n');
+            stdout.write_all(&buf)
+        }
+        Err(err) if std::io::stdin().is_terminal() => {
+            // Standard input is a terminal, but its name cannot be determined
+            // (e.g. ENODEV for a pty from another devpts instance). Like GNU
+            // tty, report the error and exit with 4 instead of "not a tty".
+            show_error!(
+                "{}",
+                translate!("tty-error-ttyname", "error" => strip_errno(&std::io::Error::from(err)))
+            );
+            set_exit_code(4);
+            Ok(())
+        }
+        Err(_) => {
+            set_exit_code(1);
+            writeln!(stdout, "{}", translate!("tty-not-a-tty"))
+        }
     };
     #[cfg(target_os = "wasi")]
     let write_result = if std::io::stdin().is_terminal() {

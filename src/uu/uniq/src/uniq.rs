@@ -18,7 +18,7 @@ use uucore::error::{FromIo, UError, UResult, USimpleError};
 use uucore::format_usage;
 use uucore::io::InputReader;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
-use uucore::posix::{OBSOLETE, posix_version};
+use uucore::posix::allows_traditional_usage;
 use uucore::translate;
 
 pub mod options {
@@ -142,9 +142,7 @@ impl Uniq {
             )?;
             first_line_printed = true;
         }
-        if (self.delimiters == Delimiters::Append || self.delimiters == Delimiters::Both)
-            && first_line_printed
-        {
+        if matches!(self.delimiters, Delimiters::Append | Delimiters::Both) && first_line_printed {
             writer
                 .write_all(&[line_terminator])
                 .map_err_context(|| translate!("uniq-error-write-line-terminator"))?;
@@ -178,8 +176,8 @@ impl Uniq {
 
     fn key_bounds(&self, line: &[u8]) -> (usize, usize) {
         let mut start = self.skip_fields_offset(line);
-        if let Some(skip_bytes) = self.slice_start {
-            start = start.saturating_add(skip_bytes).min(line.len());
+        if let Some(skip_chars) = self.slice_start {
+            start = self.char_offset(line, start, skip_chars);
         }
 
         let end = self.key_end_index(line, start);
@@ -220,26 +218,21 @@ impl Uniq {
     }
 
     fn key_end_index(&self, line: &[u8], key_start: usize) -> usize {
-        let remainder = &line[key_start..];
         match self.slice_stop {
             None => line.len(),
-            Some(limit) => {
-                if remainder.is_empty() {
-                    return key_start;
-                }
-                if self.is_c_locale {
-                    // for C or POSIX we count bytes
-                    key_start + remainder.len().min(limit)
-                } else if let Ok(valid) = std::str::from_utf8(remainder) {
-                    // for UTF-8 we count characters
-                    let prefix_len = Self::char_prefix_len(valid, limit);
-                    key_start + prefix_len
-                } else {
-                    // for invalid UTF-8 we count bytes
-                    key_start + remainder.len().min(limit)
-                }
-            }
+            Some(limit) => self.char_offset(line, key_start, limit),
         }
+    }
+
+    /// The index `count` characters after `start`: bytes in the C locale or
+    /// for invalid UTF-8, characters otherwise, as for `-w`.
+    fn char_offset(&self, line: &[u8], start: usize, count: usize) -> usize {
+        if !self.is_c_locale
+            && let Ok(valid) = std::str::from_utf8(&line[start..])
+        {
+            return start + Self::char_prefix_len(valid, count);
+        }
+        start.saturating_add(count).min(line.len())
     }
 
     fn char_prefix_len(text: &str, limit: usize) -> usize {
@@ -433,6 +426,12 @@ fn filter_args(
             *after_double_dash = true;
             return Some(OsString::from(slice));
         }
+        handle_skip_override(
+            slice,
+            skip_fields_old,
+            skip_chars_old,
+            *preceding_long_opt_req_value || *preceding_short_opt_req_value,
+        );
         if should_extract_obs_skip_fields(
             slice,
             *preceding_long_opt_req_value,
@@ -452,17 +451,6 @@ fn filter_args(
             // either not a short option
             // or a short option that cannot have obsolete lines value in it
             filter = Some(OsString::from(slice));
-            // Check and reset to None obsolete values extracted so far
-            // if corresponding new/documented options are encountered next.
-            // NOTE: For skip fields - occurrences of corresponding new/documented options
-            // inside combined short options ike '-u20s4' or '-D1w3', etc
-            // are also covered in `handle_extract_obs_skip_fields()` function
-            if slice.starts_with("-f") {
-                *skip_fields_old = None;
-            }
-            if slice.starts_with("-s") {
-                *skip_chars_old = None;
-            }
         }
         handle_preceding_options(
             slice,
@@ -477,6 +465,37 @@ fn filter_args(
         filter = Some(os_slice);
     }
     filter
+}
+
+/// Helper function to [`filter_args`]
+/// A later -f or -s overrides an earlier -N or +N, also when clustered
+/// as in `-uf2` or spelled as a long option.
+fn handle_skip_override(
+    slice: &str,
+    skip_fields_old: &mut Option<String>,
+    skip_chars_old: &mut Option<String>,
+    is_option_value: bool,
+) {
+    if is_option_value {
+        return;
+    }
+    let opt = match slice.strip_prefix("--") {
+        Some(long) => {
+            let name = long.split_once('=').map_or(long, |(name, _)| name);
+            [(options::SKIP_FIELDS, 'f'), (options::SKIP_CHARS, 's')]
+                .into_iter()
+                .find(|(full, _)| name.len() > "skip-".len() && full.starts_with(name))
+                .map(|(_, short)| short)
+        }
+        None => slice
+            .strip_prefix('-')
+            .and_then(|opts| opts.chars().find(|c| matches!(c, 'f' | 's' | 'w'))),
+    };
+    match opt {
+        Some('f') => *skip_fields_old = None,
+        Some('s') => *skip_chars_old = None,
+        _ => {}
+    }
 }
 
 /// Helper function to [`filter_args`]
@@ -504,7 +523,7 @@ fn should_extract_obs_skip_chars(
     preceding_short_opt_req_value: bool,
 ) -> bool {
     slice.starts_with('+')
-        && posix_version().is_some_and(|v| v <= OBSOLETE)
+        && allows_traditional_usage()
         && !preceding_long_opt_req_value
         && !preceding_short_opt_req_value
         && slice.chars().nth(1).is_some_and(|c| c.is_ascii_digit())
@@ -521,18 +540,15 @@ fn handle_preceding_options(
     // capture if current slice is a preceding long option that requires value and does not use '=' to assign that value
     // following slice should be treaded as value for this option
     // even if it starts with '-' (which would be treated as hyphen prefixed value)
-    if slice.starts_with("--") {
+    if let Some(opt) = slice.strip_prefix("--") {
         use options as O;
-        *preceding_long_opt_req_value = &slice[2..] == O::SKIP_CHARS
-            || &slice[2..] == O::SKIP_FIELDS
-            || &slice[2..] == O::CHECK_CHARS
-            || &slice[2..] == O::GROUP
-            || &slice[2..] == O::ALL_REPEATED;
+        *preceding_long_opt_req_value =
+            [O::SKIP_CHARS, O::SKIP_FIELDS, O::CHECK_CHARS].contains(&opt);
     }
     // capture if current slice is a preceding short option that requires value and does not have value in the same slice (value separated by whitespace)
     // following slice should be treaded as value for this option
     // even if it starts with '-' (which would be treated as hyphen prefixed value)
-    *preceding_short_opt_req_value = slice == "-s" || slice == "-f" || slice == "-w";
+    *preceding_short_opt_req_value = matches!(slice, "-s" | "-f" | "-w");
     // slice is a value
     // reset preceding option flags
     if !slice.starts_with('-') {
@@ -562,6 +578,10 @@ fn handle_extract_obs_skip_fields(
                 // but the skip_fields_old should be set to None instead of Some(String) later on
                 obs_overwritten_by_new = true;
             }
+            // Digits after -f, -s or -w are that option's value, as in `-cf2`
+            if matches!(*c, 'f' | 's' | 'w') {
+                obs_end_reached = true;
+            }
             // To correctly process scenario like '-u20s4' or '-D1w3', etc
             // we need to stop extracting digits once alphabetic character is encountered
             // after we already have something in obs_extracted
@@ -587,11 +607,9 @@ fn handle_extract_obs_skip_fields(
         if obs_overwritten_by_new {
             *skip_fields_old = None;
         } else {
-            let mut extracted: String = obs_extracted.iter().collect();
-            if let Some(val) = skip_fields_old {
-                extracted.push_str(val);
-            }
-            *skip_fields_old = Some(extracted);
+            skip_fields_old
+                .get_or_insert_default()
+                .extend(obs_extracted);
         }
         if filtered_slice.get(1).is_some() {
             // there were some short options in front of or after obsolete lines value
@@ -714,8 +732,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         all_repeated: all_repeated || matches.contains_id(options::GROUP),
         delimiters: get_delimiter(&matches),
         show_counts: matches.get_flag(options::COUNT),
-        skip_fields: skip_fields_modern.or(skip_fields_old),
-        slice_start: skip_chars_modern.or(skip_chars_old),
+        // -N and +N are only kept when no -f or -s follows them
+        skip_fields: skip_fields_old.or(skip_fields_modern),
+        slice_start: skip_chars_old.or(skip_chars_modern),
         slice_stop: opt_parsed(options::CHECK_CHARS, &matches)?,
         ignore_case: matches.get_flag(options::IGNORE_CASE),
         zero_terminated: matches.get_flag(options::ZERO_TERMINATED),
