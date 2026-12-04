@@ -2812,3 +2812,48 @@ fn test_number_by_lines_appended_bytes_discarded() {
     assert_eq!(String::from_utf8(xaa).unwrap(), "one\n");
     assert_eq!(String::from_utf8(xab).unwrap(), "two\n");
 }
+
+#[rstest]
+#[case::chunk_start(
+    &[],
+    &[("hello", "xaa", "hello"), ("world", "xaa", "helloworld"), ("!", "xab", "!")]
+)]
+#[case::mid_chunk(
+    &[],
+    &[("ab\nhello", "xaa", "ab\n"), ("wor", "xab", "hellowor")]
+)]
+#[case::colon(
+    &["--separator=:"],
+    &[("ab:hello", "xaa", "ab:"), ("wor", "xab", "hellowor")]
+)]
+fn test_line_bytes_streams_unterminated_lines(
+    #[case] args: &[&str],
+    #[case] steps: &[(&str, &str, &str)],
+) {
+    use std::time::{Duration, Instant};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    let mut child = ucmd
+        .args(&["-C", "10"])
+        .args(args)
+        .set_stdin(std::process::Stdio::piped())
+        .run_no_wait();
+    let mut stalled_at = None;
+    for &(data, file, expected) in steps {
+        child.write_in(data);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fs::read(at.plus(file)).ok().as_deref() != Some(expected.as_bytes()) {
+            if Instant::now() >= deadline {
+                stalled_at = Some(file);
+                break;
+            }
+            child.delay(10);
+        }
+        if stalled_at.is_some() {
+            break;
+        }
+    }
+    child.close_stdin();
+    child.wait().unwrap().success().no_output();
+    assert!(stalled_at.is_none(), "output stalled at {stalled_at:?}");
+}
