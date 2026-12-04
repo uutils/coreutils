@@ -334,6 +334,20 @@ fn test_command_not_found() {
 }
 
 #[test]
+fn test_failed_to_run_command_no_os_error() {
+    let ts = TestScenario::new(util_name!());
+    let dir = ts.fixtures.plus("a-dir");
+
+    ts.fixtures.mkdir("a-dir");
+    ts.ucmd()
+        .arg("5")
+        .arg(&dir)
+        .fails_with_code(126)
+        .stderr_contains(format!("timeout: failed to run command {}", dir.quote()))
+        .stderr_does_not_contain("(os error");
+}
+
+#[test]
 #[cfg(unix)]
 fn test_non_utf8_command_not_found() {
     use std::ffi::OsStr;
@@ -386,6 +400,22 @@ fn test_sigchld_ignored_by_parent() {
             &format!("trap '' CHLD; exec {bin_path} timeout 1 true"),
         ])
         .succeeds();
+}
+
+#[test]
+#[cfg(unix)]
+fn test_timeout_signal_ignored_by_parent() {
+    for (sig, opt) in [("TERM", ""), ("INT", "-s INT")] {
+        let (ts, bin) = scenario_with_bin();
+        let start = std::time::Instant::now();
+        ts.cmd("sh")
+            .args(&[
+                "-c",
+                &format!("trap '' {sig}; exec {bin} timeout {opt} 1 {bin} sleep 10"),
+            ])
+            .fails_with_code(124);
+        assert!(start.elapsed() < Duration::from_secs(5), "{sig}");
+    }
 }
 
 #[test]

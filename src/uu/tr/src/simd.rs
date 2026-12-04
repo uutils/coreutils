@@ -6,7 +6,7 @@
 //! I/O processing infrastructure for tr operations with SIMD optimizations
 
 use crate::operation::ChunkProcessor;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use uucore::error::{FromIo, UResult};
 use uucore::translate;
 
@@ -114,33 +114,19 @@ pub fn process_delete(input: &[u8], output: &mut Vec<u8>, keep: &[bool; 256]) {
 }
 
 /// Unified I/O processing for all operations
-pub fn process_input<R, W, P>(input: &mut R, output: &mut W, processor: &P) -> UResult<()>
-where
-    R: BufRead,
-    W: Write,
-    P: ChunkProcessor + ?Sized,
-{
-    const BUFFER_SIZE: usize = 32768;
-    let mut buf = [0; BUFFER_SIZE];
-    let mut output_buf = Vec::with_capacity(BUFFER_SIZE);
-
-    loop {
-        let length = match input.read(&mut buf[..]) {
-            Ok(0) => break,
-            Ok(len) => len,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.map_err_context(|| translate!("tr-error-read-error"))),
-        };
-
+pub fn process_input<W: Write, P: ChunkProcessor + ?Sized>(
+    output: &mut W,
+    processor: &P,
+) -> UResult<()> {
+    let mut output_buf = Vec::with_capacity(crate::BUFFER_SIZE);
+    crate::for_each_stdin_chunk(|chunk| {
         output_buf.clear();
-        let processed = processor.process_chunk(&buf[..length], &mut output_buf);
-
+        let processed = processor.process_chunk(chunk, &mut output_buf);
         if !processed.is_empty() {
             write_output(output, processed)?;
         }
-    }
-
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Helper function to handle platform-specific write operations
