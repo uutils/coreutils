@@ -701,16 +701,12 @@ fn test_check_directory_error() {
 
     at.mkdir("d");
     at.write("in.md5", "d41d8cd98f00b204e9800998ecf8427f  d\n");
-    #[cfg(not(windows))]
-    let err_msg = "md5sum: d: Is a directory\n";
-    #[cfg(windows)]
-    let err_msg = "md5sum: d: Permission denied\n";
     scene
         .ccmd("md5sum")
         .arg("--check")
         .arg("in.md5")
         .fails()
-        .stderr_contains(err_msg);
+        .stderr_contains("md5sum: d: Is a directory\n");
 }
 
 #[test]
