@@ -405,6 +405,15 @@ fn test_exclude_type_option() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn test_exclude_type_does_not_split_on_commas() {
+    new_ucmd!()
+        .args(&["-t", "ext4", "-x", "tmpfs,ext4"])
+        .succeeds()
+        .stderr_does_not_contain("both selected and excluded");
+}
+
+#[test]
 fn test_exclude_all_types() {
     let fs_types = new_ucmd!()
         .arg("--output=fstype")
