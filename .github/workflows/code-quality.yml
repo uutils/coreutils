@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest , features: feat_os_unix }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -74,15 +74,15 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , features: all , workspace: true , arg: "--all-targets -p uucore" }
+          - { os: incredibuild-ubuntu-latest  , features: all , workspace: true , arg: "--all-targets -p uucore" }
           - { os: macos-latest   , features: all , workspace: true , arg: "--all-targets -p uucore" }
-          - { os: windows-latest , uu: 1 , features: feat_os_windows , target: x86_64-pc-windows-msvc , arg: "--features=feat_diagnostics --all-targets -p coreutils -p uucore" }
-          - { os: ubuntu-latest  , features: feat_os_unix_redox , target: x86_64-unknown-redox }
-          - { os: ubuntu-latest , features: feat_os_unix , target: powerpc64le-unknown-linux-gnu }
-          - { os: ubuntu-latest , features: feat_os_unix_illumos , target: x86_64-unknown-illumos }
-          - { os: ubuntu-latest  , features: feat_wasm , target: wasm32-wasip1 }
-          - { os: ubuntu-latest  , features: feat_wasm , target: wasm32-wasip2 }
-          - { os: ubuntu-latest  , features: feat_os_unix , target: x86_64-unknown-netbsd , cargo: cargo-zigbuild }
+          - { os: incredibuild-windows-2022 , uu: 1 , features: feat_os_windows , target: x86_64-pc-windows-msvc , arg: "--features=feat_diagnostics --all-targets -p coreutils -p uucore" }
+          - { os: incredibuild-ubuntu-latest  , features: feat_os_unix_redox , target: x86_64-unknown-redox }
+          - { os: incredibuild-ubuntu-latest , features: feat_os_unix , target: powerpc64le-unknown-linux-gnu }
+          - { os: incredibuild-ubuntu-latest , features: feat_os_unix_illumos , target: x86_64-unknown-illumos }
+          - { os: incredibuild-ubuntu-latest  , features: feat_wasm , target: wasm32-wasip1 }
+          - { os: incredibuild-ubuntu-latest  , features: feat_wasm , target: wasm32-wasip2 }
+          - { os: incredibuild-ubuntu-latest  , features: feat_os_unix , target: x86_64-unknown-netbsd , cargo: cargo-zigbuild }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -112,7 +112,7 @@ jobs:
       run: |
         ## Install/setup prerequisites
         case '${{ matrix.job.os }}' in
-          ubuntu-*)
+          incredibuild-ubuntu-*)
             sudo apt-get -y update
             # selinux and systemd headers needed to enable all features
             sudo apt-get -y install libselinux1-dev libsystemd-dev
@@ -142,7 +142,7 @@ jobs:
     strategy:
       matrix:
         job:
-          - { os: ubuntu-latest , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest , features: feat_os_unix }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -179,7 +179,7 @@ jobs:
 
   style_empty_assertions:
     name: Style/Empty assertions check
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -195,7 +195,7 @@ jobs:
 
   python:
     name: Style/Python
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
       - name: Clone repository
         uses: actions/checkout@v7.0.1
@@ -219,7 +219,7 @@ jobs:
 
   pre_commit:
     name: Pre-commit hooks
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1

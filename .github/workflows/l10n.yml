@@ -30,9 +30,9 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , features: "feat_os_unix" }
+          - { os: incredibuild-ubuntu-latest  , features: "feat_os_unix" }
           - { os: macos-latest   , features: "feat_os_unix" }
-          - { os: windows-latest , features: "feat_os_windows" }
+          - { os: incredibuild-windows-2022 , features: "feat_os_windows" }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -55,7 +55,7 @@ jobs:
       run: |
         ## Install/setup prerequisites
         case '${{ matrix.job.os }}' in
-          ubuntu-*)
+          incredibuild-ubuntu-*)
             # selinux headers needed for testing
             sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
             # Locales required by tests/by-util/test_date.rs and
@@ -83,7 +83,7 @@ jobs:
 
   l10n_fluent_syntax:
     name: L10n/Fluent Syntax Check
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -131,7 +131,7 @@ jobs:
 
   l10n_clap_error_localization:
     name: L10n/Clap Error Localization Test
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -294,7 +294,7 @@ jobs:
 
   l10n_french_integration:
     name: L10n/French Integration Test
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -404,7 +404,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , features: "cat,ls,touch" }
+          - { os: incredibuild-ubuntu-latest  , features: "cat,ls,touch" }
           - { os: macos-latest   , features: "cat,ls,touch" }
     steps:
     - uses: actions/checkout@v7.0.1
@@ -425,7 +425,7 @@ jobs:
       run: |
         ## Install/setup prerequisites
         case '${{ matrix.job.os }}' in
-          ubuntu-*)
+          incredibuild-ubuntu-*)
             sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
           ;;
         esac
@@ -558,7 +558,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , features: "cat,ls,touch" }
+          - { os: incredibuild-ubuntu-latest  , features: "cat,ls,touch" }
           - { os: macos-latest   , features: "cat,ls,touch" }
     steps:
     - uses: actions/checkout@v7.0.1
@@ -579,7 +579,7 @@ jobs:
       run: |
         ## Install/setup prerequisites
         case '${{ matrix.job.os }}' in
-          ubuntu-*)
+          incredibuild-ubuntu-*)
             sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
             # Generate French locale for testing
             sudo locale-gen --keep-existing fr_FR.UTF-8
@@ -625,7 +625,7 @@ jobs:
         fi
 
         # Test French localization with make-installed binary (Ubuntu only)
-        if [ "${{ matrix.job.os }}" = "ubuntu-latest" ]; then
+        if [ "${{ matrix.job.os }}" = "incredibuild-ubuntu-latest" ]; then
           echo "Testing French localization with make-installed binary..."
 
           # Set French locale
@@ -890,7 +890,7 @@ jobs:
 
   l10n_locale_support_verification:
     name: L10n/Locale Support Verification
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -1122,7 +1122,7 @@ jobs:
 
   l10n_embedded_locale_regression_test:
     name: L10n/Embedded Locale Regression Test
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -1148,7 +1148,7 @@ jobs:
 
   l10n_locale_embedding_cat:
     name: L10n/Locale Embedding - Cat Utility
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -1179,7 +1179,7 @@ jobs:
 
   l10n_locale_embedding_ls:
     name: L10n/Locale Embedding - Ls Utility
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -1210,7 +1210,7 @@ jobs:
 
   l10n_locale_embedding_multicall:
     name: L10n/Locale Embedding - Multicall Binary
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -1243,7 +1243,7 @@ jobs:
 
   l10n_locale_embedding_cargo_install:
     name: L10n/Locale Embedding - Cargo Install
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
