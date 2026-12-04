@@ -588,9 +588,6 @@ fn handle_extract_obs_skip_fields(
                 obs_extracted.push(*c);
                 false
             } else {
-                if !obs_extracted.is_empty() && !c.is_ascii_alphabetic() {
-                    obs_end_reached = true;
-                }
                 true
             }
         })
