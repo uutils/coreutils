@@ -314,13 +314,20 @@ fn mount_info_lt(m1: &MountInfo, m2: &MountInfo) -> bool {
     !(m1.dev_name != m2.dev_name && m1.mount_dir == m2.mount_dir)
 }
 
-/// Whether to prioritize given mount info over all others on the same device.
-///
-/// This function decides whether the mount info `mi` is better than
-/// all others in `previous` that mount the same device as `mi`.
+/// Whether to prioritize a mount over other entries for the same filesystem.
 fn is_best(previous: &[MountInfo], mi: &MountInfo) -> bool {
     for seen in previous {
-        if seen.dev_id == mi.dev_id && mount_info_lt(mi, seen) {
+        if seen.dev_id != mi.dev_id {
+            continue;
+        }
+        if seen.remote
+            && mi.remote
+            && seen.dev_name != mi.dev_name
+            && seen.mount_dir != mi.mount_dir
+        {
+            continue;
+        }
+        if mount_info_lt(mi, seen) {
             return false;
         }
     }
@@ -870,6 +877,23 @@ mod tests {
             let m2 = mount_info("0", "/mnt/bar/baz");
             assert!(!is_best(std::slice::from_ref(&m1), &m2));
             assert!(is_best(&[m2], &m1));
+        }
+
+        #[test]
+        fn test_same_dev_id_different_remote_exports() {
+            let mut first = mount_info("0:95", "/mnt/backup");
+            first.dev_name = String::from("server:/exports/backup");
+            first.fs_type = String::from("nfs4");
+            first.remote = true;
+            let mut second = first.clone();
+            second.dev_name = String::from("server:/exports/projects");
+            second.mount_dir = "/mnt/projects".into();
+
+            assert!(is_best(std::slice::from_ref(&first), &second));
+            assert!(is_best(std::slice::from_ref(&second), &first));
+
+            second.dev_name.clone_from(&first.dev_name);
+            assert!(!is_best(&[first], &second));
         }
     }
 
