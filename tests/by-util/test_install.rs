@@ -2200,6 +2200,23 @@ fn test_install_symlink_same_file() {
         ));
 }
 
+#[rstest]
+#[cfg(not(target_os = "android"))]
+#[case::same_directory("hard")]
+#[case::same_basename("dir/file")]
+fn test_install_create_leading_distinct_hard_links(#[case] dest: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("file", "content");
+    at.hard_link("file", dest);
+
+    ucmd.args(&["-D", "file", dest]).succeeds().no_output();
+
+    assert_eq!(at.read("file"), "content");
+    assert_eq!(at.read(dest), "content");
+    assert_ne!(at.metadata("file").ino(), at.metadata(dest).ino());
+}
+
 #[test]
 fn test_install_create_leading_same_file() {
     let (at, mut ucmd) = at_and_ucmd!();
