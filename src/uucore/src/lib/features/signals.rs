@@ -843,6 +843,34 @@ pub const fn stderr_was_closed() -> bool {
     false
 }
 
+/// Close the runtime's replacement standard descriptors on a successful exec.
+/// The calling process retains its descriptors if exec fails.
+#[cfg(unix)]
+pub fn preserve_closed_stdio_on_exec() -> nix::Result<()> {
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    use std::io::{stderr, stdin, stdout};
+    use std::os::fd::AsFd;
+
+    for (fd, was_closed) in [
+        (stdin().as_fd(), &STDIN_WAS_CLOSED),
+        (stdout().as_fd(), &STDOUT_WAS_CLOSED),
+        (stderr().as_fd(), &STDERR_WAS_CLOSED),
+    ] {
+        if !was_closed.load(Ordering::Relaxed) {
+            continue;
+        }
+        let result = fcntl(fd, FcntlArg::F_GETFD).and_then(|bits| {
+            let flags = FdFlag::from_bits_retain(bits) | FdFlag::FD_CLOEXEC;
+            fcntl(fd, FcntlArg::F_SETFD(flags))
+        });
+        match result {
+            Ok(_) | Err(Errno::EBADF) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// Returns whether SIGPIPE was ignored at process startup.
 #[cfg(unix)]
 pub fn sigpipe_was_ignored() -> bool {
