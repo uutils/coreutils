@@ -28,7 +28,9 @@ use uucore::buf_copy::copy_fast;
 use uucore::display::Quotable;
 use uucore::entries::{grp2gid, usr2uid};
 use uucore::error::{FromIo, UError, UResult, UUsageError, strip_errno};
-use uucore::fs::{are_files_identical, dir_strip_dot_for_creation};
+use uucore::fs::{
+    SYMLINK_FOLLOW_LIMIT, are_files_identical, dir_strip_dot_for_creation, paths_refer_to_same_file,
+};
 use uucore::perms::{Verbosity, VerbosityLevel, wrap_chown};
 #[cfg(not(target_os = "redox"))]
 use uucore::safe_traversal::{DirFd, FileInfo, SymlinkBehavior, create_dir_all_safe};
@@ -802,6 +804,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
             && source
                 .canonicalize()
                 .is_ok_and(|from_abs| from_abs == to_abs)
+            && !can_replace_link(source, &target, b)
         {
             return Err(InstallError::SameFile(source.clone(), target.clone()).into());
         }
@@ -819,6 +822,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                 if let Ok(to_stat) =
                     parent_fd.stat_at(filename.as_os_str(), SymlinkBehavior::Follow)
                     && FileInfo::from(&source_meta) == FileInfo::from_stat(&to_stat)
+                    && !can_replace_link(source, &target, b)
                 {
                     return Err(InstallError::SameFile(source.clone(), target.clone()).into());
                 }
@@ -1036,6 +1040,43 @@ fn copy_file_safe(from: &Path, to_parent_fd: &DirFd, to_filename: &std::ffi::OsS
     Ok(())
 }
 
+/// Whether `path` is read through the directory entry `entry`: one of the
+/// symlinks that lead to the file, or the file itself.
+fn is_read_through(path: &Path, entry: &Path) -> bool {
+    let mut current = path.to_path_buf();
+    for _ in 0..=SYMLINK_FOLLOW_LIMIT {
+        if paths_refer_to_same_file(current.as_path(), entry, false) {
+            return true;
+        }
+        if !current.is_symlink() {
+            return false;
+        }
+        let Ok(next) = fs::read_link(&current) else {
+            return true;
+        };
+        // A relative link is resolved from its own directory.
+        current.pop();
+        current.push(next);
+    }
+    true
+}
+
+/// Whether `to` is a symlink that can be removed without losing the source.
+///
+/// A symlink that leads to `from` is a directory entry of its own, so removing
+/// it leaves the source alone, unless `from` is read through that same symlink.
+fn is_replaceable_link(from: &Path, to: &Path) -> bool {
+    to.is_symlink() && !is_read_through(from, to)
+}
+
+/// Whether `to` can be replaced as in [`is_replaceable_link`], and backing it
+/// up first does not rename it over the source.
+fn can_replace_link(from: &Path, to: &Path, b: &Behavior) -> bool {
+    is_replaceable_link(from, to)
+        && !backup_control::get_backup_path(b.backup_mode, to, &b.suffix)
+            .is_some_and(|backup| is_read_through(from, &backup))
+}
+
 /// Copy a file from one path to another. Handles the certain cases of special
 /// files (e.g character specials).
 ///
@@ -1053,6 +1094,7 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
     // Pipe-backed descriptors can be opened even when canonicalize fails.
     if let Ok(to_abs) = to.canonicalize()
         && from.canonicalize().is_ok_and(|from_abs| from_abs == to_abs)
+        && !is_replaceable_link(from, to)
     {
         return Err(InstallError::SameFile(from.to_path_buf(), to.to_path_buf()).into());
     }
