@@ -3307,6 +3307,7 @@ dependencies = [
 name = "uu_dd"
 version = "0.13.0"
 dependencies = [
+ "cfg-if",
  "clap",
  "codspeed-divan-compat",
  "fluent",
