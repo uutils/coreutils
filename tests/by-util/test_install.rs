@@ -2199,6 +2199,42 @@ fn test_install_create_leading_same_file() {
     assert_eq!(at.read(file), "content");
 }
 
+/// A symlink to a file and a hard link to that same file name one file.
+// Android denies hard links on the filesystem backing the test directory.
+#[cfg(not(target_os = "android"))]
+#[rstest]
+#[case::plain(&["link", "hard"], "'link' and 'hard' are the same file")]
+#[case::backup(&["-b", "link", "hard"], "'link' and 'hard' are the same file")]
+#[case::compare(&["-C", "link", "hard"], "'link' and 'hard' are the same file")]
+#[case::create_leading(&["-D", "link", "hard"], "'link' and 'hard' are the same file")]
+#[case::link_to_hard_link(&["link_to_hard", "file"], "'link_to_hard' and 'file' are the same file")]
+fn test_install_symlink_to_hard_link_same_file(#[case] args: &[&str], #[case] err: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.hard_link("file", "hard");
+    at.symlink_file("file", "link");
+    at.symlink_file("hard", "link_to_hard");
+
+    ucmd.args(args).fails_with_code(1).stderr_contains(err);
+
+    assert_eq!(at.read("file"), "content");
+    assert!(!at.file_exists("hard~"));
+}
+
+#[test]
+// Android denies hard links on the filesystem backing the test directory.
+#[cfg(not(target_os = "android"))]
+fn test_install_hard_link_over_hard_link() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.hard_link("file", "hard");
+
+    ucmd.args(&["file", "hard"]).succeeds().no_output();
+
+    assert_eq!(at.read("hard"), "content");
+    assert_eq!(at.read("file"), "content");
+}
+
 #[test]
 fn test_install_create_leading_symlink_same_file() {
     let (at, mut ucmd) = at_and_ucmd!();
