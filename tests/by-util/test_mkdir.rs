@@ -672,6 +672,46 @@ fn test_mkdir_deep_nesting() {
     assert!(at.dir_exists(&path));
 }
 
+#[cfg(unix)]
+#[test]
+fn test_mkdir_parents_beyond_path_max() {
+    // `mkdir(2)` rejects a path longer than PATH_MAX. `-p` still has to create
+    // each short component, which is what GNU does for thousands of nested dirs.
+    use std::os::unix::ffi::OsStrExt;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    let depth = 3000;
+    let mut path = std::path::PathBuf::from(".");
+    for _ in 0..depth {
+        path.push("a");
+    }
+
+    scene.ucmd().arg("-p").arg("a/a/a/a/a").succeeds();
+    scene.ucmd().arg("-p").arg(&path).succeeds();
+    scene.ucmd().arg("-p").arg(&path).succeeds();
+
+    let start = std::ffi::CString::new(at.subdir.as_os_str().as_bytes()).unwrap();
+    let mut fd = unsafe { libc::open(start.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+    assert!(fd >= 0, "opening the fixture directory failed");
+    let name = std::ffi::CString::new("a").unwrap();
+    for level in 1..=depth {
+        let next = unsafe { libc::openat(fd, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+        unsafe { libc::close(fd) };
+        assert!(next >= 0, "missing directory at level {level}");
+        fd = next;
+    }
+    unsafe { libc::close(fd) };
+
+    let long_name = "b".repeat(8 * 1024);
+    scene
+        .ucmd()
+        .args(&["-p", &long_name])
+        .fails()
+        .stderr_contains("File name too long");
+}
+
 #[test]
 fn test_mkdir_dot_components() {
     // Test handling of "." (current directory) components
