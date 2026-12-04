@@ -134,8 +134,6 @@ struct Montgomery {
     n_inverse: u128,
     /// The Montgomery form of 1, i.e. `2^128 mod n`.
     one: u128,
-    /// `2^256 mod n`: multiplying by it converts to Montgomery form.
-    r_squared: u128,
 }
 
 impl Montgomery {
@@ -145,15 +143,14 @@ impl Montgomery {
 
         let n_inverse = inverse_mod_2_128(n);
         let one = n.wrapping_neg() % n;
-        let mut modulus = Self {
-            n,
-            n_inverse,
-            one,
-            r_squared: 0,
-        };
+        Self { n, n_inverse, one }
+    }
+
+    /// `2^256 mod n`: multiplying by it converts to Montgomery form. It
+    /// costs 128 modular additions, so callers compute it once.
+    fn r_squared(&self) -> u128 {
         // Doubling `2^128 mod n` 128 times gives `2^256 mod n`.
-        modulus.r_squared = (0..128).fold(one, |power, _| modulus.add(power, power));
-        modulus
+        (0..128).fold(self.one, |power, _| self.add(power, power))
     }
 
     /// Montgomery reduction (REDC): `t / 2^128 mod n`, for a `t` below
@@ -203,9 +200,10 @@ impl Montgomery {
         }
     }
 
-    /// The Montgomery form of a small integer, which may be negative.
-    fn small_to_montgomery(&self, a: i64) -> u128 {
-        let magnitude = self.mul(u128::from(a.unsigned_abs()) % self.n, self.r_squared);
+    /// The Montgomery form of a small integer, which may be negative, given
+    /// `r_squared` from [`Self::r_squared`].
+    fn small_to_montgomery(&self, a: i64, r_squared: u128) -> u128 {
+        let magnitude = self.mul(u128::from(a.unsigned_abs()) % self.n, r_squared);
         if a < 0 {
             self.sub(0, magnitude)
         } else {
@@ -254,8 +252,9 @@ impl Montgomery {
                 _ => discriminant = 2 - discriminant,
             }
         }
-        let q = self.small_to_montgomery((1 - discriminant) / 4);
-        let discriminant = self.small_to_montgomery(discriminant);
+        let r_squared = self.r_squared();
+        let q = self.small_to_montgomery((1 - discriminant) / 4, r_squared);
+        let discriminant = self.small_to_montgomery(discriminant, r_squared);
 
         let shift = (n + 1).trailing_zeros();
         let odd_part = (n + 1) >> shift;
@@ -417,7 +416,8 @@ mod tests {
         for n in moduli {
             let modulus = Montgomery::new(n);
             let big_n = BigUint::from(n);
-            let to_montgomery = |a: u128| modulus.mul(a % n, modulus.r_squared);
+            let r_squared = modulus.r_squared();
+            let to_montgomery = |a: u128| modulus.mul(a % n, r_squared);
             let from_montgomery = |a: u128| modulus.reduce((a, 0));
 
             assert_eq!(from_montgomery(modulus.one), 1 % n);
@@ -458,7 +458,7 @@ mod tests {
                 );
             }
             assert_eq!(
-                BigUint::from(from_montgomery(modulus.small_to_montgomery(-7))),
+                BigUint::from(from_montgomery(modulus.small_to_montgomery(-7, r_squared))),
                 (&big_n - (BigUint::from(7u32) % &big_n)) % &big_n
             );
         }
