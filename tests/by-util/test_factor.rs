@@ -1792,7 +1792,7 @@ fn test_factors_the_extremes_of_u64() {
             "18446744073709551615",
             "9223372036854775808",
             "18446744073709551557",
-            // the square of a prime, and two primes far apart
+            // the square of a prime, two adjacent primes, and two primes far apart
             "4611686014132420609",
             "18446743979220271189",
             "8802535469053",
