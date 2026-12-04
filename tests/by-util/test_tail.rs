@@ -2512,7 +2512,6 @@ fn test_follow_name_truncate1() {
 
     let args = ["--follow=name", source];
     let mut p = ts.ucmd().args(&args).run_no_wait();
-    let delay = 1000;
     p.make_assertion().is_alive();
 
     // Wait for tail's initial read of `source` to finish before mutating it below.
@@ -2523,16 +2522,14 @@ fn test_follow_name_truncate1() {
     wait_for_output(&mut p, initial_stdout, "");
 
     at.copy(source, backup);
-    p.delay(delay);
-
     at.touch(source); // trigger truncate
-    p.delay(delay);
+    wait_for_output(&mut p, initial_stdout, &expected_stderr);
 
     // Restore in a single write. On Windows, copying sets the final size
     // before writing the data, so tail could read zeros there and then wait
     // for more data after them.
     at.write(source, &at.read(backup));
-    p.delay(delay);
+    wait_for_output(&mut p, &expected_stdout, &expected_stderr);
 
     p.make_assertion().is_alive();
     p.kill()
@@ -3184,14 +3181,20 @@ fn test_follow_replaced_by_fifo_does_not_block_other_files() {
         at.write("b", "b1\n");
 
         let mut p = ts.ucmd().args(&[follow, "a", "b"]).run_no_wait();
-        p.make_assertion_with_delay(500).is_alive();
+        wait_for_output(&mut p, "==> a <==\na1\n\n==> b <==\nb1\n", "");
 
         at.mkfifo("tmp_fifo");
         at.rename("tmp_fifo", "b");
         p.make_assertion_with_delay(500).is_alive();
 
         at.append("a", "a2\n");
-        p.make_assertion_with_delay(1000).is_alive();
+        for _ in 0..100 {
+            if p.stdout_all().contains("a2\n") {
+                break;
+            }
+            p.delay(50);
+        }
+        p.make_assertion().is_alive();
 
         p.kill()
             .make_assertion()
