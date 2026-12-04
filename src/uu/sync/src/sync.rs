@@ -21,6 +21,7 @@ static ARG_FILES: &str = "files";
 #[cfg(unix)]
 mod platform {
     use std::fs::{File, OpenOptions};
+    use std::io::ErrorKind;
     use std::os::unix::fs::OpenOptionsExt;
     use uucore::display::Quotable;
     use uucore::error::FromIo;
@@ -37,14 +38,28 @@ mod platform {
         Ok(())
     }
 
+    fn open_nonblock(path: &str, write_only: bool) -> std::io::Result<File> {
+        OpenOptions::new()
+            .read(!write_only)
+            .write(write_only)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(path)
+    }
+
     /// Opens a file and resets its `O_NONBLOCK` flag to match GNU behavior.
+    /// Retries write-only if read-only is denied, like GNU sync.
     /// Returns the opened file or an error if opening fails.
     /// Logs a warning if fcntl fails but doesn't abort the operation.
     fn open_and_reset_nonblock(path: &str) -> UResult<File> {
-        let f = OpenOptions::new()
-            .read(true)
-            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open(path)
+        let f = open_nonblock(path, false)
+            .or_else(|e| {
+                if e.kind() == ErrorKind::PermissionDenied {
+                    // report the original error if the write-only retry fails too
+                    open_nonblock(path, true).map_err(|_| e)
+                } else {
+                    Err(e)
+                }
+            })
             .map_err_context(|| path.to_string())?;
         // Reset O_NONBLOCK flag if it was set (matches GNU behavior)
         // This is non-critical, so we log errors but don't fail
