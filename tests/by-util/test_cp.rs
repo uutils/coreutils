@@ -4942,6 +4942,7 @@ fn test_copy_directory_to_itself_disallowed() {
 /// Test that copying a nested directory to itself is disallowed.
 #[rstest]
 #[case("-R")]
+#[uutests::wasi_ignore(OneFileSystemUnsupported)]
 #[case("-Rx")]
 fn test_copy_nested_directory_to_itself_disallowed(#[case] flag: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
