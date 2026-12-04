@@ -949,27 +949,15 @@ fn test_omit_pagination_option() {
 
 #[test]
 fn test_form_feed_newlines() {
-    // Here we define the expected output.
-    //
-    // Each page should have the same number of blank lines before the
-    // form-feed character.
-    let whitespace = " ".repeat(50);
-    let datetime_pattern = r"\d\d\d\d-\d\d-\d\d \d\d:\d\d";
-    let page1 = format!("\n\n{datetime_pattern}{whitespace}Page 1\n\n\n\n\x0c");
-    let page2 = format!("\n\n{datetime_pattern}{whitespace}Page 2\n\n\n\n\x0c");
-    let pattern = format!("{page1}{page2}");
-    let regex = Regex::new(&pattern).unwrap();
-
-    // Command line: `printf "\f\f" | pr -f`.
-    //
-    // Escape code `\x0c` in a Rust string literal is the ASCII escape
-    // code `\f` for the "form feed" character (which appears like
-    // `^L` in the terminal).
+    // An empty page has a blank body line, even with numbering and indentation.
     new_ucmd!()
-        .arg("-f")
+        .args(&["-f", "-n", "-o3", "-W8", "-D", "date", "-h", "title"])
         .pipe_in("\x0c\x0c")
         .succeeds()
-        .stdout_matches(&regex);
+        .stdout_only(concat!(
+            "   \n\n   date title Page 1\n\n\n\n\x0c",
+            "   \n\n   date title Page 2\n\n\n\n\x0c",
+        ));
 }
 
 #[test]
@@ -1040,6 +1028,36 @@ fn test_line_numbers_continue_after_form_feed() {
         .pipe_in("a\n\x0cb\nc\n")
         .succeeds()
         .stdout_is("1:a\n2:b\n3:c\n");
+}
+
+#[test]
+fn test_empty_pages_do_not_consume_line_numbers() {
+    new_ucmd!()
+        .args(&["-T", "-n:1"])
+        .pipe_in("\x0c\x0c\nfirst\n\nsecond\n")
+        .succeeds()
+        .stdout_only("1:first\n2:\n3:second\n");
+}
+
+#[rstest]
+#[case::one_form_feed("+2:2", "\x0c")]
+#[case::two_form_feeds("+3:3", "\x0c\x0c")]
+fn test_form_feed_after_full_page(#[case] selected_page: &str, #[case] form_feeds: &str) {
+    new_ucmd!()
+        .args(&["-l2", selected_page, "-n:1"])
+        .pipe_in(format!("a\nb\n{form_feeds}\nc\n"))
+        .succeeds()
+        .stdout_only("3:c\n");
+}
+
+#[test]
+fn test_merge_files_containing_only_a_form_feed() {
+    let (at, mut cmd) = at_and_ucmd!();
+    at.write("one", "\x0c");
+    at.write("two", "\x0c");
+    cmd.args(&["-mF", "-DX", "-hH", "-W2", "--separator=", "one", "two"])
+        .succeeds()
+        .stdout_only("\n\nX H Page 1\n\n\n\n\x0c");
 }
 
 #[test]
