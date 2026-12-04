@@ -607,11 +607,9 @@ fn handle_extract_obs_skip_fields(
         if obs_overwritten_by_new {
             *skip_fields_old = None;
         } else {
-            let mut extracted: String = obs_extracted.iter().collect();
-            if let Some(val) = skip_fields_old {
-                extracted.push_str(val);
-            }
-            *skip_fields_old = Some(extracted);
+            skip_fields_old
+                .get_or_insert_default()
+                .extend(obs_extracted);
         }
         if filtered_slice.get(1).is_some() {
             // there were some short options in front of or after obsolete lines value
