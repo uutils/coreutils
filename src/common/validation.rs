@@ -100,26 +100,14 @@ fn get_canonical_util_name(util_name: &str) -> &str {
 
 /// Gets the binary path from command line arguments
 /// Panics if the binary path cannot be determined
-#[cfg(any(
-    not(any(
-        target_os = "linux",
-        all(target_os = "android", target_pointer_width = "64")
-    )),
-    target_env = "musl"
-))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn binary_path(argv0: OsString) -> PathBuf {
     PathBuf::from(argv0)
     // no fallback for empty args. current_exe() (/proc/self/exe) is valid only for hardlinks
 }
 /// Get actual binary path from kernel, not argv0, to prevent `env -a` from bypassing
-/// AppArmor, SELinux policies on hard-linked binaries
-#[cfg(all(
-    any(
-        target_os = "linux",
-        all(target_os = "android", target_pointer_width = "64")
-    ),
-    not(target_env = "musl")
-))]
+/// AppArmor (path-based) policies on hard-linked binaries
+#[cfg(all(target_os = "linux", target_env = "gnu"))] // Android cannot use AppArmor
 pub fn binary_path(argv0: OsString) -> PathBuf {
     use std::fs::File;
     use std::io::Read;
