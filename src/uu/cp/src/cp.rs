@@ -1929,13 +1929,12 @@ pub(crate) fn copy_attributes(
     let restore_default_dir_mode = false;
 
     // preserve is true by default if the destination is created by us and it's a directory
-    let mode = if (!mode_explicitly_disabled || restore_default_dir_mode)
-        && dest_is_freshly_created_dir
-    {
-        Preserve::Yes { required: false }
-    } else {
-        attributes.mode
-    };
+    let mode =
+        if (!mode_explicitly_disabled || restore_default_dir_mode) && dest_is_freshly_created_dir {
+            Preserve::Yes { required: false }
+        } else {
+            attributes.mode
+        };
 
     // A created directory only defaults to copying the source mode; unlike an
     // explicit preserve (-p/-a), GNU applies the umask to it.
