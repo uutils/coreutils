@@ -11,7 +11,7 @@ use rustc_hash::FxHashSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirEntry, File, Metadata};
-use std::io::{self, BufRead, BufReader, Write, stdout};
+use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Write, stdout};
 #[cfg(not(windows))]
 use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
@@ -23,7 +23,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::SystemTime;
 use uucore::diagnostics::OptionValue;
-use uucore::display::{Quotable, print_verbatim};
+use uucore::display::{OsWrite, Quotable};
 use uucore::error::{FromIo, UError, UResult, USimpleError, set_exit_code};
 use uucore::fs::SYMLINK_FOLLOW_LIMIT;
 use uucore::fsext::{MetadataTimeField, metadata_get_time};
@@ -567,10 +567,9 @@ fn safe_du(
                 || pattern.matches(&entry_name.to_string_lossy())
             {
                 if options.verbose {
-                    println!(
-                        "{}",
-                        translate!("du-verbose-ignored", "path" => this_stat.path.quote())
-                    );
+                    print_tx.send(Ok(StatPrintInfo::Ignored(
+                        translate!("du-verbose-ignored", "path" => this_stat.path.quote()),
+                    )))?;
                 }
                 continue 'file_loop;
             }
@@ -618,7 +617,7 @@ fn safe_du(
                     (None, b) => b,
                 }
             }
-            print_tx.send(Ok(StatPrintInfo {
+            print_tx.send(Ok(StatPrintInfo::Stat {
                 stat: this_stat,
                 depth: depth + 1,
                 is_dir: true,
@@ -633,7 +632,7 @@ fn safe_du(
                 (None, b) => b,
             };
             if options.all {
-                print_tx.send(Ok(StatPrintInfo {
+                print_tx.send(Ok(StatPrintInfo::Stat {
                     stat: this_stat,
                     depth: depth + 1,
                     is_dir: false,
@@ -735,10 +734,9 @@ fn du_regular(
                                 {
                                     // if the directory is ignored, leave early
                                     if options.verbose {
-                                        println!(
-                                            "{}",
-                                            translate!("du-verbose-ignored", "path" => this_stat.path.quote())
-                                        );
+                                        print_tx.send(Ok(StatPrintInfo::Ignored(
+                                            translate!("du-verbose-ignored", "path" => this_stat.path.quote()),
+                                        )))?;
                                     }
                                     // Go to the next file
                                     continue 'file_loop;
@@ -783,7 +781,7 @@ fn du_regular(
                                             (None, b) => b,
                                         };
                                 }
-                                print_tx.send(Ok(StatPrintInfo {
+                                print_tx.send(Ok(StatPrintInfo::Stat {
                                     stat: this_stat,
                                     depth: depth + 1,
                                     is_dir: true,
@@ -799,7 +797,7 @@ fn du_regular(
                                         (None, b) => b,
                                     };
                                 if options.all {
-                                    print_tx.send(Ok(StatPrintInfo {
+                                    print_tx.send(Ok(StatPrintInfo::Stat {
                                         stat: this_stat,
                                         depth: depth + 1,
                                         is_dir: false,
@@ -890,11 +888,16 @@ fn build_exclude_patterns(matches: &ArgMatches) -> UResult<Vec<Pattern>> {
     Ok(exclude_patterns)
 }
 
-struct StatPrintInfo {
-    stat: Stat,
-    depth: usize,
-    /// Real directory bit; safe traversal leaves a placeholder metadata on children.
-    is_dir: bool,
+// Keep stats inline: boxing would allocate for every printed entry.
+#[allow(clippy::large_enum_variant)]
+enum StatPrintInfo {
+    Stat {
+        stat: Stat,
+        depth: usize,
+        /// Real directory bit; safe traversal leaves a placeholder metadata on children.
+        is_dir: bool,
+    },
+    Ignored(String),
 }
 
 /// Add the locale grouping requested by a leading apostrophe in SIZE.
@@ -927,6 +930,36 @@ fn format_block_count(blocks: u64, grouping: bool) -> Vec<u8> {
     grouped
 }
 
+enum OutputWriter<'a> {
+    Immediate(io::StdoutLock<'a>),
+    Buffered(BufWriter<io::StdoutLock<'a>>),
+}
+
+impl Write for OutputWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Immediate(w) => w.write(buf),
+            Self::Buffered(w) => w.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Immediate(w) => w.flush(),
+            Self::Buffered(w) => w.flush(),
+        }
+    }
+}
+
+impl OsWrite for OutputWriter<'_> {
+    fn write_all_os(&mut self, buf: &OsStr) -> io::Result<()> {
+        match self {
+            Self::Immediate(w) => w.write_all_os(buf),
+            Self::Buffered(w) => w.write_all_os(buf),
+        }
+    }
+}
+
 impl StatPrinter {
     fn choose_size(&self, stat: &Stat) -> u64 {
         if self.inodes {
@@ -941,6 +974,20 @@ impl StatPrinter {
     }
 
     fn print_stats(&self, rx: &mpsc::Receiver<UResult<StatPrintInfo>>) -> UResult<()> {
+        let stdout = stdout().lock();
+        let mut writer = if stdout.is_terminal() {
+            OutputWriter::Immediate(stdout)
+        } else {
+            OutputWriter::Buffered(BufWriter::new(stdout))
+        };
+        self.write_stats(&mut writer, rx)
+    }
+
+    fn write_stats(
+        &self,
+        writer: &mut impl OsWrite,
+        rx: &mpsc::Receiver<UResult<StatPrintInfo>>,
+    ) -> UResult<()> {
         let mut grand_total = 0;
         // Depth 0 already includes children, except with --separate-dirs.
         let count_separate_dirs = self.total && self.separate_dirs;
@@ -949,37 +996,46 @@ impl StatPrinter {
         let mut grand_time = SystemTime::UNIX_EPOCH;
         while let Ok(received) = rx.recv() {
             match received {
-                Ok(stat_info) => {
-                    let size = self.choose_size(&stat_info.stat);
+                Ok(StatPrintInfo::Stat {
+                    stat,
+                    depth,
+                    is_dir,
+                }) => {
+                    let size = self.choose_size(&stat);
 
-                    if stat_info.depth == 0 || (count_separate_dirs && stat_info.is_dir) {
+                    if depth == 0 || (count_separate_dirs && is_dir) {
                         grand_total += size;
                     }
-                    if track_total_time && let Some(time) = stat_info.stat.latest_time {
+                    if track_total_time && let Some(time) = stat.latest_time {
                         grand_time = grand_time.max(time);
                     }
 
                     if !self
                         .threshold
                         .is_some_and(|threshold| threshold.should_exclude(size))
-                        && self
-                            .max_depth
-                            .is_none_or(|max_depth| stat_info.depth <= max_depth)
-                        && (!self.summarize || stat_info.depth == 0)
+                        && self.max_depth.is_none_or(|max_depth| depth <= max_depth)
+                        && (!self.summarize || depth == 0)
                     {
-                        self.print_stat(&stat_info.stat, size)?;
+                        self.write_stat(writer, &stat, size)?;
                     }
                 }
-                Err(e) => show!(e),
+                Ok(StatPrintInfo::Ignored(message)) => {
+                    writeln!(writer, "{message}")?;
+                }
+                Err(e) => {
+                    writer.flush()?;
+                    show!(e);
+                }
             }
         }
 
         if self.total {
             let time = track_total_time.then_some(grand_time);
-            self.write_size_and_time(grand_total, time)?;
-            write!(stdout(), "{}{}", self.total_text, self.line_ending)?;
+            self.write_size_and_time(writer, grand_total, time)?;
+            write!(writer, "{}{}", self.total_text, self.line_ending)?;
         }
 
+        writer.flush()?;
         Ok(())
     }
 
@@ -1016,29 +1072,34 @@ impl StatPrinter {
         }
     }
 
-    fn print_stat(&self, stat: &Stat, size: u64) -> UResult<()> {
-        self.write_size_and_time(size, stat.latest_time)?;
-        print_verbatim(&stat.path)?;
-        write!(stdout(), "{}", self.line_ending)?;
+    fn write_stat(&self, writer: &mut impl OsWrite, stat: &Stat, size: u64) -> UResult<()> {
+        self.write_size_and_time(writer, size, stat.latest_time)?;
+        writer.write_all_os(stat.path.as_os_str())?;
+        write!(writer, "{}", self.line_ending)?;
 
         Ok(())
     }
 
-    fn write_size_and_time(&self, size: u64, time: Option<SystemTime>) -> UResult<()> {
-        stdout().write_all(&self.convert_size(size))?;
-        write!(stdout(), "\t")?;
+    fn write_size_and_time(
+        &self,
+        writer: &mut impl OsWrite,
+        size: u64,
+        time: Option<SystemTime>,
+    ) -> UResult<()> {
+        writer.write_all(&self.convert_size(size))?;
+        write!(writer, "\t")?;
 
         if self.time.is_some() {
             if let Some(time) = time {
                 format_system_time(
-                    &mut stdout(),
+                    writer,
                     time,
                     &self.time_format,
                     FormatSystemTimeFallback::IntegerError,
                 )?;
-                write!(stdout(), "\t")?;
+                write!(writer, "\t")?;
             } else {
-                write!(stdout(), "???\t")?;
+                write!(writer, "???\t")?;
             }
         }
 
@@ -1269,6 +1330,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         );
     }
 
+    // The traversal and printer own their options. Release the parser's copies
+    // before allocating the output buffer.
+    drop(matches);
+    drop(diag_args);
+
     // Use separate thread to print output, so we can print finished results while computation is still running
     let (print_tx, rx) = mpsc::channel::<UResult<StatPrintInfo>>();
     let printing_thread = thread::spawn(move || stat_printer.print_stats(&rx));
@@ -1284,10 +1350,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 if pattern.matches(&path_string) {
                     // if the directory is ignored, leave early
                     if traversal_options.verbose {
-                        println!(
-                            "{}",
-                            translate!("du-verbose-ignored", "path" => path_string.quote())
-                        );
+                        print_tx
+                            .send(Ok(StatPrintInfo::Ignored(
+                                translate!("du-verbose-ignored", "path" => path_string.quote()),
+                            )))
+                            .map_err(|e| USimpleError::new(1, e.to_string()))?;
                     }
                     continue 'loop_file;
                 }
@@ -1326,7 +1393,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     Ok(stat) => {
                         let is_dir = stat.metadata.is_dir();
                         print_tx
-                            .send(Ok(StatPrintInfo {
+                            .send(Ok(StatPrintInfo::Stat {
                                 stat,
                                 depth: 0,
                                 is_dir,
@@ -1361,7 +1428,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
                 let is_dir = stat.metadata.is_dir();
                 print_tx
-                    .send(Ok(StatPrintInfo {
+                    .send(Ok(StatPrintInfo::Stat {
                         stat,
                         depth: 0,
                         is_dir,
