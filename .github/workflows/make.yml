@@ -499,7 +499,7 @@ jobs:
       shell: bash
       run: |
         set -v
-        make MULTICALL=y && (cd target/debug && for binary in $(./coreutils --list);do ln -sf coreutils ${binary};done)
+        make MULTICALL=y && (cd target/debug && for binary in $(./coreutils --list);do ln -f coreutils ${binary};done)
     - name: Run toybox src
       shell: bash
       run: |
