@@ -26,6 +26,7 @@ chmod-error-permission-denied = impossible d'accéder à {$file} : Permission re
 chmod-error-cannot-read-directory = impossible de lire le répertoire {$file} : {$err}
 chmod-error-new-permissions = {$file} : les nouvelles permissions sont {$actual}, pas {$expected}
 chmod-error-changing-permissions = changement des permissions de {$file} : {$err}
+chmod-error-invalid-mode-operand = mode invalide : {$operand}
 chmod-error-missing-operand = opérande manquant
 chmod-error-reference-stat = impossible d'obtenir les attributs de { $file } : { $error }
 

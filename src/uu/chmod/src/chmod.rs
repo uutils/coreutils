@@ -377,6 +377,14 @@ impl Chmoder {
                             // The diagnostic is already on stderr; exit quietly.
                             return Err(ExitCode::new(1));
                         }
+                        // As GNU: a leading-dash argument that is not a mode, such as a
+                        // file name from a glob, is a usage error naming it.
+                        if self.option_like_mode {
+                            return Err(UUsageError::new(
+                                1,
+                                translate!("chmod-error-invalid-mode-operand", "operand" => cmode_unwrapped.quote()),
+                            ));
+                        }
                         return Err(USimpleError::new(1, error.to_string()));
                     }
                 }
