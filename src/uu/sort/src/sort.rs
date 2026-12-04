@@ -846,10 +846,20 @@ impl<'a> Line<'a> {
                     let initial_selection = &self.line[selection.clone()];
                     let decimal_pt = locale_decimal_pt();
                     let leading = get_leading_gen(initial_selection, decimal_pt);
+                    // The key starts after the blanks, even if the number starts later
+                    let blanks = initial_selection
+                        .iter()
+                        .position(|&c| !is_blank(c))
+                        .unwrap_or(initial_selection.len());
 
                     // Shorten selection to leading.
-                    selection.start += leading.start;
-                    selection.end = selection.start + leading.len();
+                    let end = if leading.is_empty() {
+                        blanks
+                    } else {
+                        leading.end
+                    };
+                    selection.end = selection.start + end;
+                    selection.start += blanks;
                 }
                 SortMode::Month => {
                     let initial_selection = &self.line[selection.clone()];
@@ -3024,8 +3034,12 @@ fn get_leading_gen(inp: &[u8], decimal_pt: u8) -> Range<usize> {
     // check for inf and nan, with an optional sign
     const ALLOWED_PREFIXES: &[&[u8]] = &[b"inf", b"nan"];
 
-    let trimmed = inp.trim_ascii_start();
-    let leading_whitespace_len = inp.len() - trimmed.len();
+    // Skip all leading whitespace; trim_ascii_start() would keep '\v'
+    let leading_whitespace_len = inp
+        .iter()
+        .position(|&c| !matches!(c, b' ' | b'\t'..=b'\r'))
+        .unwrap_or(inp.len());
+    let trimmed = &inp[leading_whitespace_len..];
     let sign_len = usize::from(matches!(trimmed.first(), Some(NEGATIVE | POSITIVE)));
 
     for &allowed_prefix in ALLOWED_PREFIXES {
