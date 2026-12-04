@@ -542,6 +542,35 @@ fn directory(paths: &[OsString], b: &Behavior) -> UResult<()> {
             // Only the target gets the requested mode; newly created ancestors
             // use DEFAULT_MODE.
             let created = create_dir_all_with(&path_to_create, &mut label_new_directories(b));
+            // `mkdir(2)` rejects the whole path once it exceeds PATH_MAX, before
+            // any parent is created. Each component is still short enough to create
+            // relative to the previous directory.
+            #[cfg(not(target_os = "redox"))]
+            if let Err(ref err) = created
+                && err.raw_os_error() == Some(uucore::libc::ENAMETOOLONG)
+            {
+                let leaf = match create_dirs_beyond_path_max(
+                    &path_to_create,
+                    &mut label_new_directories(b),
+                ) {
+                    Ok(leaf) => leaf,
+                    Err(err) => {
+                        show!(err.map_err_context(|| {
+                            translate!("install-error-create-dir-failed", "path" => path_to_create.quote())
+                        }));
+                        continue;
+                    }
+                };
+                if b.verbose {
+                    writeln!(
+                        stdout(),
+                        "{}",
+                        translate!("install-verbose-creating-directory", "path" => path_to_create.quote())
+                    )?;
+                }
+                finish_deep_directory(&leaf, b);
+                continue;
+            }
             if let Err(e) = created.map_err_context(
                 || translate!("install-error-create-dir-failed", "path" => path_to_create.quote()),
             ) {
@@ -1551,6 +1580,116 @@ fn label_new_directories(
 #[cfg(not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))))]
 fn label_new_directories(_b: &Behavior) -> impl FnMut(&Path) -> std::io::Result<()> {
     |_| Ok(())
+}
+
+/// The last directory created for a path that does not fit in `PATH_MAX`.
+#[cfg(not(target_os = "redox"))]
+struct DeepLeaf {
+    parent: DirFd,
+    name: OsString,
+    path: PathBuf,
+}
+
+/// Create every component of `path` with `mkdirat`, then leave the leaf for
+/// [`finish_deep_directory`] to chmod.
+#[cfg(not(target_os = "redox"))]
+fn create_dirs_beyond_path_max<G>(
+    path: &Path,
+    before_create: &mut impl FnMut(&Path) -> std::io::Result<G>,
+) -> std::io::Result<DeepLeaf> {
+    let anchor = if path.is_absolute() {
+        PathBuf::from("/")
+    } else {
+        PathBuf::from(".")
+    };
+    let mut parent = DirFd::open_anchor(&anchor)?;
+    let names: Vec<OsString> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(name) => Some(name.to_os_string()),
+            _ => None,
+        })
+        .collect();
+    let Some(leaf_name) = names.last().cloned() else {
+        return Err(std::io::Error::from_raw_os_error(
+            uucore::libc::ENAMETOOLONG,
+        ));
+    };
+
+    let mut logical = if path.is_absolute() {
+        PathBuf::from("/")
+    } else {
+        PathBuf::new()
+    };
+    for (idx, name) in names.iter().enumerate() {
+        let is_leaf = idx + 1 == names.len();
+        logical.push(name);
+        if let Err(err) = before_create(&logical)
+            && err.raw_os_error() != Some(uucore::libc::ENAMETOOLONG)
+        {
+            return Err(err);
+        }
+        match parent.mkdir_at(name, DEFAULT_MODE) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !component_is_dir(&parent, name)? {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+        if !is_leaf {
+            parent = open_child(&parent, name)?;
+        }
+    }
+
+    Ok(DeepLeaf {
+        parent,
+        name: leaf_name,
+        path: path.to_path_buf(),
+    })
+}
+
+/// Apply the ownership and mode that `install -d` applies after creating a path.
+#[cfg(not(target_os = "redox"))]
+fn finish_deep_directory(leaf: &DeepLeaf, b: &Behavior) {
+    if b.privileged
+        && (b.owner_id.is_some() || b.group_id.is_some())
+        && let Err(err) =
+            leaf.parent
+                .chown_at(&leaf.name, b.owner_id, b.group_id, SymlinkBehavior::Follow)
+    {
+        show!(InstallError::ChownFailed(
+            leaf.path.clone(),
+            strip_errno(&err)
+        ));
+        uucore::error::set_exit_code(1);
+        return;
+    }
+    if let Err(err) = leaf
+        .parent
+        .chmod_at(&leaf.name, b.mode(), SymlinkBehavior::NoFollow)
+    {
+        show_error!(
+            "{}",
+            translate!("install-error-chmod-failed-detailed", "path" => leaf.path.maybe_quote(), "error" => err)
+        );
+        uucore::error::set_exit_code(1);
+    }
+}
+
+#[cfg(not(target_os = "redox"))]
+fn component_is_dir(parent: &DirFd, name: &OsString) -> std::io::Result<bool> {
+    let stat = parent.stat_at(name, SymlinkBehavior::Follow)?;
+    Ok((stat.st_mode as uucore::libc::mode_t) & uucore::libc::S_IFMT == uucore::libc::S_IFDIR)
+}
+
+#[cfg(not(target_os = "redox"))]
+fn open_child(parent: &DirFd, name: &OsString) -> std::io::Result<DirFd> {
+    match parent.open_subdir(name, SymlinkBehavior::NoFollow) {
+        Ok(dir) => Ok(dir),
+        Err(_) => parent.open_subdir(name, SymlinkBehavior::Follow),
+    }
 }
 
 /// Like [`fs::create_dir_all`], and in the same steps so errors match, but calls
