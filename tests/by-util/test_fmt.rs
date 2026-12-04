@@ -5,6 +5,7 @@
 
 // spell-checker:ignore plass samp FFFD
 
+use rstest::rstest;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
 use uutests::{at_and_ucmd, new_ucmd};
@@ -301,6 +302,42 @@ fn test_fmt_continues_after_directory() {
         );
 }
 
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_fmt_reads_input_when_stat_fails() {
+    use std::process::Command;
+
+    let (at, scene) = uutests::at_and_ts!();
+    let input = at.plus_as_string("one-word-per-line.txt");
+    let trace_args = [
+        "-o",
+        "/dev/null",
+        "-e",
+        "inject=%%stat:error=EOVERFLOW",
+        "-P",
+        &input,
+    ];
+
+    if !Command::new("strace")
+        .args(trace_args)
+        .arg("true")
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("skipping: strace fault injection is unavailable");
+        return;
+    }
+
+    scene
+        .cmd("strace")
+        .args(&trace_args)
+        .arg(&scene.bin_path)
+        .args(&["fmt", &input])
+        .succeeds()
+        .stdout_only("this is a file with one word per line\n");
+}
+
 #[test]
 fn test_fmt_continues_after_missing_file() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -567,6 +604,19 @@ fn test_fmt_unicode_whitespace_handling() {
             "Failed for {name}: Unicode character should not be treated as whitespace"
         );
     }
+}
+
+#[rstest]
+#[case::crlf(&[], "a b\r\nc d\r\n", "a b\r c d\r\n")]
+#[case::crlf_split_only(&["-s"], "a b\r\nc d\r\n", "a b\r\nc d\r\n")]
+#[case::cr_line_is_not_blank(&[], "a\n\r\nb\n", "a \r b\n")]
+#[case::cr_vt_ff_end_a_word(&["-w1"], "a\rb\x0Bc\x0Cd e\n", "a\n\rb\n\x0Bc\n\x0Cd\ne\n")]
+fn test_fmt_keeps_cr_vt_ff(#[case] args: &[&str], #[case] input: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
 }
 
 #[test]

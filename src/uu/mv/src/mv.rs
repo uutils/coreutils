@@ -190,9 +190,21 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     let overwrite_mode = determine_overwrite_mode(&matches);
+    let exchange = matches.get_flag(OPT_EXCHANGE);
     let backup_mode =
         backup_control::determine_backup_mode(env::var("VERSION_CONTROL").ok(), &matches)?;
     let update_mode = update_control::determine_update_mode(&matches);
+
+    if exchange
+        && (matches.contains_id(backup_control::arguments::OPT_BACKUP)
+            || matches.get_flag(backup_control::arguments::OPT_BACKUP_NO_ARG)
+            || matches.contains_id(backup_control::arguments::OPT_SUFFIX))
+    {
+        return Err(UUsageError::new(
+            1,
+            translate!("mv-error-backup-with-exchange"),
+        ));
+    }
 
     if backup_mode != BackupMode::None
         && (overwrite_mode == OverwriteMode::NoClobber
@@ -236,7 +248,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         progress_bar: matches.get_flag(OPT_PROGRESS),
         debug: matches.get_flag(OPT_DEBUG),
         context,
-        exchange: matches.get_flag(OPT_EXCHANGE),
+        exchange,
     };
 
     mv(&files[..], &opts)
@@ -633,30 +645,52 @@ pub fn mv(files: &[OsString], opts: &Options) -> UResult<()> {
 
 /// Atomically exchange two paths with `--exchange` (renameat2 `RENAME_EXCHANGE`).
 ///
-/// With more than two operands, the last operand must be a directory, and
-/// each of the other operands is exchanged with the file of the same name
-/// inside that directory (matching GNU `mv --exchange a b c dir/`).
+/// Unless `-T` is given, a directory destination selects the entry with the
+/// same name as each source.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
+    if let Some(target_dir) = &opts.target_dir {
+        return exchange_files_into_dir(paths, Path::new(target_dir), opts);
+    }
+
     match paths {
         [] | [_] => Err(UUsageError::new(
             1,
             translate!("mv-error-exchange-two-operands"),
         )),
+        [from, to] if opts.no_target_dir => exchange_two_paths(from, to, opts),
+        [_, _, extra, ..] if opts.no_target_dir => Err(UUsageError::new(
+            1,
+            translate!("mv-error-extra-operand", "operand" => extra.quote()),
+        )),
+        [sources @ .., target_dir] if target_dir.is_dir() => {
+            exchange_files_into_dir(sources, target_dir, opts)
+        }
         [from, to] => exchange_two_paths(from, to, opts),
-        [sources @ .., target_dir] => {
-            if !target_dir.is_dir() {
-                return Err(MvError::TargetNotADirectory(target_dir.quote().to_string()).into());
+        [.., target] => Err(MvError::TargetNotADirectory(target.quote().to_string()).into()),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn exchange_files_into_dir(sources: &[PathBuf], target_dir: &Path, opts: &Options) -> UResult<()> {
+    if !target_dir.is_dir() {
+        return Err(MvError::NotADirectory(target_dir.quote().to_string()).into());
+    }
+
+    for source in sources {
+        let Some(name) = source.file_name() else {
+            show!(MvError::NoSuchFile(source.quote().to_string()));
+            continue;
+        };
+        if let Err(e) = exchange_two_paths(source, &target_dir.join(name), opts) {
+            if e.to_string().is_empty() {
+                set_exit_code(e.code());
+            } else {
+                show!(e);
             }
-            for source in sources {
-                let name = source
-                    .file_name()
-                    .ok_or_else(|| MvError::NoSuchFile(source.quote().to_string()))?;
-                exchange_two_paths(source, &target_dir.join(name), opts)?;
-            }
-            Ok(())
         }
     }
+    Ok(())
 }
 
 /// Atomically exchange the two given paths (renameat2 `RENAME_EXCHANGE`).
@@ -672,6 +706,20 @@ fn exchange_two_paths(from: &Path, to: &Path, opts: &Options) -> UResult<()> {
         || are_hardlinks_to_same_file(from, to)
     {
         return Err(MvError::SameFile(from.quote().to_string(), to.quote().to_string()).into());
+    }
+
+    if to.symlink_metadata().is_ok() {
+        from.symlink_metadata()
+            .map_err(|e| cannot_move_error(e, from, to))?;
+        if !should_replace(from, to, opts).map_err(|e| {
+            if e.raw_os_error().is_some() {
+                cannot_move_error(e, from, to)
+            } else {
+                USimpleError::new(1, e.to_string())
+            }
+        })? {
+            return Ok(());
+        }
     }
 
     renameat_with(CWD, from, CWD, to, RenameFlags::EXCHANGE)
@@ -802,6 +850,52 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
     Ok(())
 }
 
+fn should_replace(from: &Path, to: &Path, opts: &Options) -> io::Result<bool> {
+    if opts.update == UpdateMode::None {
+        if opts.debug {
+            println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
+        }
+        return Ok(false);
+    }
+
+    if opts.update == UpdateMode::IfOlder {
+        let from_metadata = fs::symlink_metadata(from)?;
+        let to_metadata = fs::symlink_metadata(to)?;
+        let from_is_dir =
+            from_metadata.is_dir() || (path_ends_with_terminator(from) && from.is_dir());
+        // Only a regular move between directories compares directory timestamps.
+        if (!from_is_dir || (!opts.exchange && to_metadata.is_dir()))
+            && from_metadata.modified()? <= to_metadata.modified()?
+        {
+            return Ok(false);
+        }
+    }
+
+    if opts.update == UpdateMode::NoneFail {
+        let err_msg = translate!("mv-error-not-replacing", "target" => to.quote());
+        return Err(io::Error::other(err_msg));
+    }
+
+    match opts.overwrite {
+        OverwriteMode::NoClobber => {
+            if opts.debug {
+                println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
+            }
+            return Ok(false);
+        }
+        OverwriteMode::Interactive => prompt_overwrite(to, None)?,
+        OverwriteMode::Force => {}
+        OverwriteMode::Default => {
+            // GNU mv prompts when stdin is a TTY and target is not writable
+            let (writable, mode) = is_writable(to);
+            if !writable && io::stdin().is_terminal() {
+                prompt_overwrite(to, mode)?;
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn rename(
     from: &Path,
     to: &Path,
@@ -817,48 +911,8 @@ fn rename(
     // The destination entry itself is replaced, so look at it without
     // following symlinks: a dangling symlink is still there to protect.
     if to.symlink_metadata().is_ok() {
-        if opts.update == UpdateMode::None {
-            if opts.debug {
-                println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
-            }
+        if !should_replace(from, to, opts)? {
             return Ok(());
-        }
-
-        if opts.update == UpdateMode::IfOlder {
-            let from_metadata = fs::symlink_metadata(from)?;
-            let to_metadata = fs::symlink_metadata(to)?;
-            let from_is_dir =
-                from_metadata.is_dir() || (path_ends_with_terminator(from) && from.is_dir());
-            // A directory can't replace a non-directory, so don't skip it as up to
-            // date: let the rename report the error, as GNU mv does.
-            if (!from_is_dir || to_metadata.is_dir())
-                && from_metadata.modified()? <= to_metadata.modified()?
-            {
-                return Ok(());
-            }
-        }
-
-        if opts.update == UpdateMode::NoneFail {
-            let err_msg = translate!("mv-error-not-replacing", "target" => to.quote());
-            return Err(io::Error::other(err_msg));
-        }
-
-        match opts.overwrite {
-            OverwriteMode::NoClobber => {
-                if opts.debug {
-                    println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
-                }
-                return Ok(());
-            }
-            OverwriteMode::Interactive => prompt_overwrite(to, None)?,
-            OverwriteMode::Force => {}
-            OverwriteMode::Default => {
-                // GNU mv prompts when stdin is a TTY and target is not writable
-                let (writable, mode) = is_writable(to);
-                if !writable && io::stdin().is_terminal() {
-                    prompt_overwrite(to, mode)?;
-                }
-            }
         }
 
         backup_path = backup_control::get_backup_path(opts.backup, to, &opts.suffix);

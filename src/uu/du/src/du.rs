@@ -1645,6 +1645,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::EXCLUDE)
                 .long(options::EXCLUDE)
                 .value_name("PATTERN")
+                .allow_hyphen_values(true)
                 .help(translate!("du-help-exclude"))
                 .action(ArgAction::Append),
         )
@@ -1654,6 +1655,7 @@ pub fn uu_app() -> Command {
                 .long("exclude-from")
                 .value_name("FILE")
                 .value_hint(clap::ValueHint::FilePath)
+                .allow_hyphen_values(true)
                 .help(translate!("du-help-exclude-from"))
                 .action(ArgAction::Append),
         )
@@ -1663,6 +1665,7 @@ pub fn uu_app() -> Command {
                 .value_name("FILE")
                 .value_hint(clap::ValueHint::FilePath)
                 .value_parser(clap::value_parser!(OsString))
+                .allow_hyphen_values(true)
                 .help(translate!("du-help-files0-from"))
                 .action(ArgAction::Append),
         )

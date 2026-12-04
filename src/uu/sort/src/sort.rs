@@ -1095,7 +1095,10 @@ fn parse_field_count<'a>(
     offset: usize,
     msg_key: &str,
 ) -> Result<(usize, &'a str), KeyError> {
-    let bytes = input.as_bytes();
+    // The number may follow blanks and a single '+'.
+    let unsigned = input.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+    let unsigned = unsigned.strip_prefix('+').unwrap_or(unsigned);
+    let bytes = unsigned.as_bytes();
     let mut idx = 0;
     while bytes.get(idx).is_some_and(u8::is_ascii_digit) {
         idx += 1;
@@ -1103,7 +1106,7 @@ fn parse_field_count<'a>(
     if idx == 0 {
         return Err(missing_count(offset, msg_key, input));
     }
-    let (num_str, rest) = input.split_at(idx);
+    let (num_str, rest) = unsigned.split_at(idx);
     let value = match num_str.parse::<usize>() {
         Ok(v) => v,
         Err(e) if *e.kind() == IntErrorKind::PosOverflow => usize::MAX,

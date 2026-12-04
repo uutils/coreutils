@@ -2157,6 +2157,35 @@ fn test_du_exclude_invalid_syntax() {
 }
 
 #[test]
+fn test_du_option_values_starting_with_hyphen() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.mkdir("dir");
+    at.write("dir/-skip", "content");
+    at.write("dir/keep", "content");
+    at.write("-patterns", "-skip\n");
+    at.write("-list", "dir/keep\0");
+
+    ts.ucmd()
+        .args(&["-a", "--exclude", "-skip", "dir"])
+        .succeeds()
+        .stdout_contains("keep")
+        .stdout_does_not_contain("-skip");
+
+    ts.ucmd()
+        .args(&["-a", "-X", "-patterns", "dir"])
+        .succeeds()
+        .stdout_contains("keep")
+        .stdout_does_not_contain("-skip");
+
+    ts.ucmd()
+        .args(&["--files0-from", "-list"])
+        .succeeds()
+        .stdout_contains("keep");
+}
+
+#[test]
 fn test_du_exclude_from_nonexistent_file() {
     new_ucmd!()
         .arg("--exclude-from=nonexistent-file")
@@ -2196,10 +2225,12 @@ fn test_du_symlink_fail() {
     ts.ucmd().arg("-L").arg("target.txt").fails_with_code(1);
 }
 
-#[cfg(not(windows))]
-#[cfg(not(target_os = "openbsd"))]
+#[cfg(all(unix, not(target_os = "openbsd")))]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
 #[test]
 fn test_du_symlink_multiple_fail() {
+    use std::os::unix::fs::MetadataExt;
+
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
@@ -2208,7 +2239,8 @@ fn test_du_symlink_multiple_fail() {
 
     let result = ts.ucmd().arg("-L").arg("target.txt").arg("file1").fails();
     assert_eq!(result.code(), 1);
-    result.stdout_contains("4\tfile1\n");
+    let kib = at.metadata("file1").blocks().div_ceil(2);
+    result.stdout_is(format!("{kib}\tfile1\n"));
 }
 
 #[test]

@@ -2057,7 +2057,7 @@ pub(crate) fn copy_attributes(
             )
         })?;
         if let Some(context) = context {
-            context.set_for_path(dest, false, false).map_err(|e| {
+            context.set_for_path(dest, false).map_err(|e| {
                 // Keep the errno: the ENOTSUP of a mount with a fixed context is
                 // what -a and --preserve=all have to stay quiet about.
                 let source = match e {
@@ -2838,7 +2838,7 @@ fn copy_file(
             )
             && options.backup == BackupMode::None
         {
-            fs::remove_file(dest)?;
+            delete_path(dest, options)?;
         }
     }
 
@@ -2851,7 +2851,7 @@ fn copy_file(
         )
         && paths_are_distinct_entries(source, dest)
     {
-        fs::remove_file(dest)?;
+        delete_path(dest, options)?;
     }
 
     if initial_dest_metadata.is_some()
