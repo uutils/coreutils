@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore itotal iused iavail ipcent pcent tmpfs squashfs lofs sysfs chroots
+// spell-checker:ignore itotal iused iavail ipcent pcent tmpfs squashfs lofs sysfs chroots partuuid
 
 mod blocks;
 mod columns;
@@ -327,6 +327,20 @@ fn is_best(previous: &[MountInfo], mi: &MountInfo) -> bool {
     true
 }
 
+/// Whether a device name ends in a UUID-like run of 36 hex digits or dashes,
+/// as in `/dev/disk/by-uuid/<uuid>`.
+///
+/// Like GNU df, only such symlinked names are replaced by their (usually much
+/// shorter) target. Names chosen by the admin, such as `/dev/mapper/vg-root`,
+/// are kept instead of showing `/dev/dm-0`.
+fn has_uuid_like_suffix(dev_name: &str) -> bool {
+    const UUID_LEN: usize = 36;
+    dev_name
+        .as_bytes()
+        .last_chunk::<UUID_LEN>()
+        .is_some_and(|tail| tail.iter().all(|b| b.is_ascii_hexdigit() || *b == b'-'))
+}
+
 /// Get all currently mounted filesystems.
 ///
 /// `opt` excludes certain filesystems from consideration; see [`Options`] for more information.
@@ -345,6 +359,7 @@ fn get_all_filesystems(opt: &Options) -> UResult<Vec<Filesystem>> {
             // the current working directory, which is extremely slow in deeply
             // nested directories (O(n) syscalls where n is the directory depth).
             if dev_path.is_absolute()
+                && has_uuid_like_suffix(&mi.dev_name)
                 && dev_path.is_symlink()
                 && let Ok(canonicalized_symlink) = uucore::fs::canonicalize(
                     dev_path,
@@ -825,6 +840,46 @@ mod tests {
             let m1 = mount_info("/dev/foo", "/", "/mnt/baz");
             let m2 = mount_info("/dev/bar", "/", "/mnt/baz");
             assert!(!mount_info_lt(&m1, &m2));
+        }
+    }
+
+    mod has_uuid_like_suffix {
+
+        use crate::has_uuid_like_suffix;
+
+        #[test]
+        fn test_uuid_names() {
+            assert!(has_uuid_like_suffix(
+                "/dev/disk/by-uuid/0a1b2c3d-4e5f-6789-abcd-ef0123456789"
+            ));
+            assert!(has_uuid_like_suffix(
+                "/dev/disk/by-partuuid/0A1B2C3D-4E5F-6789-ABCD-EF0123456789"
+            ));
+        }
+
+        #[test]
+        fn test_other_names() {
+            assert!(!has_uuid_like_suffix("/dev/mapper/vg0-root"));
+            assert!(!has_uuid_like_suffix(
+                "/dev/mapper/a-very-long-volume-group-name-for-testing-lv"
+            ));
+            assert!(!has_uuid_like_suffix("/dev/disk/by-label/data"));
+            assert!(!has_uuid_like_suffix("tmpfs"));
+        }
+
+        #[test]
+        fn test_suffix_length() {
+            // 35 hex digits are not enough, 36 are.
+            assert!(!has_uuid_like_suffix(
+                "/dev/x/z0123456789abcdef0123456789abcdef012"
+            ));
+            assert!(has_uuid_like_suffix(
+                "/dev/x/z0123456789abcdef0123456789abcdef0123"
+            ));
+            // The run must be at the end of the name.
+            assert!(!has_uuid_like_suffix(
+                "/dev/x/0123456789abcdef0123456789abcdef0123-zz"
+            ));
         }
     }
 
