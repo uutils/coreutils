@@ -3255,6 +3255,25 @@ fn test_cp_one_file_system() {
         .arg(TEST_COPY_TO_FOLDER_NEW)
         .succeeds();
 
+    let at_mount = AtPath::new(mountpoint_path);
+    scene
+        .ucmd()
+        .args(&["-ax", TEST_MOUNT_COPY_FROM_FOLDER])
+        .arg(mountpoint_path)
+        .succeeds()
+        .no_stderr();
+    assert!(at_mount.file_exists("dir_with_mount/copy_me.txt"));
+    assert!(!at_mount.file_exists("dir_with_mount/mount/DO_NOT_copy_me.txt"));
+
+    scene
+        .ucmd()
+        .args(&["-rx", TEST_MOUNT_COPY_FROM_FOLDER])
+        .arg(at_mount.plus("new"))
+        .succeeds()
+        .no_stderr();
+    assert!(at_mount.file_exists("new/copy_me.txt"));
+    assert!(!at_mount.file_exists("new/mount/DO_NOT_copy_me.txt"));
+
     // Ditch the mount before the asserts
     scene.umount_temp_fs();
 
@@ -4921,8 +4940,11 @@ fn test_copy_directory_to_itself_disallowed() {
 }
 
 /// Test that copying a nested directory to itself is disallowed.
-#[test]
-fn test_copy_nested_directory_to_itself_disallowed() {
+#[rstest]
+#[case("-R")]
+#[uutests::wasi_ignore(OneFileSystemUnsupported)]
+#[case("-Rx")]
+fn test_copy_nested_directory_to_itself_disallowed(#[case] flag: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("a");
     at.mkdir("a/b");
@@ -4931,7 +4953,7 @@ fn test_copy_nested_directory_to_itself_disallowed() {
     let expected = "cp: cannot copy a directory, 'a/b', into itself, 'a/b/c/b'\n";
     #[cfg(windows)]
     let expected = "cp: cannot copy a directory, 'a/b', into itself, 'a/b/c\\b'\n";
-    ucmd.args(&["-R", "a/b", "a/b/c"])
+    ucmd.args(&[flag, "a/b", "a/b/c"])
         .fails()
         .stderr_only(expected);
 }
