@@ -125,3 +125,4 @@ cp-debug-copy-offload = copy offload: { $offload }, reflink: { $reflink }, spars
 # Prompts
 cp-prompt-overwrite = overwrite { $path }?
 cp-prompt-overwrite-with-mode = replace { $path }, overriding mode
+cp-prompt-unwritable = unwritable { $path } (mode { $details }); try anyway?
