@@ -165,7 +165,10 @@ pub fn format_with_modifiers_if_present(
     format_string: &str,
     config: &Config<PosixCustom>,
 ) -> Option<Result<String, FormatError>> {
-    if !has_gnu_modifiers(format_string) {
+    // jiff writes the seconds of an offset in `%z` and `%:z`, which must be dropped
+    if !has_gnu_modifiers(format_string)
+        && (date.offset().seconds() % 60 == 0 || !format_string.contains('z'))
+    {
         return None;
     }
 
@@ -243,7 +246,7 @@ fn format_with_modifiers(
                 base_format.clear();
                 base_format.push('%');
                 base_format.push_str(parsed.spec);
-                let formatted = broken_down.to_string_with_config(config, &base_format)?;
+                let formatted = format_specifier(&broken_down, config, &base_format)?;
 
                 if !parsed.flags.is_empty() || parsed.width.is_some() {
                     // Composite conversions are already expanded as a whole;
@@ -272,6 +275,27 @@ fn format_with_modifiers(
     }
 
     Ok(result)
+}
+
+/// Format a single specifier. `%z` and `%:z` have no seconds field, so
+/// they are cut from `%::z` (`+HH:MM:SS`): the seconds of an offset like
+/// -00:44:30 are dropped (`-0044`), where jiff would write them (`-004430`).
+fn format_specifier(
+    broken_down: &BrokenDownTime,
+    config: &Config<PosixCustom>,
+    format: &str,
+) -> Result<String, FormatError> {
+    Ok(match format {
+        "%z" | "%:z" => {
+            let offset = broken_down.to_string_with_config(config, "%::z")?;
+            if format == "%z" {
+                format!("{}{}", &offset[..3], &offset[4..6])
+            } else {
+                offset[..6].to_string()
+            }
+        }
+        _ => broken_down.to_string_with_config(config, format)?,
+    })
 }
 
 /// Composite strftime conversions are expanded atomically by GNU date. In
@@ -344,17 +368,9 @@ fn strip_timezone_hour_padding(value: &str) -> String {
     }
 
     let (sign, body) = value.split_at(1);
-    if body.chars().all(|c| c == '0') {
-        return format!("{sign}0");
-    }
-
-    // `%z` has a four-digit hour/minute form. `%:::z` may instead contain
-    // only the hour, so both forms are handled here.
-    let (hour, rest) = match body.find(':') {
-        Some(i) => (&body[..i], &body[i..]),
-        None if body.len() >= 4 => (&body[..body.len() - 2], &body[body.len() - 2..]),
-        None => (body, ""),
-    };
+    // Without colons (`%z`, or `%:::z` with only the hour) `-` strips the
+    // digits as one number, so -0030 becomes -30
+    let (hour, rest) = body.split_at(body.find(':').unwrap_or(body.len()));
 
     let hour = hour.trim_start_matches('0');
     let hour = if hour.is_empty() { "0" } else { hour };
