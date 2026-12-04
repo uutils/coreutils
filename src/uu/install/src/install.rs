@@ -819,6 +819,8 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                 if let Ok(to_stat) =
                     parent_fd.stat_at(filename.as_os_str(), SymlinkBehavior::Follow)
                     && FileInfo::from(&source_meta) == FileInfo::from_stat(&to_stat)
+                    && !(source_meta.nlink() > 1
+                        && distinct_hard_links(source, parent_fd, filename)?)
                 {
                     return Err(InstallError::SameFile(source.clone(), target.clone()).into());
                 }
@@ -848,6 +850,38 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
             Err(InstallError::InvalidTarget(target).into())
         }
     }
+}
+
+/// Called for two names that resolve to the same multiply-linked inode.
+#[cfg(not(target_os = "redox"))]
+fn distinct_hard_links(
+    source: &Path,
+    dest_dir: &DirFd,
+    dest_name: &std::ffi::OsStr,
+) -> std::io::Result<bool> {
+    if !source.symlink_metadata()?.is_file()
+        || !dest_dir
+            .metadata_at(dest_name, SymlinkBehavior::NoFollow)?
+            .file_type()
+            .is_regular_file()
+    {
+        return Ok(false);
+    }
+
+    let Some((source_dir, source_name)) = source.parent().zip(source.file_name()) else {
+        return Ok(false);
+    };
+    if FileInfo::from(&metadata(source_dir.join("."))?) != dest_dir.metadata()?.file_info() {
+        return Ok(true);
+    }
+    if source_name == dest_name {
+        return Ok(false);
+    }
+
+    // Two spellings may name a single entry on a case-insensitive filesystem.
+    let entries = dest_dir.read_dir()?;
+    Ok(entries.iter().any(|name| name == source_name)
+        && entries.iter().any(|name| name == dest_name))
 }
 
 fn metadata_for_source(path: &Path) -> UResult<fs::Metadata> {
