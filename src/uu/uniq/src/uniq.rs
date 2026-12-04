@@ -371,6 +371,7 @@ fn opt_parsed(opt_name: &str, matches: &ArgMatches) -> UResult<Option<usize>> {
 /// `uniq -1 -2 -3 file` would equal `uniq -f123 file`
 /// `uniq -1 -2 -f5 file` would equal `uniq -f5 file`
 /// `uniq -u20s4 file` would equal `uniq -u -f20 -s4 file`
+/// `uniq -1u2 file` would equal `uniq -u -f12 file`
 /// `uniq -D1w3 -3 file` would equal `uniq -D -f3 -w3 file`
 ///
 /// Examples for obsolete skip chars option
@@ -582,14 +583,12 @@ fn handle_extract_obs_skip_fields(
             if matches!(*c, 'f' | 's' | 'w') {
                 obs_end_reached = true;
             }
-            // To correctly process scenario like '-u20s4' or '-D1w3', etc
-            // we need to stop extracting digits once alphabetic character is encountered
-            // after we already have something in obs_extracted
+            // Digits on both sides of a flag form one value, as in `-1u2`
             if c.is_ascii_digit() && !obs_end_reached {
                 obs_extracted.push(*c);
                 false
             } else {
-                if !obs_extracted.is_empty() {
+                if !obs_extracted.is_empty() && !c.is_ascii_alphabetic() {
                     obs_end_reached = true;
                 }
                 true
