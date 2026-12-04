@@ -823,20 +823,18 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                     return Err(InstallError::SameFile(source.clone(), target.clone()).into());
                 }
 
-                let backup_path = perform_backup(source, &target, b)?;
-
-                if let Err(e) = parent_fd.unlink_at(filename.as_os_str(), false)
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    show_error!(
-                        "{}",
-                        translate!("install-error-failed-to-remove", "path" => target.quote(), "error" => strip_errno(&e))
-                    );
-                }
-
-                copy_file_safe(source, parent_fd, filename.as_os_str())?;
-
-                finalize_installed_file(source, &target, b, backup_path)
+                copy_with_backup(
+                    source,
+                    &target,
+                    b,
+                    |old, new| {
+                        // Both names are siblings in the directory opened for -D.
+                        let old = old.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+                        let new = new.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+                        rustix::fs::renameat(parent_fd, old, parent_fd, new).map_err(Into::into)
+                    },
+                    || copy_file_safe(source, &target, parent_fd, filename.as_os_str()),
+                )
             } else {
                 copy(source, &target, b)
             }
@@ -978,7 +976,12 @@ fn chown_optional_user_group(path: &Path, b: &Behavior) -> UResult<()> {
 ///
 /// Returns an Option containing the backup path, or None if backup is not needed.
 ///
-fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBuf>> {
+fn perform_backup(
+    from: &Path,
+    to: &Path,
+    b: &Behavior,
+    rename: &impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> UResult<Option<PathBuf>> {
     // Renaming the destination over the source would leave nothing to install
     // from, so refuse instead.
     if backup_would_destroy_source(from, to, &b.suffix, b.backup_mode, true) {
@@ -1008,7 +1011,7 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
         }
         let backup_path = backup_control::get_backup_path(b.backup_mode, to, &b.suffix);
         if let Some(ref backup_path) = backup_path {
-            fs::rename(to, backup_path)
+            rename(to, backup_path)
                 .map_err(|err| InstallError::BackupFailed(to.to_path_buf(), err))?;
         }
         Ok(backup_path)
@@ -1028,7 +1031,20 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
 /// - `copy_file_safe` uses fd-based `DirFd::open_file_at()` (openat syscall)
 /// - `copy_file` uses path-based `OpenOptions::new().create_new().open()`
 #[cfg(not(target_os = "redox"))]
-fn copy_file_safe(from: &Path, to_parent_fd: &DirFd, to_filename: &std::ffi::OsStr) -> UResult<()> {
+fn copy_file_safe(
+    from: &Path,
+    to: &Path,
+    to_parent_fd: &DirFd,
+    to_filename: &std::ffi::OsStr,
+) -> UResult<()> {
+    if let Err(e) = to_parent_fd.unlink_at(to_filename, false)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        show_error!(
+            "{}",
+            translate!("install-error-failed-to-remove", "path" => to.quote(), "error" => strip_errno(&e))
+        );
+    }
     let mut src = File::open(from)?;
     let mut dst = to_parent_fd.open_file_at(to_filename)?;
     copy_fast(&mut src, &mut dst)?;
@@ -1261,10 +1277,34 @@ fn copy(from: &Path, to: &Path, b: &Behavior) -> UResult<()> {
     if b.compare && !need_copy(from, to, b) {
         return Ok(());
     }
-    // Declare the path here as we may need it for the verbose output below.
-    let backup_path = perform_backup(from, to, b)?;
+    copy_with_backup(
+        from,
+        to,
+        b,
+        |old, new| fs::rename(old, new),
+        || copy_file(from, to),
+    )
+}
 
-    copy_file(from, to)?;
+fn copy_with_backup(
+    from: &Path,
+    to: &Path,
+    b: &Behavior,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    copy_contents: impl FnOnce() -> UResult<()>,
+) -> UResult<()> {
+    let backup_path = perform_backup(from, to, b, &rename)?;
+    if let Err(copy_error) = copy_contents() {
+        if let Some(backup) = &backup_path
+            && let Err(e) = rename(backup, to)
+        {
+            show_error!(
+                "{}",
+                translate!("install-error-restore-backup", "backup" => backup.quote(), "dest" => to.quote(), "error" => strip_errno(&e))
+            );
+        }
+        return Err(copy_error);
+    }
 
     finalize_installed_file(from, to, b, backup_path)
 }
