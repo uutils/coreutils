@@ -281,10 +281,14 @@ type FileMap = Vec<(OsString, FileContent)>;
 fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
     let mut file_map: FileMap = FileMap::new();
 
-    let sentence_splitter = config
-        .sentence_regex
-        .as_ref()
-        .and_then(|re_str| Regex::new(re_str).ok());
+    let sentence_splitter = match config.sentence_regex.as_deref() {
+        Some(re_str) => Regex::new(re_str).ok(),
+        // GNU mode without -r splits on sentences. -G and -r keep lines.
+        None if config.gnu_ext && !config.input_ref => {
+            Some(Regex::new(GNU_SENTENCE_END).expect("default sentence regexp"))
+        }
+        None => None,
+    };
 
     for filename in input_files {
         let mut reader: BufReader<Box<dyn Read>> = BufReader::new(if filename == "-" {
@@ -308,6 +312,11 @@ fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
     Ok(file_map)
 }
 
+/// Punctuation, optional closing quotes, then a line end, a tab, or two
+/// spaces. This is the documented GNU default when extensions are on and
+/// `-r` is not used.
+const GNU_SENTENCE_END: &str = r#"(?m)[.?!][]"')}]*($|\t|  )[ \t\n]*"#;
+
 fn read_lines(
     sentence_splitter: Option<&Regex>,
     reader: &mut dyn BufRead,
@@ -319,13 +328,38 @@ fn read_lines(
     let buffer = String::from_utf8_lossy(&bytes);
 
     if let Some(re) = sentence_splitter {
-        Ok(re
-            .split(&buffer)
-            .map(|s| s.replace('\n', " ")) // ptx behavior: newlines become spaces inside sentences
-            .filter(|s| !s.is_empty()) // remove empty sentences
-            .collect())
+        Ok(split_on_sentence_end(re, &buffer))
     } else {
         Ok(buffer.lines().map(ToOwned::to_owned).collect())
+    }
+}
+
+/// Keep the matched sentence end with the sentence. `Regex::split` would
+/// drop it. A newline inside a sentence becomes a space; a newline that
+/// only ended the sentence does not, or the next field looks truncated.
+fn split_on_sentence_end(re: &Regex, buffer: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    for matched in re.find_iter(buffer) {
+        if matched.end() <= start {
+            break;
+        }
+        push_sentence(&mut sentences, &buffer[start..matched.end()]);
+        start = matched.end();
+    }
+    if start < buffer.len() {
+        push_sentence(&mut sentences, &buffer[start..]);
+    }
+    sentences
+}
+
+fn push_sentence(sentences: &mut Vec<String>, piece: &str) {
+    let piece = piece.strip_suffix('\n').unwrap_or(piece);
+    let piece = piece.strip_suffix('\r').unwrap_or(piece);
+    let sentence = piece.replace('\n', " ");
+    let sentence = sentence.trim_end_matches([' ', '\t', '\r']);
+    if !sentence.is_empty() {
+        sentences.push(sentence.to_owned());
     }
 }
 
