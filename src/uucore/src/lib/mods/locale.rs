@@ -560,15 +560,24 @@ pub fn is_integer_literal(s: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Function to detect system locale from environment variables
+/// Returns the first non-empty value of `LC_ALL`, `category` and `LANG`,
+/// following the POSIX precedence.
+pub(crate) fn get_locale_env_var(category: &str) -> Option<String> {
+    ["LC_ALL", category, "LANG"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()))
+}
+
+/// Detects the message locale from `LC_ALL`, `LC_MESSAGES` and `LANG`.
 fn detect_system_locale() -> Result<LanguageIdentifier, LocalizationError> {
-    let locale_str = std::env::var("LANG")
-        .unwrap_or_else(|_| DEFAULT_LOCALE.to_string())
+    let locale_str = get_locale_env_var("LC_MESSAGES");
+    let locale_str = locale_str
+        .as_deref()
+        .unwrap_or(DEFAULT_LOCALE)
         .split('.')
         .next()
-        .unwrap_or(DEFAULT_LOCALE)
-        .to_string();
-    LanguageIdentifier::from_str(&locale_str).map_err(|_| {
+        .unwrap_or(DEFAULT_LOCALE);
+    LanguageIdentifier::from_str(locale_str).map_err(|_| {
         LocalizationError::ParseLocale(format!("Failed to parse locale: {locale_str}"))
     })
 }
@@ -577,7 +586,7 @@ fn detect_system_locale() -> Result<LanguageIdentifier, LocalizationError> {
 /// Always loads common strings in addition to utility-specific strings.
 ///
 /// This function initializes the localization system based on the system's locale
-/// preferences (via the LANG environment variable) or falls back to English
+/// preferences (via `LC_ALL`, `LC_MESSAGES` or `LANG`) or falls back to English
 /// if the system locale cannot be determined or the locale file doesn't exist.
 /// English is always loaded as a fallback.
 ///
@@ -1703,11 +1712,46 @@ invalid-syntax = This is { $missing
 
     #[test]
     fn test_detect_system_locale_no_lang_env() {
-        temp_env::with_var_unset("LANG", || {
+        temp_env::with_vars_unset(["LC_ALL", "LC_MESSAGES", "LANG"], || {
             let result = detect_system_locale();
             assert!(result.is_ok());
             assert_eq!(result.unwrap().to_string(), "en-US");
         });
+    }
+
+    #[test]
+    fn test_detect_system_locale_precedence() {
+        // (LC_ALL, LC_MESSAGES, LANG, expected locale)
+        let cases = [
+            (Some("fr_FR.UTF-8"), None, None, "fr-FR"),
+            (None, Some("de_DE.UTF-8"), None, "de-DE"),
+            (None, None, Some("es_ES.UTF-8"), "es-ES"),
+            (Some("fr_FR"), Some("de_DE"), Some("es_ES"), "fr-FR"),
+            (None, Some("de_DE"), Some("es_ES"), "de-DE"),
+            (Some(""), Some(""), Some("fr_FR"), "fr-FR"),
+            (None, None, None, "en-US"),
+        ];
+        for (lc_all, lc_messages, lang, expected) in cases {
+            temp_env::with_vars(
+                [
+                    ("LC_ALL", lc_all),
+                    ("LC_MESSAGES", lc_messages),
+                    ("LANG", lang),
+                ],
+                || assert_eq!(detect_system_locale().unwrap().to_string(), expected),
+            );
+        }
+    }
+
+    #[test]
+    fn test_detect_system_locale_c_overrides_lang() {
+        // "C" is not a valid language tag, so setup_localization falls back to English
+        temp_env::with_vars(
+            [("LC_ALL", Some("C")), ("LANG", Some("fr_FR.UTF-8"))],
+            || {
+                assert!(detect_system_locale().is_err());
+            },
+        );
     }
 
     #[test]
