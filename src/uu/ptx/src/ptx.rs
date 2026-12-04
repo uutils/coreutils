@@ -423,6 +423,17 @@ fn get_reference(
     }
 }
 
+/// How `c` appears in an output field: like GNU, every ASCII whitespace
+/// character is printed as a plain space, so a tab, form feed or carriage
+/// return in the input cannot break up the output layout.
+fn output_char(c: char) -> char {
+    if c.is_ascii_whitespace() || c == '\x0b' {
+        ' '
+    } else {
+        c
+    }
+}
+
 /// A line of text, addressed by character rather than by byte.
 ///
 /// ptx measures every field width in characters, so the text arrives already
@@ -438,7 +449,7 @@ impl Line<'_> {
     }
 
     fn text(&self, range: Range<usize>) -> String {
-        self.0[range].iter().collect()
+        self.0[range].iter().copied().map(output_char).collect()
     }
 
     fn is_space(&self, index: usize) -> bool {
@@ -780,7 +791,10 @@ fn prepare_line_chunks(
     };
 
     // Extract the keyword and text after it
-    let keyword = line[word_ref.position..word_ref.position_end].to_string();
+    let keyword = line[word_ref.position..word_ref.position_end]
+        .chars()
+        .map(output_char)
+        .collect();
     let all_after = &chars_line[char_position_end..];
 
     Chunks::new(config, all_before, keyword, all_after)
