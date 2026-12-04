@@ -122,10 +122,13 @@ fn test_stdin_skip_21_fields() {
         .stdout_is_fixture("skip-21-fields.expected");
 }
 
-#[test]
-fn test_stdin_skip_21_fields_obsolete() {
+#[rstest]
+#[case::joined(&["-21"])]
+#[case::split(&["-2", "-1"])]
+#[case::split_after_skip_fields(&["-f5", "-2", "-1"])]
+fn test_stdin_skip_21_fields_obsolete(#[case] args: &[&str]) {
     new_ucmd!()
-        .args(&["-21"])
+        .args(args)
         .pipe_in_fixture(SKIP_FIELDS)
         .succeeds()
         .stdout_is_fixture("skip-21-fields.expected");
