@@ -781,6 +781,27 @@ fn scan_option(
     Ok(())
 }
 
+/// Spell out an abbreviated `--split-string`, which is split here rather than
+/// left to clap's inference of long options.
+fn expand_split_string(arg: &OsStr, long_names: &[&str]) -> UResult<Option<OsString>> {
+    let Some(long) = arg.as_encoded_bytes().strip_prefix(b"--") else {
+        return Ok(None);
+    };
+    let name_len = long.iter().position(|&b| b == b'=').unwrap_or(long.len());
+    let (name, value) = long.split_at(name_len);
+    let mut candidates = long_names
+        .iter()
+        .filter(|long_name| long_name.as_bytes().starts_with(name));
+    if name.is_empty()
+        || candidates.next() != Some(&options::SPLIT_STRING)
+        || candidates.next().is_some()
+    {
+        return Ok(None);
+    }
+    let expanded = [b"--", options::SPLIT_STRING.as_bytes(), value].concat();
+    Ok(Some(uucore::os_str_from_bytes(&expanded)?.to_os_string()))
+}
+
 #[derive(Default)]
 struct EnvAppData {
     do_debug_printing: bool,
@@ -839,6 +860,7 @@ impl EnvAppData {
             .iter()
             .filter_map(|arg| arg.get_long())
             .collect();
+        let long_names: Vec<&str> = app.get_arguments().filter_map(Arg::get_long).collect();
         let mut consumed_split_payload_arg: Option<usize> = None;
         for (n, arg) in original_args.iter().enumerate() {
             if consumed_split_payload_arg == Some(n) {
@@ -856,6 +878,8 @@ impl EnvAppData {
                 all_args.push(arg.clone());
                 continue;
             }
+            let expanded = expand_split_string(arg, &long_names)?;
+            let arg = expanded.as_ref().unwrap_or(arg);
             let start = all_args.len();
             // Where the `-S` string sits, for the caret: the argument the
             // parser is looking at right now.
