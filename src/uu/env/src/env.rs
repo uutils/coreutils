@@ -1227,6 +1227,10 @@ impl EnvAppData {
                 ptrs
             });
 
+            #[cfg(not(target_os = "fuchsia"))]
+            uucore::signals::preserve_closed_stdio_on_exec()
+                .map_err(|e| USimpleError::new(125, strip_errno(&e.into())))?;
+
             // SAFETY: ptrs is a null-terminated array of pointers into
             // env_cstrings, both alive until execvp; env is single-threaded here.
             let orig = envp_ptrs.as_mut().map(|ptrs| unsafe {
