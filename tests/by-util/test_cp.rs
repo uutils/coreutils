@@ -910,6 +910,41 @@ fn test_cp_arg_update_short_overwrite() {
     assert_eq!(at.read(old), "new content\n");
 }
 
+#[test]
+#[cfg(unix)]
+fn test_cp_update_follows_destination_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("draft", "older draft\n");
+    at.write("report", "newer edits\n");
+    at.symlink_file("report", "current");
+
+    let link_time = filetime::FileTime::from_unix_time(1_735_689_600, 0);
+    let draft_time = filetime::FileTime::from_unix_time(1_735_776_000, 0);
+    let report_time = filetime::FileTime::from_unix_time(1_735_862_400, 0);
+    filetime::set_symlink_file_times(at.plus("current"), link_time, link_time).unwrap();
+    filetime::set_file_mtime(at.plus("draft"), draft_time).unwrap();
+    filetime::set_file_mtime(at.plus("report"), report_time).unwrap();
+
+    ucmd.args(&["-u", "draft", "current"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("report"), "newer edits\n");
+    assert!(at.symlink_exists("current"));
+
+    at.write("draft", "even newer\n");
+    filetime::set_file_mtime(
+        at.plus("draft"),
+        filetime::FileTime::from_unix_time(1_800_000_000, 0),
+    )
+    .unwrap();
+    at.ucmd()
+        .args(&["-u", "draft", "current"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("report"), "even newer\n");
+    assert!(at.symlink_exists("current"));
+}
+
 #[rstest]
 #[case::all(&["--update=all", "-u"])]
 #[case::none_with_backup(&["--update=none", "-u", "-b"])]
