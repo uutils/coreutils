@@ -104,6 +104,7 @@ pub fn binary_path(argv0: OsString) -> PathBuf {
     PathBuf::from(argv0)
     // no fallback for empty args. current_exe() (/proc/self/exe) is valid only for hardlinks
 }
+
 /// Pick the path used to identify the utility.
 /// The kernel path (`AT_EXECFN`) is kept only when it plausibly matches argv0,
 /// e.g. after a PATH lookup; otherwise argv0 is trusted as-is.

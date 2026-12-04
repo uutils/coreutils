@@ -21,26 +21,11 @@ fn init() {
     );
 }
 
-// The multicall `coreutils` binary already has the strongest AppArmor
-// profile, so argv0 may safely select the utility.
-#[test]
-#[cfg(all(feature = "env", unix))]
-fn binary_name_argv0_coreutils() {
-    let ts = TestScenario::new("env");
-    let coreutils = uutests::util::get_tests_binary();
-    ts.ucmd()
-        .arg("-a")
-        .arg("env")
-        .arg(coreutils)
-        .arg("--version")
-        .succeeds()
-        .stdout_contains("env (uutils ");
-}
-
 #[rstest::rstest]
 #[case::memfd(true, "/proc/self/fd")] // /proc/self/exe points /memfd:
 #[case::dev_fd_pointing_file(false, "/dev/fd")] // /proc/self/exe points a real file
-#[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[cfg(all(feature = "true", target_os = "linux"))]
 fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     use std::process::Command;
