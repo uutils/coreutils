@@ -13,7 +13,7 @@ use icu_datetime::DateTimeFormatter;
 use icu_datetime::FixedCalendarDateTimeFormatter;
 use icu_datetime::fieldsets;
 use icu_locale::Locale;
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::civil::Date as JiffDate;
 use jiff_icu::ConvertFrom;
 use std::borrow::Cow;
@@ -221,7 +221,7 @@ pub fn localize_ls_time_format(format: &str, time: SystemTime) -> Cow<'_, str> {
     if !should_use_icu_locale() || !ls_format_has_month_token(format) {
         return Cow::Borrowed(format);
     }
-    let Ok(zoned) = Zoned::try_from(time) else {
+    let Ok(zoned) = ZonedDateTime::try_from(time) else {
         return Cow::Borrowed(format);
     };
     let Some(months) = padded_locale_abmons() else {
@@ -735,7 +735,7 @@ mod tests {
         let Some(months) = padded_locale_abmons() else {
             return;
         };
-        let month_idx = (Zoned::try_from(time).unwrap().month() as usize).saturating_sub(1);
+        let month_idx = (ZonedDateTime::try_from(time).unwrap().month() as usize).saturating_sub(1);
         let abbr = &months[month_idx];
         let owned = localize_ls_time_format("%b %e %H:%M", time);
         assert_eq!(owned.as_ref(), format!("{abbr} %e %H:%M"));
