@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore rootlink dotdot rootfile deleteme keepme topfile mkdirat RDONLY FDCWD SIGSEGV rootbind submounts rprivate rbind overlayfs ENAMETOOLONG NAMETOOLONG unlinkat
+// spell-checker:ignore rootlink dotdot rootfile deleteme keepme topfile mkdirat RDONLY FDCWD SIGSEGV rootbind submounts rprivate rbind overlayfs ENAMETOOLONG NAMETOOLONG unlinkat EPERM eperm EACCES eacces
 
 #![allow(clippy::stable_sort_primitive)]
 
@@ -2010,4 +2010,62 @@ fn test_dash_hint_is_shell_escaped() {
     ucmd.arg(name)
         .fails_with_code(1)
         .stderr_contains("./'-a'$'\\t''b'\\''c'' to remove the file '-a'$'\\t''b'\\''c'.");
+}
+
+/// EPERM (e.g. another user's file in a sticky directory) must not be reported
+/// as "Permission denied", the text of EACCES. `strace` fakes the error, so
+/// nothing is removed.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_bare_name_reports_eperm() {
+    use std::process::Command;
+
+    let (at, _ucmd) = at_and_ucmd!();
+    at.touch("f");
+
+    // A bare name and "./f" reach unlink through different code paths.
+    for operand in ["f", "./f"] {
+        let Ok(out) = Command::new("strace")
+            .current_dir(at.as_string())
+            .args([
+                "-o",
+                "/dev/null",
+                "-e",
+                "inject=unlink,unlinkat:error=EPERM",
+            ])
+            .arg(uutests::util::get_tests_binary())
+            .args(["rm", "-f", operand])
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
+            .output()
+        else {
+            return; // missing strace
+        };
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("ptrace") {
+            return; // tracing not permitted here
+        }
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert_eq!(
+            stderr,
+            format!("rm: cannot remove '{operand}': Operation not permitted\n")
+        );
+        assert!(at.file_exists("f"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_bare_name_reports_eacces() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.set_mode(".", 0o0555);
+
+    // Restore the mode before asserting so the fixture can be cleaned up.
+    let result = ucmd.args(&["-f", "f"]).run();
+    at.set_mode(".", 0o0755);
+
+    result
+        .failure()
+        .stderr_is("rm: cannot remove 'f': Permission denied\n");
 }
