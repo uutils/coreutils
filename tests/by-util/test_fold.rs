@@ -743,6 +743,7 @@ fn test_obsolete_syntax() {
         .succeeds()
         .stdout_is("test1\n \ntest2\n \ntest3\n \ntest4\n \ntest5\n \ntest6\n ");
 }
+
 #[test]
 fn test_obsolete_width_after_flags_in_a_cluster() {
     // GNU takes the width from the first digit after other short flags, so
@@ -761,10 +762,10 @@ fn test_obsolete_width_after_flags_in_a_cluster() {
             .stdout_is(expected);
     }
 
-    // the rest of the cluster is the width, so letters after it are invalid
+    // the rest of the cluster is the width, so letters after it are invalid;
+    // no input is piped as fold exits before reading it
     new_ucmd!()
         .arg("-s3b")
-        .pipe_in("ab cdef\n")
         .fails_with_code(1)
         .stderr_is("fold: invalid number of columns: '3b'\n");
 }
