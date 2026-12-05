@@ -79,6 +79,10 @@ pub enum FormatError {
     /// The format specifier ends with a %, as in `%f%`.
     #[error("{}", translate_text!("format-error-ends-with-percent", "format" => String::from_utf8_lossy(.0).quote()))]
     EndsWithPercent(Vec<u8>),
+    /// The format, the character no conversion starts with, and the
+    /// directive's byte range up to and including it.
+    #[error("{}", translate_text!("format-error-unknown-directive", "format" => String::from_utf8_lossy(.0).quote(), "directive" => .1.to_string()))]
+    UnknownDirective(Vec<u8>, char, Range<usize>),
     /// The escape sequence `\x` appears without a literal hexadecimal value.
     /// Carries its byte range in the format string, when it came from one.
     #[error("{}", translate!("format-error-missing-hex"))]
@@ -126,6 +130,37 @@ fn spec_error(fmt: &[u8], percent: usize, slice: &[u8]) -> FormatError {
     debug_assert!(start <= fmt.len() && start + slice.len() <= fmt.len());
     debug_assert!(percent < start);
     FormatError::SpecError(slice.to_vec(), percent..start + slice.len())
+}
+
+/// The error for a directive of `fmt` that starts at `percent` and stops at
+/// `stop`, where there is no conversion the formatter takes.
+fn unknown_directive(fmt: &[u8], percent: usize, stop: usize) -> FormatError {
+    let Some(chunk) = fmt[stop..].utf8_chunks().next() else {
+        return FormatError::EndsWithPercent(fmt.to_vec());
+    };
+    let (c, len) = match chunk.valid().chars().next() {
+        Some(c) => (c, c.len_utf8()),
+        None => (char::REPLACEMENT_CHARACTER, chunk.invalid().len()),
+    };
+    FormatError::UnknownDirective(fmt.to_vec(), c, percent..stop + len)
+}
+
+/// Take the text up to the next directive off `rest`, with `%%` as `%`.
+fn eat_literal(rest: &mut &[u8]) -> Vec<u8> {
+    let mut literal = Vec::new();
+    loop {
+        match *rest {
+            [b'%', b'%', tail @ ..] => {
+                literal.push(b'%');
+                *rest = tail;
+            }
+            [] | [b'%', ..] => return literal,
+            [c, tail @ ..] => {
+                literal.push(*c);
+                *rest = tail;
+            }
+        }
+    }
 }
 
 impl UError for FormatError {}
@@ -410,36 +445,28 @@ impl<F: Formatter<T>, T> Format<F, T> {
     }
 
     pub fn parse(format_string: impl AsRef<[u8]>) -> Result<Self, FormatError> {
-        let mut iter = parse_spec_only(format_string.as_ref());
+        let fmt = format_string.as_ref();
+        let mut rest = fmt;
 
-        let mut prefix = Vec::new();
-        let mut spec = None;
-        for item in &mut iter {
-            match item? {
-                FormatItem::Spec(s) => {
-                    spec = Some(s);
-                    break;
-                }
-                FormatItem::Char(c) => prefix.push(c),
-            }
+        let prefix = eat_literal(&mut rest);
+        let percent = fmt.len() - rest.len();
+        let Some((_, directive)) = rest.split_first() else {
+            return Err(FormatError::NeedAtLeastOneSpec(fmt.to_vec()));
+        };
+        if directive.is_empty() {
+            return Err(FormatError::EndsWithPercent(fmt.to_vec()));
+        }
+        if let Some(stop) = F::directive_error(directive) {
+            return Err(unknown_directive(fmt, percent, percent + 1 + stop));
         }
 
-        let spec =
-            spec.ok_or_else(|| FormatError::NeedAtLeastOneSpec(format_string.as_ref().to_vec()))?;
-
+        rest = directive;
+        let spec = Spec::parse(&mut rest).map_err(|slice| spec_error(fmt, percent, slice))?;
         let formatter = F::try_from_spec(spec)?;
 
-        let mut suffix = Vec::new();
-        for item in &mut iter {
-            match item {
-                // If the `format_string` is of the form `%f%f` or
-                // `%f%`, then return an error.
-                Ok(FormatItem::Spec(_)) | Err(FormatError::EndsWithPercent(_)) => {
-                    return Err(FormatError::TooManySpecs(format_string.as_ref().to_vec()));
-                }
-                Ok(FormatItem::Char(c)) => suffix.push(c),
-                Err(e) => return Err(e),
-            }
+        let suffix = eat_literal(&mut rest);
+        if !rest.is_empty() {
+            return Err(FormatError::TooManySpecs(fmt.to_vec()));
         }
 
         Ok(Self {

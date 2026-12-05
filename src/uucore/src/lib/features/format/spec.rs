@@ -66,7 +66,6 @@ pub enum Spec {
         positive_sign: PositiveSign,
         alignment: NumberAlignment,
         precision: Option<CanAsterisk<usize>>,
-        length: Option<Length>,
     },
 }
 
@@ -84,12 +83,11 @@ pub enum CanAsterisk<T> {
     Asterisk(ArgumentLocation),
 }
 
-/// Size of the expected type
+/// Size of the expected type (ignored)
 ///
-/// `printf` parses this and ignores it. `seq` only accepts `L` (or no
-/// length modifier at all) in front of its floating-point conversion.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Length {
+/// We ignore this parameter entirely, but we do parse it.
+/// It could be used in the future if the need arises.
+enum Length {
     /// signed/unsigned char ("hh")
     Char,
     /// signed/unsigned short int ("h")
@@ -106,8 +104,6 @@ pub enum Length {
     PtfDiffT,
     /// long double ("L")
     LongDouble,
-    /// More than one length modifier, as in "hL"
-    Several,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -192,8 +188,8 @@ impl Spec {
             NumberAlignment::RightSpace
         };
 
-        // printf ignores the length; seq checks it for float specs.
-        let length = Self::parse_length(rest, &mut index);
+        // We ignore the length. It's not really relevant to printf
+        let _ = Self::parse_length(rest, &mut index);
 
         let type_spec = rest.get(index).ok_or(&start[..index])?;
         index += 1;
@@ -278,7 +274,6 @@ impl Spec {
                     b'a' | b'A' => FloatVariant::Hexadecimal,
                     _ => unreachable!(),
                 },
-                length,
                 force_decimal: if flags.hash {
                     ForceDecimal::Yes
                 } else {
@@ -301,9 +296,11 @@ impl Spec {
     }
 
     fn parse_length(rest: &mut &[u8], index: &mut usize) -> Option<Length> {
-        // Parse 0..N length options. printf accepts any number of them and
-        // ignores them, but seq accepts only one `L`, so more than one is
-        // reported as `Length::Several`.
+        // Parse 0..N length options, keep the last one
+        // Even though it is just ignored. We might want to use it later and we
+        // should parse those characters.
+        //
+        // `seq` accepts only a single `L`, see [`float_directive_error`].
         let mut length = None;
         loop {
             let new_length = rest.get(*index).and_then(|c| {
@@ -333,11 +330,7 @@ impl Spec {
             });
             if new_length.is_some() {
                 *index += 1;
-                length = if length.is_some() {
-                    Some(Length::Several)
-                } else {
-                    new_length
-                };
+                length = new_length;
             } else {
                 break;
             }
@@ -493,7 +486,6 @@ impl Spec {
                 alignment,
                 precision,
                 position,
-                length: _,
             } => {
                 let (width, neg_width) = resolve_asterisk_width(*width, args).unwrap_or((0, false));
                 let precision = resolve_asterisk_precision(*precision, args)?;
@@ -604,6 +596,35 @@ fn write_spaces(mut writer: impl Write, n: usize) -> std::io::Result<()> {
         remaining -= chunk;
     }
     Ok(())
+}
+
+/// Where a directive that must be a single float conversion goes wrong, as an
+/// offset in `directive` (what follows the `%`), or `None` if it is fine.
+///
+/// This is what GNU seq takes: flags, a width, a precision, an optional `L`
+/// and one of `aAeEfFgG`, so no `%N$` position, `*` or other length modifier.
+pub(super) fn float_directive_error(directive: &[u8]) -> Option<usize> {
+    let mut rest = directive;
+    let mut index = 0;
+    let skip_digits = |index: &mut usize| {
+        *index += directive[*index..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+    };
+    Flags::parse(&mut rest, &mut index);
+    skip_digits(&mut index);
+    if directive.get(index) == Some(&b'.') {
+        index += 1;
+        skip_digits(&mut index);
+    }
+    if directive.get(index) == Some(&b'L') {
+        index += 1;
+    }
+    match directive.get(index) {
+        Some(b'a' | b'A' | b'e' | b'E' | b'f' | b'F' | b'g' | b'G') => None,
+        _ => Some(index),
+    }
 }
 
 /// Check for a number ending with a '$'

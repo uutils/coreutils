@@ -241,10 +241,13 @@ mod tests {
 
     #[test]
     fn too_many_percent() {
-        let split_name = SplitName::new(None, Some(String::from("%02d-%-3x")), None);
-        match split_name {
-            Err(CsplitError::SuffixFormatTooManyPercents) => (),
-            _ => panic!("should fail with SuffixFormatTooManyPercents"),
+        // A second directive is one too many even if it is incomplete.
+        for format in ["%02d-%-3x", "%d%5"] {
+            let split_name = SplitName::new(None, Some(String::from(format)), None);
+            match split_name {
+                Err(CsplitError::SuffixFormatTooManyPercents) => (),
+                _ => panic!("should fail with SuffixFormatTooManyPercents"),
+            }
         }
     }
 }
