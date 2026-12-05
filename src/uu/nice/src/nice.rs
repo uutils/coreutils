@@ -129,7 +129,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let adjustment = match matches.get_one::<String>(options::ADJUSTMENT) {
         None => 10,
-        Some(nstr) => match nstr.parse::<i32>() {
+        // A leading run of blanks is skipped before the number
+        Some(nstr) => match nstr
+            .trim_start_matches(|c| matches!(c, ' ' | '\t'..='\r'))
+            .parse::<i32>()
+        {
             Ok(num) => num,
             Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => i32::MAX,
             Err(e) if *e.kind() == std::num::IntErrorKind::NegOverflow => i32::MIN,
