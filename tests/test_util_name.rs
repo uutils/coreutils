@@ -39,6 +39,27 @@ fn binary_name_protection() {
         .stdout_contains("coreutils");
 }
 
+#[test]
+#[cfg(all(feature = "env", target_os = "linux", target_env = "gnu"))]
+fn binary_name_shebang() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    let ts = TestScenario::new("env");
+    let at = &ts.fixtures;
+    let env_bin = at.plus("env");
+    let script = at.plus("script.sh");
+    if fs::hard_link(&ts.bin_path, &env_bin).is_err() {
+        fs::copy(&ts.bin_path, &env_bin).unwrap();
+    }
+    at.write(&script, &format!("#!{} echo\n", env_bin.display()));
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = std::process::Command::new(&script).output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("/script.sh"));
+}
+
 // missing /proc/self/fd on Android?
 #[test]
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
