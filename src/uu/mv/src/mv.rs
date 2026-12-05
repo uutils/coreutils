@@ -863,10 +863,10 @@ fn should_replace(from: &Path, to: &Path, opts: &Options) -> io::Result<bool> {
         let to_metadata = fs::symlink_metadata(to)?;
         let from_is_dir =
             from_metadata.is_dir() || (path_ends_with_terminator(from) && from.is_dir());
-        // Only a regular move between directories compares directory timestamps.
-        if (!from_is_dir || (!opts.exchange && to_metadata.is_dir()))
-            && from_metadata.modified()? <= to_metadata.modified()?
-        {
+        // Only a non-directory is skipped as up to date. A directory source is
+        // always moved, and the rename reports it if it can't replace the
+        // destination, as GNU mv does.
+        if !from_is_dir && from_metadata.modified()? <= to_metadata.modified()? {
             return Ok(false);
         }
     }
