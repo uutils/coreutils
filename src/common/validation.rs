@@ -148,8 +148,23 @@ pub fn binary_path(argv0: OsString) -> PathBuf {
     }
 }
 /// Extracts the binary name from a path
+///
+/// Only the platform's executable suffix (`.exe` on Windows and Cygwin, `.wasm`
+/// on WASI) is removed, in any case. Any other dot is an ordinary character of
+/// the name.
 pub fn name(binary_path: &Path) -> Option<&str> {
-    binary_path.file_stem()?.to_str()
+    let name = binary_path.file_name()?.to_str()?;
+    #[cfg(any(windows, target_os = "cygwin", target_os = "wasi"))]
+    if let Some((stem, ext)) = name
+        .len()
+        .checked_sub(std::env::consts::EXE_SUFFIX.len())
+        .and_then(|i| name.split_at_checked(i))
+        && !stem.is_empty()
+        && ext.eq_ignore_ascii_case(std::env::consts::EXE_SUFFIX)
+    {
+        return Some(stem);
+    }
+    Some(name)
 }
 
 #[cfg(test)]
@@ -175,10 +190,6 @@ mod tests {
             name(Path::new("./target/debug/coreutils")),
             Some("coreutils")
         );
-
-        // Test with extensions
-        assert_eq!(name(Path::new("program.exe")), Some("program"));
-        assert_eq!(name(Path::new("/path/to/utility.bin")), Some("utility"));
 
         // Test edge cases
         assert_eq!(name(Path::new("")), None);
