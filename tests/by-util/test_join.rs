@@ -1172,3 +1172,14 @@ fn test_o_separate_fields_only_before_a_file() {
         .succeeds()
         .stdout_only("1 a\n2 b\n3 c\n5 e\n8 h\n");
 }
+
+#[test]
+#[cfg(unix)]
+fn test_directory_operand_reports_read_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "1 a\n");
+    at.mkdir("dir");
+    ucmd.args(&["a", "dir"])
+        .fails_with_code(1)
+        .stderr_only("join: read error: Is a directory\n");
+}
