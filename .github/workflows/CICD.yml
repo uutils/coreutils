@@ -50,19 +50,26 @@ jobs:
       fail-fast: false
       matrix:
         job:
+          - { os: ubuntu-latest , target: x86_64-unknown-linux-gnu , features: feat_os_unix }
           # note: `cargo-udeps` panics when processing stdbuf/libstdbuf ("uu_stdbuf_libstdbuf"); either b/c of the 'cpp' crate or 'libstdbuf' itself
           #   ... b/c of the panic, a more limited feature set is tested (though only excluding `stdbuf`)
-          - { os: ubuntu-latest  , features: "feat_Tier1,feat_require_unix,feat_require_unix_utmpx" }
-          - { os: macos-latest   , features: "feat_Tier1,feat_require_unix,feat_require_unix_utmpx" }
-          - { os: windows-latest , features: feat_os_windows }
+          - { os: ubuntu-latest , target: aarch64-apple-darwin , features: "feat_Tier1,feat_require_unix_core,feat_require_unix_utmpx" }
+          - { os: windows-latest , target: x86_64-pc-windows-msvc , features: feat_os_windows }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
+    - uses: dtolnay/rust-toolchain@stable
+      if: matrix.job.target == 'aarch64-apple-darwin'
+      with:
+        targets: ${{ matrix.job.target }}
     - uses: taiki-e/install-action@v2
       with:
         tool: cargo-udeps
     - uses: Swatinem/rust-cache@v2
+    - name: Remove C-dependency for cross-udeps
+      if: matrix.job.target == 'aarch64-apple-darwin'
+      run: cargo add blake3 --features pure
     - name: Initialize workflow variables
       id: vars
       shell: bash
@@ -77,9 +84,7 @@ jobs:
         esac;
         outputs FAIL_ON_FAULT FAULT_TYPE
         # target-specific options
-        # * CARGO_FEATURES_OPTION
-        CARGO_FEATURES_OPTION='' ;
-        if [ -n "${{ matrix.job.features }}" ]; then CARGO_FEATURES_OPTION='--features "${{ matrix.job.features }}"' ; fi
+        CARGO_FEATURES_OPTION='--target "${{ matrix.job.target }}" --features "${{ matrix.job.features }}"'
         outputs CARGO_FEATURES_OPTION
     - name: Detect unused dependencies
       shell: bash
