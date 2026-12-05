@@ -21,22 +21,19 @@ fn init() {
     );
 }
 
+// `/usr/bin/coreutils` has the strongest AppArmor policy. Then argv0 should be supported.
 #[test]
-#[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
-))]
-fn binary_name_protection() {
+#[cfg(all(feature = "env", unix))]
+fn binary_name_argv0_coreutils() {
     let ts = TestScenario::new("env");
-    let bin = ts.bin_path.clone();
+    let coreutils = uutests::util::get_tests_binary();
     ts.ucmd()
         .arg("-a")
-        .arg("hijacked")
-        .arg(&bin)
+        .arg("env")
+        .arg(coreutils)
         .arg("--version")
         .succeeds()
-        .stdout_contains("coreutils");
+        .stdout_contains("env (uutils ");
 }
 
 // missing /proc/self/fd on Android?
