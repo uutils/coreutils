@@ -798,10 +798,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
         }
 
         if b.backup_mode.ne(&BackupMode::None)
-            && let Ok(to_abs) = target.canonicalize()
-            && source
-                .canonicalize()
-                .is_ok_and(|from_abs| from_abs == to_abs)
+            && same_canonical_path(source, &target).unwrap_or(false)
         {
             return Err(InstallError::SameFile(source.clone(), target.clone()).into());
         }
@@ -815,12 +812,11 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
 
                 // Check before the destination is removed below, which would
                 // remove the source if both are the same file.
-                let source_meta = metadata(source)?;
                 if let Ok(to_stat) =
                     parent_fd.stat_at(filename.as_os_str(), SymlinkBehavior::Follow)
-                    && FileInfo::from(&source_meta) == FileInfo::from_stat(&to_stat)
-                    && !(source_meta.nlink() > 1
-                        && distinct_hard_links(source, parent_fd, filename)?)
+                    && FileInfo::from(&source_metadata) == FileInfo::from_stat(&to_stat)
+                    && (source_metadata.nlink() == 1
+                        || !distinct_install_entries(source, &target, parent_fd)?)
                 {
                     return Err(InstallError::SameFile(source.clone(), target.clone()).into());
                 }
@@ -852,36 +848,41 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
     }
 }
 
-/// Called for two names that resolve to the same multiply-linked inode.
 #[cfg(not(target_os = "redox"))]
-fn distinct_hard_links(
-    source: &Path,
-    dest_dir: &DirFd,
-    dest_name: &std::ffi::OsStr,
-) -> std::io::Result<bool> {
-    if !source.symlink_metadata()?.is_file()
-        || !dest_dir
-            .metadata_at(dest_name, SymlinkBehavior::NoFollow)?
+fn distinct_install_entries(source: &Path, target: &Path, parent: &DirFd) -> std::io::Result<bool> {
+    let (Some(src), Some(dst), Some(dir)) =
+        (source.file_name(), target.file_name(), source.parent())
+    else {
+        return Ok(false);
+    };
+    if same_canonical_path(source, target)?
+        || !source.symlink_metadata()?.is_file()
+        || !parent
+            .metadata_at(dst, SymlinkBehavior::NoFollow)?
             .file_type()
             .is_regular_file()
     {
         return Ok(false);
     }
-
-    let Some((source_dir, source_name)) = source.parent().zip(source.file_name()) else {
-        return Ok(false);
-    };
-    if FileInfo::from(&metadata(source_dir.join("."))?) != dest_dir.metadata()?.file_info() {
+    if src.as_bytes().is_ascii()
+        && dst.as_bytes().is_ascii()
+        && !src.as_bytes().eq_ignore_ascii_case(dst.as_bytes())
+    {
         return Ok(true);
     }
-    if source_name == dest_name {
+    if FileInfo::from(&metadata(dir.join("."))?) != parent.metadata()?.file_info() {
+        return Ok(true);
+    }
+    if src == dst {
         return Ok(false);
     }
+    // Case or Unicode variants can name one entry on a case-insensitive filesystem.
+    let entries = parent.read_dir()?;
+    Ok(entries.iter().any(|name| name == src) && entries.iter().any(|name| name == dst))
+}
 
-    // Two spellings may name a single entry on a case-insensitive filesystem.
-    let entries = dest_dir.read_dir()?;
-    Ok(entries.iter().any(|name| name == source_name)
-        && entries.iter().any(|name| name == dest_name))
+fn same_canonical_path(from: &Path, to: &Path) -> std::io::Result<bool> {
+    Ok(to.canonicalize()? == from.canonicalize()?)
 }
 
 fn metadata_for_source(path: &Path) -> UResult<fs::Metadata> {
@@ -1085,9 +1086,7 @@ fn copy_file_safe(from: &Path, to_parent_fd: &DirFd, to_filename: &std::ffi::OsS
 fn copy_file(from: &Path, to: &Path) -> UResult<()> {
     use std::os::unix::fs::OpenOptionsExt;
     // Pipe-backed descriptors can be opened even when canonicalize fails.
-    if let Ok(to_abs) = to.canonicalize()
-        && from.canonicalize().is_ok_and(|from_abs| from_abs == to_abs)
-    {
+    if same_canonical_path(from, to).unwrap_or(false) {
         return Err(InstallError::SameFile(from.to_path_buf(), to.to_path_buf()).into());
     }
 
