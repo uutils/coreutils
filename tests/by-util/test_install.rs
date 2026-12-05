@@ -2185,6 +2185,61 @@ fn test_install_symlink_same_file() {
         ));
 }
 
+#[rstest]
+#[cfg(not(target_os = "android"))]
+#[case::same_directory("hard")]
+#[case::same_basename("dir/file")]
+fn test_install_create_leading_distinct_hard_links(#[case] dest: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("file", "content");
+    at.hard_link("file", dest);
+
+    ucmd.args(&["-D", "file", dest]).succeeds().no_output();
+
+    assert_eq!(at.read("file"), "content");
+    assert_eq!(at.read(dest), "content");
+    assert_ne!(at.metadata("file").ino(), at.metadata(dest).ino());
+}
+
+#[rstest]
+#[cfg(not(target_os = "android"))]
+#[case("file")]
+#[case("./file")]
+fn test_install_create_leading_same_entry_with_hard_link(#[case] source: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.hard_link("file", "hard");
+
+    ucmd.args(&["-D", source, "file"])
+        .fails_with_code(1)
+        .stderr_contains(format!("'{source}' and 'file' are the same file"));
+
+    assert_eq!(at.read("file"), "content");
+    assert_eq!(at.metadata("file").ino(), at.metadata("hard").ino());
+}
+
+#[test]
+#[cfg(not(target_os = "android"))]
+fn test_install_create_leading_case_variant_hard_link() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.hard_link("file", "hard");
+
+    if at.file_exists("FILE") {
+        ucmd.args(&["-D", "file", "FILE"])
+            .fails_with_code(1)
+            .stderr_contains("are the same file");
+        assert_eq!(at.metadata("file").ino(), at.metadata("hard").ino());
+    } else {
+        at.hard_link("file", "FILE");
+        ucmd.args(&["-D", "file", "FILE"]).succeeds().no_output();
+        assert_ne!(at.metadata("file").ino(), at.metadata("FILE").ino());
+    }
+    assert_eq!(at.read("file"), "content");
+    assert_eq!(at.read("FILE"), "content");
+}
+
 #[test]
 fn test_install_create_leading_same_file() {
     let (at, mut ucmd) = at_and_ucmd!();
