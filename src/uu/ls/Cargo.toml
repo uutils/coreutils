@@ -68,6 +68,7 @@ harness = false
 
 [features]
 diagnostics = ["uucore/diagnostics"]
+default = ["json"]
 json = ["uucore/json"]
 selinux = ["dep:selinux", "uucore/selinux"]
 smack = ["uucore/smack"]

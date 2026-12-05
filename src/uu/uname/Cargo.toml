@@ -23,6 +23,7 @@ platform-info = { workspace = true }
 uucore = { workspace = true }
 
 [features]
+default = ["json"]
 json = ["uucore/json"]
 
 [lints]

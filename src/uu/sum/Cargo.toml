@@ -25,6 +25,7 @@ uucore = { workspace = true }
 rustix = { workspace = true, features = ["fs"] }
 
 [features]
+default = ["json"]
 json = ["uucore/json"]
 
 [lints]

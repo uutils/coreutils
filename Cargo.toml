@@ -409,16 +409,15 @@ rustix = { workspace = true, features = ["net", "process"] }
 phf_codegen.workspace = true
 
 [features]
-default = ["feat_common_core", "feat_diagnostics"]
+default = ["feat_common_core", "feat_diagnostics", "json"]
 ## OS feature shortcodes
 unix = ["feat_os_unix"]
 windows = ["feat_os_windows"]
 ## project-specific feature shortcodes
 expensive_tests = []
-# Opt-in: `--output-format=json` for the utilities jc can parse (ls, df, du,
-# uname, wc, stat, id, date, ...).
-#
-# Enable with: `cargo build --release --features json`
+# `--output-format=json` for the utilities jc can parse (ls, df, du, uname,
+# wc, stat, id, date, ...). On by default; drop it with
+# `--no-default-features`.
 json = [
   "b2sum?/json",
   "cksum?/json",
