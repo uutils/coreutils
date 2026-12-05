@@ -66,7 +66,7 @@ uucore = { workspace = true, features = ["benchmark"] }
 
 [features]
 json = ["uucore/json"]
-default = ["i18n-datetime"]
+default = ["i18n-datetime", "json"]
 i18n-datetime = [
   "uucore/i18n-datetime",
   "dep:icu_calendar",
