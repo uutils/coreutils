@@ -291,11 +291,13 @@ fn fold_file_bytewise<T: Read, W: Write>(
         // bounded even on endless streams like /dev/zero, where the old
         // read_until(NL, ..) would buffer forever waiting for a newline.
         // A few extra bytes let us see the end of a character straddling `width`.
+        let mut at_eof = false;
         while line.len() < width + UTF8_MAX_LEN {
             let buf = file
                 .fill_buf()
                 .map_err_context(|| translate!("fold-error-readline"))?;
             if buf.is_empty() {
+                at_eof = true;
                 break;
             }
             let len = buf.len();
@@ -337,8 +339,21 @@ fn fold_file_bytewise<T: Read, W: Write>(
             utf8_safe_end(&line, width)
         };
 
-        // Width/space-driven fold: `end <= width` and the check above ruled out
-        // a newline there, so the break always needs one.
+        // A character wider than `width` ends past it: a newline right after
+        // it ends the line, so no extra break is needed.
+        if line.get(end) == Some(&NL) {
+            output.write_all(&line[..=end])?;
+            line.drain(..=end);
+            continue;
+        }
+        // Same at EOF: the last line keeps its missing newline.
+        if at_eof && end == line.len() {
+            output.write_all(&line)?;
+            break;
+        }
+
+        // Width/space-driven fold: the checks above ruled out a newline at
+        // `end`, so the break always needs one.
         output.write_all(&line[..end])?;
         output.write_all(&[NL])?;
         line.drain(..end);

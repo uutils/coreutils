@@ -1024,6 +1024,8 @@ fn test_bytewise_does_not_split_multibyte_characters() {
         ("2", "aé\n", "a\né\n"),
         ("1", "a日b\n", "a\n日\nb\n"),
         ("4", "日本\n", "日\n本\n"),
+        ("1", "日\n", "日\n"),
+        ("2", "日\n日", "日\n日"),
     ] {
         new_ucmd!()
             .args(&["-b", "-w", width])
