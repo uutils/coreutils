@@ -112,7 +112,7 @@ pub fn binary_path(argv0: OsString) -> PathBuf {
     // no fallback for empty args. current_exe() (/proc/self/exe) is valid only for hardlinks
 }
 /// Get actual binary path from kernel, not argv0, to prevent `env -a` from bypassing
-/// AppArmor, SELinux policies on hard-linked binaries
+/// AppArmor (path-based) policies on hard-linked binaries
 #[cfg(all(
     any(
         target_os = "linux",
@@ -121,30 +121,29 @@ pub fn binary_path(argv0: OsString) -> PathBuf {
     not(target_env = "musl")
 ))]
 pub fn binary_path(argv0: OsString) -> PathBuf {
-    use std::fs::File;
-    use std::io::Read;
     use std::os::unix::ffi::OsStrExt;
     let execfn = rustix::param::linux_execfn();
     let execfn_bytes = execfn.to_bytes();
     let exec_path = Path::new(OsStr::from_bytes(execfn_bytes));
-    let mut shebang_buf = [0u8; 2];
     // When the names match, keep the kernel path: argv0 may lack the directory after PATH lookup.
+    // execfn_bytes is path to script.sh, and argv0 is interpreter with env -a fake script.sh
     if execfn_bytes.rsplit(|&b| b == b'/').next() == argv0.as_bytes().rsplit(|&b| b == b'/').next()
     {
-        return exec_path.into();
-    }
-    // exec_path is wrong when called from a shebang, or via fexecve/execveat:
-    // the kernel reports /dev/fd/* and memfd_create/glibc's fallback /proc/self/fd/*
-    if execfn_bytes.starts_with(b"/proc/")
-        || execfn_bytes.starts_with(b"/dev/fd/")
-        || (File::open(Path::new(exec_path))
-            .and_then(|mut f| f.read_exact(&mut shebang_buf))
-            .is_ok()
-            && &shebang_buf == b"#!")
-    {
-        argv0.into()
-    } else {
         exec_path.into()
+    // Needs /proc and coreutils should be installed as hardlinks which is default of `GNUmakefile`.
+    // only owner (root at the most cases) of the binary can cause race condition.
+    } else if let Some(bin) = std::env::current_exe().ok().filter(|b| {
+        // memfd depends on argv0
+        !b.as_os_str().as_encoded_bytes().starts_with(b"/memfd:")
+            && !b
+                .file_stem()
+                // No worth to optimize *box just for busybox test suite
+                .is_some_and(|s| s.as_bytes().ends_with(b"utils"))
+    }) {
+        bin
+    } else {
+        // there is no safe-traversal way to check that myself is called via shebang
+        argv0.into()
     }
 }
 /// Extracts the binary name from a path
