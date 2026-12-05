@@ -98,55 +98,42 @@ fn get_canonical_util_name(util_name: &str) -> &str {
     }
 }
 
-/// Gets the binary path from command line arguments
-/// Panics if the binary path cannot be determined
-#[cfg(any(
-    not(any(
-        target_os = "linux",
-        all(target_os = "android", target_pointer_width = "64")
-    )),
-    target_env = "musl"
-))]
-pub fn binary_path(argv0: OsString) -> PathBuf {
-    PathBuf::from(argv0)
-    // no fallback for empty args. current_exe() (/proc/self/exe) is valid only for hardlinks
-}
 /// Get actual binary path from kernel, not argv0, to prevent `env -a` from bypassing
-/// AppArmor, SELinux policies on hard-linked binaries
-#[cfg(all(
-    any(
-        target_os = "linux",
-        all(target_os = "android", target_pointer_width = "64")
-    ),
-    not(target_env = "musl")
-))]
-pub fn binary_path(argv0: OsString) -> PathBuf {
-    use std::fs::File;
-    use std::io::Read;
+/// AppArmor (path-based) policies on hard-linked binaries
+/// invalid names should be handled at another place.
+/// returns `None` if we believe argv0, or memfd.
+/// memfd bypases AppArmor profile which should be patched at downstream.
+#[cfg(all(target_os = "linux", target_env = "gnu"))] // Android cannot use AppArmor
+pub fn real_binary_path(argv0: OsString) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let execfn = rustix::param::linux_execfn();
     let execfn_bytes = execfn.to_bytes();
-    let exec_path = Path::new(OsStr::from_bytes(execfn_bytes));
-    let mut shebang_buf = [0u8; 2];
+    // don't pay `readlink(2)` when called via PATH which is the most common usecase.
+    // package should not contain dummy `/usr/bin/false`.
+    if execfn_bytes.starts_with(b"/usr/bin")
     // When the names match, keep the kernel path: argv0 may lack the directory after PATH lookup.
-    if execfn_bytes.rsplit(|&b| b == b'/').next() == argv0.as_bytes().rsplit(|&b| b == b'/').next()
+    // one of execfn or argv0 is correct since
+    // - execfn is path to script.sh, and argv0 is interpreter with env -a fake script.sh
+    // - otherwise, execfn is (nofollow) path to the binary.
+    && execfn_bytes.rsplit(|&b| b == b'/').next() == argv0.as_bytes().rsplit(|&b| b == b'/').next()
     {
-        return exec_path.into();
-    }
-    // exec_path is wrong when called from a shebang, or via fexecve/execveat:
-    // the kernel reports /dev/fd/* and memfd_create/glibc's fallback /proc/self/fd/*
-    if execfn_bytes.starts_with(b"/proc/")
-        || execfn_bytes.starts_with(b"/dev/fd/")
-        || (File::open(Path::new(exec_path))
-            .and_then(|mut f| f.read_exact(&mut shebang_buf))
-            .is_ok()
-            && &shebang_buf == b"#!")
-    {
-        argv0.into()
+        None
+    // The hardlink `false` mimics individual `false` binary: `fake-true` -> `false` selects `false`.
+    // This depends on /proc/self/exe.
+    // only owner (root at the most cases) of the binary can cause race condition.
     } else {
-        exec_path.into()
+        std::env::current_exe()
+            .ok()
+            .filter(|b| !b.as_os_str().as_encoded_bytes().starts_with(b"/memfd:"))
     }
+    // there is no safe-traversal way to check that myself is called via shebang without /proc/self/exe
 }
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn real_binary_path(_: OsString) -> Option<PathBuf> {
+    None
+}
+
 /// Extracts the binary name from a path
 pub fn name(binary_path: &Path) -> Option<&str> {
     binary_path.file_stem()?.to_str()

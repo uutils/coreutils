@@ -17,24 +17,15 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
 
 fn matched_utility<T>(name: &str, utils: &UtilityMap<T>) -> Option<&'static str> {
-    if name.ends_with("utils") {
-        return None;
-    }
     // Prefer stty over tty, and never treat *utils as ls.
+    // also reject /proc/self/exe accidentally given by host when we are on VM.
+    // The hardlink with invalid name bypasses AppArmor policy which is packaging issue.
+    // `/usr/bin/coreutils` has the most strongest AppArmor profile already.
     utils
         .keys()
-        .filter(|&&util| name.ends_with(util))
+        .filter(|&&util| name.ends_with(util) && !name.ends_with("utils"))
         .max_by_key(|util| util.len())
         .copied()
-}
-
-fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
-    // resolve symlink chain to match with (path-based) AppArmor profile.
-    // Depending on /proc/self/exe is fine since this is an extension.
-    // GNUmakefile installs hardlinks by default.
-    let target = std::env::current_exe().ok()?;
-    let name = validation::name(&target)?;
-    matched_utility(name, utils)
 }
 
 fn usage<T>(utils: &UtilityMap<T>, name: &str) {
@@ -66,8 +57,9 @@ Currently defined functions:
 fn main() -> ExitCode {
     let utils = util_map();
     let mut args = uucore::args_os().peekable();
+    let argv0 = args.next().unwrap();
 
-    let binary = validation::binary_path(args.next().unwrap());
+    let binary = std::path::PathBuf::from(argv0.clone());
     let Some(binary_as_util) = validation::name(&binary) else {
         usage(&utils, "<unknown binary name>");
         return ExitCode::SUCCESS;
@@ -75,7 +67,12 @@ fn main() -> ExitCode {
 
     // binary name ends with util name?
     let is_coreutils = binary_as_util.ends_with("utils");
-    let util_name = if let Some(util) = matched_utility(binary_as_util, &utils) {
+    let util_name = if let Some(real) = validation::real_binary_path(argv0)
+        && let Some(real) = real.to_str()
+        && let Some(util) = matched_utility(real, &utils)
+    {
+        Some(OsString::from(util))
+    } else if let Some(util) = matched_utility(binary_as_util, &utils) {
         Some(OsString::from(util))
     } else if is_coreutils
         && let Some(util) = args
@@ -95,10 +92,6 @@ fn main() -> ExitCode {
         // todo: Remove support of "*box" from binary
         uucore::set_utility_is_second_arg();
         args.next()
-    } else if cfg!(all(target_os = "linux", target_env = "gnu"))
-        && let Some(util) = utility_from_real(&utils)
-    {
-        Some(OsString::from(util))
     } else {
         return validation::not_found(&OsString::from(binary_as_util));
     };
