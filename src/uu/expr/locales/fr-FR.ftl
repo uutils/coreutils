@@ -103,6 +103,7 @@ expr-error-unmatched-opening-parenthesis = Parenthèse ouvrante ( ou \( non appa
 expr-error-unmatched-closing-parenthesis = Parenthèse fermante ) ou \) non appariée
 expr-error-unmatched-opening-brace = Accolade ouvrante {"\\{"} non appariée
 expr-error-invalid-bracket-content = Contenu invalide de {"\\{\\}"}
+expr-error-invalid-character-class = Nom de classe de caractères invalide
 expr-error-trailing-backslash = Barre oblique inverse en fin
 expr-error-too-big-range-quantifier-index = Expression régulière trop grande
 expr-error-match-utf8 = match ne supporte pas l'encodage UTF-8 invalide dans { $arg }

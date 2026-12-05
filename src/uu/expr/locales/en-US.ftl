@@ -103,6 +103,7 @@ expr-error-unmatched-opening-parenthesis = Unmatched ( or \(
 expr-error-unmatched-closing-parenthesis = Unmatched ) or \)
 expr-error-unmatched-opening-brace = Unmatched {"\\{"}
 expr-error-invalid-bracket-content = Invalid content of {"\\{\\}"}
+expr-error-invalid-character-class = Invalid character class name
 expr-error-trailing-backslash = Trailing backslash
 expr-error-too-big-range-quantifier-index = Regular expression too big
 expr-error-match-utf8 = match does not support invalid UTF-8 encoding in { $arg }

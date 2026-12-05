@@ -264,6 +264,54 @@ fn check_posix_regex_errors(pattern: &str) -> ExprResult<()> {
     }
 }
 
+/// Reject unknown names in bracket expressions such as `[[:foo:]]`
+fn check_character_classes(pattern: &str) -> ExprResult<()> {
+    const CLASSES: [&str; 12] = [
+        "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
+        "upper", "xdigit",
+    ];
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    let mut in_bracket = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if !in_bracket {
+            match c {
+                '\\' => i += 1,
+                '[' => {
+                    in_bracket = true;
+                    // A leading '^' and a leading ']' belong to the set
+                    if chars.get(i + 1) == Some(&'^') {
+                        i += 1;
+                    }
+                    if chars.get(i + 1) == Some(&']') {
+                        i += 1;
+                    }
+                }
+                _ => {}
+            }
+        } else if c == ']' {
+            in_bracket = false;
+        } else if c == '[' && matches!(chars.get(i + 1), Some(':' | '.' | '=')) {
+            let delim = chars[i + 1];
+            let start = i + 2;
+            let end = (start..chars.len().saturating_sub(1))
+                .find(|&j| chars[j] == delim && chars[j + 1] == ']');
+            if let Some(end) = end {
+                if delim == ':' {
+                    let name: String = chars[start..end].iter().collect();
+                    if !CLASSES.contains(&name.as_str()) {
+                        return Err(ExprError::InvalidCharacterClass);
+                    }
+                }
+                i = end + 1;
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 /// Transpile the input pattern from BRE syntax to ERE for fancy-regex
 fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
     let mut re_string = String::with_capacity(pattern_str.len() + 8);
@@ -417,6 +465,7 @@ fn build_regex(pattern_bytes: Vec<u8>) -> ExprResult<Regex> {
         UEncoding::Ascii => pattern_bytes.iter().map(|&b| b as char).collect(),
     };
     check_posix_regex_errors(&pattern_str)?;
+    check_character_classes(&pattern_str)?;
 
     let re_string = transpile_bre_to_ere(&pattern_str)?;
 
