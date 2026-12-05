@@ -2597,50 +2597,45 @@ fn test_ls_locale_time_style_follows_lc_all() {
     let stamp = SystemTime::now() - Duration::from_secs(90);
     file.set_modified(stamp).unwrap();
 
-    // C/POSIX month-first form. Used both as the C-locale expectation below and
-    // to detect platforms that advertise a UTF-8 locale but still format like C
-    // (seen on OpenBSD where `locale charmap` succeeds for fr_FR yet ICU stays und).
+    // C/POSIX month-first form for the C-locale expectation below.
     let re_c = Regex::new(r"\b[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}\b").unwrap();
 
-    if is_locale_available("fr_FR.UTF-8") {
-        // French is day-first with a lowercase abbreviated month (often with a period).
-        // Some platforms (e.g. FreeBSD) also put a dot after the day number.
-        let re = Regex::new(r"\b\d{1,2}\.?\s+[a-zéûô]+\.?\s+\d{2}:\d{2}\b").unwrap();
+    // French: day-first, lowercase abbreviated month (often with a period).
+    // Some platforms (e.g. FreeBSD) also put a dot after the day number.
+    // German Swiss: day-first with a dot after the day.
+    // OpenBSD can advertise these locales while still formatting like C; skip only there.
+    for (locale, pattern, label) in [
+        (
+            "fr_FR.UTF-8",
+            r"\b\d{1,2}\.?\s+[a-zéûô]+\.?\s+\d{2}:\d{2}\b",
+            "French day-first",
+        ),
+        (
+            "de_CH.UTF-8",
+            r"\b\d{1,2}\.\s+\S+\s+\d{2}:\d{2}\b",
+            "German day-first",
+        ),
+    ] {
+        if !is_locale_available(locale) {
+            continue;
+        }
+        let re = Regex::new(pattern).unwrap();
         let out = scene
             .ucmd()
             .env("TZ", "UTC0")
-            .env("LC_ALL", "fr_FR.UTF-8")
+            .env("LC_ALL", locale)
             .args(&["-l", "--time-style=locale", "stamp"])
             .succeeds()
             .stdout_str()
             .to_owned();
-        // Skip when the platform still emits C month-first form.
-        if !re_c.is_match(&out) || re.is_match(&out) {
-            assert!(
-                re.is_match(&out),
-                "expected French day-first locale time, got: {out:?}"
-            );
+        #[cfg(target_os = "openbsd")]
+        if re_c.is_match(&out) && !re.is_match(&out) {
+            continue;
         }
-    }
-
-    if is_locale_available("de_CH.UTF-8") {
-        // German Swiss is day-first with a dot after the day.
-        let re = Regex::new(r"\b\d{1,2}\.\s+\S+\s+\d{2}:\d{2}\b").unwrap();
-        let out = scene
-            .ucmd()
-            .env("TZ", "UTC0")
-            .env("LC_ALL", "de_CH.UTF-8")
-            .args(&["-l", "--time-style=locale", "stamp"])
-            .succeeds()
-            .stdout_str()
-            .to_owned();
-        // Skip when the platform still emits C month-first form.
-        if !re_c.is_match(&out) || re.is_match(&out) {
-            assert!(
-                re.is_match(&out),
-                "expected German day-first locale time, got: {out:?}"
-            );
-        }
+        assert!(
+            re.is_match(&out),
+            "expected {label} locale time under {locale}, got: {out:?}"
+        );
     }
 
     // C locale keeps the English month-first form.
@@ -2656,15 +2651,24 @@ fn test_ls_locale_time_style_follows_lc_all() {
 #[test]
 #[cfg(unix)]
 fn test_ls_time_style_plus_escaped_percent_b() {
+    use uutests::util::is_locale_available;
+
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
     at.touch("stamp");
+
+    // Prefer a real locale so `%b` would expand if `%%` were mishandled.
+    let locale = if is_locale_available("fr_FR.UTF-8") {
+        "fr_FR.UTF-8"
+    } else {
+        "C"
+    };
 
     // `%%b` must print a literal `%b`, not a localized month name.
     scene
         .ucmd()
         .env("TZ", "UTC0")
-        .env("LC_ALL", "C")
+        .env("LC_ALL", locale)
         .args(&["-l", "--time-style=+%%b", "stamp"])
         .succeeds()
         .stdout_contains("%b");
