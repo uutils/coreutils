@@ -653,6 +653,43 @@ fn test_selinux_default_context_relative_name() {
 }
 
 #[test]
+fn test_context_without_value() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    // `--context` takes an optional value: a bare `--context` (like `-Z`)
+    // must not consume the following directory operand.
+    for (arg, dir) in [("--context", "bare_context"), ("-Z", "flag_z")] {
+        scene.ucmd().args(&[arg, dir]).succeeds();
+        assert!(at.dir_exists(dir));
+    }
+
+    // Nor does `-Z` consume the next word: both are directories.
+    scene.ucmd().args(&["-Z", "first", "second"]).succeeds();
+    assert!(at.dir_exists("first"));
+    assert!(at.dir_exists("second"));
+}
+
+#[test]
+fn test_context_with_value() {
+    #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+    if uucore::selinux::is_selinux_enabled() {
+        println!("Test skipped: SELinux is enabled");
+        return;
+    }
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    for (arg, dir) in [
+        ("--context=some_context", "with_context"),
+        ("--context=", "with_empty_context"),
+    ] {
+        scene.ucmd().args(&[arg, dir]).succeeds();
+        assert!(at.dir_exists(dir));
+    }
+}
+
+#[test]
 fn test_mkdir_deep_nesting() {
     // Regression test for stack overflow with deeply nested directories.
     // The iterative implementation should handle arbitrary depth without stack overflow.

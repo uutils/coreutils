@@ -2426,6 +2426,40 @@ fn test_context_without_selinux() {
 }
 
 #[test]
+fn test_context_without_value_before_operands() {
+    #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+    if uucore::selinux::is_selinux_enabled() {
+        println!("Test skipped: SELinux is enabled");
+        return;
+    }
+
+    // `--context` takes an optional value: a bare `--context` before the
+    // operands must not consume the source operand, and `-Z` takes no value.
+    for arg in ["--context", "-Z"] {
+        let scene = TestScenario::new(util_name!());
+        scene.fixtures.write("source", "installed data");
+        scene
+            .ucmd()
+            .args(&[arg, "source", "dest"])
+            .succeeds()
+            .no_stdout()
+            .stderr_is("");
+        assert_eq!(scene.fixtures.read("dest"), "installed data");
+    }
+
+    // `--context=CTX` still takes its value when written with `=`.
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("source", "installed data");
+    scene
+        .ucmd()
+        .args(&["--context=some_context", "source", "dest"])
+        .succeeds()
+        .no_stdout()
+        .stderr_is("install: warning: ignoring --context; it requires an SELinux-enabled kernel\n");
+    assert_eq!(scene.fixtures.read("dest"), "installed data");
+}
+
+#[test]
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 fn test_selinux() {
     if !uucore::selinux::is_selinux_enabled() {
