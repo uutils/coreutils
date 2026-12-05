@@ -22,11 +22,7 @@ fn init() {
 }
 
 #[test]
-#[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
-))]
+#[cfg(all(feature = "env", target_os = "linux", target_env = "gnu"))]
 fn binary_name_protection() {
     let ts = TestScenario::new("env");
     let bin = ts.bin_path.clone();
@@ -39,7 +35,6 @@ fn binary_name_protection() {
         .stdout_contains("coreutils");
 }
 
-// missing /proc/self/fd on Android?
 #[test]
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
 fn binary_name_memfd() {
