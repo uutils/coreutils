@@ -524,3 +524,28 @@ fn coreutils_prog_diagnostics_use_selected_name() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).starts_with("ls:"));
 }
+
+// keep this test even if we dropped support of legacy kernel to avoid unnecessary syscall
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
+    use std::process::Command;
+    // Don't care about intentionally hijacked /proc/self/exe, but care about the case VM accidentally saw host's /proc
+    let template = "mount -t tmpfs tmpfs /proc && mkdir -p /proc/self && ln -s /dev/null /proc/self/exe && strace -e trace=prctl -e fault=prctl {cmd} --version";
+    if !Command::new("unshare")
+        .args(["-rm", "sh", "-c"])
+        .arg(template.replace("{cmd}", "strace"))
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!("TEST SKIPPED: strace did not work under unshare");
+        return;
+    }
+    let coreutils = uutests::util::get_tests_binary();
+    let output = Command::new("unshare")
+        .args(["-rm", "sh", "-c"])
+        .arg(template.replace("{cmd}", coreutils))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
