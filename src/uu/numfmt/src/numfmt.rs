@@ -23,7 +23,7 @@ use std::io::{BufRead, BufWriter, IsTerminal, Write, stderr};
 use std::str::FromStr;
 
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UResult};
+use uucore::error::{FromIo, UResult, strip_errno};
 use uucore::i18n::decimal::locale_grouping_separator;
 use uucore::parser::parse_size::{IEC_BASES, SI_BASES};
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
@@ -176,6 +176,13 @@ fn handle_args<'a>(
 /// Process lines read from stdin.
 ///
 /// Returns `true` if any line contained invalid input.
+fn read_error(e: &std::io::Error) -> NumfmtError {
+    NumfmtError::IoError(translate!(
+        "numfmt-error-reading-input",
+        "error" => strip_errno(e)
+    ))
+}
+
 fn handle_buffer<R: BufRead>(input: R, options: &NumfmtOptions) -> UResult<bool> {
     with_stdout(|stdout| handle_buffer_to(input, options, stdout))
 }
@@ -195,7 +202,7 @@ fn handle_buffer_to<R: BufRead>(
         buf.clear();
         let n = input
             .read_until(terminator, &mut buf)
-            .map_err(|e| NumfmtError::IoError(e.to_string()))?;
+            .map_err(|e| read_error(&e))?;
         if n == 0 {
             break;
         }
@@ -542,6 +549,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             .map_err(NumfmtError::IllegalArgument)?;
         handle_args(byte_args.into_iter(), &options, format_args.as_deref())
     } else {
+        // Rust reopens a closed stdin as /dev/null before main: use the state
+        // captured at startup to report EBADF like GNU does.
+        #[cfg(all(unix, not(target_os = "fuchsia")))]
+        if uucore::signals::stdin_was_closed() {
+            let e = std::io::Error::from(rustix::io::Errno::BADF);
+            return Err(read_error(&e).into());
+        }
         let stdin = std::io::stdin();
         handle_buffer(stdin.lock(), &options)
     };

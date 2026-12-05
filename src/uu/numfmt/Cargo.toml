@@ -25,7 +25,11 @@ uucore = { workspace = true, features = [
   "ranges",
   "i18n-common",
   "i18n-decimal",
+  "signals",
 ] }
+
+[target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
+rustix = { workspace = true }
 
 [dev-dependencies]
 divan = { workspace = true }
