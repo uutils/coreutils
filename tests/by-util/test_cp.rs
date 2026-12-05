@@ -9,7 +9,7 @@
 use rstest::rstest;
 use uucore::display::Quotable;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-use uucore::selinux::get_getfattr_output;
+use uucore::selinux::get_selinux_context;
 use uutests::util::TestScenario;
 use uutests::{at_and_ucmd, new_ucmd, path, util_name};
 
@@ -8050,7 +8050,7 @@ fn test_cp_selinux() {
             .succeeds();
         assert!(at.file_exists(TEST_HELLO_WORLD_DEST));
 
-        let selinux_perm = get_getfattr_output(&at.plus_as_string(TEST_HELLO_WORLD_DEST));
+        let selinux_perm = get_selinux_context(at.plus_as_string(TEST_HELLO_WORLD_DEST));
 
         assert!(
             selinux_perm.contains("unconfined_u"),
@@ -8094,8 +8094,8 @@ fn test_cp_selinux_default_context_relative_dest() {
     // Compare the type only, the one field -Z is about.
     let selinux_type = |context: &str| context.split(':').nth(2).unwrap_or("").to_string();
     assert_eq!(
-        selinux_type(&get_getfattr_output(&at.plus_as_string("relative"))),
-        selinux_type(&get_getfattr_output(&absolute)),
+        selinux_type(&get_selinux_context(at.plus_as_string("relative"))),
+        selinux_type(&get_selinux_context(absolute)),
         "-Z gave a relative and an absolute destination different contexts"
     );
 }
@@ -8139,13 +8139,13 @@ fn test_cp_preserve_selinux() {
             .arg("--preserve=all")
             .succeeds();
         assert!(at.file_exists(TEST_HELLO_WORLD_DEST));
-        let selinux_perm_dest = get_getfattr_output(&at.plus_as_string(TEST_HELLO_WORLD_DEST));
+        let selinux_perm_dest = get_selinux_context(at.plus_as_string(TEST_HELLO_WORLD_DEST));
         assert!(
             selinux_perm_dest.contains("unconfined_u"),
             "Expected 'foo' not found in getfattr output:\n{selinux_perm_dest}"
         );
         assert_eq!(
-            get_getfattr_output(&at.plus_as_string(TEST_HELLO_WORLD_SOURCE)),
+            get_selinux_context(at.plus_as_string(TEST_HELLO_WORLD_SOURCE)),
             selinux_perm_dest
         );
 
@@ -8213,7 +8213,7 @@ fn test_cp_preserve_selinux_admin_context() {
 
     assert!(at.file_exists(TEST_HELLO_WORLD_DEST));
 
-    let selinux_perm_dest = get_getfattr_output(&at.plus_as_string(TEST_HELLO_WORLD_DEST));
+    let selinux_perm_dest = get_selinux_context(at.plus_as_string(TEST_HELLO_WORLD_DEST));
     println!("Destination SELinux context: {selinux_perm_dest}");
 
     assert_eq!(default_context, selinux_perm_dest);
@@ -8277,11 +8277,11 @@ fn test_cp_selinux_context_priority() {
         .succeeds();
 
     // Get all the contexts
-    let source_ctx = get_getfattr_output(&at.plus_as_string(TEST_HELLO_WORLD_SOURCE));
-    let preserve_ctx = get_getfattr_output(&at.plus_as_string("preserve.txt"));
-    let context_ctx = get_getfattr_output(&at.plus_as_string("context.txt"));
-    let z_ctx = get_getfattr_output(&at.plus_as_string("z_flag.txt"));
-    let z_and_context_ctx = get_getfattr_output(&at.plus_as_string("z_and_context.txt"));
+    let source_ctx = get_selinux_context(at.plus_as_string(TEST_HELLO_WORLD_SOURCE));
+    let preserve_ctx = get_selinux_context(at.plus_as_string("preserve.txt"));
+    let context_ctx = get_selinux_context(at.plus_as_string("context.txt"));
+    let z_ctx = get_selinux_context(at.plus_as_string("z_flag.txt"));
+    let z_and_context_ctx = get_selinux_context(at.plus_as_string("z_and_context.txt"));
 
     if source_ctx.is_empty() {
         println!("Skipping test assertions: Failed to get SELinux contexts");
@@ -8336,8 +8336,8 @@ fn test_cp_selinux_empty_context() {
         return;
     }
 
-    let z_ctx = get_getfattr_output(&at.plus_as_string("z_flag.txt"));
-    let empty_ctx = get_getfattr_output(&at.plus_as_string("empty_context.txt"));
+    let z_ctx = get_selinux_context(at.plus_as_string("z_flag.txt"));
+    let empty_ctx = get_selinux_context(at.plus_as_string("empty_context.txt"));
 
     if !z_ctx.is_empty() && !empty_ctx.is_empty() {
         assert_eq!(
@@ -8385,8 +8385,8 @@ fn test_cp_selinux_recursive() {
         .arg("dest_dir_preserve")
         .succeeds();
 
-    let z_dir_ctx = get_getfattr_output(&at.plus_as_string("dest_dir_z"));
-    let preserve_dir_ctx = get_getfattr_output(&at.plus_as_string("dest_dir_preserve"));
+    let z_dir_ctx = get_selinux_context(at.plus_as_string("dest_dir_z"));
+    let preserve_dir_ctx = get_selinux_context(at.plus_as_string("dest_dir_preserve"));
 
     if !z_dir_ctx.is_empty() && !preserve_dir_ctx.is_empty() {
         assert!(
@@ -8427,8 +8427,8 @@ fn test_cp_preserve_context_root() {
     // Copy the file with preserved context
     // Only works as root
     if let Ok(result) = run_ucmd_as_root(&scene, &["--preserve=context", source_file, dest_file]) {
-        let src_ctx = get_getfattr_output(&at.plus_as_string(source_file));
-        let dest_ctx = get_getfattr_output(&at.plus_as_string(dest_file));
+        let src_ctx = get_selinux_context(at.plus_as_string(source_file));
+        let dest_ctx = get_selinux_context(at.plus_as_string(dest_file));
         println!("Source context: {src_ctx}");
         println!("Destination context: {dest_ctx}");
 
@@ -8437,7 +8437,7 @@ fn test_cp_preserve_context_root() {
             return;
         }
 
-        let dest_context = get_getfattr_output(&at.plus_as_string(dest_file));
+        let dest_context = get_selinux_context(at.plus_as_string(dest_file));
 
         assert!(
             dest_context.contains("root:object_r:tmp_t"),

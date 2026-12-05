@@ -11,7 +11,7 @@ use std::io::Write;
 #[cfg(not(windows))]
 use std::path::Path;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-use uucore::selinux::get_getfattr_output;
+use uucore::selinux::get_selinux_context;
 use uutests::new_ucmd;
 #[cfg(unix)]
 use uutests::util::TerminalSimulation;
@@ -3084,7 +3084,7 @@ fn test_mv_selinux_context() {
         assert!(!at.file_exists(src));
 
         // Verify SELinux context was set using getfattr
-        let context_value = get_getfattr_output(&at.plus_as_string(dest));
+        let context_value = get_selinux_context(at.plus_as_string(dest));
         if !context_value.is_empty()
             && let Some(expected) = expected_context
         {

@@ -12,7 +12,7 @@ use libc::mode_t;
 #[cfg(not(windows))]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-use uucore::selinux::get_getfattr_output;
+use uucore::selinux::get_selinux_context;
 #[cfg(not(windows))]
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
@@ -571,7 +571,7 @@ fn test_selinux() {
             .succeeds()
             .stdout_contains("created directory");
 
-        let context_value = get_getfattr_output(&at.plus_as_string(dest));
+        let context_value = get_selinux_context(at.plus_as_string(dest));
         assert!(
             context_value.contains("unconfined_u"),
             "Expected 'unconfined_u' not found in getfattr output:\n{context_value}",

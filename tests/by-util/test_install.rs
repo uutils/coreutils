@@ -16,7 +16,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::thread::sleep;
 use uucore::error::strip_errno;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-use uucore::selinux::get_getfattr_output;
+use uucore::selinux::get_selinux_context;
 use uutests::util::{TestScenario, is_ci, run_ucmd_as_root};
 use uutests::{at_and_ucmd, new_ucmd, util_name};
 
@@ -2452,7 +2452,7 @@ fn test_selinux() {
 
         // Try to get SELinux context, skip test if getfattr is not available
         let context_value =
-            std::panic::catch_unwind(|| get_getfattr_output(&at.plus_as_string(dest)));
+            std::panic::catch_unwind(|| get_selinux_context(at.plus_as_string(dest)));
 
         let Ok(context_value) = context_value else {
             println!("Skipping SELinux test: getfattr not available or failed");
