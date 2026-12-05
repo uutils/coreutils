@@ -1792,6 +1792,30 @@ fn test_du_one_file_system_counts_skipped_directory_as_operand() {
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
+fn test_du_one_file_system_skips_dereferenced_file() {
+    use std::os::unix::fs::MetadataExt;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("local");
+    let other = unwrap_or_return!(tempfile::tempdir_in("/dev/shm"));
+    if at.plus("local").metadata().unwrap().dev() == other.path().metadata().unwrap().dev() {
+        return; // The test needs two filesystems.
+    }
+    let file = other.path().join("file");
+    std::fs::write(&file, "other").unwrap();
+    at.write("local/file", "local");
+    at.symlink_file(file, "local/link");
+
+    ts.ucmd()
+        .args(&["-Laxb", "local", "local/link"])
+        .succeeds()
+        .stdout_only("5\tlocal/file\n5\tlocal\n5\tlocal/link\n");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
 fn test_du_one_file_system_counts_skipped_mount_without_dereference() {
     use std::fs;
     use std::os::unix::fs::MetadataExt;
