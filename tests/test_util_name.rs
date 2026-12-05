@@ -22,18 +22,19 @@ fn init() {
 }
 
 #[test]
-#[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
-))]
+#[cfg(all(feature = "env", target_os = "linux", target_env = "gnu"))]
 fn binary_name_protection() {
+    use std::fs;
     let ts = TestScenario::new("env");
-    let bin = ts.bin_path.clone();
+    let real_bin = ts.fixtures.plus("hard-env");
+    if fs::hard_link(&ts.bin_path, &real_bin).is_err() {
+        // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
+        ts.cmd("cp").arg(&ts.bin_path).arg(&real_bin).succeeds();
+    }
     ts.ucmd()
         .arg("-a")
         .arg("hijacked")
-        .arg(&bin)
+        .arg(&real_bin)
         .arg("--version")
         .succeeds()
         .stdout_contains("coreutils");
