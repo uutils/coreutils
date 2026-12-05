@@ -244,8 +244,14 @@ fn test_default_mode_name_max_for_missing_directory() {
         .succeeds()
         .no_output();
     // When the name itself is too long for lstat, its error is reported instead.
+    // musl spells strerror(ENAMETOOLONG) "Filename too long", unlike glibc.
+    let too_long = if cfg!(target_env = "musl") {
+        "Filename too long"
+    } else {
+        "File name too long"
+    };
     new_ucmd!()
         .arg(&long)
         .fails_with_code(1)
-        .stderr_only(format!("pathchk: {long}: File name too long\n"));
+        .stderr_only(format!("pathchk: {long}: {too_long}\n"));
 }

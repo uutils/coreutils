@@ -255,6 +255,10 @@ fn name_max(path: &[String]) -> Option<usize> {
 }
 
 #[cfg(not(all(unix, not(target_os = "redox"))))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the pathconf version, which can report no limit"
+)]
 fn name_max(_path: &[String]) -> Option<usize> {
     Some(255)
 }
