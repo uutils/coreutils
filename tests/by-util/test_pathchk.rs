@@ -223,3 +223,29 @@ fn test_not_a_directory_clean() {
         .fails()
         .stderr_is("pathchk: /dev/full/: Not a directory\n");
 }
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_default_mode_name_max_for_missing_directory() {
+    // A component longer than the file system's NAME_MAX is reported even when
+    // a directory above it does not exist yet, so lstat alone cannot catch it.
+    let name_max = 255;
+    let long = "a".repeat(name_max + 1);
+    new_ucmd!()
+        .arg(format!("missing/{long}"))
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "pathchk: limit {name_max} exceeded by length {} of file name component '{long}'\n",
+            name_max + 1
+        ));
+    new_ucmd!()
+        .arg(format!("missing/{}", "a".repeat(name_max)))
+        .succeeds()
+        .no_output();
+    // When the name itself is too long for lstat, its error is reported instead.
+    new_ucmd!()
+        .arg(&long)
+        .fails_with_code(1)
+        .stderr_only(format!("pathchk: {long}: File name too long\n"));
+}
