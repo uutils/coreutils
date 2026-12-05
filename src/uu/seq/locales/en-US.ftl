@@ -13,6 +13,7 @@ seq-help-format = use printf style floating-point FORMAT
 seq-error-parse = invalid { $type } argument: { $arg }
 seq-error-zero-increment = invalid Zero increment value: { $arg }
 seq-error-no-arguments = missing operand
+seq-error-extra-operand = extra operand { $arg }
 seq-error-format-and-equal-width = format string may not be specified when printing equal width strings
 
 # Parse error types

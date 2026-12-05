@@ -13,6 +13,7 @@ seq-help-format = utiliser le FORMAT de nombre à virgule flottante de style pri
 seq-error-parse = argument { $type } invalide : { $arg }
 seq-error-zero-increment = valeur d'incrément zéro invalide : { $arg }
 seq-error-no-arguments = opérande manquant
+seq-error-extra-operand = opérande supplémentaire { $arg }
 seq-error-format-and-equal-width = la chaîne de format ne peut pas être spécifiée lors de l'impression de chaînes de largeur égale
 
 # Types d'erreur d'analyse

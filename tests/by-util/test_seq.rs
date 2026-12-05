@@ -25,6 +25,15 @@ fn test_no_args() {
 }
 
 #[test]
+fn test_extra_operand() {
+    new_ucmd!()
+        .args(&["1", "2", "3", "4"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("seq: extra operand '4'\nTry ");
+}
+
+#[test]
 fn test_format_and_equal_width() {
     new_ucmd!()
         .args(&["-w", "-f", "%f", "1"])

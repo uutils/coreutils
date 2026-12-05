@@ -32,6 +32,10 @@ pub enum SeqError {
     #[error("{}", translate!("seq-error-no-arguments"))]
     NoArguments,
 
+    /// More than three numbers were passed to this function
+    #[error("{}", translate!("seq-error-extra-operand", "arg" => .0.quote()))]
+    ExtraOperand(String),
+
     /// Both a format and equal width where passed to seq
     #[error(
         "{}",

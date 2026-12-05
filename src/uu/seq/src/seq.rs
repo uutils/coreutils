@@ -167,6 +167,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     let numbers = numbers_option.unwrap().collect::<Vec<_>>();
+    if let Some(extra) = numbers.get(3) {
+        return Err(SeqError::ExtraOperand((*extra).to_owned()).into());
+    }
 
     let options = SeqOptions {
         separator: matches
@@ -339,7 +342,7 @@ pub fn uu_app() -> Command {
             // mark_first_operand inserts, so no hyphen handling is needed here
             Arg::new(ARG_NUMBERS)
                 .action(ArgAction::Append)
-                .num_args(1..=3),
+                .num_args(1..),
         )
 }
 
