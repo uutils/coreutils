@@ -44,7 +44,7 @@ use std::str::Utf8Error;
 use std::sync::OnceLock;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, strip_errno};
+use uucore::error::strip_errno;
 use uucore::error::{UError, UResult, USimpleError, UUsageError};
 use uucore::extendedbigdecimal::ExtendedBigDecimal;
 #[cfg(feature = "i18n-collator")]
@@ -151,6 +151,12 @@ pub enum SortError {
     #[error("{}", translate_text!("sort-cannot-read", "path" => format!("{}", .path.maybe_quote()), "error" => strip_errno(.error)))]
     ReadFailed {
         path: PathBuf,
+        error: std::io::Error,
+    },
+
+    #[error("{context}: {}", strip_errno(.error))]
+    WriteFailed {
+        context: String,
         error: std::io::Error,
     },
 
@@ -3351,9 +3357,16 @@ fn print_sorted<'a, T: Iterator<Item = &'a Line<'a>>>(
     let ctx = output.write_failed_context();
     let mut writer = output.into_write()?;
     for line in iter {
-        line.write(&mut writer, settings).map_err_context(&ctx)?;
+        line.write(&mut writer, settings)
+            .map_err(|error| SortError::WriteFailed {
+                context: ctx(),
+                error,
+            })?;
     }
-    writer.flush().map_err_context(ctx)?;
+    writer.flush().map_err(|error| SortError::WriteFailed {
+        context: ctx(),
+        error,
+    })?;
     Ok(())
 }
 
