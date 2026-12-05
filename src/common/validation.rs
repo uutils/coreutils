@@ -148,8 +148,14 @@ pub fn binary_path(argv0: OsString) -> PathBuf {
     }
 }
 /// Extracts the binary name from a path
+///
+/// The extension (e.g. `.exe`, `.wasm`) is only removed on platforms where
+/// executables carry one. Elsewhere `true.false` is a name, not `true`.
 pub fn name(binary_path: &Path) -> Option<&str> {
-    binary_path.file_stem()?.to_str()
+    #[cfg(any(windows, target_os = "cygwin", target_os = "wasi"))]
+    return binary_path.file_stem()?.to_str();
+    #[cfg(not(any(windows, target_os = "cygwin", target_os = "wasi")))]
+    binary_path.file_name()?.to_str()
 }
 
 #[cfg(test)]
@@ -175,10 +181,6 @@ mod tests {
             name(Path::new("./target/debug/coreutils")),
             Some("coreutils")
         );
-
-        // Test with extensions
-        assert_eq!(name(Path::new("program.exe")), Some("program"));
-        assert_eq!(name(Path::new("/path/to/utility.bin")), Some("utility"));
 
         // Test edge cases
         assert_eq!(name(Path::new("")), None);

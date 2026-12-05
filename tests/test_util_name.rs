@@ -549,3 +549,35 @@ fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
 }
+
+#[test]
+#[cfg(all(
+    any(unix, windows),
+    not(wasi_runner),
+    feature = "true",
+    feature = "false"
+))]
+fn test_dotted_name_selects_suffix_utility() {
+    use std::process::Command;
+
+    let scene = TestScenario::new("dotted_name");
+    for (name, code) in [("true.false", 1), ("false.true", 0)] {
+        #[cfg(unix)]
+        let alias = {
+            let alias = scene.fixtures.plus(name);
+            symlink_file(&scene.bin_path, &alias).unwrap();
+            alias
+        };
+        // The executable suffix is stripped whatever its case.
+        #[cfg(windows)]
+        let alias = {
+            let alias = scene.fixtures.plus(format!("{name}.EXE"));
+            std::fs::copy(&scene.bin_path, &alias).unwrap();
+            alias
+        };
+
+        let output = Command::new(&alias).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}
