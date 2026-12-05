@@ -12,8 +12,6 @@
 )]
 
 use uutests::new_ucmd;
-use uutests::util::TestScenario;
-use uutests::util_name;
 
 use std::fmt::Write;
 use std::time::{Duration, SystemTime};
@@ -1786,6 +1784,9 @@ fn test_stdin_clean_error_message() {
 fn test_closed_stdin() {
     // Reading a closed stdin fails with EBADF. Run through a shell so the
     // process really starts with fd 0 closed.
+    use uutests::util::TestScenario;
+    use uutests::util_name;
+
     let ts = TestScenario::new(util_name!());
     ts.cmd("sh")
         .args(&["-c", "exec <&-; \"$0\" factor"])
