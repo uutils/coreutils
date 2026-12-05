@@ -40,6 +40,7 @@ fn binary_name_protection() {
 }
 
 // missing /proc/self/fd on Android?
+// /proc/self/exe points /memfd: and AT_EXECFN=/proc/self/fd/N
 #[test]
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
 fn binary_name_memfd() {
@@ -52,7 +53,6 @@ fn binary_name_memfd() {
     let mut source = std::fs::File::open(&ts.bin_path).unwrap();
     std::io::copy(&mut source, &mut file).unwrap();
     let raw_fd = file.as_raw_fd();
-    // Use argv0 instead of memfd's name.
     assert!(
         Command::new(format!("/proc/self/fd/{raw_fd}"))
             .arg0("true")
@@ -65,27 +65,20 @@ fn binary_name_memfd() {
 
 #[test]
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_fexecve() {
-    use std::process::Command;
-    if std::env::var_os("FEXECVE_CHILD").is_some() {
-        let coreutils = uutests::util::get_tests_binary();
-        let file = std::fs::File::open(coreutils).unwrap();
-        let empty_env: &[&std::ffi::CStr] = &[];
-        nix::unistd::fexecve(&file, &[c"true"], empty_env).unwrap();
-    }
-
-    let res = Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .arg("binary_name_fexecve")
-        .env("FEXECVE_CHILD", "1")
-        .output()
-        .unwrap();
-
-    assert_eq!(res.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    assert!(stdout.contains("running 1 test"), "{res:#?}");
-    // fexecve replaces child. So we can not see the result.
-    assert!(!stdout.contains("test result:"), "{res:#?}");
+fn binary_name_dev_fd_pointing_file() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt as _;
+    let coreutils = uutests::util::get_tests_binary();
+    let file = std::fs::File::open(coreutils).unwrap();
+    let raw_fd = file.as_raw_fd();
+    assert!(
+        std::process::Command::new(format!("/dev/fd/{raw_fd}"))
+            .arg0("true")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }
 
 #[rstest::rstest]
