@@ -7,6 +7,7 @@
 
 use rstest::rstest;
 use uutests::new_ucmd;
+use uutests::util::is_locale_available;
 
 #[test]
 fn test_invalid_arg() {
@@ -511,6 +512,28 @@ fn test_first_blank_between_fields_is_written_as_space_issue15552() {
         .succeeds()
         .stdout_is("a b\n")
         .stderr_is("numfmt: invalid number: 'a'\n");
+}
+
+#[uutests::wasi_ignore(NoLocaleData)]
+#[test]
+fn test_from_multibyte_decimal_separator_invalid_suffix() {
+    // fa_IR's decimal separator `٫` is multibyte, so a byte length used as a
+    // char count made the suffix lookup slice inside the `€` and panic.
+    let locale = "fa_IR.UTF-8";
+    if !is_locale_available(locale) {
+        return;
+    }
+    new_ucmd!()
+        .env("LC_ALL", locale)
+        .args(&["--from=si", "1٫€K"])
+        .fails_with_code(2)
+        .stderr_only("numfmt: invalid suffix in input '1٫€K': '€K'\n");
+
+    new_ucmd!()
+        .env("LC_ALL", locale)
+        .args(&["--from=auto", "1٫€Ki"])
+        .fails_with_code(2)
+        .stderr_only("numfmt: invalid suffix in input '1٫€Ki': '€Ki'\n");
 }
 
 #[test]
