@@ -787,6 +787,13 @@ fn non_unicode() {
             .stdout_only_fixture("non-unicode_sep.expected");
 
         new_ucmd!()
+            .arg(OsStr::from_bytes(&[b'-', b't', non_utf8_byte]))
+            .arg("non-unicode_1.bin")
+            .arg("non-unicode_2.bin")
+            .succeeds()
+            .stdout_only_fixture("non-unicode_sep.expected");
+
+        new_ucmd!()
             .arg("-t")
             .arg(OsStr::from_bytes(&[non_utf8_byte, non_utf8_byte]))
             .arg("non-unicode_1.bin")
@@ -1171,6 +1178,7 @@ fn test_o_separate_fields_only_before_a_file() {
         .args(&["fields_1.txt", "-o", "1.1", "2.2", "fields_2.txt"])
         .succeeds()
         .stdout_only("1 a\n2 b\n3 c\n5 e\n8 h\n");
+}
 
 #[test]
 fn test_separator_attached_equals() {

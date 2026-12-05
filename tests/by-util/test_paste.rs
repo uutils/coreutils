@@ -133,6 +133,12 @@ const EXAMPLE_DATA: &[TestData] = &[
         out: "1=2\na=b\n",
     },
     TestData {
+        name: "equals-delim-serial-attached-cluster",
+        args: &["-sd="],
+        ins: &["1\na\n", "2\nb\n"],
+        out: "1=a\n2=b\n",
+    },
+    TestData {
         name: "multibyte-delim-serial",
         args: &["-d", "💣", "-s"],
         ins: &["1\na\n", "2\nb\n"],
