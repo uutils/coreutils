@@ -618,7 +618,15 @@ impl<'a> State<'a> {
     fn read_line<Sep: Separator>(&mut self, sep: &Sep) -> io::Result<Option<Line>> {
         let mut line = self.free_lines.pop().unwrap_or_default();
         line.string.clear();
-        if self.reader.read_until(self.line_ending, &mut line.string)? == 0 {
+        let read = self
+            .reader
+            .read_until(self.line_ending, &mut line.string)
+            .map_err(|e| {
+                // GNU prefixes read failures with "read error: " and omits the file name.
+                let error = uucore::error::strip_errno(&e);
+                io::Error::new(e.kind(), translate!("join-error-read", "error" => error))
+            })?;
+        if read == 0 {
             self.free_lines.push(line);
             return Ok(None);
         }
