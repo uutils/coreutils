@@ -559,6 +559,11 @@ pub fn uu_app() -> Command {
         options::ATTRIBUTES_ONLY,
         options::COPY_CONTENTS,
     ];
+    const MODE_ARGS_WITHOUT_LINK_PAIR: &[&str] = &[
+        options::REFLINK,
+        options::ATTRIBUTES_ONLY,
+        options::COPY_CONTENTS,
+    ];
     Command::new("cp")
         .version(uucore::crate_version!())
         .about(translate!("cp-about"))
@@ -601,7 +606,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::LINK)
                 .short('l')
                 .long(options::LINK)
-                .overrides_with_all(MODE_ARGS)
+                .overrides_with_all(MODE_ARGS_WITHOUT_LINK_PAIR)
                 .help(translate!("cp-help-link"))
                 .action(ArgAction::SetTrue),
         )
@@ -645,7 +650,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::SYMBOLIC_LINK)
                 .short('s')
                 .long(options::SYMBOLIC_LINK)
-                .overrides_with_all(MODE_ARGS)
+                .overrides_with_all(MODE_ARGS_WITHOUT_LINK_PAIR)
                 .help(translate!("cp-help-symbolic-link"))
                 .action(ArgAction::SetTrue),
         )
@@ -821,6 +826,16 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
     let options = Options::from_matches(&matches)?;
+
+    // GNU rejects the combination outright; letting the last flag win silently
+    // creates a hard link where the caller asked for a symbolic one, or the
+    // reverse.
+    if matches.get_flag(options::LINK) && matches.get_flag(options::SYMBOLIC_LINK) {
+        return Err(UUsageError::new(
+            EXIT_ERR,
+            translate!("cp-error-cannot-make-both-links"),
+        ));
+    }
 
     if options.overwrite == OverwriteMode::NoClobber && options.backup != BackupMode::None {
         return Err(UUsageError::new(

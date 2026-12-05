@@ -4614,9 +4614,6 @@ fn test_cp_overriding_arguments() {
         #[cfg(not(windows))]
         ("--force", "--remove-destination"),
         ("--interactive", "--no-clobber"),
-        ("--link", "--symbolic-link"),
-        #[cfg(not(target_os = "android"))]
-        ("--symbolic-link", "--link"),
         ("--dereference", "--no-dereference"),
         ("--no-dereference", "--dereference"),
     ] {
@@ -4627,6 +4624,22 @@ fn test_cp_overriding_arguments() {
             .arg("file2")
             .succeeds();
         s.fixtures.remove("file2");
+    }
+}
+
+#[test]
+fn test_cp_link_and_symbolic_link_are_mutually_exclusive() {
+    // GNU rejects the pair in either order instead of letting the last flag
+    // win, because the two modes make different kinds of link.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.touch("src");
+    for args in [&["-s", "-l", "src", "dst"][..], &["-l", "-s", "src", "dst"]] {
+        ts.ucmd()
+            .args(args)
+            .fails()
+            .usage_error("cannot make both hard and symbolic links");
+        assert!(!at.file_exists("dst"));
     }
 }
 
