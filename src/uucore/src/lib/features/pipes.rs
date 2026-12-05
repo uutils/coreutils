@@ -5,28 +5,13 @@
 
 //! Zero-copy-related functions.
 
-use crate::io::{RawReader, RawWriter};
+use crate::io::{RawReader, RawWriter, ReadWriteError};
 use rustix::pipe::{SpliceFlags, fcntl_setpipe_size};
 use std::cell::Cell;
 use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::AsFd;
 pub const MAX_ROOTLESS_PIPE_SIZE: usize = 1024 * 1024;
 const KERNEL_DEFAULT_PIPE_SIZE: usize = 64 * 1024;
-
-/// An error from a pipe operation, retaining whether it came from reading or writing.
-#[derive(Debug)]
-pub enum PipeError {
-    Read(std::io::Error),
-    Write(std::io::Error),
-}
-
-impl From<PipeError> for std::io::Error {
-    fn from(error: PipeError) -> Self {
-        match error {
-            PipeError::Read(error) | PipeError::Write(error) => error,
-        }
-    }
-}
 
 type PipeRes = std::io::Result<Result<(), ()>>;
 
@@ -41,7 +26,7 @@ thread_local! {
 /// - catch the read/write fallback's error by ? or let Err(e)
 ///
 /// use `rustix::io::Result` for functions without read/write fallback
-type SpliceRes = Result<Result<(), ()>, PipeError>;
+type SpliceRes = Result<Result<(), ()>, ReadWriteError>;
 
 /// return pipe and try to extend its size
 /// `SIZE_REQUIRED` should be true if you want to fail when changing pipe size failed
@@ -70,6 +55,8 @@ pub fn pipe<const SIZE_REQUIRED: bool>() -> std::io::Result<(PipeReader, PipeWri
 /// `splice_unbounded_broker` or `splice_unbounded_auto` in the case.
 #[inline]
 pub fn splice(source: &impl AsFd, target: &impl AsFd, len: usize) -> rustix::io::Result<usize> {
+    // `splice(2)` raises `EINVAL` if len > isize::MAX
+    let len = len.min(isize::MAX as usize);
     rustix::pipe::splice(source, None, target, None, len, SpliceFlags::empty())
 }
 
@@ -118,18 +105,18 @@ pub fn splice_unbounded_auto(source: &impl AsFd, dest: &mut impl AsFd) -> Splice
         Ok(0) => Ok(()),
         Ok(n) => {
             if drain_pipe(&pipe_rd, dest, n)
-                .map_err(PipeError::Write)?
+                .map_err(ReadWriteError::Write)?
                 .is_err()
             {
                 Err(())
             } else {
                 // GNU cat catches all strace injections for 2nd+ splice
                 while let mut n @ 1.. = splice(&source, &pipe_wr, MAX_ROOTLESS_PIPE_SIZE)
-                    .map_err(|error| PipeError::Read(error.into()))?
+                    .map_err(|error| ReadWriteError::Read(error.into()))?
                 {
                     while n > 0 {
                         n -= splice(&pipe_rd, dest, n)
-                            .map_err(|error| PipeError::Write(error.into()))?;
+                            .map_err(|error| ReadWriteError::Write(error.into()))?;
                     }
                 }
                 Ok(())
@@ -192,23 +179,24 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
 /// return actually discarded bytes
 /// Err(b) means we discarded b bytes, but we should try to discarding remaining bytes by read
 #[inline]
-pub fn discard_n_bytes(fd: impl AsFd, n: usize) -> Result<usize, usize> {
+pub fn discard_n_bytes(fd: impl AsFd, n: u64) -> Result<u64, u64> {
+    let rest = |discarded: u64| usize::try_from(n - discarded).unwrap_or(usize::MAX);
     let mut discarded = 0;
-    let dev_null = dev_null().ok_or(0_usize)?;
+    let dev_null = dev_null().ok_or(0_u64)?;
     while discarded < n
-        && let Ok(s) = splice(&fd, &dev_null, n - discarded)
+        && let Ok(s) = splice(&fd, &dev_null, rest(discarded))
     {
         if s == 0 {
             return Ok(discarded);
         }
-        discarded += s;
+        discarded += s as u64;
     }
     // else, input is not a pipe
     let (pipe_read, pipe_write) = pipe::<false>().map_err(|_| discarded)?;
     while discarded < n
-        && let Ok(s @ 1..) = splice(&fd, &pipe_write, n - discarded)
+        && let Ok(s @ 1..) = splice(&fd, &pipe_write, rest(discarded))
     {
-        discarded += s;
+        discarded += s as u64;
         // pipe to null is not blocked. So this returns the same length at most cases
         // next splice does not hang if we discarded 1+ pages
         splice(&pipe_read, &dev_null, s).map_err(|_| discarded)?;

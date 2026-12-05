@@ -8,7 +8,7 @@ vdir-about = Liste le contenu des répertoires.
   Les arguments obligatoires pour les options longues le sont aussi pour les options courtes.
 ls-usage = ls [OPTION]... [FICHIER]...
 dir-usage = dir [OPTION]... [FICHIER]...
-vdir-usage = vdir [OPTION]... [FICHIER]...
+vdir-usage = vdir [OPTION]... [FICHIER]...fv
 ls-after-help = L'argument TIME_STYLE peut être full-iso, long-iso, iso, locale ou +FORMAT. FORMAT est interprété comme dans date. De plus, la variable d'environnement TIME_STYLE définit le style par défaut à utiliser.
 
 # Messages d'erreur
@@ -19,7 +19,7 @@ ls-error-cannot-access-operation-not-permitted = impossible d'accéder à {$path
 ls-error-cannot-open-directory-permission-denied = impossible d'ouvrir le répertoire {$path} : Permission refusée
 ls-error-cannot-access-permission-denied = impossible d'accéder à {$path} : Permission refusée
 ls-error-cannot-open-directory-bad-descriptor = impossible d'ouvrir le répertoire {$path} : Mauvais descripteur de fichier
-ls-error-unknown-io-error = erreur d'E/S inconnue : {$path}, '{$error}'
+ls-error-cannot-access = impossible d'accéder à {$path} : {$error}
 ls-error-invalid-block-size = argument --block-size invalide {$size}
 ls-error-dired-and-zero-incompatible = --dired et --zero sont incompatibles
 ls-error-not-listing-already-listed = {$path} : ne liste pas un répertoire déjà listé
@@ -49,17 +49,17 @@ ls-help-long-format-no-group = Format long sans informations de groupe.
   Identique à --format=long avec --no-group.
 ls-help-long-no-owner = Format long sans informations de propriétaire.
 ls-help-long-numeric-uid-gid = -l avec des UID et GID numériques.
-ls-help-set-quoting-style = Définir le style de citation.
 ls-help-literal-quoting-style = Utiliser le style de citation littéral. Équivalent à `--quoting-style=literal`
 ls-help-escape-quoting-style = Utiliser le style de citation d'échappement. Équivalent à `--quoting-style=escape`
 ls-help-c-quoting-style = Utiliser le style de citation C. Équivalent à `--quoting-style=c`
 ls-help-replace-control-chars = Remplacer les caractères de contrôle par '?' s'ils ne sont pas échappés.
 ls-help-show-control-chars = Afficher les caractères de contrôle 'tels quels' s'ils ne sont pas échappés.
-ls-help-show-time-field = Afficher l'heure dans `<champ>` :
+ls-help-time-type = Si le format d'affichage long (par ex. -l, -o) est utilisé, afficher l'heure correspondant à `<champ>`.
+  Lors d'un tri explicite par date (--sort=time ou -t) ou si le format d'affichage long n'est pas utilisé, trier selon `<champ>` (les plus récents en premier).
     heure d'accès (-u) : atime, access, use ;
-    heure de changement (-t) : ctime, status.
-    heure de modification : mtime, modification.
-    heure de création : birth, creation ;
+    heure de changement (-c) : ctime, status ;
+    heure de modification (défaut) : mtime, modification ;
+    heure de création : birth, creation.
 ls-help-time-change = Si le format de liste long (par ex., -l, -o) est utilisé, afficher
   l'heure de changement de statut (le 'ctime' dans l'inode) au lieu de l'heure
   de modification. Lors du tri explicite par heure (--sort=time ou -t) ou lors
@@ -73,7 +73,7 @@ ls-help-ignore-pattern = ne pas lister les entrées implicites correspondant au 
 ls-help-ignore-backups = Ignorer les entrées qui se terminent par ~.
 ls-help-sort-by-field = Trier par `<champ>` : name, none (-U), time (-t), size (-S), extension (-X) ou width
 ls-help-sort-by-size = Trier par taille de fichier, le plus grand en premier.
-ls-help-sort-by-time = Trier par heure de modification (le 'mtime' dans l'inode), le plus récent en premier.
+ls-help-sort-by-time = Trier par date (voir --time, mtime par défaut), les plus récents en premier.
 ls-help-sort-by-version = Tri naturel des numéros (de version) dans les noms de fichiers.
 ls-help-sort-by-extension = Trier alphabétiquement par extension d'entrée.
 ls-help-sort-none = Ne pas trier ; lister les fichiers dans l'ordre où ils sont stockés dans le

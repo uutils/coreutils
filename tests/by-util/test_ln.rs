@@ -7,6 +7,7 @@
 
 #![allow(clippy::similar_names)]
 
+use rstest::rstest;
 use std::path::{MAIN_SEPARATOR_STR, PathBuf};
 #[cfg(all(unix, not(target_os = "android")))]
 use std::time::Duration;
@@ -1267,13 +1268,13 @@ fn test_hard_logical_dir_fail() {
     at.mkdir(dir);
     let target = "link-to-dir";
 
-    scene.ucmd().args(&["-s", dir, target]);
+    scene.ucmd().args(&["-s", dir, target]).succeeds();
 
     scene
         .ucmd()
         .args(&["-L", target, "hard-to-dir-link"])
         .fails()
-        .stderr_contains("failed to create hard link 'hard-to-dir-link'");
+        .stderr_contains("hard link not allowed for directory");
 }
 
 #[test]
@@ -1515,4 +1516,162 @@ fn test_hard_link_force_failed_link_keeps_destination() {
 
     assert!(at.file_exists("dst"));
     assert_eq!(at.read("dst"), "keep\n");
+}
+
+#[test]
+fn test_hard_link_inaccessible_source() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    ucmd.args(&["missing", "link"])
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'missing': No such file or directory\n");
+    assert!(!at.file_exists("link"));
+}
+
+#[test]
+fn test_hard_link_force_inaccessible_source_keeps_destination() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("link", "keep\n");
+
+    ucmd.args(&["-f", "missing", "link"])
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'missing': No such file or directory\n");
+    assert_eq!(at.read("link"), "keep\n");
+}
+
+#[test]
+#[cfg(not(windows))]
+fn test_hard_link_source_with_trailing_slash() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+
+    ucmd.args(&["f/", "link"])
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'f/': Not a directory\n");
+    assert!(!at.file_exists("link"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_hard_link_source_permission_denied() {
+    use rustix::process::geteuid;
+    use std::os::unix::fs::PermissionsExt;
+
+    // root can still look inside a mode 0 directory
+    if geteuid().is_root() {
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/x");
+    std::fs::set_permissions(at.plus("dir"), PermissionsExt::from_mode(0o000)).unwrap();
+
+    let result = ucmd.args(&["dir/x", "link"]).run();
+
+    std::fs::set_permissions(at.plus("dir"), PermissionsExt::from_mode(0o755)).unwrap();
+    result
+        .failure()
+        .code_is(1)
+        .stderr_only("ln: failed to access 'dir/x': Permission denied\n");
+    assert!(!at.file_exists("link"));
+}
+
+#[rstest]
+#[case::short_backup(&["-b", "missing", "report"])]
+#[case::simple_backup(&["--backup=simple", "missing", "report"])]
+#[case::numbered_backup(&["--backup=numbered", "missing", "report"])]
+#[case::force_backup(&["-f", "-b", "missing", "report"])]
+#[case::interactive_backup(&["-i", "-b", "missing", "report"])]
+fn test_backup_missing_source_preserves_existing_backup(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("report", "current\n");
+    at.write("report~", "previous\n");
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'missing': No such file or directory\n");
+
+    assert_eq!(at.read("report"), "current\n");
+    assert_eq!(at.read("report~"), "previous\n");
+    assert!(!at.file_exists("report.~1~"));
+}
+
+#[test]
+fn test_backup_directory_source_preserves_existing_backup() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("source_dir");
+    at.write("report", "current\n");
+    at.write("report~", "previous\n");
+
+    ucmd.args(&["-b", "source_dir", "report"])
+        .fails_with_code(1)
+        .stderr_only("ln: source_dir: hard link not allowed for directory\n");
+
+    assert_eq!(at.read("report"), "current\n");
+    assert_eq!(at.read("report~"), "previous\n");
+}
+
+#[test]
+fn test_backup_missing_source_symlink_still_replaces_backup() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("report", "current\n");
+    at.write("report~", "previous\n");
+
+    ucmd.args(&["-s", "-b", "missing", "report"])
+        .succeeds()
+        .no_stderr();
+
+    assert!(at.is_symlink("report"));
+    assert_eq!(at.resolve_link("report"), "missing");
+    assert_eq!(at.read("report~"), "current\n");
+}
+
+#[test]
+#[cfg(not(target_os = "android"))]
+fn test_backup_multiple_sources_missing_preserves_backup() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("good", "new\n");
+    at.write("dir/missing", "current\n");
+    at.write("dir/missing~", "previous\n");
+    at.write("dir/good", "old\n");
+
+    ucmd.args(&["-b", "missing", "good", "dir"])
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'missing': No such file or directory\n");
+
+    assert_eq!(at.read("dir/missing"), "current\n");
+    assert_eq!(at.read("dir/missing~"), "previous\n");
+    assert_eq!(at.read("dir/good"), "new\n");
+    assert_eq!(at.read("dir/good~"), "old\n");
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_backup_dangling_symlink_source_physical_vs_logical() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.relative_symlink_file("no_such_target", "dangle");
+    at.write("report", "current\n");
+    at.write("report~", "previous\n");
+
+    scene
+        .ucmd()
+        .args(&["-L", "-b", "dangle", "report"])
+        .fails_with_code(1)
+        .stderr_only("ln: failed to access 'dangle': No such file or directory\n");
+
+    assert_eq!(at.read("report"), "current\n");
+    assert_eq!(at.read("report~"), "previous\n");
+
+    scene
+        .ucmd()
+        .args(&["-b", "dangle", "report"])
+        .succeeds()
+        .no_stderr();
+
+    assert!(at.is_symlink("report"));
+    assert_eq!(at.resolve_link("report"), "no_such_target");
+    assert_eq!(at.read("report~"), "current\n");
 }

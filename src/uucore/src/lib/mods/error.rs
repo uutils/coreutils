@@ -92,6 +92,14 @@ pub fn set_exit_code(code: i32) {
     EXIT_CODE.store(code, Ordering::SeqCst);
 }
 
+/// Remaps an exit code into the range WASI's `proc_exit` accepts.
+///
+/// `proc_exit` traps the whole module for any status outside `[0, 126)`;
+/// remap the rest to 125 so the exit stays non-zero without crashing it.
+pub fn wasi_safe_exit_code(code: i32) -> i32 {
+    if (0..126).contains(&code) { code } else { 125 }
+}
+
 /// Print `<util>: <prefix><msg>` to stderr, used by [`crate::show!`] and friends.
 ///
 /// stderr is unbuffered, so the line is formatted first and written at once.
@@ -430,9 +438,7 @@ impl Display for UIoError {
                 // writable file owned by someone else) and "Permission denied"
                 // for EACCES. Prefer the errno when available (#15020).
                 #[cfg(unix)]
-                PermissionDenied
-                    if self.inner.raw_os_error() == Some(nix::errno::Errno::EPERM as i32) =>
-                {
+                PermissionDenied if self.inner.raw_os_error() == Some(libc::EPERM as _) => {
                     "Operation not permitted"
                 }
                 PermissionDenied => "Permission denied",
@@ -570,7 +576,7 @@ impl From<std::io::Error> for Box<dyn UError> {
 /// // prints "fix me please!: Permission denied"
 /// println!("{}", uio_result.unwrap_err());
 /// ```
-#[cfg(unix)]
+#[cfg(all(feature = "nix", unix))]
 impl<T> FromIo<UResult<T>> for Result<T, nix::Error> {
     fn map_err_context(self, context: impl FnOnce() -> String) -> UResult<T> {
         self.map_err(|e| {
@@ -582,7 +588,7 @@ impl<T> FromIo<UResult<T>> for Result<T, nix::Error> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "nix", unix))]
 impl<T> FromIo<UResult<T>> for nix::Error {
     fn map_err_context(self, context: impl FnOnce() -> String) -> UResult<T> {
         Err(Box::new(UIoError {
@@ -592,7 +598,7 @@ impl<T> FromIo<UResult<T>> for nix::Error {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "nix", unix))]
 impl From<nix::Error> for UIoError {
     fn from(f: nix::Error) -> Self {
         Self {
@@ -602,7 +608,7 @@ impl From<nix::Error> for UIoError {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "nix", unix))]
 impl From<nix::Error> for Box<dyn UError> {
     fn from(f: nix::Error) -> Self {
         let u_error: UIoError = f.into();
@@ -795,7 +801,7 @@ impl Display for ClapErrorWrapper {
 
 #[cfg(test)]
 mod tests {
-    use super::{USimpleError, UUsageError, quiet_if_reported};
+    use super::{USimpleError, UUsageError, quiet_if_reported, wasi_safe_exit_code};
 
     /// A quieted error keeps its code but says nothing: the report already did.
     #[test]
@@ -824,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(feature = "nix", unix))]
     fn test_nix_error_conversion() {
         use super::{FromIo, UIoError};
         use nix::errno::Errno;
@@ -852,5 +858,16 @@ mod tests {
                 .unwrap_err()
                 .to_string()
         );
+    }
+
+    #[test]
+    fn test_wasi_safe_exit_code() {
+        assert_eq!(wasi_safe_exit_code(0), 0);
+        assert_eq!(wasi_safe_exit_code(1), 1);
+        assert_eq!(wasi_safe_exit_code(125), 125);
+        assert_eq!(wasi_safe_exit_code(126), 125);
+        assert_eq!(wasi_safe_exit_code(127), 125);
+        assert_eq!(wasi_safe_exit_code(128 + 9), 125);
+        assert_eq!(wasi_safe_exit_code(255), 125);
     }
 }

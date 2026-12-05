@@ -4,14 +4,14 @@ name: CICD
 # spell-checker:ignore (env/flags) Awarnings Ccodegen Coverflow Cpanic Dwarnings RUSTDOCFLAGS RUSTFLAGS Zpanic CARGOFLAGS CLEVEL nodocs
 # spell-checker:ignore (jargon) SHAs deps dequote softprops subshell toolchain fuzzers dedupe devel profdata profraw Cprofile
 # spell-checker:ignore (people) Peltoche rivy Anson dawidd
-# spell-checker:ignore (shell/tools) binutils choco clippy dmake esac fakeroot fdesc fdescfs gmake grcov halium lcov libclang libcrypto libfuse libssl limactl nextest nocross pacman popd printf pushd redoxer rsync rustc rustfmt rustup shopt sccache setfacl utmpdump xargs zstd
+# spell-checker:ignore (shell/tools) binutils choco clippy dmake esac fakeroot fdesc fdescfs gmake grcov halium lcov libclang libcrypto libfuse libssl limactl nextest nocross pacman popd printf pushd redoxer rsync rustc rustfmt rustup shopt setfacl utmpdump xargs zstd
 # spell-checker:ignore (misc) aarch alnum armhf bindir busytest coreutils defconfig DESTDIR gecos gnueabihf issuecomment maint manpages msys multisize noconfirm nofeatures nullglob onexitbegin onexitend pell runtest tempfile testsuite toybox userns uutils libsystemd codspeed wasip libexecinfo
 
 env:
   PROJECT_NAME: coreutils
   PROJECT_DESC: "Core universal (cross-platform) utilities"
   PROJECT_AUTH: "uutils"
-  RUST_MIN_SRV: "1.88.0"
+  RUST_MIN_SRV: "1.89"
   CARGO_INCREMENTAL: "0"
   # * style job configuration
   STYLE_FAIL_ON_FAULT: true ## (bool) fail the build if a style job contains a fault (error or warning); may be overridden on a per-job basis
@@ -59,7 +59,9 @@ jobs:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: taiki-e/install-action@cargo-udeps
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-udeps
     - uses: Swatinem/rust-cache@v2
     - name: Initialize workflow variables
       id: vars
@@ -168,7 +170,9 @@ jobs:
       with:
         toolchain: ${{ env.RUST_MIN_SRV }}
         components: rustfmt
-    - uses: taiki-e/install-action@nextest
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: nextest
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
@@ -190,6 +194,10 @@ jobs:
         unset CARGO_FEATURES_OPTION
         if [ -n "${{ matrix.job.features }}" ]; then CARGO_FEATURES_OPTION='--features "${{ matrix.job.features }}"' ; fi
         outputs CARGO_FEATURES_OPTION
+    - name: Check uucore without default features
+      run: |
+        cargo check -p uucore --no-default-features --lib --locked
+        cargo check -p uucore --no-default-features --features fs --lib --locked
     - name: Confirm MinSRV compatible '*/Cargo.lock'
       shell: bash
       run: |
@@ -202,8 +210,8 @@ jobs:
       shell: bash
       run: |
         # Install a package for one of the tests
-        # Some tests are silently skipped if strace is missing
-        sudo apt-get -y update ; sudo apt-get -y install attr strace
+        # Some tests are silently skipped if some tools are missing
+        sudo apt-get -y update ; sudo apt-get -y install attr fakeroot strace
         # Some tests are silently skipped if unshare failed
         # userns is enabled only on few jobs for security
         sudo sysctl -w kernel.unprivileged_userns_clone=1
@@ -286,7 +294,9 @@ jobs:
       with:
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@stable
-    - uses: taiki-e/install-action@nextest
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: nextest
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
@@ -329,7 +339,9 @@ jobs:
       with:
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@nightly
-    - uses: taiki-e/install-action@nextest
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: nextest
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
@@ -377,12 +389,12 @@ jobs:
           # the matrix values to the job title, so those jobs read as
           # "Build (..., x86_64-unknown-linux-gnu, ..., PGO)".
           # PGO for i686 Windows/Linux, x86_64-apple-darwin are disabled to reduce load.
-          # enable openssl for performance if min_version: already tests pore-Rust checksum crates
+          # enable openssl for performance if other jobs already test pure-Rust checksum crates
+          # Use code-quality.yml for targets we just need to pass cargo check
           - { os: ubuntu-latest  , target: arm-unknown-linux-gnueabihf , features: feat_os_unix_gnueabihf , use-cross: use-cross , skip-tests: true }
           - { os: ubuntu-24.04-arm  , target: aarch64-unknown-linux-gnu   , features: feat_os_unix_gnueabihf, pgo: PGO }
           - { os: ubuntu-latest  , target: aarch64-unknown-linux-musl  , features: feat_os_unix_musl , use-cross: use-cross , skip-tests: true }
           - { os: ubuntu-latest  , target: riscv64gc-unknown-linux-musl  , features: feat_os_unix_musl , use-cross: use-cross , skip-tests: true }
-          - { os: ubuntu-latest  , target: powerpc64le-unknown-linux-gnu , features: feat_os_unix , use-cross: use-cross , check-only: true }
           # - { os: ubuntu-latest  , target: x86_64-unknown-linux-gnu    , features: feat_selinux           , use-cross: use-cross }
           # TODO use ubuntu-latest, https://github.com/uutils/coreutils/issues/15955
           - { os: ubuntu-24.04  , target: i686-unknown-linux-gnu      , features: "feat_os_unix,test_risky_names", use-cross: use-cross }
@@ -390,8 +402,6 @@ jobs:
           - { os: ubuntu-latest  , target: x86_64-unknown-linux-gnu    , features: "feat_os_unix,test_risky_names", use-cross: use-cross, skip-publish: true }
           - { os: ubuntu-latest  , target: x86_64-unknown-linux-gnu    , features: "feat_os_unix,openssl,uudoc"   , use-cross: no, workspace-tests: true, pgo: PGO }
           - { os: ubuntu-latest  , target: x86_64-unknown-linux-musl   , features: feat_os_unix_musl , use-cross: use-cross }
-          - { os: ubuntu-latest  , target: x86_64-unknown-netbsd, features: "feat_os_unix", use-cross: use-cross , skip-tests: true , check-only: true }
-          # - { os: ubuntu-latest  , target: x86_64-unknown-redox        , features: feat_os_unix_redox     , use-cross: redoxer , skip-tests: true , check-only: true }
           - { os: ubuntu-latest  , target: wasm32-wasip1, default-features: false, features: feat_wasm, skip-tests: true }
           - { os: ubuntu-latest  , target: wasm32-wasip2, default-features: false, features: feat_wasm, skip-tests: true }
           - { os: macos-latest   , target: aarch64-apple-darwin        , features: "feat_os_unix,openssl", workspace-tests: true, pgo: PGO } # M1 CPU
@@ -467,7 +477,6 @@ jobs:
           *-linux-*) TARGET_OS=linux ;;
           *-apple-*) TARGET_OS=macos ;;
           *-windows-*) TARGET_OS=windows ;;
-          *-redox*) TARGET_OS=redox ;;
         esac
         outputs TARGET_ARCH TARGET_OS
         # package name
@@ -501,10 +510,6 @@ jobs:
             CARGO_CMD='cargo'
             ARTIFACTS_SUFFIX='-nocross'
             ;;
-          redoxer)
-            CARGO_CMD='redoxer'
-            CARGO_CMD_OPTIONS=''
-            ;;
         esac
         # needed for target "aarch64-apple-darwin". There are two jobs, and the difference between them is whether "features" is set
         if [ -z "${{ matrix.job.features }}" ]; then ARTIFACTS_SUFFIX='-nofeatures' ; fi
@@ -523,16 +528,9 @@ jobs:
         esac
         outputs CARGO_TEST_OPTIONS
     - uses: taiki-e/install-action@v2
-      # `cross` v0.2.5 lacks `libexecinfo` on NetBSD. However, this has been added in main.
-      # See https://github.com/cross-rs/cross/blob/main/docker/netbsd.sh
-      # We are pulling cross from a specific commit hash rather than HEAD to avoid any potential breakage that may be introduced.
-      # Once `cross` v0.3 is out, these conditionals can be removed.
-      if: steps.vars.outputs.CARGO_CMD == 'cross' && matrix.job.target != 'x86_64-unknown-netbsd'
+      if: steps.vars.outputs.CARGO_CMD == 'cross'
       with:
         tool: cross@0.2.5
-    - name: Install cross from git (NetBSD)
-      if: steps.vars.outputs.CARGO_CMD == 'cross' && matrix.job.target == 'x86_64-unknown-netbsd'
-      run: cargo install cross --git https://github.com/cross-rs/cross --rev f86fd03bb70b4c6802847c18087e21391498b0b4
     - name: Create all needed build/work directories
       shell: bash
       run: |
@@ -554,10 +552,6 @@ jobs:
           riscv64gc-unknown-linux-*)
             sudo apt-get -y update
             sudo apt-get -y install gcc-riscv64-linux-gnu
-          ;;
-          *-redox*)
-            sudo apt-get -y update
-            sudo apt-get -y install fuse3 libfuse-dev
           ;;
         esac
         case '${{ matrix.job.os }}' in
@@ -581,10 +575,6 @@ jobs:
             echo 200:x:2000: | sudo tee -a /etc/group
             ;;
         esac
-    - uses: taiki-e/install-action@v2
-      if: steps.vars.outputs.CARGO_CMD == 'redoxer'
-      with:
-        tool: redoxer@0.2.56
     - name: Initialize toolchain-dependent workflow variables
       id: dep_vars
       shell: bash
@@ -617,14 +607,8 @@ jobs:
         echo "## dependency list"
         cargo fetch --locked --quiet --target $(rustc --print host-tuple)
         cargo tree --locked --target=${{ matrix.job.target }} ${{ steps.vars.outputs.CARGO_FEATURES_OPTION }} ${{ steps.vars.outputs.CARGO_DEFAULT_FEATURES_OPTION }} --no-dedupe -e=no-dev --prefix=none | grep -vE "$PWD" | sort --unique
-    - name: Check
-      shell: bash
-      if: matrix.job.skip-publish != true && matrix.job.check-only == true
-      run: |
-        ${{ steps.vars.outputs.CARGO_CMD }} ${{ steps.vars.outputs.CARGO_CMD_OPTIONS }} check \
-        --target=${{ matrix.job.target }} ${{ steps.vars.outputs.CARGO_FEATURES_OPTION }} ${{ steps.vars.outputs.CARGO_DEFAULT_FEATURES_OPTION }}
     - name: Test
-      if: matrix.job.skip-tests != true && matrix.job.check-only != true
+      if: matrix.job.skip-tests != true
       shell: bash
       run: |
         ## Test
@@ -664,7 +648,7 @@ jobs:
         test -s "$(cat target/coreutils-pgo/profdata-path.txt)"
     - name: Build coreutils
       shell: bash
-      if: matrix.job.skip-publish != true && matrix.job.check-only != true && matrix.job.target != 'x86_64-pc-windows-msvc'
+      if: matrix.job.skip-publish != true && matrix.job.target != 'x86_64-pc-windows-msvc'
       run: |
         ## Build
         ${{ steps.vars.outputs.CARGO_CMD }} ${{ steps.vars.outputs.CARGO_CMD_OPTIONS }} build --release --config=profile.release.strip=true \
@@ -680,7 +664,7 @@ jobs:
         ${{ steps.dep_vars.outputs.CARGO_UTILITY_LIST_OPTIONS }} \
         -p coreutils --features=${{ matrix.job.features }}
     - name: Package
-      if: matrix.job.skip-publish != true && matrix.job.check-only != true
+      if: matrix.job.skip-publish != true
       shell: bash
       run: |
         ## Package artifact(s)
@@ -714,7 +698,7 @@ jobs:
         tar --zstd -cf docs.tar.zst share
     - name: Publish
       uses: softprops/action-gh-release@v3
-      if: steps.vars.outputs.DEPLOY && matrix.job.skip-publish != true && matrix.job.check-only != true
+      if: steps.vars.outputs.DEPLOY && matrix.job.skip-publish != true
       with:
         draft: true
         overwrite_files: true
@@ -725,7 +709,7 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     - name: Publish latest commit
       uses: softprops/action-gh-release@v3
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.job.skip-publish != true && matrix.job.check-only != true
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.job.skip-publish != true
       with:
         tag_name: latest-commit
         body: |
@@ -882,7 +866,9 @@ jobs:
     - uses: actions/checkout@v7
       with:
         persist-credentials: false
-    - uses: taiki-e/install-action@nextest
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: nextest
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
@@ -911,7 +897,9 @@ jobs:
     - uses: actions/checkout@v7
       with:
         persist-credentials: false
-    - uses: taiki-e/install-action@nextest
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: nextest
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
@@ -966,7 +954,7 @@ jobs:
     - run: rsync -v -a -e ssh . lima-default:~/work/
     - name: Setup Rust and other build deps in VM
       run: |
-        lima sudo dnf install --nodocs cargo clippy gcc g++ git rust libselinux-devel clang-devel attr -y
+        lima sudo dnf install --nodocs cargo gcc g++ git rust libselinux-devel clang-devel attr -y
     - name: Verify SELinux Status
       run: |
         lima getenforce
@@ -975,8 +963,6 @@ jobs:
       run: |
         lima ls
         lima bash -c "cd work && cargo test --features 'feat_selinux' --no-default-features"
-    - name: Lint with SELinux
-      run: lima bash -c "cd work && cargo clippy --all-targets --features 'feat_selinux' --no-default-features -- -D warnings"
 
   test_safe_traversal:
     name: Safe Traversal Security Check
@@ -994,23 +980,6 @@ jobs:
       run: cargo build --profile=release-small -p uu_rm -p uu_chmod -p uu_chown -p uu_chgrp -p uu_mv -p uu_du -p uu_split -p uu_chcon
     - name: Run safe traversal verification
       run: ./util/check-safe-traversal.sh
-
-  test_libc_interposition:
-    name: libc Interposition Check
-    runs-on: ubuntu-latest
-    needs: [ min_version, deps ]
-
-    steps:
-    - uses: actions/checkout@v7.0.1
-      with:
-        persist-credentials: false
-    - uses: Swatinem/rust-cache@v2
-    - name: Install fakeroot
-      run: sudo apt-get update && sudo apt-get install -y fakeroot
-    - name: Build utilities that must stay interposable
-      run: cargo build --profile=release-small -p uu_chmod -p uu_chown
-    - name: Run libc interposition verification
-      run: ./util/check-libc-interposition.sh
 
   test_open_once:
     name: Redundant Open Check

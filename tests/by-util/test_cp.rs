@@ -450,7 +450,6 @@ fn test_cp_multiple_files_with_nonexistent_file() {
     assert_eq!(at.read(TEST_HOW_ARE_YOU_DEST), "How are you?\n");
 }
 
-#[uutests::wasi_ignore(EmptyPathResolvesToDirectory)]
 #[test]
 fn test_cp_multiple_files_with_empty_file_name() {
     #[cfg(windows)]
@@ -582,7 +581,9 @@ fn test_cp_arg_no_target_directory() {
         .arg("-T")
         .arg(TEST_COPY_TO_FOLDER)
         .fails()
-        .stderr_contains("cannot overwrite directory");
+        .stderr_is(format!(
+            "cp: cannot overwrite directory '{TEST_COPY_TO_FOLDER}' with non-directory '{TEST_HELLO_WORLD_SOURCE}'\n"
+        ));
 }
 
 #[test]
@@ -625,6 +626,49 @@ fn test_cp_arg_no_target_directory_with_recursive_target_does_not_exists() {
     assert!(at.plus(target).join("a").exists());
     assert!(at.plus(target).join("b").exists());
     assert!(!at.plus(target).join("dir").exists());
+}
+
+/// A subdirectory named like the source must stay one level down (issue #15744).
+#[rstest]
+#[case::new_target(&["dir", "new"], "new")]
+#[case::new_target_trailing_slash(&["dir", "new/"], "new")]
+#[case::existing_target(&["dir", "existing"], "existing")]
+#[case::source_trailing_slash(&["dir/", "new"], "new")]
+#[case::source_curdir(&["dir/.", "new"], "new")]
+#[case::existing_target_source_curdir(&["dir/.", "existing"], "existing")]
+fn test_cp_no_target_directory_keeps_source_named_subdir(
+    #[case] args: &[&str],
+    #[case] target: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("dir/dir");
+    at.mkdir("existing");
+    at.write("dir/f", "outer");
+    at.write("dir/dir/f", "inner");
+    at.write("dir/dir/g", "g");
+
+    ucmd.arg("-rT").args(args).succeeds().no_output();
+
+    assert_eq!(at.read(format!("{target}/f")), "outer");
+    assert!(at.dir_exists(format!("{target}/dir")));
+    assert_eq!(at.read(format!("{target}/dir/f")), "inner");
+    assert_eq!(at.read(format!("{target}/dir/g")), "g");
+    assert!(!at.file_exists(format!("{target}/g")));
+}
+
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_cp_archive_no_target_directory_preserves_outer_mode() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("dir/dir");
+    at.set_mode("dir", 0o700);
+    at.set_mode("dir/dir", 0o755);
+
+    ucmd.args(&["-aT", "dir", "new"]).succeeds().no_output();
+
+    assert_eq!(at.metadata("new").permissions().mode() & 0o777, 0o700);
+    assert_eq!(at.metadata("new/dir").permissions().mode() & 0o777, 0o755);
 }
 
 #[test]
@@ -864,6 +908,46 @@ fn test_cp_arg_update_short_overwrite() {
     ucmd.arg(new).arg(old).arg("-u").succeeds().no_output();
 
     assert_eq!(at.read(old), "new content\n");
+}
+
+#[rstest]
+#[case::all(&["--update=all", "-u"])]
+#[case::none_with_backup(&["--update=none", "-u", "-b"])]
+#[case::all_between_short(&["-u", "--update=all", "-u"])]
+fn test_cp_arg_update_short_after_long(#[case] args: &[&str]) {
+    // the last of -u and --update decides
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.make_file("src")
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    at.write("dest", "dest\n");
+
+    ucmd.args(args)
+        .args(&["src", "dest"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("dest"), "dest\n");
+}
+
+#[rstest]
+#[case::all(&["-u", "--update=all"])]
+#[case::all_after_two_short(&["-u", "-u", "--update=all"])]
+#[case::all_with_backup(&["-u", "--update=all", "-b"])]
+fn test_cp_arg_update_long_after_short(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let mut src = at.make_file("src");
+    src.write_all(b"src\n").unwrap();
+    src.set_modified(std::time::UNIX_EPOCH).unwrap();
+    at.write("dest", "dest\n");
+
+    ucmd.args(args)
+        .args(&["src", "dest"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("dest"), "src\n");
+    assert_eq!(at.file_exists("dest~"), args.contains(&"-b"));
 }
 
 #[test]
@@ -1115,6 +1199,25 @@ fn test_cp_arg_link_keeps_source_mode() {
     scene.ucmd().args(&["-lf", "orig", "dest"]).succeeds();
     assert_eq!(at.metadata("orig").permissions().mode() & 0o777, 0o600);
     assert_eq!(at.metadata("dest").permissions().mode() & 0o777, 0o600);
+}
+
+// Android's app-private filesystem refuses hard links.
+#[cfg(all(unix, not(target_os = "android")))]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::hard_link("-l", "hard link")]
+#[case::symlink("-s", "symlink")]
+fn test_cp_link_error_names_full_paths(#[case] option: &str, #[case] kind: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("s");
+    at.mkdir("d");
+    at.write("s/n", "a");
+    at.write("d/n", "b");
+    // -s only accepts a relative source when the destination is in the cwd.
+    let source = at.plus_as_string("s/n");
+    ucmd.args(&[option, &source, "d"])
+        .fails_with_code(1)
+        .stderr_contains(format!("cp: cannot create {kind} 'd/n' to '{source}'"));
 }
 
 #[test]
@@ -1492,6 +1595,39 @@ fn test_cp_arg_remove_destination() {
     assert_eq!(at.read(TEST_HELLO_WORLD_DEST), "Hello, World!\n");
 }
 
+#[cfg(all(unix, not(target_os = "android")))] // Android denies hard links in the test directory.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::symlink_to_source(true, "source")]
+#[case::symlink_to_other(true, "other")]
+#[case::hardlink_to_source(false, "source")]
+fn test_cp_verbose_remove_destination_link(#[case] symlink: bool, #[case] target: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "keep me");
+    at.write("other", "leave me alone");
+    if symlink {
+        at.symlink_file(target, "dest");
+    } else {
+        at.hard_link(target, "dest");
+    }
+
+    ucmd.args(&[
+        "--link",
+        "--remove-destination",
+        "--verbose",
+        "source",
+        "dest",
+    ])
+    .succeeds()
+    .stdout_only("removed 'dest'\n'source' -> 'dest'\n");
+
+    assert!(!at.symlink_exists("dest"));
+    assert_eq!(at.metadata("source").ino(), at.metadata("dest").ino());
+    assert_eq!(at.read("source"), "keep me");
+    assert_eq!(at.read("dest"), "keep me");
+    assert_eq!(at.read("other"), "leave me alone");
+}
+
 #[rstest]
 #[case::short(&["-b"], Some("~"))]
 #[case::combined_short_flags(&["-vbL"], Some("~"))]
@@ -1648,6 +1784,30 @@ fn test_cp_backup_simple_protect_source() {
 
     assert_eq!(at.read(TEST_HELLO_WORLD_SOURCE), "Hello, World!\n");
     assert_eq!(at.read(&source), "");
+}
+
+#[rstest]
+#[case::backup(&["-b"])]
+#[case::remove_destination(&["-b", "--remove-destination"])]
+fn test_cp_backup_into_source_directory(#[case] flags: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let files = [("a.txt", "A2", "A1"), ("b.txt", "B2", "B1")];
+    for (name, current, previous) in files {
+        at.write(name, current);
+        at.write(format!("{name}~"), previous);
+    }
+
+    let result = ucmd
+        .args(flags)
+        .args(&["a.txt", "b.txt", "."])
+        .fails_with_code(1);
+
+    for (name, current, previous) in files {
+        let dest = path!(".", name);
+        result.stderr_contains(format!("'{name}' and {} are the same file", dest.quote()));
+        assert_eq!(at.read(name), current);
+        assert_eq!(at.read(format!("{name}~")), previous);
+    }
 }
 
 #[test]
@@ -4338,6 +4498,59 @@ fn test_dir_recursive_copy() {
 }
 
 #[test]
+#[cfg(windows)]
+fn test_cp_recursive_drive_root() {
+    use std::process::Command;
+
+    struct SubstDrive(String);
+
+    impl Drop for SubstDrive {
+        fn drop(&mut self) {
+            let _ = Command::new("subst").arg(&self.0).arg("/D").status();
+        }
+    }
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir_all("src/sub");
+    at.write("src/id.dat", "root file");
+    at.write("src/sub/x.txt", "nested file");
+
+    let Some(drive) = (b'A'..=b'Z')
+        .rev()
+        .map(char::from)
+        .find(|letter| !Path::new(&format!("{letter}:\\")).exists())
+    else {
+        println!("No free drive letter available for subst; skipping test");
+        return;
+    };
+    let drive = format!("{drive}:");
+    match Command::new("subst")
+        .arg(&drive)
+        .arg(at.plus("src"))
+        .status()
+    {
+        Ok(status) if status.success() => {}
+        result => {
+            println!("subst {drive} failed ({result:?}); skipping test");
+            return;
+        }
+    }
+    let _subst_drive = SubstDrive(drive.clone());
+
+    for (source, dest) in [
+        (format!("{drive}/"), "dest_slash"),
+        (format!("{drive}\\"), "dest_backslash"),
+    ] {
+        // The bug only shows when the destination directory already exists.
+        at.mkdir(dest);
+        scene.ucmd().args(&["-r", &source, dest]).succeeds();
+        assert_eq!(at.read(format!("{dest}/id.dat")), "root file");
+        assert_eq!(at.read(format!("{dest}/sub/x.txt")), "nested file");
+    }
+}
+
+#[test]
 fn test_cp_dir_vs_file() {
     new_ucmd!()
         .arg("-R")
@@ -4349,9 +4562,11 @@ fn test_cp_dir_vs_file() {
         ));
 }
 
-#[test]
+#[rstest]
+#[case::recursive("-r")]
+#[case::no_target_dir("-rT")]
 #[cfg(unix)]
-fn test_cp_dir_vs_dangling_symlink() {
+fn test_cp_dir_vs_dangling_symlink(#[case] flags: &str) {
     // A symlink that leads nowhere is not a directory to copy into: following
     // it would create its target.
     let (at, mut ucmd) = at_and_ucmd!();
@@ -4359,7 +4574,7 @@ fn test_cp_dir_vs_dangling_symlink() {
     at.touch("src/file");
     at.symlink_file("nowhere", "dangling");
 
-    ucmd.args(&["-r", "src", "dangling"])
+    ucmd.args(&[flags, "src", "dangling"])
         .fails()
         .stderr_only("cp: cannot overwrite non-directory 'dangling' with directory 'src'\n");
     assert!(!at.dir_exists("nowhere"));
@@ -5479,6 +5694,19 @@ fn test_cp_no_such() {
         .arg("no-such/")
         .fails()
         .stderr_is("cp: 'no-such/' is not a directory\n");
+}
+
+#[cfg(not(windows))]
+#[rstest]
+#[case::recursive(&["-r", "dir", "no-such/dir"])]
+#[case::archive(&["-a", "dir", "no-such/dir"])]
+#[case::no_target_directory(&["-rT", "dir", "no-such/dir"])]
+fn test_cp_recursive_missing_target_parent(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(args)
+        .fails()
+        .stderr_only("cp: cannot create directory 'no-such/dir': No such file or directory\n");
 }
 
 #[cfg(any(
@@ -7297,6 +7525,79 @@ fn test_cp_recursive_dest_subdir_symlink_not_followed() {
     );
 }
 
+/// With `-T` the target is the destination itself, so a target that is a
+/// symlink to a directory is a non-directory and must not be written through.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::dir("src")]
+#[case::dot("src/.")]
+#[case::dot_dot("src/sub/..")]
+#[cfg(unix)]
+fn test_cp_recursive_no_target_dir_refuses_symlink_target(#[case] src: &str) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir_all("src/sub");
+    at.write("src/f", "SOURCE");
+    at.mkdir("real");
+    at.write("real/f", "REAL");
+    at.symlink_dir("real", "dst");
+
+    scene
+        .ucmd()
+        .args(&["-rT", src, "dst"])
+        .fails()
+        .stderr_only(format!(
+            "cp: cannot overwrite non-directory 'dst' with directory '{src}'\n"
+        ));
+    assert_eq!(at.read("real/f"), "REAL");
+    assert!(!at.dir_exists("real/sub"));
+}
+
+/// A trailing slash asks for what the symlink resolves to, as in GNU.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(unix)]
+fn test_cp_recursive_no_target_dir_follows_trailing_slash() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("src");
+    at.write("src/f", "SOURCE");
+    at.mkdir("real");
+    at.symlink_dir("real", "dst");
+
+    scene
+        .ucmd()
+        .args(&["-rT", "src", "dst/"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("real/f"), "SOURCE");
+}
+
+/// Without `-T`, a source ending in `.` or `..` copies into what a symlinked
+/// target resolves to, as in GNU.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::dot("src/.")]
+#[case::dot_dot("src/sub/..")]
+#[cfg(unix)]
+fn test_cp_recursive_dot_source_into_symlink_target(#[case] src: &str) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir_all("src/sub");
+    at.write("src/f", "SOURCE");
+    at.mkdir("real");
+    at.symlink_dir("real", "dst");
+
+    scene
+        .ucmd()
+        .args(&["-r", src, "dst"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("real/f"), "SOURCE");
+    assert!(at.dir_exists("real/sub"));
+    assert!(at.is_symlink("dst"));
+}
+
 /// A symlinked directory named as the *target* is still a legitimate
 /// destination -- only entries discovered inside the tree are refused.
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
@@ -8567,11 +8868,11 @@ fn test_cp_recurse_verbose_output() {
     let file = "file";
     #[cfg(not(windows))]
     let output = format!(
-        "'{source_dir}' -> '{target_dir}/'\n'{source_dir}/{file}' -> '{target_dir}/{file}'\n"
+        "'{source_dir}' -> '{target_dir}'\n'{source_dir}/{file}' -> '{target_dir}/{file}'\n"
     );
     #[cfg(windows)]
     let output = format!(
-        "'{source_dir}' -> '{target_dir}\\'\n'{source_dir}\\{file}' -> '{target_dir}\\{file}'\n"
+        "'{source_dir}' -> '{target_dir}'\n'{source_dir}\\{file}' -> '{target_dir}\\{file}'\n"
     );
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -8596,11 +8897,11 @@ fn test_cp_recurse_verbose_output_with_symlink() {
     let symlink = "symlink";
     #[cfg(not(windows))]
     let output = format!(
-        "'{source_dir}' -> '{target_dir}/'\n'{source_dir}/{symlink}' -> '{target_dir}/{symlink}'\n"
+        "'{source_dir}' -> '{target_dir}'\n'{source_dir}/{symlink}' -> '{target_dir}/{symlink}'\n"
     );
     #[cfg(windows)]
     let output = format!(
-        "'{source_dir}' -> '{target_dir}\\'\n'{source_dir}\\{symlink}' -> '{target_dir}\\{symlink}'\n"
+        "'{source_dir}' -> '{target_dir}'\n'{source_dir}\\{symlink}' -> '{target_dir}\\{symlink}'\n"
     );
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -9273,6 +9574,63 @@ fn test_cp_preserve_setuid_when_chown_succeeds() {
     );
 }
 
+// A non-root user cannot give the copy root's ownership. Like GNU, that
+// permission failure is not reported.
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(unix)]
+fn test_cp_preserve_root_owned_file_as_non_root_is_silent() {
+    // Android has no /etc/passwd, so use /etc/hosts. Skip where it is missing
+    // or not owned by root, since then there is nothing to preserve.
+    let path = "/etc/hosts";
+    let root_owned = Path::new(path).metadata().is_ok_and(|m| m.uid() == 0);
+    if rustix::process::geteuid().is_root() || !root_owned {
+        println!("Skipping test as root or without a root-owned system file");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-p", path, "dst"]).succeeds().no_stderr();
+    assert!(at.file_exists("dst"));
+}
+
+// The setuid/setgid bits are only applied once the ownership has been set
+// (like GNU), so a mode-preserving copy must still end up with them, while a
+// plain copy drops them.
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_cp_setuid_setgid_applied_after_ownership() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("src");
+    at.set_mode("src", 0o6755);
+
+    for (i, (args, expected)) in [
+        (&[][..], 0o755),
+        (&["-p"][..], 0o6755),
+        (&["-a"][..], 0o6755),
+        (&["--preserve=mode"][..], 0o6755),
+        (&["--preserve=mode,ownership"][..], 0o6755),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dst = format!("dst{i}");
+        scene
+            .ucmd()
+            .umask(0o022)
+            .args(args)
+            .arg("src")
+            .arg(&dst)
+            .succeeds();
+        assert_eq!(
+            at.metadata(&dst).mode() & 0o7777,
+            expected,
+            "cp {args:?} src {dst}"
+        );
+    }
+}
+
 #[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -9470,4 +9828,36 @@ fn test_progressbar_inexistent_source() {
         .arg("inexistent2")
         .fails_with_code(1)
         .stderr_contains("cp: cannot stat 'inexistent1': No such file or directory");
+}
+
+#[rstest]
+#[case::plain(&[])]
+#[case::recursive(&["-r"])]
+#[cfg(unix)]
+fn test_cp_source_with_trailing_slash_on_file(#[case] flags: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    ucmd.args(flags)
+        .args(&["f/", "dest"])
+        .fails_with_code(1)
+        .stderr_only("cp: cannot stat 'f/': Not a directory\n");
+    assert!(!at.file_exists("dest"));
+}
+
+#[test]
+#[cfg(unix)]
+#[cfg_attr(wasi_runner, ignore = "WASI: no chmod syscall")]
+fn test_cp_source_in_unsearchable_dir() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("d");
+    at.touch("d/f");
+    at.set_mode("d", 0);
+    ucmd.args(&["d/f", "dest"])
+        .fails_with_code(1)
+        .stderr_only("cp: cannot stat 'd/f': Permission denied\n");
+    at.set_mode("d", 0o755);
+    assert!(!at.file_exists("dest"));
 }

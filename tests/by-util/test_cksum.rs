@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) asdf algo algos asha mgmt xffname hexa GFYEQ HYQK Yqxb dont checkfile unopenable
+// spell-checker:ignore (words) asdf algo algos asha mgmt xffname hexa GFYEQ HYQK Yqxb dont checkfile unopenable ZEZTN
 
 use rstest::rstest;
 use rstest_reuse::{apply, template};
@@ -55,7 +55,8 @@ fn test_openssl_link() {
     let dynamic = String::from_utf8_lossy(&out.stdout).contains("crypto"); // covering MSYS/MinGW too
     assert_eq!(
         std::env::var("OPENSSL_NO_VENDOR") == Ok("1".to_string()),
-        dynamic
+        dynamic,
+        "unexpected linkage of static/dynamic OpenSSL. Set OPENSSL_STATIC=0 too!"
     );
 }
 
@@ -87,6 +88,19 @@ fn test_stdin() {
         .pipe_in_fixture("lorem_ipsum.txt")
         .succeeds()
         .stdout_is_fixture("crc_stdin.expected");
+}
+
+#[rstest]
+#[case::crc("crc", "4294967295 0 -\n")]
+#[case::bsd("bsd", "00000     0 -\n")]
+#[case::sysv("sysv", "0 0 -\n")]
+fn test_explicit_dash_prints_filename(#[case] algo: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["--algorithm", algo, "-"])
+        .pipe_in(b"")
+        .succeeds()
+        .no_stderr()
+        .stdout_is(expected);
 }
 
 #[test]
@@ -690,6 +704,68 @@ fn test_check_tagged_missing_algo() {
         .stderr_contains("no properly formatted checksum lines found");
 }
 
+/// Opens /dev/full, where every write fails with ENOSPC.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
+fn dev_full() -> std::fs::File {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap()
+}
+
+#[rstest]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
+#[case::after_ok(true, "")]
+#[case::cannot_open(false, "cksum: missing: No such file or directory\n")]
+fn test_check_write_error(#[case] after_ok: bool, #[case] stderr_before: &str) {
+    // The first report line that cannot be written, an OK line or the line
+    // of a file that cannot be opened, ends the check with exit 1. Nothing
+    // after it is checked, so the missing file behind the OK line leaves no
+    // trace.
+    let (at, mut ucmd) = at_and_ucmd!();
+    let ok = if after_ok {
+        at.read("sha256_single_file.expected")
+    } else {
+        String::new()
+    };
+    at.write(
+        "sums",
+        &format!("{ok}SHA256 (missing) = {}\n", "0".repeat(64)),
+    );
+    ucmd.args(&["-c", "sums"])
+        .set_stdout(dev_full())
+        .fails_with_code(1)
+        .stderr_is(format!(
+            "{stderr_before}cksum: write error: No space left on device\n"
+        ));
+}
+
+// Since Android 10, bionic opens /dev/null on a closed stdout before the program starts.
+#[rstest]
+#[cfg(all(unix, not(wasi_runner), not(target_os = "android")))]
+#[case::stops_before_next_file("lorem_ipsum.txt missing", "")]
+#[case::zero_flushes_at_exit(
+    "--zero lorem_ipsum.txt missing",
+    "cksum: missing: No such file or directory\n"
+)]
+#[case::check_report("-c sha256_single_file.expected", "")]
+#[case::check_cannot_open("-c missing.sums", "cksum: missing: No such file or directory\n")]
+fn test_closed_stdout(#[case] args: &str, #[case] stderr_before: &str) {
+    // Run through a shell so the process really starts with fd 1 closed.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write(
+        "missing.sums",
+        &format!("SHA256 (missing) = {}\n", "0".repeat(64)),
+    );
+    ts.cmd("sh")
+        .args(&["-c", &format!("\"$0\" {} {args} >&-", ts.util_name)])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_is(format!(
+            "{stderr_before}cksum: write error: Bad file descriptor\n"
+        ));
+}
+
 #[test]
 fn test_check_tagged_blanks_around_equal_sign() {
     // Like GNU, accept any blanks, or none, around the '=' of a tagged line,
@@ -765,6 +841,21 @@ fn test_check_tagged_legacy_algo_keeps_warning_algo() {
         .stderr_is(
             "cksum: CHECKSUMS: 2: improperly formatted MD5 checksum line\n\
              cksum: WARNING: 1 line is improperly formatted\n",
+        );
+}
+
+#[test]
+fn test_check_warn_names_stdin() {
+    // A warning about a line of a list read from stdin names it
+    // 'standard input', as the other messages for a stdin list do.
+    new_ucmd!()
+        .args(&["-a", "md5", "--warn", "--check"])
+        .pipe_in("x\n")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is(
+            "cksum: 'standard input': 1: improperly formatted MD5 checksum line\n\
+             cksum: 'standard input': no properly formatted checksum lines found\n",
         );
 }
 
@@ -1005,13 +1096,9 @@ fn test_write_error() {
     // A normal line fails at its newline. The raw digest has no newline, so
     // only a flush reports its write error.
     for args in [&["lorem_ipsum.txt"][..], &["--raw", "lorem_ipsum.txt"]] {
-        let dev_full = std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap();
         new_ucmd!()
             .args(args)
-            .set_stdout(dev_full)
+            .set_stdout(dev_full())
             .fails_with_code(1)
             .stderr_is("cksum: write error: No space left on device\n");
     }
@@ -1413,6 +1500,46 @@ fn test_check_pipe() {
         .stderr_contains("cksum: 'standard input': no properly formatted checksum lines found");
 }
 
+// When the checksum list is read from stdin, a line naming '-' is improperly
+// formatted, yet it still sets the line format. From a file, '-' reads stdin.
+#[rstest]
+// The algorithm in the warning comes from the line.
+#[case::tagged(
+    &["--warn", "--check", "-"],
+    "MD5 (-) = {d}\nMD5 (a) = {d}\n",
+    "a: OK\n",
+    "cksum: 'standard input': 1: improperly formatted MD5 checksum line\n\
+    cksum: WARNING: 1 line is improperly formatted\n",
+    0
+)]
+// The first line sets the two-space format, so the single-space line is improper.
+#[case::keeps_line_format(
+    &["-a", "md5", "--check"],
+    "{d}  -\n{d} a\n",
+    "",
+    "cksum: 'standard input': no properly formatted checksum lines found\n",
+    1
+)]
+#[case::list_from_file(&["-a", "md5", "--check", "list"], "a\n", "-: OK\n", "", 0)]
+fn test_check_line_naming_stdin(
+    #[case] args: &[&str],
+    #[case] stdin: &str,
+    #[case] stdout: &str,
+    #[case] stderr: &str,
+    #[case] code: i32,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let digest = "60b725f10c9c85c70d97880dfe8191b3";
+    at.write("a", "a\n");
+    at.write("list", &format!("{digest}  -\n"));
+    ucmd.args(args)
+        .pipe_in(stdin.replace("{d}", digest))
+        .run()
+        .code_is(code)
+        .stdout_is(stdout)
+        .stderr_is(stderr);
+}
+
 #[test]
 fn test_cksum_check_empty_line() {
     let scene = TestScenario::new(util_name!());
@@ -1728,7 +1855,6 @@ fn test_check_untagged_flag_without_file_name() {
         .stderr_contains("WARNING: 2 lines are improperly formatted");
 }
 
-#[uutests::wasi_ignore(EmptyPathResolvesToDirectory)]
 #[test]
 #[cfg(all(not(windows), feature = "b2sum"))]
 fn test_check_untagged_without_file_name() {
@@ -2229,11 +2355,8 @@ mod check_encoding {
 
     // This test should pass on linux and macos.
     #[cfg(not(windows))]
+    #[uutests::wasip2_ignore(OsStringRequiresUtf8)]
     #[test]
-    #[cfg_attr(
-        wasip2_runner,
-        ignore = "WASI preview2: OsString requires valid UTF-8, unlike unix/wasip1"
-    )]
     fn test_check_non_utf8_comment() {
         use super::*;
         let hashes =
@@ -3353,7 +3476,6 @@ mod format_mix {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 mod debug_flag {
     use super::*;
 
@@ -3485,6 +3607,18 @@ mod debug_flag {
                     "glibc.cpu.hwcaps=-AVX2 ",
                     "cksum: using avx2 hardware support",
                 ), // trailing spaces invalidate AVX2 disabling
+                (
+                    "glibc.cpu.hwcaps= -AVX2",
+                    "cksum: using avx2 hardware support",
+                ), // leading spaces invalidate AVX2 disabling
+                (
+                    "glibc.cpu.hwcaps=-AVX2:x=y=z",
+                    "cksum: using avx2 hardware support",
+                ), // glibc ignores the whole variable
+                (
+                    "x:glibc.cpu.hwcaps=-AVX2",
+                    "cksum: avx2 support not detected",
+                ), // glibc skips a setting without '=' before the last one
             ] {
                 new_ucmd!()
                     .arg("--debug")
@@ -3493,6 +3627,15 @@ mod debug_flag {
                     .succeeds()
                     .stderr_contains(expected);
             }
+        }
+
+        if is_x86_feature_detected!("avx") && is_x86_feature_detected!("pclmulqdq") {
+            new_ucmd!()
+                .arg("--debug")
+                .arg("lorem_ipsum.txt")
+                .env("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX")
+                .succeeds()
+                .stderr_contains("cksum: pclmul support not detected");
         }
     }
 
@@ -3554,6 +3697,23 @@ fn test_check_checkfile_with_io_error() {
         .fails()
         .stderr_contains("/proc/self/mem: read error")
         .no_stdout();
+}
+
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(unix)]
+fn test_check_continues_after_checkfile_read_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.touch("f");
+    at.mkdir("d");
+    at.write("sums", "d41d8cd98f00b204e9800998ecf8427e  f\n");
+
+    // A directory gives a read error. cksum still checks the list after it.
+    ucmd.args(&["-a", "md5", "--check", "d", "sums"])
+        .fails_with_code(1)
+        .stdout_is("f: OK\n")
+        .stderr_is("cksum: d: read error\n");
 }
 
 #[rstest]
@@ -3873,6 +4033,109 @@ fn test_check_blake3_untagged(
         .stdout_only("FILE: OK\n");
 }
 
+#[template]
+#[rstest]
+// Empty input values are the reference vectors published with xxHash.
+#[case(b"", "2d06800538d394c2", None)]
+#[case(b"", "2d06800538d394c2", Some(64))]
+#[case(b"", "99aa06d3014798d86001c324468d497f", Some(128))]
+#[case(b"uutils", "d74cd76b0cd5897d", Some(0))]
+#[case(b"uutils", "fec64465337c13d347ff579db36c6c4f", Some(128))]
+fn test_xxh3(#[case] input: &[u8], #[case] expected: &str, #[case] length: Option<usize>) {}
+
+fn xxh3_tag(length: Option<usize>) -> &'static str {
+    match length {
+        Some(128) => "XXH3-128",
+        _ => "XXH3-64",
+    }
+}
+
+#[apply(test_xxh3)]
+fn test_compute_xxh3(#[case] input: &[u8], #[case] expected: &str, #[case] length: Option<usize>) {
+    let length_args: Vec<String> = length.map_or(vec![], |len| vec!["-l".into(), len.to_string()]);
+
+    new_ucmd!()
+        .args(&["-a", "xxh3"])
+        .args(&length_args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(format!("{} (-) = {expected}\n", xxh3_tag(length)));
+
+    new_ucmd!()
+        .args(&["-a", "xxh3", "--untagged"])
+        .args(&length_args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(format!("{expected}  -\n"));
+}
+
+#[apply(test_xxh3)]
+fn test_check_xxh3(#[case] input: &[u8], #[case] digest: &str, #[case] length: Option<usize>) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write_bytes("in.bin", input);
+
+    // The tagged line carries the algorithm, so no -a is needed.
+    scene
+        .ucmd()
+        .arg("--check")
+        .pipe_in(format!("{} (in.bin) = {digest}\n", xxh3_tag(length)))
+        .succeeds()
+        .stdout_only("in.bin: OK\n");
+
+    // An untagged line gets its length from the digest size.
+    scene
+        .ucmd()
+        .args(&["--check", "-a", "xxh3"])
+        .pipe_in(format!("{digest}  in.bin\n"))
+        .succeeds()
+        .stdout_only("in.bin: OK\n");
+}
+
+#[test]
+fn test_xxh3_base64_roundtrip() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("data", "uutils");
+    at.write("sums", "XXH3-128 (data) = /sZEZTN8E9NH/1eds2xsTw==\n");
+    ucmd.args(&["--check", "sums"])
+        .succeeds()
+        .stdout_only("data: OK\n");
+}
+
+#[rstest]
+#[case("32")]
+#[case("256")]
+fn test_xxh3_invalid_length(#[case] length: &str) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["-a", "xxh3", "-l", length])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("cksum: digest length for 'XXH3' must be 64 or 128\n");
+}
+
+#[test]
+fn test_check_xxh3_unsupported_length_is_improperly_formatted() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("data", "uutils");
+    ucmd.arg("--check")
+        .pipe_in("XXH3-96 (data) = 000000000000000000000000\n")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("no properly formatted checksum lines found");
+}
+
+#[test]
+fn test_help() {
+    let result = new_ucmd!().env("LC_ALL", "C").arg("--help").succeeds();
+    result
+        .stdout_contains("multiple of 8 for blake2b")
+        .stdout_contains("384, or 512 for sha2")
+        .stdout_contains("64 or 128 for xxh3");
+    for algo in ["crc32b", "sha3", "sm3", "xxh3"] {
+        result.stdout_contains(format!("- {algo}: only available through cksum"));
+    }
+}
+
 #[test]
 fn test_locale_aware_error_filename_escaping() {
     // 'Ã' is valid UTF-8, invalid ASCII.
@@ -3965,4 +4228,40 @@ fn test_check_improperly_formatted_line_does_not_select_format() {
         .succeeds()
         .stdout_is("a: OK\n")
         .stderr_contains("1 line is improperly formatted");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "file names must be quoted when stdout is a terminal"]
+fn test_terminal_output_quotes_names() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("my file.txt");
+    let md5 = "d41d8cd98f00b204e9800998ecf8427e";
+    for (args, style, expected) in [
+        (
+            &["-a", "md5"][..],
+            None,
+            format!("MD5 ('my file.txt') = {md5}\r\n"),
+        ),
+        (
+            &["-a", "md5", "--untagged"][..],
+            None,
+            format!("{md5}  'my file.txt'\r\n"),
+        ),
+        (
+            &["-a", "md5"][..],
+            Some("c"),
+            format!("MD5 (\"my file.txt\") = {md5}\r\n"),
+        ),
+    ] {
+        let mut cmd = scene.ucmd();
+        if let Some(style) = style {
+            cmd.env("QUOTING_STYLE", style);
+        }
+        cmd.args(args)
+            .arg("my file.txt")
+            .terminal_simulation(true)
+            .succeeds()
+            .stdout_only(expected);
+    }
 }

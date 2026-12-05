@@ -59,6 +59,8 @@ use uucore::fs::{
     target_os = "netbsd"
 ))]
 use uucore::fsxattr;
+#[cfg(unix)]
+use uucore::safe_copy::preserved_mode;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 use uucore::selinux::set_selinux_security_context;
 use uucore::translate;
@@ -188,9 +190,21 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     let overwrite_mode = determine_overwrite_mode(&matches);
+    let exchange = matches.get_flag(OPT_EXCHANGE);
     let backup_mode =
         backup_control::determine_backup_mode(env::var("VERSION_CONTROL").ok(), &matches)?;
     let update_mode = update_control::determine_update_mode(&matches);
+
+    if exchange
+        && (matches.contains_id(backup_control::arguments::OPT_BACKUP)
+            || matches.get_flag(backup_control::arguments::OPT_BACKUP_NO_ARG)
+            || matches.contains_id(backup_control::arguments::OPT_SUFFIX))
+    {
+        return Err(UUsageError::new(
+            1,
+            translate!("mv-error-backup-with-exchange"),
+        ));
+    }
 
     if backup_mode != BackupMode::None
         && (overwrite_mode == OverwriteMode::NoClobber
@@ -205,9 +219,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let backup_suffix = backup_control::determine_backup_suffix(&matches);
 
-    let target_dir = matches
-        .get_one::<OsString>(OPT_TARGET_DIRECTORY)
-        .map(OsString::from);
+    let target_dir = matches.get_one::<OsString>(OPT_TARGET_DIRECTORY).cloned();
 
     if let Some(ref maybe_dir) = target_dir
         && !Path::new(&maybe_dir).is_dir()
@@ -236,7 +248,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         progress_bar: matches.get_flag(OPT_PROGRESS),
         debug: matches.get_flag(OPT_DEBUG),
         context,
-        exchange: matches.get_flag(OPT_EXCHANGE),
+        exchange,
     };
 
     mv(&files[..], &opts)
@@ -633,30 +645,52 @@ pub fn mv(files: &[OsString], opts: &Options) -> UResult<()> {
 
 /// Atomically exchange two paths with `--exchange` (renameat2 `RENAME_EXCHANGE`).
 ///
-/// With more than two operands, the last operand must be a directory, and
-/// each of the other operands is exchanged with the file of the same name
-/// inside that directory (matching GNU `mv --exchange a b c dir/`).
+/// Unless `-T` is given, a directory destination selects the entry with the
+/// same name as each source.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
+    if let Some(target_dir) = &opts.target_dir {
+        return exchange_files_into_dir(paths, Path::new(target_dir), opts);
+    }
+
     match paths {
         [] | [_] => Err(UUsageError::new(
             1,
             translate!("mv-error-exchange-two-operands"),
         )),
+        [from, to] if opts.no_target_dir => exchange_two_paths(from, to, opts),
+        [_, _, extra, ..] if opts.no_target_dir => Err(UUsageError::new(
+            1,
+            translate!("mv-error-extra-operand", "operand" => extra.quote()),
+        )),
+        [sources @ .., target_dir] if target_dir.is_dir() => {
+            exchange_files_into_dir(sources, target_dir, opts)
+        }
         [from, to] => exchange_two_paths(from, to, opts),
-        [sources @ .., target_dir] => {
-            if !target_dir.is_dir() {
-                return Err(MvError::TargetNotADirectory(target_dir.quote().to_string()).into());
+        [.., target] => Err(MvError::TargetNotADirectory(target.quote().to_string()).into()),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn exchange_files_into_dir(sources: &[PathBuf], target_dir: &Path, opts: &Options) -> UResult<()> {
+    if !target_dir.is_dir() {
+        return Err(MvError::NotADirectory(target_dir.quote().to_string()).into());
+    }
+
+    for source in sources {
+        let Some(name) = source.file_name() else {
+            show!(MvError::NoSuchFile(source.quote().to_string()));
+            continue;
+        };
+        if let Err(e) = exchange_two_paths(source, &target_dir.join(name), opts) {
+            if e.to_string().is_empty() {
+                set_exit_code(e.code());
+            } else {
+                show!(e);
             }
-            for source in sources {
-                let name = source
-                    .file_name()
-                    .ok_or_else(|| MvError::NoSuchFile(source.quote().to_string()))?;
-                exchange_two_paths(source, &target_dir.join(name), opts)?;
-            }
-            Ok(())
         }
     }
+    Ok(())
 }
 
 /// Atomically exchange the two given paths (renameat2 `RENAME_EXCHANGE`).
@@ -672,6 +706,20 @@ fn exchange_two_paths(from: &Path, to: &Path, opts: &Options) -> UResult<()> {
         || are_hardlinks_to_same_file(from, to)
     {
         return Err(MvError::SameFile(from.quote().to_string(), to.quote().to_string()).into());
+    }
+
+    if to.symlink_metadata().is_ok() {
+        from.symlink_metadata()
+            .map_err(|e| cannot_move_error(e, from, to))?;
+        if !should_replace(from, to, opts).map_err(|e| {
+            if e.raw_os_error().is_some() {
+                cannot_move_error(e, from, to)
+            } else {
+                USimpleError::new(1, e.to_string())
+            }
+        })? {
+            return Ok(());
+        }
     }
 
     renameat_with(CWD, from, CWD, to, RenameFlags::EXCHANGE)
@@ -802,6 +850,52 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
     Ok(())
 }
 
+fn should_replace(from: &Path, to: &Path, opts: &Options) -> io::Result<bool> {
+    if opts.update == UpdateMode::None {
+        if opts.debug {
+            println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
+        }
+        return Ok(false);
+    }
+
+    if opts.update == UpdateMode::IfOlder {
+        let from_metadata = fs::symlink_metadata(from)?;
+        let to_metadata = fs::symlink_metadata(to)?;
+        let from_is_dir =
+            from_metadata.is_dir() || (path_ends_with_terminator(from) && from.is_dir());
+        // Only a regular move between directories compares directory timestamps.
+        if (!from_is_dir || (!opts.exchange && to_metadata.is_dir()))
+            && from_metadata.modified()? <= to_metadata.modified()?
+        {
+            return Ok(false);
+        }
+    }
+
+    if opts.update == UpdateMode::NoneFail {
+        let err_msg = translate!("mv-error-not-replacing", "target" => to.quote());
+        return Err(io::Error::other(err_msg));
+    }
+
+    match opts.overwrite {
+        OverwriteMode::NoClobber => {
+            if opts.debug {
+                println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
+            }
+            return Ok(false);
+        }
+        OverwriteMode::Interactive => prompt_overwrite(to, None)?,
+        OverwriteMode::Force => {}
+        OverwriteMode::Default => {
+            // GNU mv prompts when stdin is a TTY and target is not writable
+            let (writable, mode) = is_writable(to);
+            if !writable && io::stdin().is_terminal() {
+                prompt_overwrite(to, mode)?;
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn rename(
     from: &Path,
     to: &Path,
@@ -814,41 +908,11 @@ fn rename(
 ) -> io::Result<()> {
     let mut backup_path = None;
 
-    if to.exists() {
-        if opts.update == UpdateMode::None {
-            if opts.debug {
-                println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
-            }
+    // The destination entry itself is replaced, so look at it without
+    // following symlinks: a dangling symlink is still there to protect.
+    if to.symlink_metadata().is_ok() {
+        if !should_replace(from, to, opts)? {
             return Ok(());
-        }
-
-        if (opts.update == UpdateMode::IfOlder)
-            && fs::metadata(from)?.modified()? <= fs::metadata(to)?.modified()?
-        {
-            return Ok(());
-        }
-
-        if opts.update == UpdateMode::NoneFail {
-            let err_msg = translate!("mv-error-not-replacing", "target" => to.quote());
-            return Err(io::Error::other(err_msg));
-        }
-
-        match opts.overwrite {
-            OverwriteMode::NoClobber => {
-                if opts.debug {
-                    println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
-                }
-                return Ok(());
-            }
-            OverwriteMode::Interactive => prompt_overwrite(to, None)?,
-            OverwriteMode::Force => {}
-            OverwriteMode::Default => {
-                // GNU mv prompts when stdin is a TTY and target is not writable
-                let (writable, mode) = is_writable(to);
-                if !writable && io::stdin().is_terminal() {
-                    prompt_overwrite(to, mode)?;
-                }
-            }
         }
 
         backup_path = backup_control::get_backup_path(opts.backup, to, &opts.suffix);
@@ -1078,7 +1142,7 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
     ))]
     {
         if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
-            show_xattr_failures(failed);
+            show_xattr_failures(None, failed);
         }
     }
     let _ = preserve_ownership(from, to);
@@ -1188,6 +1252,12 @@ fn rename_dir_fallback(
 
     result?;
 
+    // As for subdirectories, the mode goes on last.
+    #[cfg(unix)]
+    if let (Ok(src), Ok(dst)) = (open_dir_nofollow(from), open_dir_nofollow(to)) {
+        copy_dir_mode(&src, &dst);
+    }
+
     // Remove the source directory after successful copy
     fs::remove_dir_all(from)?;
 
@@ -1199,8 +1269,16 @@ fn rename_dir_fallback(
 ///
 /// `create_dir_all` would accept a symlink planted at `path` after the caller
 /// removed the destination, redirecting the move out of the destination tree.
+///
+/// The directory starts private (0700): its real mode is applied only after its
+/// contents are copied, and until then, or for good if the copy fails, the
+/// umask-based 0755 would expose entries that a 0700 source kept hidden.
 fn create_dir_fail_closed(path: &Path) -> io::Result<()> {
-    fs::create_dir(path).map_err(|e| {
+    #[cfg(unix)]
+    let created = unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(path);
+    #[cfg(not(unix))]
+    let created = fs::create_dir(path);
+    created.map_err(|e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -1326,9 +1404,7 @@ fn copy_dir_contents_recursive(
 
             // Preserve ownership (uid/gid) of the subdirectory
             #[cfg(unix)]
-            {
-                let _ = preserve_ownership(&from_path, &to_path);
-            }
+            let _ = preserve_ownership(&from_path, &to_path);
 
             print_verbose(&from_path, &to_path);
 
@@ -1343,6 +1419,9 @@ fn copy_dir_contents_recursive(
                 progress_bar,
                 display_manager,
             )?;
+
+            #[cfg(unix)]
+            copy_subdir_xattrs_and_mode(&from_path, &to_path);
         } else {
             // Copy file with or without hardlink support based on platform
             #[cfg(unix)]
@@ -1371,6 +1450,57 @@ fn copy_dir_contents_recursive(
     }
 
     Ok(())
+}
+
+/// Give a subdirectory copied by the cross-device fallback the xattrs (POSIX
+/// ACLs included) and the mode of its source.
+///
+/// This runs once the subdirectory's contents are copied, so that neither a
+/// default ACL nor a read-only mode applies to the entries created in it.
+/// Both directories are opened without following symlinks, and the xattrs and
+/// mode go through those fds, so a path swapped for a symlink is not followed.
+#[cfg(unix)]
+fn copy_subdir_xattrs_and_mode(from: &Path, to: &Path) {
+    let (Ok(src), Ok(dst)) = (open_dir_nofollow(from), open_dir_nofollow(to)) else {
+        return;
+    };
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "hurd",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "netbsd"
+    ))]
+    {
+        if let Ok(failed) = fsxattr::copy_xattrs_fd(&src, &dst) {
+            show_xattr_failures(Some(to), failed);
+        }
+    }
+    copy_dir_mode(&src, &dst);
+}
+
+/// Give the directory `dst` the mode of `src`.
+///
+/// Call it after the ACL is set: while a directory has an ACL, the group bits
+/// of its mode are the ACL mask, and chmod sets the mask from them.
+#[cfg(unix)]
+fn copy_dir_mode(src: &fs::File, dst: &fs::File) {
+    use std::os::unix::fs::MetadataExt;
+
+    if let (Ok(src_meta), Ok(dst_meta)) = (src.metadata(), dst.metadata()) {
+        let ownership_preserved =
+            src_meta.uid() == dst_meta.uid() && src_meta.gid() == dst_meta.gid();
+        let mode = preserved_mode(src_meta.mode(), ownership_preserved);
+        let _ = dst.set_permissions(fs::Permissions::from_mode(mode));
+    }
+}
+
+#[cfg(unix)]
+fn open_dir_nofollow(path: &Path) -> io::Result<fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(open(path, flags, Mode::empty())?.into())
 }
 
 #[cfg(unix)]
@@ -1413,7 +1543,7 @@ fn copy_file_with_hardlinks_helper(
         ))]
         {
             if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
-                show_xattr_failures(failed);
+                show_xattr_failures(None, failed);
             }
         }
         // Preserve ownership (uid/gid) from the source
@@ -1470,8 +1600,7 @@ fn rename_file_fallback(
         let src_mode = src_file
             .metadata()
             .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?
-            .mode()
-            & 0o7777;
+            .mode();
         let mut dst_file = create_dest_restrictive(to, /* nofollow */ true)
             .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
         uucore::buf_copy::copy_fast(&mut &src_file, &mut dst_file)
@@ -1485,24 +1614,15 @@ fn rename_file_fallback(
             target_os = "netbsd"
         ))]
         {
-            if let Ok(failed) = fsxattr::copy_xattrs_fd_ignore_unsupported(&src_file, &dst_file) {
-                show_xattr_failures(failed);
+            if let Ok(failed) = fsxattr::copy_xattrs_fd(&src_file, &dst_file) {
+                show_xattr_failures(Some(to), failed);
             }
         }
 
         // chown before chmod: chown(2) clears setuid/setgid for non-root,
         // so the final mode must be applied last to preserve those bits.
-        //
-        // If the chown did not take, the destination belongs to whoever ran
-        // `mv`, and re-applying setuid/setgid would hand them a binary running
-        // as themselves that used to run as someone else. GNU strips the bits
-        // in that case and so do we.
         let ownership_preserved = preserve_ownership(from, to).unwrap_or(false);
-        let dest_mode = if ownership_preserved {
-            src_mode
-        } else {
-            src_mode & !0o6000
-        };
+        let dest_mode = preserved_mode(src_mode, ownership_preserved);
         let _ = dst_file.set_permissions(Permissions::from_mode(dest_mode));
     }
 
@@ -1517,8 +1637,9 @@ fn rename_file_fallback(
     Ok(())
 }
 
-/// Report each xattr that a cross-device move could not copy. Like GNU, these
-/// are only warnings: the move itself still succeeds.
+/// Report xattr failures as warnings without failing the move. When `to` is
+/// provided, unsupported xattrs produce one warning for the file, except when
+/// only POSIX ACLs could not be set. Other failures are reported per attribute.
 #[cfg(any(
     target_os = "freebsd",
     target_os = "hurd",
@@ -1526,9 +1647,34 @@ fn rename_file_fallback(
     target_os = "android",
     target_os = "netbsd"
 ))]
-fn show_xattr_failures(failed: Vec<(OsString, io::Error)>) {
+fn show_xattr_failures(to: Option<&Path>, failed: Vec<(OsString, io::Error)>) {
     use uucore::error::strip_errno;
     use uucore::show_error;
+
+    let failed = if let Some(to) = to {
+        let (unsupported, failed): (Vec<_>, Vec<_>) = failed
+            .into_iter()
+            .partition(|(_, err)| fsxattr::is_xattr_unsupported(err));
+        let is_acl = |name: &OsString| {
+            matches!(
+                name.to_str(),
+                Some("system.posix_acl_access" | "system.posix_acl_default")
+            )
+        };
+        if let Some((_, err)) = unsupported.iter().find(|(name, _)| !is_acl(name)) {
+            show_error!(
+                "{}",
+                translate!(
+                    "mv-error-setting-attributes",
+                    "path" => to.quote(),
+                    "err" => strip_errno(err)
+                )
+            );
+        }
+        failed
+    } else {
+        failed
+    };
 
     for (name, err) in failed {
         show_error!(
@@ -1595,7 +1741,7 @@ fn is_empty_dir(path: &Path) -> bool {
 /// Check if file is writable, returning the mode for potential reuse.
 #[cfg(unix)]
 fn is_writable(path: &Path) -> (bool, Option<u32>) {
-    if let Ok(metadata) = path.metadata() {
+    if let Ok(metadata) = path.symlink_metadata() {
         let mode = metadata.permissions().mode();
         // Check if user write bit is set
         ((mode & 0o200) != 0, Some(mode))
@@ -1607,7 +1753,7 @@ fn is_writable(path: &Path) -> (bool, Option<u32>) {
 /// Check if file is writable.
 #[cfg(not(unix))]
 fn is_writable(path: &Path) -> (bool, Option<u32>) {
-    if let Ok(metadata) = path.metadata() {
+    if let Ok(metadata) = path.symlink_metadata() {
         (!metadata.permissions().readonly(), None)
     } else {
         (false, None) // If we can't get metadata, prompt user to be safe
@@ -1617,7 +1763,7 @@ fn is_writable(path: &Path) -> (bool, Option<u32>) {
 #[cfg(unix)]
 fn get_interactive_prompt(to: &Path, cached_mode: Option<u32>) -> String {
     // Use cached mode if available, otherwise fetch it
-    let mode = cached_mode.or_else(|| to.metadata().ok().map(|m| m.permissions().mode()));
+    let mode = cached_mode.or_else(|| to.symlink_metadata().ok().map(|m| m.permissions().mode()));
     if let Some(mode) = mode {
         let file_mode = mode & 0o777;
         // Check if file is not writable by user

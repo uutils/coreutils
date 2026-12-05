@@ -39,8 +39,8 @@ use uucore::display::Quotable;
 use uucore::error::{UError, UResult, UUsageError, set_exit_code, strip_errno};
 use uucore::fs::{
     FileInformation, MissingHandling, ResolveMode, are_hardlinks_to_same_file, canonicalize,
-    get_filename, is_symlink_loop, normalize_path, path_ends_with_terminator,
-    paths_refer_to_same_file, replace_link,
+    is_symlink_loop, normalize_path, path_ends_with_terminator, paths_refer_to_same_file,
+    replace_link,
 };
 use uucore::{backup_control, update_control};
 // These are exposed for projects (e.g. nushell) that want to create an `Options` value, which
@@ -1570,7 +1570,7 @@ fn construct_dest_path(
     if options.no_target_dir && target.is_dir() {
         return Err(
             translate!("cp-error-cannot-overwrite-directory-with-non-directory",
-                              "dir" => target.quote())
+                              "dir" => target.quote(), "source" => source_path.quote())
             .into(),
         );
     }
@@ -1615,6 +1615,12 @@ fn copy_source(
     created_parent_dirs: &mut HashSet<PathBuf>,
 ) -> CopyResult<()> {
     let source_path = Path::new(&source);
+    // WASI resolves an empty path to the preopened directory instead of
+    // failing with ENOENT, so report the failed stat here.
+    #[cfg(target_os = "wasi")]
+    if source_path.as_os_str().is_empty() {
+        return Err(translate!("cp-error-cannot-stat", "source" => source.quote()).into());
+    }
     if source_path.is_dir() && (options.dereference || !source_path.is_symlink()) {
         // Copy as directory
         copy_directory(
@@ -1877,6 +1883,24 @@ fn copy_extended_attrs(source: &Path, dest: &Path, skip_selinux: bool) -> CopyRe
     Ok(())
 }
 
+/// Whether a failure to preserve ownership must be reported. Permission-style
+/// errors are expected for unprivileged users (EPERM/EACCES), for IDs that are
+/// not mapped in a user namespace (EINVAL) and on filesystems without
+/// ownership support (ENOTSUP/EOPNOTSUPP), so those stay silent.
+#[cfg(unix)]
+fn is_chown_error_fatal(error: &CpError) -> bool {
+    // `is_enotsup_error` covers EOPNOTSUPP; ENOTSUP differs from it on some
+    // platforms (e.g. macOS), so it is listed here too.
+    let expected = |e: &io::Error| {
+        matches!(
+            e.raw_os_error(),
+            Some(libc::EPERM | libc::EACCES | libc::EINVAL | libc::ENOTSUP)
+        )
+    };
+    !is_enotsup_error(error)
+        && !matches!(error, CpError::IoErr(e) | CpError::IoErrContext(e, _) if expected(e))
+}
+
 /// Copy the specified attributes from one path to another.
 /// If `skip_selinux_xattr` is true, the security.selinux xattr will not be copied
 /// (used when -Z is specified to set the default context instead).
@@ -1915,42 +1939,33 @@ pub(crate) fn copy_attributes(
     let ownership_preserved = std::cell::Cell::new(true);
 
     // Ownership must be changed first to avoid interfering with mode change.
+    // A failure is reported only after the mode is applied, so the destination
+    // never keeps looser permissions than the source.
     #[cfg(unix)]
-    handle_preserve(attributes.ownership, || -> CopyResult<()> {
+    let ownership_result = handle_preserve(attributes.ownership, || -> CopyResult<()> {
+        use std::os::unix::fs::lchown;
         use std::os::unix::prelude::MetadataExt;
-        use uucore::perms::Verbosity;
-        use uucore::perms::VerbosityLevel;
-        use uucore::perms::wrap_chown;
 
         let dest_uid = source_metadata.uid();
         let dest_gid = source_metadata.gid();
-        let meta = &dest
-            .symlink_metadata()
-            .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
 
-        let try_chown = {
-            |uid| {
-                wrap_chown(
-                    dest,
-                    meta,
-                    uid,
-                    Some(dest_gid),
-                    false,
-                    Verbosity {
-                        groups_only: false,
-                        level: VerbosityLevel::Silent,
-                    },
-                )
-            }
+        let Err(e) = lchown(dest, Some(dest_uid), Some(dest_gid)) else {
+            return Ok(());
         };
-        // gnu compatibility: cp doesn't report an error if it fails to set the ownership,
-        // and will fall back to changing only the gid if possible.
-        if try_chown(Some(dest_uid)).is_err() {
-            ownership_preserved.set(false);
-            let _ = try_chown(None);
+        ownership_preserved.set(false);
+        let error = CpError::IoErrContext(
+            e,
+            translate!("cp-error-failed-to-preserve-ownership", "path" => dest.quote()),
+        );
+        // gnu compatibility: other errors (e.g. EIO) are reported, but a
+        // permission-style failure is not, and cp then tries to preserve only
+        // the group, ignoring the result.
+        if is_chown_error_fatal(&error) {
+            return Err(error);
         }
+        let _ = lchown(dest, None, Some(dest_gid));
         Ok(())
-    })?;
+    });
 
     handle_preserve(mode, || -> CopyResult<()> {
         // The `chmod()` system call that underlies the
@@ -1963,13 +1978,10 @@ pub(crate) fn copy_attributes(
             let source_perms = {
                 use std::os::unix::fs::PermissionsExt;
                 let mut perms = source_metadata.permissions();
-                if !ownership_preserved.get() {
-                    // GNU cp strips setuid (04000) and setgid (02000) when
-                    // ownership could not be preserved. Keep the sticky bit
-                    // (01000) and all rwx bits.
-                    let mode = perms.mode() & !0o6000;
-                    perms.set_mode(mode);
-                }
+                perms.set_mode(uucore::safe_copy::preserved_mode(
+                    perms.mode(),
+                    ownership_preserved.get(),
+                ));
                 if apply_umask_to_mode {
                     // The umask never covers setuid/setgid, so clear them
                     // explicitly: a non-preserving copy must not carry the
@@ -2005,6 +2017,9 @@ pub(crate) fn copy_attributes(
 
         Ok(())
     })?;
+
+    #[cfg(unix)]
+    ownership_result?;
 
     handle_preserve(attributes.timestamps, || -> CopyResult<()> {
         let (atime, mtime) = source_times(&source_metadata, context)?;
@@ -2042,7 +2057,7 @@ pub(crate) fn copy_attributes(
             )
         })?;
         if let Some(context) = context {
-            context.set_for_path(dest, false, false).map_err(|e| {
+            context.set_for_path(dest, false).map_err(|e| {
                 // Keep the errno: the ENOTSUP of a mount with a fixed context is
                 // what -a and --preserve=all have to stay quiet about.
                 let source = match e {
@@ -2104,39 +2119,22 @@ fn symlink_file(
     dest: &Path,
     symlinked_files: &mut HashSet<FileInformation>,
 ) -> CopyResult<()> {
-    #[cfg(not(any(windows, target_os = "wasi")))]
-    {
-        std::os::unix::fs::symlink(source, dest).map_err(|e| {
-            CpError::IoErrContext(
-                e,
-                translate!("cp-error-cannot-create-symlink",
-                           "dest" => get_filename(dest).unwrap_or("?").quote(),
-                           "source" => get_filename(source).unwrap_or("?").quote()),
-            )
-        })?;
-    }
-    #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_file(source, dest).map_err(|e| {
-            CpError::IoErrContext(
-                e,
-                translate!("cp-error-cannot-create-symlink",
-                           "dest" => get_filename(dest).unwrap_or("?").quote(),
-                           "source" => get_filename(source).unwrap_or("?").quote()),
-            )
-        })?;
-    }
+    #[cfg(unix)]
+    let res = std::os::unix::fs::symlink(source, dest);
     #[cfg(target_os = "wasi")]
-    {
-        platform::create_symlink(source, dest).map_err(|e| {
-            CpError::IoErrContext(
-                e,
-                translate!("cp-error-cannot-create-symlink",
-                           "dest" => get_filename(dest).unwrap_or("?").quote(),
-                           "source" => get_filename(source).unwrap_or("?").quote()),
-            )
-        })?;
-    }
+    // <https://doc.rust-lang.org/std/os/wasi/fs/fn.symlink_path.html> is nightly API
+    let res = rustix::fs::symlink(source, dest).map_err(io::Error::from);
+    #[cfg(windows)]
+    let res = std::os::windows::fs::symlink_file(source, dest);
+
+    res.map_err(|e| {
+        CpError::IoErrContext(
+            e,
+            translate!("cp-error-cannot-create-symlink",
+                           "dest" => dest.quote(),
+                           "source" => source.quote()),
+        )
+    })?;
     if let Ok(file_info) = FileInformation::from_path(dest, false) {
         symlinked_files.insert(file_info);
     }
@@ -2164,13 +2162,13 @@ fn backup_dest(dest: &Path, backup_path: &Path, is_dest_symlink: bool) -> CopyRe
     Ok(())
 }
 
-/// Decide whether `source` and `dest` are the same directory entry, as opposed
-/// to merely being two different hard links to the same inode.
-fn paths_are_same_entry(source: &Path, dest: &Path) -> bool {
+/// Only allow a backup or unlink of a hard link if the paths resolve to
+/// distinct entries. A failed lookup cannot establish that it is safe.
+fn paths_are_distinct_entries(source: &Path, dest: &Path) -> bool {
     canonicalize(source, MissingHandling::Normal, ResolveMode::Physical)
         .ok()
         .zip(canonicalize(dest, MissingHandling::Normal, ResolveMode::Physical).ok())
-        .is_some_and(|(s, d)| s == d)
+        .is_some_and(|(s, d)| s != d)
 }
 
 /// Decide whether source and destination files are the same and
@@ -2204,7 +2202,7 @@ fn is_forbidden_to_copy_to_same_file(
         if dest_is_symlink {
             return false;
         }
-        if !dest_is_symlink && !source_is_symlink && dest != source {
+        if !dest_is_symlink && !source_is_symlink && paths_are_distinct_entries(source, dest) {
             return false;
         }
     }
@@ -2352,7 +2350,7 @@ fn delete_dest_if_needed_and_allowed(
                                 &FileInformation::from_path(
                                     source,
                                     options.dereference(source_in_command_line)
-                                ).map_err(|e| CpError::IoErrContext(e, format!("cannot stat {}", source.quote())))?
+                                ).map_err(|e| CpError::IoErrContext(e, translate!("cp-error-cannot-stat-context", "source" => source.quote())))?
                             )
                 }
             }
@@ -2601,7 +2599,7 @@ fn handle_copy_mode(
             .map_err(|e| {
                 CpError::IoErrContext(
                     e,
-                    translate!("cp-error-cannot-create-hard-link", "dest" => get_filename(dest).unwrap_or("?").quote(), "source" => get_filename(source).unwrap_or("?").quote())
+                    translate!("cp-error-cannot-create-hard-link", "dest" => dest.quote(), "source" => source.quote())
                 )
             })?;
         }
@@ -2757,8 +2755,10 @@ fn calculate_dest_permissions(
             let mut permissions = source_metadata.permissions();
             let mode = handle_no_preserve_mode(options, permissions.mode());
 
-            // Apply umask
-            let mode = mode & !uucore::mode::get_umask();
+            // Apply umask. Never put the setuid/setgid bits on the copy
+            // before its ownership is set: when the mode is preserved,
+            // copy_attributes() restores them after the chown.
+            let mode = mode & !0o6000 & !uucore::mode::get_umask();
             permissions.set_mode(mode);
             permissions
         }
@@ -2838,7 +2838,7 @@ fn copy_file(
             )
             && options.backup == BackupMode::None
         {
-            fs::remove_file(dest)?;
+            delete_path(dest, options)?;
         }
     }
 
@@ -2849,9 +2849,9 @@ fn copy_file(
             options.overwrite,
             OverwriteMode::Clobber(ClobberMode::RemoveDestination)
         )
-        && !paths_are_same_entry(source, dest)
+        && paths_are_distinct_entries(source, dest)
     {
-        fs::remove_file(dest)?;
+        delete_path(dest, options)?;
     }
 
     if initial_dest_metadata.is_some()
@@ -2925,7 +2925,12 @@ fn copy_file(
         // in the destination tree.
         if let Some(new_source) = copied_files.get(
             &FileInformation::from_path(source, options.dereference(source_in_command_line))
-                .map_err(|e| CpError::IoErrContext(e, format!("cannot stat {}", source.quote())))?,
+                .map_err(|e| {
+                    CpError::IoErrContext(
+                        e,
+                        translate!("cp-error-cannot-stat-context", "source" => source.quote()),
+                    )
+                })?,
         ) {
             fs::hard_link(new_source, dest)?;
 
@@ -2947,12 +2952,11 @@ fn copy_file(
         } else {
             fs::symlink_metadata(source)
         };
-        // this is just for gnu tests compatibility
         result.map_err(|err| {
-            if err.to_string().contains("No such file or directory") {
-                return translate!("cp-error-cannot-stat", "source" => source.quote());
-            }
-            err.to_string()
+            CpError::IoErrContext(
+                err,
+                translate!("cp-error-cannot-stat-context", "source" => source.quote()),
+            )
         })?
     };
 
@@ -3363,6 +3367,26 @@ mod tests {
         ];
         assert_eq!(actual, expected);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_is_chown_error_fatal() {
+        use crate::{CpError, is_chown_error_fatal};
+        use std::io::Error;
+        let fatal = |errno| is_chown_error_fatal(&CpError::IoErr(Error::from_raw_os_error(errno)));
+        assert!(fatal(libc::EIO));
+        assert!(fatal(libc::EROFS));
+        for errno in [
+            libc::EPERM,
+            libc::EACCES,
+            libc::EINVAL,
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+        ] {
+            assert!(!fatal(errno));
+        }
+    }
+
     #[test]
     fn test_diff_attrs() {
         assert_eq!(

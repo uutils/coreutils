@@ -15,7 +15,7 @@ use super::{
 };
 use crate::format::FormatArguments;
 use crate::os_str_as_bytes;
-use crate::quoting_style::locale_aware_shell_escape;
+use crate::quoting_style::{QuotingStyle, locale_aware_escape_name};
 use std::io::Write;
 use std::num::NonZero;
 use std::ops::ControlFlow;
@@ -66,6 +66,7 @@ pub enum Spec {
         positive_sign: PositiveSign,
         alignment: NumberAlignment,
         precision: Option<CanAsterisk<usize>>,
+        length: Option<Length>,
     },
 }
 
@@ -83,11 +84,12 @@ pub enum CanAsterisk<T> {
     Asterisk(ArgumentLocation),
 }
 
-/// Size of the expected type (ignored)
+/// Size of the expected type
 ///
-/// We ignore this parameter entirely, but we do parse it.
-/// It could be used in the future if the need arises.
-enum Length {
+/// `printf` parses this and ignores it. `seq` only accepts `L` (or no
+/// length modifier at all) in front of its floating-point conversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Length {
     /// signed/unsigned char ("hh")
     Char,
     /// signed/unsigned short int ("h")
@@ -104,6 +106,8 @@ enum Length {
     PtfDiffT,
     /// long double ("L")
     LongDouble,
+    /// More than one length modifier, as in "hL"
+    Several,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -188,8 +192,8 @@ impl Spec {
             NumberAlignment::RightSpace
         };
 
-        // We ignore the length. It's not really relevant to printf
-        let _ = Self::parse_length(rest, &mut index);
+        // printf ignores the length; seq checks it for float specs.
+        let length = Self::parse_length(rest, &mut index);
 
         let type_spec = rest.get(index).ok_or(&start[..index])?;
         index += 1;
@@ -274,6 +278,7 @@ impl Spec {
                     b'a' | b'A' => FloatVariant::Hexadecimal,
                     _ => unreachable!(),
                 },
+                length,
                 force_decimal: if flags.hash {
                     ForceDecimal::Yes
                 } else {
@@ -296,12 +301,9 @@ impl Spec {
     }
 
     fn parse_length(rest: &mut &[u8], index: &mut usize) -> Option<Length> {
-        // Parse 0..N length options, keep the last one
-        // Even though it is just ignored. We might want to use it later and we
-        // should parse those characters.
-        //
-        // TODO: This needs to be configurable: `seq` accepts only one length
-        //       param
+        // Parse 0..N length options. printf accepts any number of them and
+        // ignores them, but seq accepts only one `L`, so more than one is
+        // reported as `Length::Several`.
         let mut length = None;
         loop {
             let new_length = rest.get(*index).and_then(|c| {
@@ -317,9 +319,9 @@ impl Spec {
                     b'l' => {
                         if let Some(b'l') = rest.get(*index + 1) {
                             *index += 1;
-                            Length::Long
-                        } else {
                             Length::LongLong
+                        } else {
+                            Length::Long
                         }
                     }
                     b'j' => Length::IntMaxT,
@@ -331,7 +333,11 @@ impl Spec {
             });
             if new_length.is_some() {
                 *index += 1;
-                length = new_length;
+                length = if length.is_some() {
+                    Some(Length::Several)
+                } else {
+                    new_length
+                };
             } else {
                 break;
             }
@@ -406,8 +412,17 @@ impl Spec {
                 writer.write_all(&parsed).map_err(FormatError::IoError)
             }
             Self::QuotedString { position } => {
-                let s = locale_aware_shell_escape(args.next_string(*position));
-                writer.write_all(s.as_bytes()).map_err(FormatError::IoError)
+                let value = args.next_string(*position);
+
+                let has_brace = os_str_as_bytes(value)
+                    .is_ok_and(|bytes| bytes.iter().any(|b| matches!(b, b'{' | b'}')));
+
+                let style = QuotingStyle::SHELL_ESCAPE.always_quote(has_brace);
+                let s = locale_aware_escape_name(value, style);
+
+                writer
+                    .write_all(s.as_encoded_bytes())
+                    .map_err(FormatError::IoError)
             }
             Self::SignedInt {
                 width,
@@ -474,6 +489,7 @@ impl Spec {
                 alignment,
                 precision,
                 position,
+                length: _,
             } => {
                 let (width, neg_width) = resolve_asterisk_width(*width, args).unwrap_or((0, false));
                 let precision = resolve_asterisk_precision(*precision, args)?;

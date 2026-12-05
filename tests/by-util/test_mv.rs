@@ -533,6 +533,70 @@ fn test_mv_file_to_broken_symlink_file() {
     assert!(!at.file_exists("file"));
 }
 
+#[rstest]
+#[case::no_clobber(&["-n"], true)]
+#[case::update_none(&["--update=none"], true)]
+#[case::update_none_fail(&["--update=none-fail"], false)]
+#[case::update_older(&["-u"], true)]
+#[case::interactive(&["-i"], false)]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_file_keeps_broken_symlink(#[case] args: &[&str], #[case] succeeds: bool) {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    // The link is created last, so it is not older than the file for -u
+    at.touch("file");
+    at.symlink_file("missing-target", "broken");
+
+    // Only -i reads the answer; the others may exit before stdin is written
+    let result = ucmd
+        .args(args)
+        .arg("file")
+        .arg("broken")
+        .pipe_in("n")
+        .ignore_stdin_write_error()
+        .run();
+    assert_eq!(result.succeeded(), succeeds);
+
+    assert!(at.is_symlink("broken"));
+    assert!(at.file_exists("file"));
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_update_dir_onto_newer_symlink_fails() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    // The link is created last, so it is not older than the directory for -u,
+    // but a directory still can't replace it
+    at.mkdir("dir");
+    at.mkdir("target");
+    at.symlink_file("missing-target", "target/dir");
+
+    ucmd.arg("-u").arg("dir").arg("target").fails();
+
+    assert!(at.is_symlink("target/dir"));
+    assert!(at.dir_exists("dir"));
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_file_backs_up_broken_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.touch("file");
+    at.symlink_file("missing-target", "broken");
+
+    ucmd.arg("-b")
+        .arg("file")
+        .arg("broken")
+        .succeeds()
+        .no_stderr();
+
+    assert!(at.is_symlink("broken~"));
+    assert!(at.file_exists("broken"));
+    assert!(!at.is_symlink("broken"));
+}
+
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_file_to_broken_symlink_directory() {
@@ -1297,6 +1361,28 @@ fn test_mv_arg_update_short_no_overwrite() {
     assert_eq!(at.read(new), new_content);
 }
 
+#[rstest]
+#[case::none(&["--update=none", "-u"])]
+#[case::none_fail(&["--update=none-fail", "-u"])]
+#[case::none_with_backup(&["--update=none", "-u", "-b"])]
+#[case::short_twice(&["--update=none", "-u", "-u"])]
+fn test_mv_arg_update_short_after_long(#[case] args: &[&str]) {
+    // the last of -u and --update decides
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("src", "src\n");
+    at.make_file("dest")
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+
+    ucmd.args(args)
+        .args(&["src", "dest"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("dest"), "src\n");
+    assert_eq!(at.file_exists("dest~"), args.contains(&"-b"));
+}
+
 #[test]
 fn test_mv_target_dir() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1515,7 +1601,7 @@ fn test_mv_verbose() {
         ));
 }
 
-#[uutests::wasi_ignore(PathCreateDirectoryNoModeParam)]
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))] // mkdir does not support -m on windows. Freebsd doesn't return a permission error either.
 #[cfg(feature = "mkdir")]
@@ -1766,7 +1852,6 @@ fn test_mv_seen_multiple_files_to_directory() {
     assert!(at.plus("c").join("g").exists());
 }
 
-#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 fn test_mv_dir_into_file_where_both_are_files() {
     let scene = TestScenario::new(util_name!());
@@ -1966,6 +2051,117 @@ mod inter_partition_copying {
             mode, 0o6755,
             "setuid/setgid must be kept when ownership was preserved, got {mode:o}"
         );
+    }
+
+    // Directories below the moved one keep their mode and their ACL (#15784).
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[test]
+    pub(crate) fn test_mv_inter_partition_keeps_subdir_mode_and_acl() {
+        use std::path::Path;
+        use std::process::Command;
+
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+
+        at.mkdir_all("site/private");
+        at.write("site/private/notes.txt", "internal only");
+        set_permissions(at.plus("site/private"), PermissionsExt::from_mode(0o700))
+            .expect("Unable to set the mode of site/private");
+        set_permissions(at.plus("site"), PermissionsExt::from_mode(0o700))
+            .expect("Unable to set the mode of site");
+
+        let get_acl = |path: &Path| {
+            Command::new("getfacl")
+                .args(["-c", "-n"])
+                .arg(path)
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| out.stdout)
+        };
+        // The ACL part is skipped when setfacl is missing or either filesystem has no ACLs.
+        let set_acl = |path: &Path| {
+            Command::new("setfacl")
+                .args(["-m", "u:65534:---"])
+                .arg(path)
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        let other_fs_tempdir =
+            TempDir::new_in("/dev/shm/").expect("Unable to create temp directory");
+        let dest = other_fs_tempdir.path().join("site");
+
+        let check_acl = set_acl(&at.plus("site/private")) && set_acl(other_fs_tempdir.path());
+        let acl_before = get_acl(&at.plus("site/private"));
+
+        scene
+            .ucmd()
+            .arg("site")
+            .arg(dest.to_str().unwrap())
+            .succeeds();
+
+        let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let mode = mode_of(&dest);
+        assert_eq!(mode, 0o700, "site should stay 0700, got {mode:o}");
+        let moved = dest.join("private");
+        let mode = mode_of(&moved);
+        assert_eq!(mode, 0o700, "site/private should stay 0700, got {mode:o}");
+        if check_acl {
+            assert_eq!(get_acl(&moved), acl_before, "site/private lost its ACL");
+        }
+    }
+
+    // The source mode is applied to a copied directory only after its contents,
+    // so when the copy fails the directories created so far must not be left
+    // with the umask-based mode, which would open a 0700 source to everyone.
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[test]
+    pub(crate) fn test_mv_inter_partition_failed_copy_keeps_dirs_private() {
+        use std::path::Path;
+
+        if rustix::process::geteuid().is_root() {
+            println!("test skipped: root can read the unreadable file");
+            return;
+        }
+
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+
+        at.mkdir_all("private/sub");
+        at.write("private/notes.txt", "secret");
+        at.write("private/sub/unreadable", "x");
+        set_permissions(
+            at.plus("private/sub/unreadable"),
+            PermissionsExt::from_mode(0o000),
+        )
+        .expect("Unable to make private/sub/unreadable unreadable");
+        set_permissions(at.plus("private/sub"), PermissionsExt::from_mode(0o700))
+            .expect("Unable to set the mode of private/sub");
+        set_permissions(at.plus("private"), PermissionsExt::from_mode(0o700))
+            .expect("Unable to set the mode of private");
+
+        let other_fs_tempdir =
+            TempDir::new_in("/dev/shm/").expect("Unable to create temp directory");
+        let dest = other_fs_tempdir.path().join("private");
+
+        scene
+            .ucmd()
+            .umask(0o022)
+            .arg("private")
+            .arg(dest.to_str().unwrap())
+            .fails();
+
+        let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        for dir in [dest.clone(), dest.join("sub")] {
+            let mode = mode_of(&dir);
+            assert_eq!(
+                mode,
+                0o700,
+                "{} should be 0700, got {mode:o}",
+                dir.display()
+            );
+        }
+        assert!(at.dir_exists("private/sub"), "the source must be kept");
     }
 
     // Ensure that the copying code used in an inter-partition move unlinks the destination symlink.
@@ -3051,28 +3247,103 @@ fn test_mv_no_prompt_unwriteable_file_with_no_tty() {
     assert!(at.file_exists("target_notty"));
 }
 
-/// Test mv silently succeeds when dest filesystem doesn't support xattrs (ENOTSUP)
+/// Moving a file with xattrs onto a file system without xattr support warns
+/// once for the file, however many attributes it has, and still succeeds, as
+/// GNU 9.12 does. A file without xattrs, or with only a POSIX ACL, moves
+/// without a word. Mounting ramfs needs root, so this skips without sudo.
+#[uutests::wasi_ignore(AclXattrPreservationFails)]
 #[test]
 #[cfg(target_os = "linux")]
-fn test_mv_xattr_enotsup_silent() {
-    use std::process::Command;
+fn test_mv_xattr_enotsup_warns_once() {
+    // spell-checker:ignore noxattr ramfs
+    use rustc_hash::FxHashMap;
+    use std::ffi::OsString;
+    use uucore::fsxattr::apply_xattrs;
+    use uutests::util::path;
+
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.write("src", "x");
 
-    if Command::new("setfattr")
-        .args(["-n", "user.t", "-v", "v", &at.plus_as_string("src")])
-        .status()
-        .is_ok_and(|s| s.success())
-    {
-        scene
-            .ucmd()
-            .arg(at.plus("src"))
-            .arg("/dev/shm/mv_test")
-            .succeeds()
-            .no_stderr();
-        std::fs::remove_file("/dev/shm/mv_test").ok();
+    let set_xattrs = |name: &str, attrs: &[(&str, &[u8])]| {
+        at.write(name, "content");
+        let attrs: FxHashMap<OsString, Vec<u8>> = attrs
+            .iter()
+            .map(|(attr, value)| (OsString::from(attr), value.to_vec()))
+            .collect();
+        apply_xattrs(at.plus(name), attrs)
+    };
+    if set_xattrs("one_attr", &[("user.test", b"v")]).is_err() {
+        println!("test skipped: the test directory does not accept xattrs");
+        return;
     }
+    at.write("acl_only", "content");
+    match std::process::Command::new("setfacl")
+        .args(["-m", "u:0:r"])
+        .arg(at.plus("acl_only"))
+        .status()
+    {
+        Ok(status) if status.success() => {}
+        Ok(_) => {
+            println!("test skipped: setfacl failed");
+            return;
+        }
+        Err(e) => {
+            println!("test skipped: setfacl failed with {e}");
+            return;
+        }
+    }
+    let three: &[(&str, &[u8])] = &[("user.one", b"1"), ("user.two", b"2"), ("user.three", b"3")];
+    set_xattrs("three_attrs", three).unwrap();
+    set_xattrs("same_fs", &[("user.test", b"v")]).unwrap();
+    at.write("no_attrs", "content");
+
+    at.mkdir("noxattr");
+    // sudo may not even be installed, as in the cross containers.
+    let mounted = std::process::Command::new("sudo")
+        .current_dir(at.as_string())
+        .env("PATH", path())
+        .args(["-E", "--non-interactive", "mount", "-t", "ramfs"])
+        .args(["-o", "mode=0777", "ramfs", "noxattr"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !mounted {
+        println!("test skipped: mounting ramfs requires root");
+        return;
+    }
+
+    let move_onto_ramfs = |name: &str| {
+        let dest = format!("noxattr/{name}");
+        let result = scene.ucmd().arg(name).arg(&dest).run();
+        let moved = !at.file_exists(name) && at.file_exists(&dest);
+        (name.to_owned(), result, moved)
+    };
+    let warned = [move_onto_ramfs("one_attr"), move_onto_ramfs("three_attrs")];
+    let silent = [move_onto_ramfs("no_attrs"), move_onto_ramfs("acl_only")];
+
+    // Unmount before the asserts so a failure does not leave it mounted.
+    scene
+        .cmd("sudo")
+        .env("PATH", path())
+        .args(&["-E", "--non-interactive", "umount", "noxattr"])
+        .succeeds();
+
+    for (name, result, moved) in warned {
+        assert!(moved, "{name} was not moved");
+        result.success().stderr_is(format!(
+            "mv: setting attributes for 'noxattr/{name}': Operation not supported\n"
+        ));
+    }
+    for (name, result, moved) in silent {
+        assert!(moved, "{name} was not moved");
+        result.success().no_stderr();
+    }
+
+    scene
+        .ucmd()
+        .arg("same_fs")
+        .arg("same_fs_moved")
+        .succeeds()
+        .no_stderr();
 }
 
 /// Cross-device mv of a directory must preserve the directory's own xattrs.
@@ -3656,6 +3927,45 @@ fn test_mv_exchange_file_and_dir() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_single_source_into_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("staging");
+    at.write("staging/manifest", "staged");
+    at.mkdir("release");
+    at.write("release/manifest", "current");
+    at.write("release/notes", "other");
+
+    ucmd.args(&["--exchange", "staging/manifest", "release/"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("staging/manifest"), "current");
+    assert_eq!(at.read("release/manifest"), "staged");
+    assert_eq!(at.read("release/notes"), "other");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_single_source_missing_directory_entry() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("manifest", "staged");
+    at.mkdir("release");
+    at.write("release/notes", "other");
+
+    ucmd.args(&["--exchange", "manifest", "release"])
+        .fails()
+        .code_is(1)
+        .stderr_contains("release/manifest");
+
+    assert_eq!(at.read("manifest"), "staged");
+    assert_eq!(at.read("release/notes"), "other");
+    assert!(!at.plus("release/manifest").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 #[cfg(not(wasi_runner))]
 fn test_mv_exchange_verbose() {
@@ -3672,6 +3982,172 @@ fn test_mv_exchange_verbose() {
 
     assert_eq!(at.read("first"), "2");
     assert_eq!(at.read("second"), "1");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_interactive() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a", "source");
+    at.write("b", "destination");
+
+    scene
+        .ucmd()
+        .args(&["--exchange", "-i", "a", "b"])
+        .pipe_in("n\n")
+        .fails_with_code(1)
+        .stderr_only("mv: overwrite 'b'? ");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+
+    scene
+        .ucmd()
+        .args(&["--exchange", "-i", "a", "b"])
+        .pipe_in("y\n")
+        .succeeds()
+        .stderr_only("mv: overwrite 'b'? ");
+    assert_eq!(at.read("a"), "destination");
+    assert_eq!(at.read("b"), "source");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case("-n")]
+#[case("--update=none")]
+fn test_mv_exchange_no_replace(#[case] flag: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "source");
+    at.write("b", "destination");
+
+    ucmd.args(&["--exchange", flag, "a", "b"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case(0, true)]
+#[case(120, false)]
+#[case(60, false)]
+fn test_mv_exchange_update(#[case] destination_seconds: u64, #[case] exchange: bool) {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    for (path, contents, seconds) in [
+        ("a", "source", 60),
+        ("b", "destination", destination_seconds),
+    ] {
+        let mut file = at.make_file(path);
+        file.write_all(contents.as_bytes()).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    ucmd.args(&["--exchange", "--update", "a", "b"])
+        .succeeds()
+        .no_output();
+    let (a, b) = if exchange {
+        ("destination", "source")
+    } else {
+        ("source", "destination")
+    };
+    assert_eq!(at.read("a"), a);
+    assert_eq!(at.read("b"), b);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case(&["-b"])]
+#[case(&["--backup=none"])]
+#[case(&["-S", ".bak"])]
+fn test_mv_exchange_rejects_backup(#[case] flags: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "source");
+    at.write("b", "destination");
+
+    ucmd.arg("--exchange")
+        .args(flags)
+        .args(&["a", "b"])
+        .fails_with_code(1)
+        .usage_error("cannot combine --backup with --exchange, -n, or --update=none-fail");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case(&["a"])]
+#[case(&["a", "b"])]
+fn test_mv_exchange_explicit_target_directory(#[case] sources: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    for name in ["a", "b"] {
+        at.write(name, "source");
+        at.write(format!("dir/{name}"), "destination");
+    }
+
+    ucmd.args(&["--exchange", "-t", "dir"])
+        .args(sources)
+        .succeeds()
+        .no_output();
+    for name in ["a", "b"] {
+        let expected = if sources.contains(&name) {
+            ("destination", "source")
+        } else {
+            ("source", "destination")
+        };
+        assert_eq!(at.read(name), expected.0);
+        assert_eq!(at.read(format!("dir/{name}")), expected.1);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_explicit_target_directory_interactive() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    for name in ["a", "b"] {
+        at.write(name, "source");
+        at.write(format!("dir/{name}"), "destination");
+    }
+
+    ucmd.args(&["--exchange", "-i", "-t", "dir", "a", "b"])
+        .pipe_in("n\ny\n")
+        .fails_with_code(1)
+        .stderr_only("mv: overwrite 'dir/a'? mv: overwrite 'dir/b'? ");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("dir/a"), "destination");
+    assert_eq!(at.read("b"), "destination");
+    assert_eq!(at.read("dir/b"), "source");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_no_target_directory_rejects_extra_operand() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "source");
+    at.write("b", "destination");
+    at.mkdir("dir");
+    at.write("dir/a", "third");
+    at.write("dir/b", "fourth");
+
+    ucmd.args(&["--exchange", "-T", "a", "b", "dir"])
+        .fails_with_code(1)
+        .usage_error("extra operand 'dir'");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+    assert_eq!(at.read("dir/a"), "third");
+    assert_eq!(at.read("dir/b"), "fourth");
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

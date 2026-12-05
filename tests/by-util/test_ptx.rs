@@ -237,6 +237,17 @@ fn test_format() {
         .stdout_only("\\xx {}{}{a}{}{}\n");
 }
 
+#[rstest]
+#[case::roff("--format=r", ".xx \"\" \"\" \"a\" \"\"\n")]
+#[case::tex("--format=te", "\\xx {}{}{a}{}{}\n")]
+fn test_format_abbreviation(#[case] arg: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-G", arg])
+        .pipe_in("a")
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn test_failed_write_is_reported() {
@@ -306,6 +317,7 @@ fn test_invalid_regexp(#[case] option: &str, #[case] pattern: &str) {
     new_ucmd!()
         .args(&[option, pattern])
         .pipe_in("ab\n")
+        .ignore_stdin_write_error()
         .fails_with_code(1)
         .no_stdout()
         .stderr_is(format!(
@@ -464,7 +476,21 @@ fn test_missing_file_error_contains_filename() {
     new_ucmd!()
         .arg("zxc")
         .fails()
-        .stderr_is("ptx: 'zxc': No such file or directory\n");
+        .stderr_is("ptx: zxc: No such file or directory\n");
+}
+
+#[test]
+fn test_file_errors_quote_names_only_when_needed() {
+    // File names are quoted only when they need it, so plain names stay bare.
+    new_ucmd!()
+        .arg("a b")
+        .fails()
+        .stderr_is("ptx: 'a b': No such file or directory\n");
+    new_ucmd!()
+        .args(&["-G", "-", "missing/out"])
+        .pipe_in("hello\n")
+        .fails()
+        .stderr_is("ptx: missing/out: No such file or directory\n");
 }
 
 #[test]

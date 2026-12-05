@@ -6,12 +6,12 @@
 use clap::{Arg, ArgAction, Command};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write, stdin, stdout};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write, stdout};
 use std::num::{IntErrorKind, ParseIntError};
 use std::path::Path;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UResult, USimpleError, set_exit_code};
-use uucore::{format_usage, show_error, translate, translate_text};
+use uucore::error::{FromIo, UResult, USimpleError};
+use uucore::{format_usage, show, translate};
 
 mod helper;
 
@@ -77,6 +77,7 @@ impl Stats {
 // 2. Number only nonempty lines
 // 3. Don't number any lines at all
 // 4. Number all lines that match a basic regular expression.
+#[derive(Debug)]
 enum NumberingStyle {
     All,
     NonEmpty,
@@ -173,11 +174,15 @@ enum SectionDelimiter {
 
 impl SectionDelimiter {
     /// A valid section delimiter contains the pattern one to three times,
-    /// and nothing else.
+    /// and nothing else. With an empty pattern, an empty line is a header.
     fn parse(bytes: &[u8], pattern: &OsStr) -> Option<Self> {
         let pattern = pattern.as_encoded_bytes();
 
-        if bytes.is_empty() || pattern.is_empty() || !bytes.len().is_multiple_of(pattern.len()) {
+        if pattern.is_empty() {
+            return bytes.is_empty().then_some(Self::Header);
+        }
+
+        if bytes.is_empty() || !bytes.len().is_multiple_of(pattern.len()) {
             return None;
         }
 
@@ -266,33 +271,57 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     for file in &files {
         if file == "-" {
-            let mut buffer = BufReader::new(stdin());
-            nl(&mut buffer, &mut stats, &settings)?;
+            // std::io::Stdin treats a write-only descriptor as EOF.
+            #[cfg(any(unix, target_os = "wasi"))]
+            let input = uucore::io::StdinRaw::new();
+            #[cfg(not(any(unix, target_os = "wasi")))]
+            let input = io::stdin().lock();
+            nl(input, file, &mut stats, &settings)?;
         } else {
-            let path = Path::new(file);
-
-            if path.is_dir() {
-                show_error!(
-                    "{}",
-                    translate_text!("nl-error-is-directory", "path" => path.maybe_quote())
-                );
-                set_exit_code(1);
-            } else {
-                match File::open(path) {
-                    Ok(reader) => {
-                        let mut buffer = BufReader::new(reader);
-                        nl(&mut buffer, &mut stats, &settings)?;
-                    }
-                    Err(e) => {
-                        show_error!("{}", e.map_err_context(|| file.maybe_quote().to_string()));
-                        set_exit_code(1);
-                    }
-                }
+            match open_input(Path::new(file)) {
+                Ok(input) => nl(input, file, &mut stats, &settings)?,
+                Err(err) => show!(err.map_err_context(|| file.maybe_quote().to_string())),
             }
         }
     }
 
     Ok(())
+}
+
+fn open_input(name: &Path) -> io::Result<File> {
+    let file = File::open(name);
+    #[cfg(windows)]
+    if let Err(e) = &file
+        && e.kind() == io::ErrorKind::PermissionDenied
+        && name.is_dir()
+    {
+        return Err(io::Error::other(translate!("error-is-a-directory-text")));
+    }
+    // Linux, Apple platforms and OpenBSD report EISDIR on the normal read path.
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "openbsd"
+    )))]
+    if let Ok(mut dir) = file.as_ref()
+        && dir.metadata().is_ok_and(|m| m.is_dir())
+    {
+        // A filesystem may allow reading directory entries. Discard them, but
+        // preserve a read failure such as EIO.
+        use io::ErrorKind;
+        match dir.read_exact(&mut [0]) {
+            Ok(()) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::IsADirectory | ErrorKind::UnexpectedEof) => {}
+            // WASI Preview 1 reports EBADF for an opened directory.
+            #[cfg(all(target_os = "wasi", target_env = "p1"))]
+            Err(e) if e.raw_os_error() == Some(uucore::libc::EBADF) => {}
+            Err(e) => return Err(e),
+        }
+        return Err(io::Error::other(translate!("error-is-a-directory-text")));
+    }
+    file
 }
 
 pub fn uu_app() -> Command {
@@ -322,6 +351,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::BODY_NUMBERING)
                 .short('b')
                 .long(options::BODY_NUMBERING)
+                .allow_hyphen_values(true)
                 .help(translate!("nl-help-body-numbering"))
                 .value_name("STYLE"),
         )
@@ -329,6 +359,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::SECTION_DELIMITER)
                 .short('d')
                 .long(options::SECTION_DELIMITER)
+                .allow_hyphen_values(true)
                 .help(translate!("nl-help-section-delimiter"))
                 .value_parser(clap::value_parser!(OsString))
                 .value_name("CC"),
@@ -337,6 +368,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::FOOTER_NUMBERING)
                 .short('f')
                 .long(options::FOOTER_NUMBERING)
+                .allow_hyphen_values(true)
                 .help(translate!("nl-help-footer-numbering"))
                 .value_name("STYLE"),
         )
@@ -344,6 +376,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::HEADER_NUMBERING)
                 .short('h')
                 .long(options::HEADER_NUMBERING)
+                .allow_hyphen_values(true)
                 .help(translate!("nl-help-header-numbering"))
                 .value_name("STYLE"),
         )
@@ -353,13 +386,14 @@ pub fn uu_app() -> Command {
                 .long(options::LINE_INCREMENT)
                 .help(translate!("nl-help-line-increment"))
                 .value_name("NUMBER")
-                .allow_negative_numbers(true)
+                .allow_hyphen_values(true)
                 .value_parser(clap::value_parser!(i64)),
         )
         .arg(
             Arg::new(options::JOIN_BLANK_LINES)
                 .short('l')
                 .long(options::JOIN_BLANK_LINES)
+                .allow_hyphen_values(true)
                 .help(translate!("nl-help-join-blank-lines"))
                 .value_name("NUMBER")
                 .value_parser(parse_join_blank_lines),
@@ -368,6 +402,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::NUMBER_FORMAT)
                 .short('n')
                 .long(options::NUMBER_FORMAT)
+                .allow_hyphen_values(true)
                 .help(translate!("nl-help-number-format"))
                 .value_name("FORMAT")
                 .value_parser(["ln", "rn", "rz"]),
@@ -383,6 +418,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::NUMBER_SEPARATOR)
                 .short('s')
                 .long(options::NUMBER_SEPARATOR)
+                .allow_hyphen_values(true)
                 .help(translate!("nl-help-number-separator"))
                 .value_parser(clap::value_parser!(OsString))
                 .value_name("STRING"),
@@ -393,13 +429,14 @@ pub fn uu_app() -> Command {
                 .long(options::STARTING_LINE_NUMBER)
                 .help(translate!("nl-help-starting-line-number"))
                 .value_name("NUMBER")
-                .allow_negative_numbers(true)
+                .allow_hyphen_values(true)
                 .value_parser(clap::value_parser!(i64)),
         )
         .arg(
             Arg::new(options::NUMBER_WIDTH)
                 .short('w')
                 .long(options::NUMBER_WIDTH)
+                .allow_hyphen_values(true)
                 .help(translate!("nl-help-number-width"))
                 .value_name("NUMBER")
                 .value_parser(clap::value_parser!(u64).range(1..=(i32::MAX as u64))),
@@ -413,12 +450,13 @@ fn write_line(writer: &mut impl Write, line: &[u8]) -> io::Result<()> {
 }
 
 /// `nl` implements the main functionality for an individual buffer.
-fn nl<T: Read>(reader: &mut BufReader<T>, stats: &mut Stats, settings: &Settings) -> UResult<()> {
+fn nl(input: impl Read, name: &OsStr, stats: &mut Stats, settings: &Settings) -> UResult<()> {
+    let mut reader = BufReader::new(input);
     let mut writer = BufWriter::new(stdout());
     let mut line = Vec::new();
     // Written before every unnumbered line. Capped to avoid OOM on 32-bit targets
     // when -w i32::MAX is passed (allocating 2 GiB would panic).
-    let blank_width = settings.number_width + 1;
+    let blank_width = settings.number_width + settings.number_separator.as_encoded_bytes().len();
     let space_buf = vec![b' '; blank_width.min(4096)];
 
     loop {
@@ -428,22 +466,12 @@ fn nl<T: Read>(reader: &mut BufReader<T>, stats: &mut Stats, settings: &Settings
             Ok(0) => break,
             Ok(bytes_read) => bytes_read,
             Err(err) => {
-                show_error!(
-                    "{}",
-                    err.map_err_context(|| translate!("nl-error-could-not-read-line"))
-                );
-                set_exit_code(1);
+                show!(err.map_err_context(|| name.maybe_quote().to_string()));
                 break;
             }
         };
 
         let _ = line.pop_if(|byte| *byte == b'\n');
-
-        if line.is_empty() {
-            stats.consecutive_empty_lines += 1;
-        } else {
-            stats.consecutive_empty_lines = 0;
-        }
 
         if let Some(section) = SectionDelimiter::parse(&line, &settings.section_delimiter) {
             stats.section = section;
@@ -457,6 +485,15 @@ fn nl<T: Read>(reader: &mut BufReader<T>, stats: &mut Stats, settings: &Settings
                 SectionDelimiter::Body => &settings.body_numbering,
                 SectionDelimiter::Footer => &settings.footer_numbering,
             };
+
+            if let NumberingStyle::All = current_numbering_style {
+                if line.is_empty() {
+                    stats.consecutive_empty_lines += 1;
+                } else {
+                    stats.consecutive_empty_lines = 0;
+                }
+            }
+
             let is_line_numbered = match current_numbering_style {
                 // consider $join_blank_lines consecutive empty lines to be one logical line
                 // for numbering, and only number the last one

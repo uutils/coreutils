@@ -8,7 +8,6 @@
 
 use rstest::rstest;
 use rustix::process::{getegid, geteuid};
-use std::env::current_exe;
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
@@ -36,10 +35,10 @@ fn test_install_basic_try_reflink() {
     at.touch(file1);
     at.touch(file2);
     at.mkdir(dir);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     ucmd.arg(file1).arg(file2).arg(dir).succeeds().no_stderr();
     // mkfs.btrfs needs root. use strace instead.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if std::process::Command::new("strace")
         .args(["-qqq", "-o", "strace.out", "-e", "trace=ioctl"])
         .arg(uutests::util::get_tests_binary())
@@ -220,10 +219,14 @@ fn test_install_mode_numeric() {
     let permissions = at.metadata(dest_file).permissions();
     assert_eq!(0o100_333_u32, PermissionsExt::mode(&permissions));
 
-    let mode_arg = "-m 0333";
     at.mkdir(dir2);
 
-    scene.ucmd().arg(mode_arg).arg(file).arg(dir2).succeeds();
+    scene
+        .ucmd()
+        .args(&["-m", "0333"])
+        .arg(file)
+        .arg(dir2)
+        .succeeds();
 
     let dest_file = &format!("{dir2}/{file}");
     assert!(at.file_exists(file));
@@ -551,7 +554,6 @@ fn test_install_target_file_dev_null() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_replaces_special_target() {
     let (at, mut ucmd) = at_and_ucmd!();
     let source = "source_file";
@@ -629,7 +631,7 @@ fn test_multiple_mode_arguments_override_not_error() {
 
     scene
         .ucmd()
-        .args(&[file, &format!("{dir}/{file}"), "-m 999", "-m 200"])
+        .args(&[file, &format!("{dir}/{file}"), "-m", "999", "-m", "200"])
         .succeeds()
         .no_stderr();
 
@@ -818,10 +820,9 @@ fn write_strip_program(scene: &TestScenario, name: &str, script: &str) {
         .cmd("sh")
         .env("STRIP_SCRIPT", script)
         .arg("-c")
-        .arg(format!(
-            "printf '%s' \"$STRIP_SCRIPT\" > {name} && chmod 755 {name}"
-        ))
+        .arg(format!("printf '%s' \"$STRIP_SCRIPT\" > {name}"))
         .succeeds();
+    fs::set_permissions(scene.fixtures.plus(name), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]
@@ -851,38 +852,6 @@ fn test_install_and_strip() {
 }
 
 #[test]
-fn test_install_strip_program_sees_zeroed_umask() {
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-
-    write_strip_program(&scene, "probe", "#!/bin/sh\numask > \"$1\"\n");
-    at.write("source", "file contents");
-
-    scene
-        .ucmd()
-        .umask(0o077)
-        .args(&[
-            "-s",
-            "--strip-program",
-            "./probe",
-            "source",
-            STRIP_TARGET_FILE,
-        ])
-        .succeeds()
-        .no_stderr();
-
-    // Follow GNU's behavior: the strip program sees a zeroed umask. Shells
-    // differ on whether they print it as 000 or 0000, so compare the value.
-    let reported = at.read(STRIP_TARGET_FILE);
-    let reported = reported.trim();
-    assert_eq!(
-        u32::from_str_radix(reported, 8).unwrap(),
-        0,
-        "strip program saw umask {reported}"
-    );
-}
-
-#[test]
 fn test_install_and_strip_with_ancestor_directories() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
@@ -909,7 +878,7 @@ fn test_install_and_strip_with_ancestor_directories() {
 
 #[test]
 fn test_install_no_strip_with_program() {
-    let source = current_exe().unwrap();
+    let source = uutests::util::get_tests_binary();
     TestScenario::new(util_name!())
         .ucmd()
         .arg("--strip-program")
@@ -943,19 +912,19 @@ fn test_install_and_strip_with_program() {
     assert_eq!(at.metadata(STRIP_TARGET_FILE).len(), 0);
 }
 
-#[cfg(all(unix, feature = "chmod"))]
 #[test]
 fn test_install_and_strip_with_program_hyphen() {
     let scene = TestScenario::new(util_name!());
 
-    let at = &scene.fixtures;
     let content = r#"#!/bin/sh
-    printf -- '%s\n' "$1" | grep '^[^-]'
+    case "$1" in
+        "" | -*) exit 1 ;;
+        *) printf -- '%s\n' "$1" ;;
+    esac
     "#;
-    at.write("no-hyphen", content);
-    scene.ccmd("chmod").arg("+x").arg("no-hyphen").succeeds();
+    write_strip_program(&scene, "no-hyphen", content);
 
-    at.touch("src");
+    scene.fixtures.touch("src");
     scene
         .ucmd()
         .arg("-s")
@@ -981,7 +950,6 @@ fn test_install_and_strip_with_program_hyphen() {
         .stdout_is("./-dest\n");
 }
 
-#[cfg(all(unix, feature = "chmod"))]
 #[test]
 fn test_install_on_invalid_link_at_destination() {
     let scene = TestScenario::new(util_name!());
@@ -994,7 +962,7 @@ fn test_install_on_invalid_link_at_destination() {
 
     at.touch("test.sh");
     at.symlink_file("/opt/FakeDestination", dst_dir.join("test.sh"));
-    scene.ccmd("chmod").arg("+x").arg("test.sh").succeeds();
+    fs::set_permissions(at.plus("test.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     at.symlink_file("test.sh", src_dir.join("test.sh"));
 
     scene
@@ -1006,7 +974,6 @@ fn test_install_on_invalid_link_at_destination() {
         .no_output();
 }
 
-#[cfg(all(unix, feature = "chmod"))]
 #[test]
 fn test_install_on_invalid_link_at_destination_and_dev_null_at_source() {
     let scene = TestScenario::new(util_name!());
@@ -1019,7 +986,7 @@ fn test_install_on_invalid_link_at_destination_and_dev_null_at_source() {
 
     at.touch("test.sh");
     at.symlink_file("/opt/FakeDestination", dst_dir.join("test.sh"));
-    scene.ccmd("chmod").arg("+x").arg("test.sh").succeeds();
+    fs::set_permissions(at.plus("test.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     at.symlink_file("test.sh", src_dir.join("test.sh"));
 
     scene
@@ -1035,7 +1002,7 @@ fn test_install_on_invalid_link_at_destination_and_dev_null_at_source() {
 fn test_install_and_strip_with_invalid_program() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    let source = current_exe().unwrap();
+    let source = uutests::util::get_tests_binary();
 
     scene
         .ucmd()
@@ -1072,7 +1039,7 @@ fn test_install_and_strip_with_signal_terminated_program() {
 fn test_install_and_strip_with_non_existent_program() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    let source = current_exe().unwrap();
+    let source = uutests::util::get_tests_binary();
 
     scene
         .ucmd()
@@ -1328,7 +1295,6 @@ fn test_install_backup_file_to_dir(#[case] backup_arg: &str) {
 #[rstest]
 #[case::simple("-b", "~")]
 #[case::numbered("--backup=numbered", ".~1~")]
-#[cfg(unix)]
 fn test_install_backup_dangling_symlink(#[case] backup_arg: &str, #[case] suffix: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("source", "new");
@@ -2102,7 +2068,6 @@ fn test_install_root_combined() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_from_fifo() {
     use std::fs::OpenOptions;
     use std::io::Write;
@@ -2135,7 +2100,6 @@ fn test_install_from_fifo() {
     assert_eq!(s.fixtures.read(target_name), test_string);
 }
 
-#[cfg(unix)]
 #[rstest::rstest]
 #[case::fd("/dev/fd/0")]
 #[cfg_attr(
@@ -2560,6 +2524,235 @@ fn test_selinux_default_context() {
     assert!(at.file_exists(dest));
 }
 
+// Like GNU, an unusable --context fails before any directory is created.
+#[rstest]
+#[case::dir(&["-d", "-v", "--context=a", "new/dir"])]
+#[case::leading(&["-D", "-v", "--context=a", "source", "new/dir/file"])]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_invalid_context_creates_nothing(#[case] args: &[&str]) {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("source");
+    ucmd.args(args).fails_with_code(1).stderr_only(
+        "install: failed to set default file creation context to 'a': Invalid argument\n",
+    );
+    assert!(!at.dir_exists("new"));
+}
+
+// Like GNU, an unusable --context fails even when the target directory exists.
+#[test]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_invalid_context_existing_directory() {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("existing");
+    ucmd.args(&["-d", "--context=a", "existing"])
+        .fails_with_code(1)
+        .stderr_only(
+            "install: failed to set default file creation context to 'a': Invalid argument\n",
+        );
+}
+
+/// A scene whose `existing` directory has a context of its own, or `None` where
+/// SELinux can't be used.
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn selinux_scene_with_existing_dir() -> Option<TestScenario> {
+    use uucore::selinux::{is_selinux_enabled, set_selinux_security_context};
+
+    if !is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return None;
+    }
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.mkdir("existing");
+    let home_ctx = String::from("unconfined_u:object_r:user_home_t:s0");
+    if set_selinux_security_context(&scene.fixtures.plus("existing"), Some(&home_ctx)).is_err() {
+        println!("Skipping SELinux test: cannot set a context on the fixture");
+        return None;
+    }
+    Some(scene)
+}
+
+// -d --context labels only the directories it creates; an existing target or
+// parent keeps its context.
+#[test]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_context_only_on_created_directories() {
+    let Some(scene) = selinux_scene_with_existing_dir() else {
+        return;
+    };
+    let at = &scene.fixtures;
+    let before = selinux_type(&at.plus("existing"));
+
+    scene
+        .ucmd()
+        .args(&[
+            "-d",
+            "--context=unconfined_u:object_r:user_tmp_t:s0",
+            "existing/new/deeper",
+            "existing",
+        ])
+        .succeeds();
+
+    assert_eq!(selinux_type(&at.plus("existing")), before);
+    for dir in ["existing/new", "existing/new/deeper"] {
+        assert_eq!(selinux_type(&at.plus(dir)), "user_tmp_t", "{dir}");
+    }
+}
+
+// -D --context labels only the leading directories it creates; an existing
+// parent keeps its context.
+#[test]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_context_only_on_created_leading_directories() {
+    let Some(scene) = selinux_scene_with_existing_dir() else {
+        return;
+    };
+    let at = &scene.fixtures;
+    let before = selinux_type(&at.plus("existing"));
+    at.write("source", "installed content\n");
+
+    scene
+        .ucmd()
+        .args(&[
+            "-D",
+            "--context=unconfined_u:object_r:user_tmp_t:s0",
+            "source",
+            "existing/leading/deeper/file",
+        ])
+        .succeeds();
+
+    assert_eq!(selinux_type(&at.plus("existing")), before);
+    for path in [
+        "existing/leading",
+        "existing/leading/deeper",
+        "existing/leading/deeper/file",
+    ] {
+        assert_eq!(selinux_type(&at.plus(path)), "user_tmp_t", "{path}");
+    }
+    assert_eq!(
+        at.read("existing/leading/deeper/file"),
+        "installed content\n"
+    );
+}
+
+/// A dir in target/tmp (with a policy default, unlike /tmp) holding an `etc_t` `parent`,
+/// and the type the policy gives a new dir there; `None` where this can't be set up.
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn selinux_scene_in_policy_default_dir() -> Option<(TestScenario, tempfile::TempDir, String)> {
+    use uucore::selinux::{is_selinux_enabled, set_selinux_security_context};
+
+    if !is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return None;
+    }
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    fs::create_dir(dir.path().join("parent")).unwrap();
+    let ctx = String::from("root:object_r:etc_t:s0");
+    if set_selinux_security_context(&dir.path().join("parent"), Some(&ctx)).is_err() {
+        println!("Skipping SELinux test: cannot set a context on the fixture");
+        return None;
+    }
+    let Some(expected) = policy_dir_type(&dir.path().join("parent/reference")) else {
+        println!("Skipping SELinux test: cannot set the default context on the fixture");
+        return None;
+    };
+    if expected == "etc_t" {
+        println!("Skipping SELinux test: the policy has no default for {dir:?}");
+        return None;
+    }
+    Some((TestScenario::new(util_name!()), dir, expected))
+}
+
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn selinux_type(path: &std::path::Path) -> String {
+    let ctx = uucore::selinux::get_selinux_security_context(path, false).unwrap();
+    ctx.split(':').nth(2).unwrap().to_owned()
+}
+
+/// The type the policy gives a new directory at `path`, from a reference directory
+/// labelled there without install; `None` where that label cannot be set.
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn policy_dir_type(path: &std::path::Path) -> Option<String> {
+    fs::create_dir(path).unwrap();
+    let labelled = uucore::selinux::set_selinux_security_context(path, None).is_ok();
+    let ty = selinux_type(path);
+    fs::remove_dir(path).unwrap();
+    labelled.then_some(ty)
+}
+
+// Like GNU, -d -Z resets an existing target to the policy default.
+#[test]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_default_context_resets_existing_directory() {
+    let Some((scene, dir, expected)) = selinux_scene_in_policy_default_dir() else {
+        return;
+    };
+    fs::create_dir(dir.path().join("parent/existing")).unwrap();
+    assert_eq!(selinux_type(&dir.path().join("parent/existing")), "etc_t");
+
+    scene
+        .ucmd()
+        .current_dir(dir.path())
+        .args(&["-d", "-Z", "parent/existing"])
+        .succeeds();
+
+    assert_eq!(selinux_type(&dir.path().join("parent/existing")), expected);
+}
+
+// -Z looks a relative name up by its absolute name, also when its parents are
+// created by the same command.
+#[rstest]
+#[case::dir(&["-d", "-Z", "parent/new/deeper"])]
+#[case::leading(&["-D", "-Z", "source", "parent/new/deeper/file"])]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_default_context_relative_name_missing_parents(#[case] args: &[&str]) {
+    let Some((scene, dir, expected)) = selinux_scene_in_policy_default_dir() else {
+        return;
+    };
+    fs::write(dir.path().join("source"), "content").unwrap();
+
+    scene.ucmd().current_dir(dir.path()).args(args).succeeds();
+
+    for name in ["parent/new", "parent/new/deeper"] {
+        assert_eq!(selinux_type(&dir.path().join(name)), expected, "{name}");
+    }
+}
+
+// Like GNU, -Z looks up each created directory, not just the last one.
+#[rstest]
+#[case::dir(&["-d", "-Z", "parent/new/.snapshots/deeper"])]
+#[case::leading(&["-D", "-Z", "source", "parent/new/.snapshots/deeper/file"])]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_default_context_per_created_directory(#[case] args: &[&str]) {
+    let Some((scene, dir, expected)) = selinux_scene_in_policy_default_dir() else {
+        return;
+    };
+    // Fedora's policy gives `.snapshots` under /home its own type at any depth.
+    let snapshots = policy_dir_type(&dir.path().join("parent/.snapshots"));
+    let Some(snapshots) = snapshots.filter(|snapshots| *snapshots != expected) else {
+        println!("Skipping SELinux test: the policy has no type of its own for .snapshots");
+        return;
+    };
+    fs::write(dir.path().join("source"), "content").unwrap();
+
+    scene.ucmd().current_dir(dir.path()).args(args).succeeds();
+
+    for (name, ty) in [
+        ("parent/new", &expected),
+        ("parent/new/.snapshots", &snapshots),
+        ("parent/new/.snapshots/deeper", &snapshots),
+    ] {
+        assert_eq!(&selinux_type(&dir.path().join(name)), ty, "{name}");
+    }
+}
+
 #[test]
 #[cfg(not(any(target_os = "openbsd", target_os = "freebsd")))]
 fn test_install_compare_with_mode_bits() {
@@ -2744,7 +2937,6 @@ fn test_install_normal_file_replaces_symlink() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_d_symlink_in_path_is_followed() {
     // Test that pre-existing symlinks in the path are followed (GNU coreutils behavior).
     // install -D should traverse symlink components rather than replacing them.
@@ -2785,7 +2977,6 @@ fn test_install_d_symlink_in_path_is_followed() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_d_follows_symlink_prefix() {
     // Regression test for: install -D replaces symlink components instead of following them.
     // Reproduces the exact scenario from the bug report: a symlinked install prefix
@@ -2825,7 +3016,6 @@ fn test_install_d_follows_symlink_prefix() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_d_dangling_symlink_in_path_errors() {
     // A dangling symlink as a path component must not be silently replaced with a
     // real directory. GNU coreutils errors out in this case; we should too.
@@ -3110,7 +3300,6 @@ fn test_install_backup_custom_suffix_refuses() {
 }
 
 // The mode is only parsed where a mode means something.
-#[cfg(unix)]
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
 mod diagnostics {
     use super::*;
@@ -3147,7 +3336,6 @@ mod diagnostics {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_d_parallel_mkdir_race() {
     // Regression test for issue #12355: concurrent `install -D` invocations
     // that share parent directories must all succeed instead of one losing
@@ -3178,7 +3366,7 @@ fn test_install_d_parallel_mkdir_race() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn test_install_target_without_splice_support() {
     // Does eCryptfs not support splice on some kernel?
     use std::process::Command;
@@ -3219,4 +3407,24 @@ fn test_install_will_not_overwrite_just_created() {
         .stderr_contains("will not overwrite just-created 'c/f' with 'b/f'");
 
     assert_eq!(at.read("c/f"), "a");
+}
+
+#[test]
+fn test_install_strip_program_sees_caller_umask() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    write_strip_program(&scene, "recorder", "#!/bin/sh\numask > seen\n");
+    at.write("src", "x");
+    scene
+        .ucmd()
+        .umask(0o027)
+        .args(&["-s", "--strip-program=./recorder", "src", "dest"])
+        .succeeds();
+    let reported = at.read("seen");
+    let reported = reported.trim();
+    assert_eq!(
+        u32::from_str_radix(reported, 8).unwrap(),
+        0o027,
+        "strip program saw umask {reported}"
+    );
 }

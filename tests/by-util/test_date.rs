@@ -3,9 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore AEDT AEST EEST NZDT NZST Kolkata Iseconds févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros Wednes Ihours uppercases xffx
-
-use std::cmp::Ordering;
+// spell-checker:ignore AEDT AEST EEST CET EET NZDT NZST Kolkata Iseconds Shanghai Taipei Dublin Havana févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros Wednes Ihours uppercases xffx
 
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
@@ -174,6 +172,14 @@ fn test_date_accepts_gnu_timezone_abbreviations() {
         ("2024-01-15 12:00 KST", "03:00\n"),
         ("2024-01-15 12:00 EST", "17:00\n"),
         ("2024-01-15 12:00 IST", "06:30\n"),
+        // A standard-time abbreviation keeps its offset in summer too.
+        ("2020-06-01 12:00 WET", "12:00\n"),
+        ("2020-06-01 12:00 WEST", "11:00\n"),
+        ("2020-01-01 12:00 WEST", "11:00\n"),
+        ("2020-06-01 12:00 CET", "11:00\n"),
+        ("2020-06-01 12:00 MET", "11:00\n"),
+        ("2020-06-01 12:00 EET", "10:00\n"),
+        ("2020-01-01 12:00 CET", "11:00\n"),
     ] {
         new_ucmd!()
             .env("LC_ALL", "C")
@@ -182,6 +188,34 @@ fn test_date_accepts_gnu_timezone_abbreviations() {
             .succeeds()
             .stdout_is(expected);
     }
+}
+
+/// A zone abbreviation names several zones: `CST` is US Central, China and
+/// Cuba, `IST` is India, Israel and Ireland. GNU reads a trailing one as the
+/// current zone whenever the current zone goes by it, and only otherwise from
+/// its own table.
+#[rstest]
+// The current zone goes by the abbreviation, so it wins.
+#[case::shanghai_cst("Asia/Shanghai", "2024-06-01 12:00:00 CST", "1717214400\n")]
+#[case::taipei_cst("Asia/Taipei", "2024-06-01 12:00:00 CST", "1717214400\n")]
+#[case::dublin_ist("Europe/Dublin", "2024-06-01 05:00:00 IST", "1717214400\n")]
+#[case::havana_cdt("America/Havana", "2024-06-01 08:00:00 CDT", "1717243200\n")]
+// It does not, so the table decides: CST is US Central (UTC-6), IST is India
+// (UTC+5:30).
+#[case::utc_cst("UTC0", "2024-06-01 12:00:00 CST", "1717264800\n")]
+#[case::dublin_cst("Europe/Dublin", "2024-06-01 12:00:00 CST", "1717264800\n")]
+#[case::utc_ist("UTC0", "2024-01-15 12:00:00 IST", "1705300200\n")]
+fn test_date_trailing_abbreviation_resolved_against_current_zone(
+    #[case] tz: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .env("TZ", tz)
+        .args(&["-d", input, "+%s"])
+        .succeeds()
+        .stdout_is(expected);
 }
 
 #[test]
@@ -557,6 +591,9 @@ fn test_date_relative_plus_after_today() {
         ("2024-06-15 12:00:00 +1 hour today", "2024-06-15 12:00:00\n"),
         ("2024-06-15 12:00:00 +1 day", "2024-06-16 11:00:00\n"),
         ("2024-06-15 12:00:00 +2 minutes", "2024-06-15 10:01:00\n"),
+        ("2025-01-15 12:00:00 EST +7 days", "2025-01-22 17:00:00\n"),
+        ("2025-01-15 12:00:00 CET +2 hours", "2025-01-15 13:00:00\n"),
+        ("2025-01-15 12:00:00 +7 days", "2025-01-16 05:00:00\n"),
     ] {
         new_ucmd!()
             .env("LANG", "C")
@@ -1121,7 +1158,7 @@ fn test_negative_offset() {
                 let date = out.trim().parse::<Timestamp>().unwrap();
                 // Is the resulting date roughly what is expected?
                 let expected_date = Timestamp::now() - offset;
-                (date - expected_date).abs().compare(10.minutes()).unwrap() == Ordering::Less
+                (date - expected_date).abs() < jiff::SignedDuration::from_secs(10 * 60)
             });
     }
 }
@@ -1133,7 +1170,7 @@ fn test_relative_weekdays() {
         for direction in ["last", "this", "next"] {
             // `date` reads the clock itself; run it again if UTC midnight passed meanwhile
             for _ in 0..2 {
-                let today = Timestamp::now().to_zoned(TimeZone::UTC).date();
+                let today = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
                 let weekday = today
                     .checked_add(offset.days())
                     .unwrap()
@@ -1145,7 +1182,7 @@ fn test_relative_weekdays() {
                     .arg("--rfc-3339=seconds")
                     .arg("--utc")
                     .succeeds();
-                if Timestamp::now().to_zoned(TimeZone::UTC).date() != today {
+                if Timestamp::now().to_zoned_datetime(TimeZone::UTC).date() != today {
                     continue;
                 }
                 let expected = match (direction, offset) {
@@ -1154,7 +1191,10 @@ fn test_relative_weekdays() {
                     ("next", 0) => today.checked_add(7.days()).unwrap(),
                     _ => today.checked_add(offset.days()).unwrap(),
                 };
-                let expected_ts = expected.to_zoned(TimeZone::UTC).unwrap().timestamp();
+                let expected_ts = expected
+                    .to_zoned_datetime(TimeZone::UTC)
+                    .unwrap()
+                    .timestamp();
                 let got = result.stdout_str().trim().parse::<Timestamp>().unwrap();
                 assert_eq!(got, expected_ts);
                 break;
@@ -1515,7 +1555,7 @@ fn test_date_numeric_d_basic_utc() {
     // Verify GNU-compatible pure-digit parsing for -d STRING under UTC
     // 0/00 -> today at 00:00; 7/07 -> today at 07:00; 0700 -> today at 07:00
     for (input, hour, minute) in [("0", 0, 0), ("7", 7, 0), ("0700", 7, 0)] {
-        let before = Timestamp::now().to_zoned(TimeZone::UTC).date();
+        let before = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
         let out = new_ucmd!()
             .env("TZ", "UTC0")
             .arg("-d")
@@ -1523,7 +1563,7 @@ fn test_date_numeric_d_basic_utc() {
             .arg("+%F %T %Z")
             .succeeds();
 
-        let after = Timestamp::now().to_zoned(TimeZone::UTC).date();
+        let after = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
         let expected = |day: jiff::civil::Date| {
             format!(
                 "{:04}-{:02}-{:02} {hour:02}:{minute:02}:00 UTC\n",
@@ -1968,7 +2008,7 @@ fn test_date_military_timezone_with_offset_and_date() {
     ];
 
     for (input, day_delta) in test_cases {
-        let before = Timestamp::now().to_zoned(TimeZone::UTC).date();
+        let before = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
         let out = new_ucmd!()
             .env("TZ", "UTC")
             .arg("-d")
@@ -1976,7 +2016,7 @@ fn test_date_military_timezone_with_offset_and_date() {
             .arg("+%F")
             .succeeds();
 
-        let after = Timestamp::now().to_zoned(TimeZone::UTC).date();
+        let after = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
         let expected = |day: jiff::civil::Date| {
             format!(
                 "{}\n",
@@ -2476,9 +2516,11 @@ fn test_date_format_locale_date_and_time_no_pad_large_width() {
 
 /// `%p` and `%P` use the locale's AM/PM markers, also inside `%r`. The Linux
 /// values are GNU date's, the macOS ones follow its locale data.
-#[uutests::wasi_ignore(NoTzdb)]
 #[rstest]
-#[cfg(any(target_vendor = "apple", all(target_os = "linux", target_env = "gnu")))]
+#[cfg(all(
+    not(wasi_runner),
+    any(target_vendor = "apple", all(target_os = "linux", target_env = "gnu"))
+))]
 #[cfg_attr(
     target_os = "linux",
     case::spanish("es_ES.UTF-8", "%p", "p.\u{202f}m."),
@@ -2508,6 +2550,28 @@ fn test_date_format_locale_ampm_markers(
     if !is_locale_available(locale) {
         return;
     }
+    new_ucmd!()
+        .env("LC_ALL", locale)
+        .arg("-d")
+        .arg("1997-01-19 20:17:48")
+        .arg(format!("+{format}"))
+        .succeeds()
+        .stdout_only(format!("{expected}\n"));
+}
+
+/// The WASI guest has no locale data, so it uses the C locale markers for every locale.
+#[rstest]
+#[cfg(wasi_runner)]
+#[case::spanish("es_ES.UTF-8", "%p", "PM")]
+#[case::spanish_upper("es_ES.UTF-8", "%^p", "PM")]
+#[case::spanish_time("es_ES.UTF-8", "%r", "08:17:48 PM")]
+#[case::british_lower("en_GB.UTF-8", "%P", "pm")]
+#[case::japanese("ja_JP.UTF-8", "%p", "PM")]
+fn test_date_format_ampm_markers_use_c_locale_on_wasi(
+    #[case] locale: &str,
+    #[case] format: &str,
+    #[case] expected: &str,
+) {
     new_ucmd!()
         .env("LC_ALL", locale)
         .arg("-d")
@@ -2756,6 +2820,48 @@ fn test_date_strftime_plus_flag_on_iso_date_width(
     #[case] format: &str,
     #[case] expected: &str,
 ) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .arg("-d")
+        .arg(date)
+        .arg(format)
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[rstest]
+#[case::month_width_3("2020-01-05", "+%+3m", "001\n")]
+#[case::day_width_4("2020-01-05", "+%+4d", "0005\n")]
+#[case::hour_width_2("2020-01-05 03:00", "+%+2H", "03\n")]
+#[case::day_of_year_width_3("2020-01-05", "+%+3j", "005\n")]
+#[case::space_padded_day_width_3("2020-01-05", "+%+3e", "005\n")]
+#[case::weekday_width_2("2020-01-05", "+%+2u", "07\n")]
+#[case::year_natural_width("2020-01-05", "+%+4Y", "2020\n")]
+#[case::year_narrow_width("2020-01-05", "+%+3Y", "2020\n")]
+#[case::year_wider_width("2020-01-05", "+%+5Y", "+2020\n")]
+#[case::small_year_narrow_width("0099-01-05", "+%+3Y", "099\n")]
+#[case::iso_year_natural_width("2020-01-05", "+%+4G", "2020\n")]
+#[case::century_natural_width("2020-01-05", "+%+2C", "20\n")]
+#[case::century_wider_width("2020-01-05", "+%+3C", "+20\n")]
+#[case::short_year_natural_width("2020-01-05", "+%+2y", "20\n")]
+#[case::short_year_wider_width("2020-01-05", "+%+3y", "+20\n")]
+#[case::zero_after_plus("2020-01-05", "+%+05Y", "02020\n")]
+#[case::underscore_after_plus("2020-01-05", "+%+_5Y", " 2020\n")]
+#[case::plus_after_underscore("2020-01-05", "+%_+5Y", "+2020\n")]
+#[case::underscore_after_plus_on_iso_date("2020-01-05", "+%+_11F", " 2020-01-05\n")]
+#[case::extended_year_hyphen_after_plus("12020-01-05", "+%+-Y", "12020\n")]
+#[case::extended_year_zero_after_plus("12020-01-05", "+%+05Y", "12020\n")]
+#[case::extended_year_plus("12020-01-05", "+%+Y", "+12020\n")]
+#[case::extended_century_zero_after_plus("12020-01-05", "+%+03C", "120\n")]
+fn test_date_strftime_plus_flag_signs_only_years(
+    #[case] date: &str,
+    #[case] format: &str,
+    #[case] expected: &str,
+) {
+    // GNU only gives a `+` sign to year conversions wider than their natural
+    // width, and only when `+` is the last padding flag. Elsewhere `+` acts
+    // like `0`.
     new_ucmd!()
         .env("LC_ALL", "C")
         .env("TZ", "UTC")

@@ -3,12 +3,13 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore xzaaa sixhundredfiftyonebytes ninetyonebytes threebytes asciilowercase ghijkl mnopq rstuv wxyz fivelines twohundredfortyonebytes onehundredlines nbbbb dxen ncccc rlimit NOFILE
+// spell-checker:ignore xzaaa sixhundredfiftyonebytes ninetyonebytes threebytes asciilowercase ghijkl mnopq rstuv wxyz fivelines twohundredfortyonebytes onehundredlines nbbbb dxen ncccc rlimit NOFILE xdigit FSIZE sigxfsz
 
 use rand::{RngExt as _, SeedableRng, rng};
 use regex::Regex;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 use rlimit::Resource;
+use rstest::rstest;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
@@ -131,6 +132,7 @@ fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_split_to_non_seekable() {
@@ -308,6 +310,7 @@ fn test_split_additional_suffix_hyphen_value() {
 // the `cmd` call right
 // see https://github.com/rust-lang/rust/issues/29494
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_filter() {
@@ -351,6 +354,23 @@ fn test_filter_with_env_var_set() {
     assert_eq!(glob.collate(), at.read_bytes(name));
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::lines(&["-l1"], "executing with FILE=xaa\nexecuting with FILE=xab\n")]
+#[case::bytes(&["-b2"], "executing with FILE=xaa\nexecuting with FILE=xab\n")]
+#[case::line_bytes(&["-C2"], "executing with FILE=xaa\nexecuting with FILE=xab\n")]
+#[case::quoted_prefix(&["-l1", "-", "x y"], "executing with FILE='x yaa'\nexecuting with FILE='x yab'\n")]
+#[cfg(unix)]
+fn test_filter_verbose(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["--verbose", "--filter=cat > /dev/null"])
+        .args(args)
+        .pipe_in("a\nb\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_filter_command_fails() {
@@ -420,12 +440,22 @@ fn test_split_lines_number() {
         .ucmd()
         .args(&["--lines", "0", "file"])
         .fails_with_code(1)
-        .stderr_only("split: invalid number of lines: 0\n");
+        .stderr_only("split: invalid number of lines: '0'\n");
     scene
         .ucmd()
         .args(&["-0", "file"])
         .fails_with_code(1)
-        .stderr_only("split: invalid number of lines: 0\n");
+        .stderr_only("split: invalid number of lines: '0'\n");
+    scene
+        .ucmd()
+        .args(&["--lines", "00", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '00'\n");
+    scene
+        .ucmd()
+        .args(&["-00", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '0'\n");
     scene
         .ucmd()
         .args(&["--lines", "2fb", "file"])
@@ -522,6 +552,28 @@ fn test_split_obs_lines_within_combined_shorts() {
     ucmd.args(&["-x200de", name]).succeeds().no_output();
     let glob = Glob::new(&at, ".", r"x\d\d$");
     assert_eq!(glob.count(), 2);
+    assert_eq!(glob.collate(), at.read_bytes(name));
+}
+
+/// Digits that are the value of an option in the same combined short options,
+/// as in `-dn10`, are not an obsolete lines option
+#[test]
+fn test_split_option_value_within_combined_shorts() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "option-value-within-shorts";
+    RandomFile::new(&at, name).add_lines(100);
+
+    ucmd.args(&["-dn10", name]).succeeds().no_output();
+    let glob = Glob::new(&at, ".", r"x\d\d$");
+    assert_eq!(glob.count(), 10);
+    assert_eq!(glob.collate(), at.read_bytes(name));
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    RandomFile::new(&at, name).add_lines(100);
+
+    ucmd.args(&["-xl25", name]).succeeds().no_output();
+    let glob = Glob::new(&at, ".", r"x[[:xdigit:]]{2}$");
+    assert_eq!(glob.count(), 4);
     assert_eq!(glob.collate(), at.read_bytes(name));
 }
 
@@ -635,6 +687,32 @@ fn test_split_obs_lines_as_other_option_value() {
         .args(&["--number", "-e200", "file"])
         .fails_with_code(1)
         .stderr_contains("split: invalid number of chunks: '-e200'\n");
+}
+
+/// A short option that requires value at the end of combined short options, as in `-dl`,
+/// takes the following hyphen prefixed argument as its value
+#[test]
+fn test_split_obs_lines_as_value_of_option_ending_combined_shorts() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("file");
+
+    scene
+        .ucmd()
+        .args(&["-dl", "-200", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '-200'\n");
+    scene
+        .ucmd()
+        .args(&["-xa", "-200", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid suffix length: '-200'\n");
+    // `-a` takes `2l` as its value here, so `-5` is not the value of `-l`
+    scene
+        .ucmd()
+        .args(&["-a2l", "-5", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid suffix length: '2l'\n");
 }
 
 #[test]
@@ -880,6 +958,108 @@ fn test_suffix_auto_width_with_number() {
         .fails();
 }
 
+/// Test that a suffix start value too large for the suffix length is rejected
+/// before the input is read, even when the input is empty
+#[rstest]
+#[case::numeric(&["--numeric-suffixes=100"], "")]
+#[case::numeric_with_input(&["--numeric-suffixes=100"], "a\n")]
+#[case::hex(&["--hex-suffixes=100"], "")]
+#[case::hex_with_input(&["--hex-suffixes=100"], "a\n")]
+#[case::length_1(&["-a", "1", "--numeric-suffixes=10"], "")]
+#[case::length_0(&["-a", "0", "--numeric-suffixes=100"], "")]
+#[case::number(&["-n", "2", "--numeric-suffixes=100"], "")]
+#[case::number_with_input(&["-n", "2", "--numeric-suffixes=100"], "a\n")]
+#[case::number_round_robin(&["-n", "r/2", "--hex-suffixes=100"], "")]
+fn test_suffix_start_too_large(#[case] args: &[&str], #[case] input: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .ignore_stdin_write_error()
+        .fails()
+        .usage_error("numerical suffix start value is too large for the suffix length");
+}
+
+/// Test that the suffix start value is checked before the input is opened
+#[test]
+fn test_suffix_start_too_large_missing_input() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["--numeric-suffixes=100", "non-existing"])
+        .fails()
+        .usage_error("numerical suffix start value is too large for the suffix length");
+    assert!(!at.file_exists("x100"));
+}
+
+#[rstest]
+#[case::plus(
+    "--numeric-suffixes=+5",
+    "'+5': invalid start value for numerical suffix"
+)]
+#[case::hex_plus(
+    "--hex-suffixes=+5",
+    "'+5': invalid start value for hexadecimal suffix"
+)]
+#[case::minus(
+    "--numeric-suffixes=-1",
+    "'-1': invalid start value for numerical suffix"
+)]
+#[case::blank(
+    "--numeric-suffixes= 5",
+    "' 5': invalid start value for numerical suffix"
+)]
+#[case::not_hex(
+    "--hex-suffixes=zz",
+    "'zz': invalid start value for hexadecimal suffix"
+)]
+#[case::overflow(
+    "--numeric-suffixes=99999999999999999999",
+    "numerical suffix start value is too large for the suffix length"
+)]
+#[case::hex_overflow(
+    "--hex-suffixes=ffffffffffffffffff",
+    "numerical suffix start value is too large for the suffix length"
+)]
+fn test_invalid_suffix_start(#[case] arg: &str, #[case] error: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.arg(arg).fails().usage_error(error);
+    assert!(!at.file_exists("x05"));
+}
+
+#[rstest]
+#[case::numeric("--numeric-suffixes=")]
+#[case::hex("--hex-suffixes=")]
+fn test_empty_suffix_start_is_zero(#[case] arg: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.arg(arg).pipe_in("a\n").succeeds().no_output();
+    assert_eq!(at.read("x00"), "a\n");
+}
+
+/// Test that a suffix start at or past the number of chunks is not checked
+/// against the auto-width suffix length, but against the default one
+#[test]
+fn test_suffix_start_past_number_of_chunks() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-n", "2", "--numeric-suffixes=98", "fivelines.txt"])
+        .succeeds();
+    assert_eq!(at.read("x98") + &at.read("x99"), at.read("fivelines.txt"));
+
+    new_ucmd!()
+        .args(&["-n", "2", "--numeric-suffixes=99", "fivelines.txt"])
+        .fails()
+        .stderr_only("split: output file suffixes exhausted\n");
+}
+
+/// Test that a suffix start below a huge number of chunks does not overflow
+/// the auto-width suffix length calculation
+#[rstest]
+#[case::numeric("r/1/18446744073709551615", "--numeric-suffixes=5")]
+#[case::hex("l/1/18446744073709551615", "--hex-suffixes=5")]
+fn test_suffix_start_with_huge_number_of_chunks(#[case] number: &str, #[case] suffix: &str) {
+    new_ucmd!()
+        .args(&["-n", number, suffix, "fivelines.txt"])
+        .succeeds()
+        .stdout_only("1\n");
+}
+
 /// Test for edge case of specifying 0 for suffix length
 #[test]
 fn test_suffix_length_zero() {
@@ -953,6 +1133,26 @@ fn test_suffix_length_req() {
 }
 
 #[test]
+fn test_suffix_length_req_huge_chunk_count() {
+    // The suffix start plus a chunk count near u64::MAX used to overflow.
+    for (suffixes, required) in [("--numeric-suffixes=5", 20), ("--hex-suffixes=5", 16)] {
+        new_ucmd!()
+            .args(&[
+                "-n",
+                "18446744073709551615",
+                suffixes,
+                "-a",
+                "2",
+                "asciilowercase.txt",
+            ])
+            .fails()
+            .stderr_only(format!(
+                "split: the suffix length needs to be at least {required}\n"
+            ));
+    }
+}
+
+#[test]
 fn test_large_suffix_length_is_rejected() {
     new_ucmd!()
         .args(&["-a", "66542562175252"])
@@ -985,7 +1185,7 @@ fn test_number_n() {
     assert_eq!(at.read("xac"), "mnopq");
     assert_eq!(at.read("xad"), "rstuv");
     assert_eq!(at.read("xae"), "wxyz\n");
-    #[cfg(unix)]
+    #[cfg(all(unix, not(wasi_runner)))]
     new_ucmd!()
         .args(&["--number=100", "/dev/null"])
         .succeeds()
@@ -1006,12 +1206,11 @@ fn test_number_kth_of_n() {
         .args(&["-e", "--number=99/100", "asciilowercase.txt"])
         .succeeds()
         .stdout_only("");
-    #[cfg(unix)]
+    #[cfg(all(unix, not(wasi_runner)))]
     new_ucmd!()
         .args(&["--number=3/10", "/dev/null"])
         .succeeds()
         .stdout_only("");
-    #[cfg(target_pointer_width = "64")]
     new_ucmd!()
         .args(&[
             "--number=r/9223372036854775807/18446744073709551615",
@@ -1027,7 +1226,6 @@ fn test_number_kth_of_n() {
         .args(&["--number=10/5", "asciilowercase.txt"])
         .fails()
         .stderr_contains("split: invalid chunk number: '10'");
-    #[cfg(target_pointer_width = "64")]
     new_ucmd!()
         .args(&[
             "--number=9223372036854775807/18446744073709551616",
@@ -1051,7 +1249,10 @@ fn test_number_kth_of_n_round_robin() {
         .args(&["-e", "--number", "r/7/7", "fivelines.txt"])
         .succeeds()
         .stdout_only("");
-    #[cfg(target_pointer_width = "64")]
+    new_ucmd!()
+        .args(&["--number", "r/1/4294967296", "fivelines.txt"])
+        .succeeds()
+        .stdout_only("1\n");
     new_ucmd!()
         .args(&[
             "--number",
@@ -1060,7 +1261,6 @@ fn test_number_kth_of_n_round_robin() {
         ])
         .succeeds()
         .stdout_only("");
-    #[cfg(target_pointer_width = "64")]
     new_ucmd!()
         .args(&[
             "--number",
@@ -1089,6 +1289,22 @@ fn test_split_number_with_io_blksize() {
     assert_eq!(at.read("xac"), "mnopq");
     assert_eq!(at.read("xad"), "rstuv");
     assert_eq!(at.read("xae"), "wxyz\n");
+}
+
+/// A small `--io-blksize` forces reads that split lines across buffers and
+/// chunk boundaries that fall in the middle of a read, rather than aligning
+/// with it.
+#[test]
+fn test_split_lines_with_small_io_blksize() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-l", "2", "---io-blksize", "5"])
+        .pipe_in("1\n2\n3\n4\n5\n6\n")
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("xaa"), "1\n2\n");
+    assert_eq!(at.read("xab"), "3\n4\n");
+    assert_eq!(at.read("xac"), "5\n6\n");
+    assert!(!at.plus("xad").exists());
 }
 
 #[test]
@@ -1120,6 +1336,7 @@ fn test_split_invalid_io_blksize() {
         .stderr_only("split: invalid IO block size: '2146435072'\n");
 }
 
+#[uutests::wasi_ignore(UnsupportedStdApi)]
 #[test]
 fn test_split_number_oversized_stdin() {
     new_ucmd!()
@@ -1129,6 +1346,7 @@ fn test_split_number_oversized_stdin() {
         .stdout_only("a".repeat(163));
 }
 
+#[uutests::wasi_ignore(UnsupportedStdApi)]
 #[test]
 fn test_split_number_by_lines_oversized_stdin() {
     new_ucmd!()
@@ -1138,6 +1356,7 @@ fn test_split_number_by_lines_oversized_stdin() {
         .stdout_only("x\n".repeat(75));
 }
 
+#[uutests::wasi_ignore(UnsupportedStdApi)]
 #[test]
 fn test_split_number_piped_stdin_files() {
     let scene = TestScenario::new(util_name!());
@@ -1156,6 +1375,7 @@ fn test_split_number_piped_stdin_files() {
     assert_eq!(at.read("xac"), "a".repeat(217));
 }
 
+#[uutests::wasi_ignore(UnsupportedStdApi)]
 #[test]
 fn test_split_number_lines_piped_stdin_files() {
     let scene = TestScenario::new(util_name!());
@@ -1248,6 +1468,7 @@ fn test_elide_empty_files_n_chunks() {
     assert!(!at.plus("xad").exists());
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(unix)]
 fn test_elide_dev_null_n_chunks() {
@@ -1260,6 +1481,7 @@ fn test_elide_dev_null_n_chunks() {
     assert!(!at.plus("xac").exists());
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(unix)]
 fn test_dev_zero() {
@@ -1287,6 +1509,7 @@ fn test_elide_empty_files_l_chunks() {
     assert!(!at.plus("xag").exists());
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(unix)]
 fn test_elide_dev_null_l_chunks() {
@@ -1315,6 +1538,7 @@ fn test_elide_empty_files_preserves_line_chunks() {
     assert!(!at.plus("xaf").exists());
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(unix)]
 fn test_number_by_bytes_dev_zero() {
@@ -1374,6 +1598,7 @@ fn test_number_by_lines_kth_huge_number_of_chunks() {
         .stdout_only("a");
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(unix)]
 fn test_number_by_lines_kth_dev_null() {
@@ -1512,6 +1737,33 @@ fn test_guard_input() {
         .fails()
         .stderr_only("split: 'xaa' would overwrite input; aborting\n");
     assert_eq!(at.read("xaa"), "1\n2\n3\n");
+}
+
+/// Reopening an existing output must retain `O_CREAT` so Linux's
+/// `fs.protected_regular` and `fs.protected_fifos` checks apply. A dangling
+/// symlink makes that flag observable without needing a multi-user test.
+#[test]
+#[cfg(all(unix, not(wasi_runner)))]
+fn test_existing_output_is_reopened_with_create() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.write("input", "AB");
+
+    // An existing caller-owned output must still be truncated.
+    at.write("xaa", "stale contents that are longer than the chunk\n");
+
+    at.symlink_file("xab_target", "xab");
+    assert!(!at.file_exists("xab_target"));
+
+    ucmd.args(&["-b", "1", "input"]).succeeds().no_output();
+
+    assert_eq!(at.read("xaa"), "A");
+    assert!(at.plus("xab").is_symlink());
+    assert_eq!(
+        fs::read_link(at.plus("xab")).unwrap(),
+        at.plus("xab_target")
+    );
+    assert_eq!(at.read("xab_target"), "B");
 }
 
 #[test]
@@ -1765,7 +2017,7 @@ fn test_round_robin() {
 
 #[test]
 // TODO(#7542): Re-enable on Android once we figure out why rlimit is broken.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 fn test_round_robin_limited_file_descriptors() {
     new_ucmd!()
         .args(&["-n", "r/40", "onehundredlines.txt"])
@@ -1773,41 +2025,88 @@ fn test_round_robin_limited_file_descriptors() {
         .succeeds();
 }
 
-#[test]
-fn test_split_invalid_input() {
-    // Test if stdout/stderr for '--lines' option is correct
+// Chunks deferred because of the open files limit must still be created or
+// truncated when they receive no data, so a reused prefix keeps no stale bytes.
+#[rstest]
+#[case::bytes("20")]
+#[case::lines("l/20")]
+#[case::round_robin("r/20")]
+// TODO(#7542): Re-enable on Android once we figure out why rlimit is broken.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_limited_file_descriptors_truncates_unwritten_chunks(#[case] n: &str) {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch("file");
+    let chunks: Vec<String> = (b'a'..=b't').map(|c| format!("xa{}", c as char)).collect();
 
+    at.touch("empty");
     scene
         .ucmd()
-        .args(&["--lines", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of lines: 0");
-    scene
-        .ucmd()
-        .args(&["-C", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of bytes: 0");
-    scene
-        .ucmd()
-        .args(&["-b", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of bytes: 0");
-    scene
-        .ucmd()
-        .args(&["-n", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of chunks: '0'");
+        .args(&["-n", n, "empty"])
+        .limit(Resource::NOFILE, 9, 9)
+        .succeeds();
+    for chunk in &chunks {
+        assert!(at.file_exists(chunk), "{chunk} missing");
+        assert_eq!(at.read(chunk), "", "{chunk} not empty");
+    }
+
+    at.write("long", &"a\n".repeat(20));
+    at.write("short", "!\n");
+    for input in ["long", "short"] {
+        scene
+            .ucmd()
+            .args(&["-n", n, input])
+            .limit(Resource::NOFILE, 9, 9)
+            .succeeds();
+    }
+    let reassembled: String = chunks.iter().map(|c| at.read(c)).collect();
+    assert_eq!(reassembled, "!\n");
+}
+
+// A short write on the last chunk must not be silently dropped: the rest
+// has to be retried so that the resulting error is reported.
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_short_write_on_last_chunk_is_reported() {
+    for args in [&["-b", "8192"][..], &["-l", "1"][..]] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write("in", &"x".repeat(6000));
+        ucmd.args(args)
+            .arg("in")
+            .limit(Resource::FSIZE, 4096, 4096)
+            .ignore_sigxfsz()
+            .fails_with_code(1)
+            .stderr_contains("File too large");
+    }
+}
+
+/// A zero SIZE or NUMBER is rejected with the value quoted, in both option forms.
+#[test]
+fn test_split_invalid_input() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("file");
+
+    for (option, message) in [
+        ("-l", "invalid number of lines"),
+        ("--lines", "invalid number of lines"),
+        ("-b", "invalid number of bytes"),
+        ("--bytes", "invalid number of bytes"),
+        ("-C", "invalid number of bytes"),
+        ("--line-bytes", "invalid number of bytes"),
+        ("-n", "invalid number of chunks"),
+        ("--number", "invalid number of chunks"),
+    ] {
+        scene
+            .ucmd()
+            .args(&[option, "0", "file"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!("split: {message}: '0'\n"));
+    }
 }
 
 /// Test if there are invalid (non UTF-8) in the arguments - unix
 /// clap is expected to fail/panic
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_split_non_utf8_argument_unix() {
@@ -2103,6 +2402,7 @@ fn test_long_lines() {
     assert!(!at.plus("xad").exists());
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_split_non_utf8_paths() {
@@ -2117,6 +2417,7 @@ fn test_split_non_utf8_paths() {
     assert!(at.plus("xaa").exists());
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_split_non_utf8_prefix_is_byte_preserving() {
@@ -2156,6 +2457,7 @@ fn test_split_non_utf8_prefix_is_byte_preserving() {
     assert_eq!(at.read("p�ab"), "keep-ab");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_split_non_utf8_additional_suffix_is_byte_preserving() {
@@ -2257,6 +2559,7 @@ fn test_split_directory_already_exists() {
     }
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn test_io_error() {
@@ -2269,6 +2572,7 @@ fn test_io_error() {
 }
 
 /// Writing a chunk to a full device must be reported and must stop the split.
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_write_error_on_full_device() {
@@ -2368,4 +2672,143 @@ fn test_obsolete_lines_not_read_after_double_dash() {
         .args(&["--", "-1"])
         .fails()
         .stderr_contains("cannot open '-1' for reading");
+}
+
+#[rstest]
+#[case::bytes("+2", &[("xaa", "a\nb\n"), ("xab", "c\nd\n")], "")]
+#[case::lines("l/+2", &[("xaa", "a\nb\n"), ("xab", "c\nd\n")], "")]
+#[case::round_robin("r/+2", &[("xaa", "a\nc\n"), ("xab", "b\nd\n")], "")]
+#[case::bytes_first_half("+1/2", &[], "a\nb\n")]
+#[case::lines_first_half("l/+1/2", &[], "a\nb\n")]
+#[case::round_robin_first_half("r/+1/2", &[], "a\nc\n")]
+fn test_number_with_plus_prefix(
+    #[case] number: &str,
+    #[case] expected_files: &[(&str, &str)],
+    #[case] expected_stdout: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", "a\nb\nc\nd\n");
+
+    let stdout = ucmd
+        .args(&["-n", number, "a.txt"])
+        .succeeds()
+        .stdout_move_str();
+    assert_eq!(stdout, expected_stdout, "-n {number}");
+
+    let mut files: Vec<(String, String)> = fs::read_dir(at.as_string())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with('x'))
+        .map(|name| {
+            let contents = at.read(at.plus(&name));
+            (name.to_string_lossy().into_owned(), contents)
+        })
+        .collect();
+    files.sort();
+
+    let expected_files: Vec<(String, String)> = expected_files
+        .iter()
+        .map(|(name, contents)| (name.to_string(), contents.to_string()))
+        .collect();
+    assert_eq!(files, expected_files, "-n {number}");
+}
+
+#[test]
+fn test_unbuffered() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-u", "-n", "r/2"])
+        .pipe_in("1\n2\n3\n4\n5\n")
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("xaa"), "1\n3\n5\n");
+    assert_eq!(at.read("xab"), "2\n4\n");
+
+    new_ucmd!()
+        .args(&["--unbuffered", "-t", "\\0", "-n", "r/2/3"])
+        .pipe_in("1\x002\x003\x004\x005\x00")
+        .succeeds()
+        .stdout_is("2\x005\x00");
+
+    // The other modes accept it too, where it changes nothing.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-u", "-l", "2"])
+        .pipe_in("1\n2\n3\n")
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("xaa"), "1\n2\n");
+    assert_eq!(at.read("xab"), "3\n");
+}
+
+#[test]
+fn test_unbuffered_record_longer_than_buffer() {
+    let input = "abcde\nf\nghijk\nl\n";
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-u", "---io-blksize=2", "-n", "r/2"])
+        .pipe_in(input)
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("xaa"), "abcde\nghijk\n");
+    assert_eq!(at.read("xab"), "f\nl\n");
+
+    new_ucmd!()
+        .args(&["-u", "---io-blksize=2", "-n", "r/1/2"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only("abcde\nghijk\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_number_filter_exiting_early_keeps_other_chunks() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let mut data = vec![b'k'; 200_000];
+    data.extend(vec![b'm'; 200_000]);
+    data.extend(vec![b'n'; 200_000]);
+    at.write_bytes("three", &data);
+    // `head -c` is not POSIX and OpenBSD's head lacks it; dd also stops after one byte.
+    ucmd.args(&[
+        "-n",
+        "3",
+        "--filter=dd bs=1 count=1 2>/dev/null > $FILE",
+        "three",
+    ])
+    .succeeds()
+    .no_output();
+    assert_eq!(at.read("xaa") + &at.read("xab") + &at.read("xac"), "kmn");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+fn test_number_by_lines_appended_bytes_discarded() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("log", "one\ntwo\n");
+    at.mkfifo("xaa");
+    at.mkfifo("xab");
+
+    let xaa_path = at.plus("xaa");
+    let xab_path = at.plus("xab");
+    let log_path = at.plus("log");
+
+    let t = std::thread::spawn(move || {
+        let mut xaa = File::open(xaa_path).unwrap();
+        let mut log = fs::OpenOptions::new().append(true).open(log_path).unwrap();
+        log.write_all(b"alpha\nbeta\n").unwrap();
+        drop(log);
+
+        let mut xab = File::open(xab_path).unwrap();
+        let mut xaa_buf = Vec::new();
+        let mut xab_buf = Vec::new();
+        xab.read_to_end(&mut xab_buf).unwrap();
+        xaa.read_to_end(&mut xaa_buf).unwrap();
+        (xaa_buf, xab_buf)
+    });
+
+    ucmd.args(&["-n", "l/2", "log"]).succeeds();
+
+    let (xaa, xab) = t.join().unwrap();
+
+    assert_eq!(String::from_utf8(xaa).unwrap(), "one\n");
+    assert_eq!(String::from_utf8(xab).unwrap(), "two\n");
 }

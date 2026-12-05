@@ -23,7 +23,7 @@ use fluent_syntax::{
     },
     parser,
 };
-use jiff::{Timestamp, Zoned, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use regex::Regex;
 use textwrap::{fill, indent, termwidth};
 use zip::ZipArchive;
@@ -174,7 +174,7 @@ fn gen_manpage<T: Args>(
         .ok()
         .and_then(|s| s.parse().ok())
         .and_then(|s| Timestamp::new(s, 0).ok())
-        .map_or_else(Zoned::now, |t| t.to_zoned(TimeZone::UTC));
+        .map_or_else(ZonedDateTime::now, |t| t.to_zoned_datetime(TimeZone::UTC));
 
     // Post-process the manpage to fix mandoc lint issues
     let date = now.strftime("%Y-%m-%d").to_string();
@@ -297,34 +297,31 @@ fn main() -> io::Result<()> {
             ("unix", "feat_os_unix"),
             ("windows", "feat_os_windows"),
             ("unix_android", "feat_os_unix_android"),
+            ("linux", "feat_os_unix,feat_selinux"),
         ] {
-            let platform_utils: Vec<String> = String::from_utf8(
-                process::Command::new("./util/show-utils.sh")
-                    .arg(format!("--features={features}"))
-                    .output()?
-                    .stdout,
-            )
-            .unwrap()
-            .trim()
-            .split_ascii_whitespace()
-            .map(ToString::to_string)
-            .collect();
+            let output = process::Command::new("cargo")
+                .args([
+                    "tree",
+                    "--depth",
+                    "1",
+                    "--format",
+                    "{lib}",
+                    "--features",
+                    features,
+                    "--prefix",
+                    "none",
+                ])
+                .output()?;
+            if !output.status.success() {
+                return Err(io::Error::other(String::from_utf8_lossy(&output.stderr)));
+            }
+            let platform_utils: Vec<String> = String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("uu_").map(ToString::to_string))
+                .collect();
             map.insert(platform, platform_utils);
         }
-
-        // Linux is a special case because it can support selinux
-        let platform_utils: Vec<String> = String::from_utf8(
-            process::Command::new("./util/show-utils.sh")
-                .arg("--features=feat_os_unix feat_selinux")
-                .output()?
-                .stdout,
-        )
-        .unwrap()
-        .trim()
-        .split_ascii_whitespace()
-        .map(ToString::to_string)
-        .collect();
-        map.insert("linux", platform_utils);
 
         map
     };
