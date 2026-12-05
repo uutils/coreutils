@@ -1010,15 +1010,63 @@ fn test_format_length_modifier() {
         .args(&["-f", "%.2Lf", "1"])
         .succeeds()
         .stdout_only("1.00\n");
-    for format in [
-        "%lg", "%llf", "%hg", "%hhe", "%jg", "%zg", "%tg", "%LLg", "%hLg",
+    for (format, directive) in [
+        ("%lg", 'l'),
+        ("%llf", 'l'),
+        ("%hg", 'h'),
+        ("%hhe", 'h'),
+        ("%jg", 'j'),
+        ("%zg", 'z'),
+        ("%tg", 't'),
+        ("%LLg", 'L'),
+        ("%hLg", 'h'),
     ] {
         new_ucmd!()
             .args(&["-f", format, "1"])
             .fails_with_code(1)
-            .no_stdout()
-            .stderr_contains("wrong % directive type was given");
+            .stderr_only(format!(
+                "seq: format '{format}' has unknown %{directive} directive\n"
+            ));
     }
+}
+
+#[test]
+fn test_format_unknown_directive() {
+    // Like GNU seq, a directive that stops at anything but a float conversion
+    // is named by the character it stops at, positional `%N$` included.
+    for (format, directive) in [
+        ("%d", 'd'),
+        ("%5.2c", 'c'),
+        ("x%sy", 's'),
+        ("%2$g", '$'),
+        ("%*g", '*'),
+        ("%.3.3g", '.'),
+        ("%5%", '%'),
+        ("%Ld", 'd'),
+    ] {
+        new_ucmd!()
+            .args(&["-f", format, "1"])
+            .fails_with_code(1)
+            .stderr_only(format!(
+                "seq: format '{format}' has unknown %{directive} directive\n"
+            ));
+    }
+}
+
+#[test]
+fn test_format_directive_cut_short() {
+    // A directive with no conversion after its flags, width, precision or
+    // `L` ends the format, so GNU says it ends in %.
+    for format in ["%5", "%-", "%5.3", "x%L"] {
+        new_ucmd!()
+            .args(&["-f", format, "1"])
+            .fails_with_code(1)
+            .stderr_only(format!("seq: format '{format}' ends in %\n"));
+    }
+    new_ucmd!()
+        .args(&["-f", "%g%5", "1"])
+        .fails_with_code(1)
+        .stderr_only("seq: format '%g%5' has too many % directives\n");
 }
 
 #[test]
@@ -1262,7 +1310,7 @@ mod diagnostics {
         assert_eq!(
             result.stderr_as_displayed(),
             "\
-seq: %5.2c: invalid conversion specification
+seq: format '%5.2c' has unknown %c directive
    ╭─[ seq:1:8 ]
    │
  1 │ seq -f %5.2c 1 3
@@ -1305,7 +1353,7 @@ seq: %5.2c: invalid conversion specification
         new_ucmd!()
             .args(&["-f", "%5.2c", "1", "3"])
             .fails_with_code(1)
-            .stderr_is("seq: %5.2c: invalid conversion specification\n");
+            .stderr_is("seq: format '%5.2c' has unknown %c directive\n");
     }
 }
 
