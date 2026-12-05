@@ -1014,3 +1014,31 @@ fn test_fold_after_long_line_is_flushed(
         .succeeds()
         .stdout_is_bytes(expected);
 }
+
+#[test]
+fn test_bytewise_does_not_split_multibyte_characters() {
+    // Each character counts as its byte length; one that does not fit moves
+    // to the next line, and one longer than the width stands alone.
+    for (width, input, expected) in [
+        ("3", "ééééé\n", "é\né\né\né\né\n"),
+        ("2", "aé\n", "a\né\n"),
+        ("1", "a日b\n", "a\n日\nb\n"),
+        ("4", "日本\n", "日\n本\n"),
+    ] {
+        new_ucmd!()
+            .args(&["-b", "-w", width])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
+    new_ucmd!()
+        .args(&["-b", "-s", "-w", "5"])
+        .pipe_in("éé é\n")
+        .succeeds()
+        .stdout_is("éé \né\n");
+    new_ucmd!()
+        .args(&["-b", "-s", "-w", "3"])
+        .pipe_in("ééé\n")
+        .succeeds()
+        .stdout_is("é\né\né\n");
+}
