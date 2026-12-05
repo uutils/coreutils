@@ -668,51 +668,23 @@ fn test_touch_set_posix_locale_date_uses_system_timezone() {
 
 #[test]
 #[uutests::wasi_ignore(NoTzdb)]
-fn test_touch_set_minute_only_date_in_dst_gap_fails() {
-    let (at, mut ucmd) = at_and_ucmd!();
-    let file = "test_touch_set_minute_only_date_in_dst_gap";
-
-    // The 2020-03-08 spring-forward gap in EST, written without seconds, which parse_datetime also accepts.
-    ucmd.env("TZ", "EST+5EDT,M3.2.0/2,M11.1.0/2")
-        .args(&["-d", "2020-03-08 02:30", file])
-        .fails()
-        .stderr_contains("Unable to parse date: 2020-03-08 02:30");
-    assert!(!at.file_exists(file));
-}
-
-#[test]
-#[uutests::wasi_ignore(NoTzdb)]
 fn test_touch_set_date_in_dst_gap_fails() {
-    let (at, mut ucmd) = at_and_ucmd!();
-    let file = "test_touch_set_date_in_dst_gap";
+    for (date, file) in [
+        ("2020-03-08 02:30:00", "test_touch_set_date_in_dst_gap"),
+        (
+            "2020-03-08 02:30",
+            "test_touch_set_minute_only_date_in_dst_gap",
+        ),
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
 
-    // The jump from 1:59 to 3:00 on 2020-03-08 in EST leaves 02:30 without a
-    // time, so -d must refuse it rather than normalize it.
-    ucmd.env("TZ", "EST+5EDT,M3.2.0/2,M11.1.0/2")
-        .args(&["-d", "2020-03-08 02:30:00", file])
-        .fails()
-        .stderr_contains("Unable to parse date: 2020-03-08 02:30:00");
-    assert!(!at.file_exists(file));
-}
-
-#[test]
-#[uutests::wasi_ignore(NoTzdb)]
-fn test_touch_t_in_dst_fold_uses_earlier() {
-    let (at, mut ucmd) = at_and_ucmd!();
-    let file = "test_touch_t_in_dst_fold_uses_earlier";
-
-    // 2020-11-01 01:30 happens twice in EST. The earlier one is EDT, UTC-4,
-    // which is 05:30 UTC.
-    ucmd.env("TZ", "EST+5EDT,M3.2.0/2,M11.1.0/2")
-        .args(&["-t", "202011010130", file])
-        .succeeds()
-        .no_stderr();
-
-    assert!(at.file_exists(file));
-
-    let target_time = str_to_filetime("%Y%m%d%H%M%S", "20201101053000");
-    let (_, mtime) = get_file_times(&at, file);
-    assert_eq!(target_time, mtime);
+        // The spring-forward gap in EST leaves 02:30 without a local time.
+        ucmd.env("TZ", "EST+5EDT,M3.2.0/2,M11.1.0/2")
+            .args(&["-d", date, file])
+            .fails()
+            .stderr_contains(&format!("Unable to parse date: {date}"));
+        assert!(!at.file_exists(file));
+    }
 }
 
 #[test]

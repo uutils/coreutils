@@ -16,9 +16,9 @@ use filetime::FileTime;
 use filetime::set_file_times;
 #[cfg(not(target_os = "wasi"))]
 use filetime::set_symlink_file_times;
-use jiff::civil::{DateTime, Time};
+use jiff::civil::Time;
 use jiff::fmt::strtime;
-use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
 #[cfg(unix)]
 use libc::O_NONBLOCK;
@@ -814,42 +814,45 @@ fn parse_date(ref_zoned: Zoned, s: &str) -> Result<FileTime, TouchError> {
     // Tue Dec  3 ...
     // ("%c", POSIX_LOCALE_FORMAT),
     //
-    if let Ok(parsed) = strtime::parse(format::POSIX_LOCALE, s)
-        .and_then(|tm| tm.to_datetime())
-        .and_then(|dt| zoned_earlier(&TimeZone::system(), dt))
-    {
-        return Ok(timestamp_to_filetime(parsed.timestamp()));
-    }
-
     // Also support other formats found in the GNU tests like
     // in tests/misc/stat-nanoseconds.sh
     // or tests/touch/no-rights.sh
+    let zone = TimeZone::system();
+
     for fmt in [
+        format::POSIX_LOCALE,
         format::YYYYMMDDHHMMS,
         format::YYYYMMDDHHMMSS,
-        format::YYYYMMDDHHMM_OFFSET,
+        format::YYYYMMDDHHMM_WALL,
     ] {
-        if fmt == format::YYYYMMDDHHMM_OFFSET {
-            // Preserve the parsed offset, which to_datetime() would discard.
-            if let Ok(parsed) = strtime::parse(fmt, s).and_then(|tm| tm.to_timestamp()) {
-                return Ok(timestamp_to_filetime(parsed));
-            }
-        } else if let Ok(parsed) = strtime::parse(fmt, s)
-            .and_then(|tm| tm.to_datetime())
-            .and_then(|dt| zoned_earlier(&TimeZone::system(), dt))
-        {
-            return Ok(timestamp_to_filetime(parsed.timestamp()));
-        }
+        let Ok(parsed) = strtime::parse(fmt, s) else {
+            continue;
+        };
+        let Ok(dt) = parsed.to_datetime() else {
+            continue;
+        };
+        let parsed = zone
+            .to_ambiguous_zoned(dt)
+            .unambiguous()
+            .map_err(|_| TouchError::InvalidDateFormat(s.to_owned()))?;
+        return Ok(timestamp_to_filetime(parsed.timestamp()));
+    }
+
+    // Preserve the parsed offset, which converting through a wall time would discard.
+    if let Ok(parsed) = strtime::parse(format::YYYYMMDDHHMM_OFFSET, s)
+        .and_then(|tm| tm.to_timestamp())
+    {
+        return Ok(timestamp_to_filetime(parsed));
     }
 
     // "Equivalent to %Y-%m-%d (the ISO 8601 date format). (C99)"
     // ("%F", ISO_8601_FORMAT),
-    if let Ok(filetime) = strtime::parse(format::ISO_8601, s)
-        .and_then(|tm| tm.to_date())
-        .and_then(|date| zoned_earlier(&TimeZone::system(), date.to_datetime(Time::midnight())))
-        .map(|zdt| timestamp_to_filetime(zdt.timestamp()))
-    {
-        return Ok(filetime);
+    if let Ok(date) = strtime::parse(format::ISO_8601, s).and_then(|tm| tm.to_date()) {
+        let parsed = zone
+            .to_ambiguous_zoned(date.to_datetime(Time::midnight()))
+            .unambiguous()
+            .map_err(|_| TouchError::InvalidDateFormat(s.to_owned()))?;
+        return Ok(timestamp_to_filetime(parsed.timestamp()));
     }
 
     // "@%s" is "The number of seconds since the Epoch, 1970-01-01 00:00:00 +0000 (UTC). (TZ) (Calculated from mktime(tm).)"
@@ -859,12 +862,6 @@ fn parse_date(ref_zoned: Zoned, s: &str) -> Result<FileTime, TouchError> {
         return Ok(FileTime::from_unix_time(*ts, 0));
     }
 
-    // parse_datetime normalizes a wall-clock time that a DST gap skipped, so
-    // refuse one here, as the date utility does.
-    if is_system_zone_gap(s) {
-        return Err(TouchError::InvalidDateFormat(s.to_owned()));
-    }
-
     if let Ok(parsed) = parse_datetime::parse_datetime_at_date(ref_zoned, s)
         && let Some(zoned) = parsed.into_zoned()
     {
@@ -872,42 +869,6 @@ fn parse_date(ref_zoned: Zoned, s: &str) -> Result<FileTime, TouchError> {
     }
 
     Err(TouchError::InvalidDateFormat(s.to_owned()))
-}
-
-/// Whether `s` reads as a wall-clock time in the system zone that falls in a
-/// DST gap, so the zone has no such time.
-fn is_system_zone_gap(s: &str) -> bool {
-    let wall_times = [
-        format::POSIX_LOCALE,
-        format::YYYYMMDDHHMMS,
-        format::YYYYMMDDHHMMSS,
-        format::YYYYMMDDHHMM_WALL,
-    ]
-    .into_iter()
-    .filter_map(|fmt| strtime::parse(fmt, s).and_then(|tm| tm.to_datetime()).ok())
-    .chain(
-        strtime::parse(format::ISO_8601, s)
-            .and_then(|tm| tm.to_date())
-            .ok()
-            .map(|date| date.to_datetime(Time::midnight())),
-    );
-    let tz = TimeZone::system();
-    wall_times.into_iter().any(|dt| {
-        matches!(
-            tz.to_ambiguous_zoned(dt).offset(),
-            AmbiguousOffset::Gap { .. }
-        )
-    })
-}
-
-/// Converts a wall-clock time in `tz`. A time in a DST gap is an error. A time
-/// in a DST fold takes its earlier instant, as GNU does.
-fn zoned_earlier(tz: &TimeZone, dt: DateTime) -> Result<Zoned, jiff::Error> {
-    let ambiguous = tz.to_ambiguous_zoned(dt);
-    match ambiguous.offset() {
-        AmbiguousOffset::Fold { .. } => ambiguous.earlier(),
-        _ => ambiguous.unambiguous(),
-    }
 }
 
 /// Prepends 19 or 20 to the year if it is a 2 digit year
@@ -985,13 +946,16 @@ fn parse_timestamp(s: &str) -> UResult<FileTime> {
 
     // Due to daylight saving time switch, local time can jump from 1:59 AM to
     // 3:00 AM, in which case any time between 2:00 AM and 2:59 AM is not valid.
-    // zoned_earlier rejects this gap and takes the earlier time of a fold.
-    let local = zoned_earlier(&TimeZone::system(), dt).map_err(|_| {
-        USimpleError::new(
-            1,
-            translate!("touch-error-invalid-date-format", "date" => s.quote()),
-        )
-    })?;
+    // Jiff's `to_ambiguous_zoned(...).unambiguous()` handles this case.
+    let local = TimeZone::system()
+        .to_ambiguous_zoned(dt)
+        .unambiguous()
+        .map_err(|_| {
+            USimpleError::new(
+                1,
+                translate!("touch-error-invalid-date-format", "date" => s.quote()),
+            )
+        })?;
 
     Ok(timestamp_to_filetime(local.timestamp()))
 }
@@ -1012,8 +976,6 @@ fn pathbuf_from_stdout() -> Result<PathBuf, TouchError> {
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
-
     use filetime::FileTime;
 
     use crate::{
@@ -1048,7 +1010,7 @@ mod tests {
     #[test]
     fn test_parse_date_now_returns_the_reference_instant() {
         // `-d now` must parse back to the reference instant, so `touch()` can spot it (#15019).
-        let now = super::timestamp_to_filetime(Timestamp::now());
+        let now = super::timestamp_to_filetime(jiff::Timestamp::now());
         let reference = super::filetime_to_zoned(&now).unwrap();
 
         assert_eq!(super::parse_date(reference.clone(), "now").unwrap(), now);
