@@ -89,8 +89,34 @@ impl FilterMode {
         };
 
         let zero_term = matches.get_flag(options::ZERO_TERM);
-        let mode = if let Some(arg) = matches.get_one::<String>(options::BYTES) {
-            match parse_num(arg) {
+        // The last of -c and -n decides the unit and the count, but a `+` on any
+        // of them (earlier ones included) makes the count start from the beginning.
+        let last_of = |id: &str| {
+            let values = matches.get_many::<String>(id)?;
+            let indices = matches.indices_of(id)?;
+            indices.zip(values).next_back()
+        };
+        let any_plus = [options::BYTES, options::LINES]
+            .iter()
+            .filter_map(|id| matches.get_many::<String>(id))
+            .flatten()
+            .any(|v| v.starts_with('+'));
+        let make_signum = |arg: &str| {
+            parse_num(arg).map(|signum| match signum {
+                Signum::Negative(n) if any_plus => Signum::Positive(n),
+                Signum::MinusZero if any_plus => Signum::PlusZero,
+                other => other,
+            })
+        };
+        let bytes = last_of(options::BYTES);
+        let lines = last_of(options::LINES);
+        let use_bytes = match (&bytes, &lines) {
+            (Some((b, _)), Some((l, _))) => b > l,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let mode = if let (true, Some((_, arg))) = (use_bytes, &bytes) {
+            match make_signum(arg) {
                 Ok(signum) => Self::Bytes(signum),
                 Err(e) => {
                     let message =
@@ -98,8 +124,8 @@ impl FilterMode {
                     return Err(raise(message, arg, 'c', "bytes", &e));
                 }
             }
-        } else if let Some(arg) = matches.get_one::<String>(options::LINES) {
-            match parse_num(arg) {
+        } else if let Some((_, arg)) = &lines {
+            match make_signum(arg) {
                 Ok(signum) => {
                     let delimiter = if zero_term { 0 } else { b'\n' };
                     Self::Lines(signum, delimiter)
@@ -519,7 +545,7 @@ pub fn uu_app() -> Command {
                 .long(options::BYTES)
                 .value_name("[+]NUM")
                 .allow_hyphen_values(true)
-                .overrides_with_all([options::BYTES, options::LINES])
+                .action(ArgAction::Append)
                 .help(translate!("tail-help-bytes")),
         )
         .arg(
@@ -539,7 +565,7 @@ pub fn uu_app() -> Command {
                 .long(options::LINES)
                 .value_name("[+]NUM")
                 .allow_hyphen_values(true)
-                .overrides_with_all([options::BYTES, options::LINES])
+                .action(ArgAction::Append)
                 .help(translate!("tail-help-lines")),
         )
         .arg(
