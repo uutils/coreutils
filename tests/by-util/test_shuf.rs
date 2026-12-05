@@ -465,6 +465,19 @@ fn test_invalid_unicode_in_filename() {
 }
 
 #[test]
+fn test_head_count_overflow_means_no_limit() {
+    for count in ["18446744073709551616", "99999999999999999999999"] {
+        let result = new_ucmd!()
+            .args(&["-n", count, "-e", "a", "b", "c"])
+            .succeeds();
+        result.no_stderr();
+        let mut lines: Vec<_> = result.stdout_str().lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["a", "b", "c"]);
+    }
+}
+
+#[test]
 fn test_head_count() {
     let repeat_limit = 5;
     let input_seq = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
