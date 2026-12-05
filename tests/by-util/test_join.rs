@@ -1183,3 +1183,14 @@ fn test_empty_value_may_look_like_an_option() {
         .succeeds()
         .stdout_only("1 a -a1\n2 b x\n");
 }
+
+#[test]
+#[cfg(unix)]
+fn test_directory_operand_reports_read_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "1 a\n");
+    at.mkdir("dir");
+    ucmd.args(&["a", "dir"])
+        .fails_with_code(1)
+        .stderr_only("join: read error: Is a directory\n");
+}
