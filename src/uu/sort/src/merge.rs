@@ -26,7 +26,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use uucore::error::{FromIo, UResult};
+use uucore::error::UResult;
 use uucore::fs::FileInformation;
 
 use crate::{
@@ -354,7 +354,13 @@ impl FileMerger<'_> {
         let ctx = output.write_failed_context();
         let mut out = output.into_write()?;
         self.write_all_to(settings, &mut out, &ctx)?;
-        out.flush().map_err_context(ctx)
+        out.flush().map_err(|error| {
+            SortError::WriteFailed {
+                context: ctx(),
+                error,
+            }
+            .into()
+        })
     }
 
     /// Write the merged contents to `out`, reporting write errors with `ctx`.
@@ -400,7 +406,15 @@ impl FileMerger<'_> {
         let reader_result = reader_join_handle.join().unwrap();
         // A write failure is what the user needs to hear about; the reader hitting an error
         // on the way down is secondary.
-        write_result.map_err_context(ctx).and(reader_result)
+        write_result
+            .map_err(|error| {
+                SortError::WriteFailed {
+                    context: ctx(),
+                    error,
+                }
+                .into()
+            })
+            .and(reader_result)
     }
 
     fn write_next(
