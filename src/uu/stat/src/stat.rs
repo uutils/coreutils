@@ -1278,10 +1278,11 @@ impl Stater {
                     'w' => OutputType::Str(pretty_time(meta, MetadataTimeField::Birth)),
 
                     // time of file birth, seconds since Epoch; 0 if unknown
-                    'W' => OutputType::Integer(
-                        metadata_get_time(meta, MetadataTimeField::Birth)
-                            .map_or(0, |x| system_time_to_timestamp(x).0),
-                    ),
+                    'W' => {
+                        let (sec, nsec) = metadata_get_time(meta, MetadataTimeField::Birth)
+                            .map_or((0, 0), system_time_to_timestamp);
+                        OutputType::Timestamp(sec, nsec)
+                    }
 
                     // time of last access, human-readable
                     'x' => OutputType::Str(pretty_time(meta, MetadataTimeField::Access)),
