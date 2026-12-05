@@ -1409,6 +1409,19 @@ fn test_gnu_invalid_mode() {
 }
 
 #[test]
+fn test_chmod_numeric_mode_in_list_is_rejected() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("file");
+    set_permissions(at.plus("file"), Permissions::from_mode(0o600)).unwrap();
+
+    for mode in ["1,2", "644,u+x", "u+rw,755"] {
+        scene.ucmd().args(&["--", mode, "file"]).fails_with_code(1);
+        assert_eq!(at.metadata("file").permissions().mode() & 0o7777, 0o600);
+    }
+}
+
+#[test]
 fn test_chmod_whitespace_in_mode_is_rejected() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;

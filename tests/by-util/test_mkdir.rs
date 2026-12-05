@@ -265,6 +265,18 @@ fn test_mkdir_whitespace_in_mode_is_rejected() {
     }
 }
 
+#[test]
+#[cfg(not(windows))]
+fn test_mkdir_numeric_mode_in_list_is_rejected() {
+    let scene = TestScenario::new(util_name!());
+    scene
+        .ucmd()
+        .args(&["-m", "1,2", "d"])
+        .fails_with_code(1)
+        .stderr_only("mkdir: invalid mode '1,2'\n");
+    assert!(!scene.fixtures.dir_exists("d"));
+}
+
 #[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(not(windows))]
