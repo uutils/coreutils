@@ -487,7 +487,7 @@ fn show_debug(copy_debug: &CopyDebug) -> io::Result<()> {
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
 
-    stdout.write_all(debug_string.as_bytes())?;
+    writeln!(stdout, "{debug_string}")?;
     stdout.flush()?;
 
     Ok(())

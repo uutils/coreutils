@@ -5267,11 +5267,12 @@ fn test_cp_archive_on_directory_ending_dot() {
 #[cfg(any(windows, target_vendor = "apple", target_os = "linux"))]
 fn test_cp_debug_default() {
     #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
+    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported\n";
     #[cfg(target_os = "linux")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
+    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no\n";
     #[cfg(windows)]
-    let expected = "copy offload: unsupported, reflink: unsupported, sparse detection: unsupported";
+    let expected =
+        "copy offload: unsupported, reflink: unsupported, sparse detection: unsupported\n";
 
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
