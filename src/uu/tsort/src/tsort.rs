@@ -54,6 +54,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let mut g = Graph::new(input.to_string_lossy().to_string());
 
     if input == "-" {
+        // Rust reopens a closed stdin as /dev/null before main: use the state
+        // captured at startup to report EBADF like GNU does.
+        #[cfg(all(unix, not(target_os = "fuchsia")))]
+        if uucore::signals::stdin_was_closed() {
+            let e = io::Error::from_raw_os_error(rustix::io::Errno::BADF.raw_os_error());
+            return Err(Error::Read(ReadError::Io(g.name(), e)).into());
+        }
         process_input(io::stdin().lock(), &mut g)?;
     } else {
         let mut options: OpenOptions;
@@ -166,7 +173,7 @@ fn process_input<R: BufRead>(reader: R, graph: &mut Graph) -> Result<(), Error> 
         if e.kind() == io::ErrorKind::IsADirectory {
             return Err(ReadError::IsDir(graph.name()).into());
         }
-        return Err(ReadError::Io(e).into());
+        return Err(ReadError::Io(graph.name(), e).into());
     }
 
     if pending.is_some() {

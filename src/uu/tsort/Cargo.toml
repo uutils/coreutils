@@ -24,7 +24,7 @@ hashbrown = { workspace = true }
 memchr = { workspace = true }
 rustc-hash = { workspace = true }
 thiserror = { workspace = true }
-uucore = { workspace = true }
+uucore = { workspace = true, features = ["signals"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
