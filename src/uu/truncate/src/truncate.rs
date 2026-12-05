@@ -470,8 +470,9 @@ fn is_modifier(c: char) -> bool {
 /// assert_eq!(parse_mode_and_size("+123"), Ok(TruncateMode::Extend(123)));
 /// ```
 fn parse_mode_and_size(size_string: &str) -> Result<TruncateMode, ParseSizeError> {
-    // Trim any whitespace.
-    let mut size_string = size_string.trim();
+    // Trim only the leading whitespaces.
+    let mut size_string = size_string.trim_start();
+
     let operand = size_string;
 
     // Get the modifier character from the size string, if any. For

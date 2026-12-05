@@ -121,6 +121,16 @@ fn test_space_in_size() {
 }
 
 #[test]
+fn test_trailing_whitespace_in_size_is_rejected() {
+    for invalid_num in ["5 ", "+5 "] {
+        new_ucmd!()
+            .args(&["-s", invalid_num, FILE1])
+            .fails()
+            .stderr_contains(format!("Invalid number: '{invalid_num}'"));
+    }
+}
+
+#[test]
 fn test_failed() {
     new_ucmd!().fails();
 }
