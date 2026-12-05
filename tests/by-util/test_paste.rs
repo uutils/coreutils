@@ -629,3 +629,88 @@ fn test_read_error_names_the_file() {
         .fails_with_code(1)
         .stderr_only("paste: sub: Is a directory\n");
 }
+
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(not(windows))]
+fn test_parallel_read_errors_preserve_other_columns() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir1");
+    at.mkdir("dir2");
+    at.write("left", "one\ntwo\n");
+    at.write("right", "three\nfour\nfive\n");
+
+    ucmd.args(&["left", "dir1", "right", "dir2"])
+        .fails_with_code(1)
+        .stdout_is("one\t\tthree\t\ntwo\t\tfour\t\n\t\tfive\t\n")
+        .stderr_is("paste: dir1: Is a directory\npaste: dir2: Is a directory\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_serial_read_error_emits_empty_record() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("left", "one\ntwo\n");
+    at.mkdir("dir");
+    at.write("right", "three\nfour\n");
+    let error = if cfg!(all(wasi_runner, not(wasip2_runner))) {
+        "Bad file descriptor"
+    } else {
+        "Is a directory"
+    };
+    ucmd.args(&["-s", "left", "dir", "right"])
+        .fails_with_code(1)
+        .stdout_is("one\ttwo\n\nthree\tfour\n")
+        .stderr_is(format!("paste: dir: {error}\n"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_serial_read_error_preserves_partial_record() {
+    use std::io::Write;
+    use uutests::util::pty_path;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("next", "green\0white\0black");
+    let (_, controller, mut replica) = pty_path();
+    replica.write_all(b"red\0blue").unwrap();
+    // Closing the replica makes the controller return EIO after the partial record.
+    drop(replica);
+
+    let error = if cfg!(wasi_runner) {
+        "I/O error".to_owned()
+    } else {
+        uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO))
+    };
+    ucmd.args(&["-s", "-z", "-d", ":|", "-", "next"])
+        .set_stdin(controller)
+        .fails_with_code(1)
+        .stdout_is("red:blue\0green:white|black\0")
+        .stderr_is(format!("paste: -: {error}\n"));
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[test]
+fn test_partial_field_before_read_error() {
+    use std::io::Write;
+    use uutests::util::pty_path;
+
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
+    for (inputs, expected) in [
+        (&["-"][..], "first\0last\0"),
+        (&["-", "-"][..], "first\tlast\0"),
+    ] {
+        let (_, controller, mut replica) = pty_path();
+        replica.write_all(b"first\0last").unwrap();
+        // The controller yields the pending bytes, then EIO when the replica closes.
+        drop(replica);
+
+        new_ucmd!()
+            .arg("-z")
+            .args(inputs)
+            .set_stdin(controller)
+            .fails_with_code(1)
+            .stdout_is(expected)
+            .stderr_is(format!("paste: -: {error}\n").repeat(inputs.len()));
+    }
+}
