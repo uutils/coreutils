@@ -1,8 +1,10 @@
 # JSON output
 
-When built with the `json` feature (`cargo build --features json`), some
-utilities accept `--output-format=json` to print their output as JSON;
+Some utilities accept `--output-format=json` to print their output as JSON;
 `--output-format=text` gives the regular output back, the last one wins.
+This comes from the `json` cargo feature, on by default. To leave it out, build
+with `--no-default-features --features feat_common_core,feat_diagnostics`
+(plus `unix` or `windows` if you use those).
 
 The keys are those of [jc](https://github.com/kellyjonbrazil/jc), so
 `cmd --output-format=json` can replace `cmd | jc --cmd`. As with jc, an
