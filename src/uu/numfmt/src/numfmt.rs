@@ -173,9 +173,6 @@ fn handle_args<'a>(
     })
 }
 
-/// Process lines read from stdin.
-///
-/// Returns `true` if any line contained invalid input.
 fn read_error(e: &std::io::Error) -> NumfmtError {
     NumfmtError::IoError(translate!(
         "numfmt-error-reading-input",
@@ -183,6 +180,9 @@ fn read_error(e: &std::io::Error) -> NumfmtError {
     ))
 }
 
+/// Process lines read from stdin.
+///
+/// Returns `true` if any line contained invalid input.
 fn handle_buffer<R: BufRead>(input: R, options: &NumfmtOptions) -> UResult<bool> {
     with_stdout(|stdout| handle_buffer_to(input, options, stdout))
 }
