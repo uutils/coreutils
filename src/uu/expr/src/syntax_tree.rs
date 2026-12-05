@@ -303,6 +303,9 @@ fn check_character_classes(pattern: &str) -> ExprResult<()> {
                     if !CLASSES.contains(&name.as_str()) {
                         return Err(ExprError::InvalidCharacterClass);
                     }
+                } else if end - start > 1 {
+                    // [.x.] and [=x=] only take a single character
+                    return Err(ExprError::InvalidCollationCharacter);
                 }
                 i = end + 1;
             }

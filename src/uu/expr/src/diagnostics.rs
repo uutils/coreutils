@@ -88,6 +88,7 @@ fn locate(snapshot: &Snapshot, err: &ExprError, at: &FailurePoint) -> Option<Loc
         | ExprError::UnmatchedOpeningBrace
         | ExprError::InvalidBracketContent
         | ExprError::InvalidCharacterClass
+        | ExprError::InvalidCollationCharacter
         | ExprError::TrailingBackslash
         | ExprError::TooBigRangeQuantifierIndex
         | ExprError::UnsupportedNonUtf8Match(_) => return None,
