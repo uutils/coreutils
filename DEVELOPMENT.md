@@ -247,6 +247,20 @@ On FreeBSD, you need to install packages for GNU coreutils and sed (used in shel
 pkg install coreutils gsed
 ```
 
+## Cross-compiling with cargo-zigbuild
+
+[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) can be used for development when building for another target. Follow its installation instructions for the Cargo subcommand and Zig, and install the Rust target you want to build for.
+
+For example, to check or build for Linux x86_64 from another host:
+
+```shell
+rustup target add x86_64-unknown-linux-gnu
+cargo zigbuild check --target x86_64-unknown-linux-gnu
+cargo zigbuild build --target x86_64-unknown-linux-gnu
+```
+
+The same `--target` value can be combined with the usual Cargo package and feature options. Cross-compiling with Zig supplies the linker and C toolchain, but it does not provide every third-party development library. In particular, SELinux-enabled builds still need target-specific `libselinux` headers and libraries available to `selinux-sys`.
+
 ## Code coverage report
 
 Code coverage report can be generated using [grcov](https://github.com/mozilla/grcov).
