@@ -15,17 +15,19 @@
 use regex::Regex;
 #[cfg(unix)]
 use rlimit::Resource;
-#[cfg(not(target_os = "openbsd"))]
-use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::ffi::OsStr;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(all(unix, not(target_os = "openbsd")))]
+use std::os::unix::fs::MetadataExt;
 #[cfg(not(windows))]
 use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::Duration;
 use std::{path::Path, time::SystemTime};
+#[cfg(not(target_os = "openbsd"))]
+use uucore::format::human::{SizeFormat, human_readable};
 use uutests::new_ucmd;
 #[cfg(unix)]
 use uutests::unwrap_or_return;
@@ -1813,36 +1815,34 @@ fn test_ls_long_total_size() {
     at.touch(at.plus("test-long2"));
     at.append("test-long2", "2");
 
-    let expected_prints: HashMap<_, _> = if cfg!(unix) {
-        [
-            ("long_vanilla", "total 8"),
-            ("long_human_readable", "total 8.0K"),
-            ("long_si", "total 8.2k"),
-        ]
-        .iter()
-        .copied()
-        .collect()
-    } else {
-        [
-            ("long_vanilla", "total 2"),
-            ("long_human_readable", "total 2"),
-            ("long_si", "total 2"),
-        ]
-        .iter()
-        .copied()
-        .collect()
+    #[cfg(unix)]
+    let (total_kib, total_bytes) = {
+        let blocks = at.metadata("test-long").blocks() + at.metadata("test-long2").blocks();
+        (blocks.div_ceil(2), blocks * 512)
+    };
+    #[cfg(not(unix))]
+    let (total_kib, total_bytes) = (2, 2);
+    let expected_total = format!("total {total_kib}");
+    // Keep independent formatting checks for the usual allocation and non-Unix totals.
+    let (expected_human, expected_si) = match total_bytes {
+        8192 => ("total 8.0K".to_owned(), "total 8.2k".to_owned()),
+        2 => ("total 2".to_owned(), "total 2".to_owned()),
+        _ => (
+            format!("total {}", human_readable(total_bytes, SizeFormat::Binary)),
+            format!("total {}", human_readable(total_bytes, SizeFormat::Decimal)),
+        ),
     };
 
     for arg in LONG_ARGS {
         let result = scene.ucmd().arg(arg).succeeds();
-        result.stdout_contains(expected_prints["long_vanilla"]);
+        result.stdout_contains_line(&expected_total);
 
         for arg2 in ["-h", "--human-readable", "--si"] {
             let result = scene.ucmd().arg(arg).arg(arg2).succeeds();
-            result.stdout_contains(if arg2 == "--si" {
-                expected_prints["long_si"]
+            result.stdout_contains_line(if arg2 == "--si" {
+                &expected_si
             } else {
-                expected_prints["long_human_readable"]
+                &expected_human
             });
         }
     }
@@ -6601,26 +6601,22 @@ fn test_ls_cf_output_should_be_delimited_by_tab() {
         .stdout_is("a2345/\tb/\n");
 }
 
-#[cfg(all(unix, feature = "dd"))]
-#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_posixly_correct_and_block_size_env_vars() {
     let scene = TestScenario::new(util_name!());
 
-    scene
-        .ccmd("dd")
-        .arg("if=/dev/zero")
-        .arg("of=file")
-        .arg("bs=1024")
-        .arg("count=1")
-        .succeeds();
+    scene.fixtures.write_bytes("file", &[0; 1024]);
+    let blocks = scene.fixtures.metadata("file").blocks();
+    let expected_blocks = format!("total {blocks}");
 
     scene
         .ucmd()
         .arg("-l")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(format!("total {}", blocks.div_ceil(2)))
         .stdout_contains(" 1024 ");
 
     scene
@@ -6628,7 +6624,7 @@ fn test_posixly_correct_and_block_size_env_vars() {
         .arg("-l")
         .env("POSIXLY_CORRECT", "some_value")
         .succeeds()
-        .stdout_contains_line("total 8")
+        .stdout_contains_line(&expected_blocks)
         .stdout_contains(" 1024 ");
 
     scene
@@ -6636,7 +6632,7 @@ fn test_posixly_correct_and_block_size_env_vars() {
         .arg("-l")
         .env("LS_BLOCK_SIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 8")
+        .stdout_contains_line(&expected_blocks)
         .stdout_contains(" 2 ");
 
     scene
@@ -6644,7 +6640,7 @@ fn test_posixly_correct_and_block_size_env_vars() {
         .arg("-l")
         .env("BLOCK_SIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 8")
+        .stdout_contains_line(&expected_blocks)
         .stdout_contains(" 2 ");
 
     scene
@@ -6652,24 +6648,20 @@ fn test_posixly_correct_and_block_size_env_vars() {
         .arg("-l")
         .env("BLOCKSIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 8")
+        .stdout_contains_line(&expected_blocks)
         .stdout_contains(" 1024 ");
 }
 
-#[cfg(all(unix, feature = "dd"))]
-#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_posixly_correct_and_block_size_env_vars_with_k() {
     let scene = TestScenario::new(util_name!());
 
-    scene
-        .ccmd("dd")
-        .arg("if=/dev/zero")
-        .arg("of=file")
-        .arg("bs=1024")
-        .arg("count=1")
-        .succeeds();
+    scene.fixtures.write_bytes("file", &[0; 1024]);
+    let blocks = scene.fixtures.metadata("file").blocks();
+    let expected_total = format!("total {}", blocks.div_ceil(2));
 
     scene
         .ucmd()
@@ -6677,7 +6669,7 @@ fn test_posixly_correct_and_block_size_env_vars_with_k() {
         .arg("-k")
         .env("POSIXLY_CORRECT", "some_value")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1024 ");
 
     scene
@@ -6686,7 +6678,7 @@ fn test_posixly_correct_and_block_size_env_vars_with_k() {
         .arg("-k")
         .env("LS_BLOCK_SIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 2 ");
 
     scene
@@ -6695,7 +6687,7 @@ fn test_posixly_correct_and_block_size_env_vars_with_k() {
         .arg("-k")
         .env("BLOCK_SIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 2 ");
 
     scene
@@ -6704,7 +6696,7 @@ fn test_posixly_correct_and_block_size_env_vars_with_k() {
         .arg("-k")
         .env("BLOCKSIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1024 ");
 }
 
@@ -6792,27 +6784,23 @@ fn test_ls_block_size_locale_grouping() {
         .stderr_contains("invalid --block-size argument");
 }
 
-#[cfg(all(unix, feature = "dd"))]
-#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_ls_invalid_block_size_in_env_var() {
     let scene = TestScenario::new(util_name!());
 
-    scene
-        .ccmd("dd")
-        .arg("if=/dev/zero")
-        .arg("of=file")
-        .arg("bs=1024")
-        .arg("count=1")
-        .succeeds();
+    scene.fixtures.write_bytes("file", &[0; 1024]);
+    let blocks = scene.fixtures.metadata("file").blocks();
+    let expected_total = format!("total {}", blocks.div_ceil(2));
 
     scene
         .ucmd()
         .arg("-og")
         .env("LS_BLOCK_SIZE", "invalid")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1 1 "); // hardlink count + file size
 
     scene
@@ -6820,7 +6808,7 @@ fn test_ls_invalid_block_size_in_env_var() {
         .arg("-og")
         .env("BLOCK_SIZE", "invalid")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1 1 "); // hardlink count + file size
 
     scene
@@ -6828,7 +6816,7 @@ fn test_ls_invalid_block_size_in_env_var() {
         .arg("-og")
         .env("BLOCKSIZE", "invalid")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1024 ");
 
     scene
@@ -6836,24 +6824,32 @@ fn test_ls_invalid_block_size_in_env_var() {
         .arg("-og")
         .env("BLOCKSIZE", "0")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1024 ");
 }
 
-#[cfg(all(unix, feature = "dd"))]
-#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_ls_block_size_override() {
     let scene = TestScenario::new(util_name!());
 
-    scene
-        .ccmd("dd")
-        .arg("if=/dev/zero")
-        .arg("of=file")
-        .arg("bs=1024")
-        .arg("count=1")
-        .succeeds();
+    scene.fixtures.write_bytes("file", &[0; 1024]);
+    let blocks = scene.fixtures.metadata("file").blocks();
+    let expected_blocks = format!("total {blocks}");
+    // Catch formatter regressions on filesystems with the usual 4 KiB allocation.
+    let (expected_human, expected_si) = if blocks == 8 {
+        ("total 4.0K".to_owned(), "total 4.1k".to_owned())
+    } else {
+        (
+            format!("total {}", human_readable(blocks * 512, SizeFormat::Binary)),
+            format!(
+                "total {}",
+                human_readable(blocks * 512, SizeFormat::Decimal)
+            ),
+        )
+    };
 
     // --si "wins"
     scene
@@ -6862,7 +6858,7 @@ fn test_ls_block_size_override() {
         .arg("--block-size=512")
         .arg("--si")
         .succeeds()
-        .stdout_contains_line("total 4.1k");
+        .stdout_contains_line(&expected_si);
 
     // --block-size "wins"
     scene
@@ -6871,7 +6867,7 @@ fn test_ls_block_size_override() {
         .arg("--si")
         .arg("--block-size=512")
         .succeeds()
-        .stdout_contains_line("total 8");
+        .stdout_contains_line(&expected_blocks);
 
     // --human-readable "wins"
     scene
@@ -6880,7 +6876,7 @@ fn test_ls_block_size_override() {
         .arg("--block-size=512")
         .arg("--human-readable")
         .succeeds()
-        .stdout_contains_line("total 4.0K");
+        .stdout_contains_line(&expected_human);
 
     // --block-size "wins"
     scene
@@ -6889,7 +6885,7 @@ fn test_ls_block_size_override() {
         .arg("--human-readable")
         .arg("--block-size=512")
         .succeeds()
-        .stdout_contains_line("total 8");
+        .stdout_contains_line(&expected_blocks);
 }
 
 #[cfg(unix)]

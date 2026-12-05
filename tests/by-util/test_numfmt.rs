@@ -401,6 +401,26 @@ fn test_leading_whitespace_should_imply_padding() {
 }
 
 #[test]
+fn test_rounding_past_top_suffix() {
+    new_ucmd!()
+        .args(&["--to=si", "999500000000000000000000000000000"])
+        .fails_with_code(2)
+        .stderr_only("numfmt: Number is too big and unsupported\n");
+    new_ucmd!()
+        .args(&["--to=iec", "999500000000000000000000000000000"])
+        .succeeds()
+        .stdout_only("789Q\n");
+    new_ucmd!()
+        .args(&[
+            "--to=si",
+            "--round=down",
+            "999500000000000000000000000000000",
+        ])
+        .succeeds()
+        .stdout_only("999Q\n");
+}
+
+#[test]
 fn test_to_si_should_truncate_output() {
     new_ucmd!()
         .args(&["--to=si"])
@@ -1105,6 +1125,21 @@ fn test_unit_separator() {
     ] {
         new_ucmd!().args(args).succeeds().stdout_only(expected);
     }
+}
+
+#[test]
+fn test_unit_separator_does_not_shift_fields() {
+    // "R" is a valid suffix, but it is a field of its own, not the unit of "42"
+    new_ucmd!()
+        .args(&[
+            "--field=3",
+            "--from-unit=1024",
+            "--to=iec-i",
+            "--unit-separator= ",
+        ])
+        .pipe_in("41 S 8192 2048\n42 R 8192 2048\n")
+        .succeeds()
+        .stdout_only("41 S 8.0 Mi 2048\n42 R 8.0 Mi 2048\n");
 }
 
 #[test]

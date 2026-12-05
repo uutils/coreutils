@@ -4,40 +4,58 @@
 // file that was distributed with this source code.
 
 use divan::{Bencher, black_box};
-use std::env;
-use std::fs;
-use std::path::PathBuf;
-use tempfile::TempDir;
-use uu_df::uumain;
-use uucore::benchmark::get_bench_args;
+use std::ffi::OsString;
+use std::io::sink;
+use uu_df::{Filesystem, Options, uu_app, write_table};
+use uucore::fsext::{FsUsage, MountInfo};
 
-fn create_deep_directory(base_dir: &std::path::Path, depth: usize) -> PathBuf {
-    let mut current = base_dir.to_path_buf();
-    env::set_current_dir(&current).unwrap();
-
-    for _ in 0..depth {
-        current = current.join("d");
-        fs::create_dir("d").unwrap();
-        env::set_current_dir("d").unwrap();
-    }
-    current
+/// Build a fixed mount table so the measure does not depend on the mounts of
+/// the machine running the benchmark. Sizes span several orders of magnitude
+/// to exercise every human-readable suffix.
+fn synthetic_filesystems(count: usize) -> Vec<Filesystem> {
+    (0..count)
+        .map(|i| {
+            let scale = 1u64 << (10 + (i % 5) * 6);
+            let blocks = scale + i as u64 * 7919;
+            Filesystem {
+                file: None,
+                mount_info: MountInfo {
+                    dev_id: i.to_string(),
+                    dev_name: format!("/dev/mapper/vg{}-lv{i}", i % 7),
+                    fs_type: ["ext4", "xfs", "btrfs"][i % 3].to_string(),
+                    mount_root: OsString::from("/"),
+                    mount_dir: OsString::from(format!("/srv/data/volume-{i}")),
+                    mount_option: "rw,relatime".to_string(),
+                    remote: false,
+                    dummy: false,
+                },
+                usage: FsUsage {
+                    blocksize: 4096,
+                    blocks,
+                    bfree: blocks / 3,
+                    bavail: blocks / 4,
+                    bavail_top_bit_set: false,
+                    files: blocks / 16,
+                    ffree: blocks / 40,
+                },
+            }
+        })
+        .collect()
 }
 
-#[divan::bench]
-fn df_deep_directory(bencher: Bencher) {
-    const DEPTH: usize = 20000;
-
-    let original_dir = env::current_dir().unwrap();
-    let temp_dir = TempDir::new().unwrap();
-    let _deep_path = create_deep_directory(temp_dir.path(), DEPTH);
+/// Format the table of a 50000-entry mount table with each output style.
+#[divan::bench(args = ["-k", "-h", "-i", "--total", "--output"])]
+fn df_write_table(bencher: Bencher, flag: &str) {
+    let matches = uu_app().get_matches_from(["df", flag]);
+    let options = Options::from_matches(&matches, None).unwrap();
+    let filesystems = synthetic_filesystems(50_000);
 
     bencher
-        .with_inputs(|| get_bench_args([] as [&str; 0]).into_iter())
-        .bench_values(|args| black_box(uumain(args)));
-
-    env::set_current_dir(original_dir).unwrap();
+        .with_inputs(|| filesystems.clone())
+        .bench_values(|filesystems| black_box(write_table(&mut sink(), filesystems, &options)));
 }
 
 fn main() {
+    uucore::locale::setup_localization("df").unwrap();
     divan::main();
 }

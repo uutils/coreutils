@@ -1766,6 +1766,58 @@ fn test_du_one_file_system() {
     du_basics_subdir(result.stdout_str());
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_du_one_file_system_counts_skipped_directory_as_operand() {
+    use std::os::unix::fs::MetadataExt;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("local");
+    let other = unwrap_or_return!(tempfile::tempdir_in("/dev/shm"));
+    if at.plus("local").metadata().unwrap().dev() == other.path().metadata().unwrap().dev() {
+        return; // The test needs two filesystems.
+    }
+    std::fs::write(other.path().join("file"), "data").unwrap();
+    // With -L this crosses the same device boundary as a nested mount.
+    at.symlink_dir(other.path(), "local/mounted");
+
+    ts.ucmd()
+        .args(&["-Lxsc", "--inodes", "local", "local/mounted"])
+        .succeeds()
+        .stdout_only("1\tlocal\n2\tlocal/mounted\n3\ttotal\n");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_du_one_file_system_counts_skipped_mount_without_dereference() {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+
+    let dev = unwrap_or_return!(fs::metadata("/dev"));
+    let shm = unwrap_or_return!(fs::symlink_metadata("/dev/shm"));
+    if !shm.is_dir() || dev.dev() == shm.dev() {
+        return; // The test needs a real mount under /dev.
+    }
+
+    // Count just the two directory inodes, independent of the host's devices
+    // and shared memory contents.
+    let mut cmd = new_ucmd!();
+    cmd.args(&["-xsc", "--inodes", "--exclude=/dev/shm/*"]);
+    for entry in fs::read_dir("/dev").unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != "shm" {
+            cmd.arg("--exclude")
+                .arg(glob::Pattern::escape(&entry.path().to_string_lossy()));
+        }
+    }
+    cmd.args(&["/dev", "/dev/shm"])
+        .succeeds()
+        .stdout_only("1\t/dev\n1\t/dev/shm\n2\ttotal\n");
+}
+
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_du_threshold() {
@@ -2105,11 +2157,52 @@ fn test_du_exclude_invalid_syntax() {
 }
 
 #[test]
+fn test_du_option_values_starting_with_hyphen() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.mkdir("dir");
+    at.write("dir/-skip", "content");
+    at.write("dir/keep", "content");
+    at.write("-patterns", "-skip\n");
+    at.write("-list", "dir/keep\0");
+
+    ts.ucmd()
+        .args(&["-a", "--exclude", "-skip", "dir"])
+        .succeeds()
+        .stdout_contains("keep")
+        .stdout_does_not_contain("-skip");
+
+    ts.ucmd()
+        .args(&["-a", "-X", "-patterns", "dir"])
+        .succeeds()
+        .stdout_contains("keep")
+        .stdout_does_not_contain("-skip");
+
+    ts.ucmd()
+        .args(&["--files0-from", "-list"])
+        .succeeds()
+        .stdout_contains("keep");
+}
+
+#[test]
 fn test_du_exclude_from_nonexistent_file() {
     new_ucmd!()
         .arg("--exclude-from=nonexistent-file")
         .fails()
         .stderr_contains("du: No such file or directory");
+}
+
+#[test]
+fn test_du_exclude_from_stdin() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("d/skip");
+    at.write("d/a", "x");
+    at.write("d/skip/b", "y");
+    ucmd.args(&["--inodes", "-X", "-", "d"])
+        .pipe_in("skip\n")
+        .succeeds()
+        .stdout_only("2\td\n");
 }
 
 #[cfg(all(target_os = "linux", not(target_env = "musl")))]
@@ -2132,10 +2225,12 @@ fn test_du_symlink_fail() {
     ts.ucmd().arg("-L").arg("target.txt").fails_with_code(1);
 }
 
-#[cfg(not(windows))]
-#[cfg(not(target_os = "openbsd"))]
+#[cfg(all(unix, not(target_os = "openbsd")))]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
 #[test]
 fn test_du_symlink_multiple_fail() {
+    use std::os::unix::fs::MetadataExt;
+
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
@@ -2144,7 +2239,8 @@ fn test_du_symlink_multiple_fail() {
 
     let result = ts.ucmd().arg("-L").arg("target.txt").arg("file1").fails();
     assert_eq!(result.code(), 1);
-    result.stdout_contains("4\tfile1\n");
+    let kib = at.metadata("file1").blocks().div_ceil(2);
+    result.stdout_is(format!("{kib}\tfile1\n"));
 }
 
 #[test]
