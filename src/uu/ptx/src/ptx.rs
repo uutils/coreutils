@@ -302,7 +302,8 @@ fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
 
         // Indexing UTF-8 string requires walking from the beginning, which can hurts performance badly when the line is long.
         // Since we will be jumping around the line a lot, we dump the content into a Vec<char>, which can be indexed in constant time.
-        let chars_lines: Vec<Vec<char>> = lines.iter().map(|x| x.chars().collect()).collect();
+        // Whitespace is mapped to the space it is printed as here, once per line, rather than in every field cut from it.
+        let chars_lines: Vec<Vec<char>> = lines.iter().map(|x| output_chars(x)).collect();
         file_map.push((filename.clone(), FileContent { lines, chars_lines }));
     }
     Ok(file_map)
@@ -426,11 +427,39 @@ fn get_reference(
 /// How `c` appears in an output field: like GNU, every ASCII whitespace
 /// character is printed as a plain space, so a tab, form feed or carriage
 /// return in the input cannot break up the output layout.
+///
+/// Each of these characters is a single byte and still whitespace once mapped,
+/// so byte lengths and whitespace trimming are the same either way.
 fn output_char(c: char) -> char {
     if c.is_ascii_whitespace() || c == '\x0b' {
         ' '
     } else {
         c
+    }
+}
+
+/// Whether `s` holds whitespace other than a space, which [`output_char`]
+/// changes. Usually it does not, and the text can be taken as is.
+fn has_output_whitespace(s: &str) -> bool {
+    s.bytes()
+        .any(|b| matches!(b, b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
+}
+
+/// `s` as it appears in an output field; see [`output_char`].
+fn output_text(s: &str) -> String {
+    if has_output_whitespace(s) {
+        s.chars().map(output_char).collect()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// The characters of `s` as they appear in an output field; see [`output_char`].
+fn output_chars(s: &str) -> Vec<char> {
+    if has_output_whitespace(s) {
+        s.chars().map(output_char).collect()
+    } else {
+        s.chars().collect()
     }
 }
 
@@ -449,7 +478,7 @@ impl Line<'_> {
     }
 
     fn text(&self, range: Range<usize>) -> String {
-        self.0[range].iter().copied().map(output_char).collect()
+        self.0[range].iter().collect()
     }
 
     fn is_space(&self, index: usize) -> bool {
@@ -791,10 +820,7 @@ fn prepare_line_chunks(
     };
 
     // Extract the keyword and text after it
-    let keyword = line[word_ref.position..word_ref.position_end]
-        .chars()
-        .map(output_char)
-        .collect();
+    let keyword = output_text(&line[word_ref.position..word_ref.position_end]);
     let all_after = &chars_line[char_position_end..];
 
     Chunks::new(config, all_before, keyword, all_after)
