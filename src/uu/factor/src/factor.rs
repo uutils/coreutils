@@ -194,6 +194,19 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             )?;
         }
     } else {
+        // A closed stdin is reopened as /dev/null before `uumain` runs, so
+        // reading it would succeed silently instead of failing with EBADF.
+        #[cfg(all(unix, not(target_os = "fuchsia")))]
+        if uucore::signals::stdin_was_closed() {
+            flush_stdout(&mut w)?;
+            let ebadf = io::Error::from(rustix::io::Errno::BADF);
+            show_error!(
+                "{}",
+                translate!("factor-error-reading-input", "error" => strip_errno(&ebadf))
+            );
+            set_exit_code(1);
+            return Ok(());
+        }
         let stdin = stdin();
         let lines = stdin.lock().split(LF);
         for line in lines {

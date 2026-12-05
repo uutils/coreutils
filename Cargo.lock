@@ -3435,6 +3435,7 @@ dependencies = [
  "memchr",
  "num-bigint",
  "num-prime",
+ "rustix",
  "uucore",
 ]
 
