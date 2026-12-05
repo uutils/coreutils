@@ -28,6 +28,16 @@ mod options {
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+    // GNU `paste` supports `-d=` to use `=` as a delimiter, which clap does
+    // not parse as a value, so split the two apart first. The same applies to
+    // the common `-sd=` form, where `-s` precedes the attached `-d=`.
+    // See https://github.com/uutils/coreutils/issues/2424#issuecomment-863825242
+    let args = uucore::args::split_attached_short_value_in_cluster(
+        args.into_iter().collect(),
+        "-d",
+        b"sz",
+    );
+
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
     let serial = matches.get_flag(options::SERIAL);
