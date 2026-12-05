@@ -16,7 +16,6 @@ use selinux::{OpaqueSecurityContext, SecurityClass, SecurityContext};
 use uucore::format_usage;
 
 use core::ffi::CStr;
-use std::borrow::Cow;
 use std::ffi::{CString, OsStr, OsString};
 use std::io;
 use std::io::Write;
@@ -241,17 +240,12 @@ fn print_current_context() -> Result<()> {
         .map_err(|r| Error::from_selinux("runcon-operation-getting-current-context", r))?;
 
     let context = context
-        .to_c_string()
+        .to_c_str()
         .map_err(|r| Error::from_selinux("runcon-operation-getting-current-context", r))?;
 
-    let mut out = io::stdout().lock();
-    let result = if let Some(context) = context {
-        let context = context.as_ref().to_str()?;
-        writeln!(out, "{context}").and_then(|()| out.flush())
-    } else {
-        writeln!(out).and_then(|()| out.flush())
-    };
-    result.map_err(Error::Write)?;
+    let mut writer = io::stdout().lock();
+    writeln!(writer, "{}", context.to_str()?).map_err(Error::Write)?;
+    writer.flush().map_err(Error::Write)?;
     Ok(())
 }
 
@@ -330,11 +324,10 @@ fn get_initial_custom_opaque_context(
     };
 
     let c_context = context
-        .to_c_string()
-        .map_err(|r| Error::from_selinux("runcon-operation-getting-context", r))?
-        .unwrap_or_else(|| Cow::Owned(CString::default()));
+        .to_c_str()
+        .map_err(|r| Error::from_selinux("runcon-operation-getting-context", r))?;
 
-    OpaqueSecurityContext::from_c_str(c_context.as_ref())
+    OpaqueSecurityContext::from_c_str(c_context)
         .map_err(|r| Error::from_selinux("runcon-operation-creating-context", r))
 }
 

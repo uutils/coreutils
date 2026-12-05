@@ -3193,8 +3193,6 @@ fn test_mv_prompt_unwriteable_file_when_using_tty() {
         .arg("target")
         .terminal_sim_stdio(TerminalSimulation {
             stdin: true,
-            stdout: false,
-            stderr: false,
             ..Default::default()
         })
         .pipe_in("n\n")
@@ -3218,8 +3216,6 @@ fn test_mv_force_no_prompt_unwriteable_file() {
         .arg("target_f")
         .terminal_sim_stdio(TerminalSimulation {
             stdin: true,
-            stdout: false,
-            stderr: false,
             ..Default::default()
         })
         .succeeds()
@@ -3927,6 +3923,45 @@ fn test_mv_exchange_file_and_dir() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_single_source_into_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("staging");
+    at.write("staging/manifest", "staged");
+    at.mkdir("release");
+    at.write("release/manifest", "current");
+    at.write("release/notes", "other");
+
+    ucmd.args(&["--exchange", "staging/manifest", "release/"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("staging/manifest"), "current");
+    assert_eq!(at.read("release/manifest"), "staged");
+    assert_eq!(at.read("release/notes"), "other");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_single_source_missing_directory_entry() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("manifest", "staged");
+    at.mkdir("release");
+    at.write("release/notes", "other");
+
+    ucmd.args(&["--exchange", "manifest", "release"])
+        .fails()
+        .code_is(1)
+        .stderr_contains("release/manifest");
+
+    assert_eq!(at.read("manifest"), "staged");
+    assert_eq!(at.read("release/notes"), "other");
+    assert!(!at.plus("release/manifest").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 #[cfg(not(wasi_runner))]
 fn test_mv_exchange_verbose() {
@@ -3943,6 +3978,172 @@ fn test_mv_exchange_verbose() {
 
     assert_eq!(at.read("first"), "2");
     assert_eq!(at.read("second"), "1");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_interactive() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a", "source");
+    at.write("b", "destination");
+
+    scene
+        .ucmd()
+        .args(&["--exchange", "-i", "a", "b"])
+        .pipe_in("n\n")
+        .fails_with_code(1)
+        .stderr_only("mv: overwrite 'b'? ");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+
+    scene
+        .ucmd()
+        .args(&["--exchange", "-i", "a", "b"])
+        .pipe_in("y\n")
+        .succeeds()
+        .stderr_only("mv: overwrite 'b'? ");
+    assert_eq!(at.read("a"), "destination");
+    assert_eq!(at.read("b"), "source");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case("-n")]
+#[case("--update=none")]
+fn test_mv_exchange_no_replace(#[case] flag: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "source");
+    at.write("b", "destination");
+
+    ucmd.args(&["--exchange", flag, "a", "b"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case(0, true)]
+#[case(120, false)]
+#[case(60, false)]
+fn test_mv_exchange_update(#[case] destination_seconds: u64, #[case] exchange: bool) {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    for (path, contents, seconds) in [
+        ("a", "source", 60),
+        ("b", "destination", destination_seconds),
+    ] {
+        let mut file = at.make_file(path);
+        file.write_all(contents.as_bytes()).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    ucmd.args(&["--exchange", "--update", "a", "b"])
+        .succeeds()
+        .no_output();
+    let (a, b) = if exchange {
+        ("destination", "source")
+    } else {
+        ("source", "destination")
+    };
+    assert_eq!(at.read("a"), a);
+    assert_eq!(at.read("b"), b);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case(&["-b"])]
+#[case(&["--backup=none"])]
+#[case(&["-S", ".bak"])]
+fn test_mv_exchange_rejects_backup(#[case] flags: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "source");
+    at.write("b", "destination");
+
+    ucmd.arg("--exchange")
+        .args(flags)
+        .args(&["a", "b"])
+        .fails_with_code(1)
+        .usage_error("cannot combine --backup with --exchange, -n, or --update=none-fail");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case(&["a"])]
+#[case(&["a", "b"])]
+fn test_mv_exchange_explicit_target_directory(#[case] sources: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    for name in ["a", "b"] {
+        at.write(name, "source");
+        at.write(format!("dir/{name}"), "destination");
+    }
+
+    ucmd.args(&["--exchange", "-t", "dir"])
+        .args(sources)
+        .succeeds()
+        .no_output();
+    for name in ["a", "b"] {
+        let expected = if sources.contains(&name) {
+            ("destination", "source")
+        } else {
+            ("source", "destination")
+        };
+        assert_eq!(at.read(name), expected.0);
+        assert_eq!(at.read(format!("dir/{name}")), expected.1);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_explicit_target_directory_interactive() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    for name in ["a", "b"] {
+        at.write(name, "source");
+        at.write(format!("dir/{name}"), "destination");
+    }
+
+    ucmd.args(&["--exchange", "-i", "-t", "dir", "a", "b"])
+        .pipe_in("n\ny\n")
+        .fails_with_code(1)
+        .stderr_only("mv: overwrite 'dir/a'? mv: overwrite 'dir/b'? ");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("dir/a"), "destination");
+    assert_eq!(at.read("b"), "destination");
+    assert_eq!(at.read("dir/b"), "source");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_no_target_directory_rejects_extra_operand() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "source");
+    at.write("b", "destination");
+    at.mkdir("dir");
+    at.write("dir/a", "third");
+    at.write("dir/b", "fourth");
+
+    ucmd.args(&["--exchange", "-T", "a", "b", "dir"])
+        .fails_with_code(1)
+        .usage_error("extra operand 'dir'");
+    assert_eq!(at.read("a"), "source");
+    assert_eq!(at.read("b"), "destination");
+    assert_eq!(at.read("dir/a"), "third");
+    assert_eq!(at.read("dir/b"), "fourth");
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

@@ -426,6 +426,12 @@ fn filter_args(
             *after_double_dash = true;
             return Some(OsString::from(slice));
         }
+        handle_skip_override(
+            slice,
+            skip_fields_old,
+            skip_chars_old,
+            *preceding_long_opt_req_value || *preceding_short_opt_req_value,
+        );
         if should_extract_obs_skip_fields(
             slice,
             *preceding_long_opt_req_value,
@@ -445,17 +451,6 @@ fn filter_args(
             // either not a short option
             // or a short option that cannot have obsolete lines value in it
             filter = Some(OsString::from(slice));
-            // Check and reset to None obsolete values extracted so far
-            // if corresponding new/documented options are encountered next.
-            // NOTE: For skip fields - occurrences of corresponding new/documented options
-            // inside combined short options ike '-u20s4' or '-D1w3', etc
-            // are also covered in `handle_extract_obs_skip_fields()` function
-            if slice.starts_with("-f") {
-                *skip_fields_old = None;
-            }
-            if slice.starts_with("-s") {
-                *skip_chars_old = None;
-            }
         }
         handle_preceding_options(
             slice,
@@ -470,6 +465,37 @@ fn filter_args(
         filter = Some(os_slice);
     }
     filter
+}
+
+/// Helper function to [`filter_args`]
+/// A later -f or -s overrides an earlier -N or +N, also when clustered
+/// as in `-uf2` or spelled as a long option.
+fn handle_skip_override(
+    slice: &str,
+    skip_fields_old: &mut Option<String>,
+    skip_chars_old: &mut Option<String>,
+    is_option_value: bool,
+) {
+    if is_option_value {
+        return;
+    }
+    let opt = match slice.strip_prefix("--") {
+        Some(long) => {
+            let name = long.split_once('=').map_or(long, |(name, _)| name);
+            [(options::SKIP_FIELDS, 'f'), (options::SKIP_CHARS, 's')]
+                .into_iter()
+                .find(|(full, _)| name.len() > "skip-".len() && full.starts_with(name))
+                .map(|(_, short)| short)
+        }
+        None => slice
+            .strip_prefix('-')
+            .and_then(|opts| opts.chars().find(|c| matches!(c, 'f' | 's' | 'w'))),
+    };
+    match opt {
+        Some('f') => *skip_fields_old = None,
+        Some('s') => *skip_chars_old = None,
+        _ => {}
+    }
 }
 
 /// Helper function to [`filter_args`]
@@ -581,11 +607,9 @@ fn handle_extract_obs_skip_fields(
         if obs_overwritten_by_new {
             *skip_fields_old = None;
         } else {
-            let mut extracted: String = obs_extracted.iter().collect();
-            if let Some(val) = skip_fields_old {
-                extracted.push_str(val);
-            }
-            *skip_fields_old = Some(extracted);
+            skip_fields_old
+                .get_or_insert_default()
+                .extend(obs_extracted);
         }
         if filtered_slice.get(1).is_some() {
             // there were some short options in front of or after obsolete lines value
@@ -708,8 +732,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         all_repeated: all_repeated || matches.contains_id(options::GROUP),
         delimiters: get_delimiter(&matches),
         show_counts: matches.get_flag(options::COUNT),
-        skip_fields: skip_fields_modern.or(skip_fields_old),
-        slice_start: skip_chars_modern.or(skip_chars_old),
+        // -N and +N are only kept when no -f or -s follows them
+        skip_fields: skip_fields_old.or(skip_fields_modern),
+        slice_start: skip_chars_old.or(skip_chars_modern),
         slice_stop: opt_parsed(options::CHECK_CHARS, &matches)?,
         ignore_case: matches.get_flag(options::IGNORE_CASE),
         zero_terminated: matches.get_flag(options::ZERO_TERMINATED),

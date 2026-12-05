@@ -155,6 +155,24 @@ fn test_df_follows_symlinks() {
     );
 }
 
+// `at_and_ucmd` is not imported on FreeBSD or Windows.
+#[cfg(all(unix, not(target_os = "freebsd")))]
+#[test]
+fn test_df_operand_is_not_matched_by_a_file_named_like_a_mount_source() {
+    // Mount sources such as "tmpfs" are labels. A file of that name in the
+    // working directory must not stand in for the operand.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_dir("/", "tmpfs");
+
+    let output = ucmd
+        .arg("--output=target")
+        .arg("/")
+        .succeeds()
+        .stdout_str_lossy();
+
+    assert_eq!(output.lines().nth(1).expect("df printed no row"), "/");
+}
+
 #[test]
 fn test_df_trailing_zeros() {
     use regex::Regex;
@@ -464,10 +482,54 @@ fn test_total() {
         computed_total_avail += iter.next().unwrap().parse::<u64>().unwrap();
     }
 
-    // Check that the sum of each column matches the reported value in the last row.
-    assert_eq!(computed_total_size, reported_total_size);
-    assert_eq!(computed_total_used, reported_total_used);
-    assert_eq!(computed_total_avail, reported_total_avail);
+    // The total row is the sum of the raw byte counts rounded up once, like
+    // GNU df (9.11) does, while every other row is rounded up on its own. So
+    // the sum of the rows can exceed the total by less than one block per row.
+    let rows = (n - 1) as u64;
+    for (computed, reported) in [
+        (computed_total_size, reported_total_size),
+        (computed_total_used, reported_total_used),
+        (computed_total_avail, reported_total_avail),
+    ] {
+        assert!(
+            reported <= computed && computed - reported < rows.max(1),
+            "total {reported} is not the rounded sum of {rows} rows summing to {computed}"
+        );
+    }
+}
+
+#[test]
+fn test_total_rounds_up_once() {
+    // With a block size larger than the filesystem, each of the two rows
+    // rounds up to a single block, but the total is rounded once from the
+    // summed bytes, as GNU df (9.11) does, so it is 1 and not 2.
+    let output = new_ucmd!()
+        .args(&[
+            "--total",
+            "--output=size",
+            "--block-size=10000000000000000000",
+            ".",
+            ".",
+        ])
+        .succeeds()
+        .stdout_str_lossy();
+    let values: Vec<&str> = output.lines().skip(1).map(str::trim).collect();
+    assert_eq!(values, vec!["1", "1", "1"]);
+}
+
+#[test]
+fn test_total_human_readable_with_large_block_size() {
+    // Used to multiply the summed rounded-up rows (2 here) back by the block
+    // size, which overflowed.
+    new_ucmd!()
+        .args(&[
+            "--total",
+            "-h",
+            "--block-size=10000000000000000000",
+            ".",
+            ".",
+        ])
+        .succeeds();
 }
 
 /// Test that the "total" label appears in the correct column.
