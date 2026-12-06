@@ -660,6 +660,12 @@ fn system_time_to_timestamp(time: SystemTime) -> (i64, u32) {
     }
 }
 
+/// The time `field` of `meta` as seconds and nanoseconds since the Epoch, or 0 if unknown.
+fn metadata_timestamp(meta: &Metadata, field: MetadataTimeField) -> OutputType<'static> {
+    let (sec, nsec) = metadata_get_time(meta, field).map_or((0, 0), system_time_to_timestamp);
+    OutputType::Timestamp(sec, nsec)
+}
+
 fn format_scaled_decimal(value: i128, precision: usize, negative: bool) -> String {
     let scale = 10_u128.pow(precision as u32);
     let magnitude = value.unsigned_abs();
@@ -1278,36 +1284,20 @@ impl Stater {
                     'w' => OutputType::Str(pretty_time(meta, MetadataTimeField::Birth)),
 
                     // time of file birth, seconds since Epoch; 0 if unknown
-                    'W' => {
-                        let (sec, nsec) = metadata_get_time(meta, MetadataTimeField::Birth)
-                            .map_or((0, 0), system_time_to_timestamp);
-                        OutputType::Timestamp(sec, nsec)
-                    }
+                    'W' => metadata_timestamp(meta, MetadataTimeField::Birth),
 
                     // time of last access, human-readable
                     'x' => OutputType::Str(pretty_time(meta, MetadataTimeField::Access)),
                     // time of last access, seconds since Epoch
-                    'X' => {
-                        let (sec, nsec) = metadata_get_time(meta, MetadataTimeField::Access)
-                            .map_or((0, 0), system_time_to_timestamp);
-                        OutputType::Timestamp(sec, nsec)
-                    }
+                    'X' => metadata_timestamp(meta, MetadataTimeField::Access),
                     // time of last data modification, human-readable
                     'y' => OutputType::Str(pretty_time(meta, MetadataTimeField::Modification)),
                     // time of last data modification, seconds since Epoch
-                    'Y' => {
-                        let (sec, nsec) = metadata_get_time(meta, MetadataTimeField::Modification)
-                            .map_or((0, 0), system_time_to_timestamp);
-                        OutputType::Timestamp(sec, nsec)
-                    }
+                    'Y' => metadata_timestamp(meta, MetadataTimeField::Modification),
                     // time of last status change, human-readable
                     'z' => OutputType::Str(pretty_time(meta, MetadataTimeField::Change)),
                     // time of last status change, seconds since Epoch
-                    'Z' => {
-                        let (sec, nsec) = metadata_get_time(meta, MetadataTimeField::Change)
-                            .map_or((0, 0), system_time_to_timestamp);
-                        OutputType::Timestamp(sec, nsec)
-                    }
+                    'Z' => metadata_timestamp(meta, MetadataTimeField::Change),
                     'R' => OutputType::UnsignedHex(meta.rdev()),
                     'r' if flag.major => OutputType::Unsigned(major(meta.rdev() as _) as u64),
                     'r' if flag.minor => OutputType::Unsigned(minor(meta.rdev() as _) as u64),

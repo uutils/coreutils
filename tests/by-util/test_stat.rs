@@ -413,6 +413,16 @@ fn test_birth_time_seconds_take_a_precision() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn test_unknown_birth_time_takes_a_precision() {
+    // procfs files have no birth time, so %W is 0.
+    new_ucmd!()
+        .args(&["-c", "%.3W", "/proc/version"])
+        .succeeds()
+        .stdout_is("0.000\n");
+}
+
+#[test]
 #[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_timestamp_format_before_epoch() {
     let ts = TestScenario::new(util_name!());
