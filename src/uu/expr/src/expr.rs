@@ -73,6 +73,10 @@ pub enum ExprError {
     UnmatchedOpeningBrace,
     #[error("{}", translate!("expr-error-invalid-bracket-content"))]
     InvalidBracketContent,
+    #[error("{}", translate!("expr-error-invalid-character-class"))]
+    InvalidCharacterClass,
+    #[error("{}", translate!("expr-error-invalid-collation-character"))]
+    InvalidCollationCharacter,
     #[error("{}", translate!("expr-error-trailing-backslash"))]
     TrailingBackslash,
     #[error("{}", translate!("expr-error-too-big-range-quantifier-index"))]
