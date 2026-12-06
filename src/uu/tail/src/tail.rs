@@ -330,17 +330,6 @@ fn tail_stdin(
         return Ok(());
     }
 
-    // Check if stdin was closed before Rust reopened it as /dev/null
-    if paths::stdin_is_bad_fd() {
-        set_exit_code(1);
-        show_error!(
-            "{}",
-            translate!("tail-error-cannot-fstat", "file" => translate!("tail-stdin-header").quote(), "error" => translate!("tail-bad-fd"))
-        );
-        show_error!("{}", translate!("tail-no-files-remaining"));
-        return Ok(());
-    }
-
     if let Some(path) = input.resolve() {
         #[cfg(not(unix))]
         let stdin_offset = 0;
@@ -361,22 +350,8 @@ fn tail_stdin(
         // Taken before the header, which may be appended to standard input.
         let limit = stdin_limit();
         header_printer.print_input(input)?;
-        if paths::stdin_is_bad_fd() {
-            set_exit_code(1);
-            show_error!(
-                "{}",
-                translate!("tail-error-cannot-fstat", "file" => translate!("tail-stdin-header"), "error" => translate!("tail-bad-fd"))
-            );
-            if settings.follow.is_some() {
-                show_error!(
-                    "{}",
-                    translate!("tail-error-reading-file", "file" => translate!("tail-stdin-header"), "error" => translate!("tail-bad-fd"))
-                );
-            }
-        } else {
-            let mut reader = BufReader::new(stdin().take(limit));
-            unbounded_tail(&mut reader, settings)?;
-        }
+        let mut reader = BufReader::new(stdin().take(limit));
+        unbounded_tail(&mut reader, settings)?;
     }
 
     Ok(())
