@@ -200,6 +200,50 @@ fn test_realpath_dangling() {
     assert_eq!(printed_dir, expect_dir);
 }
 
+#[test]
+fn test_realpath_strip_existing_dangling_symlink() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.symlink_file("nonexistent-file", "dangling");
+    at.touch("existing");
+    at.symlink_file("existing", "goodlink");
+
+    // `-e` requires every component to exist even with `-s`, so a dangling
+    // symlink fails instead of printing its unresolved path.
+    for strip_arg in ["-s", "--no-symlinks"] {
+        scene
+            .ucmd()
+            .args(&[strip_arg, "-e", "dangling"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains("realpath: dangling: No such file or directory\n");
+    }
+    scene
+        .ucmd()
+        .args(&["-e", "dangling"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("realpath: dangling: No such file or directory\n");
+    // A missing final component also fails with `-s -e`.
+    scene
+        .ucmd()
+        .args(&["-s", "-e", "nonexistent-file"])
+        .fails_with_code(1)
+        .no_stdout();
+    // A symlink whose target exists still succeeds with `-s -e`, unresolved.
+    scene
+        .ucmd()
+        .args(&["-s", "-e", "goodlink"])
+        .succeeds()
+        .stdout_contains("goodlink\n");
+    // `-s -m` imposes no existence requirement.
+    scene
+        .ucmd()
+        .args(&["-s", "-m", "dangling"])
+        .succeeds()
+        .stdout_contains("dangling\n");
+}
+
 #[uutests::wasi_ignore(AbsoluteSymlinkTargetsUnfollowable)]
 #[test]
 fn test_realpath_loop() {
