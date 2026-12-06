@@ -28,9 +28,8 @@ options might be missing or different behavior might be experienced.
 
 <div class="oranda-hide">
 
-We provide prebuilt binaries, manpages, and shell completions from main branch at https://github.com/uutils/coreutils/releases/tag/latest-commit .
-The latest stable tag https://github.com/uutils/coreutils/releases/latest also exists for reproducible products and packagers.
-Bug reporters should use binary from latest commit.
+We provide prebuilt binaries, manpages, and shell completions at https://github.com/uutils/coreutils/releases/latest .
+It is desirable to build and test `main` branch before reporting any bugs.
 
 Minimal compatible glibc version is same with ubuntu-latest runner. Use `coreutils-*-musl` if `coreutils-*-gnu` is not compatible with your system.
 

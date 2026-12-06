@@ -482,7 +482,6 @@ jobs:
         # package name
         PKG_suffix=".tar.gz" ; case '${{ matrix.job.target }}' in *-pc-windows-*) PKG_suffix=".zip" ;; esac;
         # Some 3rd party utils need version at file names
-        # But we remove it from tag/latest-commit
         test ${REF_TAG} \
           && PKG_BASENAME=${PROJECT_NAME}-${REF_TAG}-${{ matrix.job.target }} \
           || PKG_BASENAME=${PROJECT_NAME}-${{ matrix.job.target }}
@@ -702,20 +701,6 @@ jobs:
       with:
         draft: true
         overwrite_files: true
-        files: |
-          ${{ steps.vars.outputs.STAGING }}/${{ steps.vars.outputs.PKG_NAME }}
-          docs.tar.zst
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    - name: Publish latest commit
-      uses: softprops/action-gh-release@v3
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.job.skip-publish != true
-      with:
-        tag_name: latest-commit
-        body: |
-          commit: ${{ github.sha }}
-        draft: false
-        prerelease: true
         files: |
           ${{ steps.vars.outputs.STAGING }}/${{ steps.vars.outputs.PKG_NAME }}
           docs.tar.zst
