@@ -316,15 +316,3 @@ pub fn stdin_is_regular() -> bool {
 pub fn stdin_is_regular() -> bool {
     true
 }
-
-#[inline]
-#[cfg(all(unix, not(target_os = "fuchsia")))]
-pub fn stdin_is_bad_fd() -> bool {
-    uucore::signals::stdin_was_closed()
-}
-
-#[inline]
-#[cfg(not(all(unix, not(target_os = "fuchsia"))))]
-pub fn stdin_is_bad_fd() -> bool {
-    false
-}
