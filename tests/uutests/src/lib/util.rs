@@ -1084,8 +1084,20 @@ pub fn recursive_copy(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Root of the filesystem the test fixtures live on. On Windows this is the
+/// drive of the temporary directory, which is not always `C:`.
 pub fn get_root_path() -> &'static str {
-    if cfg!(windows) { "C:\\" } else { "/" }
+    if cfg!(windows) {
+        static ROOT: OnceLock<String> = OnceLock::new();
+        ROOT.get_or_init(|| match env::temp_dir().components().next() {
+            Some(std::path::Component::Prefix(prefix)) => {
+                format!("{}\\", prefix.as_os_str().to_string_lossy())
+            }
+            _ => "C:\\".to_owned(),
+        })
+    } else {
+        "/"
+    }
 }
 
 /// Compares the extended attributes (xattrs) of two files or directories.
