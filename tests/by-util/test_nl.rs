@@ -1139,6 +1139,8 @@ fn test_join_blank_lines_still_rejects_invalid_numbers() {
         "1K",
         "99999999999999999999x",
         "-99999999999999999999",
+        " -1",
+        "2 ",
     ] {
         new_ucmd!()
             .arg(format!("--join-blank-lines={value}"))
@@ -1177,6 +1179,24 @@ fn test_negative_line_increment_as_a_separate_argument() {
             .succeeds()
             .stdout_is("     1\ta\n     0\tb\n    -1\tc\n");
     }
+}
+
+#[rstest]
+#[case::starting_line_number(&["-v", " 2"], "     2\ta\n       \n       \n     3\tb\n")]
+#[case::starting_line_number_tab(&["-v", "\t-2"], "    -2\ta\n       \n       \n    -1\tb\n")]
+#[case::long_starting_line_number(&["--starting-line-number= +2"], "     2\ta\n       \n       \n     3\tb\n")]
+#[case::line_increment(&["-ba", "-i", " 2"], "     1\ta\n     3\t\n     5\t\n     7\tb\n")]
+#[case::line_increment_newline(&["-ba", "-i", "\n3"], "     1\ta\n     4\t\n     7\t\n    10\tb\n")]
+#[case::long_line_increment(&["-ba", "--line-increment=\x0C2"], "     1\ta\n     3\t\n     5\t\n     7\tb\n")]
+#[case::join_blank_lines(&["-ba", "-l", "\x0B2"], "     1\ta\n       \n     2\t\n     3\tb\n")]
+#[case::long_join_blank_lines(&["-ba", "--join-blank-lines= 2"], "     1\ta\n       \n     2\t\n     3\tb\n")]
+#[case::join_blank_lines_saturates(&["-ba", "-l", " 99999999999999999999"], "     1\ta\n       \n       \n     2\tb\n")]
+fn test_numeric_value_with_leading_whitespace(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a\n\n\nb\n")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[rstest]
