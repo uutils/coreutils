@@ -38,7 +38,7 @@ uutests_procs = { workspace = true }
 [target.'cfg(all(unix, not(any(target_os = "aix", target_os = "horizon"))))'.dependencies]
 nix = { workspace = true, features = ["fs", "term"] }
 rlimit = { workspace = true }
-rustix = { workspace = true, features = ["pty", "termios"] }
+rustix = { workspace = true, features = ["alloc", "process", "pty", "termios"] }
 
 [target.'cfg(any(target_os = "freebsd", target_os = "hurd", target_os = "linux", target_os = "android", target_os = "netbsd"))'.dependencies]
 xattr = { workspace = true }
