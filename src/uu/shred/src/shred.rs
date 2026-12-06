@@ -638,6 +638,16 @@ fn is_special_file(metadata: &fs::Metadata) -> bool {
     !metadata.is_file()
 }
 
+/// Whether `path` is `f/` with `f` a non-directory. Not every Windows
+/// filesystem reports this as "Not a directory"; some say the name is invalid.
+fn is_file_with_trailing_slash(path: &Path) -> bool {
+    // `components()` drops the trailing separators without a lossy conversion.
+    matches!(
+        path.as_os_str().as_encoded_bytes().last(),
+        Some(b'/' | b'\\')
+    ) && fs::metadata(path.components().collect::<PathBuf>()).is_ok_and(|md| !md.is_dir())
+}
+
 #[allow(clippy::cognitive_complexity)]
 fn wipe_file(
     path_str: &OsString,
@@ -718,7 +728,10 @@ fn wipe_file(
             ));
         }
         Ok(md) => md,
-        Err(err) if err.kind() == io::ErrorKind::NotADirectory => {
+        Err(err)
+            if err.kind() == io::ErrorKind::NotADirectory
+                || (cfg!(windows) && is_file_with_trailing_slash(path)) =>
+        {
             return Err(USimpleError::new(
                 1,
                 translate_text!("shred-failed-to-open-for-writing-not-a-directory", "file" => display_path.maybe_quote()),
