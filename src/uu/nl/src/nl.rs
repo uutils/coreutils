@@ -3,6 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+use clap::builder::TypedValueParser;
 use clap::{Arg, ArgAction, Command};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -448,8 +449,33 @@ pub fn uu_app() -> Command {
                 .allow_hyphen_values(true)
                 .help(translate!("nl-help-number-width"))
                 .value_name("NUMBER")
-                .value_parser(clap::value_parser!(u64).range(1..=(i32::MAX as u64))),
+                .value_parser(NumberWidthParser),
         )
+}
+
+/// Parses the value of `-w`, keeping clap's range check and messages.
+#[derive(Clone)]
+struct NumberWidthParser;
+
+impl TypedValueParser for NumberWidthParser {
+    type Value = u64;
+
+    fn parse_ref(
+        &self,
+        cmd: &Command,
+        arg: Option<&Arg>,
+        value: &OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        // An all-whitespace value is passed on as it is, to be reported as given.
+        let value = value
+            .to_str()
+            .map(|s| s.trim_start_matches(LEADING_WHITESPACE))
+            .filter(|s| !s.is_empty())
+            .map_or(value, OsStr::new);
+        clap::value_parser!(u64)
+            .range(1..=(i32::MAX as u64))
+            .parse_ref(cmd, arg, value)
+    }
 }
 
 /// Helper to write: prefix bytes + line bytes + newline

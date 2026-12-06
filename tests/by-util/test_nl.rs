@@ -207,7 +207,7 @@ fn test_number_width() {
 
 #[test]
 fn test_number_width_zero() {
-    for arg in ["-w0", "--number-width=0"] {
+    for arg in ["-w0", "--number-width=0", "-w 0"] {
         new_ucmd!()
             .arg(arg)
             .fails()
@@ -1181,6 +1181,16 @@ fn test_negative_line_increment_as_a_separate_argument() {
     }
 }
 
+#[test]
+fn test_number_width_still_rejects_invalid_numbers() {
+    for value in ["3 ", " -3", " "] {
+        new_ucmd!()
+            .arg(format!("--number-width={value}"))
+            .fails_with_code(1)
+            .stderr_contains("invalid value");
+    }
+}
+
 #[rstest]
 #[case::starting_line_number(&["-v", " 2"], "     2\ta\n       \n       \n     3\tb\n")]
 #[case::starting_line_number_tab(&["-v", "\t-2"], "    -2\ta\n       \n       \n    -1\tb\n")]
@@ -1191,6 +1201,8 @@ fn test_negative_line_increment_as_a_separate_argument() {
 #[case::join_blank_lines(&["-ba", "-l", "\x0B2"], "     1\ta\n       \n     2\t\n     3\tb\n")]
 #[case::long_join_blank_lines(&["-ba", "--join-blank-lines= 2"], "     1\ta\n       \n     2\t\n     3\tb\n")]
 #[case::join_blank_lines_saturates(&["-ba", "-l", " 99999999999999999999"], "     1\ta\n       \n       \n     2\tb\n")]
+#[case::number_width(&["-w", " 3"], "  1\ta\n    \n    \n  2\tb\n")]
+#[case::long_number_width(&["--number-width=\t+3"], "  1\ta\n    \n    \n  2\tb\n")]
 fn test_numeric_value_with_leading_whitespace(#[case] args: &[&str], #[case] expected: &str) {
     new_ucmd!()
         .args(args)
