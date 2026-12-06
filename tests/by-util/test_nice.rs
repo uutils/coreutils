@@ -215,4 +215,7 @@ fn test_adjustment_accepts_leading_blanks() {
     new_ucmd!()
         .args(&["-n", "3 ", "echo", "hi"])
         .fails_with_code(125);
+    new_ucmd!()
+        .args(&["-n", " ", "echo", "hi"])
+        .fails_with_code(125);
 }
