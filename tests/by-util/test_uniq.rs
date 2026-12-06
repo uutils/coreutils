@@ -154,6 +154,17 @@ fn test_clustered_option_value_is_not_obsolete(#[case] arg: &str, #[case] expect
         .stdout_only(expected);
 }
 
+#[rstest]
+#[case::unique("-0u1", "c y\n")]
+#[case::count("-1c0", "      3 a x\n")]
+fn test_clustered_obsolete_digits_around_flag(#[case] arg: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .arg(arg)
+        .pipe_in("a x\nb x\nc y\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_stdin_all_repeated() {
     new_ucmd!()
