@@ -147,11 +147,13 @@ fn test_df_follows_symlinks() {
         .succeeds()
         .stdout_str_lossy();
 
+    // /dev/disk/by-uuid/<uuid> names are replaced by their target. Others,
+    // such as /dev/mapper/<vg>-<lv>, are kept.
     let filesystems = output.lines().skip(1).collect::<Vec<&str>>();
     assert!(
         filesystems
             .iter()
-            .all(|&x| !std::path::Path::new(x).is_symlink())
+            .all(|x| !x.starts_with("/dev/disk/by-uuid/"))
     );
 }
 
