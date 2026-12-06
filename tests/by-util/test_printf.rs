@@ -417,6 +417,26 @@ fn partial_integer() {
         .stderr_is("printf: '0xwa': value not completely converted\n");
 }
 
+#[rstest]
+#[case::trailing_space("%d", "1 ", "1", "'1 ': value not completely converted")]
+#[case::leading_space("%d", " 1x", "1", "' 1x': value not completely converted")]
+#[case::tab("%d", "1\t", "1", "'1\\t': value not completely converted")]
+#[case::single_quote("%d", "1'", "1", "'1\\'': value not completely converted")]
+#[case::not_numeric("%d", "a b", "0", "'a b': expected a numeric value")]
+#[case::float_not_numeric("%f", "x y", "0.000000", "'x y': expected a numeric value")]
+fn invalid_number_is_quoted_in_error(
+    #[case] format: &str,
+    #[case] arg: &str,
+    #[case] stdout: &str,
+    #[case] error: &str,
+) {
+    new_ucmd!()
+        .args(&[format, arg])
+        .fails_with_code(1)
+        .stdout_is(stdout)
+        .stderr_is(format!("printf: {error}\n"));
+}
+
 #[test]
 fn unsigned_hex_negative_wraparound() {
     new_ucmd!()
