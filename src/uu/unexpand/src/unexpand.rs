@@ -469,6 +469,35 @@ fn classify_char_at(utf8: bool, buf: &[u8], byte: usize) -> (CharType, usize, us
     (Other, 1, 1)
 }
 
+/// Length of a trailing incomplete UTF-8 sequence in buf, or 0 if the
+/// buffer does not end part-way through a character.
+///
+/// A lead byte at the very end of a read must not be counted yet: its
+/// remaining bytes may arrive in the next read, and counting the partial
+/// sequence (and then its continuation bytes) as separate one-column
+/// characters would push the column count too far. Callers hold these
+/// bytes back and prepend them to the next chunk. A trailing sequence
+/// that is already invalid (for example a lead byte followed by a
+/// non-continuation byte) is complete for this purpose and returns 0, so
+/// it is handled by the usual one-byte resync.
+fn incomplete_utf8_suffix_len(buf: &[u8]) -> usize {
+    let len = buf.len();
+    // A lead byte expecting up to three more bytes can start at most
+    // three bytes before the end of the buffer.
+    for start in (len.saturating_sub(3)..len).rev() {
+        let expected = match buf[start] {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => continue,
+        };
+        if start + expected > len && buf[start + 1..].iter().all(|&b| matches!(b, 0x80..=0xBF)) {
+            return len - start;
+        }
+    }
+    0
+}
+
 // This struct is used to store the current state of printing the input buf.
 // Things that need to be tracked are
 // - are we in the leading whitespaces before any other chars of this line
@@ -692,6 +721,7 @@ fn unexpand_file(
     lastcol: usize,
     tab_config: &TabConfig,
     line_state: &mut PrintState,
+    pending: &mut Vec<u8>,
 ) -> UResult<()> {
     let mut input = open(file)?;
     // Work on a local copy of the line state, so it can stay in registers
@@ -705,12 +735,32 @@ fn unexpand_file(
         lastcol,
         tab_config,
         &mut print_state,
+        pending,
     );
     *line_state = print_state;
     result
 }
 
+/// Unexpands the lines in buf, resetting the line state at each newline.
+fn unexpand_lines(
+    buf: &[u8],
+    output: &mut BufWriter<Stdout>,
+    options: &Options,
+    lastcol: usize,
+    tab_config: &TabConfig,
+    print_state: &mut PrintState,
+) -> UResult<()> {
+    for line in buf.split_inclusive(|b| *b == b'\n') {
+        unexpand_buf(line, output, options, lastcol, tab_config, print_state)?;
+        if let Some(b'\n') = line.last() {
+            print_state.new_line();
+        }
+    }
+    Ok(())
+}
+
 /// Unexpands everything `input` yields, carrying the line state in `print_state`.
+#[allow(clippy::too_many_arguments)]
 fn unexpand_input(
     input: &mut impl BufRead,
     file: &OsString,
@@ -719,18 +769,54 @@ fn unexpand_input(
     lastcol: usize,
     tab_config: &TabConfig,
     print_state: &mut PrintState,
+    pending: &mut Vec<u8>,
 ) -> UResult<()> {
     while let buf @ [_, ..] = input
         .fill_buf()
         .map_err(|e| e.map_err_context(|| file.maybe_quote().to_string()) as Box<dyn UError>)?
     {
-        for line in buf.split_inclusive(|b| *b == b'\n') {
-            unexpand_buf(line, output, options, lastcol, tab_config, print_state)?;
-            if let Some(b'\n') = line.last() {
-                print_state.new_line();
-            }
-        }
         let len = buf.len();
+        // A multi-byte character may be split across reads (a slow pipe or
+        // terminal, or a buffer boundary). Hold back a trailing incomplete
+        // sequence in pending instead of counting its bytes as separate
+        // columns, and prepend it to the next chunk so the character is
+        // counted once. The pending bytes are flushed at the end of the
+        // whole input in unexpand(), so a genuinely truncated sequence at
+        // EOF is still written out as before.
+        if pending.is_empty() {
+            let hold = if options.utf8 {
+                incomplete_utf8_suffix_len(buf)
+            } else {
+                0
+            };
+            pending.extend_from_slice(&buf[len - hold..]);
+            unexpand_lines(
+                &buf[..len - hold],
+                output,
+                options,
+                lastcol,
+                tab_config,
+                print_state,
+            )?;
+        } else {
+            let mut combined = std::mem::take(pending);
+            combined.extend_from_slice(buf);
+            let hold = if options.utf8 {
+                incomplete_utf8_suffix_len(&combined)
+            } else {
+                0
+            };
+            let safe_len = combined.len() - hold;
+            *pending = combined[safe_len..].to_vec();
+            unexpand_lines(
+                &combined[..safe_len],
+                output,
+                options,
+                lastcol,
+                tab_config,
+                print_state,
+            )?;
+        }
         input.consume(len);
     }
     Ok(())
@@ -751,6 +837,9 @@ fn unexpand(options: &Options) -> UResult<()> {
     // Input files form a single stream: a line that does not end in a
     // newline continues in the next file.
     let mut print_state = PrintState::new();
+    // Bytes of a multi-byte character split across reads, held back by
+    // unexpand_input until the rest of the character arrives.
+    let mut pending: Vec<u8> = Vec::new();
 
     for file in &options.files {
         if let Err(e) = unexpand_file(
@@ -760,10 +849,24 @@ fn unexpand(options: &Options) -> UResult<()> {
             lastcol,
             tab_config,
             &mut print_state,
+            &mut pending,
         ) {
             show!(e);
             set_exit_code(1);
         }
+    }
+    // Flush a sequence that is still incomplete at the end of the input:
+    // it is truncated, so unexpand_buf counts and writes it byte by byte
+    // as before.
+    if !pending.is_empty() {
+        unexpand_buf(
+            &pending,
+            &mut output,
+            options,
+            lastcol,
+            tab_config,
+            &mut print_state,
+        )?;
     }
     // write out anything remaining
     write_tabs(&mut output, tab_config, &mut print_state, options.aflag)?;
@@ -780,6 +883,29 @@ mod tests {
         assert!(is_digit_or_comma('1'));
         assert!(is_digit_or_comma(','));
         assert!(!is_digit_or_comma('a'));
+    }
+
+    #[test]
+    fn test_incomplete_utf8_suffix_len() {
+        use crate::incomplete_utf8_suffix_len;
+
+        assert_eq!(incomplete_utf8_suffix_len(b""), 0);
+        assert_eq!(incomplete_utf8_suffix_len(b"a"), 0);
+        assert_eq!(incomplete_utf8_suffix_len("\u{e9}".as_bytes()), 0);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xC3]), 1);
+        assert_eq!(incomplete_utf8_suffix_len(&[b'a', 0xC3]), 1);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xE3, 0x81]), 2);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xF0, 0x9F, 0x98]), 3);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xF0, 0x9F, 0x98, 0x80]), 0);
+        // A complete character before the split one does not extend the hold-back.
+        let mut buf = "a\u{e9}".as_bytes().to_vec();
+        buf.push(0xC3);
+        assert_eq!(incomplete_utf8_suffix_len(&buf), 1);
+        // Already-invalid and stray sequences are not incomplete: they are
+        // handled by the usual resync instead of being held back.
+        assert_eq!(incomplete_utf8_suffix_len(&[0xC3, b'(']), 0);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xA9]), 0);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xFF, 0xC3]), 1);
     }
 
     #[test]
