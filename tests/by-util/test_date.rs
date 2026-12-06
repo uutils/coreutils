@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore AEDT AEST EEST CET EET NZDT NZST Kolkata Iseconds Shanghai Taipei Dublin Havana févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros Wednes Ihours uppercases xffx
+// spell-checker:ignore AEDT AEST EEST CET EET NZDT NZST Kolkata Iseconds Shanghai Taipei Dublin Havana Jerusalem abbrev roundtrip févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros Wednes Ihours uppercases xffx
 
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
@@ -216,6 +216,86 @@ fn test_date_trailing_abbreviation_resolved_against_current_zone(
         .args(&["-d", input, "+%s"])
         .succeeds()
         .stdout_is(expected);
+}
+
+#[uutests::wasi_ignore(NoTzdb)]
+#[rstest]
+#[case::shanghai_cst("Asia/Shanghai", 1_717_214_400)]
+#[case::taipei_cst("Asia/Taipei", 1_717_214_400)]
+#[case::dublin_ist("Europe/Dublin", 1_717_214_400)]
+#[case::havana_cdt("America/Havana", 1_717_243_200)]
+#[case::havana_cst_winter("America/Havana", 1_705_320_000)]
+#[case::jerusalem_ist_winter("Asia/Jerusalem", 1_705_320_000)]
+#[case::jerusalem_idt_summer("Asia/Jerusalem", 1_717_214_400)]
+fn test_date_default_output_roundtrip_local_tz_abbrev(#[case] tz: &str, #[case] epoch: i64) {
+    let formatted = new_ucmd!()
+        .env("LC_ALL", "C")
+        .env("TZ", tz)
+        .args(&["-d", &format!("@{epoch}")])
+        .succeeds()
+        .stdout_move_str();
+    let stamp = formatted.trim_end();
+
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .env("TZ", tz)
+        .args(&["-d", stamp, "+%s"])
+        .succeeds()
+        .stdout_is(format!("{epoch}\n"));
+}
+
+#[uutests::wasi_ignore(NoTzdb)]
+#[rstest]
+// Local zone matches the abbreviation appearing before the year.
+#[case::shanghai_cst("Asia/Shanghai", "Sat Jun  1 12:00:00 CST 2024", "1717214400\n")]
+#[case::dublin_ist("Europe/Dublin", "Sat Jun  1 05:00:00 IST 2024", "1717214400\n")]
+#[case::inline_tz_shanghai(
+    "UTC0",
+    "TZ=\"Asia/Shanghai\" Sat Jun  1 12:00:00 CST 2024",
+    "1717214400\n"
+)]
+#[case::havana_fold_cdt("America/Havana", "Sun Nov  3 00:30:00 CDT 2024", "1730608200\n")]
+#[case::havana_fold_cst("America/Havana", "Sun Nov  3 00:30:00 CST 2024", "1730611800\n")]
+// Non-local abbreviations keep the built-in table offset (CST = UTC-6).
+#[case::new_york_cst("America/New_York", "Sat Jun  1 12:00:00 CST 2024", "1717264800\n")]
+#[case::utc_cst("UTC0", "Sat Jun  1 12:00:00 CST 2024", "1717264800\n")]
+#[case::chicago_summer_cst("America/Chicago", "Sat Jun  1 12:00:00 CST 2024", "1717264800\n")]
+#[case::inline_tz_overrides_local(
+    "Asia/Shanghai",
+    "TZ=\"America/New_York\" Sat Jun  1 12:00:00 CST 2024",
+    "1717264800\n"
+)]
+fn test_date_non_trailing_abbreviation_resolved_against_current_zone(
+    #[case] tz: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .env("TZ", tz)
+        .args(&["-d", input, "+%s"])
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[uutests::wasi_ignore(NoTzdb)]
+#[rstest]
+#[case::duplicate_local("Asia/Shanghai", "2024-06-01 12:00:00 CST CST")]
+#[case::offset_and_local("Asia/Shanghai", "2024-06-01 12:00 +0800 CST")]
+#[case::negative_offset_and_local("Asia/Shanghai", "2024-06-01 12:00:00 -0500 CST")]
+#[case::utc_and_local("Asia/Shanghai", "2024-06-01 12:00:00 UTC CST")]
+#[case::epoch_and_local("Asia/Shanghai", "@1717214400 CST")]
+#[case::duplicate_non_table_local("Asia/Jerusalem", "2024-06-01 07:00:00 IDT IDT")]
+fn test_date_rejects_invalid_local_tz_abbreviation_combinations(
+    #[case] tz: &str,
+    #[case] input: &str,
+) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .env("TZ", tz)
+        .args(&["-d", input])
+        .fails_with_code(1)
+        .stderr_contains("invalid date");
 }
 
 #[test]
