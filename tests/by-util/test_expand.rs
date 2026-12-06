@@ -558,7 +558,6 @@ fn test_specifier_in_two_tabs_values() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "a multi-byte char split across reads must count as one column"]
 fn test_multibyte_char_split_across_reads() {
     let scene = TestScenario::new(util_name!());
     scene
@@ -567,6 +566,22 @@ fn test_multibyte_char_split_across_reads() {
         .env("LC_ALL", "C.UTF-8")
         .succeeds()
         .stdout_only("\u{e9}       z\n");
+}
+
+#[test]
+fn test_multibyte_char_split_across_read_buffers() {
+    // The lead byte of the two-byte character below is the last byte of the
+    // first read buffer and its continuation byte starts the next one. It
+    // counts as one column, so the tab after it expands to the next multiple
+    // of eight.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let prefix = "a".repeat(8191);
+    at.write("long", &format!("{prefix}\u{e9}\tz\n"));
+    ts.ucmd()
+        .args(&["long"])
+        .succeeds()
+        .stdout_only(format!("{prefix}\u{e9}        z\n"));
 }
 
 #[test]
