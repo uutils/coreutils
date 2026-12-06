@@ -132,6 +132,18 @@ impl<T: AsFd> io::Write for RawWriter<T> {
     }
 }
 
+// TODO(MSRV>=1.102): remove stdout_line <https://github.com/rust-lang/rust/pull/166117>
+// We reopened closed stdout as read-only at `.init_array` to catch `EBADF`.
+#[cfg(unix)]
+pub fn stdout_line() -> Box<dyn io::Write> {
+    Box::new(io::LineWriter::new(RawWriter(io::stdout())))
+}
+
+#[cfg(not(unix))]
+pub fn stdout_line() -> Box<dyn io::Write> {
+    Box::new(io::stdout())
+}
+
 /// abstraction wrapper for native file handle / file descriptor
 // todo: remove clone introducing additional syscall dependency
 pub struct OwnedFileDescriptorOrHandle {

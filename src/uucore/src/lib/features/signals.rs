@@ -735,8 +735,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 static STDIN_WAS_CLOSED: AtomicBool = AtomicBool::new(false);
 #[cfg(unix)]
-static STDOUT_WAS_CLOSED: AtomicBool = AtomicBool::new(false);
-#[cfg(unix)]
 static STDERR_WAS_CLOSED: AtomicBool = AtomicBool::new(false);
 
 // SIGPIPE state capture - captures whether SIGPIPE was ignored at process startup
@@ -767,7 +765,6 @@ pub unsafe extern "C" fn capture_startup_state() {
     let stdin_was_closed = is_closed(libc::STDIN_FILENO);
     STDIN_WAS_CLOSED.store(stdin_was_closed, Ordering::Relaxed);
     let stdout_was_closed = is_closed(libc::STDOUT_FILENO);
-    STDOUT_WAS_CLOSED.store(stdout_was_closed, Ordering::Relaxed);
     let stderr_was_closed = is_closed(libc::STDERR_FILENO);
     STDERR_WAS_CLOSED.store(stderr_was_closed, Ordering::Relaxed);
     // open read-only stdout and stderr, and write-only stdin. Then `rustix::io` reports `EBADF`.
@@ -827,16 +824,6 @@ pub fn stdin_was_closed() -> bool {
 
 #[cfg(not(unix))]
 pub const fn stdin_was_closed() -> bool {
-    false
-}
-
-#[cfg(unix)]
-pub fn stdout_was_closed() -> bool {
-    STDOUT_WAS_CLOSED.load(Ordering::Relaxed)
-}
-
-#[cfg(not(unix))]
-pub const fn stdout_was_closed() -> bool {
     false
 }
 
