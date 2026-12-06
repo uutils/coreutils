@@ -225,6 +225,14 @@ fn test_dircolors_for_dir_as_file() {
         .stderr_only("dircolors: dir: read error: Is a directory\n");
 }
 
+#[test]
+fn test_dircolors_missing_file() {
+    new_ucmd!()
+        .args(&["-b", "missing"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: missing: No such file or directory\n");
+}
+
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]

@@ -16,7 +16,7 @@ use std::path::Path;
 use clap::{Arg, ArgAction, Command};
 use uucore::colors::{FILE_ATTRIBUTE_CODES, FILE_COLORS, FILE_TYPES, TERMS};
 use uucore::display::Quotable;
-use uucore::error::{UResult, USimpleError, UUsageError, strip_errno};
+use uucore::error::{FromIo, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::translate;
 
 use uucore::{format_usage, parser::parse_glob};
@@ -216,7 +216,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                             translate!("dircolors-error-read-directory", "path" => path.maybe_quote()),
                         )
                     } else {
-                        USimpleError::new(1, format!("{}: {e}", path.maybe_quote()))
+                        e.map_err_context(|| path.maybe_quote().to_string())
                     }
                 })?;
                 let mut lines = Vec::new();
