@@ -1123,6 +1123,44 @@ fn test_cp_f_i_verbose_non_writeable_destination_empty() {
         .stderr_only("cp: replace 'b', overriding mode 0000 (---------)? ");
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_cp_i_non_writeable_destination_asks_to_try_anyway() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.touch("a");
+    at.touch("b");
+
+    // Non-writeable file
+    at.set_mode("b", 0o0000);
+
+    // Without -f or --remove-destination, cp writes into the destination
+    // instead of replacing it, so the prompt must not promise a replacement.
+    ucmd.args(&["-i", "a", "b"])
+        .pipe_in("")
+        .fails()
+        .stderr_only("cp: unwritable 'b' (mode 0000, ---------); try anyway? ");
+}
+
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_cp_remove_destination_i_non_writeable_destination_asks_to_replace() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.touch("a");
+    at.touch("b");
+
+    // Non-writeable file
+    at.set_mode("b", 0o0000);
+
+    ucmd.args(&["--remove-destination", "-i", "a", "b"])
+        .pipe_in("")
+        .fails()
+        .stderr_only("cp: replace 'b', overriding mode 0000 (---------)? ");
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn test_cp_arg_link() {
