@@ -669,7 +669,10 @@ where
                     )?;
                 }
 
-                input_offset.increase_position(length as u64);
+                if input_offset.increase_position(length as u64) {
+                    show_error!("{}", translate!("od-error-offset-overflow"));
+                    return Err(1.into());
+                }
             }
             Err(e) => {
                 show_error!("{e}");
@@ -758,7 +761,11 @@ fn extract_strings_from_input(
                     current_string.clear();
                 }
 
-                current_offset += 1;
+                current_offset = current_offset.saturating_add(1);
+                if current_offset > i64::MAX as u64 {
+                    show_error!("{}", translate!("od-error-offset-overflow"));
+                    return Err(1.into());
+                }
             }
             Err(e) => {
                 // Note: GNU od does not output unterminated strings at EOF
