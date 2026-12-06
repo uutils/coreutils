@@ -229,7 +229,12 @@ impl ProgUpdate {
     ///
     /// See [`ProgUpdate::write_io_lines`] for more information.
     pub(crate) fn print_io_lines(&self) {
+        #[cfg(not(unix))]
         let mut stderr = std::io::stderr();
+        // TODO(MSRV>=1.102): remove `RawWriter` <https://github.com/rust-lang/rust/pull/166117>
+        // We reopened closed stderr as read-only at `.init_array` to catch `EBADF`.
+        #[cfg(unix)]
+        let mut stderr = uucore::io::RawWriter(std::io::stderr());
         if self.write_io_lines(&mut stderr).is_err() {
             set_exit_code(1);
         }
@@ -250,7 +255,12 @@ impl ProgUpdate {
     ///
     /// See [`ProgUpdate::write_transfer_stats`] for more information.
     pub(crate) fn print_transfer_stats(&self, new_line: bool) {
+        #[cfg(not(unix))]
         let mut stderr = std::io::stderr();
+        // TODO(MSRV>=1.102): remove `RawWriter` <https://github.com/rust-lang/rust/pull/166117>
+        // We reopened closed stderr as read-only at `.init_array` to catch `EBADF`.
+        #[cfg(unix)]
+        let mut stderr = uucore::io::RawWriter(std::io::stderr());
         if self.write_transfer_stats(&mut stderr, new_line).is_err() {
             set_exit_code(1);
         }
