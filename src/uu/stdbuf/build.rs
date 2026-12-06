@@ -95,7 +95,26 @@ fn main() {
     }
 
     let status = cmd.status().expect("Failed to build libstdbuf");
-    assert!(status.success(), "Failed to build libstdbuf");
+    if !status.success() {
+        // Cargo gives a build script no signal whether the outer command is `check` or
+        // `build`: the environment of the two differs only in LD_LIBRARY_PATH. The
+        // reported case is an Apple cross check, which must not need the Xcode SDK
+        // (its licence forbids copying it). A real cross build cannot link its final
+        // binary without the very linker that just failed, so it fails later anyway; a
+        // check succeeds if we leave the same empty placeholder the crates.io branch
+        // above leaves. Other cross targets can provide a linker or headers, and native
+        // builds must never silently degrade, so both keep failing hard.
+        if target == env::var("HOST").unwrap_or_default() || target_vendor != "apple" {
+            panic!("Failed to build libstdbuf");
+        }
+        println!(
+            "cargo:warning=libstdbuf could not be built for cross target {target}; \
+             `cargo check` proceeds without it"
+        );
+        let dest_path = Path::new(&out_dir).join(format!("libstdbuf{dylib_ext}"));
+        fs::write(&dest_path, []).expect("Failed to create placeholder libstdbuf");
+        return;
+    }
 
     // Copy the built library to OUT_DIR for include_bytes! to find
     let lib_name = if target_os == "cygwin" {
