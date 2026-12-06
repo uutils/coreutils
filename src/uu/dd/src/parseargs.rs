@@ -487,6 +487,22 @@ fn parse_bytes_only(s: &str, i: usize) -> Result<u64, ParseError> {
         .map_err(|_| ParseError::MultiplierStringParseFailure(s.to_string()))
 }
 
+/// dd operands are decimal, including a leading zero (`seek=010` is 10).
+/// The shared size parser reads that prefix as octal, so drop the padding
+/// before it sees the number. `0x` and `0b` are left as they are.
+fn without_decimal_padding(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    if bytes.len() > 1 && bytes[0] == b'0' && bytes[1].is_ascii_digit() {
+        let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+        let trimmed = s[..digits].trim_start_matches('0');
+        let number = if trimmed.is_empty() { "0" } else { trimmed };
+        if number.len() != digits {
+            return Some(format!("{number}{}", &s[digits..]));
+        }
+    }
+    None
+}
+
 /// Parse a number of bytes from the given string, assuming no `'x'` characters.
 ///
 /// The `'x'` character means "multiply the number before the `'x'` by
@@ -518,8 +534,10 @@ fn parse_bytes_no_x(full: &str, s: &str) -> Result<u64, ParseError> {
         no_empty_numeric: true,
         ..Default::default()
     };
+    let unpadded = without_decimal_padding(s);
+    let size = unpadded.as_deref().unwrap_or(s);
     let (num, multiplier) = match (s.find('c'), s.rfind('w'), s.rfind('b')) {
-        (None, None, None) => match parser.parse_u64(s) {
+        (None, None, None) => match parser.parse_u64(size) {
             Ok(n) => (n, 1),
             Err(ParseSizeError::SizeTooBig(_)) => {
                 return Err(ParseError::InvalidNumberWithErrMsg(
@@ -669,6 +687,15 @@ mod tests {
             parse_bytes_with_opt_multiplier("1wx2cx3w").unwrap(),
             2 * 2 * (3 * 2) // (1 * 2) * (2 * 1) * (3 * 2)
         );
+    }
+
+    #[test]
+    fn test_leading_zero_is_decimal() {
+        assert_eq!(parse_bytes_with_opt_multiplier("010").unwrap(), 10);
+        assert_eq!(parse_bytes_with_opt_multiplier("08").unwrap(), 8);
+        assert_eq!(parse_bytes_with_opt_multiplier("00").unwrap(), 0);
+        assert_eq!(parse_bytes_with_opt_multiplier("010k").unwrap(), 10 * 1024);
+        assert_eq!(parse_bytes_with_opt_multiplier("010x2").unwrap(), 20);
     }
     #[test]
     fn test_parse_n() {
