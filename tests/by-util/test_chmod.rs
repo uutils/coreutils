@@ -1260,6 +1260,7 @@ fn test_chmod_keep_setgid() {
         (0o1444, "g+s", 0o43444),
         (0o4444, "u-s", 0o40444),
         (0o7444, "a-s", 0o41444),
+        (0o7777, "=7777,-5022", 0o42755),
     ] {
         let (at, mut ucmd) = at_and_ucmd!();
         at.mkdir("dir");
