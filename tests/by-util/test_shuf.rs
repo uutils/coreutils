@@ -784,7 +784,10 @@ fn test_shuf_input_range_and_file_not_allowed() {
 /// and exits 1, and adds a detail only when a bound overflows.
 #[test]
 fn test_shuf_invalid_input_range_message() {
-    for range in ["0", "a-9", "0-b", "5-1", "abc", "1-", "1-2-3", ""] {
+    // GNU skips blanks only before a bound, and still rejects a minus after them.
+    for range in [
+        "0", "a-9", "0-b", "5-1", "abc", "1-", "1-2-3", "", "1 -3", "1-3 ", "1- -3", "1- ",
+    ] {
         new_ucmd!()
             .args(&["-i", range])
             .fails_with_code(1)
@@ -893,6 +896,15 @@ fn test_range_one_elem() {
         .arg("-i5-5")
         .succeeds()
         .no_stderr()
+        .stdout_only("5\n");
+}
+
+#[test]
+fn test_range_bounds_take_leading_blanks() {
+    // GNU skips blanks before each bound, as strtoul does.
+    new_ucmd!()
+        .args(&["-i", " 5-\t\x0B+5"])
+        .succeeds()
         .stdout_only("5\n");
 }
 
