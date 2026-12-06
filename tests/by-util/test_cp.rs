@@ -4266,10 +4266,8 @@ fn test_cp_recursive_char_device(#[case] flag: &str) {
             null2_metadata.rdev(),
             at.plus("null").metadata().unwrap().rdev()
         );
-        assert_eq!(
-            null2_metadata.permissions().mode() & 0o777,
-            mode.bits() as _
-        );
+        // S_IRUSR | S_IWUSR | S_IRGRP
+        assert_eq!(null2_metadata.permissions().mode() & 0o777, 0o640);
     } else {
         print!("Test skipped; copying a char device node requires CAP_MKNOD");
     }

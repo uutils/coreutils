@@ -129,6 +129,7 @@ textwrap = { version = "0.16.1", default-features = false, features = [
   "terminal_size",
 ] }
 thiserror = "2.0.3"
+serde_json = { version = "1", features = ["preserve_order"] }
 time = { version = "0.3.36" }
 quote = "1.0.36"
 unicode-width = "0.2.0"
@@ -364,6 +365,7 @@ pretty_assertions.workspace = true
 rand.workspace = true
 regex.workspace = true
 rustc-hash.workspace = true
+serde_json.workspace = true
 sha1 = { workspace = true }
 tempfile.workspace = true
 time = { workspace = true, features = ["local-offset"] }
@@ -407,12 +409,40 @@ rustix = { workspace = true, features = ["net", "process"] }
 phf_codegen.workspace = true
 
 [features]
-default = ["feat_common_core", "feat_diagnostics"]
+default = ["feat_common_core", "feat_diagnostics", "json"]
 ## OS feature shortcodes
 unix = ["feat_os_unix"]
 windows = ["feat_os_windows"]
 ## project-specific feature shortcodes
 expensive_tests = []
+# `--output-format=json` for the utilities jc can parse (ls, df, du, uname,
+# wc, stat, id, date, ...). On by default; drop it with
+# `--no-default-features`.
+json = [
+  "b2sum?/json",
+  "cksum?/json",
+  "date?/json",
+  "df?/json",
+  "dir?/json",
+  "du?/json",
+  "env?/json",
+  "id?/json",
+  "ls?/json",
+  "md5sum?/json",
+  "printenv?/json",
+  "sha1sum?/json",
+  "sha224sum?/json",
+  "sha256sum?/json",
+  "sha384sum?/json",
+  "sha512sum?/json",
+  "stat?/json",
+  "sum?/json",
+  "uname?/json",
+  "uptime?/json",
+  "vdir?/json",
+  "wc?/json",
+  "who?/json",
+]
 # Opt-in: use OpenSSL (libcrypto) for md5/sha1/sha2-family digests in the
 # checksum utilities instead of the pure-Rust crates. Provides large speedups
 # on CPUs without SHA-NI.

@@ -48,6 +48,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileStandardInfo, GetFileInformationByHandleEx,
 };
 
+#[cfg(feature = "json")]
+mod json;
+
 mod options {
     pub const HELP: &str = "help";
     pub const NULL: &str = "0";
@@ -92,6 +95,8 @@ struct TraversalOptions {
 
 struct StatPrinter {
     total: bool,
+    #[cfg(feature = "json")]
+    json: bool,
     inodes: bool,
     max_depth: Option<usize>,
     threshold: Option<Threshold>,
@@ -947,6 +952,9 @@ impl StatPrinter {
         // Total time starts at 1970-01-01 and moves forward only.
         let track_total_time = self.total && self.time.is_some();
         let mut grand_time = SystemTime::UNIX_EPOCH;
+        // Each line as it comes, as the text output.
+        #[cfg(feature = "json")]
+        let mut json_printer = self.json.then(uucore::json::ArrayPrinter::new);
         while let Ok(received) = rx.recv() {
             match received {
                 Ok(stat_info) => {
@@ -967,6 +975,11 @@ impl StatPrinter {
                             .is_none_or(|max_depth| stat_info.depth <= max_depth)
                         && (!self.summarize || stat_info.depth == 0)
                     {
+                        #[cfg(feature = "json")]
+                        if let Some(printer) = &mut json_printer {
+                            printer.push(&json::record(size, &stat_info.stat.path))?;
+                            continue;
+                        }
                         self.print_stat(&stat_info.stat, size)?;
                     }
                 }
@@ -974,6 +987,14 @@ impl StatPrinter {
             }
         }
 
+        #[cfg(feature = "json")]
+        if let Some(mut printer) = json_printer {
+            if self.total {
+                printer.push(&json::record(grand_total, Path::new(&self.total_text)))?;
+            }
+            printer.finish()?;
+            return Ok(());
+        }
         if self.total {
             let time = track_total_time.then_some(grand_time);
             self.write_size_and_time(grand_total, time)?;
@@ -1258,6 +1279,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         line_ending: LineEnding::from_zero_flag(matches.get_flag(options::NULL)),
         separate_dirs: matches.get_flag(options::SEPARATE_DIRS),
         total_text: translate!("du-total"),
+        #[cfg(feature = "json")]
+        json: uucore::json::is_json(&matches),
     };
 
     if stat_printer.inodes
@@ -1445,7 +1468,7 @@ fn parse_depth(max_depth_str: Option<&str>, summarize: bool) -> UResult<Option<u
 }
 
 pub fn uu_app() -> Command {
-    Command::new("du")
+    let cmd = Command::new("du")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template(uucore::util_name()))
         .about(translate!("du-about"))
@@ -1696,7 +1719,12 @@ pub fn uu_app() -> Command {
                 .value_hint(clap::ValueHint::AnyPath)
                 .value_parser(clap::value_parser!(OsString))
                 .action(ArgAction::Append),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "du-help-output-format"
+    )));
+    cmd
 }
 
 #[derive(Clone, Copy)]
