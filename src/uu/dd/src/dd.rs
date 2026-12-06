@@ -1212,8 +1212,10 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
     if let Err(e) = install_sigusr1_handler()
         && i.settings.status != Some(StatusLevel::None)
     {
+        // TODO(MSRV>=1.102): remove `RawWriter` <https://github.com/rust-lang/rust/pull/166117>
+        // We reopened closed stderr as read-only at `.init_array` to catch `EBADF`.
         let _ = writeln!(
-            io::stderr(),
+            uucore::io::RawWriter(io::stderr()),
             "{}\n\t{e}",
             translate!("dd-warning-signal-handler")
         );
@@ -1619,11 +1621,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             .unwrap_or_default(),
         diag_args.as_deref(),
     )?;
-
-    #[cfg(all(unix, not(target_os = "fuchsia")))]
-    if uucore::signals::stderr_was_closed() && settings.status != Some(StatusLevel::None) {
-        return Err(USimpleError::new(1, "write error"));
-    }
 
     let i = match settings.infile {
         #[cfg(unix)]
