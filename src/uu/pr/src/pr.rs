@@ -1690,32 +1690,67 @@ fn get_line_for_printing(
     line_width: Option<usize>,
     indexes: usize,
 ) -> Vec<u8> {
-    let formatted_line_number = get_formatted_line_number(options, file_line.line_number, index);
+    let formatted_line_number =
+        get_formatted_line_number(options, file_line.line_number, index).into_bytes();
 
-    // The content is kept as raw bytes, so input that is not valid UTF-8 is
-    // written out unchanged.
-    let mut complete_line = formatted_line_number.into_bytes();
-    complete_line.extend_from_slice(&file_line.line_content);
-
-    let tab_count = memchr::memchr_iter(TAB as u8, &complete_line).count();
+    let tab_count = memchr::memchr_iter(TAB as u8, &formatted_line_number).count()
+        + memchr::memchr_iter(TAB as u8, &file_line.line_content).count();
     // Like GNU pr, a byte that is not part of a valid UTF-8 sequence is not
     // printable and takes no width.
-    let invalid_count: usize = complete_line
+    let invalid_count: usize = formatted_line_number
         .utf8_chunks()
         .map(|chunk| chunk.invalid().len())
-        .sum();
+        .sum::<usize>()
+        + file_line
+            .line_content
+            .utf8_chunks()
+            .map(|chunk| chunk.invalid().len())
+            .sum::<usize>();
 
-    let display_length = complete_line.len() - invalid_count + (tab_count * 7);
+    let display_length = formatted_line_number.len() + file_line.line_content.len() - invalid_count
+        + (tab_count * 7);
 
     let is_last_cell = (index + 1) == indexes;
+    // The content is kept as raw bytes, so input that is not valid UTF-8 is
+    // written out unchanged.
+    let mut complete_line =
+        Vec::with_capacity(formatted_line_number.len() + file_line.line_content.len());
+    complete_line.extend_from_slice(&formatted_line_number);
+    complete_line.extend_from_slice(&file_line.line_content);
     if let Some(i) = line_width {
         let min_width = i.saturating_sub(columns - 1) / columns;
         // Like GNU pr, the last cell of a row is not padded, so the line has
         // no trailing spaces.
-        if display_length < min_width && !is_last_cell {
-            complete_line.resize(complete_line.len() + (min_width - display_length), b' ');
-        }
-        complete_line.truncate(char_prefix_len(&complete_line, min_width));
+        let padding = if display_length < min_width && !is_last_cell {
+            min_width - display_length
+        } else {
+            0
+        };
+        // The line number is printed in full and counts towards the width,
+        // but only the content after it is cut to fit what is left of the
+        // page width. A character wider than the page width is dropped, along
+        // with the rest of the line; in a single column the page width is also
+        // the width the line is cut to. In several columns the content is then
+        // cut to its share of the width by characters, as before, leaving room
+        // for the line number in the first column.
+        let fitting = display_prefix_len(
+            &file_line.line_content,
+            display_width(&formatted_line_number, 0),
+            i,
+        );
+        let content_len = if columns == 1 {
+            fitting
+        } else {
+            char_prefix_len(
+                &file_line.line_content[..fitting],
+                min_width.saturating_sub(formatted_line_number.len()),
+            )
+        };
+        let mut line = Vec::with_capacity(formatted_line_number.len() + content_len + padding);
+        line.extend_from_slice(&formatted_line_number);
+        line.extend_from_slice(&file_line.line_content[..content_len]);
+        line.resize(line.len() + padding, b' ');
+        complete_line = line;
     }
 
     if !is_last_cell {
@@ -1737,6 +1772,54 @@ fn char_prefix_len(bytes: &[u8], n: usize) -> usize {
             }
             len += c.len_utf8();
             count += 1;
+        }
+        len += chunk.invalid().len();
+    }
+    len
+}
+
+/// How wide `c` is when printed at column `col`: a tab advances to the
+/// next multiple-of-8 stop, every other character takes one column.
+fn char_width(c: char, col: usize) -> usize {
+    if c == TAB { 8 - (col % 8) } else { 1 }
+}
+
+/// The column reached after printing `bytes` starting at `start_col`. A byte
+/// that is not part of a valid UTF-8 sequence is not printable and takes no
+/// width.
+fn display_width(bytes: &[u8], start_col: usize) -> usize {
+    let mut col = start_col;
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            col += char_width(c, col);
+        }
+    }
+    col
+}
+
+/// Returns the length in bytes of the longest prefix of `bytes` that fits
+/// within `limit` columns when printed starting at `start_col`. A character
+/// wider than `limit`, or one that would cross it, is dropped entirely
+/// rather than partly printed, and everything after it is dropped as well. A
+/// byte that is not part of a valid UTF-8 sequence takes no width, so it is
+/// kept unless a character before it is already cut off.
+///
+/// The first character is kept even if `start_col` already reaches
+/// `limit`, matching GNU pr, which prints the first character of the content
+/// after the line number even when the number alone fills the page width.
+fn display_prefix_len(bytes: &[u8], start_col: usize, limit: usize) -> usize {
+    let mut len = 0;
+    let mut col = start_col;
+    let mut first = true;
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            let width = char_width(c, col);
+            if width > limit || (!first && col + width > limit) {
+                return len;
+            }
+            len += c.len_utf8();
+            col += width;
+            first = false;
         }
         len += chunk.invalid().len();
     }
