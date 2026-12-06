@@ -110,6 +110,17 @@ fn test_invalid_flag() {
         .no_stdout();
 }
 
+#[rstest::rstest]
+#[case::missing_value("-w", 2)]
+#[case::empty_choice("--sort=", 1)]
+fn test_missing_option_value(#[case] arg: &str, #[case] code: i32) {
+    new_ucmd!()
+        .arg(arg)
+        .fails_with_code(code)
+        .no_stdout()
+        .stderr_contains("a value is required for '--");
+}
+
 #[test]
 fn test_invalid_value_returns_1() {
     // Invalid values to flags *sometimes* result in error code 1:
