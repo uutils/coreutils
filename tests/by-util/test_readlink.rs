@@ -147,6 +147,70 @@ fn test_canonicalize_missing() {
 
 #[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
+fn test_canonicalize_last_flag_wins() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let missing = path_concat!(at.root_dir_resolved(), "missing") + "\n";
+    let missing_deeper = path_concat!(at.root_dir_resolved(), "missing", "deeper") + "\n";
+
+    // GNU treats -e/-f/-m as mutually exclusive modes: the last one given
+    // wins. "missing" separates -e (fails) from -f/-m (succeed), while
+    // "missing/deeper" separates -m (succeeds) from -f/-e (fail).
+    for (args, operand, expected) in [
+        (vec!["-e", "-f"], "missing", &missing),
+        (vec!["-ef"], "missing", &missing),
+        (
+            vec!["--canonicalize-existing", "--canonicalize"],
+            "missing",
+            &missing,
+        ),
+        (vec!["--canonicalize-existing", "-f"], "missing", &missing),
+        (vec!["-e", "-m"], "missing", &missing),
+        (vec!["-em"], "missing", &missing),
+        (
+            vec!["--canonicalize-existing", "--canonicalize-missing"],
+            "missing/deeper",
+            &missing_deeper,
+        ),
+        (vec!["-f", "-m"], "missing/deeper", &missing_deeper),
+        (vec!["-fm"], "missing/deeper", &missing_deeper),
+        (vec!["-e", "-f", "-m"], "missing/deeper", &missing_deeper),
+    ] {
+        scene
+            .ucmd()
+            .args(&args)
+            .arg(operand)
+            .succeeds()
+            .stdout_is(expected);
+    }
+
+    for (args, operand) in [
+        (vec!["-f", "-e"], "missing"),
+        (vec!["-fe"], "missing"),
+        (vec!["--canonicalize", "--canonicalize-existing"], "missing"),
+        (vec!["-m", "-e"], "missing"),
+        (vec!["-me"], "missing"),
+        (
+            vec!["--canonicalize-missing", "--canonicalize-existing"],
+            "missing",
+        ),
+        (vec!["-m", "-f"], "missing/deeper"),
+        (vec!["-mf"], "missing/deeper"),
+        (vec!["-m", "--canonicalize"], "missing/deeper"),
+        (vec!["-e", "-f", "-e"], "missing"),
+        (vec!["-m", "-f", "-e"], "missing"),
+    ] {
+        scene
+            .ucmd()
+            .args(&args)
+            .arg(operand)
+            .fails_with_code(1)
+            .no_stdout();
+    }
+}
+
+#[uutests::wasi_ignore(GuestRootPathResolution)]
+#[test]
 #[cfg(unix)]
 fn test_canonicalize_symlink_before_parentdir() {
     // GNU readlink follows the symlink first and only then evaluates `..`.
