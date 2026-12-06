@@ -19,6 +19,7 @@ doctest = false
 clap = { workspace = true }
 crossterm = { workspace = true, features = ["events"] }
 fluent = { workspace = true }
+memchr = { workspace = true }
 uucore = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
