@@ -21,4 +21,4 @@ dircolors-error-extra-operand = extra operand { $operand }
 dircolors-error-read = { $path }: read error: { $error }
 dircolors-error-read-directory = { $path }: read error: Is a directory
 dircolors-error-invalid-line-missing-token = { $file }:{ $line }: invalid line;  missing second token
-dircolors-error-unrecognized-keyword = unrecognized keyword { $keyword }
+dircolors-error-unrecognized-keyword = { $file }:{ $line }: unrecognized keyword { $keyword }
