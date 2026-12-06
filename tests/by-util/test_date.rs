@@ -872,11 +872,31 @@ fn test_date_for_no_permission_file() {
 
 #[test]
 fn test_date_for_dir_as_file() {
-    new_ucmd!()
-        .arg("--file")
-        .arg("/")
-        .fails_with_code(1)
-        .stderr_only("date: expected file, got directory '/'\n");
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dates");
+    let result = ucmd.args(&["--file", "dates"]).fails_with_code(1);
+    if cfg!(windows) {
+        result.stderr_only("date: dates: Permission denied\n");
+    } else if cfg!(all(wasi_runner, not(wasip2_runner))) {
+        result.stderr_only("date: dates: read error: Bad file descriptor\n");
+    } else {
+        result.stderr_only("date: dates: read error: Is a directory\n");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_date_for_search_only_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("blocked");
+    at.set_mode("blocked", 0o111);
+    // Root can open the directory even without read permission.
+    if std::fs::File::open(at.plus("blocked")).is_err() {
+        ucmd.args(&["--file", "blocked"])
+            .fails_with_code(1)
+            .stderr_only("date: blocked: Permission denied\n");
+    }
+    at.set_mode("blocked", 0o755);
 }
 
 #[test]
