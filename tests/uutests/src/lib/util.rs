@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (linux) rlimit prlimit coreutil ggroups uchild uncaptured scmd SHLVL canonicalized openpty openpt grantpt unlockpt ptsname tcsetwinsize CLOEXEC RDWR SETFD
-// spell-checker:ignore (linux) winsize xpixel ypixel setrlimit FSIZE SIGBUS SIGSEGV SIGXFSZ EFBIG sigbus tmpfs mksocket
+// spell-checker:ignore (linux) winsize xpixel ypixel setrlimit FSIZE SIGBUS SIGSEGV SIGXFSZ EFBIG sigbus tmpfs mksocket setsid TIOCSCTTY
 // spell-checker:ignore (ToDO) ttyname
 
 #![allow(dead_code)]
@@ -1635,6 +1635,8 @@ pub struct UCommand {
     limits: Vec<(Resource, u64, u64)>,
     #[cfg(unix)]
     ignore_sigxfsz: bool,
+    #[cfg(unix)]
+    controlling_terminal: bool,
     stderr_to_stdout: bool,
     timeout: Option<Duration>,
     #[cfg(unix)]
@@ -1809,6 +1811,17 @@ impl UCommand {
     #[cfg(unix)]
     pub fn ignore_sigxfsz(&mut self) -> &mut Self {
         self.ignore_sigxfsz = true;
+        self
+    }
+
+    /// Run the child in a new session with its stdin terminal as the controlling terminal.
+    ///
+    /// Stdin must be a terminal, such as the replica from [`pty_path`]. When the
+    /// controller is closed, the kernel sends SIGHUP to the child, so it can't
+    /// outlive a test that panics or is killed.
+    #[cfg(unix)]
+    pub fn controlling_terminal(&mut self) -> &mut Self {
+        self.controlling_terminal = true;
         self
     }
 
@@ -2177,6 +2190,23 @@ impl UCommand {
             unsafe {
                 command.pre_exec(|| {
                     libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                    Ok(())
+                });
+            }
+        }
+
+        #[cfg(unix)]
+        if self.controlling_terminal {
+            // SAFETY: setsid() and signal() are async-signal-safe, and the
+            // ioctl() is a plain syscall that doesn't allocate or take locks.
+            // Stdin is already set up when the closure runs.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    // The hangup must end the child even if the test runs under nohup
+                    libc::signal(libc::SIGHUP, libc::SIG_DFL);
                     Ok(())
                 });
             }
@@ -3178,13 +3208,58 @@ fn open_pty(size: Option<&libc::winsize>) -> OpenptyResult {
 /// - replica: The replica file
 #[cfg(all(unix, not(target_os = "redox")))]
 pub fn pty_path() -> (String, File, File) {
+    pty_path_from(open_pty(None))
+}
+
+/// Like [`pty_path`], with a terminal of `rows` by `cols`.
+#[cfg(all(unix, not(target_os = "redox")))]
+pub fn sized_pty_path(rows: u16, cols: u16) -> (String, File, File) {
+    pty_path_from(open_pty(Some(&libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    })))
+}
+
+#[cfg(all(unix, not(target_os = "redox")))]
+fn pty_path_from(pty: OpenptyResult) -> (String, File, File) {
     use nix::unistd::ttyname;
-    let pty = open_pty(None);
     let path = ttyname(&pty.slave)
         .expect("Failed to get PTY path")
         .to_string_lossy()
         .to_string();
     (path, pty.master.into(), pty.slave.into())
+}
+
+/// Read from a PTY `controller` until `needle` shows up, the replica closes,
+/// or 30 seconds pass.
+///
+/// Returns everything read, lossily decoded.
+#[cfg(all(unix, not(target_os = "redox")))]
+pub fn read_until(controller: &mut File, needle: &str) -> String {
+    use std::os::fd::AsRawFd;
+    let fd = controller.as_raw_fd();
+    // SAFETY: fcntl() on a valid fd we own
+    unsafe {
+        libc::fcntl(
+            fd,
+            libc::F_SETFL,
+            libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK,
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut output = Vec::new();
+    let mut buf = [0u8; 1024];
+    while Instant::now() < deadline && !String::from_utf8_lossy(&output).contains(needle) {
+        match controller.read(&mut buf) {
+            Ok(n) if n > 0 => output.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => sleep(Duration::from_millis(20)),
+            // EOF or EIO: nothing holds the replica open anymore
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&output).into_owned()
 }
 
 /// Add prefix 'g' for `util_name` if not on linux
