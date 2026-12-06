@@ -9861,3 +9861,56 @@ fn test_cp_source_in_unsearchable_dir() {
     at.set_mode("d", 0o755);
     assert!(!at.file_exists("dest"));
 }
+
+// `cp -R` used to look up each copied file 13 times and read the umask twice
+// for it. Copying 10 and then 20 files, the difference is what one more file
+// costs, without the fixed cost of starting up.
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg(not(wasi_runner))]
+fn test_cp_recursive_lookups_per_copied_file() {
+    let (at, _ucmd) = at_and_ucmd!();
+    // The stat and umask calls of `cp -R` on a tree of `files` empty files,
+    // or `None` without a working strace.
+    let traced_calls = |files: usize| -> Option<(usize, usize)> {
+        let tree = format!("tree{files}");
+        at.mkdir(&tree);
+        for i in 0..files {
+            at.touch(format!("{tree}/f{i}"));
+        }
+        let log = format!("strace{files}.out");
+        let output = std::process::Command::new("strace")
+            .args(["-e", "trace=%%stat,umask", "-o", &log])
+            .arg(uutests::util::get_tests_binary())
+            .args(["cp", "-R", &tree, &format!("{tree}_copy")])
+            .current_dir(at.as_string())
+            .output()
+            .ok()?;
+        if !at.file_exists(&log) || at.read(&log).is_empty() {
+            return None;
+        }
+        assert!(output.status.success(), "cp -R failed under strace");
+        let names: Vec<String> = at
+            .read(&log)
+            .lines()
+            .filter_map(|line| line.split_once('(').map(|(name, _)| name.to_string()))
+            .collect();
+        let stats = names.iter().filter(|name| name.contains("stat")).count();
+        let umasks = names.iter().filter(|name| *name == "umask").count();
+        Some((stats, umasks))
+    };
+    let (Some((stats_10, umasks_10)), Some((stats_20, umasks_20))) =
+        (traced_calls(10), traced_calls(20))
+    else {
+        return; // missing strace
+    };
+    let per_file = (stats_20 - stats_10) / 10;
+    assert!(
+        per_file <= 7,
+        "cp -R made {per_file} stat calls per copied file, expected at most 7"
+    );
+    assert_eq!(
+        umasks_20, umasks_10,
+        "cp -R read the umask for each copied file, not once for the whole copy"
+    );
+}
