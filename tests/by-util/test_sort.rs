@@ -3324,7 +3324,10 @@ fn test_clap_localization_help_message() {
 #[test]
 fn test_clap_localization_missing_required_argument() {
     // Test missing required argument
-    let result_en = new_ucmd!().env("LC_ALL", "en_US.UTF-8").arg("-k").fails();
+    let result_en = new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("-k")
+        .fails_with_code(2);
 
     let stderr_en = result_en.stderr_str();
     assert!(stderr_en.contains(" a value is required for '--key <key>' but none was supplied"));
