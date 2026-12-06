@@ -52,7 +52,9 @@ use num_integer::Integer;
 use uucore::display::Quotable;
 #[cfg(unix)]
 use uucore::error::USimpleError;
-use uucore::error::{FromIo, UResult, set_exit_code};
+#[cfg(unix)]
+use uucore::error::set_exit_code;
+use uucore::error::{FromIo, UResult};
 use uucore::show_if_err;
 use uucore::{format_usage, show_error};
 
@@ -849,12 +851,18 @@ impl<'a> Output<'a> {
 
     /// Instantiate this struct with the named file as a destination.
     fn new_file(filename: &Path, settings: &'a Settings) -> UResult<Self> {
-        fn open_dst(path: &Path, cflags: &OConvFlags, oflags: &OFlags) -> Result<File, io::Error> {
+        fn open_dst(
+            path: &Path,
+            cflags: &OConvFlags,
+            oflags: &OFlags,
+            truncate: bool,
+        ) -> Result<File, io::Error> {
             let mut opts = OpenOptions::new();
             opts.write(true)
                 .create(!cflags.nocreat)
                 .create_new(cflags.excl)
-                .append(oflags.append);
+                .append(oflags.append)
+                .truncate(truncate);
 
             #[cfg(any(target_os = "linux", target_os = "android"))]
             if let Some(libc_flags) = make_linux_oflags(oflags) {
@@ -864,24 +872,49 @@ impl<'a> Output<'a> {
             opts.open(path)
         }
 
-        let dst = open_dst(filename, &settings.oconv, &settings.oflags).map_err_context(
-            || translate!("dd-error-failed-to-open", "path" => filename.quote()),
-        )?;
+        /// Whether `dst` is a regular file, via an `fstat` call on Unix
+        /// (as GNU makes) so that an `fstat` failure is reported as such.
+        fn is_regular_file(dst: &File) -> io::Result<bool> {
+            #[cfg(unix)]
+            {
+                let stat = rustix::fs::fstat(dst)?;
+                Ok(rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file())
+            }
+            #[cfg(not(unix))]
+            {
+                Ok(dst.metadata()?.is_file())
+            }
+        }
 
-        // Failures on special outputs such as `/dev/null` are ignored, as GNU does.
-        if !settings.oconv.notrunc
-            && let Err(e) = dst.set_len(settings.seek)
-            && dst.metadata().is_ok_and(|m| m.is_file())
-        {
-            show_error!(
-                "{}",
-                e.map_err_context(|| translate!(
-                    "dd-error-failed-to-truncate",
-                    "size" => settings.seek,
-                    "file" => filename.quote()
-                ))
-            );
-            set_exit_code(1);
+        // With no seek offset, truncation is done by the open itself
+        // (`O_TRUNC`), unless `conv=notrunc` was given. A positive seek
+        // offset is instead truncated to after the open (below).
+        let truncate_on_open = !settings.oconv.notrunc && settings.seek == 0;
+        let dst = open_dst(
+            filename,
+            &settings.oconv,
+            &settings.oflags,
+            truncate_on_open,
+        )
+        .map_err_context(|| translate!("dd-error-failed-to-open", "path" => filename.quote()))?;
+
+        if !settings.oconv.notrunc && settings.seek > 0 {
+            // Truncate to the seek offset before anything is written. If
+            // the `fstat` or the truncate itself fails on a regular file,
+            // bail out without writing. Special outputs such as
+            // `/dev/null` are not truncated, as GNU does.
+            let is_regular = is_regular_file(&dst).map_err_context(
+                || translate!("dd-error-cannot-fstat", "file" => filename.quote()),
+            )?;
+            if is_regular {
+                dst.set_len(settings.seek).map_err_context(|| {
+                    translate!(
+                        "dd-error-failed-to-truncate",
+                        "size" => settings.seek,
+                        "file" => filename.quote()
+                    )
+                })?;
+            }
         }
 
         Self::prepare_file(dst, settings)
