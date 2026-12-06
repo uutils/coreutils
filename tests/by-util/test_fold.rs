@@ -734,6 +734,47 @@ fn test_continue_after_missing_file() {
         .stderr_is("fold: absent.txt: No such file or directory\n");
 }
 
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::columns(&[], "ab c\ndnext\n")]
+#[case::bytes(&["-b"], "ab c\ndnext\n")]
+#[case::characters(&["-c"], "ab c\ndnext\n")]
+#[case::spaces(&["-s"], "ab \ncdnext\n")]
+fn test_partial_line_and_later_operands_after_read_error(
+    #[case] flags: &[&str],
+    #[case] expected: &str,
+) {
+    use std::io::Write;
+    use uutests::util::pty_path;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("input dir");
+    at.write("next", "next\n");
+    let (_, controller, mut replica) = pty_path();
+    replica.write_all(b"ab cd").unwrap();
+    // The controller returns the buffered bytes, followed by EIO.
+    drop(replica);
+
+    let stdin_error = if cfg!(wasi_runner) {
+        "I/O error".to_owned()
+    } else {
+        uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO))
+    };
+    let dir_error = if cfg!(all(wasi_runner, not(wasip2_runner))) {
+        "Bad file descriptor"
+    } else {
+        "Is a directory"
+    };
+    ucmd.args(flags)
+        .args(&["-w4", "-", "input dir", "next"])
+        .set_stdin(controller)
+        .fails_with_code(1)
+        .stdout_is(expected)
+        .stderr_is(format!(
+            "fold: -: {stdin_error}\nfold: 'input dir': {dir_error}\n"
+        ));
+}
+
 #[test]
 fn test_obsolete_syntax() {
     new_ucmd!()
