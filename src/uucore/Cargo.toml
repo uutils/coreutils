@@ -161,7 +161,7 @@ default = ["signals"]
 backup-control = ["fs"]
 colors = []
 diagnostics = ["dep:ariadne"]
-checksum = ["base64-simd", "quoting-style", "rustix/fs", "signals", "sum"]
+checksum = ["base64-simd", "fs", "quoting-style", "rustix/fs", "signals", "sum"]
 encoding = [
   "data-encoding",
   "data-encoding-macro",
