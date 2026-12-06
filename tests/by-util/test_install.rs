@@ -1388,6 +1388,56 @@ fn test_install_backup_error_includes_cause() {
         .stderr_is(format!("install: cannot backup 'target': {error}\n"));
 }
 
+#[uutests::wasi_ignore(NoUnixDomainSockets)]
+#[rstest]
+#[case::ordinary("-b")]
+#[case::create_leading("-Db")]
+fn test_install_restores_backup_on_open_error(#[case] options: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mksocket("source");
+    at.mkdir("bin");
+    at.write("bin/dest", "original");
+    at.set_mode("bin/dest", 0o751);
+    let error = strip_errno(&fs::File::open(at.plus("source")).unwrap_err());
+
+    ucmd.args(&[options, "source", "bin/dest"])
+        .fails_with_code(1)
+        .stderr_contains(error);
+
+    assert_eq!(at.read("bin/dest"), "original");
+    assert_eq!(at.metadata("bin/dest").mode() & 0o777, 0o751);
+    assert!(!at.file_exists("bin/dest~"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
+#[rstest]
+#[case::ordinary("-b")]
+#[case::create_leading("-Db")]
+fn test_install_restores_backup_on_partial_write(#[case] options: &str) {
+    use rlimit::Resource;
+
+    const LIMIT: u64 = 1024;
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("bin");
+    at.write("bin/dest", "original");
+    at.set_mode("bin/dest", 0o751);
+
+    // A pipe source forces a write even on filesystems that support reflinks.
+    ucmd.args(&[options, "/dev/fd/0", "bin/dest"])
+        .pipe_in(vec![b'x'; 2 * LIMIT as usize])
+        // The file-size limit would also truncate a shared LLVM coverage profile.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .limit(Resource::FSIZE, LIMIT, LIMIT)
+        .ignore_sigxfsz()
+        .fails_with_code(1)
+        .stderr_contains("File too large");
+
+    assert_eq!(at.read("bin/dest"), "original");
+    assert_eq!(at.metadata("bin/dest").mode() & 0o777, 0o751);
+    assert!(!at.file_exists("bin/dest~"));
+}
+
 #[rstest]
 #[case::existing("--backup=existing")]
 #[case::nil("--backup=nil")]
