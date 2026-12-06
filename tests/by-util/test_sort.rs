@@ -3515,6 +3515,35 @@ fn test_debug_key_annotations() {
 }
 
 #[test]
+fn test_debug_annotations_edge_cases() {
+    for (args, input, expected) in [
+        // -r alone, unlike a key or -R, brings in no last resort comparison
+        (&["-r"][..], "2\n1\n", "2\n_\n1\n_\n"),
+        (&["-k1"], "x\n", "x\n_\n_\n"),
+        (&["-R"], "x\n", "x\n_\n_\n"),
+        // a number is looked for after the blanks of the key
+        (&["-n"], "  x\n", "  x\n  ^ no match for key\n___\n"),
+        (&["-k2n"], "1  \n", "1  \n   ^ no match for key\n___\n"),
+        (&["-n"], " \r5\n", " \r5\n ^ no match for key\n__\n"),
+        // control characters take no column
+        (&[], "a\u{1}b\n", "a\u{1}b\n__\n"),
+        (
+            &["-n"],
+            "\u{1}\n",
+            "\u{1}\n^ no match for key\n^ no match for key\n",
+        ),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .arg("--debug")
+            .args(args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
 fn test_debug_key_annotations_locale() {
     let ts = TestScenario::new("sort");
 

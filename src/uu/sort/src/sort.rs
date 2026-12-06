@@ -231,9 +231,9 @@ enum SortMode {
     Default,
 }
 
-/// Return the length of the byte slice while ignoring embedded NULs (used for debug underline alignment).
-fn count_non_null_bytes(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|&&c| c != b'\0').count()
+/// Columns `bytes` take in debug output: control characters take none (tabs already show as `>`).
+fn debug_width(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|c| !c.is_ascii_control()).count()
 }
 
 pub struct Output {
@@ -307,6 +307,7 @@ pub struct GlobalSettings {
     reverse: bool,
     stable: bool,
     unique: bool,
+    keys_specified: bool,
     check: bool,
     check_silent: bool,
     salt: Option<[u8; 16]>,
@@ -484,6 +485,7 @@ impl Default for GlobalSettings {
             reverse: false,
             stable: false,
             unique: false,
+            keys_specified: false,
             check: false,
             check_silent: false,
             salt: None,
@@ -816,11 +818,10 @@ impl<'a> Line<'a> {
 
                     if num_range == (0..0) {
                         // This was not a valid number.
-                        // Report no match at the first non-whitespace character.
-                        let leading_whitespace = self.line[selection.clone()]
-                            .iter()
-                            .position(|c| !c.is_ascii_whitespace())
-                            .unwrap_or(0);
+                        // Report no match after the leading blanks of the key.
+                        let key = &self.line[initial_selection];
+                        let leading_whitespace =
+                            key.iter().position(|&c| !is_blank(c)).unwrap_or(key.len());
                         selection.start += leading_whitespace;
                         selection.end += leading_whitespace;
                     } else {
@@ -874,40 +875,35 @@ impl<'a> Line<'a> {
                 _ => {}
             }
 
-            // Don't let embedded NUL bytes influence column alignment in the
-            // debug underline output, since they are often filtered out (e.g.
-            // via `tr -d '\0'`) before inspection.
             let select = &line[..selection.start];
-            let indent = count_non_null_bytes(select);
+            let indent = debug_width(select);
             write!(writer, "{}", " ".repeat(indent))?;
 
-            if selection.is_empty() {
+            // An underline would be empty for a key of control characters too
+            let underline_len = debug_width(&line[selection]);
+            if underline_len == 0 {
                 writeln!(writer, "{}", translate!("sort-error-no-match-for-key"))?;
             } else {
-                let select = &line[selection];
-                let underline_len = count_non_null_bytes(select);
                 writeln!(writer, "{}", "_".repeat(underline_len))?;
             }
         }
 
-        if settings.mode != SortMode::Random
-            && !settings.stable
+        // A key or any global ordering option except -r (even -R) adds the last resort comparison.
+        if !settings.stable
             && !settings.unique
-            && (settings.dictionary_order
+            && (settings.keys_specified
+                || settings.dictionary_order
                 || settings.ignore_leading_blanks
                 || settings.ignore_case
                 || settings.ignore_non_printing
-                || settings.mode != SortMode::Default
-                || settings
-                    .selectors
-                    .last()
-                    .is_none_or(|selector| selector != &FieldSelector::default()))
+                || settings.mode != SortMode::Default)
         {
             // A last resort comparator is in use, underline the whole line.
-            if self.line.is_empty() {
+            let width = debug_width(&line);
+            if width == 0 {
                 writeln!(writer, "{}", translate!("sort-error-no-match-for-key"))?;
             } else {
-                writeln!(writer, "{}", "_".repeat(self.line.len()))?;
+                writeln!(writer, "{}", "_".repeat(width))?;
             }
         }
         Ok(())
@@ -2420,7 +2416,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
     }
 
-    if !matches.contains_id(options::KEY) {
+    settings.keys_specified = matches.contains_id(options::KEY);
+    if !settings.keys_specified {
         // add a default selector matching the whole line
         let key_settings = KeySettings::from(&settings);
         settings.selectors.push(FieldSelector::new(
