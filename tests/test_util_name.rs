@@ -524,3 +524,38 @@ fn coreutils_prog_diagnostics_use_selected_name() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).starts_with("ls:"));
 }
+
+#[test]
+#[cfg(all(unix, feature = "ls"))]
+fn test_undelimited_prog_prefix() {
+    use std::process::Command;
+
+    let scene = TestScenario::new("uls");
+    let uls = scene.fixtures.plus("uls");
+    symlink_file(&scene.bin_path, &uls).unwrap();
+
+    let output = Command::new(&uls).arg("--help").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Usage: ls"),
+        "{output:?}"
+    );
+}
+
+#[test]
+#[cfg(all(unix, feature = "link"))]
+fn test_delimited_name_does_not_false_match_link() {
+    use std::process::Command;
+
+    let scene = TestScenario::new("true_symlink");
+    let alias = scene.fixtures.plus("true-symlink");
+    symlink_file(&scene.bin_path, &alias).unwrap();
+
+    let output = Command::new(&alias).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        output.stderr, b"coreutils: unknown program 'true-symlink'\n",
+        "{output:?}"
+    );
+}

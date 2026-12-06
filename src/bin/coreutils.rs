@@ -20,10 +20,18 @@ fn matched_utility<T>(name: &str, utils: &UtilityMap<T>) -> Option<&'static str>
     if name.ends_with("utils") {
         return None;
     }
-    // Prefer stty over tty, and never treat *utils as ls.
+    // Exact match, delimited prefix (uu-cat, coreutils-cat, x86_64-linux-gnu-cat),
+    // or a single-letter PROG_PREFIX without a separator (uls, ucat, gcat).
+    // Rejects false suffix matches such as pwd-symlink -> link.
     utils
         .keys()
-        .filter(|&&util| name.ends_with(util))
+        .filter(|&&util| {
+            name.strip_suffix(util).is_some_and(|prefix| {
+                prefix.is_empty()
+                    || prefix.ends_with(['-', '_'])
+                    || matches!(prefix.as_bytes(), [b] if b.is_ascii_alphanumeric())
+            })
+        })
         .max_by_key(|util| util.len())
         .copied()
 }
