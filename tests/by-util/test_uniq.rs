@@ -1485,3 +1485,18 @@ fn test_obsolete_skip_chars_disabled(#[case] posix: &str) {
         .fails_with_code(1)
         .stderr_is("uniq: +1: No such file or directory\n");
 }
+
+#[test]
+fn test_skip_and_check_options_accept_leading_blanks() {
+    for opt in ["-f", "-s", "-w"] {
+        new_ucmd!()
+            .args(&[opt, " 1"])
+            .pipe_in("a 1\nb 1\n")
+            .succeeds()
+            .stdout_only(if opt == "-w" { "a 1\nb 1\n" } else { "a 1\n" });
+    }
+    new_ucmd!()
+        .args(&["-f", " \t"])
+        .pipe_in("a\n")
+        .fails_with_code(1);
+}
