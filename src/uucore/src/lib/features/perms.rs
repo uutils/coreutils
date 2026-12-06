@@ -10,7 +10,7 @@
 use crate::display::Quotable;
 use crate::error::{UResult, USimpleError, strip_errno};
 pub use crate::features::entries;
-use crate::{show_error, translate};
+use crate::{show_error, translate, translate_text};
 
 use clap::{Arg, ArgMatches, Command};
 
@@ -857,13 +857,16 @@ impl ChownExecutor {
                 (None, None) => self.raw_owner.clone(),
             }
         };
-        let what =
-            if self.verbosity.groups_only || (self.dest_uid.is_none() && self.dest_gid.is_some()) {
-                "group"
+        let line = translate_text!(
+            if self.verbosity.groups_only || (self.dest_uid.is_none() && self.dest_gid.is_some())
+            {
+                "perms-failed-to-change-group"
             } else {
-                "ownership"
-            };
-        let line = format!("failed to change {what} of {} to {target}", path.quote());
+                "perms-failed-to-change-ownership"
+            },
+            "file" => path.quote(),
+            "target" => target,
+        );
         self.write_verbose_line(&line);
     }
 
