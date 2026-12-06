@@ -63,7 +63,7 @@ use uucore::show_error;
 use uucore::translate;
 use uucore::translate_text;
 use uucore::version_cmp::version_cmp;
-use uucore::{format_usage, i18n};
+use uucore::{format_usage, i18n, os_str_as_bytes};
 
 use crate::buffer_hint::automatic_buffer_size;
 use crate::tmp_dir::TmpDirWrapper;
@@ -2091,6 +2091,27 @@ where
     })
 }
 
+/// Parse one -t/--field-separator value. Any single byte is accepted,
+/// valid UTF-8 or not, and errors are reported without the usage hint.
+fn parse_separator(arg: &OsStr) -> UResult<u8> {
+    let bytes = os_str_as_bytes(arg).map_err(|_| {
+        USimpleError::new(
+            2,
+            translate!("sort-separator-not-valid-unicode", "arg" => arg.quote()),
+        )
+    })?;
+    // Multi-byte separators would need changes in tokenize_with_separator().
+    match bytes {
+        b"\\0" => Ok(b'\0'),
+        &[sep_char] => Ok(sep_char),
+        [] => Err(USimpleError::new(2, translate!("sort-empty-tab"))),
+        _ => Err(USimpleError::new(
+            2,
+            translate!("sort-multi-character-tab", "separator" => arg.quote()),
+        )),
+    }
+}
+
 #[uucore::main]
 #[allow(clippy::cognitive_complexity)]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
@@ -2149,10 +2170,16 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         return Err(SortError::MultipleCompressPrograms.into());
     }
 
-    // Prevent -t/--field-separator from being given different values. Raw
-    // values suffice: `\0` is the only spelling rewritten later, and argv cannot hold a NUL.
-    if has_conflicting_values::<OsString>(&matches, options::SEPARATOR) {
-        return Err(SortError::IncompatibleTabs.into());
+    // Check each -t/--field-separator in order: a bad value is
+    // reported before it is compared with an earlier one.
+    if let Some(values) = matches.get_many::<OsString>(options::SEPARATOR) {
+        for arg in values {
+            let sep_char = parse_separator(arg)?;
+            if settings.separator.is_some_and(|prev| prev != sep_char) {
+                return Err(SortError::IncompatibleTabs.into());
+            }
+            settings.separator = Some(sep_char);
+        }
     }
 
     settings.debug = matches.get_flag(options::DEBUG);
@@ -2376,32 +2403,14 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         /* if no file, default to stdin */
         files.push(OsString::from(STDIN_FILE));
     } else if settings.check && files.len() != 1 {
-        return Err(UUsageError::new(
+        return Err(USimpleError::new(
             2,
-            translate_text!("sort-extra-operand-not-allowed-with-c", "operand" => files[1].quote()),
+            translate_text!(
+                "sort-extra-operand-not-allowed-with-c",
+                "operand" => files[1].quote(),
+                "option" => if settings.check_silent { "-C" } else { "-c" }
+            ),
         ));
-    }
-
-    if let Some(arg) = matches.get_one::<OsString>(options::SEPARATOR) {
-        let mut separator = arg.to_str().ok_or_else(|| {
-            UUsageError::new(
-                2,
-                translate!("sort-separator-not-valid-unicode", "arg" => arg.quote()),
-            )
-        })?;
-        if separator == "\\0" {
-            separator = "\0";
-        }
-        // This rejects non-ASCII codepoints, but perhaps we don't have to.
-        // On the other hand GNU accepts any single byte, valid unicode or not.
-        // (Supporting multi-byte chars would require changes in tokenize_with_separator().)
-        let &[sep_char] = separator.as_bytes() else {
-            return Err(UUsageError::new(
-                2,
-                translate!("sort-separator-must-be-one-char", "separator" => separator.quote()),
-            ));
-        };
-        settings.separator = Some(sep_char);
     }
 
     if let Some(values) = matches.get_many::<String>(options::KEY) {
