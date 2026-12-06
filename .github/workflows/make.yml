@@ -55,6 +55,8 @@ jobs:
     # Test build on the system missing libselinux (don't install libselinux1-dev at here)
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -286,6 +288,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -398,6 +402,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -484,6 +490,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache

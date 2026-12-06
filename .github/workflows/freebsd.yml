@@ -1,6 +1,6 @@
 name: FreeBSD
 
-# spell-checker:ignore sshfs usesh vmactions taiki esac fdescfs fdesc nextest copyback logind
+# spell-checker:ignore sshfs usesh vmactions taiki esac fdescfs fdesc nextest copyback logind mlugg zigbuild
 
 env:
   # * style job configuration
@@ -23,7 +23,7 @@ concurrency:
 jobs:
   style:
     name: Style and Lint
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v7.0.1
@@ -56,7 +56,7 @@ jobs:
 
   test:
     name: Tests
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       mem: 4096

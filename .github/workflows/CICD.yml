@@ -35,7 +35,7 @@ concurrency:
 jobs:
   cargo-deny:
     name: Style/cargo-deny
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -113,6 +113,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -176,6 +178,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -214,8 +218,9 @@ jobs:
         sudo apt-get -y update ; sudo apt-get -y install attr fakeroot strace
         # Some tests are silently skipped if unshare failed
         # userns is enabled only on few jobs for security
-        sudo sysctl -w kernel.unprivileged_userns_clone=1
-        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        # These knobs only exist on Debian/Ubuntu kernels, which restrict userns by default
+        sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
     - name: Info
       shell: bash
       run: |
@@ -300,6 +305,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -345,6 +352,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -432,6 +441,8 @@ jobs:
         key: "${{ matrix.job.os }}_${{ matrix.job.target }}"
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -747,6 +758,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -872,6 +885,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -903,6 +918,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache

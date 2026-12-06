@@ -87,6 +87,8 @@ jobs:
 
       - name: Run sccache-cache
         id: sccache-setup
+        # sccache wrapping cc breaks the Incredibuild compiler interception
+        if: ${{ !startsWith(runner.name, 'Incredibuild') }}
         uses: mozilla-actions/sccache-action@v0.0.11
         continue-on-error: true
       - name: Export sccache

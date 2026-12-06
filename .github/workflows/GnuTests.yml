@@ -1,6 +1,6 @@
 name: GnuTests
 
-# spell-checker:ignore (abbrev/names) CodeCov gnulib GnuTests
+# spell-checker:ignore (abbrev/names) CodeCov gnulib GnuTests localedef
 # spell-checker:ignore (jargon) submodules devel
 # spell-checker:ignore (libs/utils) chksum gperf lcov libexpect limactl pyinotify shopt valgrind libattr libcap taiki-e zstd cpio
 # spell-checker:ignore (options) Ccodegen Coverflow Cpanic Zpanic
@@ -107,8 +107,9 @@ jobs:
       shell: bash
       run: |
         ## Use unshare
-        sudo sysctl -w kernel.unprivileged_userns_clone=1
-        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        # These knobs only exist on Debian/Ubuntu kernels, which restrict userns by default
+        sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
         ## Run GNU tests
         path_GNU='gnu'
         path_UUTILS='uutils'
@@ -188,7 +189,7 @@ jobs:
 
   selinux:
     name: Run GNU tests (SELinux)
-    runs-on: incredibuild-ubuntu-2404 # TODO: use ubuntu-latest, https://github.com/uutils/coreutils/issues/15955 # ubuntu-latest # using VM's glibc
+    runs-on: ubuntu-24.04 # TODO: use ubuntu-latest, https://github.com/uutils/coreutils/issues/15955 # ubuntu-latest # using VM's glibc
     steps:
     #### Get the code
     - name: Checkout code (uutils)
