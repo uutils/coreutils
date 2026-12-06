@@ -291,13 +291,17 @@ impl Output {
         }
     }
 
-    /// Error context for a failed write to this output, naming the file or standard output.
-    fn write_failed_context(&self) -> impl Fn() -> String + use<> {
+    /// Mapper turning an `io::Error` from writing to this output into a `SortError`
+    /// that names the file or standard output.
+    fn write_failed(&self) -> impl Fn(std::io::Error) -> SortError + use<> {
         let output_name = self
             .as_output_name()
             .unwrap_or(OsStr::new("standard output"))
             .to_owned();
-        move || translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote())
+        move |error| SortError::WriteFailed {
+            context: translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote()),
+            error,
+        }
     }
 }
 
@@ -3354,19 +3358,12 @@ fn print_sorted<'a, T: Iterator<Item = &'a Line<'a>>>(
     settings: &GlobalSettings,
     output: Output,
 ) -> UResult<()> {
-    let ctx = output.write_failed_context();
+    let write_failed = output.write_failed();
     let mut writer = output.into_write()?;
     for line in iter {
-        line.write(&mut writer, settings)
-            .map_err(|error| SortError::WriteFailed {
-                context: ctx(),
-                error,
-            })?;
+        line.write(&mut writer, settings).map_err(&write_failed)?;
     }
-    writer.flush().map_err(|error| SortError::WriteFailed {
-        context: ctx(),
-        error,
-    })?;
+    writer.flush().map_err(write_failed)?;
     Ok(())
 }
 
