@@ -352,16 +352,9 @@ fn parse_change(mode: &str, fperm: u32, considering_dir: bool) -> (u32, usize) {
     (srwx, pos)
 }
 
-/// The error for a bare numeric clause in a comma-separated mode string,
-/// if `clause` is one.
-///
-/// A bare numeric mode is a whole mode, not one clause of a list: GNU
-/// rejects `1,2`, `644,u+x` and `u+rw,755` outright. An
-/// operator-led numeric clause, on the other hand, is a clause like any
-/// symbolic one: GNU accepts `=7777,-5022` and `u+x,+100`, and so
-/// does `parse_numeric` once the clause reaches it. The span is relative
-/// to `clause`, like the errors from [`parse_numeric`] and
-/// [`parse_symbolic`].
+/// The error for a bare numeric clause in a comma-separated mode string, if
+/// `clause` is one: a bare numeric mode is a whole mode (GNU rejects `1,2`),
+/// unlike operator-led numeric clauses (`=7777,-5022`). Span is relative to `clause`.
 pub fn numeric_clause_in_list_error(mode_string: &str, clause: &str) -> Option<ModeError> {
     // An operator-led numeric clause ("=7777", "-5022", "+100") is fine;
     // only a bare numeric clause ("644") is not a clause at all.
