@@ -5776,6 +5776,15 @@ fn test_tabsize_option() {
             .stderr_is(format!("ls: invalid tab size: '{invalid}'\n"));
     }
     scene.ucmd().arg("-T").fails();
+    // GNU keeps the '=' in a short option's value. `--tabsize=0xff` is the
+    // long form and stays valid.
+    scene
+        .ucmd()
+        .arg("-T=0xff")
+        .fails()
+        .stderr_is("ls: invalid tab size: '=0xff'\n");
+    scene.ucmd().arg("--tabsize=0xff").succeeds();
+    scene.ucmd().args(&["-T=0xff", "--tabsize=8"]).succeeds();
 }
 
 #[test]

@@ -625,6 +625,39 @@ fn parse_width(width_match: Option<&String>) -> Result<u16, LsError> {
     Ok(ret)
 }
 
+/// GNU takes the rest of a short option's token as its value, so `-T=0xff`
+/// is the tab size `=0xff`. `--tabsize=0xff` still uses `=` as a separator.
+/// Returns that value when the last tab-size option was written `-T=...`.
+fn short_tab_size_with_equals() -> Option<String> {
+    // The command line as the process received it. The diagnostic copy is
+    // absent unless that feature is on, and clap has already dropped the '='.
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let end = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let mut value = None;
+    let mut i = 0;
+    while i < end {
+        let Some(arg) = args[i].to_str() else {
+            i += 1;
+            continue;
+        };
+        if arg == "--tabsize" || arg == "-T" {
+            value = None;
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("-T=") {
+            value = Some(format!("={rest}"));
+        } else if arg.starts_with("--tabsize=") || arg.starts_with("-T") {
+            value = None;
+        }
+        i += 1;
+    }
+    value
+}
+
 /// Parses the tab size value from the command line
 fn parse_tab_size(size_str: &str) -> Result<usize, LsError> {
     size_str
@@ -948,7 +981,8 @@ impl Config {
         let tab_size = if needs_color {
             Some(0)
         } else if let Some(size_str) = options.get_one::<String>(options::format::TAB_SIZE) {
-            Some(parse_tab_size(size_str)?)
+            let size_str = short_tab_size_with_equals().unwrap_or(size_str.clone());
+            Some(parse_tab_size(&size_str)?)
         } else {
             None
         };
