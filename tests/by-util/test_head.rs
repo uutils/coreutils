@@ -1348,6 +1348,80 @@ fn test_invalid_count_keeps_its_leading_zeros() {
 }
 
 #[test]
+fn test_invalid_count_overridden_by_later_option() {
+    // GNU validates every -c/-n value, even one a later option overrides.
+    new_ucmd!()
+        .args(&["-c1-3", "-n1"])
+        .fails_with_code(1)
+        .stderr_is("head: invalid number of bytes: '1-3'\n");
+    new_ucmd!()
+        .args(&["-n1", "-c1-3"])
+        .fails_with_code(1)
+        .stderr_is("head: invalid number of bytes: '1-3'\n");
+    new_ucmd!()
+        .args(&["-nX", "-c1"])
+        .fails_with_code(1)
+        .stderr_is("head: invalid number of lines: 'X'\n");
+    new_ucmd!()
+        .args(&["-c1", "-nX"])
+        .fails_with_code(1)
+        .stderr_is("head: invalid number of lines: 'X'\n");
+    new_ucmd!()
+        .args(&["--bytes=1-3", "--lines=1"])
+        .fails_with_code(1)
+        .stderr_is("head: invalid number of bytes: '1-3'\n");
+    new_ucmd!()
+        .args(&["--lines=X", "--bytes=1"])
+        .fails_with_code(1)
+        .stderr_is("head: invalid number of lines: 'X'\n");
+}
+
+#[test]
+fn test_invalid_count_repeated_and_first_invalid_wins() {
+    new_ucmd!()
+        .args(&["-c1", "-c1-3", "-n1"])
+        .fails_with_code(1)
+        .stderr_is("head: invalid number of bytes: '1-3'\n");
+    new_ucmd!()
+        .args(&["-n1", "-nX", "-c1"])
+        .fails_with_code(1)
+        .stderr_is("head: invalid number of lines: 'X'\n");
+    // When several values are invalid, GNU reports the first one given.
+    new_ucmd!()
+        .args(&["-c1-3", "-nX"])
+        .fails_with_code(1)
+        .stderr_is("head: invalid number of bytes: '1-3'\n");
+    new_ucmd!()
+        .args(&["-nX", "-c1-3"])
+        .fails_with_code(1)
+        .stderr_is("head: invalid number of lines: 'X'\n");
+}
+
+#[test]
+fn test_valid_bytes_and_lines_last_one_wins() {
+    new_ucmd!()
+        .args(&["-c1", "-n2"])
+        .pipe_in("a\nb\nc\n")
+        .succeeds()
+        .stdout_is("a\nb\n");
+    new_ucmd!()
+        .args(&["-n2", "-c1"])
+        .pipe_in("a\nb\nc\n")
+        .succeeds()
+        .stdout_is("a");
+    new_ucmd!()
+        .args(&["--lines=2", "--bytes=1"])
+        .pipe_in("a\nb\nc\n")
+        .succeeds()
+        .stdout_is("a");
+    new_ucmd!()
+        .args(&["-c1K", "-n1"])
+        .pipe_in("a\nb\n")
+        .succeeds()
+        .stdout_is("a\n");
+}
+
+#[test]
 fn test_lowercase_multiplier_suffixes_rejected() {
     // GNU accepts a lowercase suffix only for "k" and "m"; every other
     // multiplier must be uppercase. "b" is bare-only (no B/iB/D form).
