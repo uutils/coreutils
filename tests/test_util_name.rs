@@ -291,6 +291,24 @@ fn util_invalid_name_invalid_command() {
 }
 
 #[test]
+#[cfg(unix)]
+#[cfg(all(feature = "true", feature = "false"))]
+fn util_prefix() {
+    let scenario = TestScenario::new("false-falsetrue");
+    symlink_file(
+        &scenario.bin_path,
+        scenario.fixtures.plus("false-falsetrue"),
+    )
+    .unwrap();
+    let code = std::process::Command::new(scenario.fixtures.plus("false-falsetrue"))
+        .status()
+        .unwrap()
+        .code();
+    // `true` with` the prefix `false-false` is `true`.
+    assert_eq!(code, Some(0));
+}
+
+#[test]
 fn util_version() {
     use std::process::{Command, Stdio};
 
