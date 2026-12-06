@@ -122,25 +122,54 @@ impl Mode {
             }
         }
 
-        if let Some(v) = matches.get_one::<String>(options::BYTES) {
-            let (n, all_but_last) =
-                parse::parse_num(v).map_err(failed(v, 'c', "bytes", "head-error-invalid-bytes"))?;
-            if all_but_last {
-                Ok(Self::AllButLastBytes(n))
-            } else {
-                Ok(Self::FirstBytes(n))
+        // GNU validates every -c/-n value in command-line order, even
+        // ones a later option overrides, and the last one picks the mode.
+        let mut occurrences: Vec<(usize, bool, &String)> = Vec::new();
+        for (id, is_bytes) in [(options::BYTES, true), (options::LINES, false)] {
+            if let Some(values) = matches.get_many::<String>(id) {
+                let indices: Vec<usize> = match matches.indices_of(id) {
+                    Some(indices) => indices.collect(),
+                    None => Vec::new(),
+                };
+                for (position, value) in values.enumerate() {
+                    // indices_of aligns with get_many for one value per
+                    // occurrence; fall back to position within this option.
+                    let index = indices.get(position).copied().unwrap_or(position);
+                    occurrences.push((index, is_bytes, value));
+                }
             }
-        } else if let Some(v) = matches.get_one::<String>(options::LINES) {
-            let (n, all_but_last) =
-                parse::parse_num(v).map_err(failed(v, 'n', "lines", "head-error-invalid-lines"))?;
-            if all_but_last {
-                Ok(Self::AllButLastLines(n))
-            } else {
-                Ok(Self::FirstLines(n))
-            }
-        } else {
-            Ok(Self::default())
         }
+        occurrences.sort_by_key(|&(index, _, _)| index);
+
+        let mut mode = Self::default();
+        for (_, is_bytes, v) in occurrences {
+            if is_bytes {
+                let (n, all_but_last) = parse::parse_num(v).map_err(failed(
+                    v,
+                    'c',
+                    "bytes",
+                    "head-error-invalid-bytes",
+                ))?;
+                mode = if all_but_last {
+                    Self::AllButLastBytes(n)
+                } else {
+                    Self::FirstBytes(n)
+                };
+            } else {
+                let (n, all_but_last) = parse::parse_num(v).map_err(failed(
+                    v,
+                    'n',
+                    "lines",
+                    "head-error-invalid-lines",
+                ))?;
+                mode = if all_but_last {
+                    Self::AllButLastLines(n)
+                } else {
+                    Self::FirstLines(n)
+                };
+            }
+        }
+        Ok(mode)
     }
 }
 
@@ -681,6 +710,19 @@ mod tests {
     fn test_options_errors() {
         assert!(options("-n IsThisTheRealLife?").is_err());
         assert!(options("-c IsThisJustFantasy").is_err());
+    }
+
+    #[test]
+    fn test_options_errors_overridden_counts() {
+        // An invalid count errors even when a later -c/-n overrides it.
+        assert!(options("-c1-3 -n1").is_err());
+        assert!(options("-n1 -c1-3").is_err());
+        assert!(options("-nX -c1").is_err());
+        assert!(options("-c1 -nX").is_err());
+        assert!(options("-c1 -c1-3 -n1").is_err());
+        assert!(options("-n1 -nX -c1").is_err());
+        assert_eq!(options("-c1 -n2").unwrap().mode, Mode::FirstLines(2));
+        assert_eq!(options("-n2 -c1").unwrap().mode, Mode::FirstBytes(1));
     }
 
     #[test]
