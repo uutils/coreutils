@@ -191,6 +191,111 @@ fn test_unit_hyphen_leading_as_separate_arg() {
 }
 
 #[test]
+fn test_unambiguous_abbreviations_for_from_and_to() {
+    // `--from=a` is `--from=auto`, `--from=s` is `--from=si`, and
+    // `--from=iec-` is `--from=iec-i`.
+    new_ucmd!()
+        .args(&["--from=a", "1K", "1Ki"])
+        .succeeds()
+        .stdout_only("1000\n1024\n");
+    new_ucmd!()
+        .args(&["--from=s", "1K"])
+        .succeeds()
+        .stdout_only("1000\n");
+    new_ucmd!()
+        .args(&["--from=iec-", "1Ki"])
+        .succeeds()
+        .stdout_only("1024\n");
+    new_ucmd!()
+        .args(&["--from=n", "5"])
+        .succeeds()
+        .stdout_only("5\n");
+    // `--to` accepts the same abbreviations, except `auto`, which it never takes.
+    new_ucmd!()
+        .args(&["--to=s", "1000"])
+        .succeeds()
+        .stdout_only("1.0k\n");
+    new_ucmd!()
+        .args(&["--to=iec-", "1024"])
+        .succeeds()
+        .stdout_only("1.0Ki\n");
+    // An exact value that is a prefix of another still wins: `iec`, not `iec-i`.
+    new_ucmd!()
+        .args(&["--from=iec", "1K"])
+        .succeeds()
+        .stdout_only("1024\n");
+}
+
+#[test]
+fn test_unambiguous_abbreviations_for_invalid() {
+    // `a` is abort, `f` is fail, `w` is warn and `i` is ignore.
+    new_ucmd!()
+        .args(&["--invalid=a", "4Q"])
+        .fails_with_code(2)
+        .stderr_only("numfmt: rejecting suffix in input: '4Q' (consider using --from)\n");
+    new_ucmd!()
+        .args(&["--invalid=f", "4Q"])
+        .fails_with_code(2)
+        .stdout_is("4Q\n")
+        .stderr_is("numfmt: rejecting suffix in input: '4Q' (consider using --from)\n");
+    new_ucmd!()
+        .args(&["--invalid=w", "4Q"])
+        .succeeds()
+        .stdout_is("4Q\n")
+        .stderr_is("numfmt: rejecting suffix in input: '4Q' (consider using --from)\n");
+    new_ucmd!()
+        .args(&["--invalid=i", "4Q"])
+        .succeeds()
+        .stdout_only("4Q\n");
+}
+
+#[test]
+fn test_ambiguous_abbreviations() {
+    // `i` and `ie` could be `iec` or `iec-i`, and the empty string could be
+    // anything, so all of them are rejected rather than guessed at.
+    for (opt, value) in [
+        ("--from", "i"),
+        ("--from", "ie"),
+        ("--from", ""),
+        ("--to", "i"),
+        ("--to", "ie"),
+        ("--to", ""),
+    ] {
+        new_ucmd!()
+            .args(&[&format!("{opt}={value}")])
+            .fails_with_code(1)
+            .stderr_is(format!(
+                "numfmt: ambiguous argument '{value}' for '{opt}'\n"
+            ));
+    }
+    // `--invalid` has no ambiguous non-empty prefix; the empty string
+    // matches every mode. Clap reports `--invalid=` as a missing value,
+    // as it does for `--round=`, but it is still rejected with status 1.
+    new_ucmd!()
+        .args(&["--invalid="])
+        .fails_with_code(1)
+        .stderr_contains("a value is required for '--invalid <INVALID>' but none was supplied");
+}
+
+#[test]
+fn test_abbreviation_case_and_invalid_values() {
+    // Abbreviations are case-sensitive, like the exact values.
+    for (arg, expected) in [
+        ("--from=A", "invalid argument 'A' for '--from'"),
+        ("--from=auX", "invalid argument 'auX' for '--from'"),
+        ("--to=a", "invalid argument 'a' for '--to'"),
+        ("--to=auto", "invalid argument 'auto' for '--to'"),
+        ("--invalid=A", "invalid value 'A' for '--invalid"),
+        ("--invalid=ABORT", "invalid value 'ABORT' for '--invalid"),
+    ] {
+        new_ucmd!()
+            .args(&[arg])
+            .fails_with_code(1)
+            .stderr_contains(expected);
+    }
+}
+
+#[test]
 fn test_header_error_if_non_numeric() {
     new_ucmd!()
         .args(&["--header=two"])
