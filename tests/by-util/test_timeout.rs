@@ -145,6 +145,74 @@ fn test_kill_after_preserves_timeout_exit_without_preserve_status() {
         .no_output();
 }
 
+/// Regression for #16642: when the first signal already ends the command,
+/// no SIGKILL must follow. (The group signal echoes back to timeout itself,
+/// which used to be mistaken for a fresh interruption and escalated at once.)
+#[test]
+#[cfg(unix)]
+fn test_kill_after_no_kill_when_first_signal_ends_command() {
+    let (ts, bin) = scenario_with_bin();
+    for (signal, preserved) in [("INT", 128 + 2), ("HUP", 128 + 1)] {
+        ts.ucmd()
+            .args(&[
+                "--verbose",
+                "--kill-after=2",
+                "-s",
+                signal,
+                ".1",
+                &bin,
+                "sleep",
+                "10",
+            ])
+            .fails_with_code(124)
+            .stderr_contains(format!("sending signal {signal} to command"))
+            .stderr_does_not_contain("sending signal KILL");
+        ts.ucmd()
+            .args(&[
+                "--verbose",
+                "--preserve-status",
+                "--kill-after=2",
+                "-s",
+                signal,
+                ".1",
+                &bin,
+                "sleep",
+                "10",
+            ])
+            .fails_with_code(preserved)
+            .stderr_does_not_contain("sending signal KILL");
+    }
+}
+
+/// The SIGKILL escalation must still happen, but only after the full
+/// kill-after grace period, when the command ignores the first signal.
+#[test]
+#[cfg(unix)]
+fn test_kill_after_waits_grace_period_when_signal_ignored() {
+    let (ts, bin) = scenario_with_bin();
+    let start = std::time::Instant::now();
+    ts.ucmd()
+        .args(&[
+            "--verbose",
+            "--kill-after=1",
+            "-s",
+            "INT",
+            ".1",
+            "sh",
+            "-c",
+            &format!("trap '' INT; exec {bin} sleep 10"),
+        ])
+        .timeout(Duration::from_secs(10))
+        .fails_with_code(128 + 9)
+        .stderr_contains("sending signal INT to command")
+        .stderr_contains("sending signal KILL to command");
+    assert!(
+        start.elapsed() >= Duration::from_millis(800),
+        "SIGKILL sent before the kill-after grace period elapsed: {:?}",
+        start.elapsed()
+    );
+}
+
 /// A timeout signal of KILL reports 128 + 9 rather than 124, with or
 /// without `--kill-after`; other signals keep reporting 124.
 #[test]
