@@ -1433,34 +1433,25 @@ fn test_folder_and_file() {
         .stdout_is_fixture("crc_single_file.expected");
 }
 
-#[test]
-fn test_conflicting_options() {
-    let scene = TestScenario::new(util_name!());
-
-    let at = &scene.fixtures;
-
-    at.touch("f");
-
-    scene
-        .ucmd()
-        .arg("--binary")
-        .arg("--check")
-        .arg("f")
-        .fails_with_code(1)
-        .no_stdout()
-        .stderr_contains(
-            "cksum: the --binary and --text options are meaningless when verifying checksums",
-        );
-
-    scene
-        .ucmd()
-        .arg("--tag")
-        .arg("-c")
-        .arg("-a")
-        .arg("md5")
-        .fails_with_code(1)
-        .no_stdout()
-        .stderr_contains("cksum: the --tag option is meaningless when verifying checksums");
+#[rstest]
+#[case::check_only_flag(
+    &["--status"],
+    "the --status option is meaningful only when verifying checksums"
+)]
+#[case::tag_with_check(
+    &["--check", "--tag"],
+    "the --tag option is meaningless when verifying checksums"
+)]
+#[case::binary_with_check(
+    &["--check", "--binary"],
+    "the --binary and --text options are meaningless when verifying checksums"
+)]
+#[case::text_without_untagged(
+    &["-a", "md5", "--text"],
+    "--text mode is only supported with --untagged"
+)]
+fn test_conflicting_options(#[case] args: &[&str], #[case] msg: &str) {
+    new_ucmd!().args(args).fails_with_code(1).usage_error(msg);
 }
 
 #[test]
