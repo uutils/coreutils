@@ -35,15 +35,16 @@ impl WatcherRx {
     }
 
     /// Wrapper for `notify::Watcher::watch` to also add the parent directory of `path` if necessary.
-    fn watch_with_parent(&mut self, path: &Path) -> UResult<()> {
+    /// Returns `Ok(false)` when the target path disappears before it can be watched.
+    fn watch_with_parent(&mut self, path: &Path) -> UResult<bool> {
         let mut path = path.to_owned();
         #[cfg(target_os = "linux")]
         if path.is_file() {
             // The directory watch reports a write to a symlink's target under
             // the target's name, not the link's, so also watch the link: it is
             // another inode than the directory and nothing is reported twice.
-            if path.is_symlink() {
-                self.watch(&path, RecursiveMode::NonRecursive)?;
+            if path.is_symlink() && !self.watch(&path, RecursiveMode::NonRecursive)? {
+                return Ok(false);
             }
             /*
             NOTE: Using the parent directory instead of the file is a workaround.
@@ -68,24 +69,37 @@ impl WatcherRx {
             }
         }
         if path.is_relative() {
-            path = path.canonicalize()?;
+            path = match path.canonicalize() {
+                Ok(canonical) => canonical,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(err) => return Err(err.into()),
+            };
         }
 
         // for syscalls: 2x "inotify_add_watch" ("filename" and ".") and 1x "inotify_rm_watch"
-        self.watch(&path, RecursiveMode::NonRecursive)?;
-        Ok(())
+        self.watch(&path, RecursiveMode::NonRecursive)
     }
 
-    fn watch(&mut self, path: &Path, mode: RecursiveMode) -> UResult<()> {
-        self.watcher
-            .watch(path, mode)
-            .map_err(|err| USimpleError::new(1, err.to_string()))
+    fn watch(&mut self, path: &Path, mode: RecursiveMode) -> UResult<bool> {
+        match self.watcher.watch(path, mode) {
+            Ok(()) => Ok(true),
+            Err(err) if is_notify_not_found(&err) => Ok(false),
+            Err(err) => Err(USimpleError::new(1, err.to_string())),
+        }
     }
 
     fn unwatch(&mut self, path: &Path) -> UResult<()> {
         self.watcher
             .unwatch(path)
             .map_err(|err| USimpleError::new(1, err.to_string()))
+    }
+}
+
+fn is_notify_not_found(err: &notify::Error) -> bool {
+    match &err.kind {
+        notify::ErrorKind::PathNotFound => true,
+        notify::ErrorKind::Io(io_err) => io_err.kind() == std::io::ErrorKind::NotFound,
+        _ => false,
     }
 }
 
@@ -257,10 +271,6 @@ impl Observer {
         self.follow == Some(FollowMode::Name)
     }
 
-    pub fn follow_descriptor_retry(&self) -> bool {
-        self.follow_descriptor() && self.retry
-    }
-
     pub fn follow_name_retry(&self) -> bool {
         self.follow_name() && self.retry
     }
@@ -282,15 +292,20 @@ impl Observer {
 
                         if path.is_tailable() {
                             // Add existing regular files to `Watcher` (InotifyWatcher).
-                            watcher_rx.watch_with_parent(&path)?;
-                        } else if let Some(active_parent) = path.parent().filter(|p| p.is_dir()) {
-                            // If `path` is not a tailable file, add its parent to `Watcher`.
-                            watcher_rx.watch(active_parent, RecursiveMode::NonRecursive)?;
-                            // Add symlinks to orphans for retry polling (target may not exist)
-                            if path.is_symlink() {
+                            if !watcher_rx.watch_with_parent(&path)? && !self.orphans.contains(&path) {
                                 self.orphans.push(path);
                             }
-                        } else {
+                        } else if let Some(active_parent) = path.parent().filter(|p| p.is_dir()) {
+                            // If `path` is not a tailable file, add its parent to `Watcher`.
+                            if (!watcher_rx.watch(active_parent, RecursiveMode::NonRecursive)?
+                                || path.is_symlink())
+                                && !self.orphans.contains(&path)
+                            {
+                                // Add symlinks (target may not exist) or paths whose parent
+                                // disappeared before it could be watched to orphans for polling.
+                                self.orphans.push(path);
+                            }
+                        } else if !self.orphans.contains(&path) {
                             // If there is no parent, add `path` to `orphans`.
                             self.orphans.push(path);
                         }
@@ -311,7 +326,11 @@ impl Observer {
             && let Some(watcher_rx) = &mut self.watcher_rx
         {
             let _ = watcher_rx.unwatch(path);
-            watcher_rx.watch(path, RecursiveMode::NonRecursive)?;
+            if !watcher_rx.watch(path, RecursiveMode::NonRecursive)?
+                && !self.orphans.iter().any(|p| p == path)
+            {
+                self.orphans.push(path.to_path_buf());
+            }
         }
         Ok(())
     }
@@ -349,6 +368,15 @@ impl Observer {
             self.files.reset_reader(&path);
             self.orphan_after_parent_removed(&path, settings);
         }
+    }
+
+    /// Backends can lose the watch when a file moves. Keep reading its open
+    /// descriptor on subsequent events and timeouts.
+    fn track_orphaned_descriptor(&mut self, event_path: &Path, paths: &mut Vec<PathBuf>) {
+        if !self.orphans.iter().any(|path| path == event_path) {
+            self.orphans.push(event_path.to_path_buf());
+        }
+        paths.push(event_path.to_path_buf());
     }
 
     #[allow(clippy::cognitive_complexity)]
@@ -404,8 +432,9 @@ impl Observer {
                                     translate!("tail-status-has-appeared-following-new-file", "file" => display_name.quote())
                                 );
                                 self.reopen(event_path)?;
-                            } else if event.kind == EventKind::Modify(ModifyKind::Name(RenameMode::To))
-                            || (self.use_polling && !old_md.file_id_eq(&new_md)) {
+                            } else if self.follow_name()
+                                && (event.kind == EventKind::Modify(ModifyKind::Name(RenameMode::To))
+                                    || (self.use_polling && !old_md.file_id_eq(&new_md))) {
                                 show_error!(
                                     "{}",
                                     translate!("tail-status-has-been-replaced-following-new-file", "file" => display_name.quote())
@@ -478,9 +507,16 @@ impl Observer {
                     self.orphans.push(event_path.clone());
                 }
             }
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any))
+                if self.follow_descriptor() && self.files.get(event_path).reader.is_some() =>
+            {
+                self.track_orphaned_descriptor(event_path, &mut paths);
+            }
             EventKind::Remove(RemoveKind::File | RemoveKind::Any)
                 | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
-                if self.follow_name() {
+                if self.follow_descriptor() && self.files.get(event_path).reader.is_some() {
+                    self.track_orphaned_descriptor(event_path, &mut paths);
+                } else if self.follow_name() {
                     if settings.retry {
                         if self.files.get_mut_metadata(event_path).is_some_and(MetadataExtTail::is_tailable)
                             && self.files.get(event_path).reader.is_some() {
@@ -507,10 +543,6 @@ impl Observer {
                         }
                     }
                     self.files.reset_reader(event_path);
-                } else if self.follow_descriptor_retry() {
-                    // --retry only effective for the initial open
-                    let _ = self.watcher_rx.as_mut().unwrap().unwatch(event_path);
-                    self.files.remove(event_path);
                 } else if self.use_polling && event.kind == EventKind::Remove(RemoveKind::Any) {
                     /*
                     BUG: The watched file was removed. Since we're using Polling, this
@@ -557,7 +589,16 @@ impl Observer {
 
                     // Unwatch old path and watch new path
                     let _ = self.watcher_rx.as_mut().unwrap().unwatch(event_path);
-                    self.watcher_rx.as_mut().unwrap().watch_with_parent(new_path)?;
+                    self.orphans.retain(|path| path != event_path);
+                    if !self
+                        .watcher_rx
+                        .as_mut()
+                        .unwrap()
+                        .watch_with_parent(new_path)?
+                    {
+                        // Another rename may have already made the new path unavailable.
+                        self.orphans.push(new_path.clone());
+                    }
                 }
             _ => {}
         }
@@ -637,7 +678,8 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
                         observer.files.update_metadata(new_path, Some(md));
                         observer.files.update_reader(new_path)?;
                         _read_some = observer.files.tail_file(new_path, settings.verbose)?;
-                        observer
+                        // Already in `observer.orphans`; if watching fails with NotFound it stays there.
+                        let _ = observer
                             .watcher_rx
                             .as_mut()
                             .unwrap()
@@ -714,6 +756,9 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
                 paths,
             })) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(event_path) = paths.first().filter(|p| observer.files.contains_key(p)) {
+                    if observer.follow_descriptor() && !observer.orphans.contains(event_path) {
+                        observer.orphans.push(event_path.clone());
+                    }
                     let _ = observer
                         .watcher_rx
                         .as_mut()
@@ -758,10 +803,22 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
             // This is a workaround because `Notify::PollWatcher`
             // does not recognize the "renaming" of files.
             paths = observer.files.keys().cloned().collect::<Vec<_>>();
+        } else if observer.follow_descriptor() {
+            // Read descriptors that lost their watches on every event or timeout,
+            // so events for other files cannot indefinitely postpone these reads.
+            for path in &observer.orphans {
+                if !paths.contains(path) {
+                    paths.push(path.clone());
+                }
+            }
         }
 
         // main print loop
         for path in &paths {
+            // A later rename in the same event batch may have moved this entry.
+            if !observer.files.contains_key(path) {
+                continue;
+            }
             _read_some = observer.files.tail_file(path, settings.verbose)?;
         }
 
@@ -778,4 +835,66 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NotFoundWatcher;
+
+    impl Watcher for NotFoundWatcher {
+        fn new<F: notify::EventHandler>(
+            _event_handler: F,
+            _config: notify::Config,
+        ) -> notify::Result<Self> {
+            unreachable!()
+        }
+
+        fn watch(&mut self, _path: &Path, _recursive_mode: RecursiveMode) -> notify::Result<()> {
+            Err(notify::Error::path_not_found())
+        }
+
+        fn unwatch(&mut self, _path: &Path) -> notify::Result<()> {
+            Ok(())
+        }
+
+        fn kind() -> WatcherKind {
+            WatcherKind::NullWatcher
+        }
+    }
+
+    #[test]
+    fn init_files_pushes_to_orphans_when_watch_returns_not_found() {
+        let dir = std::env::temp_dir().join(format!(
+            "uu_tail_init_files_not_found_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let existing_file = dir.join("existing.log");
+        std::fs::write(&existing_file, b"hello\n").unwrap();
+        let missing_file = dir.join("missing.log");
+
+        let (_tx, rx) = channel();
+        let mut observer = Observer::new(
+            true,
+            Some(FollowMode::Descriptor),
+            false,
+            FileHandling::from(&Settings::default()),
+            0,
+        );
+        observer.watcher_rx = Some(WatcherRx::new(Box::new(NotFoundWatcher), rx));
+
+        let inputs = vec![
+            Input::from(existing_file.as_os_str()),
+            Input::from(missing_file.as_os_str()),
+        ];
+        observer.init_files(&inputs).unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(observer.orphans.contains(&existing_file));
+        #[cfg(not(all(unix, not(target_os = "linux"))))]
+        assert!(observer.orphans.contains(&missing_file));
+    }
 }
