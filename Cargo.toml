@@ -24,6 +24,7 @@ members = [
   ".",
   "src/uu/*",
   "src/uu/stdbuf/src/libstdbuf",
+  "src/uucore_cfg_aliases",
   "src/uucore",
   "src/uucore_procs",
   "tests/uutests",
@@ -167,6 +168,7 @@ fluent-syntax = "0.12.0"
 
 uucore = { version = "0.13.0", path = "src/uucore" }
 uucore_procs = { version = "0.13.0", path = "src/uucore_procs" }
+uucore_cfg_aliases = { version = "0.13.0", path = "src/uucore_cfg_aliases" }
 uu_ls = { version = "0.13.0", path = "src/uu/ls" }
 uu_base32 = { version = "0.13.0", path = "src/uu/base32" }
 uu_checksum_common = { version = "0.13.0", path = "src/uu/checksum_common" }
@@ -405,6 +407,7 @@ rustix = { workspace = true, features = ["net", "process"] }
 
 [build-dependencies]
 phf_codegen.workspace = true
+uucore_cfg_aliases.workspace = true
 
 [features]
 default = ["feat_common_core", "feat_diagnostics"]
