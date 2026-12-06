@@ -743,6 +743,33 @@ fn test_obsolete_syntax() {
         .succeeds()
         .stdout_is("test1\n \ntest2\n \ntest3\n \ntest4\n \ntest5\n \ntest6\n ");
 }
+
+#[test]
+fn test_obsolete_width_after_flags_in_a_cluster() {
+    // GNU takes the width from the first digit after other short flags, so
+    // `-s3` is `-s -3` and `-bs10` is `-b -s -10`.
+    for (args, expected) in [
+        (vec!["-s3"], "ab \ncde\nf\n"),
+        (vec!["-bs3"], "ab \ncde\nf\n"),
+        (vec!["-c3"], "ab \ncde\nf\n"),
+        (vec!["-s12"], "ab cdef\n"),
+        (vec!["-s3", "-w5"], "ab \ncdef\n"),
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .pipe_in("ab cdef\n")
+            .succeeds()
+            .stdout_is(expected);
+    }
+
+    // the rest of the cluster is the width, so letters after it are invalid;
+    // no input is piped as fold exits before reading it
+    new_ucmd!()
+        .arg("-s3b")
+        .fails_with_code(1)
+        .stderr_is("fold: invalid number of columns: '3b'\n");
+}
+
 #[test]
 fn test_byte_break_at_non_utf8_character() {
     new_ucmd!()
