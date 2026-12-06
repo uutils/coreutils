@@ -251,7 +251,6 @@ impl Digest for Xxh3 {
 
 pub struct Crc {
     digest: crc_fast::Digest,
-    size: usize,
 }
 
 impl Crc {
@@ -274,7 +273,6 @@ impl Default for Crc {
     fn default() -> Self {
         Self {
             digest: crc_fast::Digest::new_with_params(Self::get_posix_cksum_params()),
-            size: 0,
         }
     }
 }
@@ -282,18 +280,18 @@ impl Default for Crc {
 impl Digest for Crc {
     fn hash_update(&mut self, input: &[u8]) {
         self.digest.update(input);
-        self.size += input.len();
     }
 
     fn hash_finalize(&mut self, out: &mut [u8]) {
-        // Add the size at the end of the buffer.
-        let mut sz = self.size;
+        // Append the POSIX length suffix to a copy so it doesn't count as input.
+        let mut digest = self.digest;
+        let mut sz = digest.get_amount();
         while sz > 0 {
-            self.digest.update(&[sz as u8]);
+            digest.update(&[sz as u8]);
             sz >>= 8;
         }
 
-        out.copy_from_slice(&self.digest.finalize().to_ne_bytes());
+        out.copy_from_slice(&digest.finalize().to_ne_bytes());
     }
 
     fn result(&mut self) -> io::Result<DigestOutput> {
@@ -306,7 +304,6 @@ impl Digest for Crc {
 
     fn reset(&mut self) {
         self.digest.reset();
-        self.size = 0;
     }
 
     fn output_bits(&self) -> usize {
@@ -784,7 +781,7 @@ mod tests {
         assert_eq!(result_crlf, result_lf);
     }
 
-    use super::{Crc, Digest};
+    use super::{Crc, Digest, DigestOutput};
 
     #[test]
     fn test_crc_basic_functionality() {
@@ -889,6 +886,24 @@ mod tests {
 
             assert_eq!(result, expected, "CRC mismatch for input: '{input}'");
         }
+    }
+
+    #[test]
+    fn test_crc_length_crosses_4_gib() {
+        let mut crc = Crc::default();
+        crc.hash_update(&[0]);
+        // Double the zero-filled input 32 times without reading 4 GiB.
+        for _ in 0..32 {
+            let previous = crc.digest;
+            crc.digest.combine(&previous);
+        }
+        assert_eq!(crc.result().unwrap(), DigestOutput::Crc(4_215_202_376));
+        crc.hash_update(&[0; 17]);
+        assert_eq!(crc.result().unwrap(), DigestOutput::Crc(836_864_969));
+
+        crc.reset();
+        crc.hash_update(&[0; 17]);
+        assert_eq!(crc.result().unwrap(), DigestOutput::Crc(3_073_325_368));
     }
 
     #[test]
