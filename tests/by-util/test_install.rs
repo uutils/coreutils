@@ -2443,7 +2443,7 @@ fn test_context_without_value_before_operands() {
             .args(&[arg, "source", "dest"])
             .succeeds()
             .no_stdout()
-            .stderr_is("");
+            .no_stderr();
         assert_eq!(scene.fixtures.read("dest"), "installed data");
     }
 
