@@ -1711,12 +1711,13 @@ fn test_oflag_keeps_append_mode_of_stdout(
     assert_eq!(at.read("out"), "old\nnew\n");
 }
 
-/// A failed truncate of the output names the file and the size, the copy
-/// still runs and prints its statistics, and the exit status is 1.
+/// A failed truncate of the output names the file and the size, the
+/// exit status is 1, and nothing is written: the copy does not go on.
 #[test]
 #[cfg(target_os = "linux")]
-fn test_failed_truncate_is_reported_and_copy_goes_on() {
+fn test_failed_truncate_is_reported_and_copy_does_not_go_on() {
     use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+    use std::io::{Seek, SeekFrom};
 
     // A memfd sealed against shrinking: truncating it to a smaller size fails
     // with EPERM, while writes inside the existing size still work.
@@ -1724,16 +1725,96 @@ fn test_failed_truncate_is_reported_and_copy_goes_on() {
     let memfd = File::from(fd);
     memfd.set_len(2048).unwrap();
     fcntl_add_seals(&memfd, SealFlags::SHRINK).unwrap();
+    let mut check = memfd.try_clone().unwrap();
 
-    new_ucmd!()
+    let result = new_ucmd!()
         .args(&["bs=512", "count=1", "seek=1", "of=/dev/stdout"])
         .pipe_in(vec![b'a'; 512])
+        // dd exits before reading stdin, so the pipe write may break.
+        .ignore_stdin_write_error()
         .set_stdout(Stdio::from(memfd))
-        .fails_with_code(1)
-        .stderr_contains(
-            "dd: failed to truncate to 512 bytes in output file '/dev/stdout': Operation not permitted\n",
-        )
-        .stderr_contains("1+0 records in\n1+0 records out\n");
+        .fails_with_code(1);
+    let stderr = result.stderr_str();
+    assert!(
+        stderr.contains(
+            "dd: failed to truncate to 512 bytes in output file '/dev/stdout': Operation not permitted\n"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("records in"), "{stderr}");
+
+    check.seek(SeekFrom::Start(0)).unwrap();
+    let mut contents = Vec::new();
+    check.read_to_end(&mut contents).unwrap();
+    assert_eq!(contents, vec![0; 2048]);
+}
+
+/// Under injected `ftruncate`/`fstat` failures (Linux, via `strace`):
+/// with no seek offset the open truncates the output, so an injected
+/// `ftruncate` failure is irrelevant and the run succeeds; with a positive
+/// seek the truncate failure is reported, the exit status is 1, and the
+/// output file is left untouched.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_ftruncate_failure_matches_gnu() {
+    let (at, _ucmd) = at_and_ucmd!();
+
+    // Returns `None` when strace is unavailable or tracing is not permitted.
+    let run = |file: &str, injects: &[&str], args: &[&str]| {
+        let mut cmd = Command::new("strace");
+        cmd.arg("-qq");
+        for inject in injects {
+            cmd.args(["-e", inject]);
+        }
+        cmd.arg("-P").arg(at.plus(file).as_path());
+        cmd.arg(get_tests_binary()).arg("dd");
+        cmd.args(args).current_dir(at.as_string());
+        let out = cmd.output().ok()?;
+        if String::from_utf8_lossy(&out.stderr).contains("ptrace") {
+            return None;
+        }
+        Some(out)
+    };
+
+    at.write("t.bin", "hello\n");
+    let out = run(
+        "t.bin",
+        &["inject=ftruncate:error=EIO"],
+        &["if=/dev/null", "of=t.bin", "status=none"],
+    );
+    if let Some(out) = out {
+        assert!(
+            out.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(at.metadata("t.bin").len(), 0);
+    }
+
+    let pattern: Vec<u8> = (0..2048).map(|i| b'A' + (i % 26) as u8).collect();
+    at.write_bytes("big.bin", &pattern);
+    let out = run(
+        "big.bin",
+        &["inject=ftruncate:error=EPERM", "inject=fstat:error=EPERM"],
+        &[
+            "if=/dev/zero",
+            "of=big.bin",
+            "bs=256",
+            "seek=3",
+            "count=2",
+            "status=none",
+        ],
+    );
+    if let Some(out) = out {
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("cannot fstat 'big.bin': Operation not permitted"),
+            "{stderr}"
+        );
+        assert_eq!(at.read_bytes("big.bin"), pattern);
+    }
 }
 
 /// Test that a seek on an output FIFO results in a read.
