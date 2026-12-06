@@ -17,7 +17,7 @@ use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
 use uucore::i18n::charmap::mb_char_len;
 use uucore::line_ending::LineEnding;
-use uucore::translate;
+use uucore::{show_if_err, translate};
 
 mod options {
     pub const DELIMITER: &str = "delimiters";
@@ -142,10 +142,13 @@ fn paste(
         for input_source in &mut input_source_vec {
             output.clear();
 
-            while let read @ 1.. = input_source.read_until(line_ending_byte, &mut output)? {
-                remove_trailing_line_ending_byte(line_ending_byte, read, &mut output);
+            let mut read_error = Ok(());
+            while read_error.is_ok()
+                && input_source.read_field(line_ending_byte, &mut output, &mut read_error)
+            {
                 delimiter_state.write_delimiter(&mut output);
             }
+            show_if_err!(read_error);
 
             delimiter_state.remove_trailing_delimiter(&mut output);
 
@@ -158,32 +161,24 @@ fn paste(
             delimiter_state.reset_to_first_delimiter();
         }
     } else {
-        let mut eof = vec![false; input_source_vec_len];
+        let mut columns: Vec<_> = input_source_vec
+            .into_iter()
+            .map(|source| Column {
+                source: Some(source),
+                read_error: Ok(()),
+            })
+            .collect();
 
         loop {
             output.clear();
 
-            let mut eof_count = 0;
-
-            for (i, input_source) in input_source_vec.iter_mut().enumerate() {
-                if eof[i] {
-                    eof_count += 1;
-                } else {
-                    match input_source.read_until(line_ending_byte, &mut output)? {
-                        0 => {
-                            eof[i] = true;
-                            eof_count += 1;
-                        }
-                        read => {
-                            remove_trailing_line_ending_byte(line_ending_byte, read, &mut output);
-                        }
-                    }
-                }
-
+            let mut has_record = false;
+            for column in &mut columns {
+                has_record |= column.read_field(line_ending_byte, &mut output);
                 delimiter_state.write_delimiter(&mut output);
             }
 
-            if eof_count == input_source_vec_len {
+            if !has_record {
                 break;
             }
 
@@ -204,27 +199,63 @@ fn paste(
     Ok(())
 }
 
+struct Column<R> {
+    source: Option<InputSource<R>>,
+    // Report the last read error once, when the column runs out of input.
+    read_error: UResult<()>,
+}
+
+impl<R: Read> Column<R> {
+    /// Append this column's next field and return whether the row has input here.
+    fn read_field(&mut self, line_ending: u8, output: &mut Vec<u8>) -> bool {
+        let Some(source) = &mut self.source else {
+            return false;
+        };
+
+        // A partial field ends the row. GNU paste reads this column again on
+        // the next row so a transient error does not discard the rest of the file.
+        if source.read_field(line_ending, output, &mut self.read_error) {
+            return true;
+        }
+        self.source = None;
+        show_if_err!(&self.read_error);
+        false
+    }
+}
+
 fn write_single_input_source(
     writer: &mut impl Write,
-    mut input_source: InputSource,
+    mut input_source: InputSource<impl Read>,
     line_ending_byte: u8,
 ) -> UResult<()> {
     let mut buffer = [0_u8; 8 * 1024];
-    let mut has_data = false;
-    let mut last_byte = line_ending_byte;
+    let mut needs_terminator = false;
+    let mut read_error = Ok(());
 
-    while let bytes_read @ 1.. = input_source.read(&mut buffer)? {
-        has_data = true;
-        last_byte = buffer[bytes_read - 1];
-
-        writer.write_all(&buffer[..bytes_read])?;
+    loop {
+        match input_source.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                writer.write_all(&buffer[..n])?;
+                needs_terminator = buffer[n - 1] != line_ending_byte;
+            }
+            Err(err) => {
+                read_error = Err(err);
+                if !needs_terminator {
+                    break;
+                }
+                // As in the multi-column case, an error after a partial field
+                // terminates that field but need not be the end of the input.
+                writer.write_all(&[line_ending_byte])?;
+                needs_terminator = false;
+            }
+        }
     }
 
-    if has_data && last_byte != line_ending_byte {
+    if needs_terminator {
         writer.write_all(&[line_ending_byte])?;
     }
-
-    Ok(())
+    read_error
 }
 
 fn parse_delimiters(delimiters: &OsString) -> UResult<Box<[Box<[u8]>]>> {
@@ -376,13 +407,13 @@ impl<'a> DelimiterState<'a> {
     }
 }
 
-enum InputSource {
+enum InputSource<R> {
     /// An opened file and the name it was given as, for error messages.
-    File(BufReader<File>, OsString),
+    File(BufReader<R>, OsString),
     StandardInput(Rc<RefCell<Stdin>>),
 }
 
-impl InputSource {
+impl<R: Read> InputSource<R> {
     fn read(&mut self, buf: &mut [u8]) -> UResult<usize> {
         let us = match self {
             Self::File(bu, name) => bu
@@ -394,10 +425,33 @@ impl InputSource {
                     USimpleError::new(1, translate!("paste-error-stdin-borrow", "error" => bo))
                 })?
                 .lock()
-                .read(buf)?,
+                .read(buf)
+                .map_err_context(|| "-".to_string())?,
         };
 
         Ok(us)
+    }
+
+    /// Keep bytes appended by `read_until` even when it fails partway through a field.
+    fn read_field(
+        &mut self,
+        ending: u8,
+        output: &mut Vec<u8>,
+        read_error: &mut UResult<()>,
+    ) -> bool {
+        let start = output.len();
+        let read = match self.read_until(ending, output) {
+            Ok(n) => n,
+            Err(err) => {
+                *read_error = Err(err);
+                output.len() - start
+            }
+        };
+        if read == 0 {
+            return false;
+        }
+        remove_trailing_line_ending_byte(ending, read, output);
+        true
     }
 
     fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> UResult<usize> {
@@ -411,9 +465,58 @@ impl InputSource {
                     USimpleError::new(1, translate!("paste-error-stdin-borrow", "error" => bo))
                 })?
                 .lock()
-                .read_until(byte, buf)?,
+                .read_until(byte, buf)
+                .map_err_context(|| "-".to_string())?,
         };
 
         Ok(us)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One error between two chunks of data, followed by EOF.
+    fn recovering_input() -> InputSource<impl Read> {
+        struct FailOnce(bool);
+
+        impl Read for FailOnce {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.0) {
+                    Err(std::io::Error::other("read failed"))
+                } else {
+                    Ok(0)
+                }
+            }
+        }
+
+        let reader = b"partial"
+            .as_slice()
+            .chain(FailOnce(true))
+            .chain(b"next\n".as_slice());
+        InputSource::File(BufReader::new(reader), "input".into())
+    }
+
+    #[test]
+    fn column_reads_the_next_field_after_a_transient_error() {
+        let mut column = Column {
+            source: Some(recovering_input()),
+            read_error: Ok(()),
+        };
+        let mut field = Vec::new();
+        assert!(column.read_field(b'\n', &mut field));
+        assert_eq!(field, b"partial");
+        field.clear();
+        assert!(column.read_field(b'\n', &mut field));
+        assert_eq!(field, b"next");
+    }
+
+    #[test]
+    fn single_input_reads_the_next_field_after_a_transient_error() {
+        let mut output = Vec::new();
+        let result = write_single_input_source(&mut output, recovering_input(), b'\n');
+        assert!(result.is_err());
+        assert_eq!(output, b"partial\nnext\n");
     }
 }
