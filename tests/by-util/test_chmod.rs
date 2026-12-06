@@ -1260,6 +1260,7 @@ fn test_chmod_keep_setgid() {
         (0o1444, "g+s", 0o43444),
         (0o4444, "u-s", 0o40444),
         (0o7444, "a-s", 0o41444),
+        (0o7777, "=7777,-5022", 0o42755),
     ] {
         let (at, mut ucmd) = at_and_ucmd!();
         at.mkdir("dir");
@@ -1406,6 +1407,19 @@ fn test_gnu_invalid_mode() {
     let at = &scene.fixtures;
     at.touch("file");
     scene.ucmd().arg("u+gr").arg("file").fails();
+}
+
+#[test]
+fn test_chmod_numeric_mode_in_list_is_rejected() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("file");
+    set_permissions(at.plus("file"), Permissions::from_mode(0o600)).unwrap();
+
+    for mode in ["1,2", "644,u+x", "u+rw,755"] {
+        scene.ucmd().args(&["--", mode, "file"]).fails_with_code(1);
+        assert_eq!(at.metadata("file").permissions().mode() & 0o7777, 0o600);
+    }
 }
 
 #[test]
