@@ -3058,6 +3058,16 @@ fn test_sort_general_numeric_extremes() {
 }
 
 #[test]
+fn test_sort_general_numeric_leading_whitespace() {
+    // -g skips every leading whitespace character, '\v' included
+    new_ucmd!()
+        .args(&["-g"])
+        .pipe_in("\u{b}10\n\u{b}5\n\u{c}2\n\r3\n\n")
+        .succeeds()
+        .stdout_is("\n\u{c}2\n\r3\n\u{b}5\n\u{b}10\n");
+}
+
+#[test]
 fn test_g_float_locale_decimal_separator() {
     let Ok(locale_fr_utf8) = env::var("LOCALE_FR_UTF8") else {
         return;
