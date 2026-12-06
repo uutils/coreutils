@@ -3152,6 +3152,50 @@ fn test_du_negative_max_depth_is_rejected() {
 }
 
 #[test]
+fn test_du_max_depth_takes_a_c_integer() {
+    // GNU du reads the depth like a C integer: leading blanks, a sign, and a
+    // base from the prefix (0x hex, 0b binary, 0 octal).
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("d/1/2/3/4/5/6/7/8/9");
+
+    for (depth, lines) in [
+        ("010", 9),
+        ("012", 10),
+        ("0x3", 4),
+        ("0XA", 10),
+        ("0b11", 4),
+        (" \t3", 4),
+        ("+0x2", 3),
+        ("-0", 1),
+        ("0", 1),
+        ("077777777777777777777", 10),
+    ] {
+        let result = ts.ucmd().args(&["-d", depth, "d"]).succeeds();
+        result.no_stderr();
+        let out = result.stdout_str();
+        assert_eq!(out.lines().count(), lines, "-d {depth:?}: {out}");
+    }
+
+    for depth in [
+        "08",
+        "0x",
+        "0b",
+        "0b2",
+        "3 ",
+        "+ 3",
+        "-0x1",
+        "9223372036854775808",
+    ] {
+        ts.ucmd()
+            .args(&["-d", depth, "d"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!("du: invalid maximum depth '{depth}'"));
+    }
+}
+
+#[test]
 fn test_du_summarize_with_max_depth() {
     use uucore::display::Quotable;
     let ts = TestScenario::new(util_name!());
