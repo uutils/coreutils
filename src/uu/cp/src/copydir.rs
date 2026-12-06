@@ -513,7 +513,11 @@ pub(crate) fn copy_directory(
                                 &entry.source_absolute,
                                 &entry.local_to_target,
                                 &options.attributes,
-                                false,
+                                created
+                                    && matches!(
+                                        options.attributes.mode,
+                                        crate::Preserve::No { explicit: true }
+                                    ),
                                 options.set_selinux_context,
                             )?;
                             continue;
