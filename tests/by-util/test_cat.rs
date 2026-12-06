@@ -1025,6 +1025,33 @@ fn test_closed_stdin() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_closed_stdio_rust_std_cannot_open_dev_null() {
+    use std::process::Command;
+    if !Command::new("unshare")
+        .args(["-rm", "mount", "-t", "tmpfs", "tmpfs", "/dev"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return; // no User NS sandbox
+    }
+    // TODO: add >&- and 2>&- when we fixed `EBADF`. <&- checks that `std` does not abort.
+    let res = Command::new("unshare")
+        .args([
+            "-rm",
+            "sh",
+            "-c",
+            &format!(
+                "mount -t tmpfs tmpfs /dev && {} cat <&-",
+                uutests::util::get_tests_binary()
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(res.status.code(), Some(1));
+}
+
+#[test]
 #[cfg(unix)]
 #[cfg_attr(wasi_runner, ignore = "WASI: no subprocess spawning")]
 fn test_write_only_stdin() {
