@@ -16,7 +16,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::thread::sleep;
 use uucore::error::strip_errno;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-use uucore::selinux::get_getfattr_output;
+use uucore::selinux::get_selinux_context;
 use uutests::util::{TestScenario, is_ci, run_ucmd_as_root};
 use uutests::{at_and_ucmd, new_ucmd, util_name};
 
@@ -2450,19 +2450,15 @@ fn test_selinux() {
             .succeeds()
             .stdout_contains("orig' -> '");
 
-        // Try to get SELinux context, skip test if getfattr is not available
-        let context_value =
-            std::panic::catch_unwind(|| get_getfattr_output(&at.plus_as_string(dest)));
-
-        let Ok(context_value) = context_value else {
-            println!("Skipping SELinux test: getfattr not available or failed");
+        let Ok(Some(context_value)) = get_selinux_context(at.plus_as_string(dest)) else {
+            println!("Skipping SELinux test: security.selinux attribute absent or unreadable");
             at.remove(at.plus(dest));
             continue;
         };
 
         assert!(
             context_value.contains("unconfined_u"),
-            "Expected 'unconfined_u' not found in getfattr output:\n{context_value}"
+            "Expected 'unconfined_u' not found in SELinux context:\n{context_value}"
         );
         at.remove(at.plus(dest));
     }
