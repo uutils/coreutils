@@ -6,6 +6,7 @@
 // spell-checker:ignore (ToDO) tempdir dyld dylib optgrps libstdbuf
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
+use std::env::consts::DLL_EXTENSION;
 use std::ffi::OsString;
 #[cfg(all(unix, not(feature = "feat_external_libstdbuf")))]
 use std::fs::Permissions;
@@ -32,6 +33,13 @@ mod options {
     pub const COMMAND: &str = "command";
 }
 
+const PRELOAD_ENV: &str = if cfg!(target_vendor = "apple") {
+    "DYLD_LIBRARY_PATH"
+} else {
+    "LD_PRELOAD"
+};
+
+// `std::env::consts` does not work for cross-build
 #[cfg(all(
     not(feature = "feat_external_libstdbuf"),
     unix,
@@ -94,21 +102,6 @@ enum ProgramOptionsError {
     ValueTooLarge(String),
 }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "cygwin")))]
-fn preload_strings() -> (&'static str, &'static str) {
-    ("LD_PRELOAD", "so")
-}
-
-#[cfg(target_vendor = "apple")]
-fn preload_strings() -> (&'static str, &'static str) {
-    ("DYLD_LIBRARY_PATH", "dylib")
-}
-
-#[cfg(any(target_os = "cygwin", windows))]
-fn preload_strings() -> (&'static str, &'static str) {
-    ("LD_PRELOAD", "dll")
-}
-
 fn check_option(
     matches: &ArgMatches,
     name: &'static str,
@@ -154,14 +147,16 @@ fn set_command_env(command: &mut process::Command, buffer_name: &str, buffer_typ
 }
 
 #[cfg(not(feature = "feat_external_libstdbuf"))]
-fn get_preload_env(tmp_dir: &TempDir) -> UResult<(String, PathBuf)> {
+fn get_preload_path(tmp_dir: &TempDir) -> UResult<PathBuf> {
     use std::fs::OpenOptions;
     use std::io::Write;
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
 
-    let (preload, extension) = preload_strings();
-    let inject_path = tmp_dir.path().join("libstdbuf").with_extension(extension);
+    let inject_path = tmp_dir
+        .path()
+        .join("libstdbuf")
+        .with_extension(DLL_EXTENSION);
 
     let mut open_options = OpenOptions::new();
     open_options.write(true).create_new(true);
@@ -170,19 +165,17 @@ fn get_preload_env(tmp_dir: &TempDir) -> UResult<(String, PathBuf)> {
     let mut file = open_options.open(&inject_path)?;
     file.write_all(STDBUF_INJECT)?;
 
-    Ok((preload.to_owned(), inject_path))
+    Ok(inject_path)
 }
 
 #[cfg(feature = "feat_external_libstdbuf")]
-fn get_preload_env() -> UResult<(String, PathBuf)> {
+fn get_preload_path() -> UResult<PathBuf> {
     // Use the directory provided at compile time via LIBSTDBUF_DIR environment variable
     // cannot use unwrap_or <https://github.com/rust-lang/rust/issues/143874>
     const LIBSTDBUF_DIR: &str = match option_env!("LIBSTDBUF_DIR") {
         Some(v) => v,
         None => "/usr/local/libexec/coreutils",
     };
-
-    let (preload, extension) = preload_strings();
 
     // Search paths in order:
     // 1. Directory where stdbuf is located (program_path)
@@ -201,16 +194,16 @@ fn get_preload_env() -> UResult<(String, PathBuf)> {
 
     // Search for libstdbuf in each path
     for base_path in search_paths {
-        let path_buf = base_path.join("libstdbuf").with_extension(extension);
+        let path_buf = base_path.join("libstdbuf").with_extension(DLL_EXTENSION);
         if path_buf.exists() {
-            return Ok((preload.to_owned(), path_buf));
+            return Ok(path_buf);
         }
     }
 
     // If not found in any path, report error
     let path_buf = PathBuf::from(LIBSTDBUF_DIR)
         .join("libstdbuf")
-        .with_extension(extension);
+        .with_extension(DLL_EXTENSION);
     Err(USimpleError::new(
         1,
         translate!("stdbuf-error-external-libstdbuf-not-found", "path" => path_buf.display()),
@@ -274,18 +267,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // is kept alive until the child exits, so the loader can still find the
     // library, and is removed afterwards instead of being leaked.
     #[cfg(not(feature = "feat_external_libstdbuf"))]
-    let (tmp_dir, preload_env, libstdbuf) = {
+    let (tmp_dir, libstdbuf) = {
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
         builder.permissions(Permissions::from_mode(0o700));
         let tmp_dir = builder
             .tempdir()
             .map_err(|e| UUsageError::new(125, format!("failed to create temp directory: {e}")))?;
-        let (preload_env, libstdbuf) = get_preload_env(&tmp_dir)?;
-        (tmp_dir, preload_env, libstdbuf)
+        let libstdbuf = get_preload_path(&tmp_dir)?;
+        (tmp_dir, libstdbuf)
     };
     #[cfg(feature = "feat_external_libstdbuf")]
-    let (preload_env, libstdbuf) = get_preload_env()?;
+    let libstdbuf = get_preload_path()?;
     // The preload variable is a colon-separated list with no escaping mechanism,
     // so a path containing ':' does not round-trip: the dynamic loader splits it
     // and treats the leading component as a library to load. Since the temp
@@ -295,10 +288,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     if libstdbuf.as_os_str().as_encoded_bytes().contains(&b':') {
         return Err(USimpleError::new(
             125,
-            translate!("stdbuf-error-preload-path-separator", "path" => libstdbuf.quote(), "var" => preload_env),
+            translate!("stdbuf-error-preload-path-separator", "path" => libstdbuf.quote(), "var" => PRELOAD_ENV),
         ));
     }
-    command.env(preload_env, libstdbuf);
+    command.env(PRELOAD_ENV, libstdbuf);
     set_command_env(&mut command, "_STDBUF_I", &options.stdin);
     set_command_env(&mut command, "_STDBUF_O", &options.stdout);
     set_command_env(&mut command, "_STDBUF_E", &options.stderr);
