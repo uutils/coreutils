@@ -1498,5 +1498,6 @@ fn test_skip_and_check_options_accept_leading_blanks() {
     new_ucmd!()
         .args(&["-f", " \t"])
         .pipe_in("a\n")
-        .fails_with_code(1);
+        .fails_with_code(1)
+        .stderr_is("uniq: Invalid argument for skip-fields: $' \\t'\n");
 }
