@@ -2185,6 +2185,138 @@ fn test_install_symlink_same_file() {
         ));
 }
 
+#[rstest]
+#[case::plain(&["file", "dir/link"], "dir/link")]
+#[case::compare(&["-C", "file", "dir/link"], "dir/link")]
+#[case::create_leading(&["-D", "file", "dir/link"], "dir/link")]
+#[case::no_target_dir(&["-T", "file", "dir/link"], "dir/link")]
+#[case::chain(&["file", "dir/chain"], "dir/chain")]
+#[case::into_dir(&["file", "dir"], "dir/file")]
+#[case::target_dir(&["-t", "dir", "file"], "dir/file")]
+#[case::other_link(&["other", "dir/link"], "dir/link")]
+#[case::other_link_create_leading(&["-D", "other", "dir/link"], "dir/link")]
+#[case::source_link_in_dir(&["dir/link", "other"], "other")]
+fn test_install_replaces_symlink_to_source(#[case] args: &[&str], #[case] dest: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.relative_symlink_file("file", "other");
+    at.mkdir("dir");
+    at.relative_symlink_file("../file", "dir/link");
+    at.relative_symlink_file("link", "dir/chain");
+    at.relative_symlink_file("../file", "dir/file");
+
+    ucmd.args(args).succeeds().no_output();
+
+    assert!(!at.is_symlink(dest));
+    assert_eq!(at.read(dest), "content");
+    assert_eq!(at.read("file"), "content");
+}
+
+#[rstest]
+#[case::plain(&["-b", "file", "dir/link"])]
+#[case::create_leading(&["-D", "-b", "file", "dir/link"])]
+fn test_install_backup_symlink_to_source(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.mkdir("dir");
+    at.relative_symlink_file("../file", "dir/link");
+
+    ucmd.args(args).succeeds().no_output();
+
+    assert!(!at.is_symlink("dir/link"));
+    assert_eq!(at.read("dir/link"), "content");
+    assert_eq!(at.resolve_link("dir/link~"), "../file");
+    assert_eq!(at.read("file"), "content");
+}
+
+#[rstest]
+#[case::simple("~", &["-b", "other", "dir/file"])]
+#[case::existing("~", &["--backup=existing", "other", "dir/file"])]
+#[case::suffix(".bak", &["-b", "-S", ".bak", "other", "dir/file"])]
+#[case::create_leading("~", &["-D", "-b", "other", "dir/file"])]
+fn test_install_backup_of_symlink_keeps_source(#[case] suffix: &str, #[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let source = format!("dir/file{suffix}");
+    at.mkdir("dir");
+    at.write(&source, "content");
+    at.relative_symlink_file(format!("file{suffix}"), "dir/file");
+    at.relative_symlink_file(&source, "other");
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_contains("are the same file");
+
+    assert_eq!(at.resolve_link("dir/file"), format!("file{suffix}"));
+    assert_eq!(at.read(&source), "content");
+}
+
+#[test]
+fn test_install_numbered_backup_of_symlink_to_simple_backup_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file~", "content");
+    at.relative_symlink_file("file~", "file");
+    at.relative_symlink_file("file~", "other");
+
+    ucmd.args(&["--backup=numbered", "other", "file"])
+        .succeeds()
+        .no_output();
+
+    assert!(!at.is_symlink("file"));
+    assert_eq!(at.read("file"), "content");
+    assert_eq!(at.resolve_link("file.~1~"), "file~");
+    assert_eq!(at.read("file~"), "content");
+}
+
+#[test]
+fn test_install_backup_over_older_link_to_source() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.relative_symlink_file("file", "link");
+    at.relative_symlink_file("file", "link~");
+
+    ucmd.args(&["-b", "file", "link"]).succeeds().no_output();
+
+    assert!(!at.is_symlink("link"));
+    assert_eq!(at.resolve_link("link~"), "file");
+    assert_eq!(at.read("file"), "content");
+}
+
+#[rstest]
+#[case::link_itself(&["link", "link"])]
+#[case::link_itself_create_leading(&["-D", "link", "link"])]
+#[case::link_in_chain(&["chain", "link"])]
+#[case::link_in_chain_backup(&["-b", "chain", "link"])]
+#[case::link_in_chain_create_leading(&["-D", "chain", "link"])]
+fn test_install_keeps_symlink_source_is_read_through(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.relative_symlink_file("file", "link");
+    at.relative_symlink_file("link", "chain");
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_contains("are the same file");
+
+    assert_eq!(at.resolve_link("link"), "file");
+    assert_eq!(at.read("file"), "content");
+}
+
+#[test]
+fn test_install_keeps_symlink_source_is_read_through_in_dir() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.mkdir("dir");
+    at.relative_symlink_file("../file", "dir/link");
+    at.relative_symlink_file("link", "dir/chain");
+
+    ucmd.args(&["dir/chain", "dir/link"])
+        .fails_with_code(1)
+        .stderr_contains("are the same file");
+
+    assert_eq!(at.resolve_link("dir/link"), "../file");
+    assert_eq!(at.read("file"), "content");
+}
+
 #[test]
 fn test_install_create_leading_same_file() {
     let (at, mut ucmd) = at_and_ucmd!();
