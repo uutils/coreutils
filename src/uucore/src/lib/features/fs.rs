@@ -417,6 +417,15 @@ pub fn canonicalize<P: AsRef<Path>>(
             }
         }
         if res_mode == ResolveMode::None {
+            if miss_mode == MissingHandling::Existing {
+                // `-e` requires every component to exist, but a dangling
+                // symlink exists as a link, so `symlink_metadata` would not
+                // notice its missing target. `fs::metadata` follows links
+                // for the existence check (including detecting loops) while
+                // the path built above stays unresolved, matching GNU
+                // `realpath -s -e` on a dangling symlink.
+                fs::metadata(&result)?;
+            }
             continue;
         }
         match resolve_symlink(&result) {
