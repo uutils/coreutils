@@ -121,6 +121,14 @@ fn test_space_in_size() {
 }
 
 #[test]
+fn test_trailing_whitespace_in_size_is_rejected() {
+    new_ucmd!()
+        .args(&["-s", "5 ", FILE1])
+        .fails()
+        .stderr_contains("Invalid number: '5 '");
+}
+
+#[test]
 fn test_failed() {
     new_ucmd!().fails();
 }
