@@ -212,10 +212,40 @@ fn test_invalid_value_time_style() {
 #[test]
 fn test_time_style_empty_after_posix_prefix() {
     new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-")
         .fails_with_code(2)
         .stderr_contains("ls: invalid --time-style argument ''");
+}
+
+#[rstest::rstest]
+#[case::unset(&[("LC_ALL", "")], "posix-long-iso", "locale")]
+#[case::lc_all_c(&[("LC_ALL", "C")], "posix-full-iso", "locale")]
+#[case::lang_posix(&[("LC_ALL", ""), ("LANG", "POSIX")], "posix-iso", "locale")]
+#[case::lc_time_c(&[("LC_ALL", ""), ("LC_TIME", "C"), ("LANG", "en_US.UTF-8")], "posix-iso", "locale")]
+#[case::invalid_style(&[("LC_ALL", "C")], "posix-bogus", "locale")]
+#[case::lc_all_wins(&[("LC_ALL", "en_US.UTF-8"), ("LC_TIME", "POSIX")], "posix-iso", "iso")]
+#[case::c_utf8(&[("LC_ALL", "C.UTF-8")], "posix-iso", "iso")]
+fn test_time_style_posix_prefix_in_c_locale(
+    #[case] env: &[(&str, &str)],
+    #[case] style: &str,
+    #[case] same_as: &str,
+) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("f");
+    let expected = scene
+        .ucmd()
+        .envs(env.iter().copied())
+        .args(&["-l", "--time-style", same_as, "f"])
+        .succeeds()
+        .stdout_move_str();
+    scene
+        .ucmd()
+        .envs(env.iter().copied())
+        .args(&["-l", "--time-style", style, "f"])
+        .succeeds()
+        .stdout_is(expected);
 }
 
 #[test]
@@ -2417,6 +2447,7 @@ fn test_ls_time_styles() {
     //posix-full-iso
     scene
         .ucmd()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-full-iso")
         .succeeds()
@@ -2425,6 +2456,7 @@ fn test_ls_time_styles() {
     //posix-long-iso
     scene
         .ucmd()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-long-iso")
         .succeeds()
@@ -2433,6 +2465,7 @@ fn test_ls_time_styles() {
     //posix-iso
     scene
         .ucmd()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-iso")
         .succeeds()
@@ -8747,11 +8780,13 @@ fn test_time_style_unambiguous_prefixes() {
                 let value = format!("{prefix}{}", &style[..len]);
                 scene
                     .ucmd()
+                    .env("LC_ALL", "C.UTF-8")
                     .args(&["-l", "--time-style", &value, "test"])
                     .succeeds()
                     .stdout_is(&expected);
                 scene
                     .ucmd()
+                    .env("LC_ALL", "C.UTF-8")
                     .env("TIME_STYLE", &value)
                     .args(&["-l", "test"])
                     .succeeds()
@@ -8773,11 +8808,13 @@ fn test_time_style_ambiguous_and_invalid_prefixes() {
         "Locale",
     ] {
         new_ucmd!()
+            .env("LC_ALL", "C.UTF-8")
             .args(&["-l", "--time-style", value])
             .fails()
             .code_is(2)
             .stderr_contains("invalid --time-style argument");
         new_ucmd!()
+            .env("LC_ALL", "C.UTF-8")
             .env("TIME_STYLE", value)
             .arg("-l")
             .fails()
