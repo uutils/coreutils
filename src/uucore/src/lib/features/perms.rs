@@ -253,6 +253,28 @@ pub fn get_metadata(file: &Path, follow: bool) -> std::io::Result<Metadata> {
     }
 }
 
+/// Format one component of the target named by the no-metadata failed-change
+/// report.
+fn failed_change_id_component(token: &str, dest: u32, resolved: Option<String>) -> String {
+    let token = token.strip_prefix('+').unwrap_or(token);
+    if token.is_empty() {
+        resolved.unwrap_or_else(|| dest.to_string())
+    } else if token.parse::<u32>().is_ok_and(|id| id == dest) {
+        dest.to_string()
+    } else {
+        token.to_owned()
+    }
+}
+
+/// The group token of a user:group or user.group spec, or the spec itself
+/// when it has no separator.
+fn failed_change_group_token(spec: &str) -> &str {
+    match spec.split_once(':').or_else(|| spec.split_once('.')) {
+        Some((_, group)) => group,
+        None => spec,
+    }
+}
+
 impl ChownExecutor {
     pub fn exec(&self) -> UResult<()> {
         use std::io::Write;
@@ -274,13 +296,7 @@ impl ChownExecutor {
     fn traverse<P: AsRef<Path>>(&self, root: P) -> i32 {
         let path = root.as_ref();
         let Some(meta) = self.obtain_meta(path, self.dereference) else {
-            if self.verbosity.level == VerbosityLevel::Verbose {
-                self.write_verbose_line(&format!(
-                    "failed to change ownership of {} to {}",
-                    path.quote(),
-                    self.raw_owner
-                ));
-            }
+            self.report_failed_change_no_meta(path);
             return 1;
         };
 
@@ -794,6 +810,61 @@ impl ChownExecutor {
     fn write_verbose_line(&self, line: &str) -> i32 {
         use std::io::Write;
         i32::from(writeln!(std::io::stdout(), "{line}").is_err())
+    }
+
+    /// With -v, say on stdout which change of the owner of `path` was not
+    /// made when no metadata could be obtained for it, as for a dangling
+    /// symlink. The target is formatted from the parsed ids rather than the
+    /// raw spec: a `+id` token loses its `+`, a name is kept as given, and
+    /// an omitted group after a trailing `:` expands to the login group.
+    fn report_failed_change_no_meta(&self, path: &Path) {
+        if self.verbosity.level != VerbosityLevel::Verbose {
+            return;
+        }
+        let target = if self.verbosity.groups_only {
+            match self.dest_gid {
+                Some(gid) => failed_change_id_component(
+                    failed_change_group_token(&self.raw_owner),
+                    gid,
+                    entries::gid2grp(gid).ok(),
+                ),
+                None => self.raw_owner.clone(),
+            }
+        } else {
+            match (self.dest_uid, self.dest_gid) {
+                (Some(uid), Some(gid)) => {
+                    let (user, group) = match self.raw_owner.split_once(':') {
+                        Some(pair) => pair,
+                        None => match self.raw_owner.split_once('.') {
+                            Some(pair) => pair,
+                            None => (self.raw_owner.as_str(), ""),
+                        },
+                    };
+                    format!(
+                        "{}:{}",
+                        failed_change_id_component(user, uid, entries::uid2usr(uid).ok()),
+                        failed_change_id_component(group, gid, entries::gid2grp(gid).ok())
+                    )
+                }
+                (Some(uid), None) => {
+                    failed_change_id_component(&self.raw_owner, uid, entries::uid2usr(uid).ok())
+                }
+                (None, Some(gid)) => failed_change_id_component(
+                    failed_change_group_token(&self.raw_owner),
+                    gid,
+                    entries::gid2grp(gid).ok(),
+                ),
+                (None, None) => self.raw_owner.clone(),
+            }
+        };
+        let what =
+            if self.verbosity.groups_only || (self.dest_uid.is_none() && self.dest_gid.is_some()) {
+                "group"
+            } else {
+                "ownership"
+            };
+        let line = format!("failed to change {what} of {} to {target}", path.quote());
+        self.write_verbose_line(&line);
     }
 
     /// With -v, say on stdout which change of the owner of `path` was not made.
