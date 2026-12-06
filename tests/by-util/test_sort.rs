@@ -230,6 +230,38 @@ fn test_legacy_plus_minus_accepts_with_size_max() {
         .stdout_is("aa\nbb\n");
 }
 
+#[rstest]
+#[case::short(&["-T", "+5"])]
+#[case::short_cluster(&["-nT", "+5"])]
+#[case::long(&["--parallel", "+5"])]
+#[case::long_abbreviated(&["--batch", "+5"])]
+fn test_legacy_plus_as_option_value(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input.txt", "b\na\nc\n");
+    ucmd.args(args)
+        .arg("input.txt")
+        .succeeds()
+        .stdout_only("a\nb\nc\n");
+}
+
+#[test]
+fn test_legacy_plus_as_output_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input.txt", "b\na\n");
+    ucmd.args(&["-o", "+1", "input.txt"]).succeeds().no_output();
+    assert_eq!(at.read("+1"), "a\nb\n");
+}
+
+#[test]
+fn test_legacy_plus_key_after_option_value() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input.txt", "a 2\nb 1\n");
+    ucmd.args(&["-o", "out", "+1", "input.txt"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("out"), "b 1\na 2\n");
+}
+
 #[test]
 fn test_ext_sort_stable() {
     new_ucmd!()
