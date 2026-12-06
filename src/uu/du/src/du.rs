@@ -1433,10 +1433,8 @@ fn parse_time_style(s: Option<&String>) -> UResult<String> {
     }
 }
 
-/// Read a `--max-depth` value the way GNU du does, which is how C reads an
-/// integer with its base taken from the prefix: leading blanks, an optional
-/// sign, then `0x` for hex, `0b` for binary, a leading `0` for octal and
-/// decimal otherwise. The value has to be in `0..=i64::MAX`, so `-0` is fine.
+/// Parse `--max-depth` like a C integer with base from the prefix (`0x`, `0b`, `0`),
+/// allowing leading blanks and a sign; the value must fit `0..=i64::MAX`.
 fn parse_depth_value(s: &str) -> Option<usize> {
     let s = s.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
     let (negative, s) = match s.strip_prefix('-') {
