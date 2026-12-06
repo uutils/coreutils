@@ -38,7 +38,7 @@ pub enum ModeErrorKind {
     MissingOperator,
     /// A numeric mode that is not octal, or is out of range.
     InvalidNumber,
-    /// A numeric mode used as one clause of a comma-separated list.
+    /// A bare numeric mode used as one clause of a comma-separated list.
     NumericInList,
 }
 
@@ -352,16 +352,26 @@ fn parse_change(mode: &str, fperm: u32, considering_dir: bool) -> (u32, usize) {
     (srwx, pos)
 }
 
-/// The error for a numeric clause in a comma-separated mode string, if
-/// `clause` is one.
+/// The error for a bare numeric clause in a comma-separated mode string,
+/// if `clause` is one.
 ///
-/// A numeric mode is a whole mode, not one clause of a list: GNU rejects
-/// `1,2`, `644,u+x` and `u+rw,755` outright, while a lone numeric mode
-/// (`755`, `+100`) and comma-separated symbolic clauses (`u+x,g-w`) are
-/// fine. The span is relative to `clause`, like the errors from
-/// [`parse_numeric`] and [`parse_symbolic`].
+/// A bare numeric mode is a whole mode, not one clause of a list: GNU
+/// rejects `1,2`, `644,u+x` and `u+rw,755` outright. An
+/// operator-led numeric clause, on the other hand, is a clause like any
+/// symbolic one: GNU accepts `=7777,-5022` and `u+x,+100`, and so
+/// does `parse_numeric` once the clause reaches it. The span is relative
+/// to `clause`, like the errors from [`parse_numeric`] and
+/// [`parse_symbolic`].
 pub fn numeric_clause_in_list_error(mode_string: &str, clause: &str) -> Option<ModeError> {
-    if !mode_string.contains(',') || !clause.chars().any(|c| c.is_ascii_digit()) {
+    // An operator-led numeric clause ("=7777", "-5022", "+100") is fine;
+    // only a bare numeric clause ("644") is not a clause at all.
+    let operator_led_numeric = clause.len() > 1
+        && matches!(clause.as_bytes()[0], b'+' | b'-' | b'=')
+        && clause[1..].bytes().all(|b| b.is_ascii_digit());
+    if !mode_string.contains(',')
+        || operator_led_numeric
+        || !clause.chars().any(|c| c.is_ascii_digit())
+    {
         return None;
     }
     Some(ModeError::new(
@@ -594,10 +604,18 @@ mod tests {
 
     #[test]
     fn test_parse_rejects_numeric_clauses_in_list() {
-        // A numeric mode is a whole mode, not a clause of a list, so a
-        // comma together with a digit makes the whole string invalid.
+        // A bare numeric mode is a whole mode, not a clause of a list, so
+        // a bare numeric clause makes the whole string invalid.
         for mode in [
-            "1,2", "644,u+x", "u+rw,755", "644,-4", "755,644", "u+x,755", "755,+100",
+            "1,2",
+            "644,u+x",
+            "u+rw,755",
+            "644,-4",
+            "755,644",
+            "u+x,755",
+            "755,+100",
+            "+100,644",
+            "u+100,g-w",
         ] {
             assert!(
                 parse(mode, false, 0).is_err(),
@@ -613,6 +631,12 @@ mod tests {
 
         // A lone numeric mode is still fine.
         assert_eq!(parse("755", false, 0).unwrap(), 0o755);
+
+        // Operator-led numeric clauses are clauses like any symbolic one:
+        // GNU accepts =7777,-5022 (leaving the setgid bit) and u+x,+100.
+        assert_eq!(parse("=7777,-5022", false, 0).unwrap(), 0o2755);
+        assert_eq!(parse_chmod(0o666, "u+x,+100", false, 0).unwrap(), 0o766);
+        assert_eq!(parse("=644,+100", false, 0).unwrap(), 0o744);
     }
 
     #[test]
