@@ -1517,6 +1517,28 @@ fn test_missing_file_error_message() {
         .stderr_does_not_contain("(os error");
 }
 
+#[rstest]
+#[case::first(&["-t", "missing", "a"], "a\n")]
+#[case::between(&["-t", "a", "missing", "b"], "a\nb\n")]
+#[case::suppressed(&["-t", "-r", "missing", "a"], "a\n")]
+#[case::merge_first(&["-t", "-m", "missing", "a"], "a\n")]
+#[case::merge_last(&["-t", "-m", "a", "missing"], "a\n")]
+#[case::merge_between(&["-t", "-m", "-s,", "a", "missing", "b"], "a,b\n")]
+#[case::merge_keeps_width(&["-t", "-m", "missing", "long"], "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n")]
+fn test_missing_file_does_not_stop_the_others(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.write("b", "b\n");
+    at.write("long", &format!("{}\n", "x".repeat(40)));
+    let result = ucmd.args(args).fails_with_code(1);
+    result.stdout_is(expected);
+    if args.contains(&"-r") {
+        result.no_stderr();
+    } else {
+        result.stderr_contains("pr: missing: ");
+    }
+}
+
 #[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(all(unix, not(target_vendor = "apple")))]
