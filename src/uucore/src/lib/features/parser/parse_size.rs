@@ -69,68 +69,54 @@ pub const IEC_BASES: [u128; 11] = [
     1_267_650_600_228_229_401_496_703_205_376,
 ];
 
-use std::num::{IntErrorKind, ParseIntError};
+use std::num::IntErrorKind;
 use std::ops::Range;
 
 use crate::display::Quotable;
-#[cfg(target_os = "linux")]
-use procfs::{Current, Meminfo};
 
-/// Error arising from trying to compute system memory.
-enum SystemError {
-    IOError,
-    ParseError,
-    #[cfg(not(target_os = "linux"))]
-    NotFound,
+/// Return the value of the `/proc/meminfo` entry `key`, in bytes.
+#[cfg(any(target_os = "linux", test))]
+fn meminfo_bytes(meminfo: &str, key: &str) -> Option<u128> {
+    let value = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
+    // The file says "kB", but the unit is 1024 bytes.
+    let kib: u128 = value.trim().strip_suffix("kB")?.trim_end().parse().ok()?;
+    kib.checked_mul(1024)
 }
 
-impl From<std::io::Error> for SystemError {
-    fn from(_: std::io::Error) -> Self {
-        Self::IOError
-    }
-}
-
-impl From<ParseIntError> for SystemError {
-    fn from(_: ParseIntError) -> Self {
-        Self::ParseError
-    }
+/// Estimate the available memory from the content of `/proc/meminfo`.
+///
+/// Fall back to the free and reclaimable memory if `MemAvailable` is missing
+/// or zero, then to the total memory.
+#[cfg(any(target_os = "linux", test))]
+fn available_from_meminfo(meminfo: &str) -> Option<u128> {
+    let get = |key| meminfo_bytes(meminfo, key);
+    get("MemAvailable")
+        .filter(|&bytes| bytes > 0)
+        .or_else(|| {
+            let reclaimable = ["MemFree", "Buffers", "Cached"]
+                .into_iter()
+                .filter_map(get)
+                .fold(0, u128::saturating_add);
+            (reclaimable > 0).then_some(reclaimable)
+        })
+        .or_else(|| get("MemTotal"))
 }
 
 /// Get the total number of bytes of physical memory.
 ///
-/// The information is read from the `/proc/meminfo` file.
-///
-/// # Errors
-///
-/// If there is a problem reading the file or finding the appropriate
-/// entry in the file.
+/// The information is read from the `/proc/meminfo` file. Return `None` if the
+/// file cannot be read or has no valid `MemTotal` entry.
 #[cfg(target_os = "linux")]
-fn total_physical_memory() -> Result<u128, SystemError> {
-    let info = Meminfo::current().map_err(|_| SystemError::IOError)?;
-    Ok((info.mem_total as u128).saturating_mul(1024))
+fn total_physical_memory() -> Option<u128> {
+    meminfo_bytes(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemTotal")
 }
 
 /// Return the number of bytes of memory that appear to be currently available.
 #[cfg(target_os = "linux")]
 pub fn available_memory_bytes() -> Option<u128> {
-    let info = Meminfo::current().ok()?;
-
-    if let Some(available_kib) = info.mem_available {
-        let available_bytes = (available_kib as u128).saturating_mul(1024);
-        if available_bytes > 0 {
-            return Some(available_bytes);
-        }
-    }
-
-    let fallback_kib = (info.mem_free as u128)
-        .saturating_add(info.buffers as u128)
-        .saturating_add(info.cached as u128);
-
-    if fallback_kib > 0 {
-        Some(fallback_kib.saturating_mul(1024))
-    } else {
-        total_physical_memory().ok()
-    }
+    available_from_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
 }
 
 /// Return `None` when the platform does not expose Linux-like `/proc/meminfo`.
@@ -143,8 +129,16 @@ pub fn available_memory_bytes() -> Option<u128> {
 ///
 /// TODO Implement this for non-Linux systems.
 #[cfg(not(target_os = "linux"))]
-fn total_physical_memory() -> Result<u128, SystemError> {
-    Err(SystemError::NotFound)
+fn total_physical_memory() -> Option<u128> {
+    None
+}
+
+/// Compute `percent` percent of `total`, or `None` on overflow.
+///
+/// The multiplication must come before the division, otherwise any
+/// percentage below 100 would be truncated to 0.
+fn percent_of(percent: u128, total: u128) -> Option<u128> {
+    percent.checked_mul(total).map(|product| product / 100)
 }
 
 /// Parser for sizes in SI or IEC units (multiples of 1000 or 1024 bytes).
@@ -314,10 +308,10 @@ impl<'parser> Parser<'parser> {
         if unit == "%" {
             let number: u128 = Self::parse_number(&numeric_string, 10, size)?;
             return match total_physical_memory() {
-                Ok(total) => (number / 100)
-                    .checked_mul(total)
-                    .ok_or_else(|| ParseSizeError::size_too_big(size)),
-                Err(_) => Err(ParseSizeError::PhysicalMem(size.to_string())),
+                Some(total) => {
+                    percent_of(number, total).ok_or_else(|| ParseSizeError::size_too_big(size))
+                }
+                None => Err(ParseSizeError::PhysicalMem(size.to_string())),
             };
         }
 
@@ -995,12 +989,54 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn parse_percent() {
         assert!(parse_size_u64("0%").is_ok());
-        assert!(parse_size_u64("50%").is_ok());
-        assert!(parse_size_u64("100%").is_ok());
+        let half = parse_size_u64("50%").unwrap();
+        let all = parse_size_u64("100%").unwrap();
+        assert!(half > 0);
+        assert_eq!(half, all / 2);
+
+        // Compare with the kernel's own figure to catch a wrong unit.
+        let info = rustix::system::sysinfo();
+        let total = info.totalram as u128 * u128::from(info.mem_unit);
+        let all = u128::from(all);
+        assert!(all.abs_diff(total) <= total / 100, "{all} vs {total}");
         assert!(parse_size_u64("100000%").is_ok());
         assert!(parse_size_u64("-1%").is_err());
         assert!(parse_size_u64("1.0%").is_err());
         assert!(parse_size_u64("0x1%").is_err());
+    }
+
+    #[test]
+    fn meminfo_entries_are_converted_to_bytes() {
+        let meminfo = concat!(
+            "MemTotal:       16 kB\n",
+            "MemFree:         2 kB\n",
+            "MemAvailable:    8 kB\n",
+            "Buffers:         1 kB\n",
+            "SwapCached:    100 kB\n",
+            "Cached:          3 kB\n",
+        );
+        assert_eq!(meminfo_bytes(meminfo, "MemTotal"), Some(16 * 1024));
+        assert_eq!(meminfo_bytes(meminfo, "Cached"), Some(3 * 1024));
+        assert_eq!(meminfo_bytes(meminfo, "Missing"), None);
+        assert_eq!(available_from_meminfo(meminfo), Some(8 * 1024));
+    }
+
+    #[test]
+    fn available_memory_fallbacks() {
+        let reclaimable = "MemTotal: 16 kB\nMemFree: 2 kB\nBuffers: 1 kB\nCached: 3 kB\n";
+        assert_eq!(available_from_meminfo(reclaimable), Some(6 * 1024));
+        assert_eq!(available_from_meminfo("MemTotal: 16 kB\n"), Some(16 * 1024));
+        assert_eq!(available_from_meminfo(""), None);
+    }
+
+    #[test]
+    fn percent_of_scales_total() {
+        assert_eq!(percent_of(0, 1000), Some(0));
+        assert_eq!(percent_of(50, 1000), Some(500));
+        assert_eq!(percent_of(10, 1 << 30), Some((1 << 30) / 10));
+        assert_eq!(percent_of(100, 1000), Some(1000));
+        assert_eq!(percent_of(200, 1000), Some(2000));
+        assert_eq!(percent_of(u128::MAX, 2), None);
     }
 
     #[test]
