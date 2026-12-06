@@ -32,7 +32,7 @@ use walkdir::{DirEntry, WalkDir};
 use crate::set_selinux_context;
 use crate::{
     CopyMode, CopyResult, CpError, Options, aligned_ancestors, copy_attributes, copy_file,
-    create_parent_dirs, print_verbose_output, set_parent_dirs_attributes,
+    create_parent_dirs, parents_destination, print_verbose_output, set_parent_dirs_attributes,
 };
 
 /// Represents a directory that needs permission fixup after copying its contents.
@@ -402,11 +402,14 @@ pub(crate) fn copy_directory(
     // a -> d/a
     // a/b -> d/a/b
     //
-    let parents_dest = options.parents.then(|| target.join(root));
+    let parents_dest = options
+        .parents
+        .then(|| parents_destination(root, target))
+        .transpose()?;
     let mut parent_dirs = Vec::new();
     let mut copy_tree = || -> CopyResult<()> {
         let tmp = match (parents_dest.as_ref(), root.parent()) {
-            (Some(parents_dest), Some(parent)) => {
+            (Some(parents_dest), Some(_)) => {
                 create_parent_dirs(root, parents_dest, options, &mut parent_dirs)?;
                 if root
                     .components()
@@ -426,7 +429,14 @@ pub(crate) fn copy_directory(
                         println!("{} -> {}", x.display(), y.display());
                     }
                 }
-                target.join(parent)
+                if ends_with_dot_component(root) {
+                    // strip_prefix elides a trailing `/.`. Restore it so looking up
+                    // `dest/dir/.` still requires `dest/dir` to be a directory and
+                    // verbose paths retain the spelling of the source operand.
+                    parents_dest.join(".")
+                } else {
+                    parents_dest.parent().unwrap_or(target).to_path_buf()
+                }
             }
             _ => target.to_path_buf(),
         };
