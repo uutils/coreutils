@@ -167,7 +167,6 @@ fn test_last_of_r_s_wins() {
 
 #[test]
 fn test_stdin_operand_prints_name() {
-    // GNU prints the name whenever a FILE operand is given, even "-".
     new_ucmd!()
         .arg("-")
         .pipe_in("hello world\n")
