@@ -86,6 +86,26 @@ pub fn uu_app() -> Command {
         )
 }
 
+/// DNS domain part of a host name (everything after the first `.`).
+///
+/// Matches net-tools `hostname -d` / `dnsdomainname`: no trailing domain yields
+/// `None` (print nothing). The NIS/`domainname` value `(none)` comes from
+/// `getdomainname(2)`, not from this DNS derivation.
+fn dns_domain(hostname: &str) -> Option<&str> {
+    hostname
+        .char_indices()
+        .find(|&(_, c)| c == '.')
+        .map(|(i, _)| &hostname[i + 1..])
+}
+
+/// Short host name (everything before the first `.`), or the whole name.
+fn short_hostname(hostname: &str) -> &str {
+    hostname
+        .char_indices()
+        .find(|&(_, c)| c == '.')
+        .map_or(hostname, |(i, _)| &hostname[..i])
+}
+
 fn display_hostname(matches: &ArgMatches) -> UResult<()> {
     let hostname = hostname::get()
         .map_err_context(|| "failed to get hostname".to_owned())?
@@ -118,16 +138,13 @@ fn display_hostname(matches: &ArgMatches) -> UResult<()> {
 
         Ok(())
     } else {
-        if matches.get_flag(OPT_SHORT) || matches.get_flag(OPT_DOMAIN) {
-            let mut it = hostname.char_indices().filter(|&ci| ci.1 == '.');
-            if let Some(ci) = it.next() {
-                if matches.get_flag(OPT_SHORT) {
-                    writeln!(stdout(), "{}", &hostname[0..ci.0])?;
-                } else {
-                    writeln!(stdout(), "{}", &hostname[ci.0 + 1..])?;
-                }
-            } else if matches.get_flag(OPT_SHORT) {
-                writeln!(stdout(), "{hostname}")?;
+        if matches.get_flag(OPT_SHORT) {
+            writeln!(stdout(), "{}", short_hostname(&hostname))?;
+            return Ok(());
+        }
+        if matches.get_flag(OPT_DOMAIN) {
+            if let Some(domain) = dns_domain(&hostname) {
+                writeln!(stdout(), "{domain}")?;
             }
             return Ok(());
         }
@@ -135,5 +152,28 @@ fn display_hostname(matches: &ArgMatches) -> UResult<()> {
         writeln!(stdout(), "{hostname}")?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{dns_domain, short_hostname};
+
+    #[test]
+    fn dns_domain_none_without_dot() {
+        assert_eq!(dns_domain("localhost"), None);
+        assert_eq!(dns_domain("myhost"), None);
+    }
+
+    #[test]
+    fn dns_domain_after_first_dot() {
+        assert_eq!(dns_domain("host.example.com"), Some("example.com"));
+        assert_eq!(dns_domain("a.b.c"), Some("b.c"));
+    }
+
+    #[test]
+    fn short_hostname_before_first_dot() {
+        assert_eq!(short_hostname("host.example.com"), "host");
+        assert_eq!(short_hostname("localhost"), "localhost");
     }
 }
