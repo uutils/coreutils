@@ -319,3 +319,18 @@ fn test_base64_file_with_trailing_slash() {
         .fails()
         .stderr_only("base64: a/: Not a directory\n");
 }
+
+#[test]
+fn test_wrap_leading_whitespace() {
+    // GNU accepts leading whitespace in the wrap size, but not trailing.
+    new_ucmd!()
+        .args(&["-w", " 4"])
+        .pipe_in("hello")
+        .succeeds()
+        .stdout_only("aGVs\nbG8=\n");
+    new_ucmd!()
+        .args(&["-w", "4 "])
+        .pipe_in("hello")
+        .fails()
+        .stderr_only("base64: invalid wrap size: '4 '\n");
+}
