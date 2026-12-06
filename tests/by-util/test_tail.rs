@@ -6404,3 +6404,14 @@ fn test_stdin_redirect_large_offset(
         ucmd.succeeds().stdout_only(expected);
     }
 }
+
+#[test]
+fn test_obsolete_count_with_multiple_files_is_invalid_context() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("one.log");
+    at.touch("two.log");
+    ucmd.args(&["-15", "one.log", "two.log"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("tail: option used in invalid context -- 1\n");
+}
