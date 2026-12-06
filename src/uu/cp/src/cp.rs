@@ -24,7 +24,7 @@ use std::{fmt, io};
     target_os = "macos",
     target_os = "netbsd"
 ))]
-use uucore::fsxattr::{copy_acls, copy_xattrs_fd, copy_xattrs_skip_selinux};
+use uucore::fsxattr::{copy_acls, copy_xattrs_fd, copy_xattrs_skip_selinux, is_xattr_unsupported};
 use uucore::translate;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, builder::ValueParser, value_parser};
@@ -1861,9 +1861,30 @@ fn copy_extended_attrs(source: &Path, dest: &Path, skip_selinux: bool) -> CopyRe
     } else {
         copy_xattrs(source, dest)
     };
-    // Every attribute has been tried; report the first one that failed.
-    let copy_xattrs_result = copy_xattrs_result
-        .and_then(|failed| failed.into_iter().next().map_or(Ok(()), |(_, e)| Err(e)));
+    // A filesystem that refuses every attribute keeps the single
+    // "setting attributes for 'dest'" report. Any other failure names
+    // that attribute, which is what GNU prints for EIO. The last of those
+    // is returned so the caller prints it; the earlier ones are printed
+    // here, in order, before that.
+    let (reported, earlier) = match copy_xattrs_result {
+        Ok(failed) => {
+            let (unsupported, mut named): (Vec<_>, Vec<_>) = failed
+                .into_iter()
+                .partition(|(_, error)| is_xattr_unsupported(error));
+            if let Some((name, error)) = named.pop() {
+                (Some((Some(name), error)), named)
+            } else {
+                (
+                    unsupported
+                        .into_iter()
+                        .next()
+                        .map(|(_, error)| (None, error)),
+                    Vec::new(),
+                )
+            }
+        }
+        Err(error) => (Some((None, error)), Vec::new()),
+    };
 
     // Restore read-only if we changed it.
     if was_readonly {
@@ -1872,13 +1893,23 @@ fn copy_extended_attrs(source: &Path, dest: &Path, skip_selinux: bool) -> CopyRe
         fs::set_permissions(dest, revert_perms)?;
     }
 
-    // If copying xattrs failed, propagate that error now with context.
-    copy_xattrs_result.map_err(|e| {
-        CpError::IoErrContext(
-            e,
-            translate!("cp-error-setting-attributes", "path" => dest.quote()),
+    let attribute_context = |name: &OsString| {
+        translate!(
+            "cp-error-setting-attribute",
+            "name" => name.quote(),
+            "path" => dest.quote()
         )
-    })?;
+    };
+    for (name, error) in earlier {
+        show_error_if_needed(&CpError::IoErrContext(error, attribute_context(&name)));
+    }
+    if let Some((name, error)) = reported {
+        let context = match name {
+            Some(name) => attribute_context(&name),
+            None => translate!("cp-error-setting-attributes", "path" => dest.quote()),
+        };
+        return Err(CpError::IoErrContext(error, context));
+    }
 
     Ok(())
 }
