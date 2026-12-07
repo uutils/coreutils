@@ -88,7 +88,7 @@ pub mod pipes;
 pub mod process;
 #[cfg(all(unix, feature = "safe-copy"))]
 pub mod safe_copy;
-#[cfg(all(feature = "safe-traversal", unix, not(target_os = "redox")))]
+#[cfg(all(feature = "safe-traversal", has_safe_traversal))]
 pub mod safe_traversal;
 
 #[cfg(all(
