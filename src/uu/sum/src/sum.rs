@@ -119,15 +119,14 @@ mod options {
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
-    let files: Vec<OsString> = match matches.get_many::<OsString>(options::FILE) {
-        Some(v) => v.cloned().collect(),
-        None => vec![OsString::from("-")],
-    };
+    // print names whenever a FILE operand is given, even "-".
+    let (files, print_names): (Vec<OsString>, bool) =
+        match matches.get_many::<OsString>(options::FILE) {
+            Some(v) => (v.cloned().collect(), true),
+            None => (vec![OsString::from("-")], false),
+        };
 
     let sysv = matches.get_flag(options::SYSTEM_V_COMPATIBLE);
-
-    // print names whenever a FILE operand is given, even "-".
-    let print_names = matches.get_many::<OsString>(options::FILE).is_some();
 
     let width = if sysv { 1 } else { 5 };
 
