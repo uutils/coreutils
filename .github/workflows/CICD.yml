@@ -743,7 +743,7 @@ jobs:
         persist-credentials: false
     - uses: taiki-e/install-action@v2
       with:
-        tool: nextest,grcov@0.8.24
+        tool: nextest,grcov@0.10.9
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
