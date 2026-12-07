@@ -2200,6 +2200,49 @@ fn test_install_symlink_same_file() {
         ));
 }
 
+#[rstest]
+#[case::plain(&["a", "e"], "e", "a", false)]
+#[case::compare(&["-C", "a", "e"], "e", "a", false)]
+#[case::backup(&["-b", "a", "e"], "e", "a", true)]
+#[case::target_dir(&["-t", "d", "a"], "d/a", "../a", false)]
+#[case::dir_operand(&["a", "d"], "d/a", "../a", false)]
+#[case::create_leading(&["-D", "a", "d/a"], "d/a", "../a", false)]
+#[case::chain(&["a", "f"], "f", "e", false)]
+fn test_install_replaces_symlink_to_source(
+    #[case] args: &[&str],
+    #[case] dest: &str,
+    #[case] link_target: &str,
+    #[case] backup: bool,
+) {
+    // The link is removed before writing, so the source is never touched.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "data");
+    at.mkdir("d");
+    at.relative_symlink_file("a", "e");
+    if dest != "e" {
+        at.relative_symlink_file(link_target, dest);
+    }
+    ucmd.args(&["-m644"]).args(args).succeeds().no_output();
+    assert!(!at.is_symlink(dest));
+    assert_eq!(at.read(dest), "data");
+    assert_eq!(at.read("a"), "data");
+    if backup {
+        assert!(at.is_symlink("e~"));
+    }
+}
+
+#[test]
+fn test_install_symlink_source_to_dest_is_same_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "data");
+    at.relative_symlink_file("a", "e");
+    ucmd.args(&["e", "a"])
+        .fails()
+        .stderr_contains("'e' and 'a' are the same file");
+    assert_eq!(at.read("a"), "data");
+    assert!(at.is_symlink("e"));
+}
+
 #[test]
 fn test_install_create_leading_same_file() {
     let (at, mut ucmd) = at_and_ucmd!();
