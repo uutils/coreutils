@@ -288,6 +288,25 @@ fn test_rmdir_parents_symlink_ancestor() {
     assert!(!at.dir_exists("dir/sub"));
 }
 
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::middle("dir/./sub", "dir/.")]
+#[case::trailing_slashes("dir/./sub//", "dir/.")]
+#[case::leading("./dir/./sub", "./dir/.")]
+#[case::nested("dir/ect/./ory", "dir/ect/.")]
+fn test_rmdir_parents_dot_ancestor(#[case] arg: &str, #[case] failed: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.mkdir_all(NESTED_DIR);
+    at.mkdir("dir/sub");
+
+    ucmd.arg("-p").arg(arg).fails().stderr_is(format!(
+        "rmdir: failed to remove directory '{failed}': Invalid argument\n"
+    ));
+
+    assert!(at.dir_exists("dir/ect"));
+}
+
 // This behavior is known to happen on Linux but not all Unixes
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]

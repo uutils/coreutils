@@ -113,7 +113,28 @@ fn remove<'a>(
 ) -> Result<(), Error<'a>> {
     remove_single(path, opts, verbose_result)?;
     if opts.parents {
-        while let Some(new) = path.parent() {
+        loop {
+            // Cut the last component as text: `Path::parent` drops `.`
+            // components, so `a/./b` would remove `a` instead of failing on `a/.`.
+            #[cfg(unix)]
+            let new = {
+                use std::ffi::OsStr;
+                use std::os::unix::ffi::OsStrExt;
+                let bytes = strip_trailing_slashes_from_path(path.as_os_str().as_bytes());
+                let Some(slash) = bytes.iter().rposition(|&b| b == b'/') else {
+                    break;
+                };
+                let dir = strip_trailing_slashes_from_path(&bytes[..=slash]);
+                Path::new(OsStr::from_bytes(if dir.is_empty() {
+                    &bytes[..1]
+                } else {
+                    dir
+                }))
+            };
+            #[cfg(not(unix))]
+            let Some(new) = path.parent() else {
+                break;
+            };
             path = new;
             if path.as_os_str().is_empty() {
                 break;
