@@ -1725,6 +1725,25 @@ fn test_mv_directory_self(
         .stderr_contains(expected_error);
 }
 
+// A trailing slash names the link's directory, which rename refuses with ENOTDIR.
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::into_target(&["l/", "d"], "'l/' to 'd/l'")]
+#[case::double_slash(&["l//", "d"], "'l//' to 'd/l'")]
+#[case::target_dir(&["-t", "d", "l/"], "'l/' to 'd/l'")]
+#[case::subdir(&["l/", "d/sub"], "'l/' to 'd/sub/l'")]
+#[case::itself(&["l/", "l"], "'l/' to 'l/l'")]
+fn test_mv_symlink_with_trailing_slash_into_its_target(#[case] args: &[&str], #[case] names: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("d/sub");
+    at.relative_symlink_dir("d", "l");
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_only(format!("mv: cannot move {names}: Not a directory\n"));
+    assert!(at.is_symlink("l"));
+    assert!(at.dir_exists("d/sub"));
+}
+
 #[test]
 fn test_mv_dir_into_dir_with_source_name_a_prefix_of_target_name() {
     let (at, mut ucmd) = at_and_ucmd!();

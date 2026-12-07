@@ -594,8 +594,9 @@ fn assert_not_same_file(
         }
         return Err(MvError::SameFile(source.quote().to_string(), target_display()).into());
     } else if (same_file || canonicalized_target.starts_with(canonicalized_source))
-        // don't error if we're moving a symlink of a directory into itself
-        && !source.is_symlink()
+        // don't error if we're moving a symlink of a directory into itself;
+        // a trailing slash makes lstat follow the link, so drop it first
+        && !source.components().as_path().is_symlink()
     {
         return Err(
             MvError::SelfTargetSubdirectory(source.quote().to_string(), target_display()).into(),
