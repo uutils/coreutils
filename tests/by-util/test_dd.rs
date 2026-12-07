@@ -2926,3 +2926,98 @@ fn test_ascii_ebcdic_without_cbs_still_convert() {
             .stdout_only_bytes(expected);
     }
 }
+
+/// A VHD attached as a disk while this value lives, so that a test can write
+/// to a real `\\.\PhysicalDriveN`. Attaching one needs an elevated process.
+#[cfg(windows)]
+struct TestDisk {
+    vhd: PathBuf,
+    device: String,
+}
+
+#[cfg(windows)]
+impl TestDisk {
+    /// Create and attach an 8 MiB VHD without partitions in `at`, or return
+    /// `None` when the process is not elevated.
+    fn attach(at: &uutests::util::AtPath) -> Option<Self> {
+        at.write(
+            "attach.ps1",
+            r#"param($Vhd)
+$ErrorActionPreference = 'Stop'
+$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not ([Security.Principal.WindowsPrincipal]$id).IsInRole('Administrators')) { exit 2 }
+"create vdisk file=`"$Vhd`" maximum=8 type=fixed" | Set-Content "$Vhd.txt"
+diskpart /s "$Vhd.txt" | Out-Null
+if ($LASTEXITCODE) { throw "diskpart failed: $LASTEXITCODE" }
+(Mount-DiskImage -ImagePath $Vhd -NoDriveLetter -PassThru | Get-Disk).Number
+"#,
+        );
+        let vhd = at.plus("disk.vhd");
+        let output = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(at.plus("attach.ps1"))
+            .arg(&vhd)
+            .output()
+            .unwrap();
+        if output.status.code() == Some(2) {
+            return None;
+        }
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let number = String::from_utf8(output.stdout).unwrap();
+        Some(Self {
+            vhd,
+            device: format!(r"\\.\PhysicalDrive{}", number.trim()),
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TestDisk {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "Dismount-DiskImage -ImagePath '{}'",
+                self.vhd.display()
+            ))
+            .output();
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn test_write_to_windows_physical_drive() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let Some(disk) = TestDisk::attach(at) else {
+        println!("test skipped: attaching a VHD needs an elevated process");
+        return;
+    };
+    let image: Vec<u8> = (0..=u8::MAX).cycle().take(1024 * 1024).collect();
+    at.write_bytes("image", &image);
+
+    ts.ucmd()
+        .arg("if=image")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=64K")
+        .arg("status=none")
+        .succeeds()
+        .no_output();
+    ts.ucmd()
+        .arg(format!("if={}", disk.device))
+        .arg("bs=64K")
+        .arg("count=16")
+        .arg("status=none")
+        .succeeds()
+        .stdout_only_bytes(image);
+}
