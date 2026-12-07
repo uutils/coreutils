@@ -81,7 +81,12 @@ fn meminfo_bytes(meminfo: &str, key: &str) -> Option<u128> {
         .lines()
         .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
     // The file says "kB", but the unit is 1024 bytes.
-    let kib: u128 = value.trim().strip_suffix("kB")?.trim_end().parse().ok()?;
+    let kib: u128 = value
+        .trim_ascii()
+        .strip_suffix("kB")?
+        .trim_ascii_end()
+        .parse()
+        .ok()?;
     kib.checked_mul(1024)
 }
 
