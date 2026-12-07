@@ -865,9 +865,16 @@ impl<'a> Output<'a> {
     /// Instantiate this struct with the named file as a destination.
     fn new_file(filename: &Path, settings: &'a Settings) -> UResult<Self> {
         fn open_dst(path: &Path, cflags: &OConvFlags, oflags: &OFlags) -> Result<File, io::Error> {
+            // Windows rejects `OPEN_ALWAYS` for devices such as disks, which
+            // always exist anyway.
+            #[cfg(windows)]
+            let create = !cflags.nocreat && !is_windows_device_path(path);
+            #[cfg(not(windows))]
+            let create = !cflags.nocreat;
+
             let mut opts = OpenOptions::new();
             opts.write(true)
-                .create(!cflags.nocreat)
+                .create(create)
                 .create_new(cflags.excl)
                 .append(oflags.append);
 
@@ -1625,6 +1632,22 @@ fn output_fifo_matters(settings: &Settings) -> bool {
             || matches!(settings.count, Some(Num::Blocks(0) | Num::Bytes(0))))
 }
 
+/// Decide whether `path` names a Windows device, such as `\\.\PhysicalDrive1`,
+/// `\\.\E:` or `\\?\Volume{...}`, rather than a file.
+#[cfg(windows)]
+fn is_windows_device_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    // Anything after the prefix, even a trailing separator, makes it a path on
+    // that device. `components()` reports an implicit root after these
+    // prefixes, so compare lengths instead.
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(p))
+            if matches!(p.kind(), Prefix::DeviceNS(_) | Prefix::Verbatim(_) | Prefix::VerbatimDisk(_))
+                && p.as_os_str().len() == path.as_os_str().len()
+    )
+}
+
 /// Decide whether the named file is a named pipe, also known as a FIFO.
 #[cfg(unix)]
 fn is_fifo(filename: &str) -> bool {
@@ -1704,6 +1727,33 @@ mod tests {
             let mut rest = Vec::new();
             file.read_to_end(&mut rest).unwrap();
             assert!(rest.is_empty());
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_device_paths() {
+        use crate::is_windows_device_path;
+
+        for device in [
+            r"\\.\PhysicalDrive1",
+            r"\\.\E:",
+            r"\\?\E:",
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}",
+            "//./PhysicalDrive1",
+        ] {
+            assert!(is_windows_device_path(Path::new(device)), "{device}");
+        }
+        for file in [
+            "image.img",
+            r"C:\image.img",
+            r"\\.\C:\image.img",
+            r"\\?\C:\image.img",
+            r"\\?\C:\",
+            r"\\.\pipe\name",
+            r"\\server\share\image.img",
+        ] {
+            assert!(!is_windows_device_path(Path::new(file)), "{file}");
         }
     }
 
