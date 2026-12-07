@@ -13,6 +13,8 @@ mod diagnostics;
 mod numbers;
 mod parseargs;
 mod progress;
+#[cfg(windows)]
+mod windows_disk;
 
 use crate::bufferedoutput::BufferedOutput;
 use blocks::Converter;
@@ -1653,6 +1655,22 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         Some(ref infile) if is_fifo(infile) => Input::new_fifo(Path::new(&infile), &settings)?,
         Some(ref infile) => Input::new_file(Path::new(&infile), &settings)?,
         None => Input::new_stdin(&settings)?,
+    };
+    // Windows refuses writes to a mounted volume's sectors, so the volumes on
+    // an output disk stay locked and dismounted until the copy ends.
+    #[cfg(windows)]
+    let _volume_locks = match settings.outfile {
+        Some(ref outfile) if is_windows_device_path(Path::new(outfile)) => {
+            match windows_disk::lock_volumes(Path::new(outfile)) {
+                Ok(locks) => locks,
+                Err(e) => {
+                    return Err(e.error).map_err_context(|| {
+                        translate!("dd-error-failed-to-lock-volume", "volume" => e.volume.quote())
+                    });
+                }
+            }
+        }
+        _ => Vec::new(),
     };
     let o = match settings.outfile {
         #[cfg(unix)]
