@@ -94,6 +94,8 @@ jobs:
         run: |
           echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
           echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
+          # Let compilation proceed if the remote cache is rate-limited during startup.
+          echo "SCCACHE_SKIP_CACHE_CHECK=1" >> $GITHUB_ENV
 
       - name: Install locales
         shell: bash
