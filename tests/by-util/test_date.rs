@@ -3449,6 +3449,14 @@ fn test_date_format_modifier_underscore_padding() {
 }
 
 #[test]
+fn test_date_format_modifier_width_on_newline_and_tab() {
+    new_ucmd!()
+        .args(&["-d", "2026-03-04", "+[%5n|%5t|%^5n|%05t]"])
+        .succeeds()
+        .stdout_is("[    \n|    \t|    \n|0000\t]\n");
+}
+
+#[test]
 fn test_date_format_modifier_no_pad() {
     // Test no-pad flag: %-10Y suppresses all padding (width ignored)
     new_ucmd!()
