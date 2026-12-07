@@ -181,30 +181,60 @@ pub(crate) fn count_bytes_chars_and_lines_fast<
     let buf: &mut [u8] = &mut AlignedBuffer::default().data;
     let policy = SimdPolicy::detect();
     let simd_allowed = wc_simd_allowed(policy);
+    let mut carry = 0;
     loop {
-        match handle.read(buf) {
+        match handle.read(&mut buf[carry..]) {
             Ok(0) => return (total, None),
             Ok(n) => {
                 if COUNT_BYTES {
                     total.bytes += n;
                 }
-                if COUNT_CHARS {
-                    total.chars += if simd_allowed {
-                        bytecount::num_chars(&buf[..n])
+                if COUNT_LINES {
+                    let new_bytes = &buf[carry..carry + n];
+                    total.lines += if simd_allowed {
+                        bytecount::count(new_bytes, b'\n')
                     } else {
-                        bytecount::naive_num_chars(&buf[..n])
+                        bytecount::naive_count(new_bytes, b'\n')
                     };
                 }
-                if COUNT_LINES {
-                    total.lines += if simd_allowed {
-                        bytecount::count(&buf[..n], b'\n')
-                    } else {
-                        bytecount::naive_count(&buf[..n], b'\n')
-                    };
+                if COUNT_CHARS {
+                    let end = carry + n;
+                    let (chars, incomplete) = count_utf8_chars(&buf[..end], simd_allowed);
+                    total.chars += chars;
+                    buf.copy_within(end - incomplete..end, 0);
+                    carry = incomplete;
                 }
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => (),
             Err(e) => return (total, Some(e)),
+        }
+    }
+}
+
+/// Counts the characters in `data` the same way the decoding path does:
+/// invalid byte sequences are not characters. Returns the count and the
+/// length of an incomplete sequence at the end of `data`, which may become
+/// valid once more input is read.
+fn count_utf8_chars(mut data: &[u8], simd_allowed: bool) -> (usize, usize) {
+    let num_chars = |valid: &[u8]| {
+        if simd_allowed {
+            bytecount::num_chars(valid)
+        } else {
+            bytecount::naive_num_chars(valid)
+        }
+    };
+    let mut chars = 0;
+    loop {
+        match std::str::from_utf8(data) {
+            Ok(_) => return (chars + num_chars(data), 0),
+            Err(e) => {
+                let (valid, rest) = data.split_at(e.valid_up_to());
+                chars += num_chars(valid);
+                match e.error_len() {
+                    Some(len) => data = &rest[len..],
+                    None => return (chars, rest.len()),
+                }
+            }
         }
     }
 }
