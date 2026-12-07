@@ -2149,6 +2149,18 @@ fn test_check_base64_hashes() {
         .stdout_is("empty: OK\nempty: OK\nempty: OK\n");
 }
 
+// A single space can follow a base64 digest, as it can follow a hexadecimal one.
+#[test]
+fn test_check_base64_digest_single_space() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.write("CHECKSUM", "YLcl8QychccNl4gN/oGRsw== a\n");
+
+    ucmd.args(&["-a", "md5", "--check", "CHECKSUM"])
+        .succeeds()
+        .stdout_only("a: OK\n");
+}
+
 #[test]
 fn test_several_files_error_mgmt() {
     let scene = TestScenario::new(util_name!());
