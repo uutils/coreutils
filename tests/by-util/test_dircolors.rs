@@ -5,7 +5,6 @@
 
 // spell-checker:ignore overridable colorterm
 
-#[cfg(target_os = "linux")]
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
@@ -216,14 +215,34 @@ fn test_helper(file_name: &str, term: &str) {
         .stdout_is_fixture(format!("{file_name}.sh.expected"));
 }
 
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 fn test_dircolors_for_dir_as_file() {
-    let result = new_ucmd!().args(&["-c", "/"]).fails();
-    result.no_stdout();
-    assert_eq!(
-        result.stderr_str().trim(),
-        "dircolors: expected file, got directory '/'",
-    );
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(&["-c", "dir"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: dir: read error: Is a directory\n");
+}
+
+#[test]
+fn test_dircolors_missing_file() {
+    new_ucmd!()
+        .args(&["-b", "missing"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: missing: No such file or directory\n");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_dircolors_read_error() {
+    // The errno text comes from the libc (musl says "I/O error").
+    new_ucmd!()
+        .args(&["-b", "/proc/self/mem"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("dircolors: /proc/self/mem: read error: ");
 }
 
 #[test]
@@ -313,7 +332,6 @@ fn test_print_database_ignores_term() {
 }
 
 #[test]
-#[ignore = "--csh must escape '!' to prevent history substitution"]
 fn test_csh_output_escapes_bang() {
     let scene = uutests::util::TestScenario::new(uutests::util_name!());
     scene.fixtures.write("db", "*.hey! 01;33\n");

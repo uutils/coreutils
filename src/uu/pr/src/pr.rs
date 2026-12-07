@@ -9,7 +9,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use itertools::Itertools;
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
-use std::fs::metadata;
+use std::fs::{File, metadata};
 use std::io::{self, Read, Write, stderr, stdin, stdout};
 use std::num::IntErrorKind;
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ use std::string::FromUtf8Error;
 use std::time::SystemTime;
 
 use uucore::display::Quotable;
-use uucore::error::{UResult, strip_errno};
+use uucore::error::{UResult, set_exit_code, strip_errno};
 use uucore::format_usage;
 use uucore::time::{FormatSystemTimeFallback, format, format_system_time};
 use uucore::{show_error, translate};
@@ -78,6 +78,9 @@ struct OutputOptions {
     page_separator_char: String,
     column_mode_options: Option<ColumnModeOptions>,
     merge_files_print: Option<usize>,
+    /// Number of merged files that could be opened. The others keep their
+    /// share of the page width but get no column.
+    merge_files_open: usize,
     offset_spaces: usize,
     form_feed_used: bool,
     col_sep_for_printing: String,
@@ -430,13 +433,33 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     for file_group in file_groups {
         let result_options = build_options(&matches, &file_group, &operands);
-        let options = match result_options {
+        let mut options = match result_options {
             Ok(options) => options,
             Err(err) => {
                 print_error(&matches, &err);
                 return Err(1.into());
             }
         };
+
+        // A file that cannot be opened is reported and skipped, and the
+        // remaining files are still printed.
+        let file_group: Vec<_> = file_group
+            .into_iter()
+            .filter(|&path| {
+                path == FILE_STDIN
+                    || File::open(path)
+                        .map_err(|error| {
+                            let path = PathBuf::from(path);
+                            print_error(&matches, &PrError::ReadPath { path, error });
+                            set_exit_code(1);
+                        })
+                        .is_ok()
+            })
+            .collect();
+        if file_group.is_empty() {
+            continue;
+        }
+        options.merge_files_open = file_group.len();
 
         let cmd_result = file_group
             .iter()
@@ -1122,6 +1145,7 @@ fn build_options(
         page_separator_char,
         column_mode_options,
         merge_files_print,
+        merge_files_open: paths.len(),
         offset_spaces,
         form_feed_used,
         col_sep_for_printing,
@@ -1443,7 +1467,7 @@ fn write_page(
             writer.write_all(line_separator)?;
         }
     }
-    if options.display_header_and_trailer || options.form_feed_used {
+    if options.display_header_and_trailer {
         writer.write_all(page_separator)?;
     }
     writer.flush()?;
@@ -1613,10 +1637,21 @@ fn write_columns(
     // Without a page trailer there is nothing to pad the page out to.
     let no_trailer = feed_line_present || !options.display_header_and_trailer;
     for row in table {
-        // Merged files are padded with empty cells to fill the page; once
-        // every file has run out there is nothing left to print.
-        if merge && no_trailer && row.iter().all(Option::is_none) {
-            break;
+        let row = if merge {
+            &row[..options.merge_files_open]
+        } else {
+            &row[..]
+        };
+        // Merged files are padded with empty cells to fill the page. Once every
+        // file has run out, the rest of the page is filled with empty lines like
+        // GNU pr, unless there is no trailer, in which case nothing is left to
+        // print.
+        if merge && row.iter().all(Option::is_none) {
+            if no_trailer {
+                break;
+            }
+            writer.write_all(line_separator)?;
+            continue;
         }
         // On a page that is not completely filled the last row stops part way
         // through, and its final cell must not be followed by a column

@@ -306,6 +306,14 @@ fn test_invalid_numbers() {
         .args(&["-s", "x", "-r", "missing", "file"])
         .fails_with_code(1)
         .stderr_only("truncate: Invalid number: 'x'\n");
+    new_ucmd!()
+        .args(&["-s", "+5f", "file"])
+        .fails()
+        .stderr_contains("Invalid number: '+5f'");
+    new_ucmd!()
+        .args(&["-s", "-5f", "file"])
+        .fails()
+        .stderr_contains("Invalid number: '-5f'");
 }
 
 #[test]

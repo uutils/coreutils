@@ -163,11 +163,11 @@ impl Num {
 ///
 /// `O_DIRECT` fails reads with `EINVAL` when the user buffer does not meet
 /// the device's DMA alignment (typically 512 bytes; 4 KiB covers every
-/// mainline Linux block driver). Over-allocates [`alloc_copy_buffer`]
-/// storage by one alignment unit and slices at the first aligned byte,
-/// keeping the pages zeroed and not faulted in.
+/// mainline Linux block driver). Over-allocates the backing storage by one
+/// alignment unit and slices at the first aligned byte, keeping the pages
+/// zeroed and not faulted in.
 struct AlignedBuf {
-    storage: Vec<u8>,
+    storage: Box<[u8]>,
     /// Distance from the start of `storage` to the first aligned byte;
     /// `offset + len <= storage.len()` since `storage` is over-allocated
     /// by `ALIGNMENT`.
@@ -183,7 +183,7 @@ impl AlignedBuf {
         let total = size
             .checked_add(Self::ALIGNMENT)
             .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        let storage = alloc_copy_buffer(total)?;
+        let storage = uucore::zeroed_alloc::try_new_boxed_slice::<u8>(total)?;
         let misalignment = storage.as_ptr().addr() % Self::ALIGNMENT;
         let offset = if misalignment == 0 {
             0
@@ -1240,6 +1240,8 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
     // Aligned read scratch sized to the block size (the max size needed).
     // 4 KiB alignment satisfies block devices that enforce a strict
     // `dma_alignment` for `iflag=direct` reads — see `AlignedBuf`.
+    // `count=` caps how much is ever read, so allocate no more than that.
+    let bsize = calc_loop_bsize(i.settings.count, &rstat, i.settings.ibs, bsize);
     let mut buf = AlignedBuf::new(bsize)?;
     // Applies the `conv=` flags not handled by `read_helper`.
     let mut converter = i.settings.iconv.mode.map(Converter::new);
@@ -1461,26 +1463,6 @@ fn make_linux_oflags(oflags: &OFlags) -> Option<core::ffi::c_int> {
     if flag == 0 { None } else { Some(flag) }
 }
 
-/// The copy buffer, `bsize` bytes long and ready to be read into.
-///
-/// `Read::read` fills an initialized slice, and zeroed pages are the only
-/// initialization that costs nothing: `vec![0; n]` allocates through
-/// `alloc_zeroed`, so the pages arrive from the kernel already zero and stay
-/// untouched until something is read into them. Writing a fill byte over
-/// reserved capacity instead faults in the whole of `bs=` before the first
-/// read, which is what made a large `bs=` cost its full size in time and in
-/// resident memory even with nothing to copy.
-///
-/// The reservation still happens first, because `vec![0; n]` aborts when the
-/// allocation fails and `dd` reports that as an error instead.
-fn alloc_copy_buffer(bsize: usize) -> io::Result<Vec<u8>> {
-    let mut probe: Vec<u8> = Vec::new();
-    // try_with_capacity is unstable https://github.com/rust-lang/rust/issues/91913
-    probe.try_reserve(bsize)?;
-    drop(probe);
-    Ok(vec![0u8; bsize])
-}
-
 /// Read one block worth of data, applying `conv=sync` and `conv=swab`.
 ///
 /// `read_buf` is the page-aligned scratch read into directly. The other
@@ -1537,8 +1519,10 @@ fn calc_loop_bsize(count: Option<Num>, rstat: &ReadStat, ibs: usize, ideal_bsize
     match count {
         Some(Num::Blocks(rmax)) => {
             let rsofar = rstat.reads_complete + rstat.reads_partial;
-            let rremain = rmax - rsofar;
-            cmp::min(ideal_bsize as u64, rremain * ibs as u64) as usize
+            // `count=` is a user-supplied u64, so `count * ibs` can exceed
+            // u64: saturate rather than wrap to a bogus (tiny) buffer size.
+            let rremain = rmax.saturating_sub(rsofar);
+            cmp::min(ideal_bsize as u64, rremain.saturating_mul(ibs as u64)) as usize
         }
         Some(Num::Bytes(bmax)) => {
             // `iflag=count_bytes` limits input, so use bytes read.

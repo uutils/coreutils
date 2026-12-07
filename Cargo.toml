@@ -1,7 +1,7 @@
 # coreutils (uutils)
 # * see the repository LICENSE, README, and CONTRIBUTING files for more information
 
-# spell-checker:ignore kqueue libcrypto libselinux startswith unnested logind cfgs
+# spell-checker:ignore kqueue libcrypto libselinux startswith unnested logind cfgs xxhash
 
 [package]
 name = "coreutils"
@@ -81,9 +81,9 @@ icu_provider = { version = "2.0.0", default-features = false }
 indicatif = "0.18.0"
 itertools = "0.15.0"
 itoa = "1.0.15"
-jiff = "0.2.18"
-jiff-icu = "0.2.2"
-jiff-tzdb = "0.1"
+jiff = "1.0"
+jiff-icu = "1.0"
+jiff-tzdb = "1.0"
 libc = "0.2.191"
 lscolors = { version = "0.21.0", default-features = false, features = [
   "gnu_legacy",
@@ -97,13 +97,13 @@ num-bigint = "0.4.4"
 num-integer = "0.1.47"
 num-prime = "0.7.0"
 num-traits = "0.2.19"
-fancy-regex = { version = "0.20.0", default-features = false, features = [
+fancy-regex = { version = "0.21.0", default-features = false, features = [
   "std",
   "unicode",
   "leftmost_longest",
 ] }
 os_display = "0.1.3"
-parse_datetime = "0.17.0"
+parse_datetime = "0.18"
 phf = "0.14.0"
 phf_codegen = "0.14.0"
 platform-info = "2.0.3"
@@ -114,14 +114,14 @@ rand = { version = "0.10.1", features = ["std_rng"] }
 rand_chacha = { version = "0.10.0" }
 rayon = "1.10"
 regex = "1.10.4"
-rlimit = "0.11.0"
-rstest = "0.29.0"
+rlimit = "0.12.0"
+rstest = "0.29.1"
 rstest_reuse = "0.7.2"
 rustc-hash = "2.1.1"
 rustix = { version = "1.1.4", default-features = false }
 self_cell = "1.0.4"
-selinux = "0.6"
-syn = { version = "3.0", features = ["full"] }
+selinux = "0.7"
+syn = { version = "3.0.8", features = ["full"] }
 temp-env = "0.3.6"
 tempfile = "3.15.0"
 terminal_size = "0.4.0"
@@ -138,10 +138,13 @@ utmp-classic = "0.2"
 uutils_term_grid = "0.8"
 walkdir = "=2.5.0"
 wild = "2.2.1"
-windows-sys = { version = ">=0.60, <0.62", default-features = false }
+windows-sys = { version = ">=0.60, <0.102", default-features = false }
 xattr = { version = "1.3.1", default-features = false }
 z85 = "3.0.5"
-zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
+zerocopy = { version = "0.8.57", default-features = false }
+zip = { version = "9.0.0", default-features = false, features = [
+  "deflate-flate2-zlib-rs",
+] }
 
 hex = "0.4.3"
 md-5 = { version = "0.11.0", default-features = false, features = ["alloc"] }
@@ -152,6 +155,7 @@ shake = "0.1.0"
 blake2b_simd = "1.0.2"
 blake3 = "1.5.1"
 sm3 = { version = "0.5.0", default-features = false, features = ["alloc"] }
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 crc-fast = { version = "1.5.0", default-features = false }
 digest = "0.11.0"
 openssl = { version = "0.10" }
@@ -307,7 +311,6 @@ numfmt = { optional = true, version = "0.13.0", package = "uu_numfmt", path = "s
 od = { optional = true, version = "0.13.0", package = "uu_od", path = "src/uu/od" }
 paste = { optional = true, version = "0.13.0", package = "uu_paste", path = "src/uu/paste" }
 pathchk = { optional = true, version = "0.13.0", package = "uu_pathchk", path = "src/uu/pathchk" }
-pinky = { optional = true, version = "0.13.0", package = "uu_pinky", path = "src/uu/pinky" }
 pr = { optional = true, version = "0.13.0", package = "uu_pr", path = "src/uu/pr" }
 printenv = { optional = true, version = "0.13.0", package = "uu_printenv", path = "src/uu/printenv" }
 printf = { optional = true, version = "0.13.0", package = "uu_printf", path = "src/uu/printf" }
@@ -346,7 +349,6 @@ uptime = { optional = true, version = "0.13.0", package = "uu_uptime", path = "s
 users = { optional = true, version = "0.13.0", package = "uu_users", path = "src/uu/users" }
 vdir = { optional = true, version = "0.13.0", package = "uu_vdir", path = "src/uu/vdir" }
 wc = { optional = true, version = "0.13.0", package = "uu_wc", path = "src/uu/wc" }
-who = { optional = true, version = "0.13.0", package = "uu_who", path = "src/uu/who" }
 whoami = { optional = true, version = "0.13.0", package = "uu_whoami", path = "src/uu/whoami" }
 yes = { optional = true, version = "0.13.0", package = "uu_yes", path = "src/uu/yes" }
 
@@ -392,15 +394,13 @@ selinux = { workspace = true, optional = true }
 chcon = { optional = true, version = "0.13.0", package = "uu_chcon", path = "src/uu/chcon" }
 runcon = { optional = true, version = "0.13.0", package = "uu_runcon", path = "src/uu/runcon" }
 
-# * pinned transitive dependencies
-# Not needed for now. Keep as examples:
-#pin_cc = { version="1.0.61, < 1.0.62", package="cc" } ## cc v1.0.62 has compiler errors for MinRustV v1.32.0, requires 1.34 (for `std::str::split_ascii_whitespace()`)
-
-[target.'cfg(all(unix, not(target_os = "fuchsia")))'.dev-dependencies]
-rlimit = { workspace = true }
+[target.'cfg(any(target_vendor = "apple", target_os = "cygwin", target_os = "freebsd", target_os = "linux", target_os = "netbsd"))'.dependencies]
+pinky = { optional = true, version = "0.13.0", package = "uu_pinky", path = "src/uu/pinky" }
+who = { optional = true, version = "0.13.0", package = "uu_who", path = "src/uu/who" }
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { workspace = true, features = ["fs", "signal"] }
+rlimit = { workspace = true }
 rustix = { workspace = true, features = ["net", "process"] }
 
 [build-dependencies]
@@ -447,7 +447,7 @@ uudoc = [
   "dep:regex",
   "dep:zip",
 ]
-selinux = ["dep:selinux"]
+selinux = ["dep:selinux", "uucore/selinux"]
 ## features
 # "feat_diagnostics" == render errors against the argument list with a caret
 # when stderr is a terminal. On by default; build with `--no-default-features`
