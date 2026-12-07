@@ -117,22 +117,22 @@ fn remove<'a>(
             // Cut the last component as text: `Path::parent` drops `.`
             // components, so `a/./b` would remove `a` instead of failing on `a/.`.
             #[cfg(unix)]
-            let new = {
+            let parent = {
                 use std::ffi::OsStr;
                 use std::os::unix::ffi::OsStrExt;
                 let bytes = strip_trailing_slashes_from_path(path.as_os_str().as_bytes());
-                let Some(slash) = bytes.iter().rposition(|&b| b == b'/') else {
-                    break;
-                };
-                let dir = strip_trailing_slashes_from_path(&bytes[..=slash]);
-                Path::new(OsStr::from_bytes(if dir.is_empty() {
-                    &bytes[..1]
-                } else {
-                    dir
-                }))
+                bytes.iter().rposition(|&b| b == b'/').map(|slash| {
+                    let dir = strip_trailing_slashes_from_path(&bytes[..=slash]);
+                    Path::new(OsStr::from_bytes(if dir.is_empty() {
+                        &bytes[..1]
+                    } else {
+                        dir
+                    }))
+                })
             };
             #[cfg(not(unix))]
-            let Some(new) = path.parent() else {
+            let parent = path.parent();
+            let Some(new) = parent else {
                 break;
             };
             path = new;
