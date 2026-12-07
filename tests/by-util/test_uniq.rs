@@ -1287,6 +1287,27 @@ fn test_skip_chars_invalid_utf8_counts_bytes() {
         .stdout_is_bytes(&b"      2 a\xff\xfeX\n"[..]);
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
+#[rstest]
+#[case::invalid_after_w(&["-w1"], b"\xc3\xa0\xff\n\xc3\xa1\xff\n", b"\xc3\xa0\xff\n\xc3\xa1\xff\n")]
+#[case::invalid_after_w_same(&["-w1"], b"\xc3\xa0\n\xc3\xa0\xff\n", b"\xc3\xa0\n")]
+#[case::invalid_before_w(&["-w2"], b"\xff\xc3\xa0\n\xff\xc3\xa1\n", b"\xff\xc3\xa0\n\xff\xc3\xa1\n")]
+#[case::truncated_counts_bytes(&["-w2"], b"\xe2\x82X\n\xe2\x82Y\n", b"\xe2\x82X\n")]
+#[case::invalid_after_s(&["-s1"], b"\xc3\xa0\xc3\xa1\xff\n\xc3\xa1\xc3\xa1\xff\n", b"\xc3\xa0\xc3\xa1\xff\n")]
+fn test_invalid_utf8_counts_one_char_per_byte(
+    #[case] args: &[&str],
+    #[case] input: &[u8],
+    #[case] expected: &[u8],
+) {
+    // Bytes past the prefix must not change how its characters decode.
+    new_ucmd!()
+        .args(args)
+        .env("LC_ALL", "en_US.UTF-8")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is_bytes(expected);
+}
+
 #[test]
 fn test_c_locale_counts_bytes() {
     let input = "가나다라마\n가나다바사\n";

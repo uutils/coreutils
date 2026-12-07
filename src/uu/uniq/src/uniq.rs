@@ -224,24 +224,30 @@ impl Uniq {
         }
     }
 
-    /// The index `count` characters after `start`: bytes in the C locale or
-    /// for invalid UTF-8, characters otherwise, as for `-w`.
+    /// The index `count` characters after `start`: bytes in the C locale,
+    /// characters otherwise, with each invalid UTF-8 byte as one character.
     fn char_offset(&self, line: &[u8], start: usize, count: usize) -> usize {
-        if !self.is_c_locale
-            && let Ok(valid) = std::str::from_utf8(&line[start..])
-        {
-            return start + Self::char_prefix_len(valid, count);
+        if self.is_c_locale {
+            return start.saturating_add(count).min(line.len());
         }
-        start.saturating_add(count).min(line.len())
-    }
-
-    fn char_prefix_len(text: &str, limit: usize) -> usize {
-        for (count, (idx, _)) in text.char_indices().enumerate() {
-            if count == limit {
-                return idx;
+        let mut idx = start;
+        let mut left = count;
+        for chunk in line[start..].utf8_chunks() {
+            for (pos, _) in chunk.valid().char_indices() {
+                if left == 0 {
+                    return idx + pos;
+                }
+                left -= 1;
             }
+            idx += chunk.valid().len();
+            let invalid = chunk.invalid().len();
+            if left <= invalid {
+                return idx + left;
+            }
+            left -= invalid;
+            idx += invalid;
         }
-        text.len()
+        idx
     }
 
     fn build_meta(&self, line: &[u8], meta: &mut LineMeta) {
