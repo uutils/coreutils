@@ -15,6 +15,7 @@ use std::num::IntErrorKind;
 use std::path::PathBuf;
 use std::str::Utf8Error;
 use std::string::FromUtf8Error;
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use uucore::display::Quotable;
@@ -769,11 +770,13 @@ fn get_date_format(matches: &ArgMatches) -> String {
     match matches.get_one::<String>(options::DATE_FORMAT) {
         Some(format) => format,
         None => {
-            // Replicate behavior from GNU manual.
-            if std::env::var("POSIXLY_CORRECT").is_ok()
-                // TODO: This needs to be moved to uucore and handled by icu?
-                && (std::env::var_os("LC_TIME").as_deref() == Some(OsStr::new("POSIX"))
-                    || std::env::var_os("LC_ALL").as_deref() == Some(OsStr::new("POSIX")))
+            // With POSIXLY_CORRECT, the C/POSIX time locale (also when no locale
+            // variable is set) uses the traditional date format.
+            if *IS_POSIXLY_CORRECT
+                && ["LC_ALL", "LC_TIME", "LANG"]
+                    .into_iter()
+                    .find_map(|key| std::env::var_os(key).filter(|v| !v.is_empty()))
+                    .is_none_or(|v| v == "C" || v == "POSIX")
             {
                 "%b %e %H:%M %Y"
             } else {
@@ -1891,3 +1894,6 @@ fn text_lines_per_page(opts: &OutputOptions) -> usize {
 fn get_columns(opts: &OutputOptions) -> usize {
     opts.column_mode_options.as_ref().map_or(1, |i| i.columns)
 }
+
+static IS_POSIXLY_CORRECT: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("POSIXLY_CORRECT").is_some());
