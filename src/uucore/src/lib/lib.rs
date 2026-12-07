@@ -8,6 +8,7 @@
 //! library ~ (core/bundler file)
 
 // #![deny(missing_docs)] //TODO: enable this
+
 #![cfg_attr(
     any(
         target_os = "android",
@@ -23,6 +24,10 @@
         reason = "https://github.com/rust-lang/rust-clippy/issues/13422"
     )
 )]
+
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 // * feature-gated external crates (re-shared as public internal modules)
 #[cfg(feature = "libc")]
