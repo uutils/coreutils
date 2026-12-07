@@ -230,9 +230,16 @@ impl Uniq {
         if self.is_c_locale {
             return start.saturating_add(count).min(line.len());
         }
+        let rest = &line[start..];
+        let ascii_end = count.min(rest.len());
+        if rest[..ascii_end].is_ascii() {
+            return start + ascii_end;
+        }
+        // `count` characters span at most 4 bytes each.
+        let window = &rest[..count.saturating_mul(4).min(rest.len())];
         let mut idx = start;
         let mut left = count;
-        for chunk in line[start..].utf8_chunks() {
+        for chunk in window.utf8_chunks() {
             for (pos, _) in chunk.valid().char_indices() {
                 if left == 0 {
                     return idx + pos;
