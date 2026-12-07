@@ -24,7 +24,7 @@ use uucore::{
     translate,
 };
 
-use crate::numbers::{SI_SUFFIXES, SuffixType, to_magnitude_and_suffix};
+use crate::numbers::{SuffixType, to_magnitude_and_suffix, to_transfer_rate};
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum ProgUpdateType {
@@ -144,20 +144,10 @@ impl ProgUpdate {
         let btotal_metric = to_magnitude_and_suffix(btotal, SuffixType::Si);
         let btotal_bin = to_magnitude_and_suffix(btotal, SuffixType::Iec);
 
-        // The rate is shown from kB/s up, with one decimal below 100.
+        // Compute the throughput (bytes per second) as a string.
         let duration = self.duration.as_secs_f64();
         let safe_duration = self.duration.max(Duration::from_nanos(1)).as_secs_f64();
-        let mut rate = btotal as f64 / safe_duration / 1000.0;
-        let mut unit = 1;
-        while rate >= 999.5 && unit < SI_SUFFIXES.len() - 1 {
-            rate /= 1000.0;
-            unit += 1;
-        }
-        let transfer_rate = if rate < 99.95 {
-            format!("{rate:.1} {}", SI_SUFFIXES[unit])
-        } else {
-            format!("{rate:.0} {}", SI_SUFFIXES[unit])
-        };
+        let transfer_rate = to_transfer_rate(btotal as f64 / safe_duration);
 
         // If we are rewriting the progress line, do write a carriage
         // return (`\r`) at the beginning and don't write a newline
