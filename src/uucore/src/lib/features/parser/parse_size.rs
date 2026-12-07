@@ -692,6 +692,15 @@ impl ParseSizeError {
         })
     }
 
+    pub fn with_operand(self, operand: &str) -> Self {
+        match self {
+            Self::InvalidSuffix(_) => Self::invalid_suffix(operand),
+            Self::ParseFailure(_) => Self::parse_failure(operand),
+            Self::SizeTooBig(_) => Self::size_too_big(operand),
+            Self::PhysicalMem(_) => self,
+        }
+    }
+
     fn size_too_big(s: &str) -> Self {
         // stderr on linux (GNU coreutils 8.32) (LC_ALL=C)
         // has to be handled in the respective uutils because strings differ, e.g.:

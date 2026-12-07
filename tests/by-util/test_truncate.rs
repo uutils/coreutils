@@ -288,6 +288,14 @@ fn test_invalid_numbers() {
         .args(&["-s", "1b", "file"])
         .fails()
         .stderr_contains("Invalid number: '1b'");
+    new_ucmd!()
+        .args(&["-s", "+5f", "file"])
+        .fails()
+        .stderr_contains("Invalid number: '+5f'");
+    new_ucmd!()
+        .args(&["-s", "-5f", "file"])
+        .fails()
+        .stderr_contains("Invalid number: '-5f'");
 }
 
 #[test]
