@@ -10,7 +10,7 @@ use rstest::rstest;
 use uucore::display::Quotable;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 use uucore::selinux::get_getfattr_output;
-use uutests::util::TestScenario;
+use uutests::util::{AtPath, TestScenario};
 use uutests::{at_and_ucmd, new_ucmd, path, util_name};
 
 use std::fs::set_permissions;
@@ -4005,6 +4005,154 @@ fn test_copy_through_dangling_symlink() {
         .arg("target")
         .fails()
         .stderr_only("cp: not writing through dangling symlink 'target'\n");
+}
+
+#[rstest]
+#[case::simple("-b", "~")]
+#[case::numbered("--backup=numbered", ".~1~")]
+#[case::force("-bf", "~")]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+fn test_copy_backup_dangling_symlink(#[case] backup_arg: &str, #[case] suffix: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "new");
+    at.symlink_file("nonexistent", "target");
+    ucmd.arg(backup_arg)
+        .arg("file")
+        .arg("target")
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("target"), "new");
+    assert!(at.is_symlink(format!("target{suffix}")));
+}
+
+#[rstest]
+#[case::regular_dest(false)]
+#[case::dangling_dest(true)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+fn test_cp_backup_keeps_destination_when_source_is_missing(#[case] dangling_dest: bool) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("nonexistent", "source");
+    let original_target = if dangling_dest {
+        at.symlink_file("missing", "dest");
+        Some(std::fs::read_link(at.plus("dest")).unwrap())
+    } else {
+        at.write("dest", "old");
+        None
+    };
+    let result = ucmd.args(&["-b", "source", "dest"]).fails();
+    // The operating-system diagnostic text differs on Windows.
+    if cfg!(unix) {
+        result.stderr_contains("cannot stat 'source'");
+    }
+    if let Some(target) = original_target {
+        assert_eq!(std::fs::read_link(at.plus("dest")).unwrap(), target);
+        assert!(!at.file_exists("missing"));
+    } else {
+        assert_eq!(at.read("dest"), "old");
+    }
+    assert!(!at.symlink_exists("dest~") && !at.file_exists("dest~"));
+}
+
+fn setup_update_backup_files(at: &AtPath, older: &str) {
+    at.write("file", "new");
+    at.write("dest", "old");
+    let past = filetime::FileTime::from_unix_time(0, 0);
+    filetime::set_file_times(at.plus(older), past, past).unwrap();
+}
+
+#[test]
+fn test_cp_update_older_does_not_back_up_skipped_destination() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    setup_update_backup_files(&at, "file");
+    ucmd.args(&["-b", "-u", "file", "dest"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("dest"), "old");
+    assert!(!at.file_exists("dest~"));
+}
+
+#[rstest]
+#[case::older_link(60, true)]
+#[case::newer_link(-60, false)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+fn test_cp_update_older_backup_compares_symlink_entry(
+    #[case] source_offset: i64,
+    #[case] replaced: bool,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "new");
+    at.write("dest", "old");
+    at.symlink_file("dest", "link");
+    let original_target = std::fs::read_link(at.plus("link")).unwrap();
+
+    // Keep the referent newer without needing to set the link's own timestamp.
+    let link_time = filetime::FileTime::from_last_modification_time(&at.symlink_metadata("link"))
+        .unix_seconds();
+    let source_time = filetime::FileTime::from_unix_time(link_time + source_offset, 0);
+    let dest_time = filetime::FileTime::from_unix_time(link_time + 120, 0);
+    filetime::set_file_times(at.plus("file"), source_time, source_time).unwrap();
+    filetime::set_file_times(at.plus("dest"), dest_time, dest_time).unwrap();
+
+    ucmd.args(&["-b", "-u", "file", "link"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("dest"), "old");
+    if replaced {
+        assert!(!at.is_symlink("link"));
+        assert_eq!(at.read("link"), "new");
+        assert_eq!(
+            std::fs::read_link(at.plus("link~")).unwrap(),
+            original_target
+        );
+    } else {
+        assert_eq!(
+            std::fs::read_link(at.plus("link")).unwrap(),
+            original_target
+        );
+        assert!(!at.symlink_exists("link~") && !at.file_exists("link~"));
+    }
+}
+
+#[test]
+fn test_cp_interactive_update_older_backup_asks_before_backup() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    setup_update_backup_files(&at, "dest");
+    ucmd.args(&["-i", "-b", "-u", "file", "dest"])
+        .pipe_in("n\n")
+        .fails()
+        .stderr_contains("overwrite 'dest'?");
+    assert_eq!(at.read("dest"), "old");
+    assert!(!at.file_exists("dest~"));
+}
+
+#[rstest]
+#[case::existing_dest(&[])]
+#[case::remove_destination(&["--remove-destination"])]
+fn test_cp_attributes_only_interactive_update_backup_declined(#[case] extra_args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    setup_update_backup_files(&at, "dest");
+    ucmd.args(&["--attributes-only", "-i", "-b", "-u"])
+        .args(extra_args)
+        .args(&["file", "dest"])
+        .pipe_in("n\n")
+        .fails()
+        .stderr_contains("overwrite 'dest'?");
+    assert_eq!(at.read("dest"), "old");
+    assert!(!at.file_exists("dest~"));
+}
+
+#[test]
+fn test_cp_interactive_update_older_backup_asks_once() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    setup_update_backup_files(&at, "dest");
+    let result = ucmd
+        .args(&["-i", "-b", "-u", "file", "dest"])
+        .pipe_in("y\n")
+        .succeeds();
+    assert_eq!(result.stderr_str().matches("overwrite").count(), 1);
+    assert_eq!(at.read("dest"), "new");
+    assert_eq!(at.read("dest~"), "old");
 }
 
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
