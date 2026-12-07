@@ -538,8 +538,9 @@ pub fn os_string_to_vec(s: OsString) -> error::UResult<Vec<u8>> {
     Ok(v)
 }
 
-/// Equivalent to `std::BufRead::lines` which outputs each line as a `Vec<u8>`,
-/// which avoids panicking on non UTF-8 input.
+/// Like `std::io::BufRead::lines`, but outputs each line as a `Vec<u8>`, so a
+/// line that is not UTF-8 is not an error. It also removes a `\r` that ends
+/// a last line with no `\n`.
 fn read_byte_lines<R: std::io::Read>(
     mut buf_reader: BufReader<R>,
 ) -> impl Iterator<Item = error::UResult<Vec<u8>>> {
@@ -550,12 +551,11 @@ fn read_byte_lines<R: std::io::Read>(
             Ok(0) => None,
             Err(e) => Some(Err(e.into())),
             Ok(_) => {
-                // Trim (\r)\n
                 if buf.ends_with(b"\n") {
                     buf.pop();
-                    if buf.ends_with(b"\r") {
-                        buf.pop();
-                    }
+                }
+                if buf.ends_with(b"\r") {
+                    buf.pop();
                 }
 
                 Some(Ok(buf))
