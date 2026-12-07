@@ -139,6 +139,35 @@ fn test_chars_invalid_byte_sequence_in_c_locale() {
 }
 
 #[test]
+fn test_chars_invalid_byte_sequence_in_utf8_locale() {
+    for (args, expected) in [
+        (&["-m"][..], "3\n"),
+        (&["-mc"], "      3       6\n"),
+        (&["-ml"], "      1       3\n"),
+        (&["-mw"], "      2       3\n"),
+    ] {
+        new_ucmd!()
+            .args(args)
+            .env("LC_ALL", "C.UTF-8")
+            .pipe_in(*b"\xff\xe2\x82 x\n")
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
+fn test_chars_multibyte_across_read_buffer() {
+    let mut input = b"a".to_vec();
+    input.extend("\u{e9}".repeat(40_000).as_bytes());
+    new_ucmd!()
+        .arg("-m")
+        .env("LC_ALL", "C.UTF-8")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("40001\n");
+}
+
+#[test]
 fn test_ascii_control() {
     // GNU coreutils "d1" test
     new_ucmd!()
