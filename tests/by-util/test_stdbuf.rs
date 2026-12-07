@@ -559,6 +559,28 @@ fn test_stdbuf_reports_signalled_command() {
         .fails_with_code(137);
 }
 
+#[test]
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    feature = "feat_external_libstdbuf",
+    not(wasi_runner)
+))]
+fn test_stdbuf_no_proc() {
+    if !uutests::util::unshare_mountable() {
+        return;
+    }
+    let coreutils = uutests::util::get_tests_binary();
+    let output = std::process::Command::new("unshare")
+        .args(["-rm", "sh", "-c"])
+        .arg(format!(
+            "mount -t tmpfs tmpfs /proc && {coreutils} stdbuf -oL true"
+        ))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
 #[cfg(unix)]
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
 mod diagnostics {
