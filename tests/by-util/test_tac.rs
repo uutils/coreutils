@@ -362,7 +362,8 @@ fn test_regex_empty_separator_is_rejected() {
             .args(args)
             .pipe_in("abc\n")
             .fails_with_code(1)
-            .no_stdout();
+            .no_stdout()
+            .stderr_is("tac: separator cannot be empty\n");
     }
 }
 
