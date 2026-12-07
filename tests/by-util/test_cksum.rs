@@ -1937,6 +1937,21 @@ fn test_check_crlf_file_hashed_as_raw_bytes() {
         .stdout_contains("f: OK");
 }
 
+// The CR that ends a last line with no LF is not part of the line.
+#[rstest]
+#[case::untagged("60b725f10c9c85c70d97880dfe8191b3  a\r")]
+#[case::tagged("MD5 (a) = 60b725f10c9c85c70d97880dfe8191b3\r")]
+#[case::only_cr("60b725f10c9c85c70d97880dfe8191b3  a\n\r")]
+fn test_check_last_line_cr_without_lf(#[case] list: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.write("CHECKSUM", list);
+
+    ucmd.args(&["-a", "md5", "--check", "CHECKSUM"])
+        .succeeds()
+        .stdout_only("a: OK\n");
+}
+
 // Manage the mixed behavior
 // cksum --check -a sm3 CHECKSUMS
 // when CHECKSUM contains among other lines:
