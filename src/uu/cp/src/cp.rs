@@ -3080,9 +3080,12 @@ fn copy_file(
         set_selinux_context(dest, options.context.as_ref())?;
     }
 
-    // Skip tracking copied files when using --link mode since hard link
-    // structure is automatically preserved
-    if options.copy_mode != CopyMode::Link {
+    // Only needed to detect hard links between source files, which both
+    // read sites gate on `preserve_hard_links()`; recording it otherwise is
+    // a pure cost (an extra stat + a growing HashMap) for data nothing
+    // reads. Also skipped under --link mode, since hard link structure is
+    // automatically preserved there.
+    if options.preserve_hard_links() && options.copy_mode != CopyMode::Link {
         copied_files.insert(
             FileInformation::from_path(source, options.dereference(source_in_command_line))?,
             dest.to_path_buf(),
