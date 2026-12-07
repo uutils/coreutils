@@ -775,6 +775,8 @@ fn test_remove_reports_truncate_failure() {
 
     let Ok(out) = Command::new("strace")
         .current_dir(at.as_string())
+        .arg("-P")
+        .arg(at.plus("notes.txt"))
         .args(["-o", "/dev/null", "-e", "inject=ftruncate:error=EROFS"])
         .arg(uutests::util::get_tests_binary())
         .args(["shred", "-u", "notes.txt"])
