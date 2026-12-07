@@ -9,6 +9,7 @@ use filetime::FileTime;
 #[cfg(not(target_os = "freebsd"))]
 use filetime::set_symlink_file_times;
 use jiff::{fmt::strtime, tz::TimeZone};
+use rstest::rstest;
 use std::fs::remove_file;
 use std::path::PathBuf;
 use uutests::at_and_ucmd;
@@ -425,6 +426,39 @@ fn test_touch_set_both() {
     assert_eq!(atime, mtime);
     assert_eq!(atime.unix_seconds() - start_of_year.unix_seconds(), 45240);
     assert_eq!(mtime.unix_seconds() - start_of_year.unix_seconds(), 45240);
+}
+
+#[rstest]
+#[case::date(&["-d", "@6", "-d", "@7"], (7, 7))]
+#[case::date_after_invalid(&["-d", "bogus", "--date=@7"], (7, 7))]
+#[case::timestamp(&["-t", "197001010000.06", "-t", "197001010000.07"], (7, 7))]
+#[case::reference(&["-r", "missing", "-r", "ref"], (7, 7))]
+#[case::access(&["-a", "-a", "-d", "@7"], (7, 5))]
+#[case::modification(&["-m", "-m", "-d", "@7"], (5, 7))]
+#[case::time_same(&["--time=atime", "--time=access", "-d", "@7"], (7, 5))]
+#[case::time_both(&["--time=atime", "--time=mtime", "-d", "@7"], (7, 7))]
+#[case::no_create(&["-c", "-c", "-d", "@7"], (7, 7))]
+fn test_touch_repeated_options(#[case] args: &[&str], #[case] times: (i64, i64)) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("ref");
+    set_file_times(
+        &at,
+        "ref",
+        FileTime::from_unix_time(7, 0),
+        FileTime::from_unix_time(7, 0),
+    );
+    at.touch("f");
+    set_file_times(
+        &at,
+        "f",
+        FileTime::from_unix_time(5, 0),
+        FileTime::from_unix_time(5, 0),
+    );
+
+    ucmd.args(args).arg("f").succeeds().no_output();
+
+    let (atime, mtime) = get_file_times(&at, "f");
+    assert_eq!((atime.unix_seconds(), mtime.unix_seconds()), times);
 }
 
 #[test]
