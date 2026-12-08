@@ -950,6 +950,30 @@ fn test_cp_arg_update_long_after_short(#[case] args: &[&str]) {
     assert_eq!(at.file_exists("dest~"), args.contains(&"-b"));
 }
 
+#[rstest]
+#[case::update(&["-u", "src", "dest"], "dest", 0)]
+#[case::update_older(&["--update=older", "src", "dest"], "dest", 0)]
+#[case::update_into_dir(&["-u", "src", "dir/"], "dir/src", 0)]
+#[case::interactive_no(&["-i", "src", "dest"], "dest", 1)]
+fn test_cp_debug_skipped(#[case] args: &[&str], #[case] skipped: &str, #[case] code: i32) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.make_file("src")
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    at.write("dest", "dest\n");
+    at.mkdir("dir");
+    at.write("dir/src", "dest\n");
+
+    ucmd.arg("--debug")
+        .args(args)
+        .pipe_in("n\n")
+        .run()
+        .code_is(code)
+        .stdout_is(format!("skipped '{skipped}'\n"));
+
+    assert_eq!(at.read(skipped), "dest\n");
+}
+
 #[test]
 fn test_cp_arg_update_none_then_all() {
     // take last if multiple update args are supplied,
