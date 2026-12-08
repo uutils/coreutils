@@ -868,6 +868,9 @@ fn should_replace(from: &Path, to: &Path, opts: &Options) -> io::Result<bool> {
         if (!from_is_dir || (!opts.exchange && to_metadata.is_dir()))
             && from_metadata.modified()? <= to_metadata.modified()?
         {
+            if opts.debug {
+                println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
+            }
             return Ok(false);
         }
     }
