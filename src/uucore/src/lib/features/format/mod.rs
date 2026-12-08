@@ -45,6 +45,7 @@ pub use argument::{FormatArgument, FormatArguments};
 use self::escape::parse_escape_code;
 use self::num_format::Formatter;
 use crate::error::{UError, strip_errno};
+use crate::i18n::{UEncoding, get_ctype_encoding};
 use crate::{NonUtf8OsStrError, translate, translate_text};
 pub use spec::{ArgumentLocation, Spec};
 use std::io::{Write, stdout};
@@ -196,6 +197,15 @@ impl FormatChar for EscapedChar {
         match self {
             Self::Byte(c) => {
                 writer.write_all(&[*c])?;
+            }
+            // A character the locale's charset cannot hold is written as its escape.
+            Self::Char(c) if !c.is_ascii() && get_ctype_encoding() != UEncoding::Utf8 => {
+                let code = u32::from(*c);
+                if code <= 0xFFFF {
+                    write!(writer, "\\u{code:04X}")?;
+                } else {
+                    write!(writer, "\\U{code:08X}")?;
+                }
             }
             Self::Char(c) => {
                 write!(writer, "{c}")?;

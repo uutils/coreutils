@@ -11,8 +11,6 @@ use uutests::new_ucmd;
 #[rstest]
 #[case::basic_literal(&["hello world"], "hello world")]
 #[case::escaped_octal_and_newline(&["\\101\\0377\\n"], "A\x1F7\n")]
-#[case::escaped_unicode_four_digit(&["\\u0125"], "ĥ")]
-#[case::escaped_unicode_eight_digit(&["\\U00000125"], "ĥ")]
 #[case::escaped_percent_sign(&["hello%% world"], "hello% world")]
 #[case::escaped_unrecognized(&["c\\d"], "c\\d")]
 #[case::sub_b_string_handle_escapes(&["hello %b", "\\tworld"], "hello \tworld")]
@@ -158,6 +156,23 @@ fn escaped_unicode_invalid() {
             .fails_with_code(1)
             .stderr_only(format!("printf: invalid universal character name {arg}\n"));
     }
+}
+
+#[rstest]
+#[case::utf8_four_digit("C.UTF-8", &["\\u0125"], "ĥ")]
+#[case::utf8_eight_digit("C.UTF-8", &["\\U00000125"], "ĥ")]
+#[case::utf8_sub_b("C.UTF-8", &["%b", "\\u0125"], "ĥ")]
+#[case::c_four_digit("C", &["\\u0125"], "\\u0125")]
+#[case::c_eight_digit("C", &["\\U00000125"], "\\u0125")]
+#[case::c_beyond_bmp("C", &["\\U0001F600"], "\\U0001F600")]
+#[case::c_ascii("C", &["\\u0041"], "A")]
+#[case::c_sub_b("C", &["%b", "\\uabcd"], "\\uABCD")]
+fn escaped_unicode_locale(#[case] locale: &str, #[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .env("LC_ALL", locale)
+        .args(args)
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
