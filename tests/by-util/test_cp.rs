@@ -1090,6 +1090,9 @@ fn test_cp_arg_interactive_verbose_clobber() {
 #[test]
 #[cfg(unix)]
 fn test_cp_f_i_verbose_non_writeable_destination_y() {
+    if rustix::process::geteuid().is_root() {
+        return; // root can write to b, so it is not removed
+    }
     let (at, mut ucmd) = at_and_ucmd!();
 
     at.touch("a");
@@ -1121,6 +1124,38 @@ fn test_cp_f_i_verbose_non_writeable_destination_empty() {
         .pipe_in("")
         .fails()
         .stderr_only("cp: replace 'b', overriding mode 0000 (---------)? ");
+}
+
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_cp_f_dest_not_writable_by_owner() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("b", "old");
+    // others can write, but not the owner
+    at.set_mode("b", 0o466);
+
+    ucmd.args(&["-f", "a", "b"]).succeeds().no_output();
+    assert_eq!(at.read("b"), "new");
+}
+
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_cp_f_root_keeps_dest_mode() {
+    if !rustix::process::geteuid().is_root() {
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("b", "old");
+    at.set_mode("b", 0);
+
+    // root can open b, so it is written in place instead of recreated
+    ucmd.args(&["-f", "a", "b"]).succeeds().no_output();
+    assert_eq!(at.read("b"), "new");
+    assert_eq!(at.metadata("b").permissions().mode() & 0o777, 0);
 }
 
 #[test]
