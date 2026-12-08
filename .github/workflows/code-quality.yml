@@ -193,6 +193,26 @@ jobs:
             exit 1
           fi
 
+  style_no_compile_time_env_paths:
+    name: Style/No compile-time env paths in tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fail if build-host paths are embedded at compile time in tests/
+        shell: bash
+        run: |
+          # Test binaries must also run standalone (e.g. under ptest in an
+          # embedded image, without cargo), so tests/ must not read these
+          # with the env! macro at compile time. Use the runtime lookups in
+          # uutests::util (path(), target_tmpdir(), get_tests_binary()).
+          if grep -rnP '(?<!option_)env!\(\s*"(CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_\w+|PATH)"' tests/ --include='*.rs'; then
+            echo "::error::Found compile-time env!() of a build-host path in tests/ (use uutests::util runtime lookups instead)"
+            exit 1
+          fi
+
   python:
     name: Style/Python
     runs-on: ubuntu-latest
