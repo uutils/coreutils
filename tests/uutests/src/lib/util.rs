@@ -188,6 +188,9 @@ pub fn is_ci() -> bool {
 
 /// Check if a locale is available on the system by verifying that
 /// `locale charmap` returns `"UTF-8"` when `LC_ALL` is set to the given locale.
+///
+/// On non-Unix targets there is no `locale` command, so this always returns
+/// `true` (locale-dependent behavior is Unix-specific anyway).
 #[cfg(unix)]
 pub fn is_locale_available(locale: &str) -> bool {
     use std::process::Command;
@@ -196,6 +199,12 @@ pub fn is_locale_available(locale: &str) -> bool {
         .arg("charmap")
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "UTF-8")
+}
+
+/// Non-Unix stub: see the Unix version above.
+#[cfg(not(unix))]
+pub fn is_locale_available(_locale: &str) -> bool {
+    true
 }
 
 /// Read a test scenario fixture, returning its bytes
