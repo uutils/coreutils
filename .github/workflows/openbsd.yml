@@ -115,9 +115,19 @@ jobs:
           unset FAULT
           cp -v target/x86_64-unknown-openbsd/debug/coreutils /tmp/coreutils
           export UUTESTS_BINARY_PATH=/tmp/coreutils
+          # Run the test binaries standalone, without the cargo build
+          # directory (as when they are executed e.g. under ptest in an
+          # embedded image): copy them out of target/ and delete it, so a
+          # compile-time CARGO_TARGET_TMPDIR would point at a missing path.
+          mkdir -p /tmp/uutests
+          while IFS= read -r bin; do
+            cp "\${bin}" "/tmp/uutests/\$(basename "\${bin}")"
+            echo "/tmp/uutests/\$(basename "\${bin}")"
+          done < ./tests.sh > ./tests-standalone.sh
+          rm -rf target
           while IFS= read -r bin;do
             "\${bin}" || FAULT=1
-          done < ./tests.sh
+          done < ./tests-standalone.sh
           if (test -n "\$FAULT"); then exit 1 ; fi
           EOF
 
