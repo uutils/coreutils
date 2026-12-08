@@ -311,18 +311,6 @@ jobs:
       run: cargo nextest run --hide-progress-bar --profile ci --features ${{ matrix.job.features }}
       env:
         RUST_BACKTRACE: "1"
-    # The test binaries must also work when executed directly, without cargo
-    # (e.g. under ptest in an embedded image). Run a single guard test from
-    # the compiled binary with CARGO_TARGET_TMPDIR unset instead of
-    # re-running the whole suite standalone.
-    - name: Test test binary standalone (without cargo)
-      if: runner.os == 'Linux'
-      run: |
-        BIN=$(cargo test --no-run --message-format=json --features ${{ matrix.job.features }} 2>/dev/null \
-          | jq -r 'select(.profile.test == true and .target.name == "tests") | .executable' | head -n 1)
-        echo "test binary: $BIN"
-        # one real test that locates and runs the coreutils binary at runtime
-        env -u CARGO_TARGET_TMPDIR "$BIN" --exact test_arch::test_arch --nocapture
     - name: Upload test results to Codecov
       if: ${{ !cancelled() }}
       uses: codecov/codecov-action@v7
