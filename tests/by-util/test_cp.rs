@@ -1665,6 +1665,22 @@ fn test_cp_backup_control(#[case] args: &[&str], #[case] backup_suffix: Option<&
     }
 }
 
+#[rstest]
+#[case::simple(&["-vb"], " (backup: 'b~')")]
+#[case::numbered(&["-v", "--backup=numbered"], " (backup: 'b.~1~')")]
+#[case::suffix(&["-vb", "-S", ".bak"], " (backup: 'b.bak')")]
+#[case::off(&["-v", "--backup=off"], "")]
+fn test_cp_verbose_backup(#[case] args: &[&str], #[case] backup: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("b", "old");
+
+    ucmd.args(args)
+        .args(&["a", "b"])
+        .succeeds()
+        .stdout_only(format!("'a' -> 'b'{backup}\n"));
+}
+
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_cp_arg_backup_with_dest_a_symlink() {
