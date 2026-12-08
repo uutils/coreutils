@@ -1747,6 +1747,9 @@ impl OverwriteMode {
                 if prompt_yes_result {
                     Ok(())
                 } else {
+                    if debug {
+                        println!("{}", translate!("cp-debug-skipped", "path" => path.quote()));
+                    }
                     Err(CpError::Skipped(true))
                 }
             }
@@ -2683,6 +2686,12 @@ fn handle_copy_mode(
                         let src_time = source_metadata.modified()?;
                         let dest_time = dest_metadata.modified()?;
                         if src_time <= dest_time {
+                            if options.debug {
+                                println!(
+                                    "{}",
+                                    translate!("cp-debug-skipped", "path" => dest.quote())
+                                );
+                            }
                             return Ok(PerformedAction::Skipped);
                         }
 
