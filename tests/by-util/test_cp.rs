@@ -6466,6 +6466,26 @@ mod same_file {
     }
 
     #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+    #[rstest::rstest]
+    #[case::simple(&["-bf"], "foo~")]
+    #[case::no_deref(&["-bdf"], "foo~")]
+    #[case::numbered(&["--backup=numbered", "-f"], "foo.~1~")]
+    fn test_same_file_read_only_with_options_backup_and_force(
+        #[case] args: &[&str],
+        #[case] backup: &str,
+    ) {
+        let (at, mut ucmd) = uutests::at_and_ucmd!();
+        at.write(FILE_NAME, CONTENTS);
+        at.set_readonly(FILE_NAME);
+        ucmd.args(args)
+            .args(&[FILE_NAME, FILE_NAME])
+            .succeeds()
+            .no_output();
+        assert_eq!(at.read(FILE_NAME), CONTENTS);
+        assert_eq!(at.read(backup), CONTENTS);
+    }
+
+    #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
     #[test]
     fn test_same_file_from_file_to_file_with_options_link() {
         for option in ["-l", "-dl", "-fl", "-dfl", "-bl", "-bdl"] {
