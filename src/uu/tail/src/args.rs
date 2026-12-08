@@ -298,27 +298,7 @@ impl Settings {
         }
 
         if let Some(pid_str) = matches.get_one::<String>(options::PID) {
-            match pid_str.parse() {
-                Ok(pid) => {
-                    // NOTE: on unix platform::Pid is i32, on windows platform::Pid is u32
-                    #[cfg(unix)]
-                    if pid < 0 {
-                        // NOTE: tail only accepts an unsigned pid
-                        return Err(USimpleError::new(
-                            1,
-                            translate!("tail-error-invalid-pid", "pid" => pid_str.quote()),
-                        ));
-                    }
-
-                    settings.pid = Some(pid);
-                }
-                Err(e) => {
-                    return Err(USimpleError::new(
-                        1,
-                        translate!("tail-error-invalid-pid-with-error", "pid" => pid_str.quote(), "error" => e),
-                    ));
-                }
-            }
+            settings.pid = Some(parse_pid(pid_str)?);
         }
 
         settings.inputs = matches
@@ -408,6 +388,24 @@ impl Settings {
 
         VerificationResult::Ok
     }
+}
+
+/// Parse a PID like GNU: leading blanks and a `+` are allowed, a `-` is not.
+fn parse_pid(pid_str: &str) -> UResult<platform::Pid> {
+    let digits = pid_str.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+    let digits = digits.strip_prefix('+').unwrap_or(digits);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(USimpleError::new(
+            1,
+            translate!("tail-error-invalid-pid", "pid" => pid_str.quote()),
+        ));
+    }
+    digits.parse().map_err(|_| {
+        USimpleError::new(
+            1,
+            translate!("tail-error-invalid-pid-too-large", "pid" => pid_str.quote()),
+        )
+    })
 }
 
 pub fn parse_obsolete(arg: &OsString, input: Option<&OsString>) -> UResult<Option<Settings>> {
