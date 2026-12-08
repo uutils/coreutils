@@ -3469,6 +3469,19 @@ pub fn run_ucmd_as_root_with_stdin_stdout(
     }
 }
 
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+pub fn unshare_mountable() -> bool {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<bool> = OnceLock::new();
+
+    *CACHE.get_or_init(|| {
+        Command::new("unshare")
+            .args(["-rm", "mount", "-t", "tmpfs", "tmpfs", "/proc"])
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
 /// Sanity checks for test utils
 #[cfg(test)]
 mod tests {
