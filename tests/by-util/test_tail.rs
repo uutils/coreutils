@@ -899,39 +899,50 @@ fn test_follow_stdin_pipe() {
         .no_stderr();
 }
 
-#[test]
+#[rstest]
+#[case::negative("-1234")]
+#[case::negative_zero("-0")]
+#[case::not_a_number("abc")]
+#[case::trailing_garbage("12abc")]
+#[case::too_large_with_trailing_garbage("99999999999999999999x")]
+#[case::empty("")]
 #[cfg(not(windows))] // FIXME: for currently not working platforms
-fn test_follow_invalid_pid() {
-    let wasm = std::env::var("UUTESTS_WASM_RUNNER").is_ok();
-    let negative_pid_error = if wasm {
-        "tail: invalid PID: '-1234': invalid digit found in string\n"
-    } else {
-        "tail: invalid PID: '-1234'\n"
-    };
-
+fn test_follow_invalid_pid(#[case] pid: &str) {
     new_ucmd!()
-        .args(&["-f", "--pid=-1234"])
+        .args(&["-f", &format!("--pid={pid}")])
         .fails_with_code(1)
         .no_stdout()
-        .stderr_is(negative_pid_error);
-    new_ucmd!()
-        .args(&["-f", "--pid=abc"])
-        .fails()
-        .no_stdout()
-        .stderr_is("tail: invalid PID: 'abc': invalid digit found in string\n");
+        .stderr_is(format!("tail: invalid PID: '{pid}'\n"));
+}
 
-    let max_pid = if wasm {
+#[test]
+#[cfg(not(windows))] // FIXME: for currently not working platforms
+fn test_follow_pid_too_large() {
+    let max_pid = if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
         (u128::from(u64::MAX) + 1).to_string()
     } else {
         (i64::from(i32::MAX) + 1).to_string()
     };
     new_ucmd!()
         .args(&["-f", "--pid", &max_pid])
-        .fails()
+        .fails_with_code(1)
         .no_stdout()
         .stderr_is(format!(
-            "tail: invalid PID: '{max_pid}': number too large to fit in target type\n"
+            "tail: invalid PID: '{max_pid}': Value too large for defined data type\n"
         ));
+}
+
+#[rstest]
+#[case::leading_blank(" 5")]
+#[case::leading_blanks_and_plus("\t\x0B+5")]
+fn test_pid_accepts_leading_blanks(#[case] pid: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "a\n");
+    ucmd.arg(format!("--pid={pid}"))
+        .arg("f")
+        .succeeds()
+        .stdout_is("a\n")
+        .stderr_is("tail: warning: PID ignored; --pid=PID is useful only when following\n");
 }
 
 // FixME: test PASSES for usual windows builds, but fails for coverage testing builds (likely related to the specific RUSTFLAGS '-Zpanic_abort_tests -Cpanic=abort') // spell-checker:disable-line
