@@ -8,19 +8,8 @@ df-after-help = Les valeurs affichées sont en unités de la première TAILLE di
   TAILLE est un entier et une unité optionnelle (exemple : 10M est 10*1024*1024).
   Les unités sont K, M, G, T, P, E, Z, Y (puissances de 1024) ou KB, MB,... (puissances
   de 1000). Les unités peuvent être décimales, hexadécimales, octales, binaires.
-df-after-help-windows = Notes pour Windows :
-  Le nombre d'inodes n'est pas disponible : -i et les colonnes itotal, iused,
-  iavail et ipcent affichent -. --sync ne fait rien. La colonne Sys. de
-  fichiers contient le chemin de montage (C:\, C:\mount\) ou le partage d'un
-  lecteur réseau connecté ; il n'y a pas de nom de périphérique. Les types
-  pour -t et -x sont les noms indiqués par Windows, comme NTFS, FAT32, exFAT
-  ou ReFS.
-
-  Les lecteurs SUBST ne sont pas listés, car ils sont le volume vers lequel
-  ils pointent, mais peuvent être nommés. Les lecteurs sans support sont
-  omis, même avec -a. Les liens symboliques et les jonctions dans les
-  opérandes ne sont pas suivis : le système de fichiers contenant le lien
-  lui-même est indiqué.
+df-after-help-windows = Sous Windows, le nombre d'inodes n'est pas disponible : -i et
+  les champs itotal, iused, iavail et ipcent affichent -.
 
 # Messages d'aide
 df-help-print-help = afficher les informations d'aide.
