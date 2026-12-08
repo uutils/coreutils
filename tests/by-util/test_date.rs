@@ -33,7 +33,7 @@ fn test_extra_operands() {
     new_ucmd!()
         .args(&["test", "extra"])
         .fails_with_code(1)
-        .stderr_contains("extra operand 'extra'");
+        .usage_error("extra operand 'extra'");
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn test_bad_format_option_missing_leading_plus_after_d_flag() {
         new_ucmd!()
             .args(&["--date", "1996-01-31", bad_argument])
             .fails_with_code(1)
-            .stderr_contains(format!("the argument '{bad_argument}' lacks a leading '+';\nwhen using an option to specify date(s), any non-option\nargument must be a format string beginning with '+'"), );
+            .usage_error(format!("the argument '{bad_argument}' lacks a leading '+';\nwhen using an option to specify date(s), any non-option\nargument must be a format string beginning with '+'"));
     }
 }
 

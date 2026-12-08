@@ -173,7 +173,14 @@ enum DateError {
     SettingDateNotSupportedWasi,
 }
 
-impl UError for DateError {}
+impl UError for DateError {
+    fn usage(&self) -> bool {
+        matches!(
+            self,
+            Self::ExtraOperand { .. } | Self::FormatMissingPlus { .. }
+        )
+    }
+}
 
 /// Settings for this program, parsed from the command line
 struct Settings {
