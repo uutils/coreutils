@@ -167,15 +167,34 @@ macro_rules! get_tests_binary {
 /// The `PATH` to use when running commands with a cleared environment
 ///
 /// This is the `PATH` of the process running the tests, read at runtime.
-/// It must not be read at compile time (`env!("PATH")`): with `cargo test`
-/// both happen in the same shell so the values are identical, but when the
-/// test binaries are built separately from where they are run (e.g.
-/// `cargo test --no-run` in a build sandbox, or cross-compiling), a
+/// It must not be read at compile time with the `env!` macro: with
+/// `cargo test` both happen in the same shell so the values are identical,
+/// but when the test binaries are built separately from where they are run
+/// (e.g. `cargo test --no-run` in a build sandbox, or cross-compiling), a
 /// compile-time value would embed the build machine's `PATH` in the binaries.
 /// That breaks reproducible builds and points at directories that may not
 /// exist on the machine running the tests.
 pub fn path() -> OsString {
     env::var_os("PATH").unwrap_or_default()
+}
+
+/// The scratch directory for tests that must live on a real filesystem
+///
+/// Like [`path`], the value must not be read at compile time with the
+/// `env!` macro: that would embed the build machine's `target/tmp` path in
+/// the test binaries, which does not exist where the tests are run when the
+/// binaries are executed standalone (e.g. under ptest in an embedded
+/// image). Prefer the runtime environment variable, then the compile-time
+/// value if it happens to exist, and finally fall back to the system temp
+/// dir.
+pub fn target_tmpdir() -> PathBuf {
+    if let Some(dir) = env::var_os("CARGO_TARGET_TMPDIR") {
+        return PathBuf::from(dir);
+    }
+    match option_env!("CARGO_TARGET_TMPDIR") {
+        Some(dir) if Path::new(dir).is_dir() => PathBuf::from(dir),
+        _ => env::temp_dir(),
+    }
 }
 
 /// Default environment variables to run the commands with
