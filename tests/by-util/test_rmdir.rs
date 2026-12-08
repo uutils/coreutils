@@ -288,7 +288,8 @@ fn test_rmdir_parents_symlink_ancestor() {
     assert!(!at.dir_exists("dir/sub"));
 }
 
-#[cfg(unix)]
+// The WASI guest is not Unix and keeps the `Path::parent` walk.
+#[cfg(all(unix, not(wasi_runner)))]
 #[rstest::rstest]
 #[case::middle("dir/./sub", "dir/.")]
 #[case::trailing_slashes("dir/./sub//", "dir/.")]
