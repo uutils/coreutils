@@ -470,8 +470,10 @@ fn is_modifier(c: char) -> bool {
 /// assert_eq!(parse_mode_and_size("+123"), Ok(TruncateMode::Extend(123)));
 /// ```
 fn parse_mode_and_size(size_string: &str) -> Result<TruncateMode, ParseSizeError> {
-    // Trim any whitespace.
-    let mut size_string = size_string.trim();
+    // Trim only the leading whitespaces.
+    let mut size_string = size_string.trim_start();
+
+    let operand = size_string;
 
     // Get the modifier character from the size string, if any. For
     // example, if the argument is "+123", then the modifier is '+'.
@@ -484,11 +486,17 @@ fn parse_mode_and_size(size_string: &str) -> Result<TruncateMode, ParseSizeError
         if is_modifier(c) {
             size_string = &size_string[1..];
         }
+        let operand = if matches!(c, '+' | '-') {
+            operand
+        } else {
+            size_string
+        };
         let allow_list = allow_list_with_all_suffixes("EgGkKmMPQRtTYZ");
         let allow_list_ref = allow_list.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
         Parser::default()
             .with_allow_list(&allow_list_ref)
             .parse_u64(size_string)
+            .map_err(|error| error.with_operand(operand))
             .map(match c {
                 '+' => TruncateMode::Extend,
                 '-' => TruncateMode::Reduce,

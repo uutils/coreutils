@@ -372,17 +372,13 @@ fn cat_handle<R: FdReadable>(
 fn cat_path(path: &OsString, options: &OutputOptions, state: &mut OutputState) -> CatResult<()> {
     match get_input_type(path)? {
         InputType::StdIn => {
-            // A closed stdin is reopened as /dev/null before `uumain` runs, so
-            // reading it would succeed silently instead of failing with EBADF.
-            #[cfg(all(unix, not(target_os = "fuchsia")))]
-            if uucore::signals::stdin_was_closed() {
-                return Err(io::Error::from(rustix::io::Errno::BADF).into());
-            }
             let stdin = io::stdin();
             let is_interactive = stdin.is_terminal();
             if !is_safe_overwrite(&stdin, &io::stdout()) {
                 return Err(CatError::OutputIsInput);
             }
+            #[cfg(any(unix, target_os = "wasi"))]
+            let stdin = uucore::io::StdinRaw::new();
             let mut handle = InputHandle {
                 reader: stdin,
                 is_interactive,
@@ -417,6 +413,13 @@ where
         one_blank_kept: false,
     };
     let mut error_messages: Vec<String> = Vec::new();
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if options.can_print_fast() {
+        // All operands share stdout. Try to resize it once.
+        let _ =
+            rustix::pipe::fcntl_setpipe_size(io::stdout(), uucore::pipes::MAX_ROOTLESS_PIPE_SIZE);
+    }
 
     for path in files {
         if let Err(err) = cat_path(path, options, &mut state) {
@@ -495,7 +498,7 @@ fn print_fast<R: FdReadable>(handle: &mut InputHandle<R>) -> CatResult<()> {
     let mut stdout = stdout;
     // Try to use the splice() system call for faster writing. If it works, we're done.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if uucore::pipes::splice_unbounded_auto(&handle.reader, &mut stdout)?.is_ok() {
+    if uucore::pipes::splice_unbounded_broker(&handle.reader, &mut stdout)?.is_ok() {
         return Ok(());
     }
 

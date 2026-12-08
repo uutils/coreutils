@@ -17,7 +17,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 #[cfg(not(windows))]
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::Path;
@@ -79,6 +79,7 @@ impl<F: io::BufRead, S: io::BufRead> io::BufRead for InputReader<F, S> {
 }
 
 // create reader without buffering
+// catch `EBADF` when fd is write-only or closed
 #[cfg(any(unix, target_os = "wasi"))]
 pub struct RawReader<T: AsFd>(pub T);
 #[cfg(any(unix, target_os = "wasi"))]
@@ -88,7 +89,37 @@ impl<T: AsFd> io::Read for RawReader<T> {
     }
 }
 
+/// Stdin without buffering. Unlike [`io::Stdin`], a read error such as EBADF
+/// is returned instead of being read as end of file.
+#[cfg(any(unix, target_os = "wasi"))]
+pub struct StdinRaw(io::Stdin);
+#[cfg(any(unix, target_os = "wasi"))]
+impl StdinRaw {
+    pub fn new() -> Self {
+        Self(io::stdin())
+    }
+}
+#[cfg(any(unix, target_os = "wasi"))]
+impl Default for StdinRaw {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+#[cfg(any(unix, target_os = "wasi"))]
+impl io::Read for StdinRaw {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        rustix::io::read(&self.0, b).map_err(Into::into)
+    }
+}
+#[cfg(any(unix, target_os = "wasi"))]
+impl AsFd for StdinRaw {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
 // create writer without buffering
+// catch `EBADF` when fd is read-only or closed
 #[cfg(any(unix, target_os = "wasi"))]
 pub struct RawWriter<T: AsFd>(pub T);
 #[cfg(any(unix, target_os = "wasi"))]
@@ -99,6 +130,18 @@ impl<T: AsFd> io::Write for RawWriter<T> {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+// TODO(MSRV>=1.102): remove stdout_line <https://github.com/rust-lang/rust/pull/166117>
+// We reopened closed stdout as read-only at `.init_array` to catch `EBADF`.
+#[cfg(unix)]
+pub fn stdout_line() -> Box<dyn io::Write> {
+    Box::new(io::LineWriter::new(RawWriter(io::stdout())))
+}
+
+#[cfg(not(unix))]
+pub fn stdout_line() -> Box<dyn io::Write> {
+    Box::new(io::stdout())
 }
 
 /// abstraction wrapper for native file handle / file descriptor

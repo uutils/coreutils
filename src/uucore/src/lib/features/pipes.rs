@@ -52,9 +52,11 @@ pub fn pipe<const SIZE_REQUIRED: bool>() -> std::io::Result<(PipeReader, PipeWri
 /// of successfully moved bytes.
 ///
 /// splice fails if both of `source` and `target` are not pipe. Consider using
-/// `splice_unbounded_broker` or `splice_unbounded_auto` in the case.
+/// `splice_unbounded_auto` in this case.
 #[inline]
 pub fn splice(source: &impl AsFd, target: &impl AsFd, len: usize) -> rustix::io::Result<usize> {
+    // `splice(2)` raises `EINVAL` if len > isize::MAX
+    let len = len.min(isize::MAX as usize);
     rustix::pipe::splice(source, None, target, None, len, SpliceFlags::empty())
 }
 
@@ -88,14 +90,20 @@ pub fn drain_pipe(pipe: &PipeReader, dest: &impl AsFd, len: usize) -> PipeRes {
 /// This includes read ahead and optimization for stdout's pipe size
 #[inline]
 pub fn splice_unbounded_auto(source: &impl AsFd, dest: &mut impl AsFd) -> SpliceRes {
-    let Ok((pipe_rd, pipe_wr)) = PIPE_CACHE.take().map_or_else(pipe::<false>, Ok) else {
-        return Ok(Err(()));
-    };
-
     // fcntl for input would not improve throughput since
     // - sender with splice probably increased size already
     // - sender without splice is bottleneck
     let _ = fcntl_setpipe_size(&mut *dest, MAX_ROOTLESS_PIPE_SIZE);
+    splice_unbounded_broker(source, dest)
+}
+
+/// Copy through the broker pipe without changing the destination's pipe capacity.
+#[inline]
+pub fn splice_unbounded_broker(source: &impl AsFd, dest: &mut impl AsFd) -> SpliceRes {
+    let Ok((pipe_rd, pipe_wr)) = PIPE_CACHE.take().map_or_else(pipe::<false>, Ok) else {
+        return Ok(Err(()));
+    };
+
     // pre-generate page caches for splice
     let _ = rustix::fs::fadvise(source, 0, None, rustix::fs::Advice::Sequential);
     // 1st error is used to detect missing support for splice
@@ -177,23 +185,24 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
 /// return actually discarded bytes
 /// Err(b) means we discarded b bytes, but we should try to discarding remaining bytes by read
 #[inline]
-pub fn discard_n_bytes(fd: impl AsFd, n: usize) -> Result<usize, usize> {
+pub fn discard_n_bytes(fd: impl AsFd, n: u64) -> Result<u64, u64> {
+    let rest = |discarded: u64| usize::try_from(n - discarded).unwrap_or(usize::MAX);
     let mut discarded = 0;
-    let dev_null = dev_null().ok_or(0_usize)?;
+    let dev_null = dev_null().ok_or(0_u64)?;
     while discarded < n
-        && let Ok(s) = splice(&fd, &dev_null, n - discarded)
+        && let Ok(s) = splice(&fd, &dev_null, rest(discarded))
     {
         if s == 0 {
             return Ok(discarded);
         }
-        discarded += s;
+        discarded += s as u64;
     }
     // else, input is not a pipe
     let (pipe_read, pipe_write) = pipe::<false>().map_err(|_| discarded)?;
     while discarded < n
-        && let Ok(s @ 1..) = splice(&fd, &pipe_write, n - discarded)
+        && let Ok(s @ 1..) = splice(&fd, &pipe_write, rest(discarded))
     {
-        discarded += s;
+        discarded += s as u64;
         // pipe to null is not blocked. So this returns the same length at most cases
         // next splice does not hang if we discarded 1+ pages
         splice(&pipe_read, &dev_null, s).map_err(|_| discarded)?;

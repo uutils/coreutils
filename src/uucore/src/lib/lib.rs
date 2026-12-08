@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore sigaction SIGBUS SIGSEGV extendedbigdecimal myutil logind
+// spell-checker:ignore sigaction SIGBUS SIGSEGV extendedbigdecimal myutil logind ohos
 
 //! library ~ (core/bundler file)
 
@@ -97,6 +97,8 @@ pub use crate::features::update_control;
 pub use crate::features::uptime;
 #[cfg(feature = "version-cmp")]
 pub use crate::features::version_cmp;
+#[cfg(feature = "zeroed-alloc")]
+pub use crate::features::zeroed_alloc;
 pub use crate::features::{char_width, diagnostics};
 
 // * (platform-specific) feature-gated modules
@@ -116,25 +118,7 @@ pub use crate::features::process;
 pub use crate::features::safe_copy;
 #[cfg(all(feature = "safe-traversal", unix, not(target_os = "redox")))]
 pub use crate::features::safe_traversal;
-#[cfg(all(
-    feature = "signals",
-    any(
-        windows,
-        target_vendor = "apple",
-        target_os = "aix",
-        target_os = "android",
-        target_os = "cygwin",
-        target_os = "freebsd",
-        target_os = "haiku",
-        target_os = "hurd",
-        target_os = "illumos",
-        target_os = "linux",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "redox",
-        target_os = "solaris"
-    )
-))]
+#[cfg(has_signals)]
 pub use crate::features::signals;
 #[cfg(all(
     feature = "utmpx",
@@ -175,12 +159,6 @@ pub use crate::features::smack;
 
 //## core functions
 
-#[cfg(unix)]
-use nix::errno::Errno;
-#[cfg(unix)]
-use nix::sys::signal::{
-    SaFlags, SigAction, SigHandler::SigDfl, SigSet, Signal::SIGBUS, Signal::SIGSEGV, sigaction,
-};
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader};
@@ -189,28 +167,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 #[cfg(all(target_os = "wasi", target_env = "p1"))]
 use std::os::wasi::ffi::{OsStrExt, OsStringExt};
 use std::str::Utf8Chunk;
-use std::sync::LazyLock;
-use std::sync::atomic::Ordering;
+use std::sync::{LazyLock, OnceLock, atomic::Ordering};
 use std::{iter, str};
-
-/// Disables the custom signal handlers installed by Rust for stack-overflow handling. With those custom signal handlers processes ignore the first SIGBUS and SIGSEGV signal they receive.
-/// See <https://github.com/rust-lang/rust/blob/8ac1525e091d3db28e67adcbbd6db1e1deaa37fb/src/libstd/sys/unix/stack_overflow.rs#L71-L92> for details.
-#[cfg(unix)]
-pub fn disable_rust_signal_handlers() -> Result<(), Errno> {
-    unsafe {
-        sigaction(
-            SIGSEGV,
-            &SigAction::new(SigDfl, SaFlags::empty(), SigSet::all()),
-        )
-    }?;
-    unsafe {
-        sigaction(
-            SIGBUS,
-            &SigAction::new(SigDfl, SaFlags::empty(), SigSet::all()),
-        )
-    }?;
-    Ok(())
-}
 
 pub fn get_canonical_util_name(util_name: &str) -> &str {
     // remove the "uu_" prefix
@@ -232,6 +190,7 @@ macro_rules! bin_inner {
             use uucore::locale;
 
             // Preserve inherited SIGPIPE settings (e.g., from env --default-signal=PIPE)
+            #[cfg(unix)]
             uucore::panic::preserve_inherited_sigpipe();
 
             // suppress extraneous error output for SIGPIPE failures/panics
@@ -252,6 +211,9 @@ macro_rules! bin_inner {
             let code = $util::uumain(uucore::args_os());
             $post
 
+            // WASI's proc_exit traps on exit statuses outside [0, 126); remap first.
+            #[cfg(target_os = "wasi")]
+            let code = uucore::error::wasi_safe_exit_code(code);
             std::process::exit(code);
         }
     };
@@ -406,9 +368,19 @@ static UTIL_NAME: LazyLock<String> = LazyLock::new(|| {
         .into_owned()
 });
 
+static UTILITY_NAME_OVERRIDE: OnceLock<String> = OnceLock::new();
+
+/// Set the name used in diagnostics before dispatching a utility.
+/// The first explicit name is retained for the lifetime of the process.
+pub fn set_utility_name(name: String) {
+    let _ = UTILITY_NAME_OVERRIDE.set(name);
+}
+
 /// Derive the utility name.
 pub fn util_name() -> &'static str {
-    &UTIL_NAME
+    UTILITY_NAME_OVERRIDE
+        .get()
+        .map_or_else(|| &*UTIL_NAME, String::as_str)
 }
 
 static EXECUTION_PHRASE: LazyLock<String> = LazyLock::new(|| {

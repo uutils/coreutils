@@ -237,6 +237,17 @@ fn test_format() {
         .stdout_only("\\xx {}{}{a}{}{}\n");
 }
 
+#[rstest]
+#[case::roff("--format=r", ".xx \"\" \"\" \"a\" \"\"\n")]
+#[case::tex("--format=te", "\\xx {}{}{a}{}{}\n")]
+fn test_format_abbreviation(#[case] arg: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-G", arg])
+        .pipe_in("a")
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn test_failed_write_is_reported() {
@@ -535,5 +546,38 @@ fn test_repeated_flags_are_accepted() {
         .stdout_only(concat!(
             "                                       hello world\n",
             "                               hello   world\n"
+        ));
+}
+
+#[test]
+fn test_whitespace_in_fields_is_output_as_space() {
+    new_ucmd!()
+        .pipe_in("ab\tcd\x0bef\x0cgh\rij kl\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "                                       ab cd ef gh ij kl\n",
+            "                                  ab   cd ef gh ij kl\n",
+            "                               ab cd   ef gh ij kl\n",
+            "                            ab cd ef   gh ij kl\n",
+            "                         ab cd ef gh   ij kl\n",
+            "                      ab cd ef gh ij   kl\n",
+        ));
+    new_ucmd!()
+        .args(&["-T"])
+        .pipe_in("ab\tcd ef\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "\\xx {}{}{ab}{ cd ef}{}\n",
+            "\\xx {}{ab}{cd}{ ef}{}\n",
+            "\\xx {}{ab cd}{ef}{}{}\n",
+        ));
+    // A keyword spanning a tab has the tab replaced as well.
+    new_ucmd!()
+        .args(&["-W", "[^ ]+"])
+        .pipe_in("ab\tcd ef\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "                                       ab cd ef\n",
+            "                               ab cd   ef\n",
         ));
 }

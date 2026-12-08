@@ -94,12 +94,12 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
                     // Parse a number from the byte sequence.
                     let s = from_utf8(&bytes[i..]).unwrap();
                     match s.parse::<usize>() {
-                        // After a tab list, `+0` or `/0` sets no tab size yet,
-                        // as in GNU: a later number still gives one, and if
-                        // none does the list is used as if it were not there.
+                        // `+0` or `/0` sets no tab size yet, as in GNU: a later
+                        // number still gives one, and if none does the list (or
+                        // the default, if there is no list) is used as if it
+                        // were not there.
                         Ok(0)
                             if remaining_mode != RemainingMode::None
-                                && !nums.is_empty()
                                 && !is_specifier_already_used =>
                         {
                             break;

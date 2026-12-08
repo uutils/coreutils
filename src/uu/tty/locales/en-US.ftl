@@ -6,3 +6,4 @@ tty-help-silent = print nothing, only return an exit status
 
 # Output messages
 tty-not-a-tty = not a tty
+tty-error-ttyname = ttyname error: { $error }
