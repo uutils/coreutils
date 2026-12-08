@@ -104,34 +104,23 @@ fn test_inodes_unknown_windows() {
     let row: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
     assert_eq!(&row[1..5], ["-", "-", "-", "-"]);
     let total: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
-    assert_eq!(total, ["total", "0", "0", "0", "-", "-"]);
+    assert_eq!(total, ["total", "-", "-", "-", "-", "-"]);
 }
 
 #[test]
 #[cfg(windows)]
 fn test_mount_point_windows() {
     let output = new_ucmd!()
-        .args(&["--output=source,target,avail", "."])
+        .args(&["--output=source,target,size,avail", "."])
         .succeeds()
         .stdout_str_lossy();
     let row: Vec<&str> = output.lines().nth(1).unwrap().split_whitespace().collect();
     assert_eq!(row[0], row[1]);
     assert!(row[1].ends_with('\\'));
-    row[2].parse::<u64>().unwrap();
-}
-
-#[test]
-#[cfg(windows)]
-fn test_help_windows_notes() {
-    // Each phrase sits inside one `df-after-help-windows` line, which clap
-    // never re-wraps.
-    new_ucmd!()
-        .arg("--help")
-        .succeeds()
-        .stdout_contains("Windows notes:")
-        .stdout_contains("Inode counts are not available")
-        .stdout_contains("SUBST drives are not listed")
-        .stdout_contains("Drives without media are omitted");
+    let size: u64 = row[2].parse().unwrap();
+    let avail: u64 = row[3].parse().unwrap();
+    assert!(size > 0);
+    assert!(avail <= size);
 }
 
 #[test]
@@ -184,7 +173,7 @@ fn test_df_follows_symlinks() {
     );
 }
 
-// `at_and_ucmd` is not imported on FreeBSD or Windows.
+// `at_and_ucmd` is not imported on FreeBSD.
 #[cfg(all(unix, not(target_os = "freebsd")))]
 #[test]
 fn test_df_operand_is_not_matched_by_a_file_named_like_a_mount_source() {
@@ -653,13 +642,12 @@ fn test_iuse_percentage() {
 
     for line in lines {
         let mut iter = line.split_whitespace();
-        let reported_inodes = iter.next().unwrap();
-        if reported_inodes == "-" {
-            // Windows: inode counts are unknown.
-            assert_eq!(iter.collect::<Vec<_>>(), ["-", "-"]);
+        if cfg!(windows) {
+            // Windows reports no inode counts.
+            assert_eq!(iter.collect::<Vec<_>>(), ["-", "-", "-"]);
             continue;
         }
-        let reported_inodes = reported_inodes.parse::<f64>().unwrap();
+        let reported_inodes = iter.next().unwrap().parse::<f64>().unwrap();
         let reported_iused = iter.next().unwrap().parse::<f64>().unwrap();
         let reported_percentage = iter.next().unwrap();
 

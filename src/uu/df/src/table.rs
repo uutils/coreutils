@@ -98,9 +98,17 @@ impl Row {
     }
 }
 
-/// Sum of two inode counts; an unknown count adds nothing.
-fn add_inodes(lhs: Option<u128>, rhs: Option<u128>) -> u128 {
-    lhs.unwrap_or(0) + rhs.unwrap_or(0)
+/// Sum of two inode counts, unknown if either is.
+fn add_inodes(lhs: Option<u128>, rhs: Option<u128>) -> Option<u128> {
+    Some(lhs? + rhs?)
+}
+
+/// Fraction of inodes in use, unknown if either count is or there are no inodes.
+fn inodes_usage(inodes: Option<u128>, used: Option<u128>) -> Option<f64> {
+    match (inodes, used) {
+        (Some(inodes), Some(used)) if inodes != 0 => Some(used as f64 / inodes as f64),
+        _ => None,
+    }
 }
 
 impl AddAssign for Row {
@@ -133,14 +141,10 @@ impl AddAssign for Row {
             // TODO Figure out how to compute this.
             #[cfg(target_vendor = "apple")]
             bytes_capacity: None,
-            inodes: Some(inodes),
-            inodes_used: Some(inodes_used),
-            inodes_free: Some(add_inodes(self.inodes_free, rhs.inodes_free)),
-            inodes_usage: if inodes == 0 {
-                None
-            } else {
-                Some(inodes_used as f64 / inodes as f64)
-            },
+            inodes,
+            inodes_used,
+            inodes_free: add_inodes(self.inodes_free, rhs.inodes_free),
+            inodes_usage: inodes_usage(inodes, inodes_used),
         }
     }
 }
@@ -165,9 +169,10 @@ impl Row {
 
         // On Windows WSL, files can be less than ffree. Protect such cases via saturating_sub.
         let bused = blocks.saturating_sub(bfree);
-        let fused = files
+        let inodes = files.map(u128::from);
+        let inodes_used = files
             .zip(ffree)
-            .map(|(files, ffree)| files.saturating_sub(ffree));
+            .map(|(files, ffree)| u128::from(files.saturating_sub(ffree)));
         Self {
             file: fs.file,
             fs_device: dev_name,
@@ -190,13 +195,10 @@ impl Row {
             } else {
                 Some(bavail as f64 / ((bused + bavail) as f64))
             },
-            inodes: files.map(u128::from),
-            inodes_used: fused.map(u128::from),
+            inodes,
+            inodes_used,
             inodes_free: ffree.map(u128::from),
-            inodes_usage: match (files, fused) {
-                (Some(files), Some(fused)) if files != 0 => Some(fused as f64 / files as f64),
-                _ => None,
-            },
+            inodes_usage: inodes_usage(inodes, inodes_used),
         }
     }
 }
@@ -1232,9 +1234,9 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(total.inodes, Some(0));
-        assert_eq!(total.inodes_used, Some(0));
-        assert_eq!(total.inodes_free, Some(0));
+        assert_eq!(total.inodes, None);
+        assert_eq!(total.inodes_used, None);
+        assert_eq!(total.inodes_free, None);
         assert_eq!(total.inodes_usage, None);
     }
 }
