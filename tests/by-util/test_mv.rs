@@ -1362,6 +1362,27 @@ fn test_mv_arg_update_short_no_overwrite() {
 }
 
 #[rstest]
+#[case::short(&["-u"])]
+#[case::older(&["--update=older"])]
+#[case::verbose(&["-u", "-v"])]
+fn test_mv_debug_update_skipped(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.make_file("src")
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    at.write("dest", "dest\n");
+
+    ucmd.arg("--debug")
+        .args(args)
+        .args(&["src", "dest"])
+        .succeeds()
+        .stdout_only("skipped 'dest'\n");
+
+    assert!(at.file_exists("src"));
+    assert_eq!(at.read("dest"), "dest\n");
+}
+
+#[rstest]
 #[case::none(&["--update=none", "-u"])]
 #[case::none_fail(&["--update=none-fail", "-u"])]
 #[case::none_with_backup(&["--update=none", "-u", "-b"])]
