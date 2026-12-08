@@ -7,7 +7,6 @@
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 version = 2
-yanked = "warn"
 ignore = [
   #"RUSTSEC-0000-0000",
 ]
