@@ -360,7 +360,6 @@ fn test_regex_empty_separator_is_rejected() {
     for args in [&["-r", "-s", ""][..], &["-rs", ""][..]] {
         new_ucmd!()
             .args(args)
-            .pipe_in("abc\n")
             .fails_with_code(1)
             .no_stdout()
             .stderr_is("tac: separator cannot be empty\n");
