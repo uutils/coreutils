@@ -348,6 +348,15 @@ fn test_version_sort_unstable() {
 }
 
 #[test]
+fn test_version_sort_unique_keeps_different_endings() {
+    new_ucmd!()
+        .args(&["-V", "-u"])
+        .pipe_in("tool-1.00.txt\ntool-1.0.exe\n")
+        .succeeds()
+        .stdout_is("tool-1.0.exe\ntool-1.00.txt\n");
+}
+
+#[test]
 fn test_version_sort_stable() {
     new_ucmd!()
         .arg("--stable")
@@ -1601,7 +1610,7 @@ fn test_merge_write_error_does_not_panic() {
             .args(&["-m", "a.txt", "b.txt"])
             .set_stdout(dev_full)
             .fails()
-            .code_is(1)
+            .code_is(2)
             .stderr_contains("No space left on device")
             .stderr_does_not_contain("panicked");
     }
@@ -2777,7 +2786,7 @@ fn test_failed_write_is_reported() {
     new_ucmd!()
         .pipe_in("hello")
         .set_stdout(std::fs::File::create("/dev/full").unwrap())
-        .fails()
+        .fails_with_code(2)
         .stderr_is("sort: write failed: 'standard output': No space left on device\n");
 }
 

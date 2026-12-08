@@ -204,3 +204,18 @@ fn test_sign_middle() {
 //uu: "-2+4" is not a valid number: invalid digit found in string
 //gnu: invalid adjustment `-2+4'
 //Both message is fine
+
+#[test]
+#[cfg(unix)]
+fn test_adjustment_accepts_leading_blanks() {
+    new_ucmd!()
+        .args(&["-n", " 3", "echo", "hi"])
+        .succeeds()
+        .stdout_only("hi\n");
+    new_ucmd!()
+        .args(&["-n", "3 ", "echo", "hi"])
+        .fails_with_code(125);
+    new_ucmd!()
+        .args(&["-n", " ", "echo", "hi"])
+        .fails_with_code(125);
+}
