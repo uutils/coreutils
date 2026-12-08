@@ -612,7 +612,7 @@ fn test_selinux_default_context_relative_name() {
     }
     // The policy has no default under /tmp, so both names would inherit there;
     // target/tmp is usually under $HOME, which has one.
-    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let dir = tempfile::tempdir_in(uutests::util::target_tmpdir()).unwrap();
     let at = AtPath::new(dir.path());
     let scene = TestScenario::new(util_name!());
     // A type the policy won't hand out here, so a missed lookup shows as inheritance.

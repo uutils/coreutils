@@ -2652,7 +2652,7 @@ fn selinux_scene_in_policy_default_dir() -> Option<(TestScenario, tempfile::Temp
         println!("Skipping SELinux test: SELinux is not enabled");
         return None;
     }
-    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let dir = tempfile::tempdir_in(uutests::util::target_tmpdir()).unwrap();
     fs::create_dir(dir.path().join("parent")).unwrap();
     let ctx = String::from("root:object_r:etc_t:s0");
     if set_selinux_security_context(&dir.path().join("parent"), Some(&ctx)).is_err() {
