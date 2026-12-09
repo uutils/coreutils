@@ -12,6 +12,8 @@ pub enum MvError {
     NoSuchFile(String),
     #[error("{}", translate!("mv-error-cannot-stat-not-directory", "path" => .0))]
     CannotStatNotADirectory(String),
+    #[error("{}", translate!("mv-error-cannot-stat", "path" => .0, "reason" => .1))]
+    CannotStat(String, String),
     #[error("{}", translate!("mv-error-same-file", "source" => .0, "target" => .1))]
     SameFile(String, String),
     #[error("{}", translate!("mv-error-self-target-subdirectory", "source" => .0, "target" => .1))]
