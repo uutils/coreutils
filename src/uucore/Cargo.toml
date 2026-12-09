@@ -26,7 +26,6 @@ data-encoding = { workspace = true, optional = true }
 data-encoding-macro = { workspace = true, optional = true }
 dunce = { workspace = true, optional = true }
 glob = { workspace = true, optional = true }
-itertools = { workspace = true, optional = true }
 jiff = { workspace = true, optional = true, features = [
   "tzdb-bundle-platform",
   "tzdb-zoneinfo",
@@ -95,6 +94,7 @@ tempfile = { workspace = true }
 temp-env = { workspace = true }
 
 [target.'cfg(any(target_os = "freebsd", target_os = "hurd", target_os = "linux", target_os = "android", target_os = "macos", target_os = "netbsd"))'.dependencies]
+itertools = { workspace = true, optional = true }
 xattr = { version = "1.3.1", optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
@@ -106,7 +106,7 @@ bstr = { workspace = true, optional = true }
 [target.'cfg(any(target_vendor = "apple", target_os = "cygwin", target_os = "freebsd", target_os = "linux", target_os = "netbsd"))'.dependencies]
 dns-lookup = { workspace = true, optional = true }
 
-[target.'cfg(any(unix, windows, target_os = "wasi"))'.dependencies]
+[target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
 rustix = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -136,7 +136,7 @@ openssl = { workspace = true, features = ["aws-lc"], optional = true }
 [target.'cfg(target_os = "openbsd")'.dependencies]
 utmp-classic = { workspace = true, optional = true }
 
-[target.'cfg(not(target_os = "linux"))'.dependencies]
+[target.'cfg(all(unix, not(target_os = "linux")))'.dependencies]
 walkdir = { workspace = true, optional = true }
 
 [features]
