@@ -259,10 +259,22 @@ impl Observer {
             }
         }
 
+        // Polling reads every followed file on each pass, so an idle device
+        // or FIFO must not hold up the others.
+        if self.use_polling {
+            self.files.nonblocking = true;
+        }
+
         self.watcher_rx = Some(WatcherRx::new(watcher, rx));
         self.init_files(&settings.inputs)?;
 
         Ok(())
+    }
+
+    /// Whether followed inputs are read without waiting for data.
+    #[cfg(unix)]
+    pub fn reads_nonblocking(&self) -> bool {
+        self.files.nonblocking
     }
 
     pub fn follow_descriptor(&self) -> bool {
@@ -600,6 +612,8 @@ fn print_follow_mode(observer: &Observer, settings: &Settings) {
         InputKind::File(path) => path.metadata().is_ok_and(|md| !md.is_file()),
         InputKind::Stdin => !stdin_is_regular(),
     });
+    // Following only devices still reports blocking mode, as GNU does: polling
+    // there only avoids an inotify watch on the device.
     let polling =
         observer.use_polling && !(no_regular_file && observer.polling_for_character_device);
     let mode = if polling || (no_regular_file && observer.follow_name()) {
