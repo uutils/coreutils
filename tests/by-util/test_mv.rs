@@ -1427,6 +1427,49 @@ fn test_mv_target_dir() {
     assert!(at.file_exists(format!("{dir}/{file_b}")));
 }
 
+#[rstest]
+#[case::force("-f")]
+#[case::interactive("-i")]
+#[case::no_clobber("-n")]
+#[case::verbose("-v")]
+#[case::backup("-b")]
+#[case::no_target_directory("-T")]
+#[case::strip_trailing_slashes("--strip-trailing-slashes")]
+fn test_mv_repeated_flag(#[case] flag: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    ucmd.args(&[flag, flag, "a", "b"]).succeeds();
+    assert!(!at.file_exists("a"));
+    assert!(at.file_exists("b"));
+}
+
+#[test]
+fn test_mv_repeated_suffix_keeps_last() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a");
+    at.write("b", "b");
+    ucmd.args(&["-b", "-S", ".x", "-S", ".y", "a", "b"])
+        .succeeds();
+    assert_eq!(at.read("b"), "a");
+    assert_eq!(at.read("b.y"), "b");
+    assert!(!at.file_exists("b.x"));
+}
+
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+fn test_mv_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("a")
+        .fails_with_code(1)
+        .stderr_only("mv: multiple target directories specified\n");
+    assert!(at.file_exists("a"));
+}
+
 #[test]
 fn test_mv_target_dir_single_source() {
     let (at, mut ucmd) = at_and_ucmd!();
