@@ -175,6 +175,18 @@ static OPT_EXCHANGE: &str = "exchange";
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
+    // Other options may be repeated, the last one winning, but, like GNU mv,
+    // refuse a second target directory instead of silently picking one.
+    if matches
+        .get_many::<OsString>(OPT_TARGET_DIRECTORY)
+        .is_some_and(|dirs| dirs.len() > 1)
+    {
+        return Err(USimpleError::new(
+            1,
+            translate!("mv-error-multiple-target-directories"),
+        ));
+    }
+
     let files: Vec<OsString> = matches
         .get_many::<OsString>(ARG_FILES)
         .unwrap_or_default()
@@ -266,6 +278,7 @@ pub fn uu_app() -> Command {
             backup_control::BACKUP_CONTROL_LONG_HELP
         ))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(OPT_FORCE)
                 .short('f')
@@ -309,6 +322,7 @@ pub fn uu_app() -> Command {
                 .value_name("DIRECTORY")
                 .value_hint(clap::ValueHint::DirPath)
                 .conflicts_with(OPT_NO_TARGET_DIRECTORY)
+                .action(ArgAction::Append)
                 .value_parser(ValueParser::os_string()),
         )
         .arg(

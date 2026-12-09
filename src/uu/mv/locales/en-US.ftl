@@ -29,6 +29,7 @@ mv-error-failed-access-not-directory = failed to access {$path}: Not a directory
 mv-error-backup-with-no-clobber = cannot combine --backup with -n/--no-clobber or --update=none-fail
 mv-error-backup-with-exchange = cannot combine --backup with --exchange, -n, or --update=none-fail
 mv-error-extra-operand = extra operand {$operand}
+mv-error-multiple-target-directories = multiple target directories specified
 mv-error-backup-might-destroy-source = backing up {$target} might destroy source;  {$source} not moved
 mv-error-will-not-overwrite-just-created = will not overwrite just-created {$target} with {$source}
 mv-error-not-replacing = not replacing {$target}
