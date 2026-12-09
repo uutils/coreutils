@@ -198,6 +198,17 @@ fn escape_name_with_locale(name: &OsStr, config: &Config) -> OsString {
         escaped
     };
 
+    // A literal '@' would look like the symlink indicator that -F/--file-type appends.
+    let escaped = if style == QuotingStyle::Escape
+        && matches!(
+            config.indicator_style,
+            Some(IndicatorStyle::Classify | IndicatorStyle::FileType)
+        ) {
+        escaped.to_string_lossy().replace('@', "\\@").into()
+    } else {
+        escaped
+    };
+
     if config.format == Format::Commas
         && config.line_ending == LineEnding::Newline
         && !config.show_control_chars
