@@ -1267,6 +1267,21 @@ fn test_install_backup_control(#[case] args: &[&str], #[case] backup_suffix: Opt
     }
 }
 
+// The destination is only reported as removed when it is not backed up.
+#[rstest]
+#[case::simple(&["-b", "source", "dest"], "'source' -> 'dest' (backup: 'dest~')\n")]
+#[case::numbered(&["--backup=numbered", "source", "dest"], "'source' -> 'dest' (backup: 'dest.~1~')\n")]
+#[case::target_dir(&["-b", "-t", "dir", "source"], "'source' -> 'dir/source' (backup: 'dir/source~')\n")]
+#[case::none(&["--backup=none", "source", "dest"], "removed 'dest'\n'source' -> 'dest'\n")]
+fn test_install_verbose_backup(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("source", "new");
+    at.write("dest", "old");
+    at.write("dir/source", "old");
+    ucmd.arg("-v").args(args).succeeds().stdout_only(expected);
+}
+
 // The long --backup option takes an optional value, so it is checked
 // separately from '-b' when the last operand is a directory.
 #[rstest]
