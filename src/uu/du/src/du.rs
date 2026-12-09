@@ -1177,13 +1177,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     )?;
 
     let files = if let Some(file_from) = matches.get_one::<OsString>(options::FILES0_FROM) {
-        if file_from == "-" && matches.get_one::<OsString>(options::FILE).is_some() {
+        if let Some(file) = matches.get_one::<OsString>(options::FILE) {
             return Err(
                 io::Error::other(translate!("du-error-extra-operand-with-files0-from",
-                    "file" => matches
-                        .get_one::<OsString>(options::FILE)
-                        .unwrap()
-                        .quote()
+                    "file" => file.quote()
                 ))
                 .into(),
             );
