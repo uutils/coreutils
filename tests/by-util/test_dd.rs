@@ -2448,26 +2448,32 @@ fn test_iso8859_1_case_conversion() {
     use std::process::Command;
     // Test ISO-8859-1 case conversion for accented characters
     // Skip test if required locale is not available (common in CI environments)
-    let locale_test = Command::new("locale")
+    let locale = Command::new("locale")
         .arg("-a")
         .output()
         .ok()
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .is_some_and(|locales| locales.contains("fr_FR"));
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .and_then(|locales| {
+            locales
+                .lines()
+                .find(|name| {
+                    let name = name.to_lowercase().replace('-', "");
+                    name == "fr_fr.iso88591"
+                })
+                .map(str::to_owned)
+        });
 
-    if !locale_test {
-        eprintln!("Skipping ISO-8859-1 test: French locale not available");
+    let Some(locale) = locale else {
+        eprintln!("Skipping ISO-8859-1 test: ISO-8859-1 French locale not available");
         return;
-    }
-
-    let locale = "fr_FR";
+    };
 
     // É (0xC9) should convert to é (0xE9) with lcase
     let input = vec![0xC9, 0x0A]; // É\n in ISO-8859-1
     let expected = vec![0xE9, 0x0A]; // é\n in ISO-8859-1
     let result = new_ucmd!()
         .args(&["conv=lcase", "status=none"])
-        .env("LC_ALL", locale)
+        .env("LC_ALL", &locale)
         .pipe_in(input)
         .succeeds();
     assert_eq!(result.stdout(), expected);
@@ -2477,7 +2483,7 @@ fn test_iso8859_1_case_conversion() {
     let expected = vec![0xC9, 0x0A]; // É\n in ISO-8859-1
     let result = new_ucmd!()
         .args(&["conv=ucase", "status=none"])
-        .env("LC_ALL", locale)
+        .env("LC_ALL", &locale)
         .pipe_in(input)
         .succeeds();
     assert_eq!(result.stdout(), expected);
