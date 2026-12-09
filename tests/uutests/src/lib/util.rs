@@ -178,6 +178,19 @@ pub fn path() -> OsString {
     env::var_os("PATH").unwrap_or_default()
 }
 
+/// The compile-time `CARGO_TARGET_TMPDIR`, captured by the integration test
+/// crate via [`set_compile_time_target_tmpdir`]
+static COMPILE_TIME_TARGET_TMPDIR: OnceLock<Option<&'static str>> = OnceLock::new();
+
+/// Provide the compile-time `CARGO_TARGET_TMPDIR` value. Cargo sets that
+/// variable only when compiling test targets, not dependency libraries like
+/// this one, so `option_env!` in this crate is normally `None`; the
+/// integration test crate (e.g. `tests/tests.rs`) captures it where it is
+/// available and passes it here once at startup.
+pub fn set_compile_time_target_tmpdir(dir: Option<&'static str>) {
+    let _ = COMPILE_TIME_TARGET_TMPDIR.set(dir);
+}
+
 /// The scratch directory for tests that must live on a real filesystem
 ///
 /// Like [`path()`], the value must not be read at compile time with the
@@ -188,9 +201,14 @@ pub fn path() -> OsString {
 /// value, but only when they point at an existing directory, and finally
 /// fall back to the system temp dir.
 pub fn target_tmpdir() -> PathBuf {
+    let compile_time = COMPILE_TIME_TARGET_TMPDIR
+        .get()
+        .copied()
+        .flatten()
+        .or(option_env!("CARGO_TARGET_TMPDIR"));
     resolve_target_tmpdir(
         env::var_os("CARGO_TARGET_TMPDIR"),
-        option_env!("CARGO_TARGET_TMPDIR").map(OsStr::new),
+        compile_time.map(OsStr::new),
     )
 }
 

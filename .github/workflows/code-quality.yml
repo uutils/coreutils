@@ -208,7 +208,9 @@ jobs:
           # embedded image, without cargo), so tests/ must not read these
           # with the env! macro at compile time. Use the runtime lookups in
           # uutests::util (path(), target_tmpdir(), get_tests_binary()).
-          if grep -rnP '(?<!option_)env!\(\s*"(CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_\w+|PATH)"' tests/ --include='*.rs'; then
+          # -z reads whole files, so \s* also matches newlines: this catches multiline
+          # env!(\n "PATH" \n) calls and whitespace around ! and ( as well
+          if grep -rzP '(?<!option_)env\s*!\s*\(\s*"(CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_\w+|PATH)"' tests/ --include='*.rs'; then
             echo "::error::Found compile-time env!() of a build-host path in tests/ (use uutests::util runtime lookups instead)"
             exit 1
           fi
