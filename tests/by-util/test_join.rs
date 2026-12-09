@@ -1185,7 +1185,7 @@ fn test_empty_value_may_look_like_an_option() {
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(all(unix, not(wasi_runner)))]
 fn test_directory_operand_reports_read_error() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("a", "1 a\n");
