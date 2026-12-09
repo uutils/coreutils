@@ -1329,11 +1329,18 @@ fn collect_directory_entries<O: LsOutput>(
             }
         };
 
-        if should_display(&dir_entry, config) {
+        let file_name = dir_entry.file_name();
+        if should_display(&dir_entry, &file_name, config) {
+            // What `dir_entry.path()` returns, as `read_dir` was opened on `path_data.path()`,
+            // but allocated at its final size instead of grown to it.
+            let dir = path_data.path();
+            let mut path = PathBuf::with_capacity(dir.as_os_str().len() + 1 + file_name.len());
+            path.push(dir);
+            path.push(&file_name);
             entries.push(PathData::new(
-                dir_entry.path().into(),
+                path.into(),
                 Some(dir_entry),
-                None,
+                Some(file_name.into()),
                 config,
                 false,
                 false,
@@ -1342,7 +1349,10 @@ fn collect_directory_entries<O: LsOutput>(
     }
 
     sort_entries(entries, config);
-    entries.shrink_to_fit();
+    // Shrinking an empty listing would free the buffer the next directory then regrows.
+    if !entries.is_empty() {
+        entries.shrink_to_fit();
+    }
 
     Ok(())
 }
