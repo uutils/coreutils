@@ -146,6 +146,17 @@ pub fn stdout_line() -> Box<dyn io::Write> {
     Box::new(io::stdout())
 }
 
+/// Like `stdout_line`, but buffered in blocks rather than lines
+#[cfg(all(feature = "rustix", unix))]
+pub fn stdout_buffered() -> Box<dyn io::Write> {
+    Box::new(io::BufWriter::new(RawWriter(io::stdout())))
+}
+
+#[cfg(not(all(feature = "rustix", unix)))]
+pub fn stdout_buffered() -> Box<dyn io::Write> {
+    Box::new(io::BufWriter::new(io::stdout().lock()))
+}
+
 /// abstraction wrapper for native file handle / file descriptor
 // todo: remove clone introducing additional syscall dependency
 pub struct OwnedFileDescriptorOrHandle {
