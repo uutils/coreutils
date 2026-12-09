@@ -11,6 +11,8 @@ use crate::paths::{Input, InputKind, MetadataExtTail, PathExtTail, stdin_is_regu
 use crate::{platform, text};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher, WatcherKind};
 use std::io::BufRead;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, channel};
 use uucore::display::Quotable;
@@ -101,6 +103,9 @@ pub struct Observer {
     /// change during runtime it is moved out of [`Settings`].
     pub use_polling: bool,
 
+    /// Whether following a character device selected polling at startup.
+    polling_for_character_device: bool,
+
     pub watcher_rx: Option<WatcherRx>,
     pub orphans: Vec<PathBuf>,
     pub files: FileHandling,
@@ -129,6 +134,7 @@ impl Observer {
             retry,
             follow,
             use_polling,
+            polling_for_character_device: false,
             watcher_rx: None,
             orphans: Vec::new(),
             files,
@@ -187,6 +193,16 @@ impl Observer {
     pub fn start(&mut self, settings: &Settings) -> UResult<()> {
         if settings.follow.is_none() {
             return Ok(());
+        }
+
+        // A process allowed to read a character device may be denied an inotify watch.
+        #[cfg(target_os = "linux")]
+        if !self.use_polling {
+            self.polling_for_character_device = settings.inputs.iter().any(|input| {
+                matches!(input.kind(), InputKind::File(path)
+                    if path.metadata().is_ok_and(|md| md.file_type().is_char_device()))
+            });
+            self.use_polling = self.polling_for_character_device;
         }
 
         let (tx, rx) = channel();
@@ -584,7 +600,9 @@ fn print_follow_mode(observer: &Observer, settings: &Settings) {
         InputKind::File(path) => path.metadata().is_ok_and(|md| !md.is_file()),
         InputKind::Stdin => !stdin_is_regular(),
     });
-    let mode = if observer.use_polling || (no_regular_file && observer.follow_name()) {
+    let polling =
+        observer.use_polling && !(no_regular_file && observer.polling_for_character_device);
+    let mode = if polling || (no_regular_file && observer.follow_name()) {
         translate!("tail-debug-using-polling-mode")
     } else if no_regular_file {
         translate!("tail-debug-using-blocking-mode")

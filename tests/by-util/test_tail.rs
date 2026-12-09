@@ -5950,6 +5950,26 @@ fn test_debug_follow_descriptor_device_uses_blocking_mode() {
 
 #[uutests::wasi_ignore(TailFollowDisabled)]
 #[test]
+#[cfg(target_os = "linux")]
+fn test_debug_follow_file_and_device_uses_polling_mode() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+
+    let mut child = ucmd
+        .args(&["--debug", "-f", "f", "/dev/null"])
+        .run_no_wait();
+
+    wait_for_stderr(&mut child, |stderr| stderr.contains(" mode\n"));
+    child.make_assertion().is_alive();
+    child
+        .kill()
+        .make_assertion()
+        .with_all_output()
+        .stderr_is("tail: using polling mode\n");
+}
+
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
 #[cfg(unix)]
 fn test_debug_follow_name_device_uses_polling_mode() {
     let mut child = new_ucmd!()
