@@ -3097,3 +3097,97 @@ fn test_write_to_windows_physical_drive_with_volume_in_use() {
         .succeeds();
     assert_ne!(result.stdout(), image);
 }
+
+#[test]
+#[cfg(windows)]
+fn test_read_windows_physical_drive_to_end() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let Some(disk) = TestDisk::attach(at, false) else {
+        println!("test skipped: attaching a VHD needs an elevated process");
+        return;
+    };
+    let image: Vec<u8> = (0..=u8::MAX).cycle().take(8 * 1024 * 1024).collect();
+    at.write_bytes("image", &image);
+    ts.ucmd()
+        .arg("if=image")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=1M")
+        .arg("status=none")
+        .succeeds();
+
+    // 3 MiB does not divide the 8 MiB disk: the last read is short, and the
+    // end of the disk is the end of the input.
+    ts.ucmd()
+        .arg(format!("if={}", disk.device))
+        .arg("of=copy")
+        .arg("bs=3M")
+        .succeeds()
+        .stderr_contains("2+1 records in");
+    assert_eq!(at.read_bytes("copy"), image);
+}
+
+#[test]
+#[cfg(windows)]
+fn test_unaligned_io_on_windows_physical_drive() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let Some(disk) = TestDisk::attach(at, false) else {
+        println!("test skipped: attaching a VHD needs an elevated process");
+        return;
+    };
+    let image: Vec<u8> = (0..=u8::MAX).cycle().take(1024 * 1024).collect();
+    at.write_bytes("image", &image);
+    ts.ucmd()
+        .arg("if=image")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=64K")
+        .arg("status=none")
+        .succeeds();
+
+    // Bytes 1000 to 1999 start and end inside a 512-byte sector.
+    at.write_bytes("patch", &[0xff; 1000]);
+    ts.ucmd()
+        .arg("if=patch")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=1000")
+        .arg("seek=1")
+        .arg("status=none")
+        .succeeds()
+        .no_output();
+
+    let mut expected = image[..3000].to_vec();
+    expected[1000..2000].fill(0xff);
+    ts.ucmd()
+        .arg(format!("if={}", disk.device))
+        .arg("bs=1000")
+        .arg("count=3")
+        .arg("status=none")
+        .succeeds()
+        .stdout_only_bytes(expected);
+}
+
+#[test]
+#[cfg(windows)]
+fn test_write_past_end_of_windows_physical_drive() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let Some(disk) = TestDisk::attach(at, false) else {
+        println!("test skipped: attaching a VHD needs an elevated process");
+        return;
+    };
+    at.write_bytes("image", &vec![1; 9 * 1024 * 1024]);
+
+    // Only part of the third 3 MiB block fits on the 8 MiB disk.
+    ts.ucmd()
+        .arg("if=image")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=3M")
+        .fails_with_code(1);
+    ts.ucmd()
+        .arg(format!("if={}", disk.device))
+        .arg("bs=1M")
+        .arg("status=none")
+        .succeeds()
+        .stdout_only_bytes(vec![1; 8 * 1024 * 1024]);
+}
