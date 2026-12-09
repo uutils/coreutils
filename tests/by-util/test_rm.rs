@@ -874,7 +874,8 @@ fn test_force_prompts_order() {
 }
 
 #[test]
-#[ignore = "issue #3722"]
+#[cfg(not(windows))]
+#[uutests::wasi_ignore(NoPermissionBits)]
 fn test_directory_rights_rm1() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir_all("b/a/p");
@@ -1214,6 +1215,18 @@ fn test_inaccessible_dir() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("dir");
     at.set_mode("dir", 0o0333);
+    ucmd.args(&["-d", "dir"]).succeeds().no_output();
+    assert!(!at.dir_exists("dir"));
+}
+
+#[test]
+#[cfg(not(windows))]
+#[uutests::wasi_ignore(NoPermissionBits)]
+fn test_inaccessible_empty_dir_noninteractive() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.set_mode("dir", 0);
+
     ucmd.args(&["-d", "dir"]).succeeds().no_output();
     assert!(!at.dir_exists("dir"));
 }
