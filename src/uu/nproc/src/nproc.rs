@@ -36,10 +36,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         // Uses the OpenMP variable to force the number of threads
         // If the parsing fails, returns the number of CPU
         // Non OMP_NUM_THREADS>0 cases are rejected
-        omp_num_threads().unwrap_or_else(available_parallelism)
+        omp_num_threads()
+            .unwrap_or_else(available_parallelism)
+            .min(limit)
     };
 
-    cores = cores.saturating_sub(ignore).clamp(1, limit);
+    cores = cores.saturating_sub(ignore).max(1);
     //discard error about stdout flush
     stdout()
         .write_all(format!("{cores}\n").as_bytes())
