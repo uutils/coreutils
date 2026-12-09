@@ -449,6 +449,24 @@ fn test_failed_write_is_reported() {
         .stderr_is("tac: failed to write to stdout: No space left on device\n");
 }
 
+#[cfg(all(unix, not(any(target_os = "android", wasi_runner))))]
+#[test]
+fn test_closed_stdin() {
+    let ts = TestScenario::new("tac");
+    ts.cmd("sh")
+        .args(&["-c", &format!("{} tac <&-", ts.bin_path.display())])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("tac: stdin: read error: Bad file descriptor\n");
+
+    ts.cmd("sh")
+        .env("TMPDIR", "/nonexistent/dir")
+        .args(&["-c", &format!("{} tac <&-", ts.bin_path.display())])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("tac: stdin: read error: Bad file descriptor\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn test_stdin_bad_tmpdir_fallback() {
