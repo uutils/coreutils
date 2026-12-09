@@ -1565,7 +1565,7 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
     };
 
     match config.sort {
-        Sort::Time => entries.sort_unstable_by(|a, b| {
+        Sort::Time => sort_by_index(entries, |a, b| {
             let time = |p: &PathData| {
                 p.metadata()
                     .and_then(|md| metadata_get_time(md, config.time))
@@ -1574,7 +1574,7 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             time(b).cmp(&time(a)).then_with(|| name_cmp(a, b))
         }),
         Sort::Size => {
-            entries.sort_unstable_by(|a, b| {
+            sort_by_index(entries, |a, b| {
                 b.metadata()
                     .map_or(0, Metadata::len)
                     .cmp(&a.metadata().map_or(0, Metadata::len))
@@ -1582,15 +1582,15 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             });
         }
         // The default sort in GNU ls is case insensitive
-        Sort::Name => entries.sort_unstable_by(name_cmp),
-        Sort::Version => entries.sort_unstable_by(|a, b| {
+        Sort::Name => sort_by_index(entries, name_cmp),
+        Sort::Version => sort_by_index(entries, |a, b| {
             version_cmp(
                 os_str_as_bytes_lossy(a.display_name()).as_ref(),
                 os_str_as_bytes_lossy(b.display_name()).as_ref(),
             )
             .then(a.path().cmp(b.path()))
         }),
-        Sort::Extension => entries.sort_unstable_by(|a, b| {
+        Sort::Extension => sort_by_index(entries, |a, b| {
             // The extension runs from the last dot, so ".", ".." and dotfiles have one too.
             let [ext_a, ext_b] = [a, b].map(|p| {
                 let name = p.display_name().as_encoded_bytes();
@@ -1598,7 +1598,7 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             });
             ext_a.cmp(ext_b).then_with(|| name_cmp(a, b))
         }),
-        Sort::Width => entries.sort_unstable_by(|a, b| {
+        Sort::Width => sort_by_index(entries, |a, b| {
             a.display_name()
                 .len()
                 .cmp(&b.display_name().len())
@@ -1632,6 +1632,35 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
                 Some(ft) => ft.is_dir(),
             }
         });
+    }
+}
+
+/// Up to this many items, [`sort_by_index`] sorts in place: insertion sort
+/// moves each item little, and sorting indices first would cost more.
+const SORT_IN_PLACE_MAX: usize = 32;
+
+/// Sorts like `sort_unstable_by`, but moves each item at most once instead of
+/// shifting it again and again: a `PathData` is a few hundred bytes.
+fn sort_by_index<T>(items: &mut [T], mut cmp: impl FnMut(&T, &T) -> std::cmp::Ordering) {
+    if items.len() <= SORT_IN_PLACE_MAX {
+        items.sort_unstable_by(cmp);
+        return;
+    }
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| cmp(&items[a], &items[b]));
+    // Position i takes the item at order[i]. Walk each cycle of that permutation
+    // once, marking a filled position by pointing its entry at itself.
+    for start in 0..order.len() {
+        let mut i = start;
+        loop {
+            let j = order[i];
+            order[i] = i;
+            if j == start {
+                break;
+            }
+            items.swap(i, j);
+            i = j;
+        }
     }
 }
 
@@ -1776,4 +1805,33 @@ fn get_security_context<'a>(
     }
 
     Cow::Borrowed(SUBSTITUTE_STRING)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SORT_IN_PLACE_MAX, sort_by_index};
+
+    #[test]
+    fn test_sort_by_index_matches_a_stable_sort() {
+        // Lengths on both sides of the threshold, with repeated keys, in orders
+        // whose permutations have both short and long cycles
+        for len in [0, 1, 2, SORT_IN_PLACE_MAX, SORT_IN_PLACE_MAX + 1, 100, 1000] {
+            for step in [1, 7, 31, 997] {
+                let mut items: Vec<(usize, usize)> =
+                    (0..len).map(|i| ((i * step) % 37, i)).collect();
+                let mut expected = items.clone();
+                expected.sort_by_key(|item| item.0);
+                sort_by_index(&mut items, |a, b| a.0.cmp(&b.0));
+                if len > SORT_IN_PLACE_MAX {
+                    assert_eq!(items, expected);
+                } else {
+                    // Sorted in place, where equal keys may come out in any order
+                    assert!(items.is_sorted_by_key(|item| item.0));
+                    items.sort_unstable();
+                    expected.sort_unstable();
+                    assert_eq!(items, expected);
+                }
+            }
+        }
+    }
 }
