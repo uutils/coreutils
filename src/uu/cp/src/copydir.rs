@@ -377,11 +377,11 @@ pub(crate) fn copy_directory(
         return Err(translate!("cp-error-omitting-directory", "dir" => root.quote()).into());
     }
 
-    if path_has_prefix(target, root)?
-        && !(options.one_file_system
-            && !options.parents
-            && is_on_different_file_system(target, root))
-    {
+    // With `--parents`, ancestor directories of `root` are created under `target`
+    // via `target.join(root)`, so keep the self-copy guard enabled for that mode.
+    let crosses_fs =
+        options.one_file_system && !options.parents && is_on_different_file_system(target, root);
+    if path_has_prefix(target, root)? && !crosses_fs {
         let dest_name = root.file_name().unwrap_or(root.as_os_str());
         return Err(translate!("cp-error-cannot-copy-directory-into-itself", "source" => root.quote(), "dest" => target.join(dest_name).quote())
         .into());
