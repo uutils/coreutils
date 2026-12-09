@@ -523,7 +523,7 @@ dependencies = [
  "phf",
  "phf_codegen",
  "pretty_assertions",
- "rand 0.10.4",
+ "rand 0.10.5",
  "regex",
  "rlimit",
  "rstest",
@@ -2308,9 +2308,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.4"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
@@ -3658,7 +3658,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
- "rand 0.10.4",
+ "rand 0.10.5",
  "tempfile",
  "thiserror 2.0.21",
  "uucore",
@@ -3973,7 +3973,7 @@ dependencies = [
  "clap",
  "fluent",
  "libc",
- "rand 0.10.4",
+ "rand 0.10.5",
  "uucore",
 ]
 
@@ -3985,7 +3985,7 @@ dependencies = [
  "codspeed-divan-compat",
  "fluent",
  "itoa",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_chacha 0.10.0",
  "rustc-hash",
  "sha3",
@@ -4014,7 +4014,7 @@ dependencies = [
  "itertools 0.15.0",
  "libc",
  "memchr",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rayon",
  "rlimit",
  "rustix",
@@ -4452,7 +4452,7 @@ dependencies = [
  "libc",
  "nix",
  "pretty_assertions",
- "rand 0.10.4",
+ "rand 0.10.5",
  "regex",
  "rlimit",
  "rustix",
