@@ -220,6 +220,10 @@ enum Source {
     /// Input from a file.
     File(File),
 
+    /// Input from a Windows disk or volume.
+    #[cfg(windows)]
+    Disk(windows_disk::Disk),
+
     /// Input from stdin, opened from its file descriptor.
     #[cfg(unix)]
     StdinFile(File),
@@ -320,6 +324,15 @@ impl Source {
                 // Also read and discard when n exceeds the signed seek offset range.
                 uucore::io::read_and_discard(f, n, ibs)
             }
+            // As on a Linux block device, skipping stops at the end of the disk.
+            #[cfg(windows)]
+            Self::Disk(d) => {
+                let pos = d.stream_position()?;
+                let len = d.seek(SeekFrom::End(0))?;
+                let skipped = n.min(len.saturating_sub(pos));
+                d.seek(SeekFrom::Start(pos + skipped))?;
+                Ok(skipped)
+            }
             #[cfg(unix)]
             Self::Fifo(f) => uucore::io::read_and_discard(f, n, ibs),
         }
@@ -360,6 +373,8 @@ impl Read for Source {
             #[cfg(not(unix))]
             Self::Stdin(stdin) => stdin.read(buf),
             Self::File(f) => f.read(buf),
+            #[cfg(windows)]
+            Self::Disk(d) => d.read(buf),
             #[cfg(unix)]
             Self::StdinFile(f) => f.read(buf),
             #[cfg(unix)]
@@ -444,7 +459,13 @@ impl<'a> Input<'a> {
         } else {
             Source::File(src)
         };
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let mut src = if is_windows_device_path(filename) {
+            windows_disk::Disk::new(src).map_or_else(Source::File, Source::Disk)
+        } else {
+            Source::File(src)
+        };
+        #[cfg(not(any(unix, windows)))]
         let mut src = Source::File(src);
         if settings.skip > 0 {
             let skipped = src.skip(settings.skip, settings.ibs)?;
@@ -622,6 +643,10 @@ enum Dest {
     /// write a sparse file when all-zero blocks are encountered.
     File(File, Density),
 
+    /// Output to a Windows disk or volume.
+    #[cfg(windows)]
+    Disk(windows_disk::Disk, Density),
+
     /// Output to a named pipe, also known as a FIFO.
     #[cfg(unix)]
     Fifo(File),
@@ -639,6 +664,8 @@ impl Dest {
                 f.flush()?;
                 f.sync_all()
             }
+            #[cfg(windows)]
+            Self::Disk(d, _) => d.sync_all(),
             #[cfg(unix)]
             Self::Fifo(f) => {
                 f.flush()?;
@@ -656,6 +683,9 @@ impl Dest {
                 f.flush()?;
                 f.sync_data()
             }
+            // Windows has no separate data-only flush.
+            #[cfg(windows)]
+            Self::Disk(d, _) => d.sync_all(),
             #[cfg(unix)]
             Self::Fifo(f) => {
                 f.flush()?;
@@ -688,6 +718,8 @@ impl Dest {
                 }
                 f.seek(SeekFrom::Current(n.try_into().unwrap()))
             }
+            #[cfg(windows)]
+            Self::Disk(d, _) => d.seek(SeekFrom::Current(n.try_into().unwrap())),
             #[cfg(unix)]
             Self::Fifo(f) => {
                 // Seeking in a named pipe means *reading* from the pipe.
@@ -820,6 +852,15 @@ impl Write for Dest {
                     Err(e) => Err(e),
                 }
             }
+            #[cfg(windows)]
+            Self::Disk(d, Density::Sparse) if is_sparse(buf) => {
+                d.seek(SeekFrom::Current(buf.len().try_into().unwrap()))?;
+                Ok(buf.len())
+            }
+            // As GNU does after a short write, write the rest: at the end of
+            // the disk that fails, so a truncated copy is not a success.
+            #[cfg(windows)]
+            Self::Disk(d, _) => d.write_all(buf).map(|()| buf.len()),
             Self::Stdout(stdout) => stdout.write(buf),
             #[cfg(unix)]
             Self::Fifo(f) => f.write(buf),
@@ -832,6 +873,8 @@ impl Write for Dest {
         match self {
             Self::Stdout(stdout) => stdout.flush(),
             Self::File(f, _) => f.flush(),
+            #[cfg(windows)]
+            Self::Disk(d, _) => d.flush(),
             #[cfg(unix)]
             Self::Fifo(f) => f.flush(),
             #[cfg(unix)]
@@ -880,6 +923,11 @@ impl<'a> Output<'a> {
                 .create_new(cflags.excl)
                 .append(oflags.append);
 
+            // A disk is written in whole sectors, so writing part of one
+            // means reading it first.
+            #[cfg(windows)]
+            opts.read(is_windows_device_path(path));
+
             #[cfg(any(target_os = "linux", target_os = "android"))]
             if let Some(libc_flags) = make_linux_oflags(oflags) {
                 opts.custom_flags(libc_flags);
@@ -908,16 +956,27 @@ impl<'a> Output<'a> {
             set_exit_code(1);
         }
 
+        #[cfg(windows)]
+        if is_windows_device_path(filename) {
+            return match windows_disk::Disk::new(dst) {
+                Ok(disk) => Self::prepare_dest(|density| Dest::Disk(disk, density), settings),
+                Err(dst) => Self::prepare_file(dst, settings),
+            };
+        }
         Self::prepare_file(dst, settings)
     }
 
     fn prepare_file(dst: File, settings: &'a Settings) -> UResult<Self> {
+        Self::prepare_dest(|density| Dest::File(dst, density), settings)
+    }
+
+    fn prepare_dest(dst: impl FnOnce(Density) -> Dest, settings: &'a Settings) -> UResult<Self> {
         let density = if settings.oconv.sparse {
             Density::Sparse
         } else {
             Density::Dense
         };
-        let mut dst = Dest::File(dst, density);
+        let mut dst = dst(density);
         if settings.seek > 0 {
             dst.seek(settings.seek, settings.obs)
                 .map_err_context(|| translate!("dd-error-failed-to-seek"))?;
