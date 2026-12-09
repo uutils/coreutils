@@ -305,10 +305,53 @@ fn test_split_additional_suffix_hyphen_value() {
     assert_eq!(glob.collate(), at.read_bytes(name));
 }
 
+#[rstest]
+#[case::elide_empty_files("-e")]
+#[case::unbuffered("-u")]
+#[case::verbose("--verbose")]
+fn test_split_repeated_flag(#[case] flag: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n2\n");
+    ucmd.args(&[flag, flag, "in"]).succeeds();
+    assert_eq!(at.read("xaa"), "1\n2\n");
+}
+
+#[rstest]
+#[case::suffix_length(&["-a", "3", "-a", "1"], "xa")]
+#[case::additional_suffix(&["--additional-suffix=.a", "--additional-suffix=.b"], "xaa.b")]
+fn test_split_repeated_option_keeps_last(#[case] args: &[&str], #[case] file: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n");
+    ucmd.args(args).arg("in").succeeds();
+    assert_eq!(at.read(file), "1\n");
+}
+
+#[rstest]
+#[case::bytes(&["-b", "2", "-b", "3"])]
+#[case::line_bytes(&["-C", "2", "-C", "3"])]
+#[case::lines(&["-l", "2", "-l", "3"])]
+#[case::number(&["-n", "2", "-n", "3"])]
+fn test_split_repeated_strategy_fails(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n");
+    ucmd.args(args).arg("in").fails_with_code(1);
+}
+
 // note: the test_filter* tests below are unix-only
 // windows support has been waived for now because of the difficulty of getting
 // the `cmd` call right
 // see https://github.com/rust-lang/rust/issues/29494
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+#[cfg(unix)]
+fn test_filter_repeated_keeps_last() {
+    new_ucmd!()
+        .args(&["--filter=echo first", "--filter=cat"])
+        .pipe_in("1\n")
+        .succeeds()
+        .stdout_is("1\n");
+}
 
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
