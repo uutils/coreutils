@@ -8557,6 +8557,44 @@ fn test_long_options_detached() {
     new_ucmd!().arg("--block-size").arg("512").succeeds();
 }
 
+/// `-l --color` used to call `llistxattr` twice per file (padding ACL check +
+/// display/color). Each listed file must be queried only once.
+///
+/// Native CICD installs `strace` and is the real gate. Soft-skip when strace
+/// cannot see guest syscalls (cross/qemu) or ptrace is restricted — same
+/// pattern as `test_no_extra_stat_without_recursion`.
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg(not(wasi_runner))]
+fn test_long_color_lists_xattrs_once_per_file() {
+    use std::process::Command;
+
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("file");
+
+    let Ok(output) = Command::new("strace")
+        .args(["-qq", "-e", "trace=llistxattr"])
+        .arg(&scene.bin_path)
+        .arg(scene.util_name.as_str())
+        .args(["--color=always", "-l", "."])
+        .current_dir(scene.fixtures.as_string())
+        .output()
+    else {
+        return; // missing strace
+    };
+    let trace = String::from_utf8_lossy(&output.stderr);
+    // No useful trace: restricted ptrace, or strace of a qemu-user guest.
+    if !trace.contains("llistxattr") {
+        return;
+    }
+
+    let count = trace.lines().filter(|l| l.contains("\"./file\"")).count();
+    assert_eq!(
+        count, 1,
+        "expected a single llistxattr for file, got {count} in:\n{trace}"
+    );
+}
+
 // Without -R a directory can never be revisited, so ls should not spend a stat
 // recording it for the loop detection that only recursion consults.
 #[test]
