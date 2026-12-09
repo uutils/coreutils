@@ -13,12 +13,16 @@ use uucore::translate;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TouchError {
-    #[error("{}", translate!("touch-error-unable-to-parse-date", "date" => .0))]
+    #[error("{}", translate!("touch-error-invalid-date-format", "date" => .0.quote()))]
     InvalidDateFormat(String),
 
     /// The source time couldn't be converted to a [`jiff::ZonedDateTime`]
     #[error("{}", translate!("touch-error-invalid-filetime", "time" => .0))]
     InvalidFiletime(FileTime),
+
+    /// No file was given
+    #[error("{}", translate!("touch-error-missing-file-operand", "help_command" => uucore::execution_phrase()))]
+    MissingFileOperand,
 
     /// The reference file's attributes could not be found or read
     #[error("{}", translate!("touch-error-reference-file-inaccessible", "path" => .0.quote(), "error" => to_uioerror(.1)))]

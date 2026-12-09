@@ -811,14 +811,31 @@ fn test_touch_set_date_relative_smoke() {
     }
 }
 
-#[test]
-fn test_touch_set_date_wrong_format() {
-    let file = "test_touch_set_date_wrong_format";
-
+#[rstest]
+#[case::date(&["-d", "2005-43-21", "file"], "2005-43-21")]
+#[case::date_without_operand(&["-d", "zz"], "zz")]
+#[case::timestamp_without_operand(&["-t", "zz"], "zz")]
+fn test_touch_set_date_wrong_format(#[case] args: &[&str], #[case] date: &str) {
     new_ucmd!()
-        .args(&["-d", "2005-43-21", file])
-        .fails()
-        .stderr_contains("Unable to parse date: 2005-43-21");
+        .args(args)
+        .fails_with_code(1)
+        .stderr_only(format!("touch: invalid date format '{date}'\n"));
+}
+
+#[test]
+fn test_touch_missing_reference_without_operand() {
+    new_ucmd!()
+        .args(&["-r", "nope"])
+        .fails_with_code(1)
+        .stderr_only("touch: failed to get attributes of 'nope': No such file or directory\n");
+}
+
+#[test]
+fn test_touch_valid_date_without_operand() {
+    new_ucmd!()
+        .args(&["-d", "@5"])
+        .fails_with_code(1)
+        .stderr_contains("missing file operand");
 }
 
 #[test]
