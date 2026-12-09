@@ -8,6 +8,7 @@
 
 #[cfg(not(windows))]
 use regex::Regex;
+use rstest::rstest;
 
 #[cfg(not(windows))]
 use uutests::unwrap_or_return;
@@ -2400,17 +2401,18 @@ fn test_du_files0_from_dir() {
     assert_eq!(result.stderr_str(), "du: dir: read error: Is a directory\n");
 }
 
-#[test]
-fn test_du_files0_from_combined() {
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
+#[rstest]
+#[case::stdin("--files0-from=-")]
+#[case::file("--files0-from=filelist")]
+fn test_du_files0_from_combined(#[case] files0_from: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("filelist", "dir\0");
 
-    at.mkdir("dir");
-
-    let result = ts.ucmd().arg("--files0-from=-").arg("foo").fails();
-    let stderr = result.stderr_str();
-
-    assert!(stderr.contains("file operands cannot be combined with --files0-from"));
+    ucmd.args(&[files0_from, "foo"])
+        .fails_with_code(1)
+        .stderr_is(
+            "du: extra operand 'foo'\nfile operands cannot be combined with --files0-from\n",
+        );
 }
 
 #[test]
