@@ -80,7 +80,8 @@ pub fn uu_app() -> Command {
                 .value_name("SUFFIX")
                 .default_value("")
                 .value_parser(clap::value_parser!(OsString))
-                .help(translate!("split-help-additional-suffix")),
+                .help(translate!("split-help-additional-suffix"))
+                .overrides_with(options::ADDITIONAL_SUFFIX),
         )
         .arg(
             Arg::new(options::FILTER)
@@ -88,21 +89,24 @@ pub fn uu_app() -> Command {
                 .allow_hyphen_values(true)
                 .value_name("COMMAND")
                 .value_hint(ValueHint::CommandName)
-                .help(translate!("split-help-filter")),
+                .help(translate!("split-help-filter"))
+                .overrides_with(options::FILTER),
         )
         .arg(
             Arg::new(options::ELIDE_EMPTY_FILES)
                 .long(options::ELIDE_EMPTY_FILES)
                 .short('e')
                 .help(translate!("split-help-elide-empty-files"))
-                .action(ArgAction::SetTrue),
+                .action(ArgAction::SetTrue)
+                .overrides_with(options::ELIDE_EMPTY_FILES),
         )
         .arg(
             Arg::new(options::UNBUFFERED)
                 .long(options::UNBUFFERED)
                 .short('u')
                 .help(translate!("split-help-unbuffered"))
-                .action(ArgAction::SetTrue),
+                .action(ArgAction::SetTrue)
+                .overrides_with(options::UNBUFFERED),
         )
         .arg(
             Arg::new(options::NUMERIC_SUFFIXES_SHORT)
@@ -162,13 +166,15 @@ pub fn uu_app() -> Command {
                 .long(options::SUFFIX_LENGTH)
                 .allow_hyphen_values(true)
                 .value_name("N")
-                .help(translate!("split-help-suffix-length")),
+                .help(translate!("split-help-suffix-length"))
+                .overrides_with(options::SUFFIX_LENGTH),
         )
         .arg(
             Arg::new(options::VERBOSE)
                 .long(options::VERBOSE)
                 .help(translate!("split-help-verbose"))
-                .action(ArgAction::SetTrue),
+                .action(ArgAction::SetTrue)
+                .overrides_with(options::VERBOSE),
         )
         .arg(
             Arg::new(options::SEPARATOR)
