@@ -121,7 +121,7 @@ fn bench_hostname_basic(bencher: Bencher) {
 #[cfg(not(any(target_os = "freebsd", target_os = "openbsd")))]
 #[divan::bench(
     args = [100_000],
-    name = "socket_addrs_direct"
+    name = "hostname_socket_addrs_direct"
 )]
 fn bench_socket_addrs_direct(bencher: Bencher, _entries: usize) {
     use std::net::ToSocketAddrs;
