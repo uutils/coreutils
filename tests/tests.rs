@@ -8,6 +8,9 @@
 fn init() {
     // UUTESTS_BINARY_PATH overrides the binary (e.g. a WASI one via wasmtime)
     uutests::util::set_default_tests_binary("coreutils");
+    // Cargo sets CARGO_TARGET_TMPDIR only when compiling this test target,
+    // not the uutests library, so capture it here and hand it over
+    uutests::util::set_compile_time_target_tmpdir(option_env!("CARGO_TARGET_TMPDIR"));
 }
 
 #[cfg(feature = "arch")]
