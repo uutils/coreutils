@@ -5,31 +5,213 @@
 
 // spell-checker:ignore IOCTL FSCTL DISMOUNT
 
-//! Writing to a whole Windows disk such as `\\.\PhysicalDrive1`.
+//! Reading and writing a Windows disk or volume such as `\\.\PhysicalDrive1`.
 //!
-//! Windows refuses writes to the sectors of a mounted volume, so before
-//! writing to a disk every volume on it is locked and dismounted. The locks
-//! last as long as the returned handles.
+//! Windows transfers whole sectors only, from aligned memory, and reports the
+//! end of a disk as an error; [`Disk`] hides that. It also refuses writes to
+//! the sectors of a mounted volume, so before writing to a disk every volume
+//! on it is locked and dismounted; the locks last as long as the handles
+//! [`lock_volumes`] returns.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::{ERROR_DISK_FULL, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_DEVICE_DISK, FILE_SHARE_READ, FILE_SHARE_WRITE, FindFirstVolumeW, FindNextVolumeW,
     FindVolumeClose, GetVolumePathNamesForVolumeNameW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
-    DISK_EXTENT, FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, IOCTL_STORAGE_GET_DEVICE_NUMBER,
+    DISK_EXTENT, DISK_GEOMETRY, FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, GET_LENGTH_INFORMATION,
+    IOCTL_DISK_GET_DRIVE_GEOMETRY, IOCTL_DISK_GET_LENGTH_INFO, IOCTL_STORAGE_GET_DEVICE_NUMBER,
     STORAGE_DEVICE_NUMBER,
 };
+
+/// The most transferred in one request, and the size of the buffer every
+/// transfer goes through.
+const CHUNK: usize = 4 << 20;
+
+/// The memory alignment of that buffer, more than any disk asks for.
+const ALIGN: usize = 4096;
+
+/// A disk or volume, read and written like a file.
+///
+/// Every transfer goes through an aligned buffer and covers whole sectors. A
+/// write that covers part of a sector keeps the rest of it, as a block device
+/// does on Linux. Reads stop at the end of the disk, and writes there fail
+/// with `ERROR_DISK_FULL`.
+pub struct Disk {
+    file: File,
+    len: u64,
+    sector: u64,
+    pos: u64,
+    buffer: Vec<u8>,
+    /// Where the aligned part of `buffer` starts.
+    start: usize,
+}
+
+impl Disk {
+    /// Wrap `file` if it is a disk or volume opened for reading, or give it
+    /// back.
+    pub fn new(file: File) -> Result<Self, File> {
+        let mut length = GET_LENGTH_INFORMATION { Length: 0 };
+        let mut geometry = DISK_GEOMETRY {
+            Cylinders: 0,
+            MediaType: 0,
+            TracksPerCylinder: 0,
+            SectorsPerTrack: 0,
+            BytesPerSector: 0,
+        };
+        if ioctl(&file, IOCTL_DISK_GET_LENGTH_INFO, Some(&mut length)).is_err()
+            || ioctl(&file, IOCTL_DISK_GET_DRIVE_GEOMETRY, Some(&mut geometry)).is_err()
+        {
+            return Err(file);
+        }
+        let sector = u64::from(geometry.BytesPerSector);
+        let Ok(len) = u64::try_from(length.Length) else {
+            return Err(file);
+        };
+        // Sector sizes are powers of two from 512 to 4096, which divide both
+        // the buffer and the disk.
+        if !sector.is_power_of_two() || sector > ALIGN as u64 || len % sector != 0 {
+            return Err(file);
+        }
+        let buffer = vec![0; CHUNK + ALIGN];
+        let start = buffer.as_ptr().align_offset(ALIGN);
+        Ok(Self {
+            file,
+            len,
+            sector,
+            pos: 0,
+            buffer,
+            start,
+        })
+    }
+
+    pub fn sync_all(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
+    /// The whole sectors to transfer for the `len` bytes at the current
+    /// position, up to a buffer's worth: their offset on the disk, and where
+    /// the bytes start within them.
+    fn span(&self, len: usize) -> (u64, usize, usize) {
+        let first = self.pos - self.pos % self.sector;
+        let end = (self.pos + len as u64)
+            .next_multiple_of(self.sector)
+            .min(first + CHUNK as u64);
+        // Both fit in `CHUNK`.
+        (first, (self.pos - first) as usize, (end - first) as usize)
+    }
+
+    /// How many of `len` bytes fit before the end of the disk.
+    fn clamp(&self, len: usize) -> usize {
+        usize::try_from(self.len.saturating_sub(self.pos)).map_or(len, |left| len.min(left))
+    }
+}
+
+impl Read for Disk {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let want = self.clamp(buf.len());
+        let mut done = 0;
+        while done < want {
+            let (offset, skip, size) = self.span(want - done);
+            let sectors = &mut self.buffer[self.start..self.start + size];
+            if let Err(e) = read_exact_at(&self.file, sectors, offset) {
+                // Report what was read; the next read fails again.
+                return if done == 0 { Err(e) } else { Ok(done) };
+            }
+            let n = (size - skip).min(want - done);
+            buf[done..done + n].copy_from_slice(&sectors[skip..skip + n]);
+            done += n;
+            self.pos += n as u64;
+        }
+        Ok(done)
+    }
+}
+
+impl Write for Disk {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if !buf.is_empty() && self.pos >= self.len {
+            return Err(io::Error::from_raw_os_error(ERROR_DISK_FULL as i32));
+        }
+        let want = self.clamp(buf.len());
+        let mut done = 0;
+        while done < want {
+            let (offset, skip, size) = self.span(want - done);
+            let n = (size - skip).min(want - done);
+            let sector = self.sector as usize;
+            let sectors = &mut self.buffer[self.start..self.start + size];
+            let result = (|| {
+                // Keep the parts of the first and last sectors not written.
+                if skip > 0 {
+                    read_exact_at(&self.file, &mut sectors[..sector], offset)?;
+                }
+                if skip + n < size {
+                    let last = size - sector;
+                    read_exact_at(&self.file, &mut sectors[last..], offset + last as u64)?;
+                }
+                sectors[skip..skip + n].copy_from_slice(&buf[done..done + n]);
+                write_all_at(&self.file, sectors, offset)
+            })();
+            if let Err(e) = result {
+                return if done == 0 { Err(e) } else { Ok(done) };
+            }
+            done += n;
+            self.pos += n as u64;
+        }
+        Ok(done)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for Disk {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let pos = match pos {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.pos.checked_add_signed(n),
+            SeekFrom::End(n) => self.len.checked_add_signed(n),
+        };
+        self.pos = pos.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.pos)
+    }
+}
+
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset)? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            n => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        match file.seek_write(buf, offset)? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            n => {
+                buf = &buf[n..];
+                offset += n as u64;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// A volume on the disk that could not be locked, usually because a file on
 /// it is open.
