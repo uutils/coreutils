@@ -410,6 +410,7 @@ pub fn uu_app() -> Command {
         .about(translate!("mktemp-about"))
         .override_usage(format_usage(&translate!("mktemp-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(OPT_DIRECTORY)
                 .short('d')
