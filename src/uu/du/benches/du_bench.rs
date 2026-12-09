@@ -5,6 +5,9 @@
 
 use divan::{Bencher, black_box};
 use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
 use tempfile::TempDir;
 use uu_du::uumain;
 use uucore::benchmark::{fs_tree, get_bench_args};
@@ -117,6 +120,91 @@ fn du_summarize_balanced_tree(
 
     bencher
         .with_inputs(|| get_bench_args([OsStr::new("-s"), temp_path.as_os_str()]).into_iter())
+        .bench_values(|args| black_box(uumain(args)));
+}
+
+/// Benchmark du -H (--dereference-args) with many file operands
+#[divan::bench(args = [2000])]
+fn du_dereference_args_files(bencher: Bencher, num_files: usize) {
+    let temp_dir = TempDir::new().unwrap();
+    let temp_path = temp_dir.path();
+    fs_tree::create_wide_tree(temp_path, num_files, 0);
+    warm_cache(temp_path);
+
+    let file_paths: Vec<PathBuf> = (0..num_files)
+        .map(|i| temp_path.join(format!("f{i}")))
+        .collect();
+    let full_args = get_bench_args(
+        std::iter::once(OsStr::new("-H")).chain(file_paths.iter().map(|p| p.as_os_str())),
+    );
+
+    bencher
+        .with_inputs(|| full_args.clone().into_iter())
+        .bench_values(|args| black_box(uumain(args)));
+}
+
+/// Benchmark du -H --files0-from with many directory operands
+#[divan::bench(args = [1500])]
+fn du_dereference_args_files0_from(bencher: Bencher, num_dirs: usize) {
+    let data_dir = TempDir::new().unwrap();
+    let data_path = data_dir.path();
+    let list_dir = TempDir::new().unwrap();
+    let list_path = list_dir.path().join("files0.txt");
+
+    let mut list_writer = BufWriter::new(File::create(&list_path).unwrap());
+    for i in 0..num_dirs {
+        let dir_path = data_path.join(format!("d{i}"));
+        fs::create_dir(&dir_path).unwrap();
+        File::create(dir_path.join("f0")).unwrap();
+        list_writer
+            .write_all(dir_path.as_os_str().as_encoded_bytes())
+            .unwrap();
+        list_writer.write_all(b"\0").unwrap();
+    }
+    list_writer.flush().unwrap();
+    drop(list_writer);
+    warm_cache(data_path);
+
+    let full_args = get_bench_args([
+        OsStr::new("-H"),
+        OsStr::new("--files0-from"),
+        list_path.as_os_str(),
+    ]);
+
+    bencher
+        .with_inputs(|| full_args.clone().into_iter())
+        .bench_values(|args| black_box(uumain(args)));
+}
+
+/// Benchmark du -H with many symlink directory operands
+#[cfg(unix)]
+#[divan::bench(args = [1500])]
+fn du_dereference_args_symlinks(bencher: Bencher, num_links: usize) {
+    use std::os::unix::fs::symlink;
+
+    let temp_dir = TempDir::new().unwrap();
+    let targets_dir = temp_dir.path().join("targets");
+    let links_dir = temp_dir.path().join("links");
+    fs::create_dir(&targets_dir).unwrap();
+    fs::create_dir(&links_dir).unwrap();
+
+    let mut link_paths = Vec::with_capacity(num_links);
+    for i in 0..num_links {
+        let target = targets_dir.join(format!("d{i}"));
+        fs::create_dir(&target).unwrap();
+        File::create(target.join("f0")).unwrap();
+        let link = links_dir.join(format!("l{i}"));
+        symlink(&target, &link).unwrap();
+        link_paths.push(link);
+    }
+    warm_cache(temp_dir.path());
+
+    let full_args = get_bench_args(
+        std::iter::once(OsStr::new("-H")).chain(link_paths.iter().map(|p| p.as_os_str())),
+    );
+
+    bencher
+        .with_inputs(|| full_args.clone().into_iter())
         .bench_values(|args| black_box(uumain(args)));
 }
 
