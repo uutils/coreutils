@@ -213,13 +213,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let mut filenames: Vec<&OsString> = matches
         .get_many::<OsString>(ARG_FILES)
-        .ok_or_else(|| {
-            USimpleError::new(
-                1,
-                translate!("touch-error-missing-file-operand", "help_command" => uucore::execution_phrase().to_string()),
-            )
-        })?
-        .collect();
+        .map(Iterator::collect)
+        .unwrap_or_default();
 
     let no_deref = matches.get_flag(options::NO_DEREF);
 
@@ -381,6 +376,7 @@ pub fn uu_app() -> Command {
 /// # Errors
 ///
 /// Possible causes:
+/// - `files` is empty
 /// - The user doesn't have permission to access the file
 /// - One of the directory components of the file path doesn't exist.
 /// - Dangling symlink is given and -r/--reference is used.
@@ -446,6 +442,11 @@ pub fn touch(files: &[InputFile], opts: &Options) -> Result<(), TouchError> {
     } else {
         (atime, mtime)
     };
+
+    // Checked only now so that a bad date or reference file is reported first.
+    if files.is_empty() {
+        return Err(TouchError::MissingFileOperand);
+    }
 
     for (ind, file) in files.iter().enumerate() {
         let (path, is_stdout) = match file {
