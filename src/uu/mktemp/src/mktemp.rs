@@ -266,7 +266,10 @@ impl Params {
                 };
 
                 if file_prefix == b"." || file_prefix == b".." {
-                    let directory = prefix_path.parent().map(Path::to_path_buf).unwrap_or_default();
+                    let directory = prefix_path
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_default();
                     let prefix = OsString::from(if file_prefix == b"." { "." } else { ".." });
                     (directory, prefix)
                 } else {
