@@ -2186,12 +2186,14 @@ fn test_du_option_values_starting_with_hyphen() {
         .stdout_contains("keep");
 }
 
-#[test]
-fn test_du_exclude_from_nonexistent_file() {
+#[rstest]
+#[case::long("--exclude-from=nonexistent-file", "nonexistent-file")]
+#[case::short("-Xno such file", "'no such file'")]
+fn test_du_exclude_from_nonexistent_file(#[case] arg: &str, #[case] name: &str) {
     new_ucmd!()
-        .arg("--exclude-from=nonexistent-file")
-        .fails()
-        .stderr_contains("du: No such file or directory");
+        .arg(arg)
+        .fails_with_code(1)
+        .usage_error(format!("{name}: No such file or directory"));
 }
 
 #[test]
@@ -2211,8 +2213,8 @@ fn test_du_exclude_from_stdin() {
 fn test_du_exclude_from_read_error() {
     new_ucmd!()
         .arg("--exclude-from=/proc/self/mem")
-        .fails()
-        .stderr_contains("du: Input/output error");
+        .fails_with_code(1)
+        .usage_error("/proc/self/mem: Input/output error");
 }
 
 #[cfg(not(windows))]
