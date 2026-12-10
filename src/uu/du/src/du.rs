@@ -24,7 +24,7 @@ use std::thread;
 use std::time::SystemTime;
 use uucore::diagnostics::OptionValue;
 use uucore::display::{Quotable, print_verbatim};
-use uucore::error::{FromIo, UError, UResult, USimpleError, set_exit_code};
+use uucore::error::{FromIo, UError, UIoError, UResult, USimpleError, set_exit_code};
 use uucore::fs::SYMLINK_FOLLOW_LIMIT;
 use uucore::fsext::{MetadataTimeField, metadata_get_time};
 use uucore::i18n::decimal::locale_grouping_separator;
@@ -101,6 +101,7 @@ struct StatPrinter {
     time_format: String,
     line_ending: LineEnding,
     summarize: bool,
+    separate_dirs: bool,
     total_text: String,
 }
 
@@ -575,6 +576,15 @@ fn safe_du(
             }
         }
 
+        // A mount skipped here can still be a later command-line operand.
+        if options.one_file_system
+            && is_dir
+            && let (Some(this_inode), Some(my_inode)) = (this_stat.inode, my_stat.inode)
+            && this_inode.dev_id != my_inode.dev_id
+        {
+            continue;
+        }
+
         // Handle inodes
         if let Some(inode) = this_stat.inode
             && !seen_inodes.insert(inode)
@@ -585,13 +595,6 @@ fn safe_du(
 
         // Process directories recursively
         if is_dir {
-            if options.one_file_system
-                && let (Some(this_inode), Some(my_inode)) = (this_stat.inode, my_stat.inode)
-                && this_inode.dev_id != my_inode.dev_id
-            {
-                continue;
-            }
-
             // Reuse the stat we already computed for this entry instead of
             // re-stating it inside the recursive call.
             let sub_path = this_stat.path.clone();
@@ -618,6 +621,7 @@ fn safe_du(
             print_tx.send(Ok(StatPrintInfo {
                 stat: this_stat,
                 depth: depth + 1,
+                is_dir: true,
             }))?;
         } else {
             my_stat.size += this_stat.size;
@@ -632,6 +636,7 @@ fn safe_du(
                 print_tx.send(Ok(StatPrintInfo {
                     stat: this_stat,
                     depth: depth + 1,
+                    is_dir: false,
                 }))?;
             }
         }
@@ -740,6 +745,15 @@ fn du_regular(
                                 }
                             }
 
+                            if options.one_file_system
+                                && this_stat.metadata.is_dir()
+                                && let (Some(this_inode), Some(my_inode)) =
+                                    (this_stat.inode, my_stat.inode)
+                                && this_inode.dev_id != my_inode.dev_id
+                            {
+                                continue;
+                            }
+
                             if let Some(inode) = this_stat.inode
                                 && !seen_inodes.insert(inode)
                                 && !options.count_links
@@ -748,14 +762,6 @@ fn du_regular(
                             }
 
                             if this_stat.metadata.is_dir() {
-                                if options.one_file_system
-                                    && let (Some(this_inode), Some(my_inode)) =
-                                        (this_stat.inode, my_stat.inode)
-                                    && this_inode.dev_id != my_inode.dev_id
-                                {
-                                    continue;
-                                }
-
                                 let this_stat = du_regular(
                                     this_stat,
                                     options,
@@ -780,6 +786,7 @@ fn du_regular(
                                 print_tx.send(Ok(StatPrintInfo {
                                     stat: this_stat,
                                     depth: depth + 1,
+                                    is_dir: true,
                                 }))?;
                             } else {
                                 my_stat.size += this_stat.size;
@@ -795,6 +802,7 @@ fn du_regular(
                                     print_tx.send(Ok(StatPrintInfo {
                                         stat: this_stat,
                                         depth: depth + 1,
+                                        is_dir: false,
                                     }))?;
                                 }
                             }
@@ -832,21 +840,26 @@ enum DuError {
 
     #[error("{}", translate!("du-error-invalid-glob", "error" => _0))]
     InvalidGlob(PatternError),
+
+    #[error("{0}")]
+    ExcludeFromRead(Box<UIoError>),
 }
 
 impl UError for DuError {
     fn usage(&self) -> bool {
         // GNU points at --help for a bad --max-depth argument.
-        matches!(self, Self::InvalidMaxDepthArg(_))
+        matches!(self, Self::InvalidMaxDepthArg(_) | Self::ExcludeFromRead(_))
     }
 }
 
 /// Read a file and return each line in a vector of String
-fn file_as_vec(filename: impl AsRef<Path>) -> UResult<Vec<String>> {
-    let file = File::open(filename)?;
-    let buf = BufReader::new(file);
-    let lines = buf.lines().collect::<Result<Vec<String>, _>>()?;
-    Ok(lines)
+fn file_as_vec(filename: impl AsRef<Path>) -> io::Result<Vec<String>> {
+    let buf: Box<dyn BufRead> = if filename.as_ref() == Path::new("-") {
+        Box::new(io::stdin().lock())
+    } else {
+        Box::new(BufReader::new(File::open(filename)?))
+    };
+    buf.lines().collect()
 }
 
 /// Given the `--exclude-from` and/or `--exclude` arguments, returns the globset lists
@@ -855,8 +868,12 @@ fn build_exclude_patterns(matches: &ArgMatches) -> UResult<Vec<Pattern>> {
     let exclude_from_iterator = matches
         .get_many::<String>(options::EXCLUDE_FROM)
         .unwrap_or_default()
-        .map(file_as_vec)
-        .collect::<UResult<Vec<Vec<String>>>>()?
+        .map(|f| {
+            file_as_vec(f).map_err(|e| {
+                DuError::ExcludeFromRead(e.map_err_context(|| f.maybe_quote().to_string()))
+            })
+        })
+        .collect::<Result<Vec<Vec<String>>, _>>()?
         .into_iter()
         .flatten();
 
@@ -882,6 +899,8 @@ fn build_exclude_patterns(matches: &ArgMatches) -> UResult<Vec<Pattern>> {
 struct StatPrintInfo {
     stat: Stat,
     depth: usize,
+    /// Real directory bit; safe traversal leaves a placeholder metadata on children.
+    is_dir: bool,
 }
 
 /// Add the locale grouping requested by a leading apostrophe in SIZE.
@@ -929,13 +948,21 @@ impl StatPrinter {
 
     fn print_stats(&self, rx: &mpsc::Receiver<UResult<StatPrintInfo>>) -> UResult<()> {
         let mut grand_total = 0;
+        // Depth 0 already includes children, except with --separate-dirs.
+        let count_separate_dirs = self.total && self.separate_dirs;
+        // Total time starts at 1970-01-01 and moves forward only.
+        let track_total_time = self.total && self.time.is_some();
+        let mut grand_time = SystemTime::UNIX_EPOCH;
         while let Ok(received) = rx.recv() {
             match received {
                 Ok(stat_info) => {
                     let size = self.choose_size(&stat_info.stat);
 
-                    if stat_info.depth == 0 {
+                    if stat_info.depth == 0 || (count_separate_dirs && stat_info.is_dir) {
                         grand_total += size;
+                    }
+                    if track_total_time && let Some(time) = stat_info.stat.latest_time {
+                        grand_time = grand_time.max(time);
                     }
 
                     if !self
@@ -954,8 +981,9 @@ impl StatPrinter {
         }
 
         if self.total {
-            stdout().write_all(&self.convert_size(grand_total))?;
-            write!(stdout(), "\t{}{}", self.total_text, self.line_ending)?;
+            let time = track_total_time.then_some(grand_time);
+            self.write_size_and_time(grand_total, time)?;
+            write!(stdout(), "{}{}", self.total_text, self.line_ending)?;
         }
 
         Ok(())
@@ -995,11 +1023,19 @@ impl StatPrinter {
     }
 
     fn print_stat(&self, stat: &Stat, size: u64) -> UResult<()> {
+        self.write_size_and_time(size, stat.latest_time)?;
+        print_verbatim(&stat.path)?;
+        write!(stdout(), "{}", self.line_ending)?;
+
+        Ok(())
+    }
+
+    fn write_size_and_time(&self, size: u64, time: Option<SystemTime>) -> UResult<()> {
         stdout().write_all(&self.convert_size(size))?;
         write!(stdout(), "\t")?;
 
         if self.time.is_some() {
-            if let Some(time) = stat.latest_time {
+            if let Some(time) = time {
                 format_system_time(
                     &mut stdout(),
                     time,
@@ -1011,9 +1047,6 @@ impl StatPrinter {
                 write!(stdout(), "???\t")?;
             }
         }
-
-        print_verbatim(&stat.path)?;
-        write!(stdout(), "{}", self.line_ending)?;
 
         Ok(())
     }
@@ -1150,13 +1183,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     )?;
 
     let files = if let Some(file_from) = matches.get_one::<OsString>(options::FILES0_FROM) {
-        if file_from == "-" && matches.get_one::<OsString>(options::FILE).is_some() {
+        if let Some(file) = matches.get_one::<OsString>(options::FILE) {
             return Err(
                 io::Error::other(translate!("du-error-extra-operand-with-files0-from",
-                    "file" => matches
-                        .get_one::<OsString>(options::FILE)
-                        .unwrap()
-                        .quote()
+                    "file" => file.quote()
                 ))
                 .into(),
             );
@@ -1229,6 +1259,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         time,
         time_format,
         line_ending: LineEnding::from_zero_flag(matches.get_flag(options::NULL)),
+        separate_dirs: matches.get_flag(options::SEPARATE_DIRS),
         total_text: translate!("du-total"),
     };
 
@@ -1296,8 +1327,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     Some(stat),
                 ) {
                     Ok(stat) => {
+                        let is_dir = stat.metadata.is_dir();
                         print_tx
-                            .send(Ok(StatPrintInfo { stat, depth: 0 }))
+                            .send(Ok(StatPrintInfo {
+                                stat,
+                                depth: 0,
+                                is_dir,
+                            }))
                             .map_err(|e| USimpleError::new(1, e.to_string()))?;
                     }
                     Err(e) => {
@@ -1326,8 +1362,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 )
                 .map_err(|e| USimpleError::new(1, e.to_string()))?;
 
+                let is_dir = stat.metadata.is_dir();
                 print_tx
-                    .send(Ok(StatPrintInfo { stat, depth: 0 }))
+                    .send(Ok(StatPrintInfo {
+                        stat,
+                        depth: 0,
+                        is_dir,
+                    }))
                     .map_err(|e| USimpleError::new(1, e.to_string()))?;
             } else {
                 #[cfg(unix)]
@@ -1607,6 +1648,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::EXCLUDE)
                 .long(options::EXCLUDE)
                 .value_name("PATTERN")
+                .allow_hyphen_values(true)
                 .help(translate!("du-help-exclude"))
                 .action(ArgAction::Append),
         )
@@ -1616,6 +1658,7 @@ pub fn uu_app() -> Command {
                 .long("exclude-from")
                 .value_name("FILE")
                 .value_hint(clap::ValueHint::FilePath)
+                .allow_hyphen_values(true)
                 .help(translate!("du-help-exclude-from"))
                 .action(ArgAction::Append),
         )
@@ -1625,6 +1668,7 @@ pub fn uu_app() -> Command {
                 .value_name("FILE")
                 .value_hint(clap::ValueHint::FilePath)
                 .value_parser(clap::value_parser!(OsString))
+                .allow_hyphen_values(true)
                 .help(translate!("du-help-files0-from"))
                 .action(ArgAction::Append),
         )

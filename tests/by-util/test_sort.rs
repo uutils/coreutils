@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) ints (linux) NOFILE dfgi abmon avril naab
+// spell-checker:ignore (words) ints (linux) NOFILE dfgi abmon avril naab Xena
 
 #![allow(clippy::cast_possible_wrap)]
 
@@ -121,6 +121,19 @@ fn test_buffer_size_trailing_whitespace_is_rejected() {
     }
 }
 
+#[rstest]
+#[case::plain("--buffer-size=+5")]
+#[case::unit("-S+1M")]
+#[case::abbreviated("--buf=+5b")]
+#[case::leading_blank("--buffer-size= +5K")]
+fn test_buffer_size_leading_plus(#[case] arg: &str) {
+    new_ucmd!()
+        .arg(arg)
+        .pipe_in("b\na\n")
+        .succeeds()
+        .stdout_only("a\nb\n");
+}
+
 #[test]
 fn test_invalid_buffer_size() {
     new_ucmd!()
@@ -128,6 +141,16 @@ fn test_invalid_buffer_size() {
         .arg("asd")
         .fails_with_code(2)
         .stderr_only("sort: invalid --buffer-size argument 'asd'\n");
+
+    new_ucmd!()
+        .arg("--buffer-size=+K")
+        .fails_with_code(2)
+        .stderr_only("sort: invalid --buffer-size argument '+K'\n");
+
+    new_ucmd!()
+        .arg("--buffer-size=++5")
+        .fails_with_code(2)
+        .stderr_only("sort: invalid --buffer-size argument '++5'\n");
 
     new_ucmd!()
         .arg("-S")
@@ -322,6 +345,15 @@ fn test_version_sort_unstable() {
         .pipe_in("0.1\n0.02\n0.2\n0.002\n0.3\n")
         .succeeds()
         .stdout_is("0.1\n0.002\n0.02\n0.2\n0.3\n");
+}
+
+#[test]
+fn test_version_sort_unique_keeps_different_endings() {
+    new_ucmd!()
+        .args(&["-V", "-u"])
+        .pipe_in("tool-1.00.txt\ntool-1.0.exe\n")
+        .succeeds()
+        .stdout_is("tool-1.0.exe\ntool-1.00.txt\n");
 }
 
 #[test]
@@ -1204,6 +1236,40 @@ fn test_keys_invalid_number_formats() {
         .stderr_only("sort: invalid number after ',': invalid count at start of '-k0'\n");
 }
 
+#[rstest]
+#[case::field_plus("-k+2")]
+#[case::long_option("--key=+2")]
+#[case::end_and_char_plus("-k2.+1,+2.+2")]
+#[case::leading_blanks("-k\t2, 2")]
+fn test_keys_number_leading_plus_or_blank(#[case] key: &str) {
+    new_ucmd!()
+        .arg(key)
+        .pipe_in("b 2 z\na 3 y\nc 1 x\n")
+        .succeeds()
+        .stdout_only("c 1 x\nb 2 z\na 3 y\n");
+}
+
+#[rstest]
+#[case::plus_zero(
+    "-k+0",
+    "sort: field number is zero: invalid field specification '+0'\n"
+)]
+#[case::plus_blank(
+    "-k+ 2",
+    "sort: invalid number at field start: invalid count at start of '+ 2'\n"
+)]
+#[case::double_plus(
+    "-k++2",
+    "sort: invalid number at field start: invalid count at start of '++2'\n"
+)]
+#[case::plus_only(
+    "-k2.+",
+    "sort: invalid number after '.': invalid count at start of '+'\n"
+)]
+fn test_keys_number_bad_plus(#[case] key: &str, #[case] error: &str) {
+    new_ucmd!().arg(key).fails_with_code(2).stderr_only(error);
+}
+
 #[test]
 fn test_incompatible_options() {
     new_ucmd!()
@@ -1273,6 +1339,35 @@ fn test_incompatible_options() {
         .args(&["-c", "-C"])
         .fails_with_code(2)
         .stderr_only("sort: options '-cC' are incompatible\n");
+}
+
+#[test]
+fn test_key_syntax_error_precedes_inherited_ordering_conflict() {
+    new_ucmd!()
+        .args(&["-hg", "-k1", "-k0"])
+        .fails_with_code(2)
+        .stderr_only("sort: field number is zero: invalid field specification '0'\n");
+}
+
+#[rstest]
+#[case::modern(&["-k2,2"])]
+#[case::legacy(&["+1", "-2"])]
+#[case::one_key_inherits(&["-k1,1n", "-k2,2"])]
+fn test_inherited_ordering_conflict(#[case] keys: &[&str]) {
+    new_ucmd!()
+        .arg("-hg")
+        .args(keys)
+        .fails_with_code(2)
+        .stderr_only("sort: options '-gh' are incompatible\n");
+}
+
+#[test]
+fn test_all_keys_override_conflicting_global_modes() {
+    new_ucmd!()
+        .args(&["-hg", "-k1,1n", "-k2,2r"])
+        .pipe_in("10 a\n2 b\n2 c\n")
+        .succeeds()
+        .stdout_only("2 c\n2 b\n10 a\n");
 }
 
 #[test]
@@ -1544,7 +1639,7 @@ fn test_merge_write_error_does_not_panic() {
             .args(&["-m", "a.txt", "b.txt"])
             .set_stdout(dev_full)
             .fails()
-            .code_is(1)
+            .code_is(2)
             .stderr_contains("No space left on device")
             .stderr_does_not_contain("panicked");
     }
@@ -2720,7 +2815,7 @@ fn test_failed_write_is_reported() {
     new_ucmd!()
         .pipe_in("hello")
         .set_stdout(std::fs::File::create("/dev/full").unwrap())
-        .fails()
+        .fails_with_code(2)
         .stderr_is("sort: write failed: 'standard output': No space left on device\n");
 }
 
@@ -3267,7 +3362,10 @@ fn test_clap_localization_help_message() {
 #[test]
 fn test_clap_localization_missing_required_argument() {
     // Test missing required argument
-    let result_en = new_ucmd!().env("LC_ALL", "en_US.UTF-8").arg("-k").fails();
+    let result_en = new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("-k")
+        .fails_with_code(2);
 
     let stderr_en = result_en.stderr_str();
     assert!(stderr_en.contains(" a value is required for '--key <key>' but none was supplied"));
@@ -4134,6 +4232,56 @@ fn test_consistent_sorting_with_i18n_collate() {
         .arg("fix_i18n_collate_inconsistency_2.txt")
         .succeeds()
         .stdout_is(expected_output);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_unique_key_keeps_keys_the_collator_cannot_tell_apart() {
+    // The collator gives U+200B no weight, so these keys compare `Equal`
+    // there, but they are different strings and `-u` must keep both.
+    let locale = "en_US.UTF-8";
+    if !is_locale_available(locale) {
+        return;
+    }
+    let out = new_ucmd!()
+        .env("LC_ALL", locale)
+        .args(&["-u", "-k1,1"])
+        .pipe_in("ab x\na\u{200b}b y\n")
+        .succeeds()
+        .stdout_move_str();
+    // GNU orders the tie like a full sort does: by reversed bytes.
+    assert_eq!(out, "a\u{200b}b y\nab x\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_merge_breaks_collator_ties_like_a_full_sort() {
+    // The collator gives U+200B and `_` no weight, so these pairs tie there. A
+    // full sort orders such a tie by reversed bytes, and `-m` must do the same
+    // rather than fall back to the file order or to forward bytes.
+    let locale = "en_US.UTF-8";
+    if !is_locale_available(locale) {
+        return;
+    }
+    for (first, second, expected) in [
+        ("ab", "a\u{200b}b", "a\u{200b}b\nab\n"),
+        ("01", "0_1", "0_1\n01\n"),
+    ] {
+        let ts = TestScenario::new("sort");
+        ts.fixtures.write("a.txt", &format!("{first}\n"));
+        ts.fixtures.write("b.txt", &format!("{second}\n"));
+
+        ts.ucmd()
+            .env("LC_ALL", locale)
+            .args(&["a.txt", "b.txt"])
+            .succeeds()
+            .stdout_is(expected);
+        ts.ucmd()
+            .env("LC_ALL", locale)
+            .args(&["-m", "a.txt", "b.txt"])
+            .succeeds()
+            .stdout_is(expected);
+    }
 }
 
 #[test]

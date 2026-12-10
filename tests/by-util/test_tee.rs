@@ -703,16 +703,15 @@ mod linux_only {
         let file_out_b = "tee_file_out_b";
         let dev_full = File::options().append(true).open("/dev/full").unwrap();
 
-        let result = ucmd
-            .arg(file_out_a)
+        ucmd.arg(file_out_a)
             .arg(file_out_b)
             .set_stdout(dev_full)
             .pipe_in(content.as_bytes())
-            .fails();
+            .fails()
+            .stderr_is("tee: 'standard output': No space left on device\n");
 
         assert_eq!(at.read(file_out_a), content);
         assert_eq!(at.read(file_out_b), content);
-        assert!(result.stderr_str().contains("No space left on device"));
     }
 
     /// Runs tee with 2 outputs that fail part-way, and checks that the bytes they did

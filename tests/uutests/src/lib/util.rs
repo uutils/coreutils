@@ -17,11 +17,11 @@
 use core::str;
 #[cfg(unix)]
 use libc::mode_t;
-#[cfg(all(unix, not(target_os = "redox")))]
+#[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "redox"))))]
 use nix::pty::OpenptyResult;
 #[cfg(unix)]
 use nix::sys;
-#[cfg(not(windows))]
+#[cfg(unix)]
 use nix::sys::stat::{self, SFlag};
 use pretty_assertions::assert_eq;
 #[cfg(unix)]
@@ -82,6 +82,14 @@ pub fn get_tests_binary() -> &'static str {
              Please set UUTESTS_BINARY_PATH to the path of coreutils"
         )
     })
+}
+
+/// Check that `fakeroot` works on the system
+pub fn has_fakeroot_support() -> bool {
+    Command::new("fakeroot")
+        .arg("true")
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Same as [`get_tests_binary`], but returns `None` instead of panicking.
@@ -420,8 +428,16 @@ impl CmdResult {
     ///
     /// # Platform specific behavior
     ///
-    /// This assertion method is only available on unix systems, except for fuchsia.
-    #[cfg(all(unix, not(target_os = "fuchsia")))]
+    /// This assertion method is only available on unix systems, except for dragonfly, fuchsia, haiku and hurd.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "dragonfly",
+            target_os = "fuchsia",
+            target_os = "haiku",
+            target_os = "hurd"
+        ))
+    ))]
     #[track_caller]
     pub fn signal_name_is(&self, name: &str) -> &Self {
         use uucore::signals::signal_by_name_or_value;
@@ -1275,7 +1291,7 @@ impl AtPath {
         let _ = self.make_file(file);
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     pub fn mkfifo<P: AsRef<Path>>(&self, fifo: P) {
         // rustix::fs::mkfifoat is linux only
         use nix::sys::stat::Mode;
@@ -1293,13 +1309,13 @@ impl AtPath {
         UnixListener::bind(path).expect("Socket file creation failed.");
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     pub fn is_fifo<P: AsRef<Path>>(&self, fifo: P) -> bool {
         stat::stat(&self.plus(fifo))
             .is_ok_and(|s| SFlag::from_bits_truncate(s.st_mode).contains(SFlag::S_IFIFO))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     pub fn is_char_device<P: AsRef<Path>>(&self, char_dev: P) -> bool {
         stat::stat(&self.plus(char_dev))
             .is_ok_and(|s| SFlag::from_bits_truncate(s.st_mode).contains(SFlag::S_IFCHR))
@@ -1315,6 +1331,7 @@ impl AtPath {
         hard_link(original, link).unwrap();
     }
 
+    #[cfg(any(unix, windows))]
     fn symlink_inner(&self, original: &Path, link: &Path) {
         log_info(
             "symlink",
@@ -1323,10 +1340,12 @@ impl AtPath {
         symlink_file(original, link).unwrap();
     }
 
+    #[cfg(any(unix, windows))]
     pub fn symlink_file<P1: AsRef<Path>, P2: AsRef<Path>>(&self, original: P1, link: P2) {
         self.symlink_inner(self.plus(original).as_ref(), self.plus(link).as_ref());
     }
 
+    #[cfg(any(unix, windows))]
     pub fn relative_symlink_file<P1: AsRef<Path>, P2: AsRef<Path>>(&self, original: P1, link: P2) {
         // Windows stores the target verbatim, so use native separators
         #[cfg(windows)]
@@ -1334,6 +1353,7 @@ impl AtPath {
         self.symlink_inner(original.as_ref(), self.plus(link).as_ref());
     }
 
+    #[cfg(any(unix, windows))]
     fn symlink_dir_inner(&self, original: &Path, link: &Path) {
         log_info(
             "symlink",
@@ -1342,10 +1362,12 @@ impl AtPath {
         symlink_dir(original, link).unwrap();
     }
 
+    #[cfg(any(unix, windows))]
     pub fn symlink_dir<P1: AsRef<Path>, P2: AsRef<Path>>(&self, original: P1, link: P2) {
         self.symlink_dir_inner(self.plus(original).as_ref(), self.plus(link).as_ref());
     }
 
+    #[cfg(any(unix, windows))]
     pub fn relative_symlink_dir<P1: AsRef<Path>, P2: AsRef<Path>>(&self, original: P1, link: P2) {
         // Windows stores the target verbatim, so use native separators
         #[cfg(windows)]
@@ -1435,7 +1457,7 @@ impl AtPath {
     ///
     /// This function panics if there is an error loading the metadata
     /// or setting the permissions of the file.
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     pub fn set_mode<P: AsRef<Path>>(&self, filename: P, mode: u32) {
         let path = self.plus(filename);
         let mut perms = fs::metadata(&path).unwrap().permissions();
@@ -1488,6 +1510,32 @@ impl TestScenario {
     /// treated relative to the environment's unique temporary test directory.
     pub fn ucmd(&self) -> UCommand {
         UCommand::from_test_scenario(self)
+    }
+
+    /// Builds a utility command in a user namespace with multiple unmapped groups.
+    /// Returns `None` if there are too few supplementary groups or `unshare -U` is unavailable.
+    #[cfg(target_os = "linux")]
+    pub fn ucmd_with_unmapped_groups(&self) -> Option<UCommand> {
+        // Multiple inherited groups all become the overflow GID in an unmapped namespace.
+        if rustix::process::getgroups().unwrap().len() < 2 {
+            eprintln!("Skipping: requires at least two supplementary groups");
+            return None;
+        }
+        if !Command::new("unshare")
+            .args(["-U", "true"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            eprintln!("Skipping: unshare -U does not work");
+            return None;
+        }
+
+        let mut command = self.cmd("unshare");
+        command
+            .args(&["-U", "--"])
+            .arg(&self.bin_path)
+            .arg(&self.util_name);
+        Some(command)
     }
 
     /// Returns builder for invoking any system command. Paths given are treated
@@ -2031,9 +2079,9 @@ impl UCommand {
 
         let mut captured_stdout = None;
         let mut captured_stderr = None;
-        #[cfg(all(unix, not(target_os = "redox")))]
+        #[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "redox"))))]
         let mut stdin_pty: Option<File> = None;
-        #[cfg(not(all(unix, not(target_os = "redox"))))]
+        #[cfg(not(all(unix, not(any(target_os = "fuchsia", target_os = "redox")))))]
         let stdin_pty: Option<File> = None;
         if self.stderr_to_stdout {
             let mut output = CapturedOutput::default();
@@ -2068,7 +2116,7 @@ impl UCommand {
                 .stderr(stderr);
         }
 
-        #[cfg(all(unix, not(target_os = "redox")))]
+        #[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "redox"))))]
         if let Some(simulated_terminal) = &self.terminal_simulation {
             let terminal_size = simulated_terminal.size.unwrap_or(libc::winsize {
                 ws_col: 80,
@@ -3081,14 +3129,9 @@ pub fn whoami() -> String {
 
 /// Open a PTY whose two ends are close-on-exec, so that commands started by
 /// other tests in the meantime don't inherit them.
-#[cfg(all(unix, not(target_os = "redox")))]
+#[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "redox"))))]
 fn open_pty(size: Option<&libc::winsize>) -> OpenptyResult {
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "netbsd"
-    ))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     {
         use rustix::fs::{Mode, OFlags, open};
         use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
@@ -3119,12 +3162,7 @@ fn open_pty(size: Option<&libc::winsize>) -> OpenptyResult {
 
     // Elsewhere a PTY can't be opened close-on-exec, so a command started
     // between openpty and fcntl can still inherit it.
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "netbsd"
-    )))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
     {
         use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 
@@ -3142,7 +3180,7 @@ fn open_pty(size: Option<&libc::winsize>) -> OpenptyResult {
 /// - path: The filesystem path to the PTY replica device
 /// - controller: The controller file
 /// - replica: The replica file
-#[cfg(all(unix, not(target_os = "redox")))]
+#[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "redox"))))]
 pub fn pty_path() -> (String, File, File) {
     use nix::unistd::ttyname;
     let pty = open_pty(None);

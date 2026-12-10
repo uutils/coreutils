@@ -37,6 +37,7 @@ checksum-error-length-only-for-blake2b-sha2-sha3 = --length n'est pris en charge
 checksum-error-binary-text-conflict = les options --binary et --text n'ont pas de sens lors de la vérification de sommes de contrôle
 checksum-error-text-without-untagged = le mode --text n'est pris en charge qu'avec --untagged
 checksum-error-tag-check = l'option --tag n'a pas de sens lors de la vérification de sommes de contrôle
+checksum-error-zero-check = l'option --zero n'est pas prise en charge lors de la vérification de sommes de contrôle
 checksum-error-text-after-tag = --tag ne prend pas en charge le mode --text
 checksum-error-algorithm-not-supported-with-check = --check n'est pas pris en charge avec --algorithm={"{"}bsd,sysv,crc,crc32b{"}"}
 checksum-error-combine-multiple-algorithms = Vous ne pouvez pas combiner plusieurs algorithmes de hachage !

@@ -356,6 +356,26 @@ fn test_regex_bare_anchors() {
 }
 
 #[test]
+fn test_regex_empty_separator_is_rejected() {
+    for args in [&["-r", "-s", ""][..], &["-rs", ""][..]] {
+        new_ucmd!()
+            .args(args)
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is("tac: separator cannot be empty\n");
+    }
+}
+
+#[test]
+fn test_empty_separator_without_regex_is_nul() {
+    new_ucmd!()
+        .args(&["-s", ""])
+        .pipe_in("a\0b\0")
+        .succeeds()
+        .stdout_is_bytes(b"b\0a\0");
+}
+
+#[test]
 fn test_regex() {
     new_ucmd!()
         .args(&["-r", "-s", "[xyz]+"])

@@ -109,6 +109,7 @@ are some tips for writing good issues:
   - Which version of GNU coreutils are you comparing with?
   - Did you test against the latest version of GNU coreutils?
   - What platform are you on?
+  - The output of `rustc -Vv`.
 - Provide a way to reliably reproduce the issue.
 - Be as specific as possible!
 - Please provide the output with LANG=C, except for locale-related bugs.

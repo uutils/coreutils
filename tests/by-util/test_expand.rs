@@ -591,3 +591,29 @@ fn test_zero_increment_after_a_tab_list() {
             .stdout_only(expected);
     }
 }
+
+#[test]
+fn test_zero_increment_without_a_tab_list() {
+    // A `+0` or `/0` with no tab stop before it sets no tab size either, so
+    // the default applies, or a later number gives the size, as in GNU.
+    for (list, expected) in [
+        ("+0", "a       b       c       d       e\n"),
+        ("/0", "a       b       c       d       e\n"),
+        ("/00", "a       b       c       d       e\n"),
+        ("+0,/0", "a       b       c       d       e\n"),
+        ("/0,4", "a   b   c   d   e\n"),
+        ("+0,/4", "a   b   c   d   e\n"),
+        ("/0,+3", "a  b  c  d  e\n"),
+    ] {
+        new_ucmd!()
+            .args(&["-t", list])
+            .pipe_in("a\tb\tc\td\te\n")
+            .succeeds()
+            .stdout_only(expected);
+    }
+    new_ucmd!()
+        .args(&["-t", "/0,2,5"])
+        .pipe_in("a\tb\n")
+        .fails_with_code(1)
+        .stderr_only("expand: '/' specifier only allowed with the last value\n");
+}

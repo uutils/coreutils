@@ -690,7 +690,6 @@ pub fn uu_app() -> Command {
                 .action(ArgAction::Append)
                 .value_parser(ValueParser::os_string())
                 .value_name("TYPE")
-                .use_value_delimiter(true)
                 .help(translate!("df-help-exclude-type")),
         )
         .arg(

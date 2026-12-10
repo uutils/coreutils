@@ -91,16 +91,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 Err(e) => return Err(fatal(Error::from_selinux(getting, e))),
             };
             let text = context
-                .to_c_string()
-                .map_err(|e| fatal(Error::from_selinux(getting, e)))?
-                .ok_or_else(|| {
-                    let err = io::Error::from_raw_os_error(libc::ENODATA);
-                    fatal(Error::from_io(
-                        translate!("chcon-op-creating-security-context"),
-                        err,
-                    ))
-                })?;
-            Target::Whole(text.into_owned())
+                .to_c_str()
+                .map_err(|e| fatal(Error::from_selinux(getting, e)))?;
+            Target::Whole(text.to_owned())
         }
 
         CommandLineMode::ContextBased { context } => {
@@ -660,9 +653,7 @@ impl Relabeler<'_> {
             },
         };
 
-        if let Err(e) =
-            SecurityContext::from_c_str(&context, false).set_for_path(&path, true, false)
-        {
+        if let Err(e) = SecurityContext::from_c_str(&context, false).set_for_path(&path, true) {
             let op = translate!("chcon-op-setting-security-context");
             self.status.fail(op, display, selinux_to_io(e));
         }
@@ -701,16 +692,13 @@ fn with_fields(
             )
         })?;
 
-    let current = current
-        .to_c_string()
-        .map_err(building)?
-        .ok_or_else(|| building(selinux::errors::Error::UnexpectedSecurityContextFormat))?;
-    let parts = OpaqueSecurityContext::from_c_str(&current).map_err(building)?;
+    let current = current.to_c_str().map_err(building)?;
+    let parts = OpaqueSecurityContext::from_c_str(current).map_err(building)?;
     for (set, value) in fields {
         set(&parts, value).map_err(building)?;
     }
     let wanted = parts.to_c_string().map_err(building)?;
-    Ok((wanted.as_c_str() != current.as_ref()).then_some(wanted))
+    Ok((wanted.as_c_str() != current).then_some(wanted))
 }
 
 #[cfg(unix)]

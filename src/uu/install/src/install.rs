@@ -999,7 +999,8 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
 
     // A dangling symlink is still a destination entry to back up.
     if to.symlink_metadata().is_ok() {
-        if b.verbose {
+        // A backed up destination is renamed, not removed.
+        if b.verbose && b.backup_mode == BackupMode::None {
             writeln!(
                 stdout(),
                 "{}",

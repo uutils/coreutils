@@ -487,7 +487,7 @@ fn show_debug(copy_debug: &CopyDebug) -> io::Result<()> {
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
 
-    stdout.write_all(debug_string.as_bytes())?;
+    writeln!(stdout, "{debug_string}")?;
     stdout.flush()?;
 
     Ok(())
@@ -559,6 +559,11 @@ pub fn uu_app() -> Command {
         options::ATTRIBUTES_ONLY,
         options::COPY_CONTENTS,
     ];
+    const MODE_ARGS_WITHOUT_LINK_PAIR: &[&str] = &[
+        options::REFLINK,
+        options::ATTRIBUTES_ONLY,
+        options::COPY_CONTENTS,
+    ];
     Command::new("cp")
         .version(uucore::crate_version!())
         .about(translate!("cp-about"))
@@ -601,7 +606,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::LINK)
                 .short('l')
                 .long(options::LINK)
-                .overrides_with_all(MODE_ARGS)
+                .overrides_with_all(MODE_ARGS_WITHOUT_LINK_PAIR)
                 .help(translate!("cp-help-link"))
                 .action(ArgAction::SetTrue),
         )
@@ -645,7 +650,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::SYMBOLIC_LINK)
                 .short('s')
                 .long(options::SYMBOLIC_LINK)
-                .overrides_with_all(MODE_ARGS)
+                .overrides_with_all(MODE_ARGS_WITHOUT_LINK_PAIR)
                 .help(translate!("cp-help-symbolic-link"))
                 .action(ArgAction::SetTrue),
         )
@@ -821,6 +826,16 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
     let options = Options::from_matches(&matches)?;
+
+    // GNU rejects the combination outright; letting the last flag win silently
+    // creates a hard link where the caller asked for a symbolic one, or the
+    // reverse.
+    if matches.get_flag(options::LINK) && matches.get_flag(options::SYMBOLIC_LINK) {
+        return Err(UUsageError::new(
+            EXIT_ERR,
+            translate!("cp-error-cannot-make-both-links"),
+        ));
+    }
 
     if options.overwrite == OverwriteMode::NoClobber && options.backup != BackupMode::None {
         return Err(UUsageError::new(
@@ -2057,7 +2072,7 @@ pub(crate) fn copy_attributes(
             )
         })?;
         if let Some(context) = context {
-            context.set_for_path(dest, false, false).map_err(|e| {
+            context.set_for_path(dest, false).map_err(|e| {
                 // Keep the errno: the ENOTSUP of a mount with a fixed context is
                 // what -a and --preserve=all have to stay quiet about.
                 let source = match e {
@@ -2256,13 +2271,14 @@ fn verify_relative_symlink_in_cwd(source: &Path, dest: &Path, options: &Options)
 }
 
 /// Back up, remove, or leave intact the destination file, depending on the options.
+/// Returns the path of the backup, if one was made.
 fn handle_existing_dest(
     source: &Path,
     dest: &Path,
     options: &Options,
     source_in_command_line: bool,
     copied_files: &HashMap<FileInformation, PathBuf>,
-) -> CopyResult<()> {
+) -> CopyResult<Option<PathBuf>> {
     // Disallow copying a file to itself, unless `--force` and
     // `--backup` are both specified.
     if is_forbidden_to_copy_to_same_file(source, dest, options, source_in_command_line) {
@@ -2285,13 +2301,13 @@ fn handle_existing_dest(
 
     let mut is_dest_removed = false;
     let backup_path = backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
-    if let Some(backup_path) = backup_path {
+    if let Some(backup_path) = &backup_path {
         if backup_would_destroy_source(source, dest, &options.backup_suffix, options.backup, true) {
             return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote())
             .into());
         }
         is_dest_removed = dest.is_symlink();
-        backup_dest(dest, &backup_path, is_dest_removed)?;
+        backup_dest(dest, backup_path, is_dest_removed)?;
     }
     if !is_dest_removed {
         delete_dest_if_needed_and_allowed(
@@ -2303,7 +2319,7 @@ fn handle_existing_dest(
         )?;
     }
 
-    Ok(())
+    Ok(backup_path)
 }
 
 /// Checks if:
@@ -2518,16 +2534,17 @@ pub(crate) fn print_verbose_output(
     progress_bar: Option<&ProgressBar>,
     source: &Path,
     dest: &Path,
+    backup: Option<&Path>,
 ) -> CopyResult<()> {
     if let Some(pb) = progress_bar {
         // Suspend (hide) the progress bar so the println won't overlap with the progress bar.
-        pb.suspend(|| print_paths(parents, source, dest))
+        pb.suspend(|| print_paths(parents, source, dest, backup))
     } else {
-        print_paths(parents, source, dest)
+        print_paths(parents, source, dest, backup)
     }
 }
 
-fn print_paths(parents: bool, source: &Path, dest: &Path) -> CopyResult<()> {
+fn print_paths(parents: bool, source: &Path, dest: &Path, backup: Option<&Path>) -> CopyResult<()> {
     use std::io::Write;
 
     // Buffer the output so a failed write (e.g. stdout redirected to a full
@@ -2546,7 +2563,16 @@ fn print_paths(parents: bool, source: &Path, dest: &Path) -> CopyResult<()> {
         }
     }
 
-    writeln!(out, "{}", context_for(source, dest)).map_err(write_err)?;
+    write!(out, "{}", context_for(source, dest)).map_err(write_err)?;
+    if let Some(backup) = backup {
+        write!(
+            out,
+            " {}",
+            translate!("cp-verbose-backup", "backup" => backup.quote())
+        )
+        .map_err(write_err)?;
+    }
+    writeln!(out).map_err(write_err)?;
     out.flush().map_err(write_err)?;
     Ok(())
 }
@@ -2838,7 +2864,7 @@ fn copy_file(
             )
             && options.backup == BackupMode::None
         {
-            fs::remove_file(dest)?;
+            delete_path(dest, options)?;
         }
     }
 
@@ -2851,9 +2877,10 @@ fn copy_file(
         )
         && paths_are_distinct_entries(source, dest)
     {
-        fs::remove_file(dest)?;
+        delete_path(dest, options)?;
     }
 
+    let mut backup_path = None;
     if initial_dest_metadata.is_some()
         && (!options.attributes_only
             || matches!(
@@ -2879,7 +2906,8 @@ fn copy_file(
                 }
             }
         }
-        handle_existing_dest(source, dest, options, source_in_command_line, copied_files)?;
+        backup_path =
+            handle_existing_dest(source, dest, options, source_in_command_line, copied_files)?;
         if are_hardlinks_to_same_file(source, dest) {
             if options.copy_mode == CopyMode::Copy {
                 return Ok(());
@@ -2935,7 +2963,13 @@ fn copy_file(
             fs::hard_link(new_source, dest)?;
 
             if options.verbose {
-                print_verbose_output(options.parents, progress_bar, source, dest)?;
+                print_verbose_output(
+                    options.parents,
+                    progress_bar,
+                    source,
+                    dest,
+                    backup_path.as_deref(),
+                )?;
             }
 
             return Ok(());
@@ -2984,7 +3018,13 @@ fn copy_file(
     )?;
 
     if options.verbose && performed_action != PerformedAction::Skipped {
-        print_verbose_output(options.parents, progress_bar, source, dest)?;
+        print_verbose_output(
+            options.parents,
+            progress_bar,
+            source,
+            dest,
+            backup_path.as_deref(),
+        )?;
     }
 
     // TODO: implement something similar to gnu's lchown

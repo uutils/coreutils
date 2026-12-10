@@ -39,7 +39,6 @@ mod mods; // core cross-platform modules
 pub use uucore_procs::*;
 
 // * cross-platform modules
-#[cfg(all(feature = "fs", any(unix, windows, target_os = "wasi")))]
 pub use crate::mods::io;
 pub use crate::mods::{clap_localization, display, error, line_ending, locale, os, panic, posix};
 
@@ -211,6 +210,9 @@ macro_rules! bin_inner {
             let code = $util::uumain(uucore::args_os());
             $post
 
+            // WASI's proc_exit traps on exit statuses outside [0, 126); remap first.
+            #[cfg(target_os = "wasi")]
+            let code = uucore::error::wasi_safe_exit_code(code);
             std::process::exit(code);
         }
     };
@@ -432,31 +434,6 @@ pub fn args_os_filtered() -> impl Iterator<Item = OsString> {
 pub fn read_yes() -> bool {
     let mut s = String::new();
     std::io::stdin().read_line(&mut s).is_ok() && matches!(s.chars().next(), Some('y' | 'Y'))
-}
-
-/// Return `io::stdout()`, or, if stdout was closed at startup (Rust then
-/// reopens it as `/dev/null`), a line-buffered writer that fails with EBADF.
-/// Flush it at the end, or the error of a partial last line is lost.
-pub fn stdout_writer() -> Box<dyn std::io::Write> {
-    #[cfg(all(has_signals, unix))]
-    if signals::stdout_was_closed() {
-        /// A writer that fails like a closed file descriptor.
-        struct ClosedStdout;
-
-        impl std::io::Write for ClosedStdout {
-            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-                Err(Errno::EBADF.into())
-            }
-
-            // With no output, a closed stdout is not an error.
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        return Box::new(std::io::LineWriter::new(ClosedStdout));
-    }
-    Box::new(std::io::stdout())
 }
 
 #[derive(Debug, thiserror::Error)]

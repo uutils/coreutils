@@ -285,7 +285,7 @@ fn copy_direntry(
         if !dest.exists() {
             build_dir(dest, false, options, Some(&entry.source_absolute))?;
             if options.verbose {
-                print_verbose_output(false, progress_bar, &entry.source_relative, dest)?;
+                print_verbose_output(false, progress_bar, &entry.source_relative, dest, None)?;
             }
             return Ok(true);
         }
