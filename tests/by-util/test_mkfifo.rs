@@ -44,6 +44,16 @@ fn test_create_one_fifo_with_invalid_mode() {
 }
 
 #[test]
+fn test_create_one_fifo_with_bare_octal_clause_in_mode_list() {
+    new_ucmd!()
+        .arg("abcd")
+        .arg("-m")
+        .arg("1,2")
+        .fails()
+        .stderr_contains("invalid mode");
+}
+
+#[test]
 fn test_create_one_fifo_with_non_file_permission_mode() {
     new_ucmd!()
         .arg("abcd")

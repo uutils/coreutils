@@ -343,6 +343,24 @@ fn test_install_mode_failing() {
 }
 
 #[test]
+fn test_install_bare_octal_clause_in_mode_list_failing() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let dir = "target_dir";
+    let file = "source_file";
+
+    at.touch(file);
+    at.mkdir(dir);
+    ucmd.arg(file)
+        .arg(dir)
+        .arg("--mode=1,2")
+        .fails_with_code(1)
+        .stderr_contains("Invalid mode string");
+
+    let dest_file = &format!("{dir}/{file}");
+    assert!(!at.file_exists(dest_file));
+}
+
+#[test]
 fn test_install_mode_directories() {
     let (at, mut ucmd) = at_and_ucmd!();
     let component = "component";
