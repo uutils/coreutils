@@ -279,6 +279,29 @@ fn test_mkdir_whitespace_in_mode_is_rejected() {
     }
 }
 
+#[test]
+#[cfg(not(windows))]
+fn test_mkdir_bare_octal_clause_in_mode_list_is_rejected() {
+    let scene = TestScenario::new(util_name!());
+    for mode in ["1,2", "644,u+x", "755,-4"] {
+        scene
+            .ucmd()
+            .args(&["-m", mode, "d"])
+            .fails_with_code(1)
+            .stderr_contains("invalid mode");
+        assert!(!scene.fixtures.dir_exists("d"));
+    }
+
+    // A clause that carries an operator stays numeric inside a list: GNU
+    // accepts `mkdir -m -4,-2` and applies both clauses in turn.
+    let scene = TestScenario::new(util_name!());
+    scene.ucmd().args(&["-m", "-4,-2", "d"]).succeeds();
+    assert_eq!(
+        scene.fixtures.metadata("d").permissions().mode() & 0o777,
+        0o771
+    );
+}
+
 #[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(not(windows))]
