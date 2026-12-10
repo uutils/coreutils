@@ -5409,6 +5409,34 @@ fn test_ls_long_self_referential_dir_lists_contents() {
 }
 
 #[test]
+fn test_ls_context_follows_inode_and_blocks() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("entry", "abc");
+
+    let numbers = scene.ucmd().args(&["-1is", "entry"]).succeeds();
+    let prefix = numbers.stdout_str().strip_suffix("entry\n").unwrap();
+    let context = scene.ucmd().args(&["-1Z", "entry"]).succeeds();
+    scene
+        .ucmd()
+        .args(&["-1isZ", "entry"])
+        .succeeds()
+        .stdout_only(format!("{prefix}{}", context.stdout_str()));
+}
+
+#[test]
+fn test_ls_context_follows_author() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("entry");
+
+    let context = scene.ucmd().args(&["-1Z", "entry"]).succeeds();
+    let label = context.stdout_str().strip_suffix(" entry\n").unwrap();
+    let listing = scene.ucmd().args(&["-nZ", "--author", "entry"]).succeeds();
+    let fields: Vec<_> = listing.stdout_str().split_whitespace().collect();
+    assert_eq!(fields[4], fields[2]); // The numeric author matches the owner.
+    assert_eq!(fields[5], label);
+}
+
+#[test]
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 fn test_ls_context1() {
     if !uucore::selinux::is_selinux_enabled() {

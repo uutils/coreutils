@@ -764,14 +764,6 @@ fn display_item_name(
         dired_name.offset = style_manager.last_style_prefix_len();
     }
 
-    if config.format != Format::Long
-        && let Some(info) = more_info
-    {
-        let old_name = name;
-        name = info.into();
-        name.push(&old_name);
-    }
-
     let is_long_symlink = config.format == Format::Long
         && path.file_type().is_some_and(FileType::is_symlink)
         && !path.must_dereference;
@@ -909,6 +901,14 @@ fn display_item_name(
         name.push(old_name);
     }
 
+    if config.format != Format::Long
+        && let Some(info) = more_info
+    {
+        let old_name = name;
+        name = info.into();
+        name.push(&old_name);
+    }
+
     DisplayItemName {
         displayed: name,
         dired_name,
@@ -1015,13 +1015,6 @@ fn display_item_long(
             );
         }
 
-        if config.context {
-            state.display_buf.push(b' ');
-            state
-                .display_buf
-                .extend_pad_right(item.security_context(config), padding.context);
-        }
-
         // Author is only different from owner on GNU/Hurd, so we reuse
         // the owner, since GNU/Hurd is not currently supported by Rust.
         if config.long.author {
@@ -1030,6 +1023,13 @@ fn display_item_long(
                 display_uname(md, config, &mut state.uid_cache),
                 padding.uname,
             );
+        }
+
+        if config.context {
+            state.display_buf.push(b' ');
+            state
+                .display_buf
+                .extend_pad_right(item.security_context(config), padding.context);
         }
 
         match display_len_or_rdev(md, config) {
@@ -1159,18 +1159,18 @@ fn display_item_long(
             state.display_buf.extend_pad_right("?", padding.group);
         }
 
-        if config.context {
-            state.display_buf.push(b' ');
-            state
-                .display_buf
-                .extend_pad_right(item.security_context(config), padding.context);
-        }
-
         // Author is only different from owner on GNU/Hurd, so we reuse
         // the owner, since GNU/Hurd is not currently supported by Rust.
         if config.long.author {
             state.display_buf.push(b' ');
             state.display_buf.extend_pad_right("?", padding.uname);
+        }
+
+        if config.context {
+            state.display_buf.push(b' ');
+            state
+                .display_buf
+                .extend_pad_right(item.security_context(config), padding.context);
         }
 
         let displayed_item = display_item_name(
