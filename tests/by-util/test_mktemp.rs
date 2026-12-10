@@ -1333,27 +1333,33 @@ fn test_non_utf8_tmpdir_directory_creation() {
     ucmd.arg("-d").arg("-p").arg(at.plus(dir_name)).succeeds();
 }
 
-#[uutests::wasi_ignore(HostPathsNotVisible)]
-#[test]
-#[cfg(unix)]
-fn test_mktemp_hidden_file_single_dot() {
+fn assert_mktemp_dot_prefix(prefix: &str, use_tmpdir_flag: bool) {
     let scene = TestScenario::new(util_name!());
     let dir = tempdir().unwrap();
-    let template_name = ".XXXXXX";
-    let template = dir.path().join(template_name);
-
-    let result = scene.ucmd().arg(template.to_str().unwrap()).succeeds();
+    let template_name = format!("{prefix}XXXXXX");
+    let result = if use_tmpdir_flag {
+        scene
+            .ucmd()
+            .arg("-p")
+            .arg(dir.path())
+            .arg(&template_name)
+            .succeeds()
+    } else {
+        let template = dir.path().join(&template_name);
+        scene.ucmd().arg(template).succeeds()
+    };
 
     let path = result.stdout_str().trim();
-    let filename = std::path::Path::new(path)
+    let output = std::path::Path::new(path);
+    let filename = output
         .file_name()
-        .unwrap()
+        .expect("output path should have a file name")
         .to_str()
-        .unwrap();
+        .expect("output filename should be UTF-8");
 
     assert!(
-        filename.starts_with('.'),
-        "expected hidden file, got {path}"
+        filename.starts_with(prefix),
+        "expected filename to start with {prefix:?}, got {filename:?}"
     );
     assert_eq!(
         filename.len(),
@@ -1361,6 +1367,36 @@ fn test_mktemp_hidden_file_single_dot() {
         "expected filename of length {}, got {filename}",
         template_name.len()
     );
+    assert_eq!(
+        output.parent().expect("output path should have a parent"),
+        dir.path(),
+        "expected file to be created in the requested directory"
+    );
+    assert!(output.exists(), "expected mktemp to create {path}");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_mktemp_hidden_file_single_dot() {
+    assert_mktemp_dot_prefix(".", false);
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_mktemp_hidden_file_single_dot_with_tmpdir_flag() {
+    assert_mktemp_dot_prefix(".", true);
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_mktemp_dotdot_prefix() {
+    assert_mktemp_dot_prefix("..", false);
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_mktemp_dotdot_prefix_with_tmpdir_flag() {
+    assert_mktemp_dot_prefix("..", true);
 }
 
 // When the name cannot be printed the caller never learns it, so the file must
