@@ -103,6 +103,11 @@ else
 endif
 
 PROGS := $(shell cargo tree --depth 1 --features $(FEATURE_EXTRACT_UTILS) --format "{lib}" --prefix none | sed -n 's/^uu_//p')
+ifneq ($(strip $(PROG_PREFIX)),)
+  ifneq ($(filter $(addprefix $(PROG_PREFIX),$(PROGS)),$(PROGS) coreutils),)
+    $(error PROG_PREFIX="$(PROG_PREFIX)" produces different utility name)
+  endif
+endif
 
 ifeq ($(SELINUX_ENABLED),1)
 	PROGS += $(SELINUX_PROGS)
