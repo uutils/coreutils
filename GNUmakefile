@@ -27,8 +27,15 @@ endif
 CARGO  ?= cargo
 CARGOFLAGS ?=
 
-#prefix prepended to all binaries and library dir
+# prefix prepended to all binaries and library dir
 PROG_PREFIX ?=
+ifneq ($(filter - --,$(PROG_PREFIX)),)
+$(error PROG_PREFIX="$(PROG_PREFIX)" looks like an arg.)
+endif
+RISKY_PREFIXES := b2 ck md5 mk s b2 print read rm sha1 sha224 sha256 sha384 sha512 t uti un v
+ifneq ($(filter $(addprefix %,$(RISKY_PREFIXES)),$(PROG_PREFIX)),)
+$(error PROG_PREFIX="$(PROG_PREFIX)" produces different utility name.)
+endif
 
 # Install directories
 PREFIX ?= /usr/local
