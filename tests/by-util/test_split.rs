@@ -1307,6 +1307,33 @@ fn test_split_lines_with_small_io_blksize() {
     assert!(!at.plus("xad").exists());
 }
 
+/// Chunks end in the middle of a read, at its end, or several reads later,
+/// and a line longer than a chunk leaves the next one empty.
+#[rstest]
+#[case::one_byte("1")]
+#[case::shorter_than_a_line("3")]
+#[case::longer_than_a_line("7")]
+#[case::whole_input("1024")]
+fn test_split_number_by_lines_with_io_blksize(#[case] io_blksize: &str) {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.write("in", "1\n22\n3\na long line\n4\n5\n66");
+    ts.ucmd()
+        .args(&["-n", "l/5", "---io-blksize", io_blksize, "in"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("xaa"), "1\n22\n");
+    assert_eq!(at.read("xab"), "3\na long line\n");
+    assert_eq!(at.read("xac"), "");
+    assert_eq!(at.read("xad"), "4\n");
+    assert_eq!(at.read("xae"), "5\n66");
+
+    ts.ucmd()
+        .args(&["-n", "l/2/5", "---io-blksize", io_blksize, "in"])
+        .succeeds()
+        .stdout_only("3\na long line\n");
+}
+
 #[test]
 fn test_split_default_with_io_blksize() {
     let (at, mut ucmd) = at_and_ucmd!();

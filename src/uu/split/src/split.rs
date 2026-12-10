@@ -1156,7 +1156,13 @@ fn n_chunks_by_line(
     kth_chunk: Option<u64>,
     io_blksize: usize,
 ) -> UResult<()> {
-    // todo: GNU is not buffered. So BufReader might wrong.
+    // Each write is at most as long as the buffer, so use a larger one than the
+    // default unless a size was requested.
+    let io_blksize = if settings.io_blksize.is_some() {
+        io_blksize
+    } else {
+        128 * 1024
+    };
     let mut reader = BufReader::with_capacity(io_blksize, reader);
     // Get the size of the input in bytes and compute the number
     // of bytes per chunk.
@@ -1174,7 +1180,7 @@ fn n_chunks_by_line(
         Some(file) => Box::new(BufReader::with_capacity(io_blksize, file)),
         None => Box::new(initial_buf.chain(reader)),
     };
-    let reader = reader.take(num_bytes);
+    let mut reader = reader.take(num_bytes);
 
     // If input file is empty and we would not have determined the Kth chunk
     // in the Kth chunk of N chunk mode, then terminate immediately.
@@ -1214,15 +1220,28 @@ fn n_chunks_by_line(
     let mut num_bytes_should_be_written = chunk_size_base + (chunk_size_reminder > 0) as u64;
     let mut num_bytes_written = 0;
 
-    for line_result in reader.split(sep) {
-        let mut line = line_result?;
-        // add separator back in at the end of the line,
-        // since `reader.split(sep)` removes it,
-        // except if the last line did not end with separator character
-        if (num_bytes_written + line.len() as u64) < num_bytes {
-            line.push(sep);
-        }
-        let bytes = line.as_slice();
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(buf) => buf,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+
+        // The current chunk ends with the first line that reaches
+        // `num_bytes_should_be_written`, so there is no need to look for
+        // separators before that. The last chunk takes everything left.
+        let chunk_end = if chunk_number < num_chunks {
+            let skip = num_bytes_should_be_written.saturating_sub(num_bytes_written + 1);
+            let skip = usize::try_from(skip).unwrap_or(usize::MAX);
+            buf.get(skip..)
+                .and_then(|rest| memchr::memchr(sep, rest))
+                .map(|pos| skip + pos + 1)
+        } else {
+            None
+        };
+        // Write all the lines of `buf` that belong to the chunk with a single call.
+        let bytes = &buf[..chunk_end.unwrap_or(buf.len())];
 
         if let Some(kth) = kth_chunk {
             if chunk_number == kth {
@@ -1234,13 +1253,18 @@ fn n_chunks_by_line(
             custom_write_all(bytes, writer, settings)?;
         }
 
-        // Advance to the next chunk if the current one is filled.
+        let num_bytes_read = bytes.len();
+        reader.consume(num_bytes_read);
+        num_bytes_written += num_bytes_read as u64;
+        if chunk_end.is_none() {
+            continue;
+        }
+
+        // Advance to the next chunk, since the current one is filled.
         // There could be a situation when a long line, which started in current chunk,
         // would overlap the next chunk (or even several next chunks),
         // and since we cannot break lines for this split strategy, we could end up with
         // empty files in place(s) of skipped chunk(s)
-        let num_line_bytes = bytes.len() as u64;
-        num_bytes_written += num_line_bytes;
         let first_chunk_number = chunk_number;
         // Cap at the last chunk to avoid an infinite loop when trailing chunks are
         // zero-sized, and keep excess input from indexing past out_files.
