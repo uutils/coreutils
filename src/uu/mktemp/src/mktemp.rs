@@ -250,31 +250,36 @@ impl Params {
             return Err(MkTempError::InvalidTemplate(template.clone()).into());
         }
 
-        // Split the raw prefix before Path normalization can erase "." or "..".
+        // Inspect the raw final component before Path normalization erases "." or "..".
         let (directory, prefix) = {
             let prefix_bytes = prefix_from_template.as_encoded_bytes();
-            if prefix_path
-                .as_os_str()
-                .as_encoded_bytes()
-                .ends_with(&[MAIN_SEPARATOR as u8])
-            {
+            let path_bytes = prefix_path.as_os_str().as_encoded_bytes();
+            if path_bytes.ends_with(&[MAIN_SEPARATOR as u8]) || path_bytes.ends_with(b"/") {
                 (prefix_path, OsString::new())
             } else {
                 let separator = prefix_bytes
                     .iter()
                     .rposition(|&byte| byte == b'/' || byte == MAIN_SEPARATOR as u8);
-                let (directory_prefix, file_prefix) = match separator {
-                    Some(index) => (&prefix_bytes[..=index], &prefix_bytes[index + 1..]),
-                    None => (&[][..], prefix_bytes),
+                let file_prefix = match separator {
+                    Some(index) => &prefix_bytes[index + 1..],
+                    None => prefix_bytes,
                 };
-                let directory_prefix = os_str_from_bytes(directory_prefix)?;
-                let directory = if directory_prefix.is_empty() {
-                    prefix_from_option
+
+                if file_prefix == b"." || file_prefix == b".." {
+                    let directory = prefix_path.parent().map(Path::to_path_buf).unwrap_or_default();
+                    let prefix = OsString::from(if file_prefix == b"." { "." } else { ".." });
+                    (directory, prefix)
                 } else {
-                    Path::new(&prefix_from_option).join(directory_prefix)
-                };
-                let prefix = os_str_from_bytes(file_prefix)?.to_os_string();
-                (directory, prefix)
+                    let directory = match prefix_path.parent() {
+                        None => PathBuf::new(),
+                        Some(d) => d.to_path_buf(),
+                    };
+                    let prefix = match prefix_path.file_name() {
+                        None => OsString::new(),
+                        Some(f) => f.to_os_string(),
+                    };
+                    (directory, prefix)
+                }
             }
         };
 
