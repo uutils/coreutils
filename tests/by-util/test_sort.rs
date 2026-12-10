@@ -1342,6 +1342,35 @@ fn test_incompatible_options() {
 }
 
 #[test]
+fn test_key_syntax_error_precedes_inherited_ordering_conflict() {
+    new_ucmd!()
+        .args(&["-hg", "-k1", "-k0"])
+        .fails_with_code(2)
+        .stderr_only("sort: field number is zero: invalid field specification '0'\n");
+}
+
+#[rstest]
+#[case::modern(&["-k2,2"])]
+#[case::legacy(&["+1", "-2"])]
+#[case::one_key_inherits(&["-k1,1n", "-k2,2"])]
+fn test_inherited_ordering_conflict(#[case] keys: &[&str]) {
+    new_ucmd!()
+        .arg("-hg")
+        .args(keys)
+        .fails_with_code(2)
+        .stderr_only("sort: options '-gh' are incompatible\n");
+}
+
+#[test]
+fn test_all_keys_override_conflicting_global_modes() {
+    new_ucmd!()
+        .args(&["-hg", "-k1,1n", "-k2,2r"])
+        .pipe_in("10 a\n2 b\n2 c\n")
+        .succeeds()
+        .stdout_only("2 c\n2 b\n10 a\n");
+}
+
+#[test]
 fn test_keys_with_options() {
     let input = "aa 3 cc\ndd 1 ff\ngg 2 cc\n";
     for param in [
