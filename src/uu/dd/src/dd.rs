@@ -617,8 +617,7 @@ enum Dest {
 impl Dest {
     fn fsync(&mut self) -> io::Result<()> {
         match self {
-            Self::Stdout(stdout) => stdout.flush(),
-            Self::File(f, _) => {
+            Self::Stdout(f) | Self::File(f, _) => {
                 f.flush()?;
                 f.sync_all()
             }
@@ -634,8 +633,7 @@ impl Dest {
 
     fn fdatasync(&mut self) -> io::Result<()> {
         match self {
-            Self::Stdout(stdout) => stdout.flush(),
-            Self::File(f, _) => {
+            Self::Stdout(f) | Self::File(f, _) => {
                 f.flush()?;
                 f.sync_data()
             }
