@@ -1297,20 +1297,16 @@ fn create_hyperlink(name: &OsStr, path: &PathData) -> OsString {
     ret
 }
 
-fn is_hidden(
-    #[cfg_attr(not(windows), allow(unused_variables))] file_path: &DirEntry,
-    #[cfg_attr(windows, allow(unused_variables))] file_name: &OsStr,
-) -> bool {
-    #[cfg(windows)]
-    {
-        let metadata = file_path.metadata().unwrap();
-        let attr = metadata.file_attributes();
-        (attr & 0x2) > 0
-    }
-    #[cfg(not(windows))]
-    {
-        file_name.as_encoded_bytes().starts_with(b".")
-    }
+#[cfg(windows)]
+fn is_hidden(entry: &DirEntry, _file_name: &OsStr) -> bool {
+    let metadata = entry.metadata().unwrap();
+    let attr = metadata.file_attributes();
+    (attr & 0x2) > 0
+}
+
+#[cfg(not(windows))]
+fn is_hidden(_entry: &DirEntry, file_name: &OsStr) -> bool {
+    file_name.as_encoded_bytes().starts_with(b".")
 }
 
 fn update_dired_for_item(
