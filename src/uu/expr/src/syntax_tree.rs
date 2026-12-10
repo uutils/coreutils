@@ -264,6 +264,82 @@ fn check_posix_regex_errors(pattern: &str) -> ExprResult<()> {
     }
 }
 
+/// Remove the ranges of a bracket expression whose end sorts before its start.
+///
+/// POSIX leaves such a range undefined and GNU expr accepts it as an empty
+/// set of characters, while fancy-regex rejects it. `bracket` is the whole
+/// expression, from `[` to the closing `]`. Classes, collating symbols and
+/// equivalence classes are left alone.
+fn drop_reversed_ranges(bracket: &str) -> String {
+    let chars: Vec<char> = bracket.chars().collect();
+    let last = chars.len() - 1;
+    let mut i = 1;
+    let negated = chars.get(1) == Some(&'^');
+    if negated {
+        i += 1;
+    }
+    let mut out = String::from(if negated { "[^" } else { "[" });
+    let mut kept = 0;
+    let mut dropped = false;
+    // A `]` right after the opening is a literal member.
+    let mut first = true;
+    while i < last {
+        if chars[i] == '[' && matches!(chars.get(i + 1), Some(':' | '.' | '=')) {
+            let kind = chars[i + 1];
+            // Copy `[:name:]`, `[.x.]` or `[=x=]` as a whole.
+            let mut j = i + 2;
+            while j + 1 < chars.len() && !(chars[j] == kind && chars[j + 1] == ']') {
+                j += 1;
+            }
+            if j + 1 < chars.len() {
+                out.extend(&chars[i..j + 2]);
+                kept += 1;
+                i = j + 2;
+                first = false;
+                continue;
+            }
+        }
+        let start = chars[i];
+        let is_range = chars.get(i + 1) == Some(&'-') && i + 2 < last;
+        if is_range && !(first && start == '^') {
+            let end = chars[i + 2];
+            if end < start {
+                dropped = true;
+            } else {
+                out.extend(&chars[i..i + 3]);
+                kept += 1;
+            }
+            i += 3;
+        } else {
+            out.push(start);
+            kept += 1;
+            i += 1;
+        }
+        first = false;
+    }
+    if !dropped {
+        return bracket.to_string();
+    }
+    if kept == 0 {
+        // Nothing is left: never matches, or always matches when negated.
+        return if negated { "(?s:.)" } else { "[^\\s\\S]" }.to_string();
+    }
+    out.push(']');
+    out
+}
+
+/// Whether the text inside a bracket expression ends within an unclosed
+/// `[:class:]`, `[.symbol.]` or `[=equivalence=]`, where `]` is not a closer.
+fn class_is_open(inner: &str) -> bool {
+    ["[:", "[.", "[="].iter().any(|open| {
+        let kind = &open[1..];
+        match inner.rfind(open) {
+            Some(pos) => !inner[pos + 2..].contains(&format!("{kind}]")),
+            None => false,
+        }
+    })
+}
+
 /// Transpile the input pattern from BRE syntax to ERE for fancy-regex
 fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
     let mut re_string = String::with_capacity(pattern_str.len() + 8);
@@ -283,10 +359,13 @@ fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
         if in_bracket {
             let is_first = re_string.len() == bracket_start_idx + 1
                 || (re_string.ends_with("[^") && re_string.len() == bracket_start_idx + 2);
-            if curr == ']' && !curr_is_escaped && !is_first {
-                in_bracket = false;
-            }
+            let in_class = class_is_open(&re_string[bracket_start_idx + 1..]);
             re_string.push(curr);
+            if curr == ']' && !curr_is_escaped && !is_first && !in_class {
+                in_bracket = false;
+                let bracket = re_string.split_off(bracket_start_idx);
+                re_string.push_str(&drop_reversed_ranges(&bracket));
+            }
         } else {
             match curr {
                 '[' if !curr_is_escaped => {
