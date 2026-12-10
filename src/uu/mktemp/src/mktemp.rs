@@ -261,7 +261,6 @@ impl Params {
         let directory_prefix = os_str_from_bytes(directory_bytes)?;
         let directory = Path::new(&prefix_from_option).join(directory_prefix);
         let prefix = os_str_from_bytes(file_prefix_bytes)?;
-        let (directory, prefix) = (directory, prefix);
 
         // Combine the suffix from the template with the suffix given as an option.
         //
