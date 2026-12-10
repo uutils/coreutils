@@ -2210,6 +2210,36 @@ fn test_iflag_directory_fails_when_file_is_piped_via_std_in() {
 
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_oflag_directory_fails_when_file_is_passed_via_std_out() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let file = at.make_file("output");
+    ucmd.args(&["oflag=directory", "count=0"])
+        .set_stdout(Stdio::from(file))
+        .fails()
+        .stderr_only("dd: setting flags for 'standard output': Not a directory\n");
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_oflag_directory_passes_when_dir_is_redirected() {
+    new_ucmd!()
+        .args(&["oflag=directory", "count=0"])
+        .set_stdout(Stdio::from(File::open(".").unwrap()))
+        .succeeds();
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_oflag_directory_fails_when_std_out_is_a_pipe() {
+    new_ucmd!()
+        .args(&["oflag=directory", "count=0"])
+        .set_stdout(Stdio::piped())
+        .fails()
+        .stderr_only("dd: setting flags for 'standard output': Not a directory\n");
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn test_nocache_on_a_pipe_is_silent() {
     // "" ends the copy on the first read, "abc" goes through the per-block
     // path; neither may diagnose the failed cache drop on a pipe

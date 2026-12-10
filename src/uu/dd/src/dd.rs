@@ -1631,6 +1631,19 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         Some(ref infile) => Input::new_file(Path::new(&infile), &settings)?,
         None => Input::new_stdin(&settings)?,
     };
+    #[cfg(unix)]
+    if settings.outfile.is_none()
+        && settings.oflags.directory
+        && !OwnedFileDescriptorOrHandle::from(io::stdout())?
+            .into_file()
+            .metadata()?
+            .is_dir()
+    {
+        return Err(USimpleError::new(
+            1,
+            translate!("dd-error-not-directory", "file" => "standard output"),
+        ));
+    }
     let o = match settings.outfile {
         #[cfg(unix)]
         // `conv=excl` must fail on an existing FIFO, which the exclusive create
