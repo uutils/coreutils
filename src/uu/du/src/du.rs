@@ -24,7 +24,7 @@ use std::thread;
 use std::time::SystemTime;
 use uucore::diagnostics::OptionValue;
 use uucore::display::{Quotable, print_verbatim};
-use uucore::error::{FromIo, UError, UResult, USimpleError, set_exit_code};
+use uucore::error::{FromIo, UError, UIoError, UResult, USimpleError, set_exit_code};
 use uucore::fs::SYMLINK_FOLLOW_LIMIT;
 use uucore::fsext::{MetadataTimeField, metadata_get_time};
 use uucore::i18n::decimal::locale_grouping_separator;
@@ -840,24 +840,26 @@ enum DuError {
 
     #[error("{}", translate!("du-error-invalid-glob", "error" => _0))]
     InvalidGlob(PatternError),
+
+    #[error("{0}")]
+    ExcludeFromRead(Box<UIoError>),
 }
 
 impl UError for DuError {
     fn usage(&self) -> bool {
         // GNU points at --help for a bad --max-depth argument.
-        matches!(self, Self::InvalidMaxDepthArg(_))
+        matches!(self, Self::InvalidMaxDepthArg(_) | Self::ExcludeFromRead(_))
     }
 }
 
 /// Read a file and return each line in a vector of String
-fn file_as_vec(filename: impl AsRef<Path>) -> UResult<Vec<String>> {
+fn file_as_vec(filename: impl AsRef<Path>) -> io::Result<Vec<String>> {
     let buf: Box<dyn BufRead> = if filename.as_ref() == Path::new("-") {
         Box::new(io::stdin().lock())
     } else {
         Box::new(BufReader::new(File::open(filename)?))
     };
-    let lines = buf.lines().collect::<Result<Vec<String>, _>>()?;
-    Ok(lines)
+    buf.lines().collect()
 }
 
 /// Given the `--exclude-from` and/or `--exclude` arguments, returns the globset lists
@@ -866,8 +868,12 @@ fn build_exclude_patterns(matches: &ArgMatches) -> UResult<Vec<Pattern>> {
     let exclude_from_iterator = matches
         .get_many::<String>(options::EXCLUDE_FROM)
         .unwrap_or_default()
-        .map(file_as_vec)
-        .collect::<UResult<Vec<Vec<String>>>>()?
+        .map(|f| {
+            file_as_vec(f).map_err(|e| {
+                DuError::ExcludeFromRead(e.map_err_context(|| f.maybe_quote().to_string()))
+            })
+        })
+        .collect::<Result<Vec<Vec<String>>, _>>()?
         .into_iter()
         .flatten();
 
@@ -1177,13 +1183,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     )?;
 
     let files = if let Some(file_from) = matches.get_one::<OsString>(options::FILES0_FROM) {
-        if file_from == "-" && matches.get_one::<OsString>(options::FILE).is_some() {
+        if let Some(file) = matches.get_one::<OsString>(options::FILE) {
             return Err(
                 io::Error::other(translate!("du-error-extra-operand-with-files0-from",
-                    "file" => matches
-                        .get_one::<OsString>(options::FILE)
-                        .unwrap()
-                        .quote()
+                    "file" => file.quote()
                 ))
                 .into(),
             );

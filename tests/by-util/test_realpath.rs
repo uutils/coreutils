@@ -375,6 +375,33 @@ fn test_relative_existing_require_directories_2() {
         .stdout_is("..\n");
 }
 
+#[rstest]
+#[case::quiet("-q")]
+#[case::strip("-s")]
+#[case::zero("-z")]
+#[case::logical("-L")]
+#[case::physical("-P")]
+#[case::canonicalize("-E")]
+#[case::canonicalize_existing("-e")]
+#[case::canonicalize_missing("-m")]
+fn test_repeated_flag(#[case] flag: &str) {
+    new_ucmd!().args(&[flag, flag, "."]).succeeds();
+}
+
+#[rstest]
+#[case::relative_to(&["--relative-to=dir1", "--relative-to=dir2"])]
+#[case::relative_base(&["--relative-to=dir2", "--relative-base=dir2", "--relative-base=."])]
+fn test_repeated_relative_option_keeps_last(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir1");
+    at.mkdir("dir2");
+    at.touch("dir1/f");
+    ucmd.args(args)
+        .arg("dir1/f")
+        .succeeds()
+        .stdout_is(path_concat!("..", "dir1", "f") + "\n");
+}
+
 #[test]
 fn test_relative_base_not_prefix_of_relative_to() {
     let result = new_ucmd!()

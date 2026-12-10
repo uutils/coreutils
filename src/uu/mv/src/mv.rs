@@ -594,8 +594,9 @@ fn assert_not_same_file(
         }
         return Err(MvError::SameFile(source.quote().to_string(), target_display()).into());
     } else if (same_file || canonicalized_target.starts_with(canonicalized_source))
-        // don't error if we're moving a symlink of a directory into itself
-        && !source.is_symlink()
+        // don't error if we're moving a symlink of a directory into itself;
+        // a trailing slash makes lstat follow the link, so drop it first
+        && !source.components().as_path().is_symlink()
     {
         return Err(
             MvError::SelfTargetSubdirectory(source.quote().to_string(), target_display()).into(),
@@ -867,6 +868,9 @@ fn should_replace(from: &Path, to: &Path, opts: &Options) -> io::Result<bool> {
         if (!from_is_dir || (!opts.exchange && to_metadata.is_dir()))
             && from_metadata.modified()? <= to_metadata.modified()?
         {
+            if opts.debug {
+                println!("{}", translate!("mv-debug-skipped", "target" => to.quote()));
+            }
             return Ok(false);
         }
     }

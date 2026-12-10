@@ -348,6 +348,15 @@ fn test_version_sort_unstable() {
 }
 
 #[test]
+fn test_version_sort_unique_keeps_different_endings() {
+    new_ucmd!()
+        .args(&["-V", "-u"])
+        .pipe_in("tool-1.00.txt\ntool-1.0.exe\n")
+        .succeeds()
+        .stdout_is("tool-1.0.exe\ntool-1.00.txt\n");
+}
+
+#[test]
 fn test_version_sort_stable() {
     new_ucmd!()
         .arg("--stable")
@@ -1333,6 +1342,35 @@ fn test_incompatible_options() {
 }
 
 #[test]
+fn test_key_syntax_error_precedes_inherited_ordering_conflict() {
+    new_ucmd!()
+        .args(&["-hg", "-k1", "-k0"])
+        .fails_with_code(2)
+        .stderr_only("sort: field number is zero: invalid field specification '0'\n");
+}
+
+#[rstest]
+#[case::modern(&["-k2,2"])]
+#[case::legacy(&["+1", "-2"])]
+#[case::one_key_inherits(&["-k1,1n", "-k2,2"])]
+fn test_inherited_ordering_conflict(#[case] keys: &[&str]) {
+    new_ucmd!()
+        .arg("-hg")
+        .args(keys)
+        .fails_with_code(2)
+        .stderr_only("sort: options '-gh' are incompatible\n");
+}
+
+#[test]
+fn test_all_keys_override_conflicting_global_modes() {
+    new_ucmd!()
+        .args(&["-hg", "-k1,1n", "-k2,2r"])
+        .pipe_in("10 a\n2 b\n2 c\n")
+        .succeeds()
+        .stdout_only("2 c\n2 b\n10 a\n");
+}
+
+#[test]
 fn test_keys_with_options() {
     let input = "aa 3 cc\ndd 1 ff\ngg 2 cc\n";
     for param in [
@@ -1601,7 +1639,7 @@ fn test_merge_write_error_does_not_panic() {
             .args(&["-m", "a.txt", "b.txt"])
             .set_stdout(dev_full)
             .fails()
-            .code_is(1)
+            .code_is(2)
             .stderr_contains("No space left on device")
             .stderr_does_not_contain("panicked");
     }
@@ -2777,7 +2815,7 @@ fn test_failed_write_is_reported() {
     new_ucmd!()
         .pipe_in("hello")
         .set_stdout(std::fs::File::create("/dev/full").unwrap())
-        .fails()
+        .fails_with_code(2)
         .stderr_is("sort: write failed: 'standard output': No space left on device\n");
 }
 
@@ -3324,7 +3362,10 @@ fn test_clap_localization_help_message() {
 #[test]
 fn test_clap_localization_missing_required_argument() {
     // Test missing required argument
-    let result_en = new_ucmd!().env("LC_ALL", "en_US.UTF-8").arg("-k").fails();
+    let result_en = new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("-k")
+        .fails_with_code(2);
 
     let stderr_en = result_en.stderr_str();
     assert!(stderr_en.contains(" a value is required for '--key <key>' but none was supplied"));

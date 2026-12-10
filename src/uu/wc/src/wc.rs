@@ -50,6 +50,7 @@ struct Settings<'a> {
     show_bytes: bool,
     show_chars: bool,
     count_chars_as_bytes: bool,
+    is_utf8: bool,
     show_lines: bool,
     show_words: bool,
     show_max_line_length: bool,
@@ -65,6 +66,7 @@ impl Default for Settings<'_> {
             show_bytes: true,
             show_chars: false,
             count_chars_as_bytes: false,
+            is_utf8: locale_encoding() == Encoding::Utf8,
             show_lines: true,
             show_words: true,
             show_max_line_length: false,
@@ -87,12 +89,14 @@ impl<'a> Settings<'a> {
             .unwrap_or_default();
 
         let show_chars = matches.get_flag(options::CHAR);
+        let show_words = matches.get_flag(options::WORDS);
         let settings = Self {
             show_bytes: matches.get_flag(options::BYTES),
             show_chars,
             count_chars_as_bytes: show_chars && locale_encoding() == Encoding::SingleByte,
+            is_utf8: show_words && locale_encoding() == Encoding::Utf8,
             show_lines: matches.get_flag(options::LINES),
-            show_words: matches.get_flag(options::WORDS),
+            show_words,
             show_max_line_length: matches.get_flag(options::MAX_LINE_LENGTH),
             debug: matches.get_flag(options::DEBUG),
             files0_from,
@@ -545,6 +549,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, false, false, false, true>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_max_line_length
@@ -552,6 +557,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, false, false, true, false>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_max_line_length, show_words
@@ -559,6 +565,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, false, false, true, true>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_lines, show_words
@@ -566,6 +573,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, false, true, false, true>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_lines, show_max_line_length
@@ -573,6 +581,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, false, true, true, false>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_lines, show_max_line_length, show_words
@@ -580,6 +589,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, false, true, true, true>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_chars, show_words
@@ -587,6 +597,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, true, false, false, true>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_chars, show_max_line_length
@@ -594,6 +605,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, true, false, true, false>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_chars, show_max_line_length, show_words
@@ -601,6 +613,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, true, false, true, true>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_chars, show_lines, show_words
@@ -608,6 +621,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, true, true, false, true>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_chars, show_lines, show_max_line_length
@@ -615,6 +629,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, true, true, true, false>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
         // show_chars, show_lines, show_max_line_length, show_words
@@ -622,6 +637,7 @@ fn word_count_from_reader<T: WordCountable>(
             word_count_from_reader_specialized::<_, true, true, true, true>(
                 reader,
                 settings.count_chars_as_bytes,
+                settings.is_utf8,
             )
         }
     }
@@ -638,6 +654,7 @@ fn process_chunk<
     current_len: &mut usize,
     in_word: &mut bool,
     is_posixly_correct: bool,
+    is_utf8: bool,
     count_chars_as_bytes: bool,
 ) {
     for ch in text.chars() {
@@ -645,7 +662,7 @@ fn process_chunk<
             let is_space = if is_posixly_correct {
                 matches!(ch, '\t'..='\r' | ' ')
             } else {
-                ch.is_whitespace()
+                ch.is_whitespace() || (is_utf8 && ch == '\u{2060}')
             };
 
             if is_space {
@@ -717,6 +734,7 @@ fn word_count_from_reader_specialized<
 >(
     reader: T,
     count_chars_as_bytes: bool,
+    is_utf8: bool,
 ) -> (WordCount, Option<io::Error>) {
     let mut total = WordCount::default();
     let mut reader = BufReadDecoder::new(reader.buffered());
@@ -732,6 +750,7 @@ fn word_count_from_reader_specialized<
                     &mut current_len,
                     &mut in_word,
                     is_posixly_correct,
+                    is_utf8,
                     count_chars_as_bytes,
                 );
             }
