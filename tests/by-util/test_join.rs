@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) autoformat nocheck FILENUM
+// spell-checker:ignore (words) autoformat nocheck FILENUM svcabc
 
 use rstest::rstest;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
@@ -922,6 +922,24 @@ fn test_locale_collation() {
         .stdout_contains("ab:d 1 x");
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
+#[cfg(unix)]
+#[test]
+fn test_locale_collation_does_not_pair_punctuation_variants() {
+    // The collator gives no weight to `-`, but the keys differ.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.write("accounts", "admin:1\n");
+    at.write("requests", "ad-min:2\n");
+
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["-t:", "accounts", "requests"])
+        .succeeds()
+        .no_stdout();
+}
+
 #[uutests::wasi_ignore(Usize32BitOverflow)]
 #[test]
 fn test_incompatible_fields_reports_exact_field_number() {
@@ -1153,4 +1171,15 @@ fn test_o_separate_fields_only_before_a_file() {
         .args(&["fields_1.txt", "-o", "1.1", "2.2", "fields_2.txt"])
         .succeeds()
         .stdout_only("1 a\n2 b\n3 c\n5 e\n8 h\n");
+}
+
+#[test]
+fn test_empty_value_may_look_like_an_option() {
+    // GNU takes the next argument as the value of -e, even if it is "-a1".
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "1 a\n2 b\n");
+    at.write("b", "2 x\n3 y\n");
+    ucmd.args(&["-e", "-a1", "-a1", "-o", "0,1.2,2.2", "a", "b"])
+        .succeeds()
+        .stdout_only("1 a -a1\n2 b x\n");
 }

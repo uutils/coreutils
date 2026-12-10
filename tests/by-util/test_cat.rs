@@ -1023,3 +1023,48 @@ fn test_closed_stdin() {
         .stdout_is("content\n")
         .stderr_is("cat: -: Bad file descriptor\n");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_fast_copy_reuses_pipe_across_files() {
+    let scene = TestScenario::new(util_name!());
+    let Ok(output) = std::process::Command::new("strace")
+        .args(["-qq", "-o", "trace"])
+        .args(["-e", "trace=?pipe,pipe2,?fcntl,?fcntl64"])
+        .arg(&scene.bin_path)
+        .args(["cat", "/dev/null", "/dev/null"])
+        .current_dir(scene.fixtures.as_string())
+        .output()
+    else {
+        eprintln!("TEST SKIPPED: strace is unavailable");
+        return;
+    };
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let trace = read_to_string(scene.fixtures.plus("trace")).unwrap();
+    let pipes = trace.matches("pipe(").count() + trace.matches("pipe2(").count();
+    assert_eq!(pipes, 1, "{trace}");
+    // One attempt for stdout and one for the cached broker, regardless of operands.
+    assert_eq!(trace.matches("F_SETPIPE_SZ").count(), 2, "{trace}");
+}
+
+#[test]
+#[cfg(unix)]
+#[cfg_attr(wasi_runner, ignore = "WASI: no subprocess spawning")]
+fn test_write_only_stdin() {
+    // `exec 0>/dev/null` makes stdin write-only, so reading "-" fails with
+    // EBADF and cat goes on to print "file". -n reads it line by line.
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("file", "content\n");
+    for (args, stdout) in [("-", "content\n"), ("-n -", "     1\tcontent\n")] {
+        scene
+            .cmd("sh")
+            .args(&["-c", &format!("exec 0>/dev/null; \"$0\" cat {args} file")])
+            .arg(&scene.bin_path)
+            .fails_with_code(1)
+            .stdout_is(stdout)
+            .stderr_is("cat: -: Bad file descriptor\n");
+    }
+}

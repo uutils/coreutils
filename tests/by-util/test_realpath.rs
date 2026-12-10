@@ -12,6 +12,7 @@ use uutests::{at_and_ucmd, util_name};
 
 #[cfg(windows)]
 use regex::Regex;
+use rstest::rstest;
 use std::path::{MAIN_SEPARATOR, Path};
 
 static GIBBERISH: &str = "supercalifragilisticexpialidocious";
@@ -165,6 +166,22 @@ fn test_realpath_logical_mode() {
         .arg("dir1/foo/..")
         .succeeds()
         .stdout_contains("dir1\n");
+}
+
+#[uutests::wasi_ignore(AbsoluteSymlinkTargetsUnfollowable)]
+#[rstest]
+#[case::strip_then_logical(&["-s", "-L"], "foo\n")]
+#[case::no_symlinks_then_logical(&["--no-symlinks", "--logical"], "foo\n")]
+#[case::logical_then_strip(&["-L", "-s"], "bar\n")]
+fn test_realpath_last_of_strip_and_logical_wins(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("foo");
+    at.symlink_file("foo", "bar");
+
+    ucmd.args(args)
+        .arg("bar")
+        .succeeds()
+        .stdout_contains(expected);
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
@@ -356,6 +373,33 @@ fn test_relative_existing_require_directories_2() {
     ucmd.args(&["-e", "--relative-base=.", "--relative-to=dir1", "."])
         .succeeds()
         .stdout_is("..\n");
+}
+
+#[rstest]
+#[case::quiet("-q")]
+#[case::strip("-s")]
+#[case::zero("-z")]
+#[case::logical("-L")]
+#[case::physical("-P")]
+#[case::canonicalize("-E")]
+#[case::canonicalize_existing("-e")]
+#[case::canonicalize_missing("-m")]
+fn test_repeated_flag(#[case] flag: &str) {
+    new_ucmd!().args(&[flag, flag, "."]).succeeds();
+}
+
+#[rstest]
+#[case::relative_to(&["--relative-to=dir1", "--relative-to=dir2"])]
+#[case::relative_base(&["--relative-to=dir2", "--relative-base=dir2", "--relative-base=."])]
+fn test_repeated_relative_option_keeps_last(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir1");
+    at.mkdir("dir2");
+    at.touch("dir1/f");
+    ucmd.args(args)
+        .arg("dir1/f")
+        .succeeds()
+        .stdout_is(path_concat!("..", "dir1", "f") + "\n");
 }
 
 #[test]

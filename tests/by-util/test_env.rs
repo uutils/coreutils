@@ -2075,8 +2075,6 @@ fn test_simulation_of_terminal_for_stdin_only() {
         .arg("is_a_tty.sh")
         .terminal_sim_stdio(TerminalSimulation {
             stdin: true,
-            stdout: false,
-            stderr: false,
             ..Default::default()
         })
         .succeeds();
@@ -2100,9 +2098,7 @@ fn test_simulation_of_terminal_for_stdout_only() {
         .arg("sh")
         .arg("is_a_tty.sh")
         .terminal_sim_stdio(TerminalSimulation {
-            stdin: false,
             stdout: true,
-            stderr: false,
             ..Default::default()
         })
         .succeeds();
@@ -2126,8 +2122,6 @@ fn test_simulation_of_terminal_for_stderr_only() {
         .arg("sh")
         .arg("is_a_tty.sh")
         .terminal_sim_stdio(TerminalSimulation {
-            stdin: false,
-            stdout: false,
             stderr: true,
             ..Default::default()
         })

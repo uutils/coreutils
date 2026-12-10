@@ -499,6 +499,18 @@ fn test_extreme_exponent_does_not_overflow() {
             .fails_with_code(1)
             .stderr_contains("Numerical result out of range")
             .stdout_is(zero);
+
+        // Same for hexadecimal floats whose binary exponent fits in an i64.
+        new_ucmd!()
+            .args(&[spec, "0x1p9223372036854775807"])
+            .fails_with_code(1)
+            .stderr_contains("Numerical result out of range")
+            .stdout_contains("inf");
+        new_ucmd!()
+            .args(&[spec, "0x1p-9223372036854775808"])
+            .fails_with_code(1)
+            .stderr_contains("Numerical result out of range")
+            .stdout_is(zero);
     }
 }
 
@@ -1475,7 +1487,6 @@ fn test_zero_precision_above_formatter_limit() {
 }
 
 #[test]
-#[ignore = "the ignored characters must be quoted in the warning"]
 fn test_ignored_chars_warning_is_quoted() {
     let warning = "character(s) following character constant have been ignored";
     new_ucmd!()

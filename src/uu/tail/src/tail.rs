@@ -27,7 +27,7 @@ use args::{FilterMode, Settings, Signum, parse_args};
 use chunks::ReverseChunks;
 use follow::Observer;
 use memchr::{memchr_iter, memrchr_iter};
-use paths::{FileExtTail, HeaderPrinter, Input, InputKind};
+use paths::{FileExtTail, HeaderPrinter, Input, InputKind, stdout_writer};
 use read::ReadAvailable;
 use std::cmp::Ordering;
 use std::fs::File;
@@ -67,15 +67,6 @@ fn uu_tail(settings: &Settings) -> UResult<()> {
     let mut observer = Observer::from(settings);
 
     observer.start(settings)?;
-
-    // Print debug info about the follow implementation being used
-    if settings.debug && settings.follow.is_some() {
-        if observer.use_polling {
-            show_error!("{}", translate!("tail-debug-using-polling-mode"));
-        } else {
-            show_error!("{}", translate!("tail-debug-using-notification-mode"));
-        }
-    }
 
     // Do an initial tail print of each path's content.
     // Add `path` and `reader` to `files` map if `--follow` is selected.
@@ -140,93 +131,119 @@ fn tail_file(
         return Ok(());
     }
 
-    if path.is_dir() {
-        set_exit_code(1);
+    // Stdin is read through a duplicate of fd 0 rather than reopened by
+    // path, so the read moves the offset that the caller shares.
+    #[cfg(unix)]
+    let open_result = if input.is_stdin() {
+        use std::os::fd::AsFd;
+        stdin().as_fd().try_clone_to_owned().map(File::from)
+    } else {
+        open_file(path, settings.use_nonblocking())
+    };
+    #[cfg(not(unix))]
+    let open_result = open_file(path, settings.use_nonblocking());
 
-        header_printer.print_input(input)?;
-        let err_msg = translate!("tail-is-a-directory");
-
-        show_error!(
-            "{}",
-            translate_text!("tail-error-reading-file", "file" => input.display_name, "error" => err_msg)
-        );
-        if settings.follow.is_some() {
-            let msg = if settings.retry {
-                ""
-            } else {
-                &translate!("tail-giving-up-on-this-name")
-            };
-            show_error!(
-                "{}",
-                translate_text!("tail-error-cannot-follow-file-type", "file" => input.display_name, "msg" => msg)
+    let mut file = match open_result {
+        Ok(file) => file,
+        // Windows normally denies opening a directory as a file.
+        #[cfg(windows)]
+        Err(e) if e.kind() == ErrorKind::PermissionDenied && path.is_dir() => {
+            header_printer.print_input(input)?;
+            return report_directory(
+                settings,
+                input,
+                path,
+                observer,
+                translate!("tail-is-a-directory"),
             );
         }
-        if !observer.follow_name_retry() {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            observer.add_bad_path(path, input.display_name.as_str(), false)?;
+            show!(e.map_err_context(|| {
+                translate_text!("tail-error-cannot-open-for-reading", "file" => input.display_name)
+            }));
             return Ok(());
         }
-        observer.add_bad_path(path, input.display_name.as_str(), false)?;
-    } else {
-        // Stdin is read through a duplicate of fd 0 rather than reopened by
-        // path, so the read moves the offset that the caller shares.
-        #[cfg(unix)]
-        let open_result = if input.is_stdin() {
-            use std::os::fd::AsFd;
-            stdin().as_fd().try_clone_to_owned().map(File::from)
-        } else {
-            open_file(path, settings.use_nonblocking())
-        };
-        #[cfg(not(unix))]
-        let open_result = open_file(path, settings.use_nonblocking());
-
-        match open_result {
-            Ok(mut file) => {
-                let st = file.metadata()?;
-                let blksize_limit = uucore::fs::sane_blksize::sane_blksize_from_metadata(&st);
-                // When our output goes to this very file (`tail f >> f`), it
-                // ends where it ended when we opened it. Reading on to the
-                // moving end of file would copy our own output back, forever.
-                let end = (st.is_file() && is_stdout(&file)).then_some(st.len());
-                header_printer.print_input(input)?;
-                if !settings.presume_input_pipe
-                    && file.is_seekable(if input.is_stdin() { offset } else { 0 })
-                    && (!st.is_file() || st.len() > blksize_limit)
-                {
-                    bounded_tail(&mut file, settings, end)?;
-                } else {
-                    let remaining = match end {
-                        Some(end) => end.saturating_sub(file.stream_position()?),
-                        None => u64::MAX,
-                    };
-                    // Dropping this reader loses nothing: unbounded_tail reads to EOF or not at all.
-                    unbounded_tail(&mut BufReader::new((&file).take(remaining)), settings)?;
-                }
-                let reader = BufReader::new(file);
-                if input.is_tailable() {
-                    observer.add_path(
-                        path,
-                        input.display_name.as_str(),
-                        Some(Box::new(reader)),
-                        true,
-                    )?;
-                } else {
-                    observer.add_bad_path(path, input.display_name.as_str(), false)?;
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-                observer.add_bad_path(path, input.display_name.as_str(), false)?;
-                show!(e.map_err_context(|| {
-                    translate_text!("tail-error-cannot-open-for-reading", "file" => input.display_name)
-                }));
-            }
-            Err(e) => {
-                observer.add_bad_path(path, input.display_name.as_str(), false)?;
-                return Err(e.map_err_context(|| {
-                    translate_text!("tail-error-cannot-open-for-reading", "file" => input.display_name)
-                }));
-            }
+        Err(e) => {
+            observer.add_bad_path(path, input.display_name.as_str(), false)?;
+            return Err(e.map_err_context(|| {
+                translate_text!("tail-error-cannot-open-for-reading", "file" => input.display_name)
+            }));
         }
+    };
+    let st = file.metadata()?;
+    // When our output goes to this very file (`tail f >> f`), it
+    // ends where it ended when we opened it. Reading on to the
+    // moving end of file would copy our own output back, forever.
+    let end = (st.is_file() && is_stdout(&file)).then_some(st.len());
+    header_printer.print_input(input)?;
+    if st.is_dir() {
+        // Preserve the read error. Some filesystems can return raw
+        // directory entries, which should never be copied to stdout.
+        let error = match file.read(&mut [0]) {
+            // WASI Preview 1 can return EBADF when reading a directory.
+            #[cfg(all(target_os = "wasi", target_env = "p1"))]
+            Err(e) if e.raw_os_error() == Some(libc::EBADF) => translate!("tail-is-a-directory"),
+            Err(e) if e.kind() != ErrorKind::IsADirectory => uucore::error::strip_errno(&e),
+            _ => translate!("tail-is-a-directory"),
+        };
+        return report_directory(settings, input, path, observer, error);
+    }
+    let blksize_limit = uucore::fs::sane_blksize::sane_blksize_from_metadata(&st);
+    if !settings.presume_input_pipe
+        && file.is_seekable(if input.is_stdin() { offset } else { 0 })
+        && (!st.is_file() || st.len() > blksize_limit)
+    {
+        bounded_tail(&mut file, settings, end)?;
+    } else {
+        let remaining = match end {
+            Some(end) => end.saturating_sub(file.stream_position()?),
+            None => u64::MAX,
+        };
+        // Dropping this reader loses nothing: unbounded_tail reads to EOF or not at all.
+        unbounded_tail(&mut BufReader::new((&file).take(remaining)), settings)?;
+    }
+    let reader = BufReader::new(file);
+    if input.is_tailable() {
+        observer.add_path(
+            path,
+            input.display_name.as_str(),
+            Some(Box::new(reader)),
+            true,
+        )?;
+    } else {
+        observer.add_bad_path(path, input.display_name.as_str(), false)?;
     }
 
+    Ok(())
+}
+
+fn report_directory(
+    settings: &Settings,
+    input: &Input,
+    path: &Path,
+    observer: &mut Observer,
+    error: String,
+) -> UResult<()> {
+    set_exit_code(1);
+    show_error!(
+        "{}",
+        translate_text!("tail-error-reading-file", "file" => input.display_name, "error" => error)
+    );
+    if settings.follow.is_some() {
+        let msg = if settings.retry {
+            ""
+        } else {
+            &translate!("tail-giving-up-on-this-name")
+        };
+        show_error!(
+            "{}",
+            translate_text!("tail-error-cannot-follow-file-type", "file" => input.display_name, "msg" => msg)
+        );
+    }
+    if observer.follow_name_retry() {
+        observer.add_bad_path(path, input.display_name.as_str(), false)?;
+    }
     Ok(())
 }
 
@@ -555,7 +572,7 @@ fn bounded_tail(file: &mut File, settings: &Settings, end: Option<u64>) -> UResu
 }
 
 fn unbounded_tail<T: Read>(reader: &mut BufReader<T>, settings: &Settings) -> UResult<()> {
-    let mut writer = BufWriter::new(stdout().lock());
+    let mut writer = BufWriter::new(stdout_writer());
     let mut reader = ReadAvailable::new(reader);
     match &settings.mode {
         FilterMode::Lines(Signum::Negative(count), sep) => {
@@ -617,16 +634,7 @@ fn unbounded_tail<T: Read>(reader: &mut BufReader<T>, settings: &Settings) -> UR
         }
         _ => {}
     }
-    #[cfg(not(windows))]
     writer.flush()?;
-
-    // SIGPIPE is not available on Windows.
-    #[cfg(windows)]
-    writer.flush().inspect_err(|err| {
-        if err.kind() == ErrorKind::BrokenPipe {
-            std::process::exit(13);
-        }
-    })?;
     Ok(())
 }
 
@@ -639,8 +647,7 @@ fn print_target_section<
     file: &mut R,
     limit: Option<u64>,
 ) -> UResult<()> {
-    let stdout = stdout();
-    let mut stdout = stdout.lock();
+    let mut stdout = stdout_writer();
     if let Some(limit) = limit {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         uucore::pipes::send_n_bytes(file, &mut stdout, limit)?;

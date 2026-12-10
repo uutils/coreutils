@@ -157,6 +157,29 @@ fn test_with_double_space_option() {
 }
 
 #[test]
+fn test_double_space_keeps_one_line_on_a_short_page() {
+    // A page with room for a single line still prints it, followed by the
+    // blank line of -d.
+    for length in ["1", "3"] {
+        new_ucmd!()
+            .args(&["-d", "-l", length])
+            .pipe_in("a\nb\n")
+            .succeeds()
+            .stdout_only("a\n\nb\n\n");
+    }
+    // Header and trailer leave one line with -l 11 and three with -l 13;
+    // either way each page takes one input line.
+    for length in ["11", "13"] {
+        new_ucmd!()
+            .args(&["-d", "-l", length])
+            .pipe_in("a\nb\n")
+            .succeeds()
+            .stdout_contains("Page 1\n\n\na\n")
+            .stdout_contains("Page 2\n\n\nb\n");
+    }
+}
+
+#[test]
 fn test_with_first_line_number_option() {
     let test_file_path = "test_one_page.log";
     let expected_test_file_path = "test_one_page_first_line.log.expected";
@@ -458,6 +481,22 @@ fn test_with_offset_space_option() {
 }
 
 #[test]
+fn test_offset_indents_header() {
+    // The margin goes on the first blank line and the header line too.
+    let header = format!("   \n\n   STAMP{0}TITLE{0}Page 1\n\n\n", " ".repeat(28));
+    new_ucmd!()
+        .args(&["-h", "TITLE", "-D", "STAMP", "-l", "12", "-o", "3"])
+        .pipe_in("line\n")
+        .succeeds()
+        .stdout_only(format!("{header}   line\n\n\n\n\n\n\n"));
+    new_ucmd!()
+        .args(&["-F", "-h", "TITLE", "-D", "STAMP", "-l", "12", "-o", "3"])
+        .pipe_in("line\n")
+        .succeeds()
+        .stdout_only(format!("{header}   line\n\x0c"));
+}
+
+#[test]
 fn test_offset_too_large() {
     let arg = "2147483648";
     new_ucmd!()
@@ -577,6 +616,14 @@ fn test_offset_large_value_does_not_abort_under_memory_limit() {
         .limit(Resource::AS, AS_LIMIT, AS_LIMIT)
         .set_stdout(Stdio::null())
         .args(&["-t", "-o", "999999999"])
+        .pipe_in("hi\n")
+        .succeeds();
+
+    // With the page header, which is also indented
+    new_ucmd!()
+        .limit(Resource::AS, AS_LIMIT, AS_LIMIT)
+        .set_stdout(Stdio::null())
+        .args(&["-o", "999999999"])
         .pipe_in("hi\n")
         .succeeds();
 }
@@ -926,6 +973,17 @@ fn test_form_feed_newlines() {
 }
 
 #[test]
+fn test_form_feed_and_omit_header() {
+    for args in [&["-t", "-f"], &["-t", "-F"], &["-T", "-F"], &["-T", "-f"]] {
+        new_ucmd!()
+            .args(args)
+            .pipe_in("a\nb\n")
+            .succeeds()
+            .stdout_is("a\nb\n");
+    }
+}
+
+#[test]
 fn test_new_line_followed_by_form_feed() {
     // Here we define the expected output.
     let whitespace = " ".repeat(50);
@@ -1099,10 +1157,9 @@ fn test_merge() {
     // pr. The correct output should be:
     //
     //     "a\t\t\t\t    b\n";
-    //
-    // and the blank lines should actually be empty lines.
     let data = "a                                  \tb\n";
-    let blank_lines_55 = "                                   \t\n".repeat(55);
+    // Like GNU pr, the rest of the page is filled with empty lines.
+    let blank_lines_55 = "\n".repeat(55);
     let footer = "\n".repeat(5);
     let pattern = format!("{header}{data}{blank_lines_55}{footer}");
     let regex = Regex::new(&pattern).unwrap();
@@ -1170,17 +1227,12 @@ fn test_simple_expand_tab() {
 fn test_expand_tab_at_end_of_short_flag_cluster() {
     // `-e` closing a cluster of value-less short flags carries no attached argument, so it has
     // to fall back to the defaults rather than report a missing value.
-    for (arg, expected) in [
-        ("-tre", "oi\n"),
-        ("-tre8", "oi\n"),
-        ("-tfre", "oi\n\x0c"),
-        ("-tfre8", "oi\n\x0c"),
-    ] {
+    for arg in ["-tre", "-tre8", "-tfre", "-tfre8"] {
         new_ucmd!()
             .arg(arg)
             .pipe_in("oi\n")
             .succeeds()
-            .stdout_only(expected);
+            .stdout_only("oi\n");
     }
 }
 
@@ -1463,6 +1515,28 @@ fn test_missing_file_error_message() {
         .fails_with_code(1)
         .stderr_contains("pr: nonexistent_file: ")
         .stderr_does_not_contain("(os error");
+}
+
+#[rstest]
+#[case::first(&["-t", "missing", "a"], "a\n")]
+#[case::between(&["-t", "a", "missing", "b"], "a\nb\n")]
+#[case::suppressed(&["-t", "-r", "missing", "a"], "a\n")]
+#[case::merge_first(&["-t", "-m", "missing", "a"], "a\n")]
+#[case::merge_last(&["-t", "-m", "a", "missing"], "a\n")]
+#[case::merge_between(&["-t", "-m", "-s,", "a", "missing", "b"], "a,b\n")]
+#[case::merge_keeps_width(&["-t", "-m", "missing", "long"], "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n")]
+fn test_missing_file_does_not_stop_the_others(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.write("b", "b\n");
+    at.write("long", &format!("{}\n", "x".repeat(40)));
+    let result = ucmd.args(args).fails_with_code(1);
+    result.stdout_is(expected);
+    if args.contains(&"-r") {
+        result.no_stderr();
+    } else {
+        result.stderr_contains("pr: missing: ");
+    }
 }
 
 #[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]

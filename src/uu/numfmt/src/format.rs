@@ -10,7 +10,7 @@ use std::io::Write as _;
 
 use uucore::display::Quotable;
 use uucore::i18n::decimal::{locale_decimal_separator, locale_grouping_separator};
-use uucore::{show, translate};
+use uucore::{show, translate, translate_text};
 
 use crate::errors::NumfmtError;
 use crate::numeric::ParsedNumber;
@@ -208,7 +208,7 @@ fn detailed_error_message(s: &str, unit: Unit, unit_separator: &str) -> Option<S
                 Some(translate!("numfmt-error-invalid-suffix", "input" => s.quote()))
             }
             Some(v) if RawSuffix::try_from(&v).is_ok() => Some(
-                translate!("numfmt-error-rejecting-suffix", "number" => valid_part, "suffix" => s[valid_part.len()..]),
+                translate_text!("numfmt-error-rejecting-suffix", "number" => valid_part, "suffix" => s[valid_part.len()..]),
             ),
 
             _ => Some(translate!("numfmt-error-invalid-suffix", "input" => s.quote())),
@@ -247,9 +247,9 @@ fn parse_number_part(s: &str, input: &str) -> Result<ParsedNumber> {
     }
 
     let normalized = if dec_sep == "." {
-        s.to_string()
+        std::borrow::Cow::Borrowed(s)
     } else {
-        s.replace(dec_sep, ".")
+        std::borrow::Cow::Owned(s.replace(dec_sep, "."))
     };
 
     normalized
@@ -319,52 +319,16 @@ fn parse_suffix(
     Ok((number, suffix))
 }
 
-fn apply_grouping(s: &str) -> String {
-    let grouping_separator = locale_grouping_separator();
-    if grouping_separator.is_empty() {
-        return s.to_string();
+fn apply_grouping_in_place(buf: &mut String, sep: &str, dec_sep: &str) {
+    if sep.is_empty() {
+        return;
     }
-
-    let (sign, rest) = if let Some(rest) = s.strip_prefix('-') {
-        ("-", rest)
-    } else {
-        ("", s)
-    };
-    let dec_sep = locale_decimal_separator();
-    let (integer, fraction) = rest.split_once(dec_sep).map_or((rest, ""), |(i, f)| (i, f));
-    if integer.len() < 4 {
-        return s.to_string();
+    let start = usize::from(buf.starts_with('-'));
+    let mut pos = buf[start..].find(dec_sep).map_or(buf.len(), |i| start + i);
+    while pos >= start + 4 {
+        pos -= 3;
+        buf.insert_str(pos, sep);
     }
-
-    let sep_len = grouping_separator.len();
-    let num_seps = (integer.len() - 1) / 3;
-    let mut grouped = String::with_capacity(
-        sign.len()
-            + integer.len()
-            + num_seps * sep_len
-            + if fraction.is_empty() {
-                0
-            } else {
-                1 + fraction.len()
-            },
-    );
-    grouped.push_str(sign);
-
-    let first_group = integer.len() % 3;
-    let first_group = if first_group == 0 { 3 } else { first_group };
-    grouped.push_str(&integer[..first_group]);
-    for chunk in integer.as_bytes()[first_group..].chunks(3) {
-        grouped.push_str(grouping_separator);
-        // SAFETY: integer is known to be valid UTF-8 ASCII digits
-        grouped.push_str(std::str::from_utf8(chunk).unwrap());
-    }
-
-    if !fraction.is_empty() {
-        grouped.push_str(dec_sep);
-        grouped.push_str(fraction);
-    }
-
-    grouped
 }
 
 fn split_next_field(s: &str) -> (&str, &str, &str) {
@@ -409,6 +373,18 @@ fn split_mergeable_suffix<'a>(s: &'a str, options: &NumfmtOptions) -> Option<(&'
 struct WhitespaceSplitter<'a, 'b> {
     s: Option<&'a str>,
     options: &'b NumfmtOptions,
+    /// The number of the field returned by the next call.
+    field: usize,
+}
+
+impl<'a, 'b> WhitespaceSplitter<'a, 'b> {
+    fn new(s: &'a str, options: &'b NumfmtOptions) -> Self {
+        Self {
+            s: Some(s),
+            options,
+            field: 1,
+        }
+    }
 }
 
 impl<'a> Iterator for WhitespaceSplitter<'a, '_> {
@@ -417,13 +393,19 @@ impl<'a> Iterator for WhitespaceSplitter<'a, '_> {
     fn next(&mut self) -> Option<Self::Item> {
         let haystack = self.s?;
         let (prefix, field, rest) = split_next_field(haystack);
+        let field_number = self.field;
+        self.field += 1;
 
         if field.is_empty() {
             self.s = None;
             return Some((prefix, field));
         }
 
-        if let Some((suffix_prefix, suffix_field)) = split_mergeable_suffix(rest, self.options) {
+        // Only a field that gets converted can take the next one as its unit;
+        // otherwise a word like "R" would shift the numbering of later fields.
+        if uucore::ranges::contain(&self.options.fields, field_number)
+            && let Some((suffix_prefix, suffix_field)) = split_mergeable_suffix(rest, self.options)
+        {
             let merged_len = prefix.len() + field.len() + suffix_prefix.len() + suffix_field.len();
             let merged_field = &haystack[prefix.len()..merged_len];
             self.s = Some(&haystack[merged_len..]).filter(|rest| !rest.is_empty());
@@ -448,21 +430,27 @@ fn parse_implicit_precision(s: &str) -> usize {
     }
 }
 
-fn remove_suffix(i: f64, s: Option<Suffix>, u: Unit) -> Result<f64> {
+/// Scale `i` by its suffix `s`. `input` is the text `i` was read from, which an
+/// error message echoes as given rather than the parsed and scaled value.
+fn remove_suffix(i: f64, s: Option<Suffix>, u: Unit, input: &str) -> Result<f64> {
     let Some((raw_suffix, with_i)) = s else {
         return Ok(i);
     };
     let idx = raw_suffix.index() + 1;
+    // The suffix letter and its optional 'i' are ASCII, so this splits on a
+    // character boundary.
+    let input = input.trim_end();
+    let (number, suffix) = input.split_at(input.len() - 1 - usize::from(with_i));
     match (with_i, u) {
         (false, Unit::Auto | Unit::Si) => Ok(i * si_bases_f64()[idx]),
         (false, Unit::Iec(false)) | (true, Unit::Auto | Unit::Iec(true)) => {
             Ok(i * iec_bases_f64()[idx])
         }
         (false, Unit::Iec(true)) => Err(
-            translate!("numfmt-error-missing-i-suffix", "number" => i, "suffix" => format!("{raw_suffix:?}")),
+            translate_text!("numfmt-error-missing-i-suffix", "number" => number, "suffix" => suffix),
         ),
         (_, Unit::None) => Err(
-            translate!("numfmt-error-rejecting-suffix", "number" => i, "suffix" => format!("{raw_suffix:?}{}", if with_i { "i" } else { "" })),
+            translate_text!("numfmt-error-rejecting-suffix", "number" => number, "suffix" => suffix),
         ),
         _ => Err(translate!("numfmt-error-suffix-unsupported-for-unit")),
     }
@@ -503,7 +491,7 @@ fn transform_from(
 
     // Keep the fraction: the --round method and the output precision decide
     // how it is rounded, as for a number without a suffix.
-    remove_suffix(i, suffix, opts.from)
+    remove_suffix(i, suffix, opts.from, s)
         .map(|n| ParsedNumber::Float(if n == -0.0 { 0.0 } else { n }))
 }
 
@@ -612,7 +600,11 @@ fn consider_suffix(
 
     // check if rounding pushed us into the next base
     if v.abs() >= bases[1] {
-        Ok((v / bases[1], Some((suffixes[i], with_i))))
+        // Rounding past the largest suffix leaves no suffix to promote to.
+        let Some(&suffix) = suffixes.get(i) else {
+            return Err(translate!("numfmt-error-number-too-big"));
+        };
+        Ok((v / bases[1], Some((suffix, with_i))))
     } else {
         Ok((v, Some((suffixes[i - 1], with_i))))
     }
@@ -631,11 +623,19 @@ fn is_too_large_to_format(scaled: i128, precision: usize) -> bool {
         .is_none_or(|v| v >= MAX_FORMATTED)
 }
 
+/// Reusable buffers for formatting one field at a time.
+#[derive(Default)]
+pub struct FormatScratch {
+    buf: String,
+    pad_buf: String,
+}
+
 fn try_format_exact_int_without_suffix_scaling(
     value: ParsedNumber,
     opts: &TransformOptions,
     precision: usize,
-) -> Option<Result<String>> {
+    out: &mut String,
+) -> Option<Result<()>> {
     if opts.to != Unit::None {
         return None;
     }
@@ -653,15 +653,12 @@ fn try_format_exact_int_without_suffix_scaling(
         return Some(Err(too_large_to_print(scaled as f64, precision)));
     }
 
-    Some(Ok(if precision == 0 {
-        scaled.to_string()
-    } else {
-        format!(
-            "{scaled}{}{}",
-            locale_decimal_separator(),
-            "0".repeat(precision)
-        )
-    }))
+    let _ = write!(out, "{scaled}");
+    if precision > 0 {
+        out.push_str(locale_decimal_separator());
+        out.extend(std::iter::repeat_n('0', precision));
+    }
+    Some(Ok(()))
 }
 
 /// GNU names the precision only when there is one.
@@ -700,13 +697,14 @@ fn format_gnu_general(v: f64) -> String {
     format!("{mantissa}e{sign}{:02}", exp.abs())
 }
 
-/// Format `value` with `precision` decimals, exactly as `{:.precision$}` would.
+/// Append `value` with `precision` decimals to `out`, as `{:.precision$}` would,
+/// replacing `.` with `dec_sep`.
 ///
 /// Most of what numfmt prints is a whole number — `348M`, `1024` — and the
 /// general float formatter reaches for a big-integer expansion of the value to
 /// get its last digit right. When the value is an integer the answer needs no
 /// expansion, so take the short way and let the rest fall through.
-fn format_float(value: f64, precision: usize) -> String {
+fn write_float_localized(out: &mut String, value: f64, precision: usize, dec_sep: &str) {
     // Past 2^53 an f64 no longer holds every integer, and the two routes would
     // not agree on what to print.
     const EXACT_INTEGERS_UP_TO: f64 = 9_007_199_254_740_992.0;
@@ -716,12 +714,21 @@ fn format_float(value: f64, precision: usize) -> String {
         // negative value that rounds to zero, which `{:.0}` keeps.
         let rounded = value.round_ties_even();
         if rounded == 0.0 && value.is_sign_negative() {
-            return "-0".to_string();
+            out.push_str("-0");
+        } else {
+            let _ = write!(out, "{}", rounded as i64);
         }
-        return (rounded as i64).to_string();
+        return;
     }
 
-    format!("{value:.precision$}")
+    let start = out.len();
+    let _ = write!(out, "{value:.precision$}");
+    if dec_sep != "."
+        && let Some(dot) = out[start..].find('.')
+    {
+        let idx = start + dot;
+        out.replace_range(idx..=idx, dec_sep);
+    }
 }
 
 fn transform_to(
@@ -731,8 +738,10 @@ fn transform_to(
     precision: usize,
     unit_separator: &str,
     is_precision_specified: bool,
-) -> Result<String> {
-    if let Some(result) = try_format_exact_int_without_suffix_scaling(s, opts, precision) {
+    out: &mut String,
+) -> Result<()> {
+    out.clear();
+    if let Some(result) = try_format_exact_int_without_suffix_scaling(s, opts, precision, out) {
         return result;
     }
 
@@ -746,68 +755,54 @@ fn transform_to(
         return Err(too_large_to_print(i2, precision));
     }
     let (i2, s) = consider_suffix(i2, opts.to, round_method, precision, is_precision_specified)?;
-    let dec_sep = locale_decimal_separator();
-    let localize = |s: String| -> String {
-        if dec_sep == "." {
-            s
-        } else {
-            s.replacen('.', dec_sep, 1)
-        }
-    };
-    Ok(match s {
+    let (value, digits) = match s {
         None if opts.to == Unit::None && precision <= u16::MAX.into() => {
             let rounded = round_with_precision(i2, round_method, precision);
             // rounding a small negative number leaves -0.0, which would print as "-0"
-            let rounded = if rounded == 0.0 { 0.0 } else { rounded };
-            localize(format_float(rounded, precision))
+            (if rounded == 0.0 { 0.0 } else { rounded }, precision)
         }
         None if is_precision_specified && precision <= u16::MAX.into() => {
-            let i2 = round_with_precision(i2, round_method, 0);
-            localize(format_float(i2, precision))
+            (round_with_precision(i2, round_method, 0), precision)
         }
-        None => localize(format_float(i2, 0)),
-        Some(s) if precision > 0 && precision <= u16::MAX.into() => localize(format!(
-            "{i2:.precision$}{unit_separator}{}",
-            DisplayableSuffix(s, opts.to),
-        )),
-        Some(s) if is_precision_specified => format!(
-            "{}{unit_separator}{}",
-            format_float(i2, 0),
-            DisplayableSuffix(s, opts.to)
-        ),
-        Some(s) if i2.abs() < 10.0 => {
-            // single digit before the decimal, like 1.5K
-            localize(format!(
-                "{i2:.1}{unit_separator}{}",
-                DisplayableSuffix(s, opts.to)
-            ))
-        }
-        Some(s) => format!(
-            "{}{unit_separator}{}",
-            format_float(i2, 0),
-            DisplayableSuffix(s, opts.to)
-        ),
-    })
+        Some(_) if precision > 0 && precision <= u16::MAX.into() => (i2, precision),
+        // single digit before the decimal, like 1.5K
+        Some(_) if !is_precision_specified && i2.abs() < 10.0 => (i2, 1),
+        _ => (i2, 0),
+    };
+    write_float_localized(out, value, digits, locale_decimal_separator());
+    if let Some(s) = s {
+        out.push_str(unit_separator);
+        let _ = write!(out, "{}", DisplayableSuffix(s, opts.to));
+    }
+    Ok(())
 }
 
 /// Pad `s` to at least `width` characters using `fill`.
 /// Right-aligns when `right_align` is true, left-aligns otherwise.
 /// Unlike `format!("{:>width$}")`, this handles widths larger than 65535.
-fn pad_string(s: &str, width: usize, fill: char, right_align: bool) -> String {
-    let len = s.chars().count();
-    if len >= width {
-        return s.to_string();
-    }
-    let pad = width - len;
-    let mut result = String::with_capacity(width);
-    if right_align {
-        result.extend(std::iter::repeat_n(fill, pad));
-        result.push_str(s);
+fn pad_string(s: &str, width: usize, fill: char, right_align: bool, out: &mut String) {
+    let len = if s.is_ascii() {
+        s.len()
     } else {
-        result.push_str(s);
-        result.extend(std::iter::repeat_n(fill, pad));
+        s.chars().count()
+    };
+    let pad = width.saturating_sub(len);
+    out.reserve(s.len() + pad * fill.len_utf8());
+    if right_align {
+        out.extend(std::iter::repeat_n(fill, pad));
     }
-    result
+    out.push_str(s);
+    if !right_align {
+        out.extend(std::iter::repeat_n(fill, pad));
+    }
+}
+
+fn pad_in_place(buf: &mut String, pad_buf: &mut String, padding: isize) {
+    if padding != 0 {
+        pad_buf.clear();
+        pad_string(buf, padding.unsigned_abs(), ' ', padding > 0, pad_buf);
+        std::mem::swap(buf, pad_buf);
+    }
 }
 
 /// Split a scaled value into its numeric part and the unit suffix that trails
@@ -826,7 +821,9 @@ fn format_string(
     source: &str,
     options: &NumfmtOptions,
     implicit_padding: Option<isize>,
-) -> Result<String> {
+    scratch: &mut FormatScratch,
+) -> Result<()> {
+    let FormatScratch { buf, pad_buf } = scratch;
     // strip the (optional) suffix before applying any transformation
     let source_without_suffix = match &options.suffix {
         Some(suffix) => source.strip_suffix(suffix).unwrap_or(source),
@@ -847,34 +844,31 @@ fn format_string(
         0
     };
 
-    let number = transform_to(
+    transform_to(
         transform_from(source_without_suffix, &options.transform, options)?,
         &options.transform,
         options.round,
         precision,
         &options.unit_separator,
         is_precision_specified,
+        buf,
     )?;
 
     // bring back the suffix before applying padding
-    let grouped_number = if options.grouping {
-        apply_grouping(&number)
-    } else {
-        number
-    };
+    if options.grouping {
+        apply_grouping_in_place(buf, locale_grouping_separator(), locale_decimal_separator());
+    }
 
-    let number_with_suffix = match &options.suffix {
-        Some(suffix) => format!("{grouped_number}{suffix}"),
-        None => grouped_number,
-    };
+    if let Some(suffix) = &options.suffix {
+        buf.push_str(suffix);
+    }
 
     let padding = options
         .format
         .padding
         .unwrap_or_else(|| implicit_padding.unwrap_or(options.padding));
 
-    let padded_number = match padding {
-        0 => number_with_suffix,
+    match padding {
         p if p > 0 && options.format.zero_padding => {
             // GNU zero-pads the number itself: "Optional zero (%010f) width
             // will zero pad the number". A unit suffix from --to and the
@@ -882,40 +876,32 @@ fn format_string(
             // which applies to the whole output.
             // The --suffix text is user-supplied and may itself contain
             // digits, so peel it off before locating the number.
-            let (scaled, user_suffix) = match &options.suffix {
-                Some(suffix) => number_with_suffix
-                    .strip_suffix(suffix.as_str())
-                    .map_or((number_with_suffix.as_str(), ""), |rest| {
-                        (rest, suffix.as_str())
-                    }),
-                None => (number_with_suffix.as_str(), ""),
-            };
-            let (number, unit) = split_number_and_units(scaled);
-            let trailing = format!("{unit}{user_suffix}");
-            let zero_padded = if let Some(unsigned) = number.strip_prefix(['-', '+']) {
-                let sign = &number[..1];
-                format!(
-                    "{sign}{}{trailing}",
-                    pad_string(unsigned, (p as usize).saturating_sub(1), '0', true)
-                )
-            } else {
-                format!("{}{trailing}", pad_string(number, p as usize, '0', true))
-            };
+            let suffix_len = options.suffix.as_deref().unwrap_or("").len();
+            let (number, _) = split_number_and_units(&buf[..buf.len() - suffix_len]);
+            let (sign, digits) = number.split_at(usize::from(number.starts_with(['-', '+'])));
+            pad_buf.clear();
+            pad_buf.push_str(sign);
+            pad_string(
+                digits,
+                (p as usize).saturating_sub(sign.len()),
+                '0',
+                true,
+                pad_buf,
+            );
+            pad_buf.push_str(&buf[number.len()..]);
+            std::mem::swap(buf, pad_buf);
 
-            match implicit_padding.unwrap_or(options.padding) {
-                0 => zero_padded,
-                p if p > 0 => pad_string(&zero_padded, p as usize, ' ', true),
-                p => pad_string(&zero_padded, p.unsigned_abs(), ' ', false),
-            }
+            pad_in_place(buf, pad_buf, implicit_padding.unwrap_or(options.padding));
         }
-        p if p > 0 => pad_string(&number_with_suffix, p as usize, ' ', true),
-        p => pad_string(&number_with_suffix, p.unsigned_abs(), ' ', false),
-    };
+        p => pad_in_place(buf, pad_buf, p),
+    }
 
-    Ok(format!(
-        "{}{padded_number}{}",
-        options.format.prefix, options.format.suffix
-    ))
+    if !options.format.prefix.is_empty() {
+        buf.insert_str(0, &options.format.prefix);
+    }
+    buf.push_str(&options.format.suffix);
+
+    Ok(())
 }
 
 /// Encodes a byte slice as a string, representing non-UTF-8 bytes and non-printable ASCII
@@ -980,6 +966,7 @@ pub fn write_formatted_with_delimiter<W: std::io::Write + ?Sized>(
     input: &[u8],
     options: &NumfmtOptions,
     eol: Option<u8>,
+    scratch: &mut FormatScratch,
 ) -> std::result::Result<bool, WriteError> {
     let delimiter = options.delimiter.as_deref().unwrap();
     let mut saw_invalid = false;
@@ -996,9 +983,11 @@ pub fn write_formatted_with_delimiter<W: std::io::Write + ?Sized>(
             // Field must be valid UTF-8 for numeric conversion
             let formatted = std::str::from_utf8(field)
                 .map_err(|_| translate!("numfmt-error-invalid-number", "input" => escape_line(field).quote()))
-                .and_then(|field_str| format_string(field_str.trim_start(), options, None));
+                .and_then(|field_str| {
+                    format_string(field_str.trim_start(), options, None, scratch)
+                });
             match formatted {
-                Ok(formatted) => writer.write_all(formatted.as_bytes())?,
+                Ok(()) => writer.write_all(scratch.buf.as_bytes())?,
                 Err(message) => {
                     report_invalid_field(options, message)?;
                     saw_invalid = true;
@@ -1035,12 +1024,10 @@ pub fn write_formatted_with_whitespace<W: std::io::Write + ?Sized>(
     s: &str,
     options: &NumfmtOptions,
     eol: Option<u8>,
+    scratch: &mut FormatScratch,
 ) -> std::result::Result<bool, WriteError> {
     let mut saw_invalid = false;
-    for (n, (prefix, field)) in (1..).zip(WhitespaceSplitter {
-        s: Some(s),
-        options,
-    }) {
+    for (n, (prefix, field)) in (1..).zip(WhitespaceSplitter::new(s, options)) {
         let field_selected = uucore::ranges::contain(&options.fields, n);
 
         if field_selected {
@@ -1059,8 +1046,8 @@ pub fn write_formatted_with_whitespace<W: std::io::Write + ?Sized>(
                 None
             };
 
-            match format_string(field, options, implicit_padding) {
-                Ok(formatted) => writer.write_all(formatted.as_bytes())?,
+            match format_string(field, options, implicit_padding, scratch) {
+                Ok(()) => writer.write_all(scratch.buf.as_bytes())?,
                 Err(message) => {
                     // An invalid field is written as it is, like an unselected one.
                     report_invalid_field(options, message)?;
@@ -1096,10 +1083,7 @@ pub fn write_unconverted_with_whitespace<W: std::io::Write + ?Sized>(
     s: &str,
     options: &NumfmtOptions,
 ) -> std::io::Result<()> {
-    for (n, (prefix, field)) in (1..).zip(WhitespaceSplitter {
-        s: Some(s),
-        options,
-    }) {
+    for (n, (prefix, field)) in (1..).zip(WhitespaceSplitter::new(s, options)) {
         let prefix = if n > 1 {
             write_separator(writer, prefix)?
         } else {
@@ -1141,12 +1125,17 @@ mod tests {
             f64::NEG_INFINITY,
             f64::NAN,
         ] {
+            let mut out = String::new();
             for precision in [0, 1, 2, 6] {
-                assert_eq!(
-                    format_float(value, precision),
-                    format!("{value:.precision$}"),
-                    "value {value}, precision {precision}"
-                );
+                for dec_sep in [".", ","] {
+                    out.clear();
+                    write_float_localized(&mut out, value, precision, dec_sep);
+                    assert_eq!(
+                        out,
+                        format!("{value:.precision$}").replacen('.', dec_sep, 1),
+                        "value {value}, precision {precision}, dec_sep {dec_sep}"
+                    );
+                }
             }
         }
     }
@@ -1275,20 +1264,20 @@ mod tests {
     fn test_remove_suffix_q_r() {
         use crate::units::Unit;
 
-        let result = remove_suffix(1.0, Some((RawSuffix::Q, false)), Unit::Si);
+        let result = remove_suffix(1.0, Some((RawSuffix::Q, false)), Unit::Si, "1Q");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), 1e30);
 
-        let result = remove_suffix(1.0, Some((RawSuffix::R, false)), Unit::Si);
+        let result = remove_suffix(1.0, Some((RawSuffix::R, false)), Unit::Si, "1R");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), 1e27);
 
         let iec = iec_bases_f64();
-        let result = remove_suffix(1.0, Some((RawSuffix::Q, true)), Unit::Iec(true));
+        let result = remove_suffix(1.0, Some((RawSuffix::Q, true)), Unit::Iec(true), "1Qi");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), iec[10]);
 
-        let result = remove_suffix(1.0, Some((RawSuffix::R, true)), Unit::Iec(true));
+        let result = remove_suffix(1.0, Some((RawSuffix::R, true)), Unit::Iec(true), "1Ri");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), iec[9]);
     }
@@ -1460,15 +1449,26 @@ mod tests {
     #[test]
     fn test_apply_grouping_short_numbers() {
         // Numbers with fewer than 4 digits should be unchanged
-        assert_eq!(apply_grouping("0"), "0");
-        assert_eq!(apply_grouping("999"), "999");
-        assert_eq!(apply_grouping("-99"), "-99");
+        for s in ["0", "999", "-99"] {
+            let mut buf = s.to_string();
+            apply_grouping_in_place(
+                &mut buf,
+                locale_grouping_separator(),
+                locale_decimal_separator(),
+            );
+            assert_eq!(buf, s);
+        }
     }
 
     #[test]
     fn test_apply_grouping_with_fraction() {
         // Fraction part should not be grouped
-        let result = apply_grouping("1234.567");
+        let mut result = "1234.567".to_string();
+        apply_grouping_in_place(
+            &mut result,
+            locale_grouping_separator(),
+            locale_decimal_separator(),
+        );
         // Depending on locale, separator may or may not be present
         assert!(result.contains("567"));
         assert!(result.contains('.'));
@@ -1476,35 +1476,71 @@ mod tests {
 
     #[test]
     fn test_apply_grouping_negative() {
-        let result = apply_grouping("-1234");
+        let mut result = "-1234".to_string();
+        apply_grouping_in_place(
+            &mut result,
+            locale_grouping_separator(),
+            locale_decimal_separator(),
+        );
         assert!(result.starts_with('-'));
     }
 
     #[test]
     fn test_apply_grouping_large_numbers() {
         // These tests verify grouping structure; actual separator depends on locale
-        let result = apply_grouping("1000000");
-        // Should have separators inserted (length grows if separator is non-empty)
-        assert!(result.len() >= 7);
+        for (input, min_len) in [("1000000", 7), ("1234567890", 10), ("-9999999999999", 13)] {
+            let mut result = input.to_string();
+            apply_grouping_in_place(
+                &mut result,
+                locale_grouping_separator(),
+                locale_decimal_separator(),
+            );
+            assert!(result.len() >= min_len);
+            if input.starts_with('-') {
+                assert!(result.starts_with('-'));
+            }
+        }
 
-        let result = apply_grouping("1234567890");
-        assert!(result.len() >= 10);
-
-        let result = apply_grouping("-9999999999999");
-        assert!(result.starts_with('-'));
-        assert!(result.len() >= 13);
+        for (input, sep, dec_sep, expected) in [
+            ("999", ",", ".", "999"),
+            ("1000", ",", ".", "1,000"),
+            ("-123", ",", ".", "-123"),
+            ("-1234", ",", ".", "-1,234"),
+            ("1234567.891", ",", ".", "1,234,567.891"),
+            ("1234567", "\u{202f}", ".", "1\u{202f}234\u{202f}567"),
+            ("1234", "", ".", "1234"),
+            ("1234567,891", ".", ",", "1.234.567,891"),
+            ("-1234,5", "\u{202f}", ",", "-1\u{202f}234,5"),
+            ("999,1234", ".", ",", "999,1234"),
+        ] {
+            let mut buf = input.to_string();
+            apply_grouping_in_place(&mut buf, sep, dec_sep);
+            assert_eq!(buf, expected);
+        }
     }
 
     #[test]
     fn test_apply_grouping_tiny_fraction() {
         // Small decimal: integer part < 4 digits, so no grouping
-        assert_eq!(apply_grouping("0.000001"), "0.000001");
-        assert_eq!(apply_grouping("1.23456789"), "1.23456789");
+        for s in ["0.000001", "1.23456789"] {
+            let mut buf = s.to_string();
+            apply_grouping_in_place(
+                &mut buf,
+                locale_grouping_separator(),
+                locale_decimal_separator(),
+            );
+            assert_eq!(buf, s);
+        }
     }
 
     #[test]
     fn test_apply_grouping_exactly_four_digits() {
-        let result = apply_grouping("1000");
+        let mut result = "1000".to_string();
+        apply_grouping_in_place(
+            &mut result,
+            locale_grouping_separator(),
+            locale_decimal_separator(),
+        );
         // Should be grouped (4 digits)
         assert!(result.len() >= 4);
     }

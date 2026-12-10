@@ -40,6 +40,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .map(Path::new)
     {
         if let Err(error) = remove(path, opts, &mut verbose_result) {
+            let ancestor = error.path != path;
             let Error { error, path } = error;
 
             if opts.ignore && dir_not_empty(&error, path) {
@@ -82,10 +83,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 }
             }
 
-            show_error!(
-                "{}",
-                translate!("rmdir-error-failed-to-remove", "path" => path.quote(), "err" => strip_errno(&error))
-            );
+            // A symlink ancestor fails with ENOTDIR and is reported like an operand.
+            if ancestor && error.kind() != io::ErrorKind::NotADirectory {
+                show_error!(
+                    "{}",
+                    translate!("rmdir-error-failed-to-remove-directory", "path" => path.quote(), "err" => strip_errno(&error))
+                );
+            } else {
+                show_error!(
+                    "{}",
+                    translate!("rmdir-error-failed-to-remove", "path" => path.quote(), "err" => strip_errno(&error))
+                );
+            }
         }
     }
 

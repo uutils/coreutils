@@ -454,7 +454,7 @@ fn is_modifier(c: char) -> bool {
 
 /// Parse a size string with optional modifier symbol as its first character.
 ///
-/// A size string is as described in [`Parser::parse_u64`]. The first character
+/// Leading zeros in the size are decimal padding. The first character
 /// of `size_string` might be a modifier symbol, like `'+'` or
 /// `'<'`. The first element of the pair returned by this function
 /// indicates which modifier symbol was present, or
@@ -470,8 +470,10 @@ fn is_modifier(c: char) -> bool {
 /// assert_eq!(parse_mode_and_size("+123"), Ok(TruncateMode::Extend(123)));
 /// ```
 fn parse_mode_and_size(size_string: &str) -> Result<TruncateMode, ParseSizeError> {
-    // Trim any whitespace.
-    let mut size_string = size_string.trim();
+    // Trim only the leading whitespaces.
+    let mut size_string = size_string.trim_start();
+
+    let operand = size_string;
 
     // Get the modifier character from the size string, if any. For
     // example, if the argument is "+123", then the modifier is '+'.
@@ -484,11 +486,17 @@ fn parse_mode_and_size(size_string: &str) -> Result<TruncateMode, ParseSizeError
         if is_modifier(c) {
             size_string = &size_string[1..];
         }
+        let operand = if matches!(c, '+' | '-') {
+            operand
+        } else {
+            size_string
+        };
         let allow_list = allow_list_with_all_suffixes("EgGkKmMPQRtTYZ");
         let allow_list_ref = allow_list.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
         Parser::default()
             .with_allow_list(&allow_list_ref)
-            .parse_u64(size_string)
+            .parse_u64_with_decimal_leading_zeros(size_string)
+            .map_err(|error| error.with_operand(operand))
             .map(match c {
                 '+' => TruncateMode::Extend,
                 '-' => TruncateMode::Reduce,

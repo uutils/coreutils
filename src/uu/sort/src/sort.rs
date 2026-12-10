@@ -23,7 +23,7 @@ use bigdecimal::BigDecimal;
 use chunks::LineData;
 use clap::builder::ValueParser;
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use custom_str_cmp::custom_str_cmp;
+use custom_str_cmp::{custom_str_cmp, custom_str_key};
 use ext_sort::ext_sort;
 use foldhash::fast::FoldHasher;
 use foldhash::{HashMap, SharedSeed};
@@ -44,7 +44,7 @@ use std::str::Utf8Error;
 use std::sync::OnceLock;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, strip_errno};
+use uucore::error::strip_errno;
 use uucore::error::{UError, UResult, USimpleError, UUsageError};
 use uucore::extendedbigdecimal::ExtendedBigDecimal;
 #[cfg(feature = "i18n-collator")]
@@ -58,7 +58,7 @@ use uucore::numeric_str_cmp::{
 use uucore::parser::num_parser::{ExtendedParser, ExtendedParserError};
 use uucore::parser::parse_size::{ParseSizeError, Parser};
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
-use uucore::posix::{MODERN, TRADITIONAL};
+use uucore::posix::allows_traditional_usage;
 use uucore::show_error;
 use uucore::translate;
 use uucore::translate_text;
@@ -151,6 +151,12 @@ pub enum SortError {
     #[error("{}", translate_text!("sort-cannot-read", "path" => format!("{}", .path.maybe_quote()), "error" => strip_errno(.error)))]
     ReadFailed {
         path: PathBuf,
+        error: std::io::Error,
+    },
+
+    #[error("{context}: {}", strip_errno(.error))]
+    WriteFailed {
+        context: String,
         error: std::io::Error,
     },
 
@@ -285,13 +291,17 @@ impl Output {
         }
     }
 
-    /// Error context for a failed write to this output, naming the file or standard output.
-    fn write_failed_context(&self) -> impl Fn() -> String + use<> {
+    /// Mapper turning an `io::Error` from writing to this output into a `SortError`
+    /// that names the file or standard output.
+    fn write_failed(&self) -> impl Fn(std::io::Error) -> SortError + use<> {
         let output_name = self
             .as_output_name()
             .unwrap_or(OsStr::new("standard output"))
             .to_owned();
-        move || translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote())
+        move |error| SortError::WriteFailed {
+            context: translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote()),
+            error,
+        }
     }
 }
 
@@ -340,19 +350,24 @@ struct Precomputed {
 
 impl GlobalSettings {
     /// Parse a SIZE string into a number of bytes.
-    /// A size string comprises an integer and an optional unit.
+    /// A size string comprises an optional `+`, an integer and an optional unit.
     /// The unit may be k, K, m, M, g, G, t, T, P, E, Z, Y (powers of 1024), or b which is 1.
     /// Default is K.
     fn parse_byte_count(input: &str) -> Result<usize, ParseSizeError> {
         // GNU sort (8.32)   valid: 1b,        k, K, m, M, g, G, t, T, P, E, Z, Y
         // GNU sort (8.32) invalid:  b, B, 1B,                         p, e, z, y
+        let input = input.trim_start();
+        let unsigned = input
+            .strip_prefix('+')
+            .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            .unwrap_or(input);
         let size = Parser::default()
             .with_allow_list(&[
                 "b", "k", "K", "m", "M", "g", "G", "t", "T", "P", "E", "Z", "Y", "R", "Q", "%",
             ])
             .with_default_unit("K")
             .with_b_byte_count(true)
-            .parse(input.trim_start())?;
+            .parse(unsigned)?;
 
         usize::try_from(size).map_err(|_| {
             ParseSizeError::SizeTooBig(translate!("sort-error-buffer-size-too-big", "size" => size))
@@ -1090,7 +1105,10 @@ fn parse_field_count<'a>(
     offset: usize,
     msg_key: &str,
 ) -> Result<(usize, &'a str), KeyError> {
-    let bytes = input.as_bytes();
+    // The number may follow blanks and a single '+'.
+    let unsigned = input.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+    let unsigned = unsigned.strip_prefix('+').unwrap_or(unsigned);
+    let bytes = unsigned.as_bytes();
     let mut idx = 0;
     while bytes.get(idx).is_some_and(u8::is_ascii_digit) {
         idx += 1;
@@ -1098,7 +1116,7 @@ fn parse_field_count<'a>(
     if idx == 0 {
         return Err(missing_count(offset, msg_key, input));
     }
-    let (num_str, rest) = input.split_at(idx);
+    let (num_str, rest) = unsigned.split_at(idx);
     let value = match num_str.parse::<usize>() {
         Ok(v) => v,
         Err(e) if *e.kind() == IntErrorKind::PosOverflow => usize::MAX,
@@ -1503,7 +1521,7 @@ fn make_sort_mode_arg(mode: &'static str, short: char, help: String) -> Arg {
         .action(ArgAction::SetTrue)
 }
 
-#[cfg(all(unix, not(target_os = "fuchsia")))]
+#[cfg(unix)]
 fn get_rlimit() -> UResult<usize> {
     use rlimit::{Resource, getrlimit};
 
@@ -1514,12 +1532,12 @@ fn get_rlimit() -> UResult<usize> {
         .map_err(|_| UUsageError::new(2, translate!("sort-failed-fetch-rlimit")))
 }
 
-#[cfg(all(unix, not(target_os = "fuchsia")))]
+#[cfg(unix)]
 pub(crate) fn fd_soft_limit() -> Option<usize> {
     get_rlimit().ok()
 }
 
-#[cfg(not(all(unix, not(target_os = "fuchsia"))))]
+#[cfg(not(unix))]
 pub(crate) fn fd_soft_limit() -> Option<usize> {
     None
 }
@@ -1572,12 +1590,6 @@ pub(crate) fn current_open_fd_count() -> Option<usize> {
 }
 
 const STDIN_FILE: &str = "-";
-
-/// Legacy `+POS1 [-POS2]` syntax is permitted unless `_POSIX2_VERSION` is in
-/// the [TRADITIONAL, MODERN) range (matches GNU behaviour).
-fn allows_traditional_usage() -> bool {
-    !matches!(uucore::posix::posix_version(), Some(ver) if (TRADITIONAL..MODERN).contains(&ver))
-}
 
 #[derive(Debug, Clone)]
 struct LegacyKeyPart {
@@ -2210,16 +2222,17 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let ignore_non_printing = matches.get_flag(options::IGNORE_NONPRINTING);
     let ignore_case = matches.get_flag(options::IGNORE_CASE);
 
-    if !matches.contains_id(options::KEY)
-        && ordering_incompatible(mode_flags, dictionary_order, ignore_non_printing)
-    {
-        let opts = ordering_opts_string(
+    let global_conflict = ordering_incompatible(mode_flags, dictionary_order, ignore_non_printing);
+    let global_conflict_error = || {
+        incompatible_options_error(&ordering_opts_string(
             mode_flags,
             dictionary_order,
             ignore_non_printing,
             ignore_case,
-        );
-        return Err(incompatible_options_error(&opts));
+        ))
+    };
+    if global_conflict && !matches.contains_id(options::KEY) {
+        return Err(global_conflict_error());
     }
 
     settings.mode = mode_flags.to_mode();
@@ -2403,9 +2416,20 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     if let Some(values) = matches.get_many::<String>(options::KEY) {
+        let mut inherited_conflict = false;
         for value in values {
+            if global_conflict && !value.bytes().any(is_ordering_option_char) {
+                inherited_conflict = true;
+            }
             let selector = match FieldSelector::parse(value, &settings) {
                 Ok(selector) => selector,
+                // The first ordering conflict wins, but a malformed key takes precedence.
+                Err(error)
+                    if inherited_conflict
+                        && matches!(error.kind, KeyErrorKind::IncompatibleOptions) =>
+                {
+                    continue;
+                }
                 Err(error) => {
                     return Err(uucore::diagnostics::error_after_report(
                         key_args.as_deref(),
@@ -2415,6 +2439,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 }
             };
             settings.selectors.push(selector);
+        }
+        if inherited_conflict {
+            return Err(global_conflict_error());
         }
     }
 
@@ -2799,11 +2826,8 @@ pub fn merge_compare<'a>(
 #[cfg(feature = "i18n-collator")]
 #[inline(never)]
 fn compare_lines_with_collator(a: &Line<'_>, b: &Line<'_>, settings: &GlobalSettings) -> Ordering {
-    let mut cmp = locale_cmp(a.line, b.line);
-    if cmp == Ordering::Equal {
-        // Equal keys for inputs like `01` and `0_1`; fall back to (reversed) byte order.
-        cmp = b.line.cmp(a.line);
-    }
+    // `locale_cmp` already breaks collator ties by reversed bytes.
+    let cmp = locale_cmp(a.line, b.line);
     if settings.reverse { cmp.reverse() } else { cmp }
 }
 
@@ -2892,19 +2916,29 @@ fn compare_by<'a>(
 
         let cmp: Ordering = match settings.mode {
             SortMode::Random => {
-                // check if the two strings are equal
-                if custom_str_cmp(
-                    a_str,
-                    b_str,
+                let (ignore_non_printing, dictionary_order, ignore_case) = (
                     settings.ignore_non_printing,
                     settings.dictionary_order,
                     settings.ignore_case,
+                );
+                let salt = &global_settings.salt.unwrap();
+                if custom_str_cmp(
+                    a_str,
+                    b_str,
+                    ignore_non_printing,
+                    dictionary_order,
+                    ignore_case,
                 ) == Ordering::Equal
                 {
                     Ordering::Equal
+                } else if ignore_non_printing || dictionary_order || ignore_case {
+                    // Hash the bytes custom_str_cmp compares, so that keys it
+                    // treats as equal also hash equal and stay adjacent.
+                    let hash =
+                        |s| key_hash(s, salt, ignore_non_printing, dictionary_order, ignore_case);
+                    hash(a_str).cmp(&hash(b_str))
                 } else {
-                    // Only if they are not equal compare by the hash
-                    random_shuffle(a_str, b_str, &global_settings.salt.unwrap())
+                    random_shuffle(a_str, b_str, salt)
                 }
             }
             SortMode::Numeric => {
@@ -3177,6 +3211,48 @@ fn get_hash<T: Hash>(t: &T) -> u64 {
     s.finish()
 }
 
+/// Hash the bytes of `s` that [`custom_str_cmp()`] compares, without allocating.
+fn key_hash(
+    s: &[u8],
+    salt: &[u8],
+    ignore_non_printing: bool,
+    ignore_non_dictionary: bool,
+    ignore_case: bool,
+) -> u64 {
+    let mut h = FoldHasher::with_seed(0, SharedSeed::global_fixed());
+    // Feed the hasher in chunks, a byte at a time is slow.
+    let mut buf = [0; 64];
+    // `write` does not mix in the length, so `a` and `aa` could collide.
+    let total = if ignore_non_printing || ignore_non_dictionary {
+        let mut total = 0;
+        let mut len = 0;
+        for c in custom_str_key(s, ignore_non_printing, ignore_non_dictionary, ignore_case) {
+            buf[len] = c;
+            len += 1;
+            if len == buf.len() {
+                h.write(&buf);
+                total += len;
+                len = 0;
+            }
+        }
+        h.write(&buf[..len]);
+        total + len
+    } else {
+        for chunk in s.chunks(buf.len()) {
+            let chunk_buf = &mut buf[..chunk.len()];
+            chunk_buf.copy_from_slice(chunk);
+            if ignore_case {
+                chunk_buf.make_ascii_uppercase();
+            }
+            h.write(chunk_buf);
+        }
+        s.len()
+    };
+    h.write_usize(total);
+    salt.hash(&mut h);
+    h.finish()
+}
+
 fn random_shuffle(a: &[u8], b: &[u8], salt: &[u8]) -> Ordering {
     let da = get_hash(&(a, salt));
     let db = get_hash(&(b, salt));
@@ -3297,12 +3373,12 @@ fn print_sorted<'a, T: Iterator<Item = &'a Line<'a>>>(
     settings: &GlobalSettings,
     output: Output,
 ) -> UResult<()> {
-    let ctx = output.write_failed_context();
+    let write_failed = output.write_failed();
     let mut writer = output.into_write()?;
     for line in iter {
-        line.write(&mut writer, settings).map_err_context(&ctx)?;
+        line.write(&mut writer, settings).map_err(&write_failed)?;
     }
-    writer.flush().map_err_context(ctx)?;
+    writer.flush().map_err(write_failed)?;
     Ok(())
 }
 
