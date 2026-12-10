@@ -57,7 +57,6 @@ install-error-will-not-overwrite-just-created = n'écrasera pas le fichier tout 
 install-warning-compare-ignored = l'option --compare (-C) est ignorée quand un mode est indiqué avec des bits non liés à des droits
 
 # Sortie détaillée
-install-verbose-creating-directory = création du répertoire { $path }
 install-verbose-creating-directory-step = install : création du répertoire { $path }
 install-verbose-removed = supprimé { $path }
 install-verbose-backup = (sauvegarde : { $backup })
