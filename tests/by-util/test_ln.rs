@@ -447,6 +447,19 @@ fn test_ln_backup_empty_suffix_defaults_to_tilde() {
 }
 
 #[test]
+fn test_symlink_repeated_backup_keeps_last_method() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("b", "b");
+
+    ucmd.args(&["-s", "--backup=numbered", "--backup", "a", "b"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.resolve_link("b"), "a");
+    assert_eq!(at.read("b.~1~"), "b");
+}
+
+#[test]
 fn test_symlink_suffix_without_backup_option() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
