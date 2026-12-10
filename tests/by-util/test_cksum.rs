@@ -1461,6 +1461,12 @@ fn test_conflicting_options() {
         .fails_with_code(1)
         .no_stdout()
         .stderr_contains("cksum: the --tag option is meaningless when verifying checksums");
+
+    scene
+        .ucmd()
+        .args(&["--zero", "--tag", "-c", "f"])
+        .fails_with_code(1)
+        .stderr_only("cksum: the --zero option is not supported when verifying checksums\n");
 }
 
 #[test]
