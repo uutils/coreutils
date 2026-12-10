@@ -1,5 +1,13 @@
 {
 	"extends": [
 		"config:recommended"
+	],
+	"packageRules": [
+		{
+			"description": "Do not update dependencies pinned to an exact version with `=`",
+			"matchManagers": ["cargo"],
+			"matchCurrentValue": "/^=/",
+			"enabled": false
+		}
 	]
 }
