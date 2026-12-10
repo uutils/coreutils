@@ -228,6 +228,8 @@ fn extract_value<T: Default>(
                     show_error!("{}: Numerical result out of range", input.quote());
                     v
                 }
+                // An empty argument is read as zero, without a diagnostic.
+                ExtendedParserError::NotNumeric if input.is_empty() => Default::default(),
                 ExtendedParserError::NotNumeric => {
                     set_exit_code(1);
                     show_error!("{}: expected a numeric value", input.quote());

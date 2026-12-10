@@ -1500,3 +1500,28 @@ fn test_ignored_chars_warning_is_quoted() {
         .stdout_is("90\n")
         .stderr_is(format!("printf: warning: '\\tW': {warning}\n"));
 }
+
+#[test]
+fn test_empty_numeric_argument_is_zero() {
+    for (format, expected) in [
+        ("%d", "0"),
+        ("%i", "0"),
+        ("%u", "0"),
+        ("%x", "0"),
+        ("%o", "0"),
+        ("%f", "0.000000"),
+        ("%e", "0.000000e+00"),
+    ] {
+        new_ucmd!()
+            .args(&[format, ""])
+            .succeeds()
+            .no_stderr()
+            .stdout_only(expected);
+    }
+    // A blank argument is still not a number.
+    new_ucmd!()
+        .args(&["%d", " "])
+        .fails_with_code(1)
+        .stdout_is("0")
+        .stderr_contains("expected a numeric value");
+}
