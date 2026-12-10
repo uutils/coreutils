@@ -26,7 +26,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use uucore::error::{FromIo, UResult};
+use uucore::error::UResult;
 use uucore::fs::FileInformation;
 
 use crate::{
@@ -158,7 +158,12 @@ pub fn merge_with_file_limit<
             let mut tmp_file =
                 Tmp::create(tmp_dir.next_file()?, settings.compress_prog.as_deref())?;
             let merger = merge_without_limit(files.by_ref().take(batch_size), settings)?;
-            merger.write_all_to(settings, tmp_file.as_write(), || "write failed".into())?;
+            merger.write_all_to(settings, tmp_file.as_write(), |error| {
+                SortError::WriteFailed {
+                    context: "write failed".into(),
+                    error,
+                }
+            })?;
             temporary_files.push(tmp_file.finished_writing()?);
         }
         merge_with_file_limit::<_, _, Tmp>(
@@ -351,18 +356,18 @@ struct FileMerger<'a> {
 impl FileMerger<'_> {
     /// Write the merged contents to the output file.
     fn write_all(self, settings: &GlobalSettings, output: Output) -> UResult<()> {
-        let ctx = output.write_failed_context();
+        let write_failed = output.write_failed();
         let mut out = output.into_write()?;
-        self.write_all_to(settings, &mut out, &ctx)?;
-        out.flush().map_err_context(ctx)
+        self.write_all_to(settings, &mut out, &write_failed)?;
+        out.flush().map_err(|error| write_failed(error).into())
     }
 
-    /// Write the merged contents to `out`, reporting write errors with `ctx`.
+    /// Write the merged contents to `out`, mapping write errors with `write_failed`.
     fn write_all_to(
         mut self,
         settings: &GlobalSettings,
         out: &mut impl Write,
-        ctx: impl FnOnce() -> String,
+        write_failed: impl FnOnce(io::Error) -> SortError,
     ) -> UResult<()> {
         let write_result = loop {
             match self.write_next(out, settings) {
@@ -400,7 +405,9 @@ impl FileMerger<'_> {
         let reader_result = reader_join_handle.join().unwrap();
         // A write failure is what the user needs to hear about; the reader hitting an error
         // on the way down is secondary.
-        write_result.map_err_context(ctx).and(reader_result)
+        write_result
+            .map_err(|error| write_failed(error).into())
+            .and(reader_result)
     }
 
     fn write_next(

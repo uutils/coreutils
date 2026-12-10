@@ -440,12 +440,22 @@ fn test_split_lines_number() {
         .ucmd()
         .args(&["--lines", "0", "file"])
         .fails_with_code(1)
-        .stderr_only("split: invalid number of lines: 0\n");
+        .stderr_only("split: invalid number of lines: '0'\n");
     scene
         .ucmd()
         .args(&["-0", "file"])
         .fails_with_code(1)
-        .stderr_only("split: invalid number of lines: 0\n");
+        .stderr_only("split: invalid number of lines: '0'\n");
+    scene
+        .ucmd()
+        .args(&["--lines", "00", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '00'\n");
+    scene
+        .ucmd()
+        .args(&["-00", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '0'\n");
     scene
         .ucmd()
         .args(&["--lines", "2fb", "file"])
@@ -1036,6 +1046,18 @@ fn test_suffix_start_past_number_of_chunks() {
         .args(&["-n", "2", "--numeric-suffixes=99", "fivelines.txt"])
         .fails()
         .stderr_only("split: output file suffixes exhausted\n");
+}
+
+/// Test that a suffix start below a huge number of chunks does not overflow
+/// the auto-width suffix length calculation
+#[rstest]
+#[case::numeric("r/1/18446744073709551615", "--numeric-suffixes=5")]
+#[case::hex("l/1/18446744073709551615", "--hex-suffixes=5")]
+fn test_suffix_start_with_huge_number_of_chunks(#[case] number: &str, #[case] suffix: &str) {
+    new_ucmd!()
+        .args(&["-n", number, suffix, "fivelines.txt"])
+        .succeeds()
+        .stdout_only("1\n");
 }
 
 /// Test for edge case of specifying 0 for suffix length
@@ -2003,6 +2025,43 @@ fn test_round_robin_limited_file_descriptors() {
         .succeeds();
 }
 
+// Chunks deferred because of the open files limit must still be created or
+// truncated when they receive no data, so a reused prefix keeps no stale bytes.
+#[rstest]
+#[case::bytes("20")]
+#[case::lines("l/20")]
+#[case::round_robin("r/20")]
+// TODO(#7542): Re-enable on Android once we figure out why rlimit is broken.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_limited_file_descriptors_truncates_unwritten_chunks(#[case] n: &str) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let chunks: Vec<String> = (b'a'..=b't').map(|c| format!("xa{}", c as char)).collect();
+
+    at.touch("empty");
+    scene
+        .ucmd()
+        .args(&["-n", n, "empty"])
+        .limit(Resource::NOFILE, 9, 9)
+        .succeeds();
+    for chunk in &chunks {
+        assert!(at.file_exists(chunk), "{chunk} missing");
+        assert_eq!(at.read(chunk), "", "{chunk} not empty");
+    }
+
+    at.write("long", &"a\n".repeat(20));
+    at.write("short", "!\n");
+    for input in ["long", "short"] {
+        scene
+            .ucmd()
+            .args(&["-n", n, input])
+            .limit(Resource::NOFILE, 9, 9)
+            .succeeds();
+    }
+    let reassembled: String = chunks.iter().map(|c| at.read(c)).collect();
+    assert_eq!(reassembled, "!\n");
+}
+
 // A short write on the last chunk must not be silently dropped: the rest
 // has to be retried so that the resulting error is reported.
 #[test]
@@ -2020,37 +2079,29 @@ fn test_short_write_on_last_chunk_is_reported() {
     }
 }
 
+/// A zero SIZE or NUMBER is rejected with the value quoted, in both option forms.
 #[test]
 fn test_split_invalid_input() {
-    // Test if stdout/stderr for '--lines' option is correct
     let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-    at.touch("file");
+    scene.fixtures.touch("file");
 
-    scene
-        .ucmd()
-        .args(&["--lines", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of lines: 0");
-    scene
-        .ucmd()
-        .args(&["-C", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of bytes: 0");
-    scene
-        .ucmd()
-        .args(&["-b", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of bytes: 0");
-    scene
-        .ucmd()
-        .args(&["-n", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of chunks: '0'");
+    for (option, message) in [
+        ("-l", "invalid number of lines"),
+        ("--lines", "invalid number of lines"),
+        ("-b", "invalid number of bytes"),
+        ("--bytes", "invalid number of bytes"),
+        ("-C", "invalid number of bytes"),
+        ("--line-bytes", "invalid number of bytes"),
+        ("-n", "invalid number of chunks"),
+        ("--number", "invalid number of chunks"),
+    ] {
+        scene
+            .ucmd()
+            .args(&[option, "0", "file"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!("split: {message}: '0'\n"));
+    }
 }
 
 /// Test if there are invalid (non UTF-8) in the arguments - unix
@@ -2725,4 +2776,39 @@ fn test_number_filter_exiting_early_keeps_other_chunks() {
     .succeeds()
     .no_output();
     assert_eq!(at.read("xaa") + &at.read("xab") + &at.read("xac"), "kmn");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+fn test_number_by_lines_appended_bytes_discarded() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("log", "one\ntwo\n");
+    at.mkfifo("xaa");
+    at.mkfifo("xab");
+
+    let xaa_path = at.plus("xaa");
+    let xab_path = at.plus("xab");
+    let log_path = at.plus("log");
+
+    let t = std::thread::spawn(move || {
+        let mut xaa = File::open(xaa_path).unwrap();
+        let mut log = fs::OpenOptions::new().append(true).open(log_path).unwrap();
+        log.write_all(b"alpha\nbeta\n").unwrap();
+        drop(log);
+
+        let mut xab = File::open(xab_path).unwrap();
+        let mut xaa_buf = Vec::new();
+        let mut xab_buf = Vec::new();
+        xab.read_to_end(&mut xab_buf).unwrap();
+        xaa.read_to_end(&mut xaa_buf).unwrap();
+        (xaa_buf, xab_buf)
+    });
+
+    ucmd.args(&["-n", "l/2", "log"]).succeeds();
+
+    let (xaa, xab) = t.join().unwrap();
+
+    assert_eq!(String::from_utf8(xaa).unwrap(), "one\n");
+    assert_eq!(String::from_utf8(xab).unwrap(), "two\n");
 }

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore DATETIME getmntinfo subsecond (fs) cifs smbfs ohos virtiofs automounts
+// spell-checker:ignore DATETIME getmntinfo subsecond (fs) cifs smbfs ohos virtiofs automounts autofs ceph cephfs vxfs
 
 //! Set of functions to manage file systems
 
@@ -310,9 +310,15 @@ fn is_dummy_filesystem(fs_type: &str, mount_option: &str) -> bool {
 
 #[cfg(all(unix, not(any(target_os = "aix", target_os = "redox"))))]
 fn is_remote_filesystem(dev_name: &str, fs_type: &str) -> bool {
-    dev_name.find(':').is_some()
-        || (dev_name.starts_with("//") && fs_type == "smbfs" || fs_type == "cifs")
+    // Network mount types from nfs(5), mount.cifs(8), mount_smbfs(8), and
+    // the Linux filesystem guides for AFS, Ceph and Coda. The source may
+    // omit the server entirely, e.g. "none" for an AFS dynamic root.
+    dev_name.contains(':')
         || dev_name == "-hosts"
+        || matches!(
+            fs_type,
+            "afs" | "ceph" | "coda" | "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs"
+        )
 }
 
 /// Parse the `major:minor` field of a mountinfo line like [`mount_dev_id`].
@@ -926,6 +932,17 @@ pub fn pretty_fstype<'a>(fstype: i64) -> Cow<'a, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(all(unix, not(any(target_os = "aix", target_os = "redox"))))]
+    fn test_remote_filesystem_device_names() {
+        assert!(is_remote_filesystem("none", "afs"));
+        assert!(is_remote_filesystem("client@.cephfs=/", "ceph"));
+        assert!(is_remote_filesystem("server:/export", "unknown"));
+        assert!(is_remote_filesystem("-hosts", "unknown"));
+        assert!(!is_remote_filesystem("systemd-1", "autofs"));
+        assert!(!is_remote_filesystem("/dev/disk", "vxfs"));
+    }
 
     #[test]
     #[cfg(unix)]

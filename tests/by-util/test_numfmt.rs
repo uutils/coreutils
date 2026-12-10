@@ -401,6 +401,26 @@ fn test_leading_whitespace_should_imply_padding() {
 }
 
 #[test]
+fn test_rounding_past_top_suffix() {
+    new_ucmd!()
+        .args(&["--to=si", "999500000000000000000000000000000"])
+        .fails_with_code(2)
+        .stderr_only("numfmt: Number is too big and unsupported\n");
+    new_ucmd!()
+        .args(&["--to=iec", "999500000000000000000000000000000"])
+        .succeeds()
+        .stdout_only("789Q\n");
+    new_ucmd!()
+        .args(&[
+            "--to=si",
+            "--round=down",
+            "999500000000000000000000000000000",
+        ])
+        .succeeds()
+        .stdout_only("999Q\n");
+}
+
+#[test]
 fn test_to_si_should_truncate_output() {
     new_ucmd!()
         .args(&["--to=si"])
@@ -1105,6 +1125,21 @@ fn test_unit_separator() {
     ] {
         new_ucmd!().args(args).succeeds().stdout_only(expected);
     }
+}
+
+#[test]
+fn test_unit_separator_does_not_shift_fields() {
+    // "R" is a valid suffix, but it is a field of its own, not the unit of "42"
+    new_ucmd!()
+        .args(&[
+            "--field=3",
+            "--from-unit=1024",
+            "--to=iec-i",
+            "--unit-separator= ",
+        ])
+        .pipe_in("41 S 8192 2048\n42 R 8192 2048\n")
+        .succeeds()
+        .stdout_only("41 S 8.0 Mi 2048\n42 R 8.0 Mi 2048\n");
 }
 
 #[test]
@@ -2192,4 +2227,34 @@ fn test_short_decimals_keep_their_value() {
         .args(&["--round=towards-zero", "1.005"])
         .succeeds()
         .stdout_is("1.005\n");
+}
+
+#[rstest]
+#[case::leading_zero(&["01K"], "01K")]
+#[case::trailing_zero(&["1.50K"], "1.50K")]
+#[case::leading_dot(&[".5K"], ".5K")]
+#[case::from_unit(&["--from-unit=512", "1K"], "1K")]
+#[case::from_unit_negative(&["--from-unit=3", "--", "-0.5K"], "-0.5K")]
+#[case::unit_separator(&["--unit-separator=:", "--from-unit=2", "1:K"], "1:K")]
+#[case::with_i(&["1.0Ki"], "1.0Ki")]
+#[case::unit_separator_no_separator(&["--unit-separator=:", "01K"], "01K")]
+fn test_rejecting_suffix_shows_input_as_given(#[case] args: &[&str], #[case] input: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(2)
+        .stderr_only(format!(
+            "numfmt: rejecting suffix in input: '{input}' (consider using --from)\n"
+        ));
+}
+
+#[rstest]
+#[case::trailing_zero(&["--from=iec-i", "1.50K"], "1.50K")]
+#[case::from_unit(&["--from=iec-i", "--from-unit=2", "1K"], "1K")]
+fn test_missing_i_suffix_shows_input_as_given(#[case] args: &[&str], #[case] input: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(2)
+        .stderr_only(format!(
+            "numfmt: missing 'i' suffix in input: '{input}' (e.g Ki/Mi/Gi)\n"
+        ));
 }

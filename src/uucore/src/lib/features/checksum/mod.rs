@@ -522,6 +522,8 @@ pub enum ChecksumError {
     TextWithoutUntagged,
     #[error("{}", translate!("checksum-error-tag-check"))]
     TagCheck,
+    #[error("{}", translate!("checksum-error-zero-check"))]
+    ZeroCheck,
     #[error("{}", translate!("checksum-error-text-after-tag"))]
     TextAfterTag,
     #[error("{}", translate!("checksum-error-algorithm-not-supported-with-check"))]

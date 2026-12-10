@@ -1595,6 +1595,39 @@ fn test_cp_arg_remove_destination() {
     assert_eq!(at.read(TEST_HELLO_WORLD_DEST), "Hello, World!\n");
 }
 
+#[cfg(all(unix, not(target_os = "android")))] // Android denies hard links in the test directory.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::symlink_to_source(true, "source")]
+#[case::symlink_to_other(true, "other")]
+#[case::hardlink_to_source(false, "source")]
+fn test_cp_verbose_remove_destination_link(#[case] symlink: bool, #[case] target: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "keep me");
+    at.write("other", "leave me alone");
+    if symlink {
+        at.symlink_file(target, "dest");
+    } else {
+        at.hard_link(target, "dest");
+    }
+
+    ucmd.args(&[
+        "--link",
+        "--remove-destination",
+        "--verbose",
+        "source",
+        "dest",
+    ])
+    .succeeds()
+    .stdout_only("removed 'dest'\n'source' -> 'dest'\n");
+
+    assert!(!at.symlink_exists("dest"));
+    assert_eq!(at.metadata("source").ino(), at.metadata("dest").ino());
+    assert_eq!(at.read("source"), "keep me");
+    assert_eq!(at.read("dest"), "keep me");
+    assert_eq!(at.read("other"), "leave me alone");
+}
+
 #[rstest]
 #[case::short(&["-b"], Some("~"))]
 #[case::combined_short_flags(&["-vbL"], Some("~"))]
@@ -1630,6 +1663,22 @@ fn test_cp_backup_control(#[case] args: &[&str], #[case] backup_suffix: Option<&
         ),
         None => assert!(!at.file_exists(format!("{TEST_HOW_ARE_YOU_SOURCE}~"))),
     }
+}
+
+#[rstest]
+#[case::simple(&["-vb"], " (backup: 'b~')")]
+#[case::numbered(&["-v", "--backup=numbered"], " (backup: 'b.~1~')")]
+#[case::suffix(&["-vb", "-S", ".bak"], " (backup: 'b.bak')")]
+#[case::off(&["-v", "--backup=off"], "")]
+fn test_cp_verbose_backup(#[case] args: &[&str], #[case] backup: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("b", "old");
+
+    ucmd.args(args)
+        .args(&["a", "b"])
+        .succeeds()
+        .stdout_only(format!("'a' -> 'b'{backup}\n"));
 }
 
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
@@ -4581,9 +4630,6 @@ fn test_cp_overriding_arguments() {
         #[cfg(not(windows))]
         ("--force", "--remove-destination"),
         ("--interactive", "--no-clobber"),
-        ("--link", "--symbolic-link"),
-        #[cfg(not(target_os = "android"))]
-        ("--symbolic-link", "--link"),
         ("--dereference", "--no-dereference"),
         ("--no-dereference", "--dereference"),
     ] {
@@ -4594,6 +4640,22 @@ fn test_cp_overriding_arguments() {
             .arg("file2")
             .succeeds();
         s.fixtures.remove("file2");
+    }
+}
+
+#[test]
+fn test_cp_link_and_symbolic_link_are_mutually_exclusive() {
+    // GNU rejects the pair in either order instead of letting the last flag
+    // win, because the two modes make different kinds of link.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.touch("src");
+    for args in [&["-s", "-l", "src", "dst"][..], &["-l", "-s", "src", "dst"]] {
+        ts.ucmd()
+            .args(args)
+            .fails()
+            .usage_error("cannot make both hard and symbolic links");
+        assert!(!at.file_exists("dst"));
     }
 }
 
@@ -5234,11 +5296,12 @@ fn test_cp_archive_on_directory_ending_dot() {
 #[cfg(any(windows, target_vendor = "apple", target_os = "linux"))]
 fn test_cp_debug_default() {
     #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
+    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported\n";
     #[cfg(target_os = "linux")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
+    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no\n";
     #[cfg(windows)]
-    let expected = "copy offload: unsupported, reflink: unsupported, sparse detection: unsupported";
+    let expected =
+        "copy offload: unsupported, reflink: unsupported, sparse detection: unsupported\n";
 
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;

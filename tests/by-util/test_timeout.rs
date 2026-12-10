@@ -334,6 +334,20 @@ fn test_command_not_found() {
 }
 
 #[test]
+fn test_failed_to_run_command_no_os_error() {
+    let ts = TestScenario::new(util_name!());
+    let dir = ts.fixtures.plus("a-dir");
+
+    ts.fixtures.mkdir("a-dir");
+    ts.ucmd()
+        .arg("5")
+        .arg(&dir)
+        .fails_with_code(126)
+        .stderr_contains(format!("timeout: failed to run command {}", dir.quote()))
+        .stderr_does_not_contain("(os error");
+}
+
+#[test]
 #[cfg(unix)]
 fn test_non_utf8_command_not_found() {
     use std::ffi::OsStr;

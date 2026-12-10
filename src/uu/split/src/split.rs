@@ -870,6 +870,11 @@ trait ManageOutFiles {
     /// instead of created anew if we need to keep writing into them later,
     /// i.e. in case of round robin distribution as in [`n_chunks_by_line_round_robin`]
     fn get_writer(&mut self, idx: usize, settings: &Settings) -> UResult<&mut Writer>;
+    /// Create (or truncate) every output file that was never opened, e.g. because
+    /// [`Self::init`] deferred it due to the open files limit and it received no data.
+    /// Files are opened and closed one at a time to stay within that limit.
+    /// Does nothing when `elide_empty_files` is set.
+    fn create_unopened(&mut self, settings: &Settings) -> UResult<()>;
 }
 
 impl ManageOutFiles for OutFiles {
@@ -965,6 +970,20 @@ impl ManageOutFiles for OutFiles {
             // Instantiate it and record for future use.
             self.instantiate_writer(idx, settings)
         }
+    }
+
+    fn create_unopened(&mut self, settings: &Settings) -> UResult<()> {
+        if settings.elide_empty_files {
+            return Ok(());
+        }
+        for idx in 0..self.len() {
+            if self[idx].is_new && self[idx].maybe_writer.is_none() {
+                self.instantiate_writer(idx, settings)?.flush()?;
+                self[idx].maybe_writer = None;
+                self[idx].is_new = false;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1096,6 +1115,7 @@ fn n_chunks_by_byte(
             break;
         }
     }
+    out_files.create_unopened(settings)?;
     Ok(())
 }
 
@@ -1154,6 +1174,7 @@ fn n_chunks_by_line(
         Some(file) => Box::new(BufReader::with_capacity(io_blksize, file)),
         None => Box::new(initial_buf.chain(reader)),
     };
+    let reader = reader.take(num_bytes);
 
     // If input file is empty and we would not have determined the Kth chunk
     // in the Kth chunk of N chunk mode, then terminate immediately.
@@ -1246,6 +1267,7 @@ fn n_chunks_by_line(
             break;
         }
     }
+    out_files.create_unopened(settings)?;
     Ok(())
 }
 
@@ -1342,6 +1364,7 @@ fn n_chunks_by_line_round_robin(
             i += 1;
         }
     }
+    out_files.create_unopened(settings)?;
     Ok(())
 }
 

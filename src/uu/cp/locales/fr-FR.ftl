@@ -77,6 +77,7 @@ cp-error-failed-get-current-dir = échec de l'obtention du répertoire actuel { 
 cp-error-failed-set-permissions = impossible de définir les permissions { $path }
 cp-error-failed-to-preserve-ownership = échec de la préservation de la propriété pour { $path }
 cp-error-backup-mutually-exclusive = les options --backup et --no-clobber sont mutuellement exclusives
+cp-error-cannot-make-both-links = impossible de créer à la fois des liens physiques et symboliques
 cp-error-invalid-argument = argument invalide { $arg } pour '{ $option }'
 cp-error-option-not-implemented = Option '{ $option }' pas encore implémentée.
 cp-error-not-all-files-copied = Tous les fichiers n'ont pas été copiés
@@ -117,6 +118,7 @@ cp-warning-source-specified-more-than-once = { $file_type } source { $source } s
 # Messages verbeux et de débogage
 cp-debug-skipped = { $path } ignoré
 cp-verbose-removed = supprimé { $path }
+cp-verbose-backup = (sauvegarde : { $backup })
 cp-debug-copy-offload = copy offload : { $offload }, reflink : { $reflink }, sparse detection : { $sparse }
 
 # Invites

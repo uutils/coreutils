@@ -42,31 +42,50 @@ fn binary_name_protection() {
 // missing /proc/self/fd on Android?
 #[test]
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_execfn_fallback() {
+fn binary_name_memfd() {
+    use rustix::fs;
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     use std::process::Command;
     let ts = TestScenario::new("true");
-    let fd = rustix::fs::memfd_create("a", rustix::fs::MemfdFlags::empty()).unwrap();
+    let fd = fs::memfd_create("a", fs::MemfdFlags::empty()).unwrap();
     let mut file = std::fs::File::from(fd);
     let mut source = std::fs::File::open(&ts.bin_path).unwrap();
     std::io::copy(&mut source, &mut file).unwrap();
     let raw_fd = file.as_raw_fd();
+    // Use argv0 instead of memfd's name.
+    assert!(
+        Command::new(format!("/proc/self/fd/{raw_fd}"))
+            .arg0("true")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
 
-    // memfd has AT_EXECFN as below. Fallback to argv[0]
-    let res1 = Command::new(format!("/proc/self/fd/{raw_fd}"))
-        .arg0("true")
+#[test]
+#[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
+fn binary_name_fexecve() {
+    use std::process::Command;
+    if std::env::var_os("FEXECVE_CHILD").is_some() {
+        let coreutils = uutests::util::get_tests_binary();
+        let file = std::fs::File::open(coreutils).unwrap();
+        let empty_env: &[&std::ffi::CStr] = &[];
+        nix::unistd::fexecve(&file, &[c"true"], empty_env).unwrap();
+    }
+
+    let res = Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("binary_name_fexecve")
+        .env("FEXECVE_CHILD", "1")
         .output()
-        .unwrap()
-        .status
-        .success();
-    // fexecve uses /dev/fd which is symlink to /proc/self/fd/N
-    let res2 = Command::new(format!("/dev/fd/{raw_fd}"))
-        .arg0("true")
-        .output()
-        .unwrap()
-        .status
-        .success();
-    assert!(res1 && res2);
+        .unwrap();
+
+    assert_eq!(res.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&res.stdout);
+    assert!(stdout.contains("running 1 test"), "{res:#?}");
+    // fexecve replaces child. So we can not see the result.
+    assert!(!stdout.contains("test result:"), "{res:#?}");
 }
 
 #[rstest::rstest]
@@ -340,22 +359,35 @@ fn test_sorted_utils() {
 
 #[cfg(all(target_os = "linux", target_env = "gnu", feature = "echo"))]
 #[rstest::rstest]
-#[case::relative_target_absolute_alias(false, false, false)]
-#[case::relative_target_path_lookup(false, true, false)]
-#[case::absolute_target_absolute_alias(true, false, false)]
-#[case::absolute_target_path_lookup(true, true, false)]
-#[case::relative_target_without_path(false, false, true)]
+#[case::relative_target_absolute_alias(false, false, false, true)]
+#[case::relative_target_path_lookup(false, true, false, true)]
+#[case::absolute_target_absolute_alias(true, false, false, true)]
+#[case::absolute_target_path_lookup(true, true, false, true)]
+#[case::relative_target_without_path(false, false, true, true)]
+#[case::reject_symlink_chain(false, false, false, false)]
 fn test_utility_alias_symlink_chain(
     #[case] absolute_target: bool,
     #[case] path_lookup: bool,
     #[case] unset_path: bool,
+    #[case] real_binary_target: bool,
 ) {
     use std::os::unix::process::CommandExt;
     use std::process::Command;
     let scene = TestScenario::new("alias");
     let at = &scene.fixtures;
     at.mkdir("bin");
-    symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
+    if real_binary_target {
+        if std::fs::hard_link(&scene.bin_path, at.plus("bin/echo")).is_err() {
+            // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
+            scene
+                .cmd("cp")
+                .arg(&scene.bin_path)
+                .arg(at.plus("bin/echo"))
+                .succeeds();
+        }
+    } else {
+        symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
+    }
     let target = if absolute_target {
         at.plus("bin/echo")
     } else {
@@ -375,9 +407,15 @@ fn test_utility_alias_symlink_chain(
         command.env("PATH", at.root_dir_resolved());
     }
     let output = command.output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"hello world\n");
-    assert!(output.stderr.is_empty());
+    if real_binary_target {
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"hello world\n");
+        assert!(output.stderr.is_empty());
+    } else {
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty());
+        // no check for stderr since we could improve error message
+    }
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -451,30 +489,24 @@ fn recognized_name_takes_precedence_over_coreutils_prog() {
         .no_output();
 }
 
-#[test]
-#[cfg(all(unix, feature = "true", feature = "echo"))]
-fn coreutils_prog_option_under_unknown_name() {
-    use std::process::Command;
+#[rstest::rstest]
+#[case(&[])]
+#[case(&["--help"])]
+#[cfg(all(unix, feature = "true"))]
+fn coreutils_prog_option_under_unknown_name(#[case] extra_args: &[&str]) {
     let scene = TestScenario::new("dispatch");
     let alias = scene.fixtures.plus("invalid_name");
     symlink_file(&scene.bin_path, &alias).unwrap();
-    let output = Command::new(&alias)
+    let output = std::process::Command::new(&alias)
         .arg("--coreutils-prog=true")
+        .args(extra_args)
         .output()
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
-
-    let output = Command::new(&alias)
-        .args(["--coreutils-prog=echo", "--help"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .contains("Usage: echo")
+    assert_eq!(
+        output.stderr,
+        b"coreutils: unknown program 'invalid_name'\n"
     );
 }
 
@@ -491,4 +523,29 @@ fn coreutils_prog_diagnostics_use_selected_name() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).starts_with("ls:"));
+}
+
+// keep this test even if we dropped support of legacy kernel to avoid unnecessary syscall
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
+    use std::process::Command;
+    // Don't care about intentionally hijacked /proc/self/exe, but care about the case VM accidentally saw host's /proc
+    let template = "mount -t tmpfs tmpfs /proc && mkdir -p /proc/self && ln -s /dev/null /proc/self/exe && strace -e trace=prctl -e fault=prctl {cmd} --version";
+    if !Command::new("unshare")
+        .args(["-rm", "sh", "-c"])
+        .arg(template.replace("{cmd}", "strace"))
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!("TEST SKIPPED: strace did not work under unshare");
+        return;
+    }
+    let coreutils = uutests::util::get_tests_binary();
+    let output = Command::new("unshare")
+        .args(["-rm", "sh", "-c"])
+        .arg(template.replace("{cmd}", coreutils))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 }
