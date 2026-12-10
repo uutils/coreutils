@@ -310,6 +310,9 @@ pub fn determine_backup_suffix(matches: &ArgMatches) -> String {
 /// }
 /// ```
 pub fn determine_backup_mode(env_ctl: Option<String>, matches: &ArgMatches) -> UResult<BackupMode> {
+    // An empty `VERSION_CONTROL` counts as unset.
+    let env_ctl = env_ctl.filter(|method| !method.is_empty());
+
     if matches.contains_id(arguments::OPT_BACKUP) {
         // Use method to determine the type of backups to make. When this option
         // is used but method is not specified, then the value of the
@@ -682,6 +685,16 @@ mod tests {
         let matches = make_app().get_matches_from(vec!["command", "--suffix", ".bak"]);
         let result = determine_backup_mode(Some("numbered".into()), &matches).unwrap();
         assert_eq!(result, BackupMode::Numbered);
+    }
+
+    // An empty VERSION_CONTROL counts as unset
+    #[test]
+    fn test_backup_mode_with_empty_env_var() {
+        for arg in ["-b", "--backup", "--backup=", "--suffix=.bak"] {
+            let matches = make_app().get_matches_from(["command", arg]);
+            let result = determine_backup_mode(Some(String::new()), &matches).unwrap();
+            assert_eq!(result, BackupMode::Existing, "{arg}");
+        }
     }
 
     #[test]
