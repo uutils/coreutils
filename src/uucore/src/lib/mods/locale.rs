@@ -628,14 +628,22 @@ pub fn setup_localization(p: &str) -> Result<(), LocalizationError> {
     // The same goes for a locale that had no translation at build time,
     // because it falls back to English anyway.
     let has_embedded_strings = get_embedded_locale(&format!("{p}/{DEFAULT_LOCALE}.ftl")).is_some();
-    let has_translation =
-        AVAILABLE_LOCALES.is_none_or(|available| available.contains(&locale.to_string().as_str()));
-    if (locale == DEFAULT_LOCALE || !has_translation) && has_embedded_strings {
-        let default_locale = LanguageIdentifier::from_str(DEFAULT_LOCALE)
-            .expect("Default locale should always be valid");
+    // Checked only off the English path, so English pays no allocation here
+    let is_default = locale == DEFAULT_LOCALE;
+    let use_english = is_default
+        || AVAILABLE_LOCALES
+            .is_some_and(|available| !available.contains(&locale.to_string().as_str()));
+    if use_english && has_embedded_strings {
+        let default_locale;
+        let english = if is_default {
+            &locale
+        } else {
+            default_locale = LanguageIdentifier::from_str(DEFAULT_LOCALE)
+                .expect("Default locale should always be valid");
+            &default_locale
+        };
         set_localizer(Localizer::new(create_english_bundle_from_embedded(
-            &default_locale,
-            p,
+            english, p,
         )?));
         LOCALIZED_UTIL.with_borrow_mut(|util| *util = Some(p.to_string()));
         return Ok(());
