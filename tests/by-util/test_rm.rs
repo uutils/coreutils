@@ -874,6 +874,46 @@ fn test_force_prompts_order() {
 }
 
 #[test]
+fn test_interactive_prompt_regular_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "x");
+
+    ucmd.args(&["-i", "f"])
+        .pipe_in("n")
+        .succeeds()
+        .stderr_only("rm: remove regular file 'f'? ");
+    assert!(at.file_exists("f"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_interactive_prompt_fifo() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkfifo("p");
+    at.mkdir("d");
+    at.mkfifo("d/p");
+
+    scene
+        .ucmd()
+        .args(&["-i", "p"])
+        .pipe_in("n")
+        .succeeds()
+        .stderr_only("rm: remove fifo 'p'? ");
+    assert!(at.is_fifo("p"));
+
+    scene
+        .ucmd()
+        .args(&["-ri", "d"])
+        .pipe_in("y\ny\ny\n")
+        .succeeds()
+        .stderr_only(
+            "rm: descend into directory 'd'? rm: remove fifo 'd/p'? rm: remove directory 'd'? ",
+        );
+    assert!(!at.dir_exists("d"));
+}
+
+#[test]
 #[ignore = "issue #3722"]
 fn test_directory_rights_rm1() {
     let (at, mut ucmd) = at_and_ucmd!();

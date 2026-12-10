@@ -16,6 +16,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, strip_errno};
+use uucore::fsext::pretty_filetype;
 use uucore::prompt_yes;
 use uucore::safe_traversal::{DirFd, FileInfo, FileStat, OPEN_DIR_FDS, SymlinkBehavior};
 use uucore::show_error;
@@ -45,7 +46,7 @@ fn prompt_file_with_stat(path: &Path, stat: &FileStat, options: &Options) -> boo
 
     let is_symlink = ((stat.st_mode as libc::mode_t) & libc::S_IFMT) == libc::S_IFLNK;
     let writable = mode_writable(stat.st_mode as libc::mode_t);
-    let len = stat.st_size as u64;
+    let file_type = || pretty_filetype(stat.st_mode as libc::mode_t, stat.st_size as u64);
     let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
 
     // Match original behaviour:
@@ -56,24 +57,16 @@ fn prompt_file_with_stat(path: &Path, stat: &FileStat, options: &Options) -> boo
             return prompt_yes!("remove symbolic link {}?", path.quote());
         }
         if writable {
-            return if len == 0 {
-                prompt_yes!("remove regular empty file {}?", path.quote())
-            } else {
-                prompt_yes!("remove file {}?", path.quote())
-            };
+            return prompt_yes!("remove {} {}?", file_type(), path.quote());
         }
         // Not writable: use protected wording below
     }
 
     // Interactive::Once or ::PromptProtected (and non-writable Always) paths
-    match (stdin_ok, writable, len == 0) {
-        (false, _, _) if options.interactive == InteractiveMode::PromptProtected => true,
-        (_, true, _) => true,
-        (_, false, true) => prompt_yes!(
-            "remove write-protected regular empty file {}?",
-            path.quote()
-        ),
-        _ => prompt_yes!("remove write-protected regular file {}?", path.quote()),
+    match (stdin_ok, writable) {
+        (false, _) if options.interactive == InteractiveMode::PromptProtected => true,
+        (_, true) => true,
+        _ => prompt_yes!("remove write-protected {} {}?", file_type(), path.quote()),
     }
 }
 
