@@ -3,7 +3,34 @@ chmod-about = Change the mode of each FILE to MODE.
 chmod-usage = chmod [OPTION]... MODE[,MODE]... FILE...
   chmod [OPTION]... OCTAL-MODE FILE...
   chmod [OPTION]... --reference=RFILE FILE...
-chmod-after-help = Each MODE is of the form [ugoa]*([-+=]([rwxXst]*|[ugo]))+|[-+=]?[0-7]+.
+chmod-after-help =
+  MODE can be symbolic (such as u+x or g-w) or numeric (such as 755).
+
+  In a symbolic mode, u selects the owner, g the group, o other users,
+  and a all three. Use + to add permissions, - to remove them, or = to
+  set permissions for the selected users. If no users are selected,
+  the current umask limits which bits the operation affects.
+
+  The letters r, w, and x denote read, write, and execute (or directory
+  search) permissions. X applies execute/search permission only to directories
+  or files that already have an execute bit set. The letters s and t
+  select the set-user-ID/set-group-ID bits and the sticky bit, respectively.
+  A single u, g, or o after an operator copies that class's read, write,
+  and execute permissions. Separate multiple mode clauses with commas.
+
+  A numeric mode is an octal value from 0 to 7777. The last three digits
+  describe owner, group, and other permissions: add 4 for read, 2 for
+  write, and 1 for execute/search. The optional leading digit selects
+  special bits: 4 for set-user-ID, 2 for set-group-ID, and 1 for sticky.
+  A numeric mode with + or - adds or removes the specified bits.
+  On directories, a plain numeric mode of fewer than five digits
+  preserves existing set-user-ID and set-group-ID bits; use an explicit
+  = prefix or at least five octal digits to replace those bits.
+
+  Examples:
+    chmod u+x script.sh       Add execute permission for the owner.
+    chmod g-w,o-r file        Remove group write and other read permissions.
+    chmod 640 file            Set owner read/write, group read, and no other permissions.
 chmod-error-dangling-symlink = cannot operate on dangling symlink {$file}
 chmod-error-no-such-file = cannot access {$file}: No such file or directory
 chmod-error-preserve-root = it is dangerous to operate recursively on {$file}
