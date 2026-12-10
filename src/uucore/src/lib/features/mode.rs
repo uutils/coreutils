@@ -349,6 +349,18 @@ fn parse_change(mode: &str, fperm: u32, considering_dir: bool) -> (u32, usize) {
     (srwx, pos)
 }
 
+/// Whether `clause`, a part of the whole mode string `mode`, is parsed as an
+/// octal number rather than as a symbolic clause.
+///
+/// GNU takes a mode as either one octal number or a comma-separated list of
+/// clauses that each carry an operator: a bare octal clause is a mode only
+/// when it is the whole string, so `1,2` and `644,u+x` are invalid while
+/// `-4,-2` applies both clauses in turn.
+pub fn is_numeric_clause(mode: &str, clause: &str) -> bool {
+    clause.chars().any(|c| c.is_ascii_digit())
+        && (!mode.contains(',') || matches!(clause.as_bytes().first(), Some(b'+' | b'-' | b'=')))
+}
+
 /// Modify a file mode based on a user-supplied string.
 /// Supports comma-separated mode strings like "ug+rwX,o+rX" (same as chmod).
 pub fn parse_chmod(
@@ -370,7 +382,7 @@ pub fn parse_chmod(
             continue;
         }
 
-        new_mode = if mode_part.chars().any(|c| c.is_ascii_digit()) {
+        new_mode = if is_numeric_clause(mode_string, mode_part) {
             parse_numeric(new_mode, mode_part, considering_dir)
         } else {
             parse_symbolic(new_mode, mode_part, umask, considering_dir)
@@ -517,8 +529,6 @@ mod tests {
 
         // Numeric mode with - operator (starting from 0, so nothing to remove)
         assert_eq!(parse("-4", false, 0).unwrap(), 0);
-        // But if we first set a mode, then remove bits
-        assert_eq!(parse("644,-4", false, 0).unwrap(), 0o640);
     }
 
     #[test]
@@ -566,10 +576,24 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_mixed_numeric_and_symbolic() {
-        // Mix of numeric and symbolic modes
-        assert_eq!(parse("644,u+x", false, 0).unwrap(), 0o744);
-        assert_eq!(parse("u+rw,755", false, 0).unwrap(), 0o755);
+    fn test_parse_rejects_bare_octal_clause_in_list() {
+        // GNU takes a mode as either one octal number or a list of clauses
+        // that each carry an operator, so a bare octal clause is invalid
+        // inside a comma-separated list.
+        for mode in ["1,2", "644,u+x", "u+rw,755", "644,-4", "755,-4", "u+x,0644"] {
+            assert!(
+                parse(mode, false, 0).is_err(),
+                "{mode:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_octal_clause_with_operator_in_list() {
+        // A clause that carries an operator stays numeric inside a list and
+        // is applied to the result of the previous clause, as GNU does.
+        assert_eq!(parse_chmod(0o666, "-4,-2", false, 0).unwrap(), 0o660);
+        assert_eq!(parse_chmod(0o666, "u+w,-4", false, 0).unwrap(), 0o662);
     }
 
     #[test]
@@ -615,19 +639,18 @@ mod tests {
     fn test_parse_complex_combinations() {
         // Complex real-world examples
         assert_eq!(parse("u=rwx,g=rx,o=r", false, 0).unwrap(), 0o754);
-        // To test removal, we need to first set permissions, then remove them
-        assert_eq!(parse("644,a-w", false, 0).unwrap(), 0o444);
-        assert_eq!(parse("644,g-r", false, 0).unwrap(), 0o604);
+        // To test removal, start from a set mode instead of a bare octal
+        // clause, which GNU only accepts as the whole mode string.
+        assert_eq!(parse_chmod(0o644, "a-w", false, 0).unwrap(), 0o444);
+        assert_eq!(parse_chmod(0o644, "g-r", false, 0).unwrap(), 0o604);
     }
 
     #[test]
     fn test_parse_sequential_application() {
-        // Test that comma-separated modes are applied sequentially
-        // First set to 644, then add execute for user
-        assert_eq!(parse("644,u+x", false, 0).unwrap(), 0o744);
-
-        // First add user write, then set to 755 (should override)
-        assert_eq!(parse("u+w,755", false, 0).unwrap(), 0o755);
+        // Comma-separated clauses are applied in order, each one to the
+        // result of the previous one.
+        assert_eq!(parse("u=rwx,u-x", false, 0).unwrap(), 0o600);
+        assert_eq!(parse("u+w,u-rwx", false, 0).unwrap(), 0);
     }
 
     /// Reads the umask without going through the helpers under test.
