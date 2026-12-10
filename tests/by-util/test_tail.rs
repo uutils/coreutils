@@ -1507,27 +1507,24 @@ fn test_lowercase_multiplier_suffixes_rejected() {
     }
 }
 
-#[test]
-fn test_every_count_is_validated_even_when_overridden() {
-    // GNU parses every -c/-n value, not just the one that survives the
-    // override, and reports the first invalid one in argument order.
-    for (args, expected) in [
-        (
-            vec!["--bytes", "1,2", "--lines", "2"],
-            "invalid number of bytes",
-        ),
-        (vec!["-n", "1-3", "-c", "5"], "invalid number of lines"),
-        (
-            vec!["--bytes", "1,2", "--bytes", "3"],
-            "invalid number of bytes",
-        ),
-        (vec!["-n", "1-3", "-c", "1,2"], "invalid number of lines"),
-    ] {
-        new_ucmd!()
-            .args(&args)
-            .fails_with_code(1)
-            .stderr_contains(expected);
-    }
+// GNU parses every -c/-n value, not just the one that survives the
+// override, and reports the first invalid one in argument order.
+#[rstest]
+#[case("--bytes", "1,2", "--lines", "2", "invalid number of bytes")]
+#[case("-n", "1-3", "-c", "5", "invalid number of lines")]
+#[case("--bytes", "1,2", "--bytes", "3", "invalid number of bytes")]
+#[case("-n", "1-3", "-c", "1,2", "invalid number of lines")]
+fn test_every_count_is_validated_even_when_overridden(
+    #[case] first_flag: &str,
+    #[case] first_value: &str,
+    #[case] second_flag: &str,
+    #[case] second_value: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&[first_flag, first_value, second_flag, second_value])
+        .fails_with_code(1)
+        .stderr_contains(expected);
 }
 
 #[test]
