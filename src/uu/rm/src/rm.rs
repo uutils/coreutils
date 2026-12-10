@@ -23,6 +23,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError, strip_errno};
+#[cfg(unix)]
+use uucore::fsext::pretty_filetype;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
 use uucore::quoting_style::{QuotingStyle, locale_aware_escape_name};
 use uucore::translate;
@@ -655,6 +657,23 @@ fn is_writable_metadata(_metadata: &Metadata) -> bool {
     true
 }
 
+/// Name of the file type for prompts, such as "regular file" or "fifo".
+#[cfg(unix)]
+fn file_type_name(metadata: &Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    pretty_filetype(metadata.mode() as libc::mode_t, metadata.len())
+}
+
+#[cfg(not(unix))]
+fn file_type_name(metadata: &Metadata) -> String {
+    if metadata.len() == 0 {
+        "regular empty file"
+    } else {
+        "regular file"
+    }
+    .to_string()
+}
+
 /// Recursively remove the directory tree rooted at the given path.
 ///
 /// If `path` is a file or a symbolic link, just remove it. If it is a
@@ -945,11 +964,7 @@ fn prompt_file(path: &Path, options: &Options) -> bool {
     }
 
     if options.interactive == InteractiveMode::Always && is_writable_metadata(&metadata) {
-        return if metadata.len() == 0 {
-            prompt_yes!("remove regular empty file {}?", path.quote())
-        } else {
-            prompt_yes!("remove file {}?", path.quote())
-        };
+        return prompt_yes!("remove {} {}?", file_type_name(&metadata), path.quote());
     }
 
     prompt_file_permission_readonly(path, options, &metadata)
@@ -960,11 +975,11 @@ fn prompt_file_permission_readonly(path: &Path, options: &Options, metadata: &Me
     match (stdin_ok, options.interactive) {
         (false, InteractiveMode::PromptProtected) => true,
         _ if is_writable_metadata(metadata) => true,
-        _ if metadata.len() == 0 => prompt_yes!(
-            "remove write-protected regular empty file {}?",
+        _ => prompt_yes!(
+            "remove write-protected {} {}?",
+            file_type_name(metadata),
             path.quote()
         ),
-        _ => prompt_yes!("remove write-protected regular file {}?", path.quote()),
     }
 }
 
