@@ -2447,3 +2447,19 @@ fn test_reversed_range_keeps_other_bracket_members() {
         .succeeds()
         .stdout_only("3\n");
 }
+
+#[test]
+fn test_reversed_range_does_not_turn_caret_into_negation() {
+    new_ucmd!()
+        .args(&["^", ":", "[z-a^]"])
+        .succeeds()
+        .stdout_only("1\n");
+    new_ucmd!()
+        .args(&["x", ":", "[z-a^b]"])
+        .fails_with_code(1)
+        .stdout_only("0\n");
+    new_ucmd!()
+        .args(&["b", ":", "[z-a^b]"])
+        .succeeds()
+        .stdout_only("1\n");
+}
