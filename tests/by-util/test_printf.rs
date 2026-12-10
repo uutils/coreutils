@@ -1525,3 +1525,17 @@ fn test_empty_numeric_argument_is_zero() {
         .stdout_is("0")
         .stderr_contains("expected a numeric value");
 }
+
+#[test]
+fn test_empty_numeric_argument_with_star_and_reuse() {
+    new_ucmd!()
+        .args(&["%*d|", "", "5"])
+        .succeeds()
+        .no_stderr()
+        .stdout_only("5|");
+    new_ucmd!()
+        .args(&["%d %d\n", "", "5", ""])
+        .succeeds()
+        .no_stderr()
+        .stdout_only("0 5\n0 0\n");
+}

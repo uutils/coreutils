@@ -221,6 +221,7 @@ fn extract_value<T: Default>(
     match p {
         Ok(v) => v,
         Err(e) => {
+            let raw = input;
             let input = locale_aware_escape_name(OsStr::new(input), QuotingStyle::Escape);
             match e {
                 ExtendedParserError::Overflow(v) | ExtendedParserError::Underflow(v) => {
@@ -229,7 +230,7 @@ fn extract_value<T: Default>(
                     v
                 }
                 // An empty argument is read as zero, without a diagnostic.
-                ExtendedParserError::NotNumeric if input.is_empty() => Default::default(),
+                ExtendedParserError::NotNumeric if raw.is_empty() => Default::default(),
                 ExtendedParserError::NotNumeric => {
                     set_exit_code(1);
                     show_error!("{}: expected a numeric value", input.quote());
