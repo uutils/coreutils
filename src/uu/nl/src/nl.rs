@@ -272,9 +272,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     for file in &files {
         if file == "-" {
             // std::io::Stdin treats a write-only descriptor as EOF.
-            #[cfg(any(unix, target_os = "wasi"))]
-            let input = uucore::io::StdinRaw::new();
-            #[cfg(not(any(unix, target_os = "wasi")))]
+            #[cfg(not(windows))]
+            let input = uucore::io::stdin_raw();
+            #[cfg(windows)]
             let input = io::stdin().lock();
             nl(input, file, &mut stats, &settings)?;
         } else {

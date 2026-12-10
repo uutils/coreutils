@@ -542,8 +542,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             .map_err(NumfmtError::IllegalArgument)?;
         handle_args(byte_args.into_iter(), &options, format_args.as_deref())
     } else {
-        let stdin = std::io::stdin();
-        handle_buffer(stdin.lock(), &options)
+        #[cfg(not(windows))]
+        let stdin = std::io::BufReader::new(uucore::io::stdin_raw());
+        #[cfg(windows)]
+        let stdin = std::io::stdin().lock();
+        handle_buffer(stdin, &options)
     };
 
     match result {

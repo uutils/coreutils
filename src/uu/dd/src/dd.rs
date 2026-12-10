@@ -237,7 +237,7 @@ impl Source {
     /// the entire contents of stdin when this process terminates.
     #[cfg(unix)]
     fn stdin_as_file() -> Self {
-        let fd = io::stdin().as_raw_fd();
+        let fd = uucore::io::stdin_raw().as_raw_fd();
         let f = unsafe { File::from_raw_fd(fd) };
         Self::StdinFile(f)
     }

@@ -16,10 +16,10 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-#[cfg(all(feature = "rustix", not(windows)))]
-use std::os::fd::BorrowedFd;
 #[cfg(not(windows))]
 use std::os::fd::{AsFd, OwnedFd};
+#[cfg(all(feature = "rustix", not(windows)))]
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::Path;
@@ -91,33 +91,65 @@ impl<T: AsFd> io::Read for RawReader<T> {
     }
 }
 
-/// Stdin without buffering. Unlike [`io::Stdin`], a read error such as EBADF
-/// is returned instead of being read as end of file.
+/// A handle to a raw instance of the standard input stream of this process.
+///
+/// This handle is not synchronized or buffered in any fashion. Constructed via
+/// the `stdin_raw` function.
 #[cfg(all(feature = "rustix", not(windows)))]
-pub struct StdinRaw(io::Stdin);
+pub struct StdinRaw;
+
 #[cfg(all(feature = "rustix", not(windows)))]
 impl StdinRaw {
-    pub fn new() -> Self {
-        Self(io::stdin())
+    #[inline]
+    pub fn is_terminal(&self) -> bool {
+        rustix::termios::isatty(self)
     }
 }
-#[cfg(all(feature = "rustix", not(windows)))]
-impl Default for StdinRaw {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-#[cfg(all(feature = "rustix", not(windows)))]
-impl io::Read for StdinRaw {
-    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        rustix::io::read(&self.0, b).map_err(Into::into)
-    }
-}
+
 #[cfg(all(feature = "rustix", not(windows)))]
 impl AsFd for StdinRaw {
+    #[inline]
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
+        rustix::stdio::stdin()
     }
+}
+
+#[cfg(all(feature = "rustix", not(windows)))]
+impl AsRawFd for StdinRaw {
+    #[inline]
+    fn as_raw_fd(&self) -> RawFd {
+        rustix::stdio::stdin().as_raw_fd()
+    }
+}
+
+#[cfg(all(feature = "rustix", not(windows)))]
+impl io::Read for StdinRaw {
+    #[inline]
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        Ok(rustix::io::read(self.as_fd(), buf)?)
+    }
+}
+
+#[cfg(all(feature = "rustix", not(windows)))]
+impl TryFrom<&StdinRaw> for File {
+    type Error = io::Error;
+
+    #[inline]
+    fn try_from(stdin: &StdinRaw) -> Result<Self, Self::Error> {
+        stdin.as_fd().try_clone_to_owned().map(Self::from)
+    }
+}
+
+/// Constructs a new raw handle to the standard input of this process.
+///
+/// The returned handle does not interact with any other handles created nor
+/// handles returned by `std::io::stdin`. Data buffered by the `std::io::stdin`
+/// handles is **not** available to raw handles returned from this function.
+///
+/// The returned handle has no external synchronization or buffering.
+#[cfg(all(feature = "rustix", not(windows)))]
+pub const fn stdin_raw() -> StdinRaw {
+    StdinRaw
 }
 
 // create writer without buffering
@@ -261,5 +293,12 @@ mod tests {
         let mut r = Cursor::new(b"abc".to_vec());
         // Asking for more than is available returns only what was read.
         assert_eq!(read_and_discard(&mut r, 100, 4).unwrap(), 3);
+    }
+
+    #[cfg(all(feature = "rustix", not(windows)))]
+    #[test]
+    fn stdin_raw_is_terminal_matches_isatty() {
+        let isatty = unsafe { libc::isatty(libc::STDIN_FILENO) == 1 };
+        assert_eq!(super::stdin_raw().is_terminal(), isatty);
     }
 }

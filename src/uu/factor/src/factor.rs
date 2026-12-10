@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io::BufRead;
-use std::io::{self, IsTerminal, Write, stdin, stdout};
+use std::io::{self, IsTerminal, Write, stdout};
 use std::iter::once;
 use std::num::IntErrorKind;
 
@@ -194,8 +194,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             )?;
         }
     } else {
-        let stdin = stdin();
-        let lines = stdin.lock().split(LF);
+        #[cfg(not(windows))]
+        let stdin = io::BufReader::new(uucore::io::stdin_raw());
+        #[cfg(windows)]
+        let stdin = io::stdin().lock();
+        let lines = stdin.split(LF);
         for line in lines {
             match line {
                 Ok(line) => {
