@@ -122,25 +122,51 @@ impl Mode {
             }
         }
 
-        if let Some(v) = matches.get_one::<String>(options::BYTES) {
-            let (n, all_but_last) =
-                parse::parse_num(v).map_err(failed(v, 'c', "bytes", "head-error-invalid-bytes"))?;
-            if all_but_last {
-                Ok(Self::AllButLastBytes(n))
-            } else {
-                Ok(Self::FirstBytes(n))
+        // Every -c/-n occurrence is validated, even when a later one
+        // overrides it; the last occurrence decides the mode, matching GNU.
+        let mut counts = Vec::new();
+        for (id, is_bytes) in [(options::BYTES, true), (options::LINES, false)] {
+            if let (Some(indices), Some(values)) =
+                (matches.indices_of(id), matches.get_many::<String>(id))
+            {
+                counts.extend(
+                    indices
+                        .zip(values)
+                        .map(|(index, value)| (index, is_bytes, value)),
+                );
             }
-        } else if let Some(v) = matches.get_one::<String>(options::LINES) {
-            let (n, all_but_last) =
-                parse::parse_num(v).map_err(failed(v, 'n', "lines", "head-error-invalid-lines"))?;
-            if all_but_last {
-                Ok(Self::AllButLastLines(n))
-            } else {
-                Ok(Self::FirstLines(n))
-            }
-        } else {
-            Ok(Self::default())
         }
+        counts.sort_by_key(|(index, ..)| *index);
+
+        let mut mode = Self::default();
+        for (_, is_bytes, value) in counts {
+            if is_bytes {
+                let (n, all_but_last) = parse::parse_num(value).map_err(failed(
+                    value,
+                    'c',
+                    "bytes",
+                    "head-error-invalid-bytes",
+                ))?;
+                mode = if all_but_last {
+                    Self::AllButLastBytes(n)
+                } else {
+                    Self::FirstBytes(n)
+                };
+            } else {
+                let (n, all_but_last) = parse::parse_num(value).map_err(failed(
+                    value,
+                    'n',
+                    "lines",
+                    "head-error-invalid-lines",
+                ))?;
+                mode = if all_but_last {
+                    Self::AllButLastLines(n)
+                } else {
+                    Self::FirstLines(n)
+                };
+            }
+        }
+        Ok(mode)
     }
 }
 
