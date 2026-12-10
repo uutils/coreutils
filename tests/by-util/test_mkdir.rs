@@ -9,6 +9,7 @@
 
 #[cfg(not(windows))]
 use libc::mode_t;
+use rstest::rstest;
 #[cfg(not(windows))]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
@@ -93,6 +94,19 @@ fn test_mkdir_verbose() {
         .arg("-v")
         .succeeds()
         .stdout_is(expected);
+}
+
+#[rstest]
+#[case::short(&["-v", "-v"])]
+#[case::long(&["--verbose", "--verbose"])]
+#[case::grouped(&["-vv"])]
+#[case::with_parents(&["-pv", "-pv"])]
+fn test_mkdir_repeated_verbose(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .arg("test_dir")
+        .succeeds()
+        .stdout_only("mkdir: created directory 'test_dir'\n");
 }
 
 #[test]
@@ -450,6 +464,19 @@ fn test_mkdir_explicit_mode_zero() {
     ucmd.arg("-m").arg("0").arg("d").umask(0o022).succeeds();
     let perms = at.metadata("d").permissions().mode();
     assert_eq!(perms & 0o777, 0o000);
+}
+
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest]
+#[case::short(&["-m", "700", "-m", "751"])]
+#[case::long(&["--mode=700", "--mode=751"])]
+#[cfg(unix)]
+fn test_mkdir_repeated_mode_last_wins(#[case] args: &[&str]) {
+    use std::os::unix::fs::PermissionsExt;
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(args).arg("d").succeeds().no_output();
+    let perms = at.metadata("d").permissions().mode();
+    assert_eq!(perms & 0o777, 0o751);
 }
 
 #[uutests::wasi_ignore(HostSystemStateDiffers)]
