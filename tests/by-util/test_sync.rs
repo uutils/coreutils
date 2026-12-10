@@ -38,6 +38,22 @@ fn test_sync_fs_without_files_falls_back_to_full_sync() {
 }
 
 #[test]
+#[cfg(unix)] // including wasi_runner
+fn test_sync_read_only() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use tempfile::tempdir;
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("readonly");
+    fs::write(&path, "readonly").unwrap();
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+
+    new_ucmd!().arg(&path).succeeds();
+}
+
+#[test]
 fn test_sync_data() {
     // Todo add a second arg
     let temporary_directory = tempdir().unwrap();
