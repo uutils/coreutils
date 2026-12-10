@@ -1646,6 +1646,8 @@ fn test_cp_verbose_remove_destination_link(#[case] symlink: bool, #[case] target
 #[case::never(&["--backup=never"], Some("~"))]
 #[case::none(&["--backup=none"], None)]
 #[case::off(&["--backup=off"], None)]
+#[case::bare_keeps_numbered(&["--backup=numbered", "--backup"], Some(".~1~"))]
+#[case::bare_keeps_none(&["--backup=none", "--backup"], None)]
 fn test_cp_backup_control(#[case] args: &[&str], #[case] backup_suffix: Option<&str>) {
     let (at, mut ucmd) = at_and_ucmd!();
 

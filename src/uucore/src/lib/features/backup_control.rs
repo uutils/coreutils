@@ -181,7 +181,8 @@ pub mod arguments {
         clap::Arg::new(OPT_BACKUP)
             .long("backup")
             .help("make a backup of each existing destination file")
-            .action(ArgAction::Set)
+            // Keep every value, so that a bare `--backup` does not drop an earlier one.
+            .action(ArgAction::Append)
             .require_equals(true)
             .num_args(0..=1)
             .value_name("CONTROL")
@@ -315,10 +316,12 @@ pub fn determine_backup_mode(env_ctl: Option<String>, matches: &ArgMatches) -> U
         // is used but method is not specified, then the value of the
         // VERSION_CONTROL environment variable is used. And if VERSION_CONTROL
         // is not set, the default backup type is 'existing'.
-        // An empty value (`--backup=`) behaves like a bare `--backup`: the value
-        // of `VERSION_CONTROL` decides, falling back to 'existing'.
+        // If the option is repeated, the last method given counts.
+        // If that is empty (`--backup=`), the value of `VERSION_CONTROL`
+        // decides, falling back to 'existing'.
         if let Some(method) = matches
-            .get_one::<String>(arguments::OPT_BACKUP)
+            .get_many::<String>(arguments::OPT_BACKUP)
+            .and_then(|mut methods| methods.next_back())
             .filter(|method| !method.is_empty())
         {
             // Second argument is for the error string that is returned.
@@ -582,6 +585,26 @@ mod tests {
         let matches = make_app().get_matches_from(vec!["command", "--backup="]);
         let result = determine_backup_mode(Some("numbered".into()), &matches).unwrap();
         assert_eq!(result, BackupMode::Numbered);
+    }
+
+    // The last method given counts; --backup and -b without one do not reset it
+    #[test]
+    fn test_backup_mode_long_repeated() {
+        for (args, expected) in [
+            (
+                ["--backup=simple", "--backup=numbered"],
+                BackupMode::Numbered,
+            ),
+            (["--backup=numbered", "--backup"], BackupMode::Numbered),
+            (["--backup=numbered", "-b"], BackupMode::Numbered),
+            (["--backup=none", "--backup"], BackupMode::None),
+            (["--backup=numbered", "--backup="], BackupMode::Existing),
+            (["--backup", "--backup"], BackupMode::Existing),
+        ] {
+            let matches = make_app().get_matches_from(["command"].into_iter().chain(args));
+            let result = determine_backup_mode(None, &matches).unwrap();
+            assert_eq!(result, expected, "{args:?}");
+        }
     }
 
     // --backup can be passed with an argument only
