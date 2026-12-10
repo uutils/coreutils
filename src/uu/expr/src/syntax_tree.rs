@@ -351,6 +351,7 @@ fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
     let mut in_bracket = false;
     let mut bracket_start_idx = 0;
     let mut class_kind: Option<char> = None;
+    let mut class_start = 0;
     let mut is_start_of_expression = true;
     let mut after_anchor_caret = false;
 
@@ -365,7 +366,7 @@ fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
             re_string.push(curr);
             if let Some(kind) = class_kind {
                 // Inside `[:name:]`, `[.x.]` or `[=x=]`: `]` is not a closer.
-                if curr == ']' && prev == kind {
+                if curr == ']' && prev == kind && re_string.len() > class_start + 2 {
                     class_kind = None;
                 }
             } else if prev == '['
@@ -373,6 +374,7 @@ fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
                 && matches!(curr, ':' | '.' | '=')
             {
                 class_kind = Some(curr);
+                class_start = re_string.len();
             } else if curr == ']' && !curr_is_escaped && !is_first {
                 in_bracket = false;
                 let bracket = re_string.split_off(bracket_start_idx);
