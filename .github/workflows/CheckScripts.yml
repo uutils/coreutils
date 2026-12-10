@@ -38,7 +38,7 @@ jobs:
           SHELLCHECK_OPTS: -s bash
         with:
           # renovate: datasource=github-releases depName=koalaman/shellcheck
-          version: v0.11.0
+          version: v0.12.0
           severity: warning
           scandir: ${{ env.SCRIPT_DIR }}
           format: tty
