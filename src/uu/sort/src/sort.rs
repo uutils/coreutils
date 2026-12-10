@@ -2222,16 +2222,17 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let ignore_non_printing = matches.get_flag(options::IGNORE_NONPRINTING);
     let ignore_case = matches.get_flag(options::IGNORE_CASE);
 
-    if !matches.contains_id(options::KEY)
-        && ordering_incompatible(mode_flags, dictionary_order, ignore_non_printing)
-    {
-        let opts = ordering_opts_string(
+    let global_conflict = ordering_incompatible(mode_flags, dictionary_order, ignore_non_printing);
+    let global_conflict_error = || {
+        incompatible_options_error(&ordering_opts_string(
             mode_flags,
             dictionary_order,
             ignore_non_printing,
             ignore_case,
-        );
-        return Err(incompatible_options_error(&opts));
+        ))
+    };
+    if global_conflict && !matches.contains_id(options::KEY) {
+        return Err(global_conflict_error());
     }
 
     settings.mode = mode_flags.to_mode();
@@ -2415,9 +2416,20 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     if let Some(values) = matches.get_many::<String>(options::KEY) {
+        let mut inherited_conflict = false;
         for value in values {
+            if global_conflict && !value.bytes().any(is_ordering_option_char) {
+                inherited_conflict = true;
+            }
             let selector = match FieldSelector::parse(value, &settings) {
                 Ok(selector) => selector,
+                // The first ordering conflict wins, but a malformed key takes precedence.
+                Err(error)
+                    if inherited_conflict
+                        && matches!(error.kind, KeyErrorKind::IncompatibleOptions) =>
+                {
+                    continue;
+                }
                 Err(error) => {
                     return Err(uucore::diagnostics::error_after_report(
                         key_args.as_deref(),
@@ -2427,6 +2439,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 }
             };
             settings.selectors.push(selector);
+        }
+        if inherited_conflict {
+            return Err(global_conflict_error());
         }
     }
 
