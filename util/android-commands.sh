@@ -181,7 +181,7 @@ launch_termux() {
         touch_cmd
 
         timeout=$((timeout - 4))
-        if [[ timeout -le 0 ]]; then
+        if ((timeout <= 0)); then
             take_screen_shot "error_launch_termux"
             echo "timeout waiting for termux to start up"
             return 1
