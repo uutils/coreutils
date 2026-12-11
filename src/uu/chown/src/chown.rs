@@ -161,13 +161,15 @@ fn parse_uid(user: &str, spec: &str) -> UResult<Option<u32>> {
         return Ok(Some(u.uid));
     }
 
-    // Fallback: `user` string contains a numeric user ID
-    user.parse().map(Some).map_err(|_| {
-        USimpleError::new(
+    // Fallback: `user` string contains a numeric user ID.
+    // u32::MAX is -1, which chown(2) takes as "leave unchanged".
+    match user.parse() {
+        Ok(uid) if uid != u32::MAX => Ok(Some(uid)),
+        _ => Err(USimpleError::new(
             1,
             translate!("chown-error-invalid-user", "user" => spec.quote()),
-        )
-    })
+        )),
+    }
 }
 
 /// Parses the group string to extract the GID.
@@ -178,8 +180,8 @@ fn parse_gid(group: &str, spec: &str) -> UResult<Option<u32>> {
     match Group::locate(group) {
         Ok(g) => Ok(Some(g.gid)),
         Err(_) => match group.parse() {
-            Ok(gid) => Ok(Some(gid)),
-            Err(_) => Err(USimpleError::new(
+            Ok(gid) if gid != u32::MAX => Ok(Some(gid)),
+            _ => Err(USimpleError::new(
                 1,
                 translate!("chown-error-invalid-group", "group" => spec.quote()),
             )),
