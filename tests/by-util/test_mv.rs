@@ -3139,13 +3139,12 @@ fn test_mv_cross_device_dir_refuses_symlink_at_recreated_dest() {
 #[test]
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 fn test_mv_selinux_context() {
-    let test_cases = [
-        ("-Z", None),
-        (
-            "--context=unconfined_u:object_r:user_tmp_t:s0",
-            Some("unconfined_u"),
-        ),
-    ];
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
+    }
+    // `--context=CTX` is covered by test_mv_selinux_context_is_applied.
+    let test_cases: [(&str, Option<&str>); 1] = [("-Z", None)];
 
     for (arg, expected_context) in test_cases {
         let scene = TestScenario::new(util_name!());
@@ -3188,6 +3187,50 @@ fn test_mv_selinux_context() {
         let _ = std::fs::remove_file(at.plus(dest));
         let _ = std::fs::remove_file(at.plus(src));
     }
+}
+
+#[test]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_mv_selinux_context_is_applied() {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("src");
+
+    // Request a context whose type differs from the one the file already
+    // has, so that the test fails if mv keeps the original context instead
+    // of applying the requested one.
+    let src_context = get_getfattr_output(&at.plus_as_string("src"));
+    let mut fields: Vec<&str> = src_context.splitn(4, ':').collect();
+    assert_eq!(
+        fields.len(),
+        4,
+        "unexpected SELinux context {src_context:?}"
+    );
+    let new_type = if fields[2] == "user_home_t" {
+        "user_tmp_t"
+    } else {
+        "user_home_t"
+    };
+    fields[2] = new_type;
+    let context = fields.join(":");
+
+    scene
+        .ucmd()
+        .arg(format!("--context={context}"))
+        .arg(at.plus("src"))
+        .arg(at.plus("dst"))
+        .succeeds();
+
+    assert!(!at.file_exists("src"));
+    let dst_context = get_getfattr_output(&at.plus_as_string("dst"));
+    assert_eq!(
+        dst_context, context,
+        "mv --context didn't apply the requested context (source was {src_context})"
+    );
 }
 
 #[test]
