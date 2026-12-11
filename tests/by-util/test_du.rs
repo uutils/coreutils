@@ -203,7 +203,7 @@ fn test_du_time_style_empty() {
 #[rstest]
 #[case::arg(&["--time", "--time-style=bogus", "a"], None)]
 #[case::env(&["--time", "a"], Some("bogus"))]
-fn test_du_invalid_time_style_message(#[case] args: &[&str], #[case] env: Option<&str>) {
+fn test_du_invalid_time_style_has_no_help_hint(#[case] args: &[&str], #[case] env: Option<&str>) {
     let ts = TestScenario::new(util_name!());
     ts.fixtures.mkdir("a");
     let mut cmd = ts.ucmd();
@@ -213,7 +213,7 @@ fn test_du_invalid_time_style_message(#[case] args: &[&str], #[case] env: Option
     cmd.args(args)
         .fails_with_code(1)
         .stderr_contains("du: invalid argument 'bogus' for 'time style'\n")
-        .stderr_contains("du --help' for more information.\n");
+        .stderr_does_not_contain("for more information");
 }
 
 #[test]
