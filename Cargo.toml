@@ -482,6 +482,7 @@ feat_selinux = [
   "mkdir/selinux",
   "mkfifo/selinux",
   "mknod/selinux",
+  "mv/selinux",
   "selinux",
   "stat/selinux",
 ]
