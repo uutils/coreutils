@@ -152,7 +152,7 @@ assert_descent_nofollow() {
 
 # Test rm - should use openat, unlinkat, newfstatat
 if have_util rm; then
-    cp -r test_dir test_rm
+    cp -R test_dir test_rm
     check_utility "rm" "openat,unlinkat,newfstatat,unlink,rmdir" "openat" "-rf test_rm" "recursive_remove"
 
     # Regression guard: rm must not issue path-based statx calls (should rely on dirfd-relative newfstatat)
@@ -167,7 +167,7 @@ fi
 
 # Test chmod - should use openat, fchmodat, newfstatat
 if have_util chmod; then
-    cp -r test_dir test_chmod
+    cp -R test_dir test_chmod
     check_utility "chmod" "openat,fchmodat,fchmodat2,newfstatat,chmod" "openat fchmodat" "-R 755 test_chmod" "recursive_chmod"
 
     # Additional regression guard: ensure recursion uses dirfd-relative openat, not AT_FDCWD with a multi-component path
@@ -179,7 +179,7 @@ fi
 
 # Test chown - should use openat, fchownat, newfstatat
 if have_util chown; then
-    cp -r test_dir test_chown
+    cp -R test_dir test_chown
     USER_ID=$(id -u)
     GROUP_ID=$(id -g)
     check_utility "chown" "openat,fchownat,newfstatat,chown,lchown" "openat fchownat" "-R $USER_ID:$GROUP_ID test_chown" "recursive_chown"
@@ -188,7 +188,7 @@ fi
 
 # Test chgrp - should use openat, fchownat, newfstatat
 if have_util chgrp; then
-    cp -r test_dir test_chgrp
+    cp -R test_dir test_chgrp
     check_utility "chgrp" "openat,fchownat,newfstatat,chown,lchown" "openat fchownat" "-R $GROUP_ID test_chgrp" "recursive_chgrp"
     assert_descent_nofollow "chgrp" strace_chgrp_recursive_chgrp.log
 fi
@@ -235,7 +235,7 @@ fi
 
 # Test du - should use openat, newfstatat
 if have_util du; then
-    cp -r test_dir test_du
+    cp -R test_dir test_du
     check_utility "du" "openat,newfstatat,stat,lstat" "openat" "-a test_du" "directory_usage"
     assert_descent_nofollow "du" strace_du_directory_usage.log
 fi
