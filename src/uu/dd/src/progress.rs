@@ -21,7 +21,7 @@ use uucore::{
     error::{UResult, set_exit_code},
     format::num_format::{FloatVariant, Formatter},
     locale::setup_localization,
-    translate,
+    translate, translate_text,
 };
 
 use crate::numbers::{SuffixType, to_magnitude_and_suffix};
@@ -170,16 +170,16 @@ impl ProgUpdate {
         // "1.2 kB" and "1.0 KiB".
         let message = match btotal {
             1 => {
-                translate!("dd-progress-byte-copied", "bytes" => btotal, "duration" => duration_str, "rate" => transfer_rate)
+                translate_text!("dd-progress-byte-copied", "bytes" => btotal, "duration" => duration_str, "rate" => transfer_rate)
             }
             0..=999 => {
-                translate!("dd-progress-bytes-copied", "bytes" => btotal, "duration" => duration_str, "rate" => transfer_rate)
+                translate_text!("dd-progress-bytes-copied", "bytes" => btotal, "duration" => duration_str, "rate" => transfer_rate)
             }
             1000..=1023 => {
-                translate!("dd-progress-bytes-copied-si", "bytes" => btotal, "si" => btotal_metric, "duration" => duration_str, "rate" => transfer_rate)
+                translate_text!("dd-progress-bytes-copied-si", "bytes" => btotal, "si" => btotal_metric, "duration" => duration_str, "rate" => transfer_rate)
             }
             _ => {
-                translate!("dd-progress-bytes-copied-si-iec", "bytes" => btotal, "si" => btotal_metric, "iec" => btotal_bin, "duration" => duration_str, "rate" => transfer_rate)
+                translate_text!("dd-progress-bytes-copied-si-iec", "bytes" => btotal, "si" => btotal_metric, "iec" => btotal_bin, "duration" => duration_str, "rate" => transfer_rate)
             }
         };
 
@@ -715,7 +715,7 @@ mod tests {
         prog_update.write_prog_line(&mut cursor, rewrite).unwrap();
         assert_eq!(
             std::str::from_utf8(cursor.get_ref()).unwrap(),
-            "0 bytes copied, 0.000000123 s, 0.0 B/s\n"
+            "0 bytes copied, 1.23e-07 s, 0.0 B/s\n"
         );
     }
 }
