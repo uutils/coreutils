@@ -57,6 +57,7 @@ mv-help-progress = Afficher une barre de progression.
   Note : cette fonctionnalité n'est pas prise en charge par GNU coreutils.
 mv-help-debug = expliquer comment un fichier est copié. Implique -v
 mv-help-exchange = échanger la source et la destination (les permuter de façon atomique)
+mv-help-no-copy = ne pas copier si le renommage échoue
 
 # Messages verbeux
 mv-verbose-renamed = renommé {$from} -> {$to}

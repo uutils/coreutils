@@ -57,6 +57,7 @@ mv-help-progress = Display a progress bar.
   Note: this feature is not supported by GNU coreutils.
 mv-help-debug = explain how a file is copied. Implies -v
 mv-help-exchange = exchange source and destination (atomically swap them)
+mv-help-no-copy = do not copy if renaming fails
 mv-help-selinux = set SELinux security context of destination file to default type
 mv-help-context = like -Z, or if CTX is specified then set the SELinux security context to CTX
 
