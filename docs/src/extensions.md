@@ -31,7 +31,7 @@ Our `coreutils` calls utility by `coreutils utility-name` and has `--list` to ru
 Our `coreutils` is called as `utility-name` if its binary name ends with `utility-name` to support prefixed names.
 Longer name is prioritized e.g. `sum` with the prefix `ck` is called as `cksum`.
 
-On Linux with glibc, a symlink alias with invalid name such as
+On Linux, a symlink alias with invalid name such as
 `dummy -> ... -> true` selects `true` when `true` is a hardlink or copy of `coreutils`.
 
 ## `base32/base64/basenc`
