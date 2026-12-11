@@ -3138,55 +3138,43 @@ fn test_mv_cross_device_dir_refuses_symlink_at_recreated_dest() {
 
 #[test]
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-fn test_mv_selinux_context() {
-    if !uucore::selinux::is_selinux_enabled() {
+fn test_mv_selinux_z_sets_default_context() {
+    use std::fs::File;
+    use uucore::selinux::{
+        get_selinux_security_context, is_selinux_enabled, set_selinux_security_context,
+    };
+
+    if !is_selinux_enabled() {
         println!("Skipping SELinux test: SELinux is not enabled");
         return;
     }
-    // `--context=CTX` is covered by test_mv_selinux_context_is_applied.
-    let test_cases: [(&str, Option<&str>); 1] = [("-Z", None)];
+    let selinux_type = |path: &Path| {
+        let ctx = get_selinux_security_context(path, false).unwrap();
+        ctx.split(':').nth(2).unwrap().to_owned()
+    };
 
-    for (arg, expected_context) in test_cases {
-        let scene = TestScenario::new(util_name!());
-        let at = &scene.fixtures;
-        let src = "source.txt";
-        let dest = "dest.txt";
-
-        at.touch(src);
-
-        let mut cmd = scene.ucmd();
-        cmd.arg(arg);
-
-        let result = cmd.arg(at.plus(src)).arg(at.plus(dest)).run();
-
-        // Skip test if SELinux is not enabled
-        if result
-            .stderr_str()
-            .contains("SELinux is not enabled on this system")
-        {
-            println!("Skipping SELinux test: SELinux is not enabled");
-            return;
-        }
-
-        result.success();
-        assert!(at.file_exists(dest));
-        assert!(!at.file_exists(src));
-
-        // Verify SELinux context was set using getfattr
-        let context_value = get_getfattr_output(&at.plus_as_string(dest));
-        if !context_value.is_empty()
-            && let Some(expected) = expected_context
-        {
-            assert!(
-                context_value.contains(expected),
-                "Expected context to contain '{expected}', got: {context_value}"
-            );
-        }
-
-        // Clean up files
-        let _ = std::fs::remove_file(at.plus(dest));
-        let _ = std::fs::remove_file(at.plus(src));
+    // Unlike /tmp, target/tmp has a policy default
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let reference = dir.path().join("reference");
+    File::create(&reference).unwrap();
+    if set_selinux_security_context(&reference, None).is_err() {
+        println!("Skipping SELinux test: cannot set the default context on the fixture");
+        return;
     }
+    let expected = selinux_type(&reference);
+
+    let src = dir.path().join("src");
+    let dst = dir.path().join("dst");
+    File::create(&src).unwrap();
+    let ctx = String::from("root:object_r:etc_t:s0");
+    if expected == "etc_t" || set_selinux_security_context(&src, Some(&ctx)).is_err() {
+        println!("Skipping SELinux test: cannot give the source a non-default context");
+        return;
+    }
+
+    new_ucmd!().arg("-Z").arg(&src).arg(&dst).succeeds();
+    assert!(!src.exists());
+    assert_eq!(selinux_type(&dst), expected);
 }
 
 #[test]
