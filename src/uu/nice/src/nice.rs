@@ -182,7 +182,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         return Ok(());
     };
 
-    show_error!("{}: {err}", cmd.quote());
+    show_error!("{}: {}", cmd.quote(), uucore::error::strip_errno(&err));
 
     let exit_code = if err.kind() == ErrorKind::NotFound {
         127
