@@ -24,8 +24,9 @@ chmod-after-help =
   special bits: 4 for set-user-ID, 2 for set-group-ID, and 1 for sticky.
   A numeric mode with + or - adds or removes the specified bits.
   On directories, a plain numeric mode of fewer than five digits
-  preserves existing set-user-ID and set-group-ID bits; use an explicit
-  = prefix or at least five octal digits to replace those bits.
+  preserves existing set-user-ID and set-group-ID bits. To replace those
+  bits, use an explicit = prefix or pad the mode to five digits with
+  leading zeros (for example, 00755 instead of 0755).
 
   Examples:
     chmod u+x script.sh       Add execute permission for the owner.
