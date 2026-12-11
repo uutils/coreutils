@@ -541,15 +541,10 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         let mut out = stdout();
         // Like GNU, `->` marks a symbolic link and `=>` a hard link.
         let arrow = if settings.symbolic { "->" } else { "=>" };
-        write!(out, "{} {arrow} {}", dst.quote(), source.quote())?;
-        match backup_path {
-            Some(path) => writeln!(
-                out,
-                " ({})",
-                translate!("ln-backup", "backup" => path.quote())
-            )?,
-            None => writeln!(out)?,
+        if let Some(path) = backup_path {
+            write!(out, "{} ~ ", path.quote())?;
         }
+        writeln!(out, "{} {arrow} {}", dst.quote(), source.quote())?;
     }
     Ok(())
 }
