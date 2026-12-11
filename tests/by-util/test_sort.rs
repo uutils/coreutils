@@ -3986,8 +3986,10 @@ fn test_color_environment_variables() {
 
 #[test]
 fn test_start_buffer() {
+    use uucore::io::DEFAULT_BUF_SIZE;
+
     // Test that a file with the exact same size as the start buffer is handled correctly
-    const FILE_B: &[u8] = &[b'b'; 8_000];
+    const FILE_B: &[u8] = &[b'b'; DEFAULT_BUF_SIZE];
     const FILE_A: &[u8] = b"aaa";
 
     let mut expected = FILE_A.to_vec();

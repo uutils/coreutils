@@ -25,6 +25,15 @@ use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::Path;
 use std::process::Stdio;
 
+/// Default buffer size.
+///
+/// This value is copied from `std::sys::io::DEFAULT_BUF_SIZE`.
+pub const DEFAULT_BUF_SIZE: usize = if cfg!(target_os = "espidf") {
+    512
+} else {
+    8 * 1024
+};
+
 /// Label error by read or write
 #[derive(Debug)]
 pub enum ReadWriteError {
