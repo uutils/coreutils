@@ -196,7 +196,7 @@ clean:
 	cd $(DOCSDIR) && $(MAKE) clean
 
 distclean: clean
-	$(CARGO) clean $(CARGOFLAGS) && $(CARGO) update $(CARGOFLAGS)
+	$(CARGO) clean && $(CARGO) update
 
 ifeq ($(MANPAGES),y)
 # Do not cross-build uudoc
