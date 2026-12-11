@@ -29,8 +29,8 @@ impl UError for ChgrpError {}
 
 fn parse_group(group: &str) -> Result<u32, String> {
     // Try as group name first
-    match entries::grp2gid(group) {
-        Ok(g) => Ok(g),
+    match entries::Group::locate_name(group) {
+        Ok(g) => Ok(g.gid),
         // If group name lookup fails, try parsing as raw number.
         // u32::MAX is -1, which chown(2) takes as "leave unchanged".
         Err(_) => match group.parse::<u32>() {

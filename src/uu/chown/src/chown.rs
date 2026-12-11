@@ -157,7 +157,7 @@ fn parse_uid(user: &str, spec: &str) -> UResult<Option<u32>> {
         return Ok(None);
     }
 
-    if let Ok(u) = Passwd::locate(user) {
+    if let Ok(u) = Passwd::locate_name(user) {
         return Ok(Some(u.uid));
     }
 
@@ -177,7 +177,7 @@ fn parse_gid(group: &str, spec: &str) -> UResult<Option<u32>> {
     if group.is_empty() {
         return Ok(None);
     }
-    match Group::locate(group) {
+    match Group::locate_name(group) {
         Ok(g) => Ok(Some(g.gid)),
         Err(_) => match group.parse() {
             Ok(gid) if gid != u32::MAX => Ok(Some(gid)),
