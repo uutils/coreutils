@@ -23,7 +23,8 @@ REPO_main_dir="$(dirname -- "${ME_dir}")"
 
 : ${PROFILE:=debug} # default profile
 export PROFILE # tell to make
-unset CARGOFLAGS
+export CARGOFLAGS # tell to make; build with SELinux using CARGOFLAGS="--features selinux"
+case "${CARGOFLAGS}" in *selinux*) WITH_SELINUX=1 ;; *) WITH_SELINUX= ;; esac
 
 ### * config (from environment with fallback defaults); note: GNU is expected to be a sibling repo directory
 
@@ -62,17 +63,7 @@ echo "UU_BUILD_DIR='${UU_BUILD_DIR}'"
 
 cd "${path_UUTILS}" && echo "[ pwd:'${PWD}' ]"
 
-export SELINUX_ENABLED # Run this script with=1 for testing SELinux
-[ "${SELINUX_ENABLED}" = 1 ] && CARGOFLAGS="${CARGOFLAGS} selinux"
-
-# Trim leading whitespace from feature flags
-CARGOFLAGS="$(echo "${CARGOFLAGS}" | sed -e 's/^[[:space:]]*//')"
-
-# If we have feature flags, format them correctly for cargo
-if [ ! -z "${CARGOFLAGS}" ]; then
-    CARGOFLAGS="--features ${CARGOFLAGS}"
-    echo "Building with cargo flags: ${CARGOFLAGS}"
-fi
+echo "CARGOFLAGS='${CARGOFLAGS}'"
 
 # Set up quilt for patch management
 export QUILT_PATCHES="${ME_dir}/gnu-patches/"
@@ -87,8 +78,7 @@ else
 fi
 cd -
 
-export CARGOFLAGS # tell to make
-if [ "${SELINUX_ENABLED}" = 1 ];then
+if [ "${WITH_SELINUX}" = 1 ];then
     # Build few utils for SELinux for faster build. MULTICALL=y fails...
     make UTILS="cat chcon chmod cp cut dd echo env groups id install ln ls mkdir mkfifo mknod mktemp mv printf realpath rm rmdir runcon seq stat test touch tr true uname wc whoami"
 else
@@ -129,7 +119,7 @@ else
     # Use CFLAGS for best build time since we discard GNU coreutils
     CFLAGS="${CFLAGS} -pipe -O0 -s" ./configure -C --quiet --disable-gcc-warnings --disable-nls --disable-dependency-tracking --disable-bold-man-page-references \
       --enable-single-binary=hardlinks --enable-install-program="arch,kill,uptime,hostname" \
-      "$([ "${SELINUX_ENABLED}" = 1 ] && echo --with-selinux || echo --without-selinux)"
+      "$([ "${WITH_SELINUX}" = 1 ] && echo --with-selinux || echo --without-selinux)"
     #Add timeout to to protect against hangs
     sed -i 's|^"\$@|'"${SYSTEM_TIMEOUT}"' 600 "\$@|' build-aux/test-driver
     # Use a better diff
@@ -137,7 +127,7 @@ else
 
     # Skip make if possible. The SELinux job does not build the GNU tree at all;
     # the block after this "if" builds the one program its tests need.
-    if [ "${SELINUX_ENABLED}" != 1 ]; then
+    if [ "${WITH_SELINUX}" != 1 ]; then
         test -x src/getlimits || make -j "$("${NPROC}")"
     fi
 
@@ -170,8 +160,8 @@ touch Makefile.in Makefile
 
 # The GNU shell and Perl tests call getlimits_, so getlimits has to be a real
 # program on PATH, also when reusing an existing GNU build directory. An earlier
-# version of this script left an empty, non-executable stub behind under
-# SELINUX_ENABLED, hence the test for an executable rather than for a file.
+# version of this script left an empty, non-executable stub behind in
+# SELinux builds, hence the test for an executable rather than for a file.
 # Build only that program, plus the generated sources that the "all" target
 # would otherwise pull in, so the SELinux job still skips the rest of the tree.
 # This has to come after the touch above: stripping the factor tests leaves

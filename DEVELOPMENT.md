@@ -227,7 +227,7 @@ bash util/build-gnu.sh
 # Build uutils with release optimizations
 env PROFILE=release bash util/build-gnu.sh
 # Build uutils with SELinux
-env SELINUX_ENABLED=1 bash util/build-gnu.sh
+env CARGOFLAGS='--features selinux' bash util/build-gnu.sh
 bash util/run-gnu-test.sh
 # To run a single test:
 bash util/run-gnu-test.sh tests/touch/not-owner.sh # for example
