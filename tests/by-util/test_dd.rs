@@ -2926,3 +2926,268 @@ fn test_ascii_ebcdic_without_cbs_still_convert() {
             .stdout_only_bytes(expected);
     }
 }
+
+/// A VHD attached as a disk while this value lives, so that a test can write
+/// to a real `\\.\PhysicalDriveN`. Attaching one needs an elevated process.
+#[cfg(windows)]
+struct TestDisk {
+    vhd: PathBuf,
+    device: String,
+    /// The mounted volume's `\\?\Volume{...}\` path, if one was asked for.
+    volume: Option<String>,
+}
+
+#[cfg(windows)]
+impl TestDisk {
+    /// Create and attach an 8 MiB VHD in `at`, empty or with one mounted FAT
+    /// volume, or return `None` when the process is not elevated.
+    fn attach(at: &uutests::util::AtPath, with_volume: bool) -> Option<Self> {
+        at.write(
+            "attach.ps1",
+            r#"param($Vhd, [switch] $Volume)
+$ErrorActionPreference = 'Stop'
+$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not ([Security.Principal.WindowsPrincipal]$id).IsInRole('Administrators')) { exit 2 }
+"create vdisk file=`"$Vhd`" maximum=8 type=fixed" | Set-Content "$Vhd.txt"
+diskpart /s "$Vhd.txt" | Out-Null
+if ($LASTEXITCODE) { throw "diskpart failed: $LASTEXITCODE" }
+$disk = Mount-DiskImage -ImagePath $Vhd -NoDriveLetter -PassThru | Get-Disk
+$disk.Number
+if ($Volume) {
+    Initialize-Disk -Number $disk.Number -PartitionStyle MBR | Out-Null
+    $partition = New-Partition -DiskNumber $disk.Number -UseMaximumSize
+    ($partition | Format-Volume -FileSystem FAT -Confirm:$false).Path
+}
+"#,
+        );
+        let vhd = at.plus("disk.vhd");
+        let mut command = std::process::Command::new("powershell");
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(at.plus("attach.ps1"))
+            .arg(&vhd);
+        if with_volume {
+            command.arg("-Volume");
+        }
+        let output = command.output().unwrap();
+        if output.status.code() == Some(2) {
+            return None;
+        }
+        // Detach on any failure below, once the VHD may be attached.
+        let mut disk = Self {
+            vhd,
+            device: String::new(),
+            volume: None,
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut lines = stdout.lines();
+        disk.device = format!(r"\\.\PhysicalDrive{}", lines.next().unwrap().trim());
+        disk.volume = lines.next().map(|path| path.trim().to_owned());
+        assert_eq!(disk.volume.is_some(), with_volume);
+        Some(disk)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TestDisk {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "Dismount-DiskImage -ImagePath '{}'",
+                self.vhd.display()
+            ))
+            .output();
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn test_write_to_windows_physical_drive() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let Some(disk) = TestDisk::attach(at, false) else {
+        println!("test skipped: attaching a VHD needs an elevated process");
+        return;
+    };
+    let image: Vec<u8> = (0..=u8::MAX).cycle().take(1024 * 1024).collect();
+    at.write_bytes("image", &image);
+
+    ts.ucmd()
+        .arg("if=image")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=64K")
+        .arg("status=none")
+        .succeeds()
+        .no_output();
+    ts.ucmd()
+        .arg(format!("if={}", disk.device))
+        .arg("bs=64K")
+        .arg("count=16")
+        .arg("status=none")
+        .succeeds()
+        .stdout_only_bytes(image);
+}
+
+#[test]
+#[cfg(windows)]
+fn test_write_to_windows_physical_drive_with_mounted_volume() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let Some(disk) = TestDisk::attach(at, true) else {
+        println!("test skipped: attaching a VHD needs an elevated process");
+        return;
+    };
+    let image: Vec<u8> = (0..=u8::MAX).cycle().take(1024 * 1024).collect();
+    at.write_bytes("image", &image);
+
+    ts.ucmd()
+        .arg("if=image")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=64K")
+        .arg("status=none")
+        .succeeds()
+        .no_output();
+    ts.ucmd()
+        .arg(format!("if={}", disk.device))
+        .arg("bs=64K")
+        .arg("count=16")
+        .arg("status=none")
+        .succeeds()
+        .stdout_only_bytes(image);
+}
+
+#[test]
+#[cfg(windows)]
+fn test_write_to_windows_physical_drive_with_volume_in_use() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let Some(disk) = TestDisk::attach(at, true) else {
+        println!("test skipped: attaching a VHD needs an elevated process");
+        return;
+    };
+    let image: Vec<u8> = (0..=u8::MAX).cycle().take(1024 * 1024).collect();
+    at.write_bytes("image", &image);
+    // An open file keeps the volume from being locked.
+    let _open = File::create(format!("{}open", disk.volume.as_ref().unwrap())).unwrap();
+
+    ts.ucmd()
+        .arg("if=image")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=64K")
+        .fails_with_code(1)
+        .stderr_contains("failed to lock volume");
+    let result = ts
+        .ucmd()
+        .arg(format!("if={}", disk.device))
+        .arg("bs=64K")
+        .arg("count=16")
+        .arg("status=none")
+        .succeeds();
+    assert_ne!(result.stdout(), image);
+}
+
+#[test]
+#[cfg(windows)]
+fn test_read_windows_physical_drive_to_end() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let Some(disk) = TestDisk::attach(at, false) else {
+        println!("test skipped: attaching a VHD needs an elevated process");
+        return;
+    };
+    let image: Vec<u8> = (0..=u8::MAX).cycle().take(8 * 1024 * 1024).collect();
+    at.write_bytes("image", &image);
+    ts.ucmd()
+        .arg("if=image")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=1M")
+        .arg("status=none")
+        .succeeds();
+
+    // 3 MiB does not divide the 8 MiB disk: the last read is short, and the
+    // end of the disk is the end of the input.
+    ts.ucmd()
+        .arg(format!("if={}", disk.device))
+        .arg("of=copy")
+        .arg("bs=3M")
+        .succeeds()
+        .stderr_contains("2+1 records in");
+    assert_eq!(at.read_bytes("copy"), image);
+}
+
+#[test]
+#[cfg(windows)]
+fn test_unaligned_io_on_windows_physical_drive() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let Some(disk) = TestDisk::attach(at, false) else {
+        println!("test skipped: attaching a VHD needs an elevated process");
+        return;
+    };
+    let image: Vec<u8> = (0..=u8::MAX).cycle().take(1024 * 1024).collect();
+    at.write_bytes("image", &image);
+    ts.ucmd()
+        .arg("if=image")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=64K")
+        .arg("status=none")
+        .succeeds();
+
+    // Bytes 1000 to 1999 start and end inside a 512-byte sector.
+    at.write_bytes("patch", &[0xff; 1000]);
+    ts.ucmd()
+        .arg("if=patch")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=1000")
+        .arg("seek=1")
+        .arg("status=none")
+        .succeeds()
+        .no_output();
+
+    let mut expected = image[..3000].to_vec();
+    expected[1000..2000].fill(0xff);
+    ts.ucmd()
+        .arg(format!("if={}", disk.device))
+        .arg("bs=1000")
+        .arg("count=3")
+        .arg("status=none")
+        .succeeds()
+        .stdout_only_bytes(expected);
+}
+
+#[test]
+#[cfg(windows)]
+fn test_write_past_end_of_windows_physical_drive() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let Some(disk) = TestDisk::attach(at, false) else {
+        println!("test skipped: attaching a VHD needs an elevated process");
+        return;
+    };
+    at.write_bytes("image", &vec![1; 9 * 1024 * 1024]);
+
+    // Only part of the third 3 MiB block fits on the 8 MiB disk.
+    ts.ucmd()
+        .arg("if=image")
+        .arg(format!("of={}", disk.device))
+        .arg("bs=3M")
+        .fails_with_code(1);
+    ts.ucmd()
+        .arg(format!("if={}", disk.device))
+        .arg("bs=1M")
+        .arg("status=none")
+        .succeeds()
+        .stdout_only_bytes(vec![1; 8 * 1024 * 1024]);
+}
