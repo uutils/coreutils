@@ -273,16 +273,32 @@ impl ChownExecutor {
     #[allow(clippy::cognitive_complexity)]
     fn traverse<P: AsRef<Path>>(&self, root: P) -> i32 {
         let path = root.as_ref();
-        let Some(meta) = self.obtain_meta(path, self.dereference) else {
-            if self.verbosity.level == VerbosityLevel::Verbose {
-                self.write_verbose_line(&format!(
-                    "failed to change ownership of {} to {}",
-                    path.quote(),
-                    self.raw_owner
-                ));
-            }
+        let Some(mut meta) = self.obtain_meta(path, self.dereference) else {
+            self.report_owner_unknown(path);
             return 1;
         };
+
+        // As with GNU, -H and -L follow a symlink operand even with -h to judge,
+        // report and descend into it, while the link itself is changed.
+        let change_link =
+            self.traverse_symlinks != TraverseSymlinks::None && meta.file_type().is_symlink();
+        if change_link {
+            match get_metadata(path, true) {
+                Ok(target) => meta = target,
+                // As with GNU, a dangling link is judged as itself.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => {
+                    if self.verbosity.level != VerbosityLevel::Silent {
+                        show_error!(
+                            "{}",
+                            translate!("perms-cannot-access", "file" => path.quote(), "error" => strip_errno(&e))
+                        );
+                    }
+                    self.report_owner_unknown(path);
+                    return 1;
+                }
+            }
+        }
 
         // `meta` pins the descent below, so a later swap cannot slip "/" past; the
         // path lookup still catches a symlink to "/", which `meta` did not follow.
@@ -334,16 +350,48 @@ impl ChownExecutor {
             None
         };
 
-        let ret = if self.matched(meta.uid(), meta.gid()) {
+        // As with GNU, a directory that -R cannot read is left alone, or its link,
+        // whatever --from says; safe_dive_into reports it.
+        #[cfg(target_os = "linux")]
+        let left_alone = operand_fd.is_none() && meta.is_dir() && self.recursive;
+        #[cfg(not(target_os = "linux"))]
+        let left_alone = false;
+
+        let ret = if left_alone {
+            0
+        } else if self.matched(meta.uid(), meta.gid()) {
+            let by_name = || {
+                if change_link {
+                    // `meta` is the target's: leave the owner or group not
+                    // asked for as the link has it.
+                    return report_chown(
+                        path,
+                        &meta,
+                        self.dest_uid,
+                        self.dest_gid,
+                        self.verbosity.clone(),
+                        |_, _| std::os::unix::fs::lchown(path, self.dest_uid, self.dest_gid),
+                    );
+                }
+                wrap_chown(
+                    path,
+                    &meta,
+                    self.dest_uid,
+                    self.dest_gid,
+                    self.dereference,
+                    self.verbosity.clone(),
+                )
+            };
+
             // Use safe syscalls for root directory to prevent TOCTOU attacks on Linux
             #[cfg(target_os = "linux")]
-            let chown_result = if let Some(dir_fd) = operand_fd.as_ref() {
+            let chown_result = if change_link {
+                // The link is not the file `meta` describes, so there is none
+                // to hold or open.
+                by_name()
+            } else if let Some(dir_fd) = operand_fd.as_ref() {
                 self.safe_chown_dir(dir_fd, path, &meta)
                     .map(|_| String::new())
-            } else if meta.is_dir() && self.recursive {
-                // The open failed; safe_dive_into reports it. As with GNU,
-                // a directory that -R cannot read is left alone.
-                Ok(String::new())
             } else if !matches!(self.filter, IfFrom::All) {
                 // `--from` was judged on `meta`, so change that very file, held
                 // open, and not whatever a rename may have put under `path` since.
@@ -368,25 +416,11 @@ impl ChownExecutor {
             } else {
                 // Change anything else, including a directory that could not
                 // be opened, by name.
-                wrap_chown(
-                    path,
-                    &meta,
-                    self.dest_uid,
-                    self.dest_gid,
-                    self.dereference,
-                    self.verbosity.clone(),
-                )
+                by_name()
             };
 
             #[cfg(not(target_os = "linux"))]
-            let chown_result = wrap_chown(
-                path,
-                &meta,
-                self.dest_uid,
-                self.dest_gid,
-                self.dereference,
-                self.verbosity.clone(),
-            );
+            let chown_result = by_name();
 
             match chown_result {
                 Ok(n) => {
@@ -421,7 +455,13 @@ impl ChownExecutor {
             }
             #[cfg(not(target_os = "linux"))]
             {
-                ret | self.dive_into(&root)
+                // As in `safe_dive_into`, only a directory has entries to
+                // visit; walkdir would fail on a dangling link changed as itself.
+                if meta.is_dir() {
+                    ret | self.dive_into(&root)
+                } else {
+                    ret
+                }
             }
         } else {
             ret
@@ -467,9 +507,16 @@ impl ChownExecutor {
         meta: &TraversalMetadata,
         follow: bool,
     ) -> IOResult<bool> {
-        // Under -H a symlink is stat'd itself but changed through: the file
+        // Under -L -h a symlink is stat'd through but changed itself: the file
         // changed is not the one `meta` describes, so there is none to hold.
-        if matches!(self.filter, IfFrom::All) || follow && meta.file_type().is_symlink() {
+        if matches!(self.filter, IfFrom::All)
+            || !follow
+                && self.traverse_symlinks == TraverseSymlinks::All
+                && dir_fd
+                    .metadata_at(name, SymlinkBehavior::NoFollow)?
+                    .file_type()
+                    .is_symlink()
+        {
             dir_fd.chown_at(name, self.dest_uid, self.dest_gid, follow.into())?;
             return Ok(true);
         }
@@ -504,7 +551,9 @@ impl ChownExecutor {
             dir_fd
         } else {
             // The open in `traverse` failed; report it here, once.
+            // The operand was left alone, see `traverse`.
             let Some(dir_fd) = self.try_open_dir(root) else {
+                self.report_owner_unknown(root);
                 return 1;
             };
             if !fd_is(&dir_fd, meta).unwrap_or(false) {
@@ -576,6 +625,7 @@ impl ChownExecutor {
                             translate!("perms-cannot-access", "file" => entry_path.quote(), "error" => strip_errno(&e))
                         );
                     }
+                    self.report_owner_unknown(&entry_path);
                     continue;
                 }
             };
@@ -587,16 +637,37 @@ impl ChownExecutor {
                 return;
             }
 
-            // Check if we should chown this entry
-            if self.matched(meta.uid(), meta.gid()) {
-                let follow_symlinks =
-                    self.dereference || self.traverse_symlinks == TraverseSymlinks::All;
+            // Under -H a symlink is stat'd itself for the descent, but changed
+            // through, so `--from` and the report concern the file it points to.
+            let target_meta = if self.dereference && meta.file_type().is_symlink() {
+                match dir_fd.metadata_at(&entry_name, SymlinkBehavior::Follow) {
+                    Ok(target) => Some(target),
+                    // As with GNU, a link whose target cannot be stat'd is left alone.
+                    Err(e) => {
+                        *ret = 1;
+                        if self.verbosity.level != VerbosityLevel::Silent {
+                            show_error!(
+                                "cannot dereference {}: {}",
+                                entry_path.quote(),
+                                strip_errno(&e)
+                            );
+                        }
+                        self.report_owner_unknown(&entry_path);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            let owner = target_meta.as_ref().unwrap_or(&meta);
 
-                let changed = self.chown_entry(dir_fd, &entry_name, &meta, follow_symlinks);
+            // Check if we should chown this entry
+            if self.matched(owner.uid(), owner.gid()) {
+                let changed = self.chown_entry(dir_fd, &entry_name, owner, self.dereference);
                 if let Ok(false) = changed {
                     // Replaced: as with GNU, fail with no error, only -v's line.
                     *ret = 1;
-                    self.report_failed_change(&entry_path, &meta);
+                    self.report_failed_change(&entry_path, owner);
                 } else if let Err(e) = changed {
                     *ret = 1;
                     if self.verbosity.level != VerbosityLevel::Silent {
@@ -612,15 +683,15 @@ impl ChownExecutor {
                         );
                         show_error!("{msg}");
                     }
-                    self.report_failed_change(&entry_path, &meta);
+                    self.report_failed_change(&entry_path, owner);
                 } else {
                     // Report the successful ownership change using the shared helper
-                    self.report_ownership_change_success(&entry_path, meta.uid(), meta.gid());
+                    self.report_ownership_change_success(&entry_path, owner.uid(), owner.gid());
                 }
             } else if self.print_verbose_ownership_retained_as(
                 &entry_path,
-                meta.uid(),
-                self.dest_gid.map(|_| meta.gid()),
+                owner.uid(),
+                self.dest_gid.map(|_| owner.gid()),
             ) != 0
             {
                 *ret = 1;
@@ -700,6 +771,7 @@ impl ChownExecutor {
 
             let Some(meta) = self.obtain_meta(path, self.dereference) else {
                 ret = 1;
+                self.report_owner_unknown(path);
                 if entry.file_type().is_dir() {
                     // Instruct walkdir to skip this directory to avoid getting another error
                     // when walkdir tries to query the children of this directory.
@@ -751,6 +823,22 @@ impl ChownExecutor {
             }
         }
         ret
+    }
+
+    /// With -v, say that `path`, whose owner could not be read, was not changed.
+    fn report_owner_unknown(&self, path: &Path) {
+        if self.verbosity.level == VerbosityLevel::Verbose {
+            let what = if self.verbosity.groups_only {
+                "group"
+            } else {
+                "ownership"
+            };
+            self.write_verbose_line(&format!(
+                "failed to change {what} of {} to {}",
+                path.quote(),
+                self.raw_owner
+            ));
+        }
     }
 
     fn obtain_meta<P: AsRef<Path>>(&self, path: P, follow: bool) -> Option<Metadata> {
