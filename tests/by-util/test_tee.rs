@@ -270,6 +270,7 @@ fn test_tee_continues_after_short_read() {
 #[uutests::wasi_ignore(NoPipeSignalSupport)]
 #[cfg(target_os = "linux")]
 mod linux_only {
+    use rstest::rstest;
     use uutests::util::{AtPath, CmdResult, UCommand};
 
     use std::fmt::Write;
@@ -622,7 +623,7 @@ mod linux_only {
 
         let (content, output) = run_tee(proc);
 
-        expect_failure(&output, "No space left");
+        expect_failure(&output, "Broken pipe");
         expect_short(file_out_a, &at, content.as_str());
     }
 
@@ -642,6 +643,27 @@ mod linux_only {
 
         expect_failure(&output, "No space left");
         expect_short(file_out_a, &at, content.as_str());
+    }
+
+    #[rstest]
+    fn test_space_error_exit_skips_later_outputs(
+        #[values("exit", "exit-nopipe")] mode: &str,
+        #[values(false, true)] stdin_is_file: bool,
+    ) {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write("in", "ab\n");
+        ucmd.arg(format!("--output-error={mode}"))
+            .args(&["a", "/dev/full", "b"]);
+        if stdin_is_file {
+            ucmd.set_stdin(std::fs::File::open(at.plus("in")).unwrap());
+        } else {
+            ucmd.pipe_in("ab\n");
+        }
+        ucmd.fails_with_code(1)
+            .stdout_is("ab\n")
+            .stderr_is("tee: /dev/full: No space left on device\n");
+        assert_eq!(at.read("a"), "ab\n");
+        assert_eq!(at.read("b"), "");
     }
 
     #[test]
