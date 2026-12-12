@@ -856,14 +856,11 @@ fn process_algo_based_line(
     // If the digest bitlen is known, we can check the format of the expected
     // checksum with it.
     let len_hint = match (algo_kind, algo_len) {
-        (AlgoKind::Blake2b | AlgoKind::Blake3, Some(byte_len)) => Some(byte_len.as_bits()),
-        (AlgoKind::Shake128 | AlgoKind::Shake256 | AlgoKind::Xxh3, Some(bit_len)) => {
-            Some(bit_len.as_bits())
-        }
+        (_, Some(len)) => Some(len.as_bits()),
         (AlgoKind::Shake128, None) => Some(sum::Shake128::DEFAULT_BIT_SIZE),
         (AlgoKind::Shake256, None) => Some(sum::Shake256::DEFAULT_BIT_SIZE),
         (AlgoKind::Xxh3, None) => Some(sum::Xxh3::BIT_SIZE_64),
-        _ => None,
+        _ => algo_kind.expected_digest_bit_len().map(HashLength::as_bits),
     }
     .map(HashLength::from_bits);
 
