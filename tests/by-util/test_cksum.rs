@@ -2063,6 +2063,31 @@ fn test_md5_bits() {
         .stderr_contains("f: no properly formatted checksum lines found");
 }
 
+// Each digest is correct for the empty file, so only the length suffix is wrong.
+#[rstest]
+#[case::not_a_number("MD5", "MD5-abc (f) = d41d8cd98f00b204e9800998ecf8427e")]
+#[case::leading_zero("BLAKE2b", "BLAKE2b-08 (f) = 2e")]
+#[case::zero(
+    "BLAKE2b",
+    "BLAKE2b-0 (f) = 786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce"
+)]
+#[case::plus_sign(
+    "SHA3",
+    "SHA3-+256 (f) = a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+)]
+fn test_check_tag_with_malformed_length_suffix(#[case] algo: &str, #[case] line: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.write("sums", &format!("{line}\n"));
+
+    ucmd.args(&["--check", "--warn", "sums"])
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "cksum: sums: 1: improperly formatted {algo} checksum line\n\
+             cksum: sums: no properly formatted checksum lines found\n"
+        ));
+}
+
 #[test]
 fn test_blake2b_check_digest_too_long() {
     let (at, mut ucmd) = at_and_ucmd!();
