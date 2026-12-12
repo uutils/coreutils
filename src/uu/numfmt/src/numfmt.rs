@@ -227,18 +227,46 @@ fn handle_buffer_to<R: BufRead>(
 }
 
 fn parse_unit(s: &str, opt: &'static str) -> std::result::Result<Unit, ParseError> {
-    match s {
-        "auto" if opt != TO => Ok(Unit::Auto),
-        "si" => Ok(Unit::Si),
-        "iec" => Ok(Unit::Iec(false)),
-        "iec-i" => Ok(Unit::Iec(true)),
-        "none" => Ok(Unit::None),
-        value => Err(OptionValueError {
-            message: translate!("numfmt-error-invalid-unit-argument", "arg" => value, "opt" => format!("--{opt}")),
+    // GNU accepts any unambiguous prefix of a unit name. An exact match
+    // wins even when it is also a prefix of another unit (`iec` vs `iec-i`),
+    // and matching is case-sensitive.
+    let candidates: &[&str] = if opt == TO {
+        &["none", "si", "iec", "iec-i"]
+    } else {
+        &["none", "auto", "si", "iec", "iec-i"]
+    };
+    // An empty value is a prefix of every candidate, hence ambiguous.
+    let prefix_matches: Vec<&str> = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.starts_with(s))
+        .collect();
+    let resolved = if candidates.contains(&s) {
+        Some(s)
+    } else if prefix_matches.len() == 1 {
+        Some(prefix_matches[0])
+    } else {
+        None
+    };
+
+    match resolved {
+        Some("auto") => Ok(Unit::Auto),
+        Some("si") => Ok(Unit::Si),
+        Some("iec") => Ok(Unit::Iec(false)),
+        Some("iec-i") => Ok(Unit::Iec(true)),
+        Some("none") => Ok(Unit::None),
+        Some(_) => unreachable!("resolved unit is one of the candidates"),
+        None => Err(OptionValueError {
+            message: if prefix_matches.len() > 1 {
+                translate!("numfmt-error-ambiguous-unit-argument", "arg" => s, "opt" => format!("--{opt}"))
+            } else {
+                translate!("numfmt-error-invalid-unit-argument", "arg" => s, "opt" => format!("--{opt}"))
+            },
             option: opt,
-            value: value.to_string(),
+            value: s.to_string(),
             // `auto` is a real unit, just not one --to can scale to.
-            label: (value == "auto").then_some("numfmt-diag-label-auto-from-only"),
+            label: (!s.is_empty() && "auto".starts_with(s))
+                .then_some("numfmt-diag-label-auto-from-only"),
             help: "numfmt-diag-help-unit",
         }
         .into()),
@@ -695,7 +723,9 @@ pub fn uu_app() -> Command {
                 .long(INVALID)
                 .help(translate!("numfmt-help-invalid"))
                 .default_value("abort")
-                .value_parser(["abort", "fail", "warn", "ignore"])
+                .value_parser(ShortcutValueParser::new([
+                    "abort", "fail", "warn", "ignore",
+                ]))
                 .value_name("INVALID")
                 .allow_hyphen_values(true),
         )
