@@ -292,6 +292,34 @@ fn test_mkfifo_permission_unchanged_when_failed() {
     assert_eq!(permissions, expected.to_string());
 }
 
+#[test]
+#[cfg(all(target_os = "linux", wasi_runner))]
+fn test_mkfifo_with_atomic_chmod() {
+    let (at, _ucmd) = at_and_ucmd!();
+    if std::process::Command::new("strace")
+        .args([
+            "-e",
+            "trace=mknod,mknodat,chmod,fchmod,fchmodat,fchmodat2",
+            "-P",
+            "test_fifo",
+            "-o",
+            "strace.out",
+            uutests::util::get_tests_binary(),
+            "-m",
+            "666",
+            "test_fifo",
+        ])
+        .current_dir(at.as_string())
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let log = at.read("strace.out");
+    assert!(log.contains("mknod"));
+    assert!(!log.contains("chmod"), "non-atomic permission change found");
+}
+
 // The mode is only parsed where a mode means something.
 #[cfg(unix)]
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
