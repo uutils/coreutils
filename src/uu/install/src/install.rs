@@ -306,7 +306,8 @@ pub fn uu_app() -> Command {
                 .help(translate!("install-help-target-directory"))
                 .value_name("DIRECTORY")
                 .value_hint(clap::ValueHint::DirPath)
-                .value_parser(clap::value_parser!(OsString)),
+                .value_parser(clap::value_parser!(OsString))
+                .conflicts_with(OPT_DIRECTORY),
         )
         .arg(
             Arg::new(OPT_NO_TARGET_DIRECTORY)
