@@ -167,15 +167,65 @@ macro_rules! get_tests_binary {
 /// The `PATH` to use when running commands with a cleared environment
 ///
 /// This is the `PATH` of the process running the tests, read at runtime.
-/// It must not be read at compile time (`env!("PATH")`): with `cargo test`
-/// both happen in the same shell so the values are identical, but when the
-/// test binaries are built separately from where they are run (e.g.
-/// `cargo test --no-run` in a build sandbox, or cross-compiling), a
+/// It must not be read at compile time with the `env!` macro: with
+/// `cargo test` both happen in the same shell so the values are identical,
+/// but when the test binaries are built separately from where they are run
+/// (e.g. `cargo test --no-run` in a build sandbox, or cross-compiling), a
 /// compile-time value would embed the build machine's `PATH` in the binaries.
 /// That breaks reproducible builds and points at directories that may not
 /// exist on the machine running the tests.
 pub fn path() -> OsString {
     env::var_os("PATH").unwrap_or_default()
+}
+
+/// The compile-time `CARGO_TARGET_TMPDIR`, captured by the integration test
+/// crate via [`set_compile_time_target_tmpdir`]
+static COMPILE_TIME_TARGET_TMPDIR: OnceLock<Option<&'static str>> = OnceLock::new();
+
+/// Provide the compile-time `CARGO_TARGET_TMPDIR` value. Cargo sets that
+/// variable only when compiling test targets, not dependency libraries like
+/// this one, so `option_env!` in this crate is normally `None`; the
+/// integration test crate (e.g. `tests/tests.rs`) captures it where it is
+/// available and passes it here once at startup.
+pub fn set_compile_time_target_tmpdir(dir: Option<&'static str>) {
+    let _ = COMPILE_TIME_TARGET_TMPDIR.set(dir);
+}
+
+/// The scratch directory for tests that must live on a real filesystem
+///
+/// Like [`path()`], the value must not be read at compile time with the
+/// `env!` macro: that would embed the build machine's `target/tmp` path in
+/// the test binaries, which does not exist where the tests are run when the
+/// binaries are executed standalone (e.g. under ptest in an embedded
+/// image). Prefer the runtime environment variable, then the compile-time
+/// value, but only when they point at an existing directory, and finally
+/// fall back to the system temp dir.
+pub fn target_tmpdir() -> PathBuf {
+    let compile_time = COMPILE_TIME_TARGET_TMPDIR
+        .get()
+        .copied()
+        .flatten()
+        .or(option_env!("CARGO_TARGET_TMPDIR"));
+    resolve_target_tmpdir(
+        env::var_os("CARGO_TARGET_TMPDIR"),
+        compile_time.map(OsStr::new),
+    )
+}
+
+/// Pick the first of the runtime and compile-time `CARGO_TARGET_TMPDIR`
+/// values that is an existing directory, else the system temp dir.
+fn resolve_target_tmpdir(runtime: Option<OsString>, compile_time: Option<&OsStr>) -> PathBuf {
+    if let Some(dir) = runtime
+        && Path::new(&dir).is_dir()
+    {
+        return PathBuf::from(dir);
+    }
+    if let Some(dir) = compile_time
+        && Path::new(dir).is_dir()
+    {
+        return PathBuf::from(dir);
+    }
+    env::temp_dir()
 }
 
 /// Default environment variables to run the commands with
@@ -3534,6 +3584,38 @@ mod tests {
             ),
             Some(PathBuf::from("/other").join(exe("uudoc")))
         );
+    }
+
+    #[test]
+    fn test_resolve_target_tmpdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().to_str().unwrap();
+        let missing = dir.path().join("missing");
+        let missing = missing.to_str().unwrap();
+
+        // The runtime value is preferred when it is an existing directory
+        std::assert_eq!(
+            resolve_target_tmpdir(Some(existing.into()), Some(OsStr::new(missing))),
+            dir.path()
+        );
+
+        // A runtime value that is not an existing directory is skipped in
+        // favor of the compile-time value when it exists
+        std::assert_eq!(
+            resolve_target_tmpdir(Some(missing.into()), Some(OsStr::new(existing))),
+            dir.path()
+        );
+
+        // Fall back to the system temp dir when neither value exists
+        std::assert_eq!(
+            resolve_target_tmpdir(Some(missing.into()), Some(OsStr::new(missing))),
+            env::temp_dir()
+        );
+        std::assert_eq!(
+            resolve_target_tmpdir(None, Some(OsStr::new(missing))),
+            env::temp_dir()
+        );
+        std::assert_eq!(resolve_target_tmpdir(None, None), env::temp_dir());
     }
 
     // Create a init for the test with a fake value (not needed)

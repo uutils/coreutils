@@ -9329,7 +9329,7 @@ fn test_cp_xattr_failure_keeps_dest_contents() {
     let big_value = "y".repeat(9_100);
     let pid = std::process::id();
     let source = format!("/dev/shm/cp_keep_dest_{pid}");
-    let dest_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cp_keep_dest_{pid}"));
+    let dest_dir = uutests::util::target_tmpdir().join(format!("cp_keep_dest_{pid}"));
     if std_fs::write(&source, "kept content").is_err() || std_fs::create_dir(&dest_dir).is_err() {
         return; // skip: no usable /dev/shm or target/tmp
     }
