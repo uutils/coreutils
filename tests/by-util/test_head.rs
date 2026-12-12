@@ -349,6 +349,16 @@ fn test_obsolete_lines_suffix() {
 }
 
 #[test]
+fn test_obsolete_bad_format_names_the_argument() {
+    for arg in ["-5x", "-5c3"] {
+        new_ucmd!()
+            .arg(arg)
+            .fails_with_code(1)
+            .stderr_is(format!("head: parse error: bad argument format: '{arg}'\n"));
+    }
+}
+
+#[test]
 fn test_multiple_files() {
     new_ucmd!()
         .args(&["emptyfile.txt", "emptyfile.txt"])
