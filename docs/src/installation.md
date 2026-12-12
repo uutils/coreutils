@@ -123,8 +123,6 @@ export PATH=/usr/lib/cargo/bin/coreutils:$PATH
 ### AUR
 
 [Build main branch from source](https://aur.archlinux.org/packages/uutils-coreutils-git)
-or
-[Binaries from main branch](https://aur.archlinux.org/packages/uutils-coreutils-git-bin)
 
 ```shell
 git clone https://aur.archlinux.org/uutils-coreutils-git --depth=1
