@@ -2391,6 +2391,19 @@ fn test_install_no_target_directory_failing_usage_with_target_directory() {
         .stderr_contains("For more information, try '--help'");
 }
 
+#[rstest]
+#[case::short(&["-d", "-t", "dir", "newdir"])]
+#[case::reversed(&["-t", "dir", "-d", "newdir"])]
+#[case::clustered(&["-dt", "dir", "newdir"])]
+#[case::long(&["--directory", "--target-directory=dir", "newdir"])]
+fn test_install_target_directory_with_directory(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(args).fails_with_code(1); // clap's error message
+    assert!(!at.dir_exists("newdir"));
+    assert!(!at.dir_exists("dir/newdir"));
+}
+
 #[test]
 fn test_install_no_target_multiple_sources_and_target_dir() {
     let scene = TestScenario::new(util_name!());
