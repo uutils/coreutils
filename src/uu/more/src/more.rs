@@ -143,9 +143,27 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
     let mut options = Options::from(&matches);
     if let Some(files) = matches.get_many::<OsString>(options::FILES) {
-        let length = files.len();
+        let stdin = stdin();
+        // Piped stdin is shown before the files
+        let read_stdin = !stdin.is_terminal();
+        let length = files.len() + usize::from(read_stdin);
 
         let mut files_iter = files.peekable();
+        if read_stdin {
+            let first_file = files_iter.peek().map(|f| f.to_string_lossy().into_owned());
+            // A read error on stdin still leaves the files to show
+            if let Err(e) = more(
+                Input::from_stdin(stdin),
+                false,
+                None,
+                first_file.as_deref(),
+                &mut options,
+            ) {
+                show!(e);
+            }
+            // Only the first input starts at the requested line
+            options.from_line = 0;
+        }
         while let (Some(file_os), next_file) = (files_iter.next(), files_iter.peek()) {
             let file = Path::new(file_os);
             if file.is_dir() {
