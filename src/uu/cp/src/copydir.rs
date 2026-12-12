@@ -250,8 +250,8 @@ impl Entry {
 fn copy_direntry(
     progress_bar: Option<&ProgressBar>,
     entry: &Entry,
-    entry_is_symlink: bool,
-    entry_is_dir_no_follow: bool,
+    source_is_symlink: bool,
+    source_is_dir: bool,
     options: &Options,
     symlinked_files: &mut HashSet<FileInformation>,
     preserve_hard_links: bool,
@@ -259,15 +259,6 @@ fn copy_direntry(
     copied_files: &mut HashMap<FileInformation, PathBuf>,
     created_parent_dirs: &mut HashSet<PathBuf>,
 ) -> CopyResult<bool> {
-    let source_is_symlink = entry_is_symlink;
-    let source_is_dir = if source_is_symlink && !options.dereference {
-        false
-    } else if source_is_symlink {
-        entry.source_absolute.is_dir()
-    } else {
-        entry_is_dir_no_follow
-    };
-
     if source_is_dir {
         // `exists()` resolves symlinks, so a destination entry that is itself
         // a symlink to a directory would look like an already-existing
@@ -468,13 +459,24 @@ pub(crate) fn copy_directory(
                             }
                             Err(_) => (direntry_type.is_symlink(), direntry_type.is_dir()),
                         };
-                    let entry = Entry::new(&context, direntry_path, options.no_target_dir)?;
+                    let follow =
+                        options.dereference(source_in_command_line && direntry.depth() == 0);
+                    let followed_dir_symlink = entry_is_symlink && follow && direntry_path.is_dir();
+                    let source_is_dir = entry_is_dir_no_follow || followed_dir_symlink;
+                    let mut entry = Entry::new(&context, direntry_path, options.no_target_dir)?;
+                    if followed_dir_symlink {
+                        entry.source_absolute = canonicalize(
+                            direntry_path,
+                            MissingHandling::Normal,
+                            ResolveMode::Physical,
+                        )?;
+                    }
 
                     let created = match copy_direntry(
                         progress_bar,
                         &entry,
                         entry_is_symlink,
-                        entry_is_dir_no_follow,
+                        source_is_dir,
                         options,
                         symlinked_files,
                         preserve_hard_links,
@@ -504,9 +506,7 @@ pub(crate) fn copy_directory(
                     // (Note that there can be more than one! We might step out of
                     // `./a/b/c` into `./a/`, in which case we'll need to fix the
                     // permissions of both `./a/b/c` and `./a/b`, in that order.)
-                    let is_dir_for_permissions =
-                        entry_is_dir_no_follow || (options.dereference && direntry_path.is_dir());
-                    if is_dir_for_permissions {
+                    if source_is_dir {
                         // For --link mode, copy attributes immediately to avoid O(n) memory
                         if options.copy_mode == CopyMode::Link {
                             copy_attributes(

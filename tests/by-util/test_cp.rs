@@ -8854,6 +8854,57 @@ fn test_cp_recursive_no_dereference_symlink_to_directory() {
     assert_eq!(at.resolve_link("dest"), "source_dir");
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_cp_recursive_cli_dereference_directory_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("release");
+    at.set_mode("release", 0o700);
+    at.write("release/app", "app data");
+    at.relative_symlink_file("app", "release/tool");
+    at.mkdir("release/sub");
+    at.write("release/sub/file", "sub data");
+    at.relative_symlink_dir("sub", "release/sublink");
+    at.relative_symlink_dir("release", "current");
+    at.mkdir("fresh");
+
+    ucmd.umask(0o022)
+        .args(&["-RH", "current", "fresh/"])
+        .succeeds();
+
+    assert!(!at.is_symlink("fresh/current"));
+    assert_eq!(at.read("fresh/current/app"), "app data");
+    assert_eq!(at.read_symlink("fresh/current/tool"), "app");
+    assert!(at.is_symlink("fresh/current/sublink"));
+    assert_eq!(at.read_symlink("fresh/current/sublink"), "sub");
+    assert_eq!(
+        at.metadata("fresh/current").permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(unix)]
+fn test_cp_recursive_cli_dereference_directory_symlink_refuses_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("release");
+    at.write("release/app", "app data");
+    at.relative_symlink_dir("release", "current");
+    at.mkdir("existing");
+    at.write("existing/current", "keep me");
+
+    ucmd.args(&["-RH", "current", "existing/"])
+        .fails()
+        .code_is(1)
+        .stderr_only(
+            "cp: cannot overwrite non-directory 'existing/current' with directory 'current'\n",
+        );
+
+    assert_eq!(at.read("existing/current"), "keep me");
+}
+
 #[test]
 #[cfg(unix)]
 fn test_cp_recursive_files_ending_in_backslash() {

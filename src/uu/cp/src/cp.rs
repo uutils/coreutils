@@ -1636,7 +1636,7 @@ fn copy_source(
     if source_path.as_os_str().is_empty() {
         return Err(translate!("cp-error-cannot-stat", "source" => source.quote()).into());
     }
-    if source_path.is_dir() && (options.dereference || !source_path.is_symlink()) {
+    if source_path.is_dir() && (options.dereference(true) || !source_path.is_symlink()) {
         // Copy as directory
         copy_directory(
             progress_bar,
