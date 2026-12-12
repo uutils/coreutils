@@ -81,7 +81,8 @@ dd-standard-output = 'standard output'
 
 # Error messages
 dd-error-failed-to-open = failed to open { $path }
-dd-error-write-error = write error
+dd-error-setting-stdin-flags = setting flags for { dd-standard-input }: { $error }
+dd-error-reading = error reading { $file }: { $error }
 dd-error-failed-to-seek = failed to seek in output file
 dd-error-failed-to-truncate = failed to truncate to { $size } bytes in output file { $file }
 dd-error-io-error = IO error
