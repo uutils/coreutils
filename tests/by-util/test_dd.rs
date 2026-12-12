@@ -2942,8 +2942,7 @@ fn test_seek_on_write_only_stdout_does_not_corrupt() {
     )
     .unwrap();
 
-    // Revoke read permission.  File::open on the path now fails with EACCES,
-    // but dd must still seek via the inherited descriptor without zeroing bytes.
+    // Revoke read permission so reopening the path fails with EACCES.
     std::fs::set_permissions(at.plus("out"), std::fs::Permissions::from_mode(0o200)).unwrap();
 
     ts.ucmd()
