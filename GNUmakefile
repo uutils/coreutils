@@ -92,7 +92,8 @@ endif
 
 PROGS := $(shell cargo tree --depth 1 --features $(FEATURE_EXTRACT_UTILS) --format "{lib}" --prefix none | sed -n 's/^uu_//p')
 
-ifeq ($(SELINUX_ENABLED),1)
+# SELinux support is enabled with CARGOFLAGS="--features selinux"
+ifneq (,$(findstring selinux,$(CARGOFLAGS)))
 	PROGS += $(SELINUX_PROGS)
 endif
 
@@ -100,7 +101,7 @@ UTILS ?= $(filter-out $(SKIP_UTILS),$(PROGS))
 
 ifneq ($(findstring stdbuf,$(UTILS)),)
     # Use external libstdbuf per default. It is more robust than embedding libstdbuf.
-	CARGOFLAGS += --features feat_external_libstdbuf
+	override CARGOFLAGS += --features feat_external_libstdbuf
 endif
 
 # Programs with usable tests
@@ -113,10 +114,6 @@ TEST_SPEC_FEATURE :=
 ifneq ($(SPEC),)
 TEST_NO_FAIL_FAST :=--no-fail-fast
 TEST_SPEC_FEATURE := test_unimplemented
-else ifeq ($(SELINUX_ENABLED),1)
-TEST_NO_FAIL_FAST :=
-TEST_SPEC_FEATURE := selinux
-BUILD_SPEC_FEATURE := selinux
 endif
 
 define TEST_BUSYBOX
@@ -137,15 +134,11 @@ all: build
 
 build-pkgs:
 ifneq (${MULTICALL}, y)
-ifdef BUILD_SPEC_FEATURE
-	${CARGO} build ${CARGOFLAGS} --features "$(BUILD_SPEC_FEATURE)" ${PROFILE_CMD} $(foreach pkg,$(EXES),-p uu_$(pkg))
-else
 	${CARGO} build ${CARGOFLAGS} ${PROFILE_CMD} $(foreach pkg,$(EXES),-p uu_$(pkg))
-endif
 endif
 
 build-coreutils:
-	${CARGO} build ${CARGOFLAGS} --features "${EXES} $(BUILD_SPEC_FEATURE)" ${PROFILE_CMD} --no-default-features
+	${CARGO} build ${CARGOFLAGS} --features "${EXES}" ${PROFILE_CMD} --no-default-features
 
 ifeq (${MULTICALL}, y)
 build: build-coreutils locales
@@ -203,7 +196,7 @@ clean:
 	cd $(DOCSDIR) && $(MAKE) clean
 
 distclean: clean
-	$(CARGO) clean $(CARGOFLAGS) && $(CARGO) update $(CARGOFLAGS)
+	$(CARGO) clean && $(CARGO) update
 
 ifeq ($(MANPAGES),y)
 # Do not cross-build uudoc
