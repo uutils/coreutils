@@ -4025,6 +4025,24 @@ fn test_copy_through_dangling_symlink() {
 
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
+#[cfg(not(windows))]
+fn test_copy_through_dangling_symlink_with_relative_target() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("d");
+    // A loop in the current directory with the same name as the target of
+    // the dangling link must not make the link look like a loop.
+    at.relative_symlink_file("decoy", "decoy");
+    at.relative_symlink_file("decoy", "d/target");
+    at.touch("file");
+    ucmd.arg("file")
+        .arg("d/target")
+        .fails()
+        .stderr_only("cp: not writing through dangling symlink 'd/target'\n");
+    assert!(!at.file_exists("d/decoy"));
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
 fn test_copy_through_dangling_symlink_posixly_correct() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.touch("file");
@@ -4935,6 +4953,19 @@ fn test_cp_symbolic_link_loop() {
     at.touch("f");
     ucmd.args(&["-f", "f", "loop"]).succeeds().no_output();
     assert!(at.file_exists("loop"));
+}
+
+#[test]
+#[cfg(not(windows))]
+fn test_cp_force_relative_symbolic_link_loop_in_subdir() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("d");
+    // The relative target is resolved from the link's directory, so this is
+    // a loop even though there's no `loop` in the current directory.
+    at.relative_symlink_file("loop", "d/loop");
+    at.touch("f");
+    ucmd.args(&["-f", "f", "d/loop"]).succeeds().no_output();
+    assert!(at.file_exists("d/loop"));
 }
 
 /// Test that copying a directory to itself is disallowed.
