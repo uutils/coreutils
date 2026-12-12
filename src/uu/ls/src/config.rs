@@ -1031,12 +1031,12 @@ fn parse_time_style(options: &clap::ArgMatches) -> Result<(String, Option<String
             ok((format::FULL_ISO, None))
         } else {
             let field = if let Some(field) = field.strip_prefix("posix-") {
-                // See GNU documentation, set format to "locale" if LC_TIME="POSIX",
-                // else just strip the prefix and continue (even "posix+FORMAT" is
-                // supported).
-                // TODO: This needs to be moved to uucore and handled by icu?
-                if std::env::var_os("LC_TIME").as_deref() == Some(OsStr::new("POSIX"))
-                    || std::env::var_os("LC_ALL").as_deref() == Some(OsStr::new("POSIX"))
+                // In the C/POSIX time locale (also when no locale variable is set),
+                // any posix- style means "locale"; otherwise strip the prefix.
+                if ["LC_ALL", "LC_TIME", "LANG"]
+                    .into_iter()
+                    .find_map(|key| std::env::var_os(key).filter(|v| !v.is_empty()))
+                    .is_none_or(|v| v == "C" || v == "POSIX")
                 {
                     return ok(LOCALE_FORMAT);
                 }
