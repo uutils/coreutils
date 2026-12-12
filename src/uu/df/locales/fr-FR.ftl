@@ -8,6 +8,8 @@ df-after-help = Les valeurs affichées sont en unités de la première TAILLE di
   TAILLE est un entier et une unité optionnelle (exemple : 10M est 10*1024*1024).
   Les unités sont K, M, G, T, P, E, Z, Y (puissances de 1024) ou KB, MB,... (puissances
   de 1000). Les unités peuvent être décimales, hexadécimales, octales, binaires.
+df-after-help-windows = Sous Windows, le nombre d'inodes n'est pas disponible : -i et
+  les champs itotal, iused, iavail et ipcent affichent -.
 
 # Messages d'aide
 df-help-print-help = afficher les informations d'aide.
@@ -37,7 +39,6 @@ df-error-filesystem-type-both-selected-and-excluded = type de système de fichie
 df-error-no-file-systems-processed = aucun système de fichiers traité
 df-error-cannot-access-over-mounted = impossible d'accéder à { $path } : sur-monté par un autre périphérique
 df-error-cannot-read-table-of-mounted-filesystems = impossible de lire la table des systèmes de fichiers montés
-df-error-inodes-not-supported-windows = { $program } : ne supporte pas l'option -i
 
 # En-têtes du tableau
 df-header-filesystem = Sys. de fichiers
