@@ -545,6 +545,23 @@ fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
     let template = "mount -t tmpfs tmpfs /proc && mkdir -p /proc/self && ln -s /dev/null /proc/self/exe && strace -e trace=prctl -e fault=prctl {cmd} --version";
     if !Command::new("unshare")
         .args(["-rm", "sh", "-c"])
+        .arg("true")
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!("TEST SKIPPED: unshare -rm failed");
+        // Ubuntu >= 24.04 denies unprivileged user namespaces by default
+        // (kernel.apparmor_restrict_unprivileged_userns=1), and containers deny
+        // them via seccomp. CICD.yml enables them on the native Linux jobs, so a
+        // failure there means the test silently runs nowhere again.
+        assert!(
+            std::env::var_os("CI").is_none() || std::path::Path::new("/.dockerenv").exists(),
+            "unshare -rm failed on CI; enable unprivileged user namespaces (see CICD.yml)"
+        );
+        return;
+    }
+    if !Command::new("unshare")
+        .args(["-rm", "sh", "-c"])
         .arg(template.replace("{cmd}", "strace"))
         .status()
         .is_ok_and(|s| s.success())

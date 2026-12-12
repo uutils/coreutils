@@ -308,6 +308,8 @@ jobs:
       run: |
         echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
         echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
+    - uses: ./.github/actions/enable-userns
+      if: runner.os == 'Linux'
     - name: Test
       run: cargo nextest run --hide-progress-bar --profile ci --features ${{ matrix.job.features }}
       env:
@@ -353,6 +355,8 @@ jobs:
       run: |
         echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
         echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
+    - uses: ./.github/actions/enable-userns
+      if: runner.os == 'Linux'
     - name: Test
       run: cargo nextest run --hide-progress-bar --profile ci --features ${{ matrix.job.features }}
       env:
@@ -611,6 +615,8 @@ jobs:
         echo "## dependency list"
         cargo fetch --locked --quiet --target $(rustc --print host-tuple)
         cargo tree --locked --target=${{ matrix.job.target }} ${{ steps.vars.outputs.CARGO_FEATURES_OPTION }} ${{ steps.vars.outputs.CARGO_DEFAULT_FEATURES_OPTION }} --no-dedupe -e=no-dev --prefix=none | grep -vE "$PWD" | sort --unique
+    - uses: ./.github/actions/enable-userns
+      if: runner.os == 'Linux' && matrix.job.skip-tests != true && matrix.job.use-cross != 'use-cross'
     - name: Test
       if: matrix.job.skip-tests != true
       shell: bash
@@ -875,6 +881,9 @@ jobs:
       env:
         OPENSSL_NO_VENDOR: "1"
         RUST_BACKTRACE: "1"
+    - uses: ./.github/actions/enable-userns
+      if: runner.os == 'Linux'
+    - name: Test
       run: |
         cargo nextest run --hide-progress-bar --profile ci \
           --no-default-features --features "${{ matrix.job.features }}"
@@ -905,6 +914,7 @@ jobs:
     # who want the smaller dependency tree build with them off, so that build
     # must stay green. The caret snapshot tests are gated on the feature and
     # compile out; everything else runs as usual against the plain messages.
+    - uses: ./.github/actions/enable-userns
     - name: Test without the diagnostics feature
       shell: bash
       env:
