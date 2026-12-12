@@ -7,7 +7,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Write, stderr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{self, ExitCode};
 
 use uucore::Args;
@@ -124,6 +124,7 @@ pub fn binary_path(argv0: OsString) -> PathBuf {
     use std::fs::File;
     use std::io::Read;
     use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
     let execfn = rustix::param::linux_execfn();
     let execfn_bytes = execfn.to_bytes();
     let exec_path = Path::new(OsStr::from_bytes(execfn_bytes));
@@ -147,10 +148,6 @@ pub fn binary_path(argv0: OsString) -> PathBuf {
         exec_path.into()
     }
 }
-/// Extracts the binary name from a path
-pub fn name(binary_path: &Path) -> Option<&str> {
-    binary_path.file_stem()?.to_str()
-}
 
 #[cfg(test)]
 mod tests {
@@ -164,24 +161,5 @@ mod tests {
 
         // Test passthrough case
         assert_eq!(get_canonical_util_name("cat"), "cat");
-    }
-
-    #[test]
-    fn test_name() {
-        // Test normal executable name
-        assert_eq!(name(Path::new("/usr/bin/ls")), Some("ls"));
-        assert_eq!(name(Path::new("cat")), Some("cat"));
-        assert_eq!(
-            name(Path::new("./target/debug/coreutils")),
-            Some("coreutils")
-        );
-
-        // Test with extensions
-        assert_eq!(name(Path::new("program.exe")), Some("program"));
-        assert_eq!(name(Path::new("/path/to/utility.bin")), Some("utility"));
-
-        // Test edge cases
-        assert_eq!(name(Path::new("")), None);
-        assert_eq!(name(Path::new("/")), None);
     }
 }
