@@ -6403,3 +6403,24 @@ fn test_stdin_redirect_large_offset(
         ucmd.succeeds().stdout_only(expected);
     }
 }
+
+#[test]
+fn test_plus_sign_applies_to_the_last_count_option() {
+    let input = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    for (args, expected) in [
+        (&["-n", "+2", "-c", "3"][..], "2\n3\n4\n5\n6\n7\n8\n9\n"),
+        (&["-c", "+3", "-n", "2"][..], "2\n3\n4\n5\n6\n7\n8\n9\n"),
+        (&["-n", "+2", "-n", "3"][..], "3\n4\n5\n6\n7\n8\n9\n"),
+        (&["-c", "+2", "-c", "3"][..], "2\n3\n4\n5\n6\n7\n8\n9\n"),
+        (&["-n", "+2", "-n", "-3"][..], "3\n4\n5\n6\n7\n8\n9\n"),
+        (&["-n", "+4", "-n", "2"][..], "2\n3\n4\n5\n6\n7\n8\n9\n"),
+        (&["-n", "+2", "-n", "0"][..], input),
+        (&["-n", "5", "-n", "3"][..], "7\n8\n9\n"),
+    ] {
+        new_ucmd!()
+            .args(args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
