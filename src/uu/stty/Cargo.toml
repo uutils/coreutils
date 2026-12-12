@@ -24,7 +24,7 @@ thiserror = { workspace = true }
 uucore = { workspace = true, features = ["parser"] }
 
 [build-dependencies]
-cfg_aliases = { workspace = true }
+uucore_cfg_aliases = { workspace = true }
 
 [lints]
 workspace = true
