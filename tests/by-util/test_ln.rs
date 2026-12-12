@@ -1309,6 +1309,44 @@ fn test_force_same_file_detected_after_canonicalization() {
     assert_eq!(at.read("file"), "hello");
 }
 
+#[rstest]
+#[case::force(&["-f", "link", "link"])]
+#[case::force_dot(&["-f", "link", "./link"])]
+#[case::force_target_dir(&["-f", "-t", ".", "link"])]
+#[case::force_no_target_dir(&["-fT", "link", "link"])]
+#[case::force_physical(&["-fP", "link", "link"])]
+#[case::dangling(&["-f", "dangling", "dangling"])]
+#[cfg(unix)]
+fn test_force_hard_link_symlink_onto_itself(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "hello");
+    at.symlink_file("file", "link");
+    at.symlink_file("missing", "dangling");
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_contains("are the same file");
+
+    assert_eq!(at.resolve_link("link"), "file");
+    assert_eq!(at.resolve_link("dangling"), "missing");
+}
+
+#[rstest]
+#[case::backup(&["-b", "file", "link"])]
+#[case::backup_force(&["-bf", "file", "link"])]
+#[cfg(unix)]
+fn test_backup_symlink_to_source_is_replaced(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "hello");
+    at.symlink_file("file", "link");
+
+    ucmd.args(args).succeeds().no_stderr();
+
+    assert!(!at.is_symlink("link"));
+    assert_eq!(at.read("link"), "hello");
+    assert_eq!(at.resolve_link("link~"), "file");
+}
+
 #[test]
 #[cfg(not(target_os = "android"))]
 fn test_force_ln_existing_hard_link_entry() {
