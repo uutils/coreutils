@@ -1,6 +1,6 @@
 name: OpenBSD
 
-# spell-checker:ignore sshfs usesh vmactions taiki esac fdescfs fdesc mlugg copyback logind zigbuild
+# spell-checker:ignore sshfs usesh vmactions taiki esac fdescfs fdesc mlugg copyback logind zigbuild cargoflags
 
 env:
   FEATURES: "feat_Tier1,feat_require_unix"
@@ -73,6 +73,18 @@ jobs:
             | unique
             | .[]
             ' > tests.sh
+        # Copy the test binaries out of target/ and point tests.sh at the
+        # copies: they must run on the VM without a cargo build directory,
+        # and target/ must not be synced to the VM.
+        mkdir -p uutests-standalone
+        cp target/x86_64-unknown-openbsd/debug/coreutils uutests-standalone/
+        while IFS= read -r bin; do
+          cp "${bin}" "uutests-standalone/$(basename "${bin}")"
+          echo "${GITHUB_WORKSPACE}/uutests-standalone/$(basename "${bin}")"
+        done < ./tests.sh > ./tests-standalone.sh
+        mv ./tests-standalone.sh ./tests.sh
+        # Don't rsync target/ to the VM; restore it afterwards for rust-cache.
+        mv target "${RUNNER_TEMP}/openbsd-target"
     - name: test
       uses: vmactions/openbsd-vm@v1
       with:
@@ -113,23 +125,17 @@ jobs:
           set +e
           cd "${WORKSPACE}"
           unset FAULT
-          cp -v target/x86_64-unknown-openbsd/debug/coreutils /tmp/coreutils
+          cp -v uutests-standalone/coreutils /tmp/coreutils
           export UUTESTS_BINARY_PATH=/tmp/coreutils
-          # Run the test binaries standalone, without the cargo build
-          # directory (as when they are executed e.g. under ptest in an
-          # embedded image): copy them out of target/ and delete it, so a
-          # compile-time CARGO_TARGET_TMPDIR would point at a missing path.
-          mkdir -p /tmp/uutests
-          while IFS= read -r bin; do
-            cp "\${bin}" "/tmp/uutests/\$(basename "\${bin}")"
-            echo "/tmp/uutests/\$(basename "\${bin}")"
-          done < ./tests.sh > ./tests-standalone.sh
-          rm -rf target
+          # No build directory on the VM (see "prepare testing").
           while IFS= read -r bin;do
             "\${bin}" || FAULT=1
-          done < ./tests-standalone.sh
+          done < ./tests.sh
           if (test -n "\$FAULT"); then exit 1 ; fi
           EOF
+    - name: Restore the build directory for rust-cache
+      if: always()
+      run: mv "${RUNNER_TEMP}/openbsd-target" target
 
   uucore_openssl:
     name: uucore and openssl
