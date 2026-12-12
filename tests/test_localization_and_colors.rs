@@ -306,16 +306,18 @@ fn test_french_colored_error_messages() {
     }
 }
 
-/// English strings are embedded, so an English run must not look for or read
-/// locale files
+/// English strings are embedded, so a run in English, or in a locale that has
+/// no translation, must not look for or read locale files
 #[cfg(all(target_os = "linux", not(wasi_runner), feature = "true"))]
-#[test]
-fn test_english_does_not_touch_locales_dir() {
+#[rstest::rstest]
+#[case::english("en_US.UTF-8")]
+#[case::no_translation("de_DE.UTF-8")]
+fn test_embedded_english_does_not_touch_locales_dir(#[case] lang: &str) {
     let Ok(output) = Command::new("strace")
         .args(["-qq", "-f", "-e", "trace=file"])
         .arg(uutests::util::get_tests_binary())
         .args(["true", "--help"])
-        .env("LANG", "en_US.UTF-8")
+        .env("LANG", lang)
         .output()
     else {
         return;
@@ -327,7 +329,7 @@ fn test_english_does_not_touch_locales_dir() {
     let lookups: Vec<_> = trace.lines().filter(|l| l.contains("locales")).collect();
     assert!(
         lookups.is_empty(),
-        "true accessed locale files:\n{}",
+        "true accessed locale files with LANG={lang}:\n{}",
         lookups.join("\n")
     );
 }

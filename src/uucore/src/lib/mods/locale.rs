@@ -624,11 +624,26 @@ pub fn setup_localization(p: &str) -> Result<(), LocalizationError> {
     });
 
     // English is embedded at build time, so there is no need to look for
-    // the locales directory (a readlink and several stats) or read files
+    // the locales directory (a readlink and several stats) or read files.
+    // The same goes for a locale that had no translation at build time,
+    // because it falls back to English anyway.
     let has_embedded_strings = get_embedded_locale(&format!("{p}/{DEFAULT_LOCALE}.ftl")).is_some();
-    if locale == DEFAULT_LOCALE && has_embedded_strings {
+    // Checked only off the English path, so English pays no allocation here
+    let is_default = locale == DEFAULT_LOCALE;
+    let use_english = is_default
+        || AVAILABLE_LOCALES
+            .is_some_and(|available| !available.contains(&locale.to_string().as_str()));
+    if use_english && has_embedded_strings {
+        let default_locale;
+        let english = if is_default {
+            &locale
+        } else {
+            default_locale = LanguageIdentifier::from_str(DEFAULT_LOCALE)
+                .expect("Default locale should always be valid");
+            &default_locale
+        };
         set_localizer(Localizer::new(create_english_bundle_from_embedded(
-            &locale, p,
+            english, p,
         )?));
         LOCALIZED_UTIL.with_borrow_mut(|util| *util = Some(p.to_string()));
         return Ok(());
