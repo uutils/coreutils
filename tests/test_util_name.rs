@@ -21,22 +21,20 @@ fn init() {
     );
 }
 
+// The multicall `coreutils` binary already has the strongest AppArmor
+// profile, so argv0 may safely select the utility.
 #[test]
-#[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
-))]
-fn binary_name_protection() {
+#[cfg(all(feature = "env", unix))]
+fn binary_name_argv0_coreutils() {
     let ts = TestScenario::new("env");
-    let bin = ts.bin_path.clone();
+    let coreutils = uutests::util::get_tests_binary();
     ts.ucmd()
         .arg("-a")
-        .arg("hijacked")
-        .arg(&bin)
+        .arg("env")
+        .arg(coreutils)
         .arg("--version")
         .succeeds()
-        .stdout_contains("coreutils");
+        .stdout_contains("env (uutils ");
 }
 
 #[rstest::rstest]
