@@ -107,7 +107,7 @@ pub fn binary_path(argv0: OsString) -> PathBuf {
 /// Pick the path used to identify the utility.
 /// The kernel path (`AT_EXECFN`) is kept only when it plausibly matches argv0,
 /// e.g. after a PATH lookup; otherwise argv0 is trusted as-is.
-#[cfg(target_os = "linux")] // Android has no AppArmor/SELinux
+#[cfg(target_os = "linux")] // Android has no AppArmor
 pub fn binary_path(argv0: OsString) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     let execfn = rustix::param::linux_execfn();
