@@ -324,7 +324,8 @@ fn test_touch_set_both_date_and_reference() {
     set_file_times(&at, ref_file, start_of_year, start_of_year);
     assert!(at.file_exists(ref_file));
 
-    ucmd.args(&["-d", "Thu Jan 01 12:34:00 2015", "-r", ref_file, file])
+    ucmd.env("TZ", "UTC")
+        .args(&["-d", "Thu Jan 01 12:34:00 2015", "-r", ref_file, file])
         .succeeds()
         .no_stderr();
     let (atime, mtime) = get_file_times(&at, file);
@@ -550,7 +551,8 @@ fn test_touch_set_date() {
     let (at, mut ucmd) = at_and_ucmd!();
     let file = "test_touch_set_date";
 
-    ucmd.args(&["-d", "Thu Jan 01 12:34:00 2015", file])
+    ucmd.env("TZ", "UTC")
+        .args(&["-d", "Thu Jan 01 12:34:00 2015", file])
         .succeeds()
         .no_stderr();
 
@@ -665,16 +667,74 @@ fn test_touch_set_date7() {
     let (at, mut ucmd) = at_and_ucmd!();
     let file = "test_touch_set_date";
 
-    ucmd.args(&["-d", "2004-01-16 12:00 +0000", file])
+    ucmd.env("TZ", "UTC-8")
+        .args(&["-d", "2004-01-16 12:00 +0200", file])
         .succeeds()
         .no_stderr();
 
     assert!(at.file_exists(file));
 
-    let expected = FileTime::from_unix_time(1_074_254_400, 0);
+    let expected = FileTime::from_unix_time(1_074_247_200, 0);
 
     let (atime, mtime) = get_file_times(&at, file);
     assert_eq!(atime, mtime);
+    assert_eq!(atime, expected);
+    assert_eq!(mtime, expected);
+}
+
+#[uutests::wasi_ignore(NoTzdb)]
+#[test]
+fn test_touch_set_posix_locale_date_uses_system_timezone() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let file = "test_touch_set_posix_locale_date";
+
+    ucmd.env("TZ", "UTC-8")
+        .args(&["-d", "Thu Jan  1 12:34:00 2015", file])
+        .succeeds()
+        .no_stderr();
+
+    // UTC-8 is POSIX syntax for a local timezone eight hours east of UTC.
+    let expected = FileTime::from_unix_time(1_420_086_840, 0);
+    let (atime, mtime) = get_file_times(&at, file);
+    assert_eq!(atime, expected);
+    assert_eq!(mtime, expected);
+}
+
+#[test]
+#[uutests::wasi_ignore(NoTzdb)]
+fn test_touch_set_date_in_dst_gap_fails() {
+    for (date, file) in [
+        ("2020-03-08 02:30:00", "test_touch_set_date_in_dst_gap"),
+        (
+            "2020-03-08 02:30",
+            "test_touch_set_minute_only_date_in_dst_gap",
+        ),
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
+
+        // The spring-forward gap in EST leaves 02:30 without a local time.
+        ucmd.env("TZ", "EST+5EDT,M3.2.0/2,M11.1.0/2")
+            .args(&["-d", date, file])
+            .fails()
+            .stderr_contains(&format!("Unable to parse date: {date}"));
+        assert!(!at.file_exists(file));
+    }
+}
+
+#[test]
+#[uutests::wasi_ignore(NoTzdb)]
+fn test_touch_set_date_without_offset_uses_system_timezone() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let file = "test_touch_set_date_without_offset";
+
+    ucmd.env("TZ", "UTC-8")
+        .args(&["-d", "2026-08-01 12:00:00", file])
+        .succeeds()
+        .no_stderr();
+
+    // 12:00 in a zone eight hours east of UTC is 04:00 UTC.
+    let expected = FileTime::from_unix_time(1_785_556_800, 0);
+    let (atime, mtime) = get_file_times(&at, file);
     assert_eq!(atime, expected);
     assert_eq!(mtime, expected);
 }
