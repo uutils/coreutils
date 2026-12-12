@@ -3590,8 +3590,8 @@ fn test_mv_cross_device_xattr_failure_keeps_the_rest() {
             .arg(src)
             .arg(dest)
             .succeeds()
-            .stderr_contains("mv: setting attribute 'user.b_too_big': ")
-            .stderr_contains("mv: setting attribute 'user.d_too_big': ");
+            .stderr_contains("mv: setting attribute 'user.b_too_big' for '")
+            .stderr_contains("mv: setting attribute 'user.d_too_big' for '");
 
         assert!(!src.exists());
         let copied = retrieve_xattrs(at.plus(moved)).unwrap();

@@ -1160,7 +1160,7 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
     ))]
     {
         if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
-            show_xattr_failures(None, failed);
+            show_xattr_failures(to, failed);
         }
     }
     let _ = preserve_ownership(from, to);
@@ -1491,7 +1491,7 @@ fn copy_subdir_xattrs_and_mode(from: &Path, to: &Path) {
     ))]
     {
         if let Ok(failed) = fsxattr::copy_xattrs_fd(&src, &dst) {
-            show_xattr_failures(Some(to), failed);
+            show_xattr_failures(to, failed);
         }
     }
     copy_dir_mode(&src, &dst);
@@ -1561,7 +1561,7 @@ fn copy_file_with_hardlinks_helper(
         ))]
         {
             if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
-                show_xattr_failures(None, failed);
+                show_xattr_failures(to, failed);
             }
         }
         // Preserve ownership (uid/gid) from the source
@@ -1633,7 +1633,7 @@ fn rename_file_fallback(
         ))]
         {
             if let Ok(failed) = fsxattr::copy_xattrs_fd(&src_file, &dst_file) {
-                show_xattr_failures(Some(to), failed);
+                show_xattr_failures(to, failed);
             }
         }
 
@@ -1655,9 +1655,9 @@ fn rename_file_fallback(
     Ok(())
 }
 
-/// Report xattr failures as warnings without failing the move. When `to` is
-/// provided, unsupported xattrs produce one warning for the file, except when
-/// only POSIX ACLs could not be set. Other failures are reported per attribute.
+/// Report xattr failures as warnings without failing the move. Unsupported
+/// xattrs produce one warning for the file, except when only POSIX ACLs could
+/// not be set. Other failures are reported per attribute.
 #[cfg(any(
     target_os = "freebsd",
     target_os = "hurd",
@@ -1665,41 +1665,37 @@ fn rename_file_fallback(
     target_os = "android",
     target_os = "netbsd"
 ))]
-fn show_xattr_failures(to: Option<&Path>, failed: Vec<(OsString, io::Error)>) {
+fn show_xattr_failures(to: &Path, failed: Vec<(OsString, io::Error)>) {
     use uucore::error::strip_errno;
     use uucore::show_error;
 
-    let failed = if let Some(to) = to {
-        let (unsupported, failed): (Vec<_>, Vec<_>) = failed
-            .into_iter()
-            .partition(|(_, err)| fsxattr::is_xattr_unsupported(err));
-        let is_acl = |name: &OsString| {
-            matches!(
-                name.to_str(),
-                Some("system.posix_acl_access" | "system.posix_acl_default")
-            )
-        };
-        if let Some((_, err)) = unsupported.iter().find(|(name, _)| !is_acl(name)) {
-            show_error!(
-                "{}",
-                translate!(
-                    "mv-error-setting-attributes",
-                    "path" => to.quote(),
-                    "err" => strip_errno(err)
-                )
-            );
-        }
-        failed
-    } else {
-        failed
+    let (unsupported, failed): (Vec<_>, Vec<_>) = failed
+        .into_iter()
+        .partition(|(_, err)| fsxattr::is_xattr_unsupported(err));
+    let is_acl = |name: &OsString| {
+        matches!(
+            name.to_str(),
+            Some("system.posix_acl_access" | "system.posix_acl_default")
+        )
     };
+    if let Some((_, err)) = unsupported.iter().find(|(name, _)| !is_acl(name)) {
+        show_error!(
+            "{}",
+            translate!(
+                "mv-error-setting-attributes",
+                "path" => to.quote(),
+                "err" => strip_errno(err)
+            )
+        );
+    }
 
     for (name, err) in failed {
         show_error!(
             "{}",
             translate!(
-                "mv-error-setting-attribute",
+                "mv-error-setting-attribute-for",
                 "name" => name.quote(),
+                "path" => to.quote(),
                 "err" => strip_errno(&err)
             )
         );
