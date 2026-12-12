@@ -6,7 +6,9 @@
 // spell-checker:ignore getpriority setpriority
 
 #[cfg(unix)]
-use uutests::new_ucmd;
+use rstest::rstest;
+#[cfg(unix)]
+use uutests::{at_and_ucmd, new_ucmd};
 
 #[test]
 #[cfg(unix)]
@@ -110,6 +112,23 @@ fn test_non_utf8_command_not_found() {
         .fails_with_code(127)
         .no_stdout()
         .stderr_contains("no-such-command-\\xFF");
+}
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::not_found("no-such-command", 127, "No such file or directory")]
+#[case::directory("./dir", 126, "Permission denied")]
+#[cfg(unix)]
+fn test_exec_error_has_no_os_error_suffix(
+    #[case] command: &str,
+    #[case] code: i32,
+    #[case] error: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.arg(command)
+        .fails_with_code(code)
+        .stderr_only(format!("nice: '{command}': {error}\n"));
 }
 
 #[test]
