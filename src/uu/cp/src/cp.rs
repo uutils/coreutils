@@ -2277,7 +2277,8 @@ fn handle_existing_dest(
     dest: &Path,
     options: &Options,
     source_in_command_line: bool,
-    copied_files: &HashMap<FileInformation, PathBuf>,
+    dest_metadata: &Metadata,
+    copied_files: &mut HashMap<FileInformation, PathBuf>,
 ) -> CopyResult<Option<PathBuf>> {
     // Disallow copying a file to itself, unless `--force` and
     // `--backup` are both specified.
@@ -2297,6 +2298,43 @@ fn handle_existing_dest(
 
     if options.update != UpdateMode::IfOlder {
         options.overwrite.verify(dest, options.debug)?;
+    }
+
+    // Refuse the conflict before touching the directory or its backup. A
+    // skipped update still counts as a destination for hard-link preservation.
+    if dest_metadata.is_dir() && !options.dereference(source_in_command_line) && source.is_symlink()
+    {
+        match (&options.copy_mode, &options.update) {
+            (CopyMode::Update, UpdateMode::NoneFail) => {
+                return Err(translate!("cp-error-not-replacing", "file" => dest.quote()).into());
+            }
+            (CopyMode::Update, UpdateMode::IfOlder) => {
+                if source.symlink_metadata()?.modified()? <= dest_metadata.modified()? {
+                    if options.preserve_hard_links() {
+                        copied_files.insert(
+                            FileInformation::from_path(source, false)?,
+                            dest.to_path_buf(),
+                        );
+                    }
+                    return Err(CpError::Skipped(false));
+                }
+                options.overwrite.verify(dest, options.debug)?;
+            }
+            _ => {}
+        }
+        if options.backup != BackupMode::None {
+            if options.copy_mode == CopyMode::Link {
+                let context = translate!("cp-error-cannot-create-hard-link",
+                    "dest" => dest.quote(), "source" => source.quote());
+                return Err(translate!("cp-error-file-exists", "path" => context).into());
+            }
+            return Err(translate!("cp-error-cannot-create-symbolic-link-file-exists", "dest" => dest.quote()).into());
+        }
+        return Err(
+            translate!("cp-error-cannot-overwrite-directory-with-non-directory",
+            "dir" => dest.quote(), "source" => source.quote())
+            .into(),
+        );
     }
 
     let mut is_dest_removed = false;
@@ -2884,7 +2922,7 @@ fn copy_file(
     }
 
     let mut backup_path = None;
-    if initial_dest_metadata.is_some()
+    if let Some(dest_metadata) = &initial_dest_metadata
         && (!options.attributes_only
             || matches!(
                 options.overwrite,
@@ -2909,8 +2947,14 @@ fn copy_file(
                 }
             }
         }
-        backup_path =
-            handle_existing_dest(source, dest, options, source_in_command_line, copied_files)?;
+        backup_path = handle_existing_dest(
+            source,
+            dest,
+            options,
+            source_in_command_line,
+            dest_metadata,
+            copied_files,
+        )?;
         if are_hardlinks_to_same_file(source, dest) {
             if options.copy_mode == CopyMode::Copy {
                 return Ok(());
