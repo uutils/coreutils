@@ -5,12 +5,14 @@
 
 // spell-checker:ignore (ToDO) passwd
 
-use std::io::{Write, stdout};
+use std::io::Write;
 use uucore::{
     display::Quotable,
     entries::{Passwd, get_groups_real_gid_first, gid2grp},
-    error::{UError, UResult},
-    format_usage, show,
+    error::{FromIo, UError, UResult},
+    format_usage,
+    io::stdout_line,
+    show,
 };
 
 use clap::{Arg, ArgAction, Command};
@@ -44,6 +46,10 @@ fn infallible_gid2grp(gid: u32) -> String {
     }
 }
 
+// Detect closed stdout in standalone builds without enabling signal setup.
+#[cfg(all(unix, not(target_os = "fuchsia")))]
+uucore::init_startup_state_capture!(stdio);
+
 #[uucore::main(no_signals)]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
@@ -53,11 +59,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .map(|v| v.map(ToString::to_string).collect())
         .unwrap_or_default();
 
+    let mut out = stdout_line();
+    let mut write_result = Ok(());
     if users.is_empty() {
         let gids = get_groups_real_gid_first().map_err(|_| GroupsError::GetGroupsFailed)?;
         let groups: Vec<String> = gids.into_iter().map(infallible_gid2grp).collect();
-        writeln!(stdout(), "{}", groups.join(" "))?;
-        return Ok(());
+        write_result = writeln!(out, "{}", groups.join(" "));
     }
 
     for user in users {
@@ -65,7 +72,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             Ok(p) => {
                 let groups: Vec<String> =
                     p.belongs_to().into_iter().map(infallible_gid2grp).collect();
-                writeln!(stdout(), "{user} : {}", groups.join(" "))?;
+                // Keep checking later users after the first write error.
+                if write_result.is_ok() {
+                    write_result = writeln!(out, "{user} : {}", groups.join(" "));
+                }
             }
             Err(_) => {
                 // The `show!()` macro sets the global exit code for the program.
@@ -73,7 +83,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             }
         }
     }
-    Ok(())
+    write_result.map_err_context(|| translate!("common-write-error"))
 }
 
 pub fn uu_app() -> Command {
