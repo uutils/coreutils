@@ -436,19 +436,14 @@ impl Table {
         let mut total = Row::new(&translate!("df-total"));
 
         for filesystem in filesystems {
-            // If the filesystem is not empty, or if the options require
-            // showing all filesystems, then print the data as a row in
-            // the output table.
-            if options.show_all_fs || filesystem.usage.blocks > 0 {
-                let row = Row::from_filesystem(filesystem);
-                let fmt = RowFormatter::new(&row, options, false);
-                let values = fmt.get_cells();
-                if options.show_total {
-                    total += row;
-                }
-
-                rows.push(values);
+            let row = Row::from_filesystem(filesystem);
+            let fmt = RowFormatter::new(&row, options, false);
+            let values = fmt.get_cells();
+            if options.show_total {
+                total += row;
             }
+
+            rows.push(values);
         }
 
         if options.show_total {
