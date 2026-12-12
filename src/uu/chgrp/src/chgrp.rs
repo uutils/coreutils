@@ -29,12 +29,14 @@ impl UError for ChgrpError {}
 
 fn parse_group(group: &str) -> Result<u32, String> {
     // Try as group name first
-    match entries::grp2gid(group) {
-        Ok(g) => Ok(g),
-        // If group name lookup fails, try parsing as raw number
-        Err(_) => group
-            .parse::<u32>()
-            .map_err(|_| translate!("chgrp-error-invalid-group", "group" => group)),
+    match entries::Group::locate_name(group) {
+        Ok(g) => Ok(g.gid),
+        // If group name lookup fails, try parsing as raw number.
+        // u32::MAX is -1, which chown(2) takes as "leave unchanged".
+        Err(_) => match group.parse::<u32>() {
+            Ok(g) if g != u32::MAX => Ok(g),
+            _ => Err(translate!("chgrp-error-invalid-group", "group" => group)),
+        },
     }
 }
 
@@ -42,9 +44,10 @@ fn parse_group(group: &str) -> Result<u32, String> {
 fn parse_gid_from_str(group: &str) -> Result<u32, String> {
     if let Some(gid_str) = group.strip_prefix(':') {
         // Handle :gid format
-        gid_str
-            .parse::<u32>()
-            .map_err(|_| translate!("chgrp-error-invalid-group-id", "gid_str" => gid_str))
+        match gid_str.parse::<u32>() {
+            Ok(g) if g != u32::MAX => Ok(g),
+            _ => Err(translate!("chgrp-error-invalid-group-id", "gid_str" => gid_str)),
+        }
     } else {
         parse_group(group)
     }
