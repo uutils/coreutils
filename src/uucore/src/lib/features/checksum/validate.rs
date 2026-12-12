@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore rsplit hexdigit bitlen invalidchecksum inva idchecksum xffname
+// spell-checker:ignore rsplit hexdigit bitlen inva idchecksum xffname
 
 use crate::util_name;
 
@@ -422,12 +422,8 @@ impl LineFormat {
         let (line, escaped) = Self::strip_escape_marker(line);
         let blank_idx = line.iter().position(|&b| b == b' ' || b == b'\t')?;
         let checksum = &line[..blank_idx];
-        if !checksum.iter().all(|&b| b.is_ascii_hexdigit()) || checksum.is_empty() {
-            return None;
-        }
-        // SAFETY: we just validated the contents of checksum, we can unsafely make a
-        // String from it
-        let checksum_utf8 = unsafe { String::from_utf8_unchecked(checksum.to_vec()) };
+
+        let checksum_utf8 = Self::validate_checksum_format(checksum)?;
 
         let filename = line.get(blank_idx + 1..)?;
 
@@ -1344,7 +1340,8 @@ mod tests {
                 b"60b725f10c9c85c70d97880dfe8191b3\t",
                 Some((b"60b725f10c9c85c70d97880dfe8191b3", b"")),
             ),
-            (b"invalidchecksum test", None),
+            // Invalid checksums fail
+            (b"inva|idchecksum test", None),
         ];
 
         for (input, expected) in test_cases {
@@ -1403,7 +1400,7 @@ mod tests {
         cached_line_format = None;
 
         // Test invalid checksum line
-        let line_invalid = OsString::from("invalid checksum line");
+        let line_invalid = OsString::from("inva|id checksum line");
         assert!(LineInfo::parse(&line_invalid, &mut cached_line_format, true).is_none());
         assert!(cached_line_format.is_none());
 
@@ -1430,15 +1427,13 @@ mod tests {
 
         cached_line_format = None;
 
-        // Test trailing space after checksum line (should fail)
-        let line_algo_based_leading_space =
-            OsString::from("MD5 (example.txt) = d41d8cd98f00b204e9800998ecf8427e ");
-        let res = LineInfo::parse(
-            &line_algo_based_leading_space,
+        // Test trailing space after checksum line (should fail): it is not a
+        // tagged line, and "MD5" is not a digest
+        let res = check_md5_line(
+            "MD5 (example.txt) = d41d8cd98f00b204e9800998ecf8427e ",
             &mut cached_line_format,
-            true,
         );
-        assert!(res.is_none());
+        assert!(matches!(res, Err(LineCheckError::ImproperlyFormatted)));
         assert!(cached_line_format.is_none());
     }
 
