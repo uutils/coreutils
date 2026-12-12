@@ -85,6 +85,7 @@ jiff = "1.0"
 jiff-icu = "1.0"
 jiff-tzdb = "1.0"
 libc = "0.2.191"
+libloading = "0.8.9"
 lscolors = { version = "0.21.0", default-features = false, features = [
   "gnu_legacy",
 ] }
