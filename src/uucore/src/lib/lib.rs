@@ -166,7 +166,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 #[cfg(all(target_os = "wasi", target_env = "p1"))]
 use std::os::wasi::ffi::{OsStrExt, OsStringExt};
 use std::str::Utf8Chunk;
-use std::sync::{LazyLock, OnceLock, atomic::Ordering};
+use std::sync::{OnceLock, atomic::Ordering};
 use std::{iter, str};
 
 pub fn get_canonical_util_name(util_name: &str) -> &str {
@@ -207,7 +207,12 @@ macro_rules! bin_inner {
                 });
 
             // execute utility code
-            let code = $util::uumain(uucore::args_os());
+            let mut args = uucore::args_os().peekable();
+            if let Some(arg0) = args.peek() {
+                uucore::init_util_name(arg0);
+                uucore::init_execution_phrase(arg0);
+            }
+            let code = $util::uumain(args);
             $post
 
             // WASI's proc_exit traps on exit statuses outside [0, 126); remap first.
@@ -345,58 +350,64 @@ pub fn set_utility_is_second_arg() {
     macros::UTILITY_IS_SECOND_ARG.store(true, Ordering::SeqCst);
 }
 
-// args_os() can be expensive to call, it copies all of argv before iterating.
-// So if we want only the first arg or so it's overkill. We cache it.
-#[cfg(windows)]
-static ARGV: LazyLock<Vec<OsString>> = LazyLock::new(|| wild::args_os().collect());
-#[cfg(not(windows))]
-static ARGV: LazyLock<Vec<OsString>> = LazyLock::new(|| std::env::args_os().collect());
+static UTIL_NAME: OnceLock<String> = OnceLock::new();
 
-static UTIL_NAME: LazyLock<String> = LazyLock::new(|| {
-    let base_index = usize::from(get_utility_is_second_arg());
-    let is_man = usize::from(ARGV[base_index].eq("manpage"));
-    let argv_index = base_index + is_man;
-
-    // Strip directory path to show only utility name
-    // (e.g., "mkdir" instead of "./target/debug/mkdir")
-    // in version output, error messages, and other user-facing output
-    std::path::Path::new(&ARGV[argv_index])
+/// Strip any directory path from a raw argv value to show only the utility name
+/// (e.g., "mkdir" instead of "./target/debug/mkdir") in version output, error
+/// messages, and other user-facing output.
+fn strip_util_path(input: &OsStr) -> String {
+    std::path::Path::new(input)
         .file_name()
-        .unwrap_or(&ARGV[argv_index])
+        .unwrap_or(input)
         .to_string_lossy()
         .into_owned()
-});
+}
 
-static UTILITY_NAME_OVERRIDE: OnceLock<String> = OnceLock::new();
-
-/// Set the name used in diagnostics before dispatching a utility.
-/// The first explicit name is retained for the lifetime of the process.
-pub fn set_utility_name(name: String) {
-    let _ = UTILITY_NAME_OVERRIDE.set(name);
+/// Set the utility name from a raw argv value, stripping any directory path.
+///
+/// The first call wins; later calls are ignored. If never called,
+/// [`util_name`] derives the name from the process arguments on first use.
+pub fn init_util_name(input: impl AsRef<OsStr>) {
+    UTIL_NAME.get_or_init(|| strip_util_path(input.as_ref()));
 }
 
 /// Derive the utility name.
 pub fn util_name() -> &'static str {
-    UTILITY_NAME_OVERRIDE
-        .get()
-        .map_or_else(|| &*UTIL_NAME, String::as_str)
+    UTIL_NAME.get_or_init(|| {
+        let base_index = usize::from(get_utility_is_second_arg());
+        args_os()
+            .nth(base_index)
+            .map(|arg| strip_util_path(&arg))
+            .unwrap_or_default()
+    })
 }
 
-static EXECUTION_PHRASE: LazyLock<String> = LazyLock::new(|| {
-    if get_utility_is_second_arg() {
-        ARGV.iter()
-            .take(2)
-            .map(|os_str| os_str.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(" ")
-    } else {
-        ARGV[0].to_string_lossy().into_owned()
-    }
-});
+static EXECUTION_PHRASE: OnceLock<String> = OnceLock::new();
+
+/// Set the full execution phrase shown in "usage" output, e.g. `mkdir` or
+/// `coreutils mkdir`. Callers pass the complete phrase, already joined with
+/// spaces.
+///
+/// The first call wins; later calls are ignored. If never called,
+/// [`execution_phrase`] derives the phrase from the process arguments on
+/// first use.
+pub fn init_execution_phrase(input: impl AsRef<OsStr>) {
+    EXECUTION_PHRASE.get_or_init(|| input.as_ref().to_string_lossy().into_owned());
+}
 
 /// Derive the complete execution phrase for "usage".
 pub fn execution_phrase() -> &'static str {
-    &EXECUTION_PHRASE
+    EXECUTION_PHRASE.get_or_init(|| {
+        let n = if get_utility_is_second_arg() { 2 } else { 1 };
+        let mut phrase = String::new();
+        for arg in args_os().take(n) {
+            if !phrase.is_empty() {
+                phrase.push(' ');
+            }
+            phrase.push_str(&arg.to_string_lossy());
+        }
+        phrase
+    })
 }
 
 /// Args contains arguments passed to the utility.
@@ -418,16 +429,27 @@ pub trait Args: Iterator<Item = OsString> + Sized {
 impl<T: Iterator<Item = OsString> + Sized> Args for T {}
 
 /// Returns an iterator over the command line arguments as `OsString`s.
-/// [`args_os()`] can be expensive to call
+///
+/// Each call retrieves the process arguments again, allocating owned `OsString`s
+/// and, on Windows, re-expanding glob patterns. Call it once and reuse the
+/// iterator rather than calling it repeatedly.
 pub fn args_os() -> impl Iterator<Item = OsString> {
-    ARGV.iter().cloned()
+    #[cfg(windows)]
+    {
+        wild::args_os()
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::args_os()
+    }
 }
 
 /// Returns an iterator over the command line arguments as `OsString`s, filtering out empty arguments.
 /// This is useful for handling cases where extra whitespace or empty arguments are present.
-/// [`args_os_filtered()`] can be expensive to call
+/// Like [`args_os`], each call retrieves the process arguments again, so call it
+/// once and reuse the iterator.
 pub fn args_os_filtered() -> impl Iterator<Item = OsString> {
-    ARGV.iter().filter(|arg| !arg.is_empty()).cloned()
+    args_os().filter(|arg| !arg.is_empty())
 }
 
 /// Read a line from stdin and check whether the first character is `'y'` or `'Y'`
