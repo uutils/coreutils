@@ -92,6 +92,10 @@ mode-diag-label-missing-operator = cette clause indique qui, mais pas quoi chang
 mode-diag-label-invalid-number = n'est pas un mode octal
 mode-diag-help-syntax = un mode est soit octal, comme 644, soit des clauses comme u+rwx,go-w
 
+# Diagnostics partagés de chown/chgrp/chmod récursifs (uucore::perms)
+perms-failed-to-change-ownership = échec du changement de propriétaire de { $file } vers { $target }
+perms-failed-to-change-group = échec du changement de groupe de { $file } vers { $target }
+
 # Messages d'erreur d'encodage/décodage (base32, base64, basenc)
 encoding-error-invalid-input = entrée invalide
 encoding-error-invalid-input-z85-length = entrée invalide (la longueur doit être un multiple de 4 caractères)
