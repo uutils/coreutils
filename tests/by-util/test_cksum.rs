@@ -2219,6 +2219,26 @@ fn test_check_unknown_checksum_file() {
 }
 
 #[test]
+fn test_check_summary_warning_order() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+
+    // The digest of "f" is wrong, and "missing" does not exist.
+    ucmd.args(&["-a", "md5", "--check"])
+        .pipe_in(
+            "00000000000000000000000000000000  f\n\
+             d41d8cd98f00b204e9800998ecf8427e  missing\n",
+        )
+        .fails_with_code(1)
+        .stdout_is("f: FAILED\nmissing: FAILED open or read\n")
+        .stderr_is(
+            "cksum: missing: No such file or directory\n\
+             cksum: WARNING: 1 listed file could not be read\n\
+             cksum: WARNING: 1 computed checksum did NOT match\n",
+        );
+}
+
+#[test]
 fn test_check_comment_line() {
     // A comment in a checksum file shall be discarded unnoticed.
 
