@@ -904,6 +904,34 @@ fn test_check_untagged_with_invalid_length(#[case] algo: &str, #[case] digest: &
         .stderr_contains("WARNING: 1 line is improperly formatted");
 }
 
+#[rstest]
+#[case::md5("MD5", "d41d8cd98f00b204e9800998ecf8427e")]
+#[case::sha256(
+    "SHA256",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)]
+#[case::sha2_256(
+    "SHA2-256",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)]
+#[case::sha3_256(
+    "SHA3-256",
+    "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+)]
+fn test_check_tagged_with_invalid_length(#[case] tag: &str, #[case] digest: &str) {
+    // A tagged digest whose length does not match the algorithm is an
+    // improperly formatted line, not a FAILED check.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.touch("b");
+
+    ucmd.arg("-c")
+        .pipe_in(format!("{tag} (a) = {digest}\n{tag} (b) = e3b0\n"))
+        .succeeds()
+        .stdout_is("a: OK\n")
+        .stderr_is("cksum: WARNING: 1 line is improperly formatted\n");
+}
+
 #[test]
 fn test_check_algo() {
     for algo in ["bsd", "sysv", "crc", "crc32b"] {
