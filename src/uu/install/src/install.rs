@@ -28,7 +28,9 @@ use uucore::buf_copy::copy_fast;
 use uucore::display::Quotable;
 use uucore::entries::{grp2gid, usr2uid};
 use uucore::error::{FromIo, UError, UResult, UUsageError, strip_errno};
-use uucore::fs::{are_files_identical, dir_strip_dot_for_creation};
+use uucore::fs::{
+    FileInformation, are_files_identical, dir_strip_dot_for_creation, infos_refer_to_same_file,
+};
 use uucore::perms::{Verbosity, VerbosityLevel, wrap_chown};
 #[cfg(not(target_os = "redox"))]
 use uucore::safe_traversal::{DirFd, FileInfo, SymlinkBehavior, create_dir_all_safe};
@@ -1245,6 +1247,16 @@ fn finalize_installed_file(
     Ok(())
 }
 
+/// Whether `from` is a symlink that leads to the file `to` names. `to` can be
+/// another hard link to that file, which comparing canonical paths misses.
+fn is_symlink_to(from: &Path, to: &Path) -> bool {
+    from.is_symlink()
+        && infos_refer_to_same_file(
+            FileInformation::from_path(from, true),
+            FileInformation::from_path(to, false),
+        )
+}
+
 /// Copy one file to a new location, changing metadata.
 ///
 /// Returns a Result type with the Err variant containing the error message.
@@ -1259,6 +1271,9 @@ fn finalize_installed_file(
 /// If the copy system call fails, we print a verbose error and return an empty error value.
 ///
 fn copy(from: &Path, to: &Path, b: &Behavior) -> UResult<()> {
+    if is_symlink_to(from, to) {
+        return Err(InstallError::SameFile(from.to_path_buf(), to.to_path_buf()).into());
+    }
     if b.compare && !need_copy(from, to, b) {
         return Ok(());
     }
