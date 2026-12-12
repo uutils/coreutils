@@ -361,7 +361,7 @@ fn test_check_invalid_utf8_reports_read_error() {
         .pipe_in(b"invalid\xff\n")
         .fails_with_code(1)
         .no_stdout()
-        .stderr_is("md5sum: -: read error\n");
+        .stderr_is("md5sum: 'standard input': read error\n");
 }
 
 #[test]

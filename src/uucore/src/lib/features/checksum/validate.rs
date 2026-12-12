@@ -1028,7 +1028,7 @@ fn process_checksum_file(
                 1,
                 format!(
                     "{}: {}",
-                    filename_input.maybe_quote(),
+                    filename_display(),
                     translate!("common-read-error")
                 )
             ));
