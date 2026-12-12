@@ -1422,6 +1422,28 @@ fn test_chmod_whitespace_in_mode_is_rejected() {
 }
 
 #[test]
+fn test_chmod_bare_octal_clause_in_mode_list_is_rejected() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("file");
+    set_permissions(at.plus("file"), Permissions::from_mode(0o666)).unwrap();
+
+    for mode in ["644,u+x", "1,2", "755,-4"] {
+        scene
+            .ucmd()
+            .args(&["--", mode, "file"])
+            .fails_with_code(1)
+            .stderr_contains("invalid operator");
+        assert_eq!(at.metadata("file").permissions().mode() & 0o7777, 0o666);
+    }
+
+    // An operator-carrying octal clause stays numeric inside a list: GNU
+    // accepts `chmod -4,-2` and applies both clauses in turn.
+    scene.ucmd().args(&["--", "-4,-2", "file"]).succeeds();
+    assert_eq!(at.metadata("file").permissions().mode() & 0o7777, 0o660);
+}
+
+#[test]
 fn test_chmod_invalid_mode_checked_before_any_file() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir_all("d/a");
