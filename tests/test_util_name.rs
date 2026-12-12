@@ -39,53 +39,33 @@ fn binary_name_protection() {
         .stdout_contains("coreutils");
 }
 
-// missing /proc/self/fd on Android?
-#[test]
+#[rstest::rstest]
+#[case::memfd(true, "/proc/self/fd")] // /proc/self/exe points /memfd:
+#[case::dev_fd_pointing_file(false, "/dev/fd")] // /proc/self/exe points a real file
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_memfd() {
-    use rustix::fs;
+fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     use std::process::Command;
-    let ts = TestScenario::new("true");
-    let fd = fs::memfd_create("a", fs::MemfdFlags::empty()).unwrap();
-    let mut file = std::fs::File::from(fd);
-    let mut source = std::fs::File::open(&ts.bin_path).unwrap();
-    std::io::copy(&mut source, &mut file).unwrap();
+    let file = if use_memfd {
+        let ts = TestScenario::new("true");
+        let fd = rustix::fs::memfd_create("a", rustix::fs::MemfdFlags::empty()).unwrap();
+        let mut file = std::fs::File::from(fd);
+        let mut source = std::fs::File::open(&ts.bin_path).unwrap();
+        std::io::copy(&mut source, &mut file).unwrap();
+        file
+    } else {
+        let coreutils = uutests::util::get_tests_binary();
+        std::fs::File::open(coreutils).unwrap()
+    };
     let raw_fd = file.as_raw_fd();
-    // Use argv0 instead of memfd's name.
     assert!(
-        Command::new(format!("/proc/self/fd/{raw_fd}"))
+        Command::new(format!("{at_execfn_dir}/{raw_fd}"))
             .arg0("true")
             .output()
             .unwrap()
             .status
             .success()
     );
-}
-
-#[test]
-#[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_fexecve() {
-    use std::process::Command;
-    if std::env::var_os("FEXECVE_CHILD").is_some() {
-        let coreutils = uutests::util::get_tests_binary();
-        let file = std::fs::File::open(coreutils).unwrap();
-        let empty_env: &[&std::ffi::CStr] = &[];
-        nix::unistd::fexecve(&file, &[c"true"], empty_env).unwrap();
-    }
-
-    let res = Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .arg("binary_name_fexecve")
-        .env("FEXECVE_CHILD", "1")
-        .output()
-        .unwrap();
-
-    assert_eq!(res.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    assert!(stdout.contains("running 1 test"), "{res:#?}");
-    // fexecve replaces child. So we can not see the result.
-    assert!(!stdout.contains("test result:"), "{res:#?}");
 }
 
 #[rstest::rstest]

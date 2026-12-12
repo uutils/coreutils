@@ -1433,8 +1433,36 @@ fn parse_time_style(s: Option<&String>) -> UResult<String> {
     }
 }
 
+/// Parse `--max-depth` like a C integer with base from the prefix (`0x`, `0b`, `0`),
+/// allowing leading blanks and a sign; the value must fit `0..=i64::MAX`.
+fn parse_depth_value(s: &str) -> Option<usize> {
+    let s = s.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
+    let (negative, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let (radix, digits) = if let Some(hex) = s.strip_prefix("0x").or(s.strip_prefix("0X")) {
+        (16, hex)
+    } else if let Some(bin) = s.strip_prefix("0b").or(s.strip_prefix("0B")) {
+        (2, bin)
+    } else if s.len() > 1 && s.starts_with('0') {
+        (8, &s[1..])
+    } else {
+        (10, s)
+    };
+    // `from_str_radix` takes a sign of its own, so check the digits first.
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    let depth = u64::from_str_radix(digits, radix)
+        .ok()
+        .filter(|&depth| i64::try_from(depth).is_ok() && (!negative || depth == 0))?;
+    // A depth beyond what usize holds is as good as no limit.
+    Some(usize::try_from(depth).unwrap_or(usize::MAX))
+}
+
 fn parse_depth(max_depth_str: Option<&str>, summarize: bool) -> UResult<Option<usize>> {
-    let max_depth = max_depth_str.as_ref().and_then(|s| s.parse::<usize>().ok());
+    let max_depth = max_depth_str.and_then(parse_depth_value);
     match (max_depth_str, max_depth) {
         (Some(s), None) => Err(DuError::InvalidMaxDepthArg(s.into()).into()),
         // Like GNU, -s with a depth of 0 only says they are the same thing.

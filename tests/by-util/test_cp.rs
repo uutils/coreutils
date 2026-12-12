@@ -2079,14 +2079,31 @@ fn test_cp_parents_multiple_files() {
     );
 }
 
+#[rstest]
+#[case::file(&["a/b/f", "dest"])]
+#[case::dir(&["-r", "a", "dest"])]
+#[case::nested_dir(&["-r", "a/b", "dest"])]
+#[case::dir_onto_file(&["-r", "a", "file"])]
+fn test_cp_parents_dest_not_directory(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("a/b");
+    at.touch("a/b/f");
+    at.touch("file");
+    ucmd.arg("--parents")
+        .args(args)
+        .fails_with_code(1)
+        .stderr_only("cp: with --parents, the destination must be a directory\n");
+    assert!(!at.dir_exists("dest"));
+    assert!(at.file_exists("file"));
+}
+
 #[test]
-fn test_cp_parents_dest_not_directory() {
-    new_ucmd!()
-        .arg("--parents")
-        .arg(TEST_COPY_FROM_FOLDER_FILE)
-        .arg(TEST_HELLO_WORLD_DEST)
-        .fails()
-        .stderr_contains("with --parents, the destination must be a directory");
+fn test_cp_parents_empty_source_does_not_panic() {
+    // Regression: --parents with an empty source path previously caused a panic
+    // in aligned_ancestors due to slice indexing [1..0] (start > end).
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dest");
+    ucmd.arg("--parents").arg("").arg("dest").fails().code_is(1);
 }
 
 #[uutests::wasi_ignore(NoPermissionBits)]
