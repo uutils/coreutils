@@ -180,3 +180,21 @@ fn test_base32_file_with_trailing_slash() {
         .fails()
         .stderr_only("base32: a/: Not a directory\n");
 }
+
+#[test]
+fn test_decode_rejects_carriage_return() {
+    new_ucmd!()
+        .args(&["-d"])
+        .pipe_in("NBSWY3DP\r") // spell-checker:disable-line
+        .fails_with_code(1)
+        .stderr_is("base32: invalid input\n");
+}
+
+#[test]
+fn test_decode_ignore_garbage_allows_carriage_return() {
+    new_ucmd!()
+        .args(&["-d", "-i"])
+        .pipe_in("NBSW\rY3DP\r") // spell-checker:disable-line
+        .succeeds()
+        .stdout_only("hello");
+}
