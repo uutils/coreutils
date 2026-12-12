@@ -441,6 +441,21 @@ fn parse_num(src: &str) -> Result<Signum, ParseSizeError> {
     }
 }
 
+/// The digit of a stray `-NUM` option that clap rejected, if that is why it failed.
+fn rejected_digit_option(err: &clap::Error) -> Option<char> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if err.kind() != ErrorKind::UnknownArgument {
+        return None;
+    }
+    match err.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(arg)) => arg
+            .strip_prefix('-')
+            .and_then(|rest| rest.chars().next())
+            .filter(char::is_ascii_digit),
+        _ => None,
+    }
+}
+
 pub fn parse_args(args: impl uucore::Args) -> UResult<Settings> {
     let args_vec: Vec<OsString> = args.collect();
     let clap_args = uu_app().try_get_matches_from(args_vec.clone());
@@ -453,7 +468,15 @@ pub fn parse_args(args: impl uucore::Args) -> UResult<Settings> {
             uucore::diagnostics::capture(&args_vec).as_deref(),
         )
         .inspect_err(|_| settings_failed = true),
-        Err(err) => Err(err.into()),
+        // The obsolete `-NUM` form is only valid with at most one file;
+        // elsewhere GNU reports the digit as an option in an invalid context.
+        Err(err) => match rejected_digit_option(&err) {
+            Some(option) => Err(USimpleError::new(
+                1,
+                translate!("tail-error-option-used-in-invalid-context", "option" => option),
+            )),
+            None => Err(err.into()),
+        },
     };
 
     // clap isn't able to handle obsolete syntax.
