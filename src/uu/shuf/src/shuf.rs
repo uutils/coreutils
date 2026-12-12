@@ -469,7 +469,11 @@ fn parse_range(input_range: &str) -> UResult<RangeInclusive<u64>> {
     let Some((from, to)) = input_range.split_once('-') else {
         return Err(error("shuf-error-invalid-input-range"));
     };
-    let parse = |bound: &str| match bound.parse::<u64>() {
+    // Like strtoul, skip blanks before each bound.
+    let parse = |bound: &str| match bound
+        .trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C'])
+        .parse::<u64>()
+    {
         Ok(n) => Ok(n),
         Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
             Err(error("shuf-error-invalid-input-range-too-large"))
