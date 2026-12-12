@@ -502,56 +502,43 @@ pub fn preserve_security_context(from_path: &Path, to_path: &Path) -> Result<(),
     set_selinux_security_context(to_path, Some(&context))
 }
 
-/// Gets the SELinux security context for a file using getfattr.
-///
-/// This function is primarily used for testing purposes to verify that SELinux
-/// contexts have been properly set on files. It uses the `getfattr` command
-/// to retrieve the security.selinux extended attribute.
+/// Gets the SELinux security context of a file.
 ///
 /// # Arguments
 ///
-/// * `f` - The file path as a string.
+/// * `path` - The file path to inspect.
 ///
 /// # Returns
 ///
-/// Returns the SELinux context string extracted from the getfattr output.
-/// If the context cannot be retrieved, the function will panic.
+/// Returns `Ok(Some(context))` for the `security.selinux` xattr.
+/// Returns `Ok(None)` if the attribute is absent.
 ///
-/// # Panics
+/// # Errors
 ///
-/// This function will panic if:
-/// - The `getfattr` command fails to execute
-/// - The `getfattr` command returns a non-zero exit status
-///
-/// # Examples
-///
-/// ```no_run
-/// use uucore::selinux::get_getfattr_output;
-///
-/// let context = get_getfattr_output("/path/to/file");
-/// println!("SELinux context: {context}");
-/// ```
-pub fn get_getfattr_output(f: &str) -> String {
-    use std::process::Command;
+/// Returns an [`std::io::Error`] if reading the `security.selinux` xattr fails
+/// for a reason other than the attribute being absent.
+pub fn get_selinux_context(path: impl AsRef<Path>) -> std::io::Result<Option<String>> {
+    Ok(xattr::get(path, "security.selinux")?.map(|mut v| {
+        // SELinux stores a single trailing NUL; strip it before UTF-8 conversion.
+        if v.last() == Some(&0) {
+            v.pop();
+        }
+        from_utf8_lossy_owned(v)
+    }))
+}
 
-    let getfattr_output = Command::new("getfattr")
-        .arg(f)
-        .arg("-n")
-        .arg("security.selinux")
-        .output()
-        .expect("Failed to run `getfattr` on the destination file");
-    println!("{getfattr_output:?}");
-    assert!(
-        getfattr_output.status.success(),
-        "getfattr did not run successfully: {}",
-        String::from_utf8_lossy(&getfattr_output.stderr)
-    );
-
-    String::from_utf8_lossy(&getfattr_output.stdout)
-        .split('"')
-        .nth(1)
-        .unwrap_or("")
-        .to_string()
+// TODO(MSRV>=1.99): remove this helper and use `String::from_utf8_lossy_owned` instead.
+fn from_utf8_lossy_owned(v: Vec<u8>) -> String {
+    if let Cow::Owned(string) = String::from_utf8_lossy(&v) {
+        string
+    } else {
+        // SAFETY: `String::from_utf8_lossy`'s contract ensures that if
+        // it returns a `Cow::Borrowed`, it is a valid UTF-8 string.
+        // Otherwise, it returns a new allocation of an owned `String`, with
+        // replacement characters for invalid sequences, which is returned
+        // above.
+        unsafe { String::from_utf8_unchecked(v) }
+    }
 }
 
 #[cfg(test)]
