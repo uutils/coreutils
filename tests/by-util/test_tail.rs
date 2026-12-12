@@ -1507,6 +1507,46 @@ fn test_lowercase_multiplier_suffixes_rejected() {
     }
 }
 
+// GNU parses every -c/-n value, not just the one that survives the
+// override, and reports the first invalid one in argument order.
+#[rstest]
+#[case("--bytes", "1,2", "--lines", "2", "invalid number of bytes")]
+#[case("-n", "1-3", "-c", "5", "invalid number of lines")]
+#[case("--bytes", "1,2", "--bytes", "3", "invalid number of bytes")]
+#[case("-n", "1-3", "-c", "1,2", "invalid number of lines")]
+fn test_every_count_is_validated_even_when_overridden(
+    #[case] first_flag: &str,
+    #[case] first_value: &str,
+    #[case] second_flag: &str,
+    #[case] second_value: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&[first_flag, first_value, second_flag, second_value])
+        .fails_with_code(1)
+        .stderr_contains(expected);
+}
+
+#[test]
+fn test_last_count_wins_when_both_are_valid() {
+    let input = "abcdefghij\n";
+    new_ucmd!()
+        .args(&["-c", "5", "-n", "2"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(input);
+    new_ucmd!()
+        .args(&["-n", "2", "-c", "5"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("ghij\n");
+    new_ucmd!()
+        .args(&["-c5", "-c7"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("efghij\n");
+}
+
 #[test]
 fn test_accepted_multiplier_suffixes() {
     for suffix in [
