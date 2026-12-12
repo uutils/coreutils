@@ -1239,6 +1239,7 @@ fn get_pages(
     let start_page = options.start_page;
     let end_page = options.end_page;
     let lines_needed_per_page = lines_to_read_for_page(options);
+    let merge = options.merge_files_print.is_some();
 
     // Keep a running total of the number of lines read, starting with
     // 0 or another specified number.
@@ -1274,56 +1275,36 @@ fn get_pages(
         page.clear();
     };
 
-    // Search for either the form feed character `\f` or the newline
-    // character `\n`. The newline character marks the end of a line,
-    // and a page comprises several lines. A form feed character marks
-    // the end of a page regardless of how many lines have been read.
     for i in memchr::memchr2_iter(FF, NL, buf) {
-        if buf[i] == FF {
-            // Treat everything up to (but not including) the form feed
-            // character as the last line of the page.
-            if i > 0 && i == prev && buf[i - 1] == NL {
-                // If the file has the pattern `\n\f`, don't treat the
-                // `\f` as its own line; instead ignore the empty line.
-            } else {
-                let file_line =
-                    FileLine::from_buf(file_id, page_num, line_num, &buf[prev..i], options)?;
-                page.push(file_line);
-                line_num += 1;
-            }
-
-            // Remember where the last line ended.
-            prev = i + 1;
-
-            // The page is finished, so we add it to the list of
-            // pages and clear the `page` buffer for the next
-            // iteration.
-            //
-            // TODO Optimization opportunity: don't bother pushing
-            // lines and pages if we aren't going to display it.
-            finish_page(&mut page_num, &mut page, &mut line_num);
-        } else {
-            // Add everything up to (but not including) the newline
-            // character as one line of the page.
-            if i > 0 && i == prev && buf[i - 1] == FF {
-                // If the file has the pattern `\f\n`, don't treat the
-                // `\n` as its own line; instead ignore the empty line.
-            } else {
-                let file_line =
-                    FileLine::from_buf(file_id, page_num, line_num, &buf[prev..i], options)?;
-                page.push(file_line);
-                line_num += 1;
-            }
-
-            // Remember where the last line ended.
-            prev = i + 1;
-
-            // If the page is finished, add it to the list of pages
-            // and clear the `page` buffer for the next iteration.
-            if page.len() >= lines_needed_per_page {
-                finish_page(&mut page_num, &mut page, &mut line_num);
-            }
+        if i < prev {
+            continue;
         }
+
+        let form_feed = buf[i] == FF;
+        // Merged pages are grouped by their lines. Keep the empty line that
+        // marks a leading or consecutive form feed in that layout.
+        let empty_merge_line = merge && (i == 0 || buf[i - 1] == FF);
+        if !form_feed || i > prev || empty_merge_line {
+            // TODO Count lines on skipped pages without storing their contents.
+            let line = FileLine::from_buf(file_id, page_num, line_num, &buf[prev..i], options)?;
+            page.push(line);
+            line_num += 1;
+        }
+        prev = i + 1;
+
+        if !form_feed && page.len() < lines_needed_per_page {
+            continue;
+        }
+
+        // A form feed after the last newline of a full page ends that same page.
+        if !merge && !form_feed && buf.get(prev) == Some(&FF) {
+            prev += 1;
+        }
+        // A newline immediately following the form feed is part of the break.
+        if buf[prev - 1] == FF && buf.get(prev) == Some(&NL) {
+            prev += 1;
+        }
+        finish_page(&mut page_num, &mut page, &mut line_num);
     }
 
     // Consider all trailing bytes as the last line.
@@ -1459,7 +1440,16 @@ fn write_page(
         writer.write_all(line_separator)?;
     }
 
-    write_columns(writer, lines, options)?;
+    if lines.is_empty()
+        && options.merge_files_print.is_none()
+        && options.display_header_and_trailer
+        && options.form_feed_used
+    {
+        // An empty page has one blank body row, without a line number or margin.
+        writer.write_all(options.content_line_separator.as_bytes())?;
+    } else {
+        write_columns(writer, lines, options)?;
+    }
 
     for (index, x) in trailer_content.iter().enumerate() {
         writer.write_all(x.as_bytes())?;
