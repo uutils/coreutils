@@ -542,6 +542,18 @@ impl UError for ChecksumError {
     fn code(&self) -> i32 {
         1
     }
+
+    fn usage(&self) -> bool {
+        matches!(
+            self,
+            Self::CheckOnlyFlag(_)
+                | Self::BinaryTextConflict
+                | Self::TextWithoutUntagged
+                | Self::TagCheck
+                | Self::ZeroCheck
+                | Self::TextAfterTag
+        )
+    }
 }
 
 /// Reading mode used to compute digest.
