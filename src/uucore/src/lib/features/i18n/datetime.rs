@@ -13,11 +13,20 @@ use icu_datetime::DateTimeFormatter;
 use icu_datetime::FixedCalendarDateTimeFormatter;
 use icu_datetime::fieldsets;
 use icu_locale::Locale;
+use jiff::ZonedDateTime;
 use jiff::civil::Date as JiffDate;
 use jiff_icu::ConvertFrom;
+use std::borrow::Cow;
 use std::sync::OnceLock;
+use std::time::SystemTime;
+use unicode_width::UnicodeWidthStr;
 
 use crate::i18n::get_locale_from_env;
+
+/// Default `ls --time-style=locale` formats (C/POSIX and month-first locales).
+pub const LS_LOCALE_TIME_RECENT: &str = "%b %e %H:%M";
+/// Older-file form of [`LS_LOCALE_TIME_RECENT`] (year instead of time).
+pub const LS_LOCALE_TIME_OLDER: &str = "%b %e  %Y";
 
 /// Get the locale for time/date formatting from `LC_TIME` environment variable
 pub fn get_time_locale() -> &'static (Locale, super::UEncoding) {
@@ -190,6 +199,307 @@ pub fn localize_format_string(format: &str, date: JiffDate) -> String {
     fmt.replace(PERCENT_PLACEHOLDER, "%%")
 }
 
+/// `ls --time-style=locale` format pair `(recent, older)` for the current `LC_TIME`.
+///
+/// Without gettext catalogs, non-English locales infer day/month order from
+/// `nl_langinfo(D_FMT)`. English locales keep the month-first defaults.
+pub fn locale_ls_time_formats() -> (&'static str, &'static str) {
+    static FORMATS: OnceLock<(&'static str, &'static str)> = OnceLock::new();
+    *FORMATS.get_or_init(|| {
+        if !should_use_icu_locale() {
+            return (LS_LOCALE_TIME_RECENT, LS_LOCALE_TIME_OLDER);
+        }
+        infer_ls_time_formats_from_d_fmt()
+    })
+}
+
+/// Replace unescaped `%b` / `%h` with the padded locale month for `ls`.
+///
+/// Keeps `%%` escaped for a later `strftime`. Falls back to `format` for
+/// C/POSIX or when month names cannot be loaded.
+pub fn localize_ls_time_format(format: &str, time: SystemTime) -> Cow<'_, str> {
+    if !should_use_icu_locale() || !ls_format_has_month_token(format) {
+        return Cow::Borrowed(format);
+    }
+    let Ok(zoned) = ZonedDateTime::try_from(time) else {
+        return Cow::Borrowed(format);
+    };
+    let Some(months) = padded_locale_abmons() else {
+        return Cow::Borrowed(format);
+    };
+    let month_idx = (zoned.month() as usize).saturating_sub(1);
+    let Some(abbr) = months.get(month_idx) else {
+        return Cow::Borrowed(format);
+    };
+    Cow::Owned(replace_ls_month_tokens(format, abbr))
+}
+
+/// True when `format` contains an unescaped `%b` or `%h` (GNU `%%` escapes).
+fn ls_format_has_month_token(format: &str) -> bool {
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        // `%%` consumes the second `%` here and is not a month token.
+        if let Some('b' | 'h') = chars.next() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Expand unescaped `%b`/`%h` to `abbr`, leaving `%%` as `%%` for `strftime`.
+fn replace_ls_month_tokens(format: &str, abbr: &str) -> String {
+    let mut out = String::with_capacity(format.len());
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('%') => {
+                out.push('%');
+                out.push('%');
+            }
+            None => out.push('%'),
+            Some('b' | 'h') => out.push_str(abbr),
+            Some(other) => {
+                out.push('%');
+                out.push(other);
+            }
+        }
+    }
+    out
+}
+
+fn is_english_time_locale() -> bool {
+    get_time_locale().0.to_string().starts_with("en")
+}
+
+fn infer_ls_time_formats_from_d_fmt() -> (&'static str, &'static str) {
+    // GNU English catalogs keep month-first `%b %e`. Without catalogs that is
+    // also the default, so do not flip `en_*` just because D_FMT is day-first
+    // (`en_GB` uses `%d/%m/%y`).
+    if is_english_time_locale() {
+        return (LS_LOCALE_TIME_RECENT, LS_LOCALE_TIME_OLDER);
+    }
+    locale_d_fmt().map_or((LS_LOCALE_TIME_RECENT, LS_LOCALE_TIME_OLDER), |d_fmt| {
+        infer_ls_time_formats_from_d_fmt_str(&d_fmt)
+    })
+}
+
+fn infer_ls_time_formats_from_d_fmt_str(d_fmt: &str) -> (&'static str, &'static str) {
+    let day_pos = d_fmt.find("%d").or_else(|| d_fmt.find("%e"));
+    let month_pos = d_fmt.find("%m").or_else(|| d_fmt.find("%b"));
+    match (day_pos, month_pos) {
+        (Some(day), Some(month)) if day < month => {
+            let after_day = &d_fmt[day..];
+            // Match GNU column alignment: recent uses `HH:MM` (5 chars), older
+            // uses `YYYY` (4 chars), so the older form keeps two spaces before
+            // the year just like `LS_LOCALE_TIME_OLDER`.
+            if after_day.starts_with("%d.") || after_day.starts_with("%e.") {
+                ("%e. %b %H:%M", "%e. %b  %Y")
+            } else {
+                ("%e %b %H:%M", "%e %b  %Y")
+            }
+        }
+        _ => (LS_LOCALE_TIME_RECENT, LS_LOCALE_TIME_OLDER),
+    }
+}
+
+#[cfg(all(
+    unix,
+    not(target_os = "android"),
+    not(target_os = "cygwin"),
+    not(target_os = "redox")
+))]
+fn locale_d_fmt() -> Option<String> {
+    use core::ffi::CStr;
+
+    // SAFETY: `setlocale(LC_TIME, "")` reloads LC_TIME from the environment.
+    // Callers cache the result via OnceLock, so concurrent setlocale races are
+    // limited to the first initialization.
+    unsafe {
+        libc::setlocale(libc::LC_TIME, c"".as_ptr());
+    }
+    // SAFETY: `nl_langinfo(D_FMT)` returns a pointer owned by the libc locale
+    // object. We copy the bytes into an owned String before returning.
+    let ptr = unsafe { libc::nl_langinfo(libc::D_FMT) };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: ptr is a non-null C string from nl_langinfo.
+    let value = unsafe { CStr::from_ptr(ptr) }.to_str().ok()?;
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+#[cfg(any(
+    not(unix),
+    target_os = "android",
+    target_os = "cygwin",
+    target_os = "redox"
+))]
+fn locale_d_fmt() -> Option<String> {
+    None
+}
+
+fn padded_locale_abmons() -> Option<&'static [String; 12]> {
+    static ABMONS: OnceLock<Option<[String; 12]>> = OnceLock::new();
+    ABMONS
+        .get_or_init(|| {
+            if !should_use_icu_locale() {
+                return None;
+            }
+            padded_locale_abmons_inner()
+        })
+        .as_ref()
+}
+
+#[cfg(all(
+    unix,
+    not(target_os = "android"),
+    not(target_os = "cygwin"),
+    not(target_os = "redox")
+))]
+fn padded_locale_abmons_inner() -> Option<[String; 12]> {
+    let mut names = read_locale_abmon_names()?;
+    pad_abmon_names(&mut names)?;
+    Some(names)
+}
+
+/// Read `nl_langinfo(ABMON_1..12)` as owned byte strings for the current `LC_TIME`.
+#[cfg(all(
+    unix,
+    not(target_os = "android"),
+    not(target_os = "cygwin"),
+    not(target_os = "redox")
+))]
+fn read_locale_abmon_bytes() -> Option<[Vec<u8>; 12]> {
+    use core::ffi::CStr;
+
+    let abmon_items: [libc::nl_item; 12] = [
+        libc::ABMON_1,
+        libc::ABMON_2,
+        libc::ABMON_3,
+        libc::ABMON_4,
+        libc::ABMON_5,
+        libc::ABMON_6,
+        libc::ABMON_7,
+        libc::ABMON_8,
+        libc::ABMON_9,
+        libc::ABMON_10,
+        libc::ABMON_11,
+        libc::ABMON_12,
+    ];
+
+    // SAFETY: setlocale and nl_langinfo are standard POSIX functions.
+    // We call setlocale(LC_TIME, "") to initialize from environment variables,
+    // then read the abbreviated month names. This is called once (via OnceLock)
+    // and cached, so the race window with other setlocale callers is minimal.
+    // The nl_langinfo return pointer is immediately copied below.
+    unsafe {
+        libc::setlocale(libc::LC_TIME, c"".as_ptr());
+    }
+
+    let mut names: [Vec<u8>; 12] = Default::default();
+    for (i, &item) in abmon_items.iter().enumerate() {
+        // SAFETY: nl_langinfo returns a valid C string pointer for valid nl_item values.
+        let ptr = unsafe { libc::nl_langinfo(item) };
+        if ptr.is_null() {
+            return None;
+        }
+        let name = unsafe { CStr::from_ptr(ptr) }.to_bytes();
+        if name.is_empty() {
+            return None;
+        }
+        names[i] = name.to_vec();
+    }
+
+    Some(names)
+}
+
+/// UTF-8 view of [`read_locale_abmon_bytes`] for `ls` padding (rejects `%`).
+#[cfg(all(
+    unix,
+    not(target_os = "android"),
+    not(target_os = "cygwin"),
+    not(target_os = "redox")
+))]
+fn read_locale_abmon_names() -> Option<[String; 12]> {
+    let raw = read_locale_abmon_bytes()?;
+    let mut names: [String; 12] = Default::default();
+    for (i, bytes) in raw.iter().enumerate() {
+        let name = std::str::from_utf8(bytes).ok()?;
+        if name.is_empty() || name.contains('%') {
+            return None;
+        }
+        names[i] = name.to_string();
+    }
+    Some(names)
+}
+
+#[cfg(any(
+    not(unix),
+    target_os = "android",
+    target_os = "cygwin",
+    target_os = "redox"
+))]
+fn read_icu_medium_abmon_names() -> Option<[String; 12]> {
+    // Keep trailing periods from ICU medium names (French "nov.") so ls matches
+    // glibc ABMON; `localize_format_string` strips them for `date` only.
+    let formatter = new_formatter!(fieldsets::M::medium(), Gregorian)?;
+    let mut names: [String; 12] = Default::default();
+    for i in 0..12u8 {
+        let iso_date = Date::<Iso>::try_new_iso(2000, i + 1, 1).ok()?;
+        let formatted = formatter.format(&iso_date).to_string();
+        if formatted.is_empty() || formatted.contains('%') {
+            return None;
+        }
+        names[i as usize] = formatted;
+    }
+    Some(names)
+}
+
+#[cfg(any(
+    not(unix),
+    target_os = "android",
+    target_os = "cygwin",
+    target_os = "redox"
+))]
+fn padded_locale_abmons_inner() -> Option<[String; 12]> {
+    let mut names = read_icu_medium_abmon_names()?;
+    pad_abmon_names(&mut names)?;
+    Some(names)
+}
+
+fn pad_abmon_names(names: &mut [String; 12]) -> Option<()> {
+    let widths: [usize; 12] = std::array::from_fn(|i| names[i].width());
+    if widths.contains(&0) {
+        return None;
+    }
+    let max_width = *widths.iter().max()?;
+    for (name, width) in names.iter_mut().zip(widths) {
+        let fill = max_width - width;
+        if fill == 0 {
+            continue;
+        }
+        let pad = " ".repeat(fill);
+        // GNU left-aligns when the abbreviation does not start with a digit.
+        if name.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            name.insert_str(0, &pad);
+        } else {
+            name.push_str(&pad);
+        }
+    }
+    Some(())
+}
+
 /// Abbreviated month names for the current `LC_TIME` locale as raw bytes,
 /// with blanks stripped and uppercased using ASCII case folding.
 ///
@@ -217,51 +527,19 @@ pub fn get_locale_months() -> Option<&'static [Vec<u8>; 12]> {
     not(target_os = "redox")
 ))]
 fn get_locale_months_inner() -> Option<[Vec<u8>; 12]> {
-    use core::ffi::CStr;
-
-    let abmon_items: [libc::nl_item; 12] = [
-        libc::ABMON_1,
-        libc::ABMON_2,
-        libc::ABMON_3,
-        libc::ABMON_4,
-        libc::ABMON_5,
-        libc::ABMON_6,
-        libc::ABMON_7,
-        libc::ABMON_8,
-        libc::ABMON_9,
-        libc::ABMON_10,
-        libc::ABMON_11,
-        libc::ABMON_12,
-    ];
-
-    // SAFETY: setlocale and nl_langinfo are standard POSIX functions.
-    // We call setlocale(LC_TIME, "") to initialize from environment variables,
-    // then read the abbreviated month names. This is called once (via OnceLock)
-    // and cached, so the race window with other setlocale callers is minimal.
-    // The nl_langinfo return pointer is immediately copied below.
-    unsafe {
-        libc::setlocale(libc::LC_TIME, c"".as_ptr());
-    }
-
+    let raw = read_locale_abmon_bytes()?;
     let mut months: [Vec<u8>; 12] = Default::default();
-    for (i, &item) in abmon_items.iter().enumerate() {
-        // SAFETY: nl_langinfo returns a valid C string pointer for valid nl_item values.
-        let ptr = unsafe { libc::nl_langinfo(item) };
-        if ptr.is_null() {
-            return None;
-        }
-        let name = unsafe { CStr::from_ptr(ptr) }.to_bytes();
-        if name.is_empty() {
-            return None;
-        }
+    for (i, name) in raw.iter().enumerate() {
         // Strip blanks and uppercase using ASCII case folding, matching GNU behavior
         months[i] = name
             .iter()
             .filter(|&&b| !b.is_ascii_whitespace())
             .map(|&b| b.to_ascii_uppercase())
             .collect();
+        if months[i].is_empty() {
+            return None;
+        }
     }
-
     Some(months)
 }
 
@@ -276,20 +554,19 @@ fn get_locale_months_inner() -> Option<[Vec<u8>; 12]> {
     // Abbreviated Gregorian names ("Jan", "Feb"), like nl_langinfo(ABMON_*) on
     // Unix: `sort -M` gives rank N to the name of ISO month N, whatever
     // calendar %B uses.
-    let formatter = new_formatter!(fieldsets::M::medium(), Gregorian)?;
-
+    let names = read_icu_medium_abmon_names()?;
     let mut months: [Vec<u8>; 12] = Default::default();
-    for i in 0..12u8 {
-        let iso_date = Date::<Iso>::try_new_iso(2000, i + 1, 1).ok()?;
-        let formatted = formatter.format(&iso_date).to_string();
+    for (i, name) in names.iter().enumerate() {
         // Strip blanks and uppercase using ASCII case folding
-        months[i as usize] = formatted
+        months[i] = name
             .bytes()
             .filter(|b| !b.is_ascii_whitespace())
             .map(|b| b.to_ascii_uppercase())
             .collect();
+        if months[i].is_empty() {
+            return None;
+        }
     }
-
     Some(months)
 }
 
@@ -360,6 +637,112 @@ mod tests {
         assert_eq!(
             get_locale_calendar_type(&locale!("en-US")),
             CalendarType::Gregorian
+        );
+    }
+
+    #[test]
+    fn test_infer_ls_time_formats_from_d_fmt() {
+        assert_eq!(
+            infer_ls_time_formats_from_d_fmt_str("%m/%d/%Y"),
+            (LS_LOCALE_TIME_RECENT, LS_LOCALE_TIME_OLDER)
+        );
+        assert_eq!(
+            infer_ls_time_formats_from_d_fmt_str("%d/%m/%Y"),
+            ("%e %b %H:%M", "%e %b  %Y")
+        );
+        assert_eq!(
+            infer_ls_time_formats_from_d_fmt_str("%d.%m.%Y"),
+            ("%e. %b %H:%M", "%e. %b  %Y")
+        );
+    }
+
+    #[test]
+    fn test_replace_ls_month_tokens_keeps_escaped_percent() {
+        assert_eq!(replace_ls_month_tokens("+%%b", "nov."), "+%%b");
+        assert_eq!(replace_ls_month_tokens("%b", "nov."), "nov.");
+        assert_eq!(replace_ls_month_tokens("%%b %b", "nov."), "%%b nov.");
+        assert!(ls_format_has_month_token("%b"));
+        assert!(!ls_format_has_month_token("%%b"));
+        assert!(!ls_format_has_month_token("%%"));
+    }
+
+    #[test]
+    fn test_pad_abmon_names_left_aligns_text() {
+        let mut names = [
+            "nov.".to_string(),
+            "sept.".to_string(),
+            "mai".to_string(),
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+            "e".to_string(),
+            "f".to_string(),
+            "g".to_string(),
+            "h".to_string(),
+            "i".to_string(),
+        ];
+        pad_abmon_names(&mut names).unwrap();
+        assert_eq!(names[0], "nov. ");
+        assert_eq!(names[1], "sept.");
+        assert_eq!(names[2], "mai  ");
+        assert_eq!(names[0].width(), names[1].width());
+    }
+
+    #[test]
+    fn test_pad_abmon_names_right_aligns_digit_prefix() {
+        let mut names = [
+            "9".to_string(),
+            "sept.".to_string(),
+            "mai".to_string(),
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+            "e".to_string(),
+            "f".to_string(),
+            "g".to_string(),
+            "h".to_string(),
+            "i".to_string(),
+        ];
+        pad_abmon_names(&mut names).unwrap();
+        assert_eq!(names[0], "    9");
+        assert_eq!(names[1], "sept.");
+        assert_eq!(names[0].width(), names[1].width());
+    }
+
+    #[test]
+    fn test_localize_ls_time_format() {
+        let time = SystemTime::UNIX_EPOCH;
+        // Escaped `%%b` and formats without a month token stay borrowed.
+        assert!(matches!(
+            localize_ls_time_format("%%b literal", time),
+            Cow::Borrowed("%%b literal")
+        ));
+        assert!(matches!(
+            localize_ls_time_format("%Y-%m-%d", time),
+            Cow::Borrowed("%Y-%m-%d")
+        ));
+
+        if !should_use_icu_locale() {
+            assert!(matches!(
+                localize_ls_time_format("%b %e %H:%M", time),
+                Cow::Borrowed("%b %e %H:%M")
+            ));
+            return;
+        }
+
+        let Some(months) = padded_locale_abmons() else {
+            return;
+        };
+        let month_idx = (ZonedDateTime::try_from(time).unwrap().month() as usize).saturating_sub(1);
+        let abbr = &months[month_idx];
+        let owned = localize_ls_time_format("%b %e %H:%M", time);
+        assert_eq!(owned.as_ref(), format!("{abbr} %e %H:%M"));
+        // Escaped percent must survive for strftime (`%%` -> `%`).
+        assert_eq!(
+            localize_ls_time_format("%%b %b", time).as_ref(),
+            format!("%%b {abbr}")
         );
     }
 }
