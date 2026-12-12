@@ -388,6 +388,41 @@ fn test_timestamp_format_preserves_nanoseconds() {
 }
 
 #[test]
+fn test_birth_time_seconds_take_a_precision() {
+    // Like %X, %Y and %Z, a precision on %W prints the fraction of the birth
+    // time, as GNU does. An unknown birth time is 0, so it is "0.000" then.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.touch("born");
+    let out = ts
+        .ucmd()
+        .args(&["-c", "%W;%.9W;%.3W;%.W;%.0W;%-14.1W|", "born"])
+        .succeeds()
+        .stdout_move_str();
+    let fields: Vec<&str> = out.trim_end_matches('\n').split(';').collect();
+    let [secs, nine, three, default, zero, padded] = fields[..] else {
+        panic!("unexpected output: {out:?}");
+    };
+    let (whole, fraction) = nine.split_once('.').unwrap();
+    assert_eq!(whole, secs);
+    assert_eq!(fraction.len(), 9);
+    assert!(fraction.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(three, &nine[..nine.len() - 6]);
+    assert_eq!(default, nine);
+    assert_eq!(zero, secs);
+    assert_eq!(padded, format!("{:<14}|", &nine[..nine.len() - 8]));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_unknown_birth_time_takes_a_precision() {
+    // procfs files have no birth time, so %W is 0.
+    new_ucmd!()
+        .args(&["-c", "%.3W", "/proc/version"])
+        .succeeds()
+        .stdout_is("0.000\n");
+}
+
+#[test]
 #[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_timestamp_format_before_epoch() {
     let ts = TestScenario::new(util_name!());
