@@ -12,6 +12,8 @@ use clap::{
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write, stdin, stdout};
+#[cfg(any(unix, target_os = "wasi"))]
+use std::io::LineWriter;
 use std::num::IntErrorKind;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError};
@@ -906,9 +908,36 @@ fn open_output_file(out_file_name: Option<&OsStr>) -> UResult<Box<dyn Write>> {
             let out_file = File::create(path).map_err_context(|| path.maybe_quote().to_string())?;
             Box::new(BufWriter::with_capacity(OUTPUT_BUFFER_CAPACITY, out_file))
         }
-        _ => Box::new(BufWriter::with_capacity(
+        _ => stdout_buffer(),
+    })
+}
+
+/// Build a stdout writer honoring the buffering mode requested by `stdbuf`.
+///
+/// `stdbuf` passes the requested mode through `_STDBUF_O`. Rust's `BufWriter`
+/// does not consult libc's stream buffering, so `uniq` has to select the
+/// writer itself. The modes match `libstdbuf`: `0` is unbuffered, `L` is line
+/// buffered, and anything else is a fully buffered size.
+fn stdout_buffer() -> Box<dyn Write> {
+    #[cfg(any(unix, target_os = "wasi"))]
+    {
+        let stdout = stdout();
+        match std::env::var_os("_STDBUF_O").as_deref().and_then(|v| v.to_str()) {
+            Some("0") => Box::new(uucore::io::RawWriter(stdout)),
+            Some("L") => Box::new(LineWriter::new(uucore::io::RawWriter(stdout))),
+            Some(mode) => match mode.parse::<usize>() {
+                Ok(0) => Box::new(uucore::io::RawWriter(stdout)),
+                Ok(size) => Box::new(BufWriter::with_capacity(size, stdout)),
+                Err(_) => Box::new(BufWriter::with_capacity(OUTPUT_BUFFER_CAPACITY, stdout)),
+            },
+            None => Box::new(BufWriter::with_capacity(OUTPUT_BUFFER_CAPACITY, stdout)),
+        }
+    }
+    #[cfg(not(any(unix, target_os = "wasi")))]
+    {
+        Box::new(BufWriter::with_capacity(
             OUTPUT_BUFFER_CAPACITY,
             stdout().lock(),
-        )),
-    })
+        ))
+    }
 }
