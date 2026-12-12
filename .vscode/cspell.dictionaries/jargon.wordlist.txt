@@ -264,3 +264,4 @@ charmap
 hijri
 ctype
 clocale
+userns # kernel.apparmor_restrict_unprivileged_userns (user namespace)

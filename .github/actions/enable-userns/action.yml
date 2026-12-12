@@ -1,0 +1,11 @@
+name: Enable unprivileged user namespaces
+description: >-
+  Ubuntu >= 24.04 denies unprivileged user namespaces by default
+  (kernel.apparmor_restrict_unprivileged_userns=1), which makes
+  coreutils_kernel_6_3_lacks_prctl_bad_proc silently skip.
+runs:
+  using: composite
+  steps:
+    - name: sysctl
+      shell: bash
+      run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
