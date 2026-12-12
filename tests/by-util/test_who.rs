@@ -320,6 +320,7 @@ fn test_short_list_piped_to_dev_full() {
 /// field sizes.
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 mod utmp_file {
+    use rstest::rstest;
     use uutests::at_and_ucmd;
     use uutests::util::CmdResult;
 
@@ -453,6 +454,26 @@ mod utmp_file {
     #[test]
     fn test_default_lists_user_sessions() {
         run_who(&records(), &[]).stdout_is("alice    ttyNotThere  Nov 14 22:13 (example.org)\n");
+    }
+
+    #[rstest]
+    #[case::c_locale(
+        "C",
+        "NAME     LINE         TIME         COMMENT\nalice    ttyNotThere  Nov 14 22:13 (example.org)\n"
+    )]
+    #[case::other_locale(
+        "C.UTF-8",
+        "NAME     LINE         TIME             COMMENT\nalice    ttyNotThere  2023-11-14 22:13 (example.org)\n"
+    )]
+    fn test_heading_matches_time_width(#[case] locale: &str, #[case] expected: &str) {
+        let (at, mut ucmd) = at_and_ucmd!();
+        let bytes: Vec<u8> = records().iter().flat_map(Record::to_bytes).collect();
+        at.write_bytes("utmp", &bytes);
+        ucmd.env("LC_ALL", locale)
+            .env("TZ", "UTC")
+            .args(&["-H", "utmp"])
+            .succeeds()
+            .stdout_is(expected);
     }
 
     #[test]

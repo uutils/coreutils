@@ -196,15 +196,20 @@ fn format_idle<'a>(when: i64, since_boot: i64) -> Cow<'a, str> {
     })
 }
 
-fn format_timestamp(ut: &UtmpxRecord) -> String {
-    const FORMAT_DESCRIPTION_VERSION: usize = 2;
-
-    let pattern: Vec<time::format_description::FormatItem> = if ["LC_ALL", "LC_TIME", "LANG"]
+/// Whether login times take the C locale's "%b %e %H:%M" form rather than
+/// "%Y-%m-%d %H:%M".
+fn uses_c_time_format() -> bool {
+    ["LC_ALL", "LC_TIME", "LANG"]
         .into_iter()
         .find_map(std::env::var_os)
         .as_deref()
         == Some(std::ffi::OsStr::new("C"))
-    {
+}
+
+fn format_timestamp(ut: &UtmpxRecord) -> String {
+    const FORMAT_DESCRIPTION_VERSION: usize = 2;
+
+    let pattern: Vec<time::format_description::FormatItem> = if uses_c_time_format() {
         // "%b %e %H:%M"
         time::format_description::parse_borrowed::<FORMAT_DESCRIPTION_VERSION>(
             "[month repr:short] [day padding:space] [hour]:[minute]",
@@ -429,8 +434,8 @@ impl Who {
     }
 
     fn emit_row(&self, row: &Row) -> UResult<()> {
-        // Width of "%b %e %H:%M" under LC_ALL=C.
-        const TIME_WIDTH: usize = 3 + 2 + 2 + 1 + 2;
+        // Width of "%b %e %H:%M" or "%Y-%m-%d %H:%M".
+        let time_width = if uses_c_time_format() { 12 } else { 16 };
 
         let mut buf = String::with_capacity(64);
         write!(buf, "{:<8}", row.user).unwrap();
@@ -439,7 +444,7 @@ impl Who {
             buf.push(row.write_state);
         }
         write!(buf, " {:<12}", row.line).unwrap();
-        write!(buf, " {:<TIME_WIDTH$}", row.time).unwrap();
+        write!(buf, " {:<time_width$}", row.time).unwrap();
 
         if !self.layout.terse {
             if self.layout.idle {
