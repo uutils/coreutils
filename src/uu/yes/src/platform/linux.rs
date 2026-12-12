@@ -4,7 +4,8 @@
 // file that was distributed with this source code.
 
 use std::io::{self, Write};
-use uucore::io::RawWriter;
+use std::os::fd::AsFd as _;
+use uucore::io::BorrowedWritable;
 use uucore::pipes::{MAX_ROOTLESS_PIPE_SIZE, pipe, splice, tee};
 
 pub(super) const BUF_SIZE: usize = MAX_ROOTLESS_PIPE_SIZE;
@@ -35,7 +36,7 @@ pub fn exec(bytes: &[u8]) -> io::Result<()> {
     }
 
     // fallback
-    let mut stdout = RawWriter::from_borrowed_fd(stdout);
+    let mut stdout = BorrowedWritable::new(stdout.as_fd());
     loop {
         stdout.write_all(bytes)?;
     }

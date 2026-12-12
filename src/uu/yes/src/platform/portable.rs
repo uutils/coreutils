@@ -10,7 +10,7 @@ pub(super) const BUF_SIZE: usize = 32 * 1024;
 
 pub fn exec(bytes: &[u8]) -> io::Result<()> {
     #[cfg(unix)]
-    let mut stdout = uucore::io::RawWriter::from_borrowed_fd(rustix::stdio::stdout());
+    let mut stdout = uucore::io::BorrowedWritable::new(rustix::stdio::stdout());
     #[cfg(not(unix))]
     let mut stdout = io::stdout().lock();
     loop {

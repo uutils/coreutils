@@ -305,7 +305,7 @@ impl Writer {
             // File does not have line buffering
             Self::File(f) => f.write_all(buf),
             #[cfg(not(windows))]
-            Self::Stdout(fd) => uucore::io::RawWriter::from_borrowed_fd(*fd).write_all(buf),
+            Self::Stdout(fd) => uucore::io::BorrowedWritable::new(*fd).write_all(buf),
             #[cfg(windows)]
             Self::Stdout(s) => {
                 s.write_all(buf)?;

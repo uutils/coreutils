@@ -39,7 +39,7 @@ impl io::Read for CurrentReader {
         match self {
             Self::File(f) => f.read(buf),
             #[cfg(any(unix, target_os = "wasi"))]
-            Self::Stdin(r) => uucore::io::RawReader::new(r).read(buf),
+            Self::Stdin(r) => uucore::io::BorrowedReadable::new(*r).read(buf),
             #[cfg(not(any(unix, target_os = "wasi")))]
             Self::Stdin(r) => r.read(buf),
         }

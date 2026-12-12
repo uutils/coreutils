@@ -49,10 +49,13 @@ impl From<ReadWriteError> for io::Error {
     }
 }
 
+#[cfg(all(feature = "rustix", not(windows)))]
+type BorrowedNativeType<'a> = BorrowedFd<'a>;
+
 #[cfg(windows)]
-type NativeType = OwnedHandle;
+type OwnedNativeType = OwnedHandle;
 #[cfg(not(windows))]
-type NativeType = OwnedFd;
+type OwnedNativeType = OwnedFd;
 
 /// Represents an input source, either standard input or a file.
 ///
@@ -89,29 +92,22 @@ impl<F: io::BufRead, S: io::BufRead> io::BufRead for InputReader<F, S> {
     }
 }
 
-// create reader without buffering
-// catch `EBADF` when fd is write-only or closed
 #[cfg(all(feature = "rustix", not(windows)))]
-pub struct RawReader<'a>(BorrowedFd<'a>);
+pub struct BorrowedReadable<'a>(BorrowedNativeType<'a>);
 
 #[cfg(all(feature = "rustix", not(windows)))]
-impl<'a> RawReader<'a> {
+impl<'a> BorrowedReadable<'a> {
     #[inline]
-    pub fn new(fd: &'a impl AsFd) -> Self {
-        Self::from_borrowed_fd(fd.as_fd())
-    }
-
-    #[inline]
-    pub fn from_borrowed_fd(fd: BorrowedFd<'a>) -> Self {
-        Self(fd)
+    pub fn new(handle: BorrowedNativeType<'a>) -> Self {
+        Self(handle)
     }
 }
 
 #[cfg(all(feature = "rustix", not(windows)))]
-impl io::Read for RawReader<'_> {
+impl io::Read for BorrowedReadable<'_> {
     #[inline]
-    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        rustix::io::read(self.0, b).map_err(Into::into)
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        Ok(rustix::io::read(self.0, buf)?)
     }
 }
 
@@ -144,29 +140,22 @@ impl AsFd for StdinRaw {
     }
 }
 
-// create writer without buffering
-// catch `EBADF` when fd is read-only or closed
 #[cfg(all(feature = "rustix", not(windows)))]
-pub struct RawWriter<'a>(BorrowedFd<'a>);
+pub struct BorrowedWritable<'a>(BorrowedNativeType<'a>);
 
 #[cfg(all(feature = "rustix", not(windows)))]
-impl<'a> RawWriter<'a> {
+impl<'a> BorrowedWritable<'a> {
     #[inline]
-    pub fn new(fd: &'a impl AsFd) -> Self {
-        Self::from_borrowed_fd(fd.as_fd())
-    }
-
-    #[inline]
-    pub fn from_borrowed_fd(fd: BorrowedFd<'a>) -> Self {
-        Self(fd)
+    pub fn new(handle: BorrowedNativeType<'a>) -> Self {
+        Self(handle)
     }
 }
 
 #[cfg(all(feature = "rustix", not(windows)))]
-impl io::Write for RawWriter<'_> {
+impl io::Write for BorrowedWritable<'_> {
     #[inline]
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        rustix::io::write(self.0, b).map_err(Into::into)
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Ok(rustix::io::write(self.0, buf)?)
     }
 
     #[inline]
@@ -180,7 +169,7 @@ impl io::Write for RawWriter<'_> {
 #[cfg(all(feature = "rustix", unix))]
 pub fn stdout_line() -> Box<dyn io::Write> {
     let stdout = rustix::stdio::stdout();
-    Box::new(io::LineWriter::new(RawWriter::from_borrowed_fd(stdout)))
+    Box::new(io::LineWriter::new(BorrowedWritable::new(stdout)))
 }
 
 #[cfg(not(all(feature = "rustix", unix)))]
@@ -191,12 +180,12 @@ pub fn stdout_line() -> Box<dyn io::Write> {
 /// abstraction wrapper for native file handle / file descriptor
 // todo: remove clone introducing additional syscall dependency
 pub struct OwnedFileDescriptorOrHandle {
-    fx: NativeType,
+    fx: OwnedNativeType,
 }
 
 impl OwnedFileDescriptorOrHandle {
     /// create from underlying native type
-    pub fn new(x: NativeType) -> Self {
+    pub fn new(x: OwnedNativeType) -> Self {
         Self { fx: x }
     }
 
@@ -251,7 +240,7 @@ impl OwnedFileDescriptorOrHandle {
 
     /// provides native type to be used with
     /// OS specific functions without abstraction
-    pub fn as_raw(&self) -> &NativeType {
+    pub fn as_raw(&self) -> &OwnedNativeType {
         &self.fx
     }
 }

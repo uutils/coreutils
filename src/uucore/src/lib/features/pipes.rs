@@ -5,7 +5,7 @@
 
 //! Zero-copy-related functions.
 
-use crate::io::{RawReader, RawWriter, ReadWriteError};
+use crate::io::{BorrowedReadable, BorrowedWritable, ReadWriteError};
 use rustix::pipe::{SpliceFlags, fcntl_setpipe_size};
 use std::cell::Cell;
 use std::io::{PipeReader, PipeWriter, Read, Write};
@@ -74,7 +74,7 @@ pub fn drain_pipe(pipe: &PipeReader, dest: &impl AsFd, len: usize) -> PipeRes {
         // use read_to_end to make pipe empty for the case write failed
         let mut drain = Vec::with_capacity(len);
         pipe.take(len as u64).read_to_end(&mut drain)?;
-        RawWriter::new(&dest).write_all(&drain)?;
+        BorrowedWritable::new(dest.as_fd()).write_all(&drain)?;
         return Ok(Err(()));
     };
     // GNU cat catches all strace injections for 2nd+ splice
@@ -155,8 +155,8 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
         Some(pair)
     }) else {
         return std::io::copy(
-            &mut RawReader::new(&input).take(n),
-            &mut RawWriter::new(&target),
+            &mut BorrowedReadable::new(input.as_fd()).take(n),
+            &mut BorrowedWritable::new(target.as_fd()),
         );
     };
     let mut n = n;
@@ -179,10 +179,10 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
     }
     // pipe is empty. Then we can reuse it at next splice.
     PIPE_CACHE.set(Some((broker_r, broker_w)));
-    // remove buffering from this fallback by RawReader, or order of output would be wrong with multiple input
+    // remove buffering from this fallback by BorrowedReadable, or order of output would be wrong with multiple input
     bytes_written += std::io::copy(
-        &mut RawReader::new(&input).take(n),
-        &mut RawWriter::new(&target),
+        &mut BorrowedReadable::new(input.as_fd()).take(n),
+        &mut BorrowedWritable::new(target.as_fd()),
     )?;
     Ok(bytes_written)
 }
