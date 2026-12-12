@@ -3,6 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+use clap::builder::TypedValueParser;
 use clap::{Arg, ArgAction, Command};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -223,9 +224,18 @@ pub mod options {
     pub const NUMBER_WIDTH: &str = "number-width";
 }
 
+/// Whitespace allowed before a numeric option value, as `strtol` skips it.
+const LEADING_WHITESPACE: [char; 6] = [' ', '\t', '\n', '\r', '\x0B', '\x0C'];
+
+/// Parses the value of `-v` and `-i`.
+fn parse_line_number(s: &str) -> Result<i64, ParseIntError> {
+    s.trim_start_matches(LEADING_WHITESPACE).parse()
+}
+
 /// Parses the value of `-l`. A number too large for `u64` saturates instead of
 /// being rejected: it only sets how many blank lines make up one numbered line.
 fn parse_join_blank_lines(s: &str) -> Result<u64, ParseIntError> {
+    let s = s.trim_start_matches(LEADING_WHITESPACE);
     s.parse::<u64>().or_else(|e| {
         // `parse` reports an overflow without looking at the rest of the
         // value, so only saturate when all of it is digits.
@@ -387,7 +397,7 @@ pub fn uu_app() -> Command {
                 .help(translate!("nl-help-line-increment"))
                 .value_name("NUMBER")
                 .allow_hyphen_values(true)
-                .value_parser(clap::value_parser!(i64)),
+                .value_parser(parse_line_number),
         )
         .arg(
             Arg::new(options::JOIN_BLANK_LINES)
@@ -430,7 +440,7 @@ pub fn uu_app() -> Command {
                 .help(translate!("nl-help-starting-line-number"))
                 .value_name("NUMBER")
                 .allow_hyphen_values(true)
-                .value_parser(clap::value_parser!(i64)),
+                .value_parser(parse_line_number),
         )
         .arg(
             Arg::new(options::NUMBER_WIDTH)
@@ -439,8 +449,33 @@ pub fn uu_app() -> Command {
                 .allow_hyphen_values(true)
                 .help(translate!("nl-help-number-width"))
                 .value_name("NUMBER")
-                .value_parser(clap::value_parser!(u64).range(1..=(i32::MAX as u64))),
+                .value_parser(NumberWidthParser),
         )
+}
+
+/// Parses the value of `-w`, keeping clap's range check and messages.
+#[derive(Clone)]
+struct NumberWidthParser;
+
+impl TypedValueParser for NumberWidthParser {
+    type Value = u64;
+
+    fn parse_ref(
+        &self,
+        cmd: &Command,
+        arg: Option<&Arg>,
+        value: &OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        // An all-whitespace value is passed on as it is, to be reported as given.
+        let value = value
+            .to_str()
+            .map(|s| s.trim_start_matches(LEADING_WHITESPACE))
+            .filter(|s| !s.is_empty())
+            .map_or(value, OsStr::new);
+        clap::value_parser!(u64)
+            .range(1..=(i32::MAX as u64))
+            .parse_ref(cmd, arg, value)
+    }
 }
 
 /// Helper to write: prefix bytes + line bytes + newline
