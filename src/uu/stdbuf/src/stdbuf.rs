@@ -190,8 +190,14 @@ fn get_preload_env() -> UResult<(String, PathBuf)> {
     let mut search_paths: Vec<PathBuf> = Vec::with_capacity(2);
 
     // First, try to get the directory where stdbuf is running from
-    if let Ok(exe_path) = std::env::current_exe()
-        && let Some(exe_dir) = exe_path.parent()
+    // GNU does not follow symlink while `current_exe` does on some platforms.
+    if let Some(exe_path) = std::env::current_exe().ok().or_else(|| {
+        std::env::args_os().next().map(PathBuf::from).filter(|p| {
+            p.as_os_str()
+                .as_encoded_bytes()
+                .contains(&(std::path::MAIN_SEPARATOR as u8))
+        })
+    }) && let Some(exe_dir) = exe_path.parent()
     {
         search_paths.push(exe_dir.to_path_buf());
     }
