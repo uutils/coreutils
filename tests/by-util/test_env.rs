@@ -673,6 +673,24 @@ fn test_split_string_option_forms_match_gnu_required_argument_handling() {
         .arg("--split-string=printf x:%s\\n one two")
         .succeeds()
         .stdout_is("x:one\nx:two\n");
+
+    scene
+        .ucmd()
+        .args(&["--split-str", "printf x:%s\\n one two"])
+        .succeeds()
+        .stdout_is("x:one\nx:two\n");
+
+    scene
+        .ucmd()
+        .arg("--sp=printf x:%s\\n one two")
+        .succeeds()
+        .stdout_is("x:one\nx:two\n");
+
+    scene
+        .ucmd()
+        .args(&["--s", "printf x:%s\\n one two"])
+        .succeeds()
+        .stdout_is("x:one\nx:two\n");
 }
 
 #[cfg(not(windows))] // no printf available
