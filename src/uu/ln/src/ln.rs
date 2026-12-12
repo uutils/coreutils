@@ -578,7 +578,7 @@ fn windows_link_target(src: &Path) -> PathBuf {
     PathBuf::from(OsString::from_wide(&wide))
 }
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 pub fn symlink<P1: AsRef<Path>, P2: AsRef<Path>>(src: P1, dst: P2) -> io::Result<()> {
     rustix::fs::symlink(src.as_ref(), dst.as_ref()).map_err(io::Error::from)
 }

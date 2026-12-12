@@ -1388,7 +1388,7 @@ struct DirId(u64, u64);
 
 impl DirId {
     fn new(info: &FileInformation) -> Self {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         return Self(info.dev(), info.inode());
         #[cfg(windows)]
         return Self(info.dev(), info.file_index());

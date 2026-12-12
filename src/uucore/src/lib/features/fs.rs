@@ -15,7 +15,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::read_dir;
 use std::hash::Hash;
 use std::io::{Error, ErrorKind, Result as IOResult, Stdin};
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -58,13 +58,13 @@ macro_rules! has {
 /// Information to uniquely identify a file
 #[derive(Clone)]
 pub struct FileInformation(
-    #[cfg(any(unix, target_os = "wasi"))] rustix::fs::Stat,
+    #[cfg(not(windows))] rustix::fs::Stat,
     #[cfg(windows)] BY_HANDLE_FILE_INFORMATION,
 );
 
 impl FileInformation {
     /// Get information from a currently open file
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     pub fn from_file(file: &impl AsFd) -> IOResult<Self> {
         let stat = rustix::fs::fstat(file)?;
         Ok(Self(stat))
@@ -86,7 +86,7 @@ impl FileInformation {
     /// If `path` points to a symlink and `dereference` is true, information about
     /// the link's target will be returned.
     pub fn from_path(path: impl AsRef<Path>, dereference: bool) -> IOResult<Self> {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         {
             let stat = if dereference {
                 rustix::fs::stat(path.as_ref())
@@ -113,7 +113,7 @@ impl FileInformation {
     }
 
     pub fn file_size(&self) -> u64 {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         {
             assert!(self.0.st_size >= 0, "File size is negative");
             self.0.st_size.try_into().unwrap()
@@ -130,7 +130,7 @@ impl FileInformation {
     }
 
     pub fn number_of_links(&self) -> u64 {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         {
             #[cfg(any(target_os = "aix", target_os = "haiku"))]
             return self.0.st_nlink.try_into().unwrap();
@@ -142,7 +142,7 @@ impl FileInformation {
         return self.0.nNumberOfLinks as u64;
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     pub fn inode(&self) -> u64 {
         #[cfg(target_os = "haiku")]
         return self.0.st_ino.try_into().unwrap();
@@ -152,14 +152,14 @@ impl FileInformation {
     }
 
     pub fn dev(&self) -> u64 {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         return self.0.st_dev as _;
         #[cfg(windows)]
         return self.0.dwVolumeSerialNumber as _;
     }
 }
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 impl PartialEq for FileInformation {
     fn eq(&self, other: &Self) -> bool {
         self.0.st_dev == other.0.st_dev && self.0.st_ino == other.0.st_ino
@@ -178,7 +178,7 @@ impl Eq for FileInformation {}
 
 impl Hash for FileInformation {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         {
             self.0.st_dev.hash(state);
             self.0.st_ino.hash(state);
@@ -816,8 +816,8 @@ pub fn is_symlink_loop(path: &Path) -> bool {
     true
 }
 
-#[cfg(not(any(unix, target_os = "wasi")))]
-// Hard link comparison is not supported on non-Unix, non-WASI platforms
+#[cfg(windows)]
+// Hard link comparison is not supported on Windows.
 pub fn are_hardlinks_to_same_file(_source: &Path, _target: &Path) -> bool {
     false
 }
@@ -832,10 +832,10 @@ pub fn are_hardlinks_to_same_file(_source: &Path, _target: &Path) -> bool {
 /// # Returns
 ///
 /// * `bool` - Returns `true` if the paths are hard links to the same file, and `false` otherwise.
-// Uses `rustix` because it exposes st_ino/st_dev on both Unix and WASI on
-// stable, unlike the platform-specific std MetadataExt traits.
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 pub fn are_hardlinks_to_same_file(source: &Path, target: &Path) -> bool {
+    // TODO(feature(wasi_ext)): use OS-specific extensions to `std::fs::Metadata` once stabilised.
+
     // The target is usually the one that does not exist, so look it up first
     // and return early instead of also querying the source for nothing.
     let Ok(target_stat) = rustix::fs::lstat(target) else {
@@ -848,7 +848,7 @@ pub fn are_hardlinks_to_same_file(source: &Path, target: &Path) -> bool {
     source_stat.st_ino == target_stat.st_ino && source_stat.st_dev == target_stat.st_dev
 }
 
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 pub fn are_hardlinks_or_one_way_symlink_to_same_file(_source: &Path, _target: &Path) -> bool {
     false
 }
@@ -863,7 +863,7 @@ pub fn are_hardlinks_or_one_way_symlink_to_same_file(_source: &Path, _target: &P
 /// # Returns
 ///
 /// * `bool` - Returns `true` if either of above conditions are true, and `false` otherwise.
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 pub fn are_hardlinks_or_one_way_symlink_to_same_file(source: &Path, target: &Path) -> bool {
     // As above, look up the target first: if it does not exist, there is
     // nothing to compare the source with.
@@ -887,7 +887,7 @@ pub fn are_hardlinks_or_one_way_symlink_to_same_file(source: &Path, target: &Pat
 /// # Arguments
 ///
 /// * `path` - A reference to the path to be checked.
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 pub fn path_ends_with_terminator(path: &Path) -> bool {
     #[cfg(unix)]
     use std::os::unix::prelude::OsStrExt;
@@ -1684,7 +1684,7 @@ mod tests {
         assert!(are_files_identical(&file1, dir.join("non_existent_file_path")).is_err());
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_file_information_equality_same_file() {
         let dir = ScratchDir::new("eq_same");
@@ -1725,7 +1725,7 @@ mod tests {
         assert!(!path_is_root_dir(&link, false));
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_file_information_equality_hard_link() {
         let dir = ScratchDir::new("eq_hl");
@@ -1739,7 +1739,7 @@ mod tests {
         assert!(info1 == info2);
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_file_information_inequality_different_files() {
         let dir = ScratchDir::new("neq");
@@ -1753,7 +1753,7 @@ mod tests {
         assert!(info1 != info2);
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_file_information_hash_consistent_with_eq() {
         use std::collections::hash_map::DefaultHasher;
@@ -1775,7 +1775,7 @@ mod tests {
         assert_eq!(h1.finish(), h2.finish());
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_are_hardlinks_to_same_file_missing_path() {
         let dir = ScratchDir::new("missing");
@@ -1787,7 +1787,7 @@ mod tests {
         assert!(!are_hardlinks_to_same_file(&missing, &file));
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_are_hardlinks_or_one_way_symlink_different_files() {
         let dir = ScratchDir::new("sym_neq");
@@ -1799,7 +1799,7 @@ mod tests {
         assert!(!are_hardlinks_or_one_way_symlink_to_same_file(&a, &b));
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_are_hardlinks_or_one_way_symlink_missing_path() {
         let dir = ScratchDir::new("sym_missing");

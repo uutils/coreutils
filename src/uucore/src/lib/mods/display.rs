@@ -77,12 +77,12 @@ pub trait OsWrite: io::Write {
     /// On Windows, if the OS string is not valid Unicode, an error of kind
     /// [`io::ErrorKind::InvalidData`] is returned.
     fn write_all_os(&mut self, buf: &OsStr) -> io::Result<()> {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         {
             self.write_all(buf.as_encoded_bytes())
         }
 
-        #[cfg(not(any(unix, target_os = "wasi")))]
+        #[cfg(windows)]
         {
             // It's possible to write a better OsWrite impl for Windows consoles (e.g. Stdout)
             // as those are fundamentally 16-bit. If the OS string is invalid then it can be
