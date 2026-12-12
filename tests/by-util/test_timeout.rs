@@ -145,6 +145,112 @@ fn test_kill_after_preserves_timeout_exit_without_preserve_status() {
         .no_output();
 }
 
+/// Regression for #16642: when the first signal already ends the command,
+/// no SIGKILL must follow. (The group signal echoes back to timeout itself,
+/// which used to be mistaken for a fresh interruption and escalated at once.)
+#[test]
+#[cfg(unix)]
+fn test_kill_after_no_kill_when_first_signal_ends_command() {
+    let (ts, bin) = scenario_with_bin();
+    for (signal, preserved) in [("INT", 128 + 2), ("HUP", 128 + 1)] {
+        ts.ucmd()
+            .args(&[
+                "--verbose",
+                "--kill-after=2",
+                "-s",
+                signal,
+                ".1",
+                &bin,
+                "sleep",
+                "10",
+            ])
+            .fails_with_code(124)
+            .stderr_contains(format!("sending signal {signal} to command"))
+            .stderr_does_not_contain("sending signal KILL");
+        ts.ucmd()
+            .args(&[
+                "--verbose",
+                "--preserve-status",
+                "--kill-after=2",
+                "-s",
+                signal,
+                ".1",
+                &bin,
+                "sleep",
+                "10",
+            ])
+            .fails_with_code(preserved)
+            .stderr_does_not_contain("sending signal KILL");
+    }
+}
+
+/// The SIGKILL escalation must still happen, but only after the full
+/// kill-after grace period, when the command ignores the first signal.
+///
+/// The first signal is sent by hand, once the child has signalled (via
+/// the `ready` marker) that its INT trap is installed. Letting the
+/// `timeout` duration fire it instead races the child's startup: under
+/// full-suite load the duration can expire before `sh` installs the
+/// trap, in which case the child legitimately dies from the first INT
+/// and `timeout` reports 124 with no KILL (observed on OpenBSD CI).
+/// The ignored disposition survives the `exec`, so every INT after
+/// `ready` is ignored by construction.
+#[test]
+#[cfg(unix)]
+fn test_kill_after_waits_grace_period_when_signal_ignored() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let (ts, bin) = scenario_with_bin();
+    let mut cmd = ts
+        .ucmd()
+        .args(&[
+            "--verbose",
+            "--kill-after=1",
+            "-s",
+            "INT",
+            "10",
+            "sh",
+            "-c",
+            &format!("trap '' INT; : > ready; exec {bin} sleep 10"),
+        ])
+        .timeout(Duration::from_secs(20))
+        .run_no_wait();
+
+    // The 10s budget is only a hang ceiling for a starved child on loaded
+    // CI, not a behavioral deadline.
+    let start = std::time::Instant::now();
+    while !ts.fixtures.file_exists("ready") && start.elapsed() < Duration::from_secs(10) {
+        cmd.delay(10);
+    }
+    if !ts.fixtures.file_exists("ready") {
+        if cmd.is_alive() {
+            // Forwarded TERM ends the whole process group, so neither
+            // timeout nor its child is left behind.
+            cmd.kill_with_custom_signal(Signal::SIGTERM);
+        }
+        panic!("child did not install its INT trap");
+    }
+
+    let grace_start = std::time::Instant::now();
+    kill(Pid::from_raw(cmd.id() as i32), Signal::SIGINT).unwrap();
+    let result = cmd.wait().unwrap();
+    let elapsed = grace_start.elapsed();
+    result
+        .stderr_contains("sending signal INT to command")
+        .stderr_contains("sending signal KILL to command")
+        .code_is(128 + 9);
+    // The lower bound is the only wall-clock assertion, and it is loose
+    // on purpose: `timeout` measures the grace period with a monotonic
+    // timer starting when it forwards our INT, so waiting out the full
+    // 1s can only make this longer under load, never shorter. The 200ms
+    // slack absorbs the timestamp taken just before sending the signal.
+    assert!(
+        elapsed >= Duration::from_millis(800),
+        "SIGKILL sent before the kill-after grace period elapsed: {elapsed:?}"
+    );
+}
+
 /// A timeout signal of KILL reports 128 + 9 rather than 124, with or
 /// without `--kill-after`; other signals keep reporting 124.
 #[test]
