@@ -822,6 +822,74 @@ fn test_mv_same_symlink() {
         .stderr_only(format!("mv: '{file_c}' and '{file_a}' are the same file\n"));
 }
 
+/// A symlink and another hard link of its referent are different files.
+/// Replacing that link leaves the data reachable through the remaining link.
+/// Replacing the name the symlink points at still destroys the data.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_symlink_onto_other_hard_link_of_referent() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("f", "s");
+
+    ucmd.arg("s").arg("h").succeeds().no_output();
+    assert!(!at.symlink_exists("s"));
+    assert!(at.symlink_exists("h"));
+    assert_eq!(at.read_symlink("h"), "f");
+    assert_eq!(at.read("f"), "payload");
+
+    // The destination is the name the symlink points at, and another link
+    // still exists. The move must be refused and the file left unchanged.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("f", "s");
+    ucmd.arg("s")
+        .arg("f")
+        .fails()
+        .stderr_only("mv: 's' and 'f' are the same file\n");
+    assert!(at.symlink_exists("s"));
+    assert!(!at.symlink_exists("f"));
+    assert_eq!(at.read("f"), "payload");
+    assert_eq!(at.read("h"), "payload");
+
+    // The file's only name is the one the symlink points at.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.relative_symlink_file("f", "s");
+    ucmd.arg("s")
+        .arg("f")
+        .fails()
+        .stderr_only("mv: 's' and 'f' are the same file\n");
+    assert!(at.symlink_exists("s"));
+    assert_eq!(at.read("f"), "payload");
+
+    // The symlink names the other link. Replacing `f` leaves `h`.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("h", "s");
+    ucmd.arg("s").arg("f").succeeds().no_output();
+    assert!(!at.symlink_exists("s"));
+    assert!(at.symlink_exists("f"));
+    assert_eq!(at.read_symlink("f"), "h");
+    assert_eq!(at.read("h"), "payload");
+
+    // A relative symlink in another directory.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.mkdir("sub");
+    at.relative_symlink_file("../f", "sub/s");
+    ucmd.arg("sub/s").arg("h").succeeds().no_output();
+    assert!(!at.symlink_exists("sub/s"));
+    assert!(at.symlink_exists("h"));
+    assert_eq!(at.read_symlink("h"), "../f");
+    assert_eq!(at.read("f"), "payload");
+}
+
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_same_broken_symlink() {
