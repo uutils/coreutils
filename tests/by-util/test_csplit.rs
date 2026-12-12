@@ -1837,6 +1837,89 @@ fn test_directory_input_file() {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_directory_input_file_error_before_count() {
+    // Repro for #16992: on read error, the error message must be printed
+    // before the byte count of the split in progress.
+    let cases: &[(&[&str], &str, bool)] = &[
+        (
+            &["test_directory", "1"],
+            "csplit: read error: Is a directory\n0\n",
+            false,
+        ),
+        (
+            &["test_directory", "/^a/"],
+            "csplit: read error: Is a directory\n0\n",
+            false,
+        ),
+        (
+            &["test_directory", "%^a%"],
+            "csplit: read error: Is a directory\n",
+            false,
+        ),
+        (
+            &["-k", "test_directory", "1"],
+            "csplit: read error: Is a directory\n0\n",
+            true,
+        ),
+        (
+            &["-s", "test_directory", "1"],
+            "csplit: read error: Is a directory\n",
+            false,
+        ),
+        (
+            &["--silent", "test_directory", "1"],
+            "csplit: read error: Is a directory\n",
+            false,
+        ),
+        (
+            &["-q", "test_directory", "1"],
+            "csplit: read error: Is a directory\n",
+            false,
+        ),
+        (
+            &["--quiet", "test_directory", "1"],
+            "csplit: read error: Is a directory\n",
+            false,
+        ),
+        (
+            &["-z", "-k", "test_directory", "1"],
+            "csplit: read error: Is a directory\n",
+            false,
+        ),
+    ];
+
+    for &(args, expected, keeps_xx00) in cases {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkdir("test_directory");
+
+        ucmd.stderr_to_stdout()
+            .args(args)
+            .fails_with_code(1)
+            .stdout_is(expected);
+
+        assert_eq!(at.file_exists("xx00"), keeps_xx00);
+        if keeps_xx00 {
+            assert_eq!(at.read("xx00"), "");
+        }
+    }
+}
+
+#[test]
+fn test_match_not_found_count_before_error() {
+    // Unlike read errors, a pattern miss finishes the split at EOF first and
+    // reports the error afterwards.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.stderr_to_stdout()
+        .args(&["-", "/^zzz/"])
+        .pipe_in("a\nb\n")
+        .fails_with_code(1)
+        .stdout_is("4\ncsplit: '/^zzz/': match not found\n");
+
+    assert!(!at.file_exists("xx00"));
+}
+
+#[test]
 fn test_stdin_no_trailing_newline() {
     new_ucmd!()
         .args(&["-", "2"])
