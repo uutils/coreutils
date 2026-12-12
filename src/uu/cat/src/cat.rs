@@ -13,7 +13,7 @@ use memchr::memchr2;
 use std::ffi::OsString;
 use std::fs::{File, metadata};
 use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
@@ -170,14 +170,14 @@ struct OutputState {
     one_blank_kept: bool,
 }
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 trait FdReadable: Read + AsFd {}
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 trait FdReadable: Read {}
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 impl<T> FdReadable for T where T: Read + AsFd {}
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 impl<T> FdReadable for T where T: Read {}
 
 /// Represents an open file handle, stream, or other device
@@ -377,7 +377,7 @@ fn cat_path(path: &OsString, options: &OutputOptions, state: &mut OutputState) -
             if !is_safe_overwrite(&stdin, &io::stdout()) {
                 return Err(CatError::OutputIsInput);
             }
-            #[cfg(any(unix, target_os = "wasi"))]
+            #[cfg(not(windows))]
             let stdin = uucore::io::StdinRaw::new();
             let mut handle = InputHandle {
                 reader: stdin,
@@ -460,10 +460,9 @@ fn get_input_type(path: &OsString) -> CatResult<InputType> {
         Ok(md) => md.file_type(),
         Err(e) => {
             if let Some(raw_error) = e.raw_os_error() {
-                #[cfg(any(unix, target_os = "wasi"))]
+                #[cfg(not(windows))]
                 let too_many_symlink_code = rustix::io::Errno::LOOP.raw_os_error();
-                // rustix::io is not available on Windows.
-                #[cfg(not(any(unix, target_os = "wasi")))]
+                #[cfg(windows)]
                 let too_many_symlink_code = 40;
                 if raw_error == too_many_symlink_code {
                     return Err(CatError::TooManySymlinks);
@@ -512,9 +511,9 @@ fn print_unbuffered<R: FdReadable>(
     handle: &mut InputHandle<R>,
     stdout: io::Stdout,
 ) -> CatResult<()> {
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     let mut stdout = uucore::io::RawWriter(stdout); // use raw syscall to remove buffering
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     let mut stdout = stdout.lock();
     let mut buf = [0; 1024 * 64];
     loop {
@@ -522,9 +521,8 @@ fn print_unbuffered<R: FdReadable>(
             Ok(0) => return Ok(()),
             Ok(n) => {
                 stdout.write_all(&buf[..n]).map_err(CatError::Write)?;
-                // cannot use rustix::io on Windows
-                // really bad workaround for unbuffered write <https://github.com/uutils/coreutils/issues/12188>
-                #[cfg(not(any(unix, target_os = "wasi")))]
+                #[cfg(windows)]
+                // stdout is buffered on Windows.
                 stdout.flush().map_err(CatError::Write)?;
             }
             Err(e) if e.kind() != ErrorKind::Interrupted => return Err(e.into()),
