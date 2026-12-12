@@ -1089,6 +1089,20 @@ fn test_ls_commas() {
     }
 }
 
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::one_per_line(&["-1", "n\nl"], "n?l\n")]
+#[case::columns(&["-C", "n\nl"], "n?l\n")]
+#[case::shell(&["--quoting-style=shell", "n\nl"], "'n?l'\n")]
+#[case::dir_heading(&["n\nl", "d\nr"], "n?l\n\nd?r:\n")]
+#[case::single_line(&["-C", "-w0", "n\nl", "d\nr"], "n\nl\n\nd\nr:\n")]
+fn test_ls_newline_in_name(#[case] args: &[&str], #[case] expected: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("n\nl");
+    scene.fixtures.mkdir("d\nr");
+    scene.ucmd().args(args).succeeds().stdout_only(expected);
+}
+
 #[test]
 fn test_ls_zero() {
     let scene = TestScenario::new(util_name!());
@@ -3251,7 +3265,7 @@ mod quoting {
     #[test]
     fn test_ls_quoting_linefeed() {
         check_quoting_dirname(
-            // Linefeed character
+            // Linefeed character WITH show-control-chars
             "dir\nname",
             &[
                 ("literal", "dir\nname", "./dir\nname"),
@@ -3266,7 +3280,7 @@ mod quoting {
                 ("c", "\"dir\\nname\"", "\"./dir\\nname\""),
                 ("escape", "dir\\nname", "./dir\\nname"),
             ],
-            &[],
+            &["--show-control-chars"],
         );
 
         check_quoting_dirname(
