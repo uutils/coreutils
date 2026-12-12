@@ -77,29 +77,48 @@ fn find_numeric_beginning(s: &str) -> Option<&str> {
 // finds the valid beginning part of an input string, or None.
 fn find_valid_number_with_suffix(s: &str, unit: Unit) -> Option<&str> {
     let numeric_part = find_numeric_beginning(s)?;
+    Some(split_number_and_suffix(s, numeric_part, unit))
+}
 
+/// Returns the valid number prefix of `s`, suffix included.
+///
+/// `numeric_part` is the leading number of `s`, as returned by
+/// `find_numeric_beginning`. It may contain multibyte characters (a locale
+/// decimal separator), so byte offsets are derived from character indices
+/// instead of using its byte length as a character count.
+fn split_number_and_suffix<'a>(s: &'a str, numeric_part: &'a str, unit: Unit) -> &'a str {
     let accepts_suffix = unit != Unit::None;
     let accepts_i = [Unit::Auto, Unit::Iec(true)].contains(&unit);
 
-    let mut characters = s.chars().skip(numeric_part.len());
+    let numeric_char_count = numeric_part.chars().count();
+    let mut characters = s.chars().skip(numeric_char_count);
     let potential_suffix = characters.next();
     let potential_i = characters.next();
 
     if !accepts_suffix {
-        return Some(numeric_part);
+        return numeric_part;
     }
 
+    // Calculate byte index from char index since numeric_part may contain
+    // multibyte characters (e.g. locale decimal separators)
+    let suffix_byte_idx = s
+        .char_indices()
+        .nth(numeric_char_count)
+        .map_or(s.len(), |(i, _)| i);
+
     match (potential_suffix, potential_i) {
-        (Some(suffix), None) if RawSuffix::try_from(&suffix).is_ok() => {
-            Some(&s[..=numeric_part.len()])
-        }
         (Some(suffix), Some('i')) if accepts_i && RawSuffix::try_from(&suffix).is_ok() => {
-            Some(&s[..numeric_part.len() + 2])
+            let next_char_byte = s
+                .char_indices()
+                .nth(numeric_char_count + 2)
+                .map_or(s.len(), |(i, _)| i);
+            &s[..next_char_byte]
         }
-        (Some(suffix), Some(_)) if RawSuffix::try_from(&suffix).is_ok() => {
-            Some(&s[..=numeric_part.len()])
+        (Some(suffix), None | Some(_)) if RawSuffix::try_from(&suffix).is_ok() => {
+            let end = suffix_byte_idx + suffix.len_utf8();
+            &s[..end]
         }
-        _ => Some(numeric_part),
+        _ => numeric_part,
     }
 }
 
@@ -1570,6 +1589,31 @@ mod tests {
                 .unwrap()
                 .to_f64(),
             -99_999_999.0
+        );
+    }
+
+    #[test]
+    fn test_suffix_after_multibyte_decimal_separator() {
+        // A multibyte decimal separator makes `numeric_part` longer in bytes
+        // than in characters. The suffix used to be located with the byte
+        // length as a character index, which sliced outside the string or
+        // inside a character and panicked (#13937).
+        let numeric = "3\u{66b}7";
+        assert_eq!(
+            split_number_and_suffix("3\u{66b}7K", numeric, Unit::Auto),
+            "3\u{66b}7K"
+        );
+        assert_eq!(
+            split_number_and_suffix("3\u{66b}7Ki", numeric, Unit::Auto),
+            "3\u{66b}7Ki"
+        );
+        assert_eq!(
+            split_number_and_suffix("3\u{66b}7x", numeric, Unit::Auto),
+            numeric
+        );
+        assert_eq!(
+            split_number_and_suffix("3\u{66b}7Ki", numeric, Unit::None),
+            numeric
         );
     }
 }
