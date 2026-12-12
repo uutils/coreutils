@@ -29,6 +29,8 @@ uucore = { workspace = true, features = [
 nix = { workspace = true, features = ["process", "signal"] }
 
 [features]
+default = ["json"]
+json = ["uucore/json"]
 diagnostics = ["uucore/diagnostics"]
 
 [dev-dependencies]

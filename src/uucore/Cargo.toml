@@ -199,6 +199,7 @@ i18n-datetime = [
   "jiff",
   "libc",
 ]
+json = []
 mode = ["libc", "quoting-style", "rustix/process"]
 numeric-str-cmp = ["i18n-decimal"]
 perms = ["entries", "safe-traversal", "walkdir"]
