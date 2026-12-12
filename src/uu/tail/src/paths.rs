@@ -258,7 +258,7 @@ impl MetadataExtTail for Metadata {
     fn file_id_eq(&self, #[cfg(unix)] other: &Metadata, #[cfg(not(unix))] _: &Metadata) -> bool {
         #[cfg(unix)]
         {
-            self.ino().eq(&other.ino())
+            self.dev() == other.dev() && self.ino() == other.ino()
         }
         #[cfg(windows)]
         {
@@ -327,4 +327,25 @@ pub fn stdin_is_bad_fd() -> bool {
 #[cfg(not(all(unix, not(target_os = "fuchsia"))))]
 pub fn stdin_is_bad_fd() -> bool {
     false
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_identity_includes_device() {
+        // These filesystem roots have the same inode number on Linux.
+        let (Ok(proc), Ok(pts)) = (std::fs::metadata("/proc"), std::fs::metadata("/dev/pts"))
+        else {
+            eprintln!("skipping file identity test: procfs or devpts is unavailable");
+            return;
+        };
+        if proc.ino() != pts.ino() || proc.dev() == pts.dev() {
+            eprintln!("skipping file identity test: procfs and devpts roots are not mounted");
+            return;
+        }
+        assert!(proc.file_id_eq(&std::fs::metadata("/proc").unwrap()));
+        assert!(!proc.file_id_eq(&pts));
+    }
 }
