@@ -2384,6 +2384,67 @@ mod inter_partition_copying {
             .stderr_contains("Permission denied");
     }
 
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[rstest::rstest]
+    #[case::file("first", "first")]
+    #[case::directory("tree", "tree/first")]
+    fn test_mv_failed_cross_device_copy_keeps_hardlink_sources(
+        #[case] first_operand: &str,
+        #[case] first_file: &str,
+    ) {
+        use std::os::unix::fs::MetadataExt;
+
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        let dest = TempDir::new_in("/dev/shm").unwrap();
+        if at.metadata(".").dev() == fs::metadata(dest.path()).unwrap().dev() {
+            return; // The move needs to take the cross-device copy path.
+        }
+        if first_operand != first_file {
+            at.mkdir(first_operand);
+        }
+        let contents = b"complete file contents";
+        at.write_bytes(first_file, contents);
+        at.hard_link(first_file, "alias");
+
+        scene
+            .ucmd()
+            .args(&[first_operand, "alias"])
+            .arg(dest.path())
+            // The file-size limit would also truncate a shared LLVM coverage profile.
+            .env("LLVM_PROFILE_FILE", "/dev/null")
+            .limit(rlimit::Resource::FSIZE, 4, 4)
+            .ignore_sigxfsz()
+            .fails();
+
+        assert_eq!(at.read_bytes(first_file), contents);
+        assert_eq!(at.read_bytes("alias"), contents);
+        assert_eq!(at.metadata(first_file).ino(), at.metadata("alias").ino());
+
+        // A failed directory copy can leave a nonempty destination directory,
+        // which mv would refuse to replace on retry.
+        let partial_dir = dest.path().join(first_operand);
+        if partial_dir.is_dir() {
+            fs::remove_dir_all(partial_dir).unwrap();
+        }
+        scene
+            .ucmd()
+            .args(&[first_operand, "alias"])
+            .arg(dest.path())
+            .succeeds();
+
+        let first = dest.path().join(first_file);
+        let alias = dest.path().join("alias");
+        assert_eq!(fs::read(&first).unwrap(), contents);
+        assert_eq!(fs::read(&alias).unwrap(), contents);
+        assert_eq!(
+            fs::metadata(first).unwrap().ino(),
+            fs::metadata(alias).unwrap().ino()
+        );
+        assert!(!at.file_exists(first_file));
+        assert!(!at.file_exists("alias"));
+    }
+
     // Test that hardlinks are preserved when moving files across partitions
     #[uutests::wasi_ignore(HostPathsNotVisible)]
     #[test]
