@@ -484,6 +484,48 @@ fn test_symlink_dir() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn test_force_symlink_dir_trailing_slash() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    at.mkdir_all("d/sub");
+    at.touch("d/sub/file");
+    at.symlink_dir("d", "link");
+    at.mkdir("p");
+    at.symlink_dir("d", "p/link");
+
+    // The trailing slash resolves the link, so its target gets emptied, but
+    // the link itself cannot be removed as a directory; -f ignores that.
+    scene.ucmd().args(&["-rf", "link/"]).succeeds().no_output();
+    assert!(!at.dir_exists("d/sub"));
+    assert!(at.dir_exists("d"));
+    assert!(at.symlink_exists("link"));
+
+    at.touch("d/file");
+    scene
+        .ucmd()
+        .args(&["-rf", "p/link/"])
+        .succeeds()
+        .no_output();
+    assert!(!at.file_exists("d/file"));
+    assert!(at.symlink_exists("p/link"));
+
+    scene.ucmd().args(&["-df", "link/"]).succeeds().no_output();
+    scene
+        .ucmd()
+        .args(&["-df", "p/link/"])
+        .succeeds()
+        .no_output();
+
+    scene
+        .ucmd()
+        .args(&["-r", "link/"])
+        .fails_with_code(1)
+        .stderr_only("rm: cannot remove 'link/': Not a directory\n");
+}
+
+#[test]
 fn test_invalid_symlink() {
     let (at, mut ucmd) = at_and_ucmd!();
     let link = "test_rm_invalid_symlink";
