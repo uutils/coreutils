@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore rootlink dotdot rootfile deleteme keepme topfile mkdirat RDONLY FDCWD SIGSEGV rootbind submounts rprivate rbind overlayfs ENAMETOOLONG NAMETOOLONG unlinkat
+// spell-checker:ignore rootlink dotdot rootfile deleteme keepme topfile mkdirat RDONLY FDCWD SIGSEGV rootbind submounts rprivate rbind overlayfs ENAMETOOLONG NAMETOOLONG unlinkat chflags uchg nouchg
 
 #![allow(clippy::stable_sort_primitive)]
 
@@ -2010,4 +2010,44 @@ fn test_dash_hint_is_shell_escaped() {
     ucmd.arg(name)
         .fails_with_code(1)
         .stderr_contains("./'-a'$'\\t''b'\\''c'' to remove the file '-a'$'\\t''b'\\''c'.");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn test_unreadable_dir_reports_real_removal_error() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    struct ResetGuard(std::path::PathBuf);
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            let _ = Command::new("chflags").arg("nouchg").arg(&self.0).status();
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    for (setup_dir, target, rm_arg) in [
+        ("top", "top", "top"),
+        ("parent/sub", "parent/sub", "parent"),
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkdir_all(setup_dir);
+        let target_path = at.plus(target);
+        let _guard = ResetGuard(target_path.clone());
+        at.set_mode(target, 0o0000);
+
+        let status = Command::new("chflags")
+            .arg("uchg")
+            .arg(&target_path)
+            .status()
+            .expect("failed to run chflags");
+        if !status.success() {
+            println!("TEST SKIPPED: chflags uchg not supported on this filesystem");
+            return;
+        }
+
+        let result = ucmd.args(&["-r", "-f", rm_arg]).fails();
+        result.stderr_contains("Operation not permitted");
+        result.stderr_does_not_contain("Permission denied");
+    }
 }
