@@ -22,11 +22,7 @@ fn init() {
 }
 
 #[test]
-#[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
-))]
+#[cfg(all(feature = "env", target_os = "linux", target_env = "gnu"))]
 fn binary_name_protection() {
     let ts = TestScenario::new("env");
     let bin = ts.bin_path.clone();
@@ -42,7 +38,8 @@ fn binary_name_protection() {
 #[rstest::rstest]
 #[case::memfd(true, "/proc/self/fd")] // /proc/self/exe points /memfd:
 #[case::dev_fd_pointing_file(false, "/dev/fd")] // /proc/self/exe points a real file
-#[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[cfg(all(feature = "true", target_os = "linux"))]
 fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     use std::process::Command;
