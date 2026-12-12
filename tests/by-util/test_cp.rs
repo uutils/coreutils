@@ -4819,6 +4819,80 @@ fn test_cp_copy_symlink_contents_recursive() {
     assert_eq!(at.read(&regular_file), "f");
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[cfg(unix)]
+#[test]
+fn test_cp_cli_dereference_symlink_to_dir_recursive() {
+    // -H follows a symlink given on the command line, so copying a symlink to
+    // a directory copies the directory; links inside it stay links.
+    for flags in [&["-R", "-H"][..], &["-r", "-H"], &["-a", "-H"]] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkdir_all("src_dir/sub");
+        at.write("src_dir/target", "t");
+        at.relative_symlink_file("target", "src_dir/inner_link");
+        at.relative_symlink_dir("src_dir", "dir_link");
+
+        ucmd.args(flags).args(&["dir_link", "dst"]).succeeds();
+
+        assert!(at.dir_exists("dst"));
+        assert!(!at.symlink_exists("dst"));
+        assert!(at.dir_exists("dst/sub"));
+        assert_eq!(at.read("dst/target"), "t");
+        assert!(at.symlink_exists("dst/inner_link"));
+    }
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[cfg(unix)]
+#[test]
+fn test_cp_cli_dereference_symlink_to_dir_into_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("src_dir");
+    at.write("src_dir/target", "t");
+    at.relative_symlink_dir("src_dir", "dir_link");
+    at.mkdir("dst");
+
+    ucmd.args(&["-R", "-H", "dir_link", "dst"]).succeeds();
+
+    assert!(at.dir_exists("dst/dir_link"));
+    assert!(!at.symlink_exists("dst/dir_link"));
+    assert_eq!(at.read("dst/dir_link/target"), "t");
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[cfg(unix)]
+#[test]
+fn test_cp_cli_dereference_symlink_to_dir_keeps_existing_file() {
+    // A directory cannot replace a file: refuse and leave the file alone.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("src_dir");
+    at.write("src_dir/target", "t");
+    at.relative_symlink_dir("src_dir", "dir_link");
+    at.write("dst", "data");
+
+    ucmd.args(&["-R", "-H", "dir_link", "dst"])
+        .fails()
+        .stderr_only("cp: cannot overwrite non-directory 'dst' with directory 'dir_link'\n");
+
+    assert!(at.file_exists("dst"));
+    assert_eq!(at.read("dst"), "data");
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[cfg(unix)]
+#[test]
+fn test_cp_no_dereference_symlink_to_dir_recursive_stays_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("src_dir");
+    at.write("src_dir/target", "t");
+    at.relative_symlink_dir("src_dir", "dir_link");
+
+    ucmd.args(&["-R", "-P", "dir_link", "dst"]).succeeds();
+
+    assert!(at.symlink_exists("dst"));
+    assert_eq!(at.resolve_link("dst"), "src_dir");
+}
+
 #[test]
 fn test_cp_mode_symlink() {
     for from in ["file", "slink", "slink2"] {

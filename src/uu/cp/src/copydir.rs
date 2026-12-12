@@ -246,12 +246,13 @@ impl Entry {
 /// Returns `Ok(true)` if this function created a new directory, `Ok(false)` otherwise.
 /// This information is used to determine whether default directory permissions should
 /// be preserved during attribute copying.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 fn copy_direntry(
     progress_bar: Option<&ProgressBar>,
     entry: &Entry,
     entry_is_symlink: bool,
     entry_is_dir_no_follow: bool,
+    in_command_line: bool,
     options: &Options,
     symlinked_files: &mut HashSet<FileInformation>,
     preserve_hard_links: bool,
@@ -260,7 +261,7 @@ fn copy_direntry(
     created_parent_dirs: &mut HashSet<PathBuf>,
 ) -> CopyResult<bool> {
     let source_is_symlink = entry_is_symlink;
-    let source_is_dir = if source_is_symlink && !options.dereference {
+    let source_is_dir = if source_is_symlink && !options.dereference(in_command_line) {
         false
     } else if source_is_symlink {
         entry.source_absolute.is_dir()
@@ -468,6 +469,7 @@ pub(crate) fn copy_directory(
                             }
                             Err(_) => (direntry_type.is_symlink(), direntry_type.is_dir()),
                         };
+                    let in_command_line = direntry.depth() == 0;
                     let entry = Entry::new(&context, direntry_path, options.no_target_dir)?;
 
                     let created = match copy_direntry(
@@ -475,6 +477,7 @@ pub(crate) fn copy_directory(
                         &entry,
                         entry_is_symlink,
                         entry_is_dir_no_follow,
+                        in_command_line,
                         options,
                         symlinked_files,
                         preserve_hard_links,
@@ -504,8 +507,8 @@ pub(crate) fn copy_directory(
                     // (Note that there can be more than one! We might step out of
                     // `./a/b/c` into `./a/`, in which case we'll need to fix the
                     // permissions of both `./a/b/c` and `./a/b`, in that order.)
-                    let is_dir_for_permissions =
-                        entry_is_dir_no_follow || (options.dereference && direntry_path.is_dir());
+                    let is_dir_for_permissions = entry_is_dir_no_follow
+                        || (options.dereference(in_command_line) && direntry_path.is_dir());
                     if is_dir_for_permissions {
                         // For --link mode, copy attributes immediately to avoid O(n) memory
                         if options.copy_mode == CopyMode::Link {
