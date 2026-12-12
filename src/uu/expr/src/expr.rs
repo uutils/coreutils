@@ -149,7 +149,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let mut args = &args[..];
     match args {
         [a] if a == b"--help" => uu_app().print_help()?,
-        [a] if a == b"--version" => writeln!(stdout(), "expr {}", uucore::crate_version!())?,
+        [a] if a == b"--version" => {
+            return uucore::error::write_version(
+                format_args!("expr {}\n", uucore::crate_version!()),
+                3,
+            );
+        }
         _ => {
             // ignore -- as the 1st argument
             if let [a, rest @ ..] = args

@@ -8610,8 +8610,10 @@ fn test_no_extra_stat_without_recursion() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn test_write_error() {
+#[rstest::rstest]
+#[case::listing(&[])]
+#[case::version(&["--version"])]
+fn test_write_error(#[case] args: &[&str]) {
     let ts = TestScenario::new(util_name!());
 
     ts.fixtures.touch("dummy_file.txt");
@@ -8622,6 +8624,7 @@ fn test_write_error() {
         .unwrap();
 
     ts.ucmd()
+        .args(args)
         .set_stdout(dev_full)
         .fails_with_code(2)
         .stderr_is("ls: write error: No space left on device\n");
