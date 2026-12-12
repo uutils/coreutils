@@ -3023,6 +3023,14 @@ mod quoting {
         );
     }
 
+    #[test]
+    fn test_ls_quoting_escape_at() {
+        // With -F, an unescaped '@' would mimic the symlink indicator.
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.touch("x@");
+        ucmd.args(&["-bF"]).succeeds().stdout_contains("x\\@");
+    }
+
     // Regression test for GNU tests/ls/quoting-utf8.sh: in a UTF-8 locale the
     // locale/clocale quoting styles use Unicode quotation marks U+2018/U+2019
     // and must not escape embedded apostrophes or double quotes; in the C
