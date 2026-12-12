@@ -96,3 +96,37 @@ fn test_groups_numeric_operand_is_not_a_uid() {
         .no_stdout()
         .stderr_contains("'+0': no such user");
 }
+
+#[cfg(all(unix, not(any(target_os = "android", target_os = "fuchsia"))))]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::current_user(&[], "groups: write error: Bad file descriptor\n")]
+#[case::named_user(&[&whoami()[..]], "groups: write error: Bad file descriptor\n")]
+#[case::later_unknown_user(
+    &[&whoami()[..], "+0"],
+    "groups: '+0': no such user\ngroups: write error: Bad file descriptor\n"
+)]
+#[case::no_output(&["+0"], "groups: '+0': no such user\n")]
+fn test_closed_stdout(#[case] users: &[&str], #[case] stderr: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" "$@" >&-"#])
+        .arg(&ts.bin_path)
+        .arg(&ts.util_name)
+        .args(users)
+        .fails_with_code(1)
+        .stderr_is(stderr);
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
+fn test_full_stdout() {
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    new_ucmd!()
+        .set_stdout(full)
+        .fails_with_code(1)
+        .stderr_is("groups: write error: No space left on device\n");
+}
