@@ -21,25 +21,28 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
     #[allow(clippy::unwrap_used, reason = "clap provides 0 by default")]
     let ignore = *matches.get_one::<usize>(OPT_IGNORE).unwrap();
-    // Uses the OpenMP variable to limit the number of threads
-    // Non OMP_THREAD_LIMIT>0 cases are rejected
-    let limit = env::var("OMP_THREAD_LIMIT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(usize::MAX);
 
     let mut cores = if matches.get_flag(OPT_ALL) {
         num_cpus_all()
     } else {
+        // Uses the OpenMP variable to limit the number of threads
+        // Non OMP_THREAD_LIMIT>0 cases are rejected
+        let limit = env::var("OMP_THREAD_LIMIT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(usize::MAX);
+
         // OMP_NUM_THREADS doesn't have an impact on --all
         // Uses the OpenMP variable to force the number of threads
         // If the parsing fails, returns the number of CPU
         // Non OMP_NUM_THREADS>0 cases are rejected
-        omp_num_threads().unwrap_or_else(available_parallelism)
+        omp_num_threads()
+            .unwrap_or_else(available_parallelism)
+            .min(limit)
     };
 
-    cores = cores.saturating_sub(ignore).clamp(1, limit);
+    cores = cores.saturating_sub(ignore).max(1);
     //discard error about stdout flush
     stdout()
         .write_all(format!("{cores}\n").as_bytes())
