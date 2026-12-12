@@ -383,8 +383,8 @@ hex-literal.workspace = true
 rstest.workspace = true
 rstest_reuse.workspace = true
 
-[target.'cfg(all(any(target_os = "linux", all(target_os = "android", target_pointer_width = "64")), not(target_env = "musl")))'.dependencies]
-# raw-backend's linux_execfn is not supported on linux < 6.4 if /proc is not mounted. So use-libc-auxv is needed
+[target.'cfg(target_os = "linux")'.dependencies]
+# use-libc-auxv removes dependency on `prctl(2)` and /proc
 rustix = { workspace = true, features = ["param", "use-libc-auxv"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
