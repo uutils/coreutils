@@ -689,41 +689,30 @@ fn test_with_date_format() {
         .stdout_only(format!("\n\nHello!{whitespace}Page 1\n\n\na{blank_lines}"));
 }
 
+// With POSIXLY_CORRECT, the C/POSIX time locale (also when no locale variable is
+// set) uses "%b %e %H:%M %Y" date format.
 #[uutests::wasi_ignore(NoLocaleData)]
-#[test]
-fn test_with_date_format_env() {
-    // POSIXLY_CORRECT + LC_ALL/TIME=POSIX uses "%b %e %H:%M %Y" date format
-    let whitespace = " ".repeat(49);
+#[rstest]
+#[case::lc_all_posix(&[("POSIXLY_CORRECT", "1"), ("LC_ALL", "POSIX")], true)]
+#[case::lc_all_c(&[("POSIXLY_CORRECT", "1"), ("LC_ALL", "C")], true)]
+#[case::lc_time_posix(&[("POSIXLY_CORRECT", "1"), ("LC_ALL", ""), ("LC_TIME", "POSIX")], true)]
+#[case::lc_time_c(&[("POSIXLY_CORRECT", "1"), ("LC_ALL", ""), ("LC_TIME", "C")], true)]
+#[case::lang_c(&[("POSIXLY_CORRECT", "1"), ("LC_ALL", ""), ("LANG", "C")], true)]
+#[case::unset(&[("POSIXLY_CORRECT", "1"), ("LC_ALL", "")], true)]
+#[case::lc_all_wins(&[("POSIXLY_CORRECT", "1"), ("LC_ALL", "C.UTF-8"), ("LC_TIME", "POSIX")], false)]
+#[case::lc_time_wins(&[("POSIXLY_CORRECT", "1"), ("LC_ALL", ""), ("LC_TIME", "C.UTF-8"), ("LANG", "C")], false)]
+#[case::not_posixly_correct(&[("LC_TIME", "POSIX")], false)]
+fn test_with_date_format_env(#[case] env: &[(&str, &str)], #[case] posix_format: bool) {
+    let (datetime_pattern, whitespace) = if posix_format {
+        (r"[A-Z][a-z][a-z] [ \d]\d \d\d:\d\d \d{4}", " ".repeat(49))
+    } else {
+        (r"\d\d\d\d-\d\d-\d\d \d\d:\d\d", " ".repeat(50))
+    };
     let blank_lines = "\n".repeat(61);
-    let datetime_pattern = r"[A-Z][a-z][a-z] [ \d]\d \d\d:\d\d \d{4}";
     let pattern = format!("\n\n{datetime_pattern}{whitespace}Page 1\n\n\na{blank_lines}");
     let regex = Regex::new(&pattern).unwrap();
     new_ucmd!()
-        .env("POSIXLY_CORRECT", "1")
-        .env("LC_ALL", "POSIX")
-        .pipe_in("a")
-        .succeeds()
-        .stdout_matches(&regex);
-    new_ucmd!()
-        .env("POSIXLY_CORRECT", "1")
-        .env("LC_TIME", "POSIX")
-        .pipe_in("a")
-        .succeeds()
-        .stdout_matches(&regex);
-
-    // But not if POSIXLY_CORRECT/LC_ALL is something else.
-    let whitespace = " ".repeat(50);
-    let datetime_pattern = r"\d\d\d\d-\d\d-\d\d \d\d:\d\d";
-    let pattern = format!("\n\n{datetime_pattern}{whitespace}Page 1\n\n\na{blank_lines}");
-    let regex = Regex::new(&pattern).unwrap();
-    new_ucmd!()
-        .env("LC_TIME", "POSIX")
-        .pipe_in("a")
-        .succeeds()
-        .stdout_matches(&regex);
-    new_ucmd!()
-        .env("POSIXLY_CORRECT", "1")
-        .env("LC_TIME", "C")
+        .envs(env.iter().copied())
         .pipe_in("a")
         .succeeds()
         .stdout_matches(&regex);
