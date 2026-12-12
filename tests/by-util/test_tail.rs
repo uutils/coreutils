@@ -3200,6 +3200,82 @@ fn test_follow_replaced_by_fifo_does_not_block_other_files() {
     }
 }
 
+/// Issue 16329: once `b` is replaced by a FIFO during follow and a writer
+/// connects but sends nothing, reading `b` must not stall the thread that
+/// prints the other followed files.
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+#[cfg(not(windows))]
+fn test_follow_replaced_by_fifo_with_silent_writer_does_not_block_other_files() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // With inotify, `b` is only read on its own events; polling reads every
+    // followed file each interval, which is where a blocking read stalls.
+    for args in [&["-F"][..], &["-F", "---disable-inotify", "-s.1"][..]] {
+        let ts = TestScenario::new(util_name!());
+        let at = &ts.fixtures;
+        at.write("a", "a1\n");
+        at.write("b", "b1\n");
+
+        let mut p = ts.ucmd().args(args).args(&["a", "b"]).run_no_wait();
+        p.make_assertion_with_delay(500).is_alive();
+
+        at.mkfifo("tmp_fifo");
+        at.rename("tmp_fifo", "b");
+        p.make_assertion_with_delay(1000).is_alive();
+
+        // A nonblocking write-only open fails with ENXIO unless tail already
+        // has the read end open, so this also checks that tail reopened `b`.
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(at.plus("b"))
+            .unwrap();
+
+        p.make_assertion_with_delay(500).is_alive();
+        at.append("a", "a2\n");
+        p.make_assertion_with_delay(1000).is_alive();
+
+        p.kill()
+            .make_assertion()
+            .with_all_output()
+            .stdout_contains("a2");
+
+        drop(writer);
+    }
+}
+
+/// Following a FIFO named on the command line still waits for its writer at
+/// startup and reads to EOF, so only the last lines are printed (GNU behavior).
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+#[cfg(not(windows))]
+fn test_follow_fifo_startup_waits_for_writer() {
+    use std::io::Write;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkfifo("fifo");
+
+    let mut p = ts.ucmd().args(&["-f", "-n", "2", "fifo"]).run_no_wait();
+    p.make_assertion_with_delay(500).is_alive();
+
+    let mut writer = std::fs::OpenOptions::new()
+        .write(true)
+        .open(at.plus("fifo"))
+        .unwrap();
+    for i in 1..=10 {
+        writeln!(writer, "{i}").unwrap();
+    }
+    drop(writer);
+    p.make_assertion_with_delay(500).is_alive();
+
+    p.kill()
+        .make_assertion()
+        .with_all_output()
+        .stdout_only("9\n10\n");
+}
+
 /// Test that tail with --pid exits when the monitored process dies, even with a FIFO.
 /// Without non-blocking FIFO open, tail would block forever waiting for a writer.
 #[uutests::wasi_ignore(NoFifo)]
