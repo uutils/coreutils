@@ -61,14 +61,6 @@ fn main() {
     // In the future, "bindeps" should be used to simplify the code and avoid the manual cargo call,
     // however this is available only in cargo nightly at the moment.
     // See the tracking issue: https://github.com/rust-lang/cargo/issues/9096
-    let mut cmd = Command::new(&cargo);
-    cmd.env_clear().envs(env::vars());
-    cmd.current_dir(libstdbuf_src)
-        .args(["build", "--target-dir", build_dir.to_str().unwrap()]);
-    // Give the nested build its own build directory too. A build directory configured for the
-    // outer build (build.build-dir or CARGO_BUILD_BUILD_DIR) would otherwise be shared, and the
-    // nested build would wait forever for the lock which the outer build holds.
-    cmd.env("CARGO_BUILD_BUILD_DIR", &build_dir);
 
     // Determine the actual profile from OUT_DIR since PROFILE env var only gives the base profile
     // for inherited profiles (e.g., PROFILE=release for both release and release-small).
@@ -84,18 +76,52 @@ fn main() {
         .and_then(|s| s.to_str())
         .unwrap_or("debug");
 
-    // Pass the profile to the nested build (for release, release-small, profiling, bench, etc.)
-    if profile != "debug" {
-        cmd.arg("--profile").arg(profile);
-    }
+    let libstdbuf_cargo = |verb: &str| {
+        let mut cmd = Command::new(&cargo);
+        cmd.env_clear().envs(env::vars());
+        cmd.current_dir(libstdbuf_src)
+            .args([verb, "--target-dir", build_dir.to_str().unwrap()]);
+        // Give the nested build its own build directory too. A build directory configured for the
+        // outer build (build.build-dir or CARGO_BUILD_BUILD_DIR) would otherwise be shared, and the
+        // nested build would wait forever for the lock which the outer build holds.
+        cmd.env("CARGO_BUILD_BUILD_DIR", &build_dir);
 
-    // Pass the target architecture if we're cross-compiling
-    if !target.is_empty() && target != "unknown" {
-        cmd.arg("--target").arg(&target);
-    }
+        // Pass the profile to the nested build (for release, release-small, profiling, bench, etc.)
+        if profile != "debug" {
+            cmd.arg("--profile").arg(profile);
+        }
 
-    let status = cmd.status().expect("Failed to build libstdbuf");
-    assert!(status.success(), "Failed to build libstdbuf");
+        // Pass the target architecture if we're cross-compiling
+        if !target.is_empty() && target != "unknown" {
+            cmd.arg("--target").arg(&target);
+        }
+        cmd
+    };
+
+    let status = libstdbuf_cargo("build")
+        .status()
+        .expect("Failed to build libstdbuf");
+    if !status.success() {
+        // Cargo does not tell build scripts whether this is `check` or `build`; using
+        // Xcode on a non-Apple host is disallowed, so a cross check proceeds without it.
+        let is_cross_apple =
+            target != env::var("HOST").unwrap_or_default() && target_vendor == "apple";
+        assert!(is_cross_apple, "Failed to build libstdbuf");
+        // Only skip the artifact when the crate still type-checks.
+        assert!(
+            libstdbuf_cargo("check")
+                .status()
+                .is_ok_and(|status| status.success()),
+            "Failed to build libstdbuf"
+        );
+        println!(
+            "cargo:warning=libstdbuf could not be built for cross target {target}; \
+             `cargo check` proceeds without it"
+        );
+        let dest_path = Path::new(&out_dir).join(format!("libstdbuf{dylib_ext}"));
+        fs::write(&dest_path, []).expect("Failed to create placeholder libstdbuf");
+        return;
+    }
 
     // Copy the built library to OUT_DIR for include_bytes! to find
     let lib_name = if target_os == "cygwin" {
