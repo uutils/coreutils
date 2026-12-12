@@ -249,7 +249,7 @@ impl Who {
         };
 
         for ut in records {
-            if self.own_terminal_only && cur_tty != ut.tty_device() {
+            if self.own_terminal_only && (cur_tty.is_empty() || cur_tty != ut.tty_device()) {
                 continue;
             }
             if self.select.sessions && ut.is_user_process() {
@@ -374,12 +374,13 @@ impl Who {
     }
 
     fn emit_session(&self, ut: &UtmpxRecord) -> UResult<()> {
-        let mut p = PathBuf::from("/dev");
-        p.push(ut.tty_device().as_str());
         // A terminal that cannot be stat'ed reports an unknown write state and
         // an unknown idle time rather than failing the whole listing.
+        let device = ut.tty_device();
+        let mut p = PathBuf::from("/dev");
+        p.push(&device);
         let (write_state, last_touched) = match p.metadata() {
-            Ok(meta) => {
+            Ok(meta) if !device.is_empty() => {
                 #[cfg(all(
                     not(target_vendor = "apple"),
                     not(target_os = "android"),
@@ -391,7 +392,7 @@ impl Who {
                 let state = if meta.mode() & iwgrp == 0 { '-' } else { '+' };
                 (state, meta.atime())
             }
-            Err(_) => ('?', 0),
+            _ => ('?', 0),
         };
 
         let idle = if last_touched == 0 {
@@ -417,7 +418,7 @@ impl Who {
         self.emit_row(&Row {
             user: &ut.user(),
             write_state,
-            line: &ut.tty_device(),
+            line: &ut.tty_display(),
             time: &format_timestamp(ut),
             idle: &idle,
             pid: &format!("{}", ut.pid()),

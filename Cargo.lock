@@ -4410,6 +4410,7 @@ dependencies = [
  "openssl",
  "os_display",
  "procfs",
+ "rstest",
  "rustc-hash",
  "rustix",
  "selinux",

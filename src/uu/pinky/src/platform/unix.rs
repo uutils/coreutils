@@ -84,6 +84,12 @@ struct Terminal {
 impl Terminal {
     /// Query the device the entry names, relative to `/dev`.
     fn query(device: &str) -> Self {
+        if device.is_empty() {
+            return Self {
+                messages: Messages::Unknown,
+                read_at: None,
+            };
+        }
         let mut path = PathBuf::from("/dev");
         path.push(device);
 
@@ -246,7 +252,7 @@ impl Pinky {
             " {}{:<8.*}",
             terminal.messages,
             utmpx::UT_LINESIZE,
-            ut.tty_device()
+            ut.tty_display()
         );
 
         if self.layout.idle {
@@ -366,7 +372,71 @@ impl Pinky {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_quiet_time, real_name};
+    use super::{Messages, Terminal, format_quiet_time, real_name};
+
+    #[test]
+    fn missing_terminal_has_unknown_status() {
+        // An empty device must not query /dev itself.
+        let terminal = Terminal::query("");
+        assert!(matches!(terminal.messages, Messages::Unknown));
+        assert_eq!(terminal.read_at, None);
+    }
+
+    #[cfg(all(feature = "systemd_logind", target_os = "linux"))]
+    mod systemd {
+        use super::super::*;
+        use std::time::UNIX_EPOCH;
+        use uucore::systemd_logind::{SystemdLoginRecord, SystemdRecordType, SystemdUtmpxCompat};
+
+        fn session_row(label: &str, device: &str) -> String {
+            let pinky = Pinky {
+                resolve_hosts: false,
+                layout: Layout {
+                    header: false,
+                    real_name: false,
+                    idle: true,
+                    origin: false,
+                },
+                details: Details {
+                    home_and_shell: false,
+                    project: false,
+                    plan: false,
+                },
+                names: Vec::new(),
+            };
+            let record = SystemdLoginRecord {
+                user: "testuser".into(),
+                session_id: "session1".into(),
+                seat_or_tty: label.into(),
+                raw_device: device.into(),
+                host: String::new(),
+                login_time: UNIX_EPOCH,
+                pid: 0,
+                session_leader_pid: 0,
+                record_type: SystemdRecordType::UserProcess,
+            };
+            pinky.session_row(&UtmpxRecord::Systemd(SystemdUtmpxCompat::new(record)))
+        }
+
+        #[test]
+        fn service_label_without_terminal() {
+            let row = session_row("sshd", "");
+            assert!(row.starts_with("testuser ?sshd     ????? "), "{row}");
+        }
+
+        #[test]
+        fn service_label_keeps_device_metadata() {
+            // Use an existing device to distinguish querying the raw device
+            // from trying to stat the service-prefixed display label.
+            let terminal = Terminal::query("null");
+            assert!(!matches!(terminal.messages, Messages::Unknown));
+            let row = session_row("sshd null", "null");
+            assert!(
+                row.starts_with(&format!("testuser {}sshd null ", terminal.messages)),
+                "{row}"
+            );
+        }
+    }
 
     #[test]
     fn idle_under_a_minute_is_blank() {

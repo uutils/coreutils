@@ -485,6 +485,15 @@ impl UtmpxRecord {
         }
     }
 
+    /// Terminal label for display, which may include the login service.
+    pub fn tty_display(&self) -> String {
+        match self {
+            Self::Traditional(utmpx) => utmpx.tty_device(),
+            #[cfg(all(feature = "systemd_logind", target_os = "linux"))]
+            Self::Systemd(systemd) => systemd.tty_display(),
+        }
+    }
+
     /// A.K.A. `ut.ut_tv`
     pub fn login_time(&self) -> time::OffsetDateTime {
         match self {
