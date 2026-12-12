@@ -704,9 +704,9 @@ impl From<i32> for Box<dyn UError> {
 
 /// A wrapper for `clap::Error` that implements [`UError`]
 ///
-/// Contains a custom error code. When `Display::fmt` is called on this struct
-/// the [`clap::Error`] will be printed _directly to `stdout` or `stderr`_.
-/// This is because `clap` only supports colored output when it prints directly.
+/// Formatting this wrapper prints the message directly. Clap handles colored
+/// help and usage errors. Version output uses [`write_version`] so a failed
+/// write can return the utility's own exit status.
 ///
 /// [`ClapErrorWrapper`] is generally created by calling the
 /// [`UClapError::with_exit_code`] method on [`clap::Error`] or using the [`From`]
@@ -725,12 +725,12 @@ impl From<i32> for Box<dyn UError> {
 pub struct ClapErrorWrapper {
     code: i32,
     error: clap::Error,
-    print_failed: Cell<bool>,
+    print_status: Cell<i32>,
 }
 
 /// Extension trait for `clap::Error` to adjust the exit code.
 pub trait UClapError<T> {
-    /// Set the exit code for the program if `uumain` returns `Ok(())`.
+    /// Set the exit code for a parsing error or a failed version write.
     fn with_exit_code(self, code: i32) -> T;
 }
 
@@ -739,7 +739,7 @@ impl From<clap::Error> for Box<dyn UError> {
         Box::new(ClapErrorWrapper {
             code: 1,
             error: e,
-            print_failed: Cell::new(false),
+            print_status: Cell::new(0),
         })
     }
 }
@@ -749,7 +749,7 @@ impl UClapError<ClapErrorWrapper> for clap::Error {
         ClapErrorWrapper {
             code,
             error: self,
-            print_failed: Cell::new(false),
+            print_status: Cell::new(0),
         }
     }
 }
@@ -764,12 +764,8 @@ impl UClapError<Result<clap::ArgMatches, ClapErrorWrapper>>
 
 impl UError for ClapErrorWrapper {
     fn code(&self) -> i32 {
-        // If the error is a DisplayHelp or DisplayVersion variant,
-        // check if printing failed. If it did, return 1, otherwise 0.
-        if let clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion =
-            self.error.kind()
-        {
-            i32::from(self.print_failed.get())
+        if self.error.exit_code() == 0 {
+            self.print_status.get()
         } else {
             self.code
         }
@@ -781,22 +777,32 @@ impl Error for ClapErrorWrapper {}
 // This is abuse of the Display trait
 impl Display for ClapErrorWrapper {
     fn fmt(&self, _f: &mut Formatter<'_>) -> Result<(), std::fmt::Error> {
-        // Check if printing succeeds. For DisplayHelp and DisplayVersion,
-        // error.print() writes to stdout, so we need to detect write failures
-        // (e.g., when stdout is /dev/full).
-        if let Err(print_fail) = self.error.print() {
-            // Mark that printing failed so code() can return the appropriate exit code
-            self.print_failed.set(true);
-            // Try to display this error to stderr, but ignore if that fails too
-            // since we're already in an error state.
-            print_diagnostic("", format_args!("{print_fail}"));
-            // Mirror GNU behavior: when failing to print help or version, exit with error code.
-            // This avoids silent failures when stdout is full or closed.
-            set_exit_code(1);
+        let result = if self.error.kind() == clap::error::ErrorKind::DisplayVersion {
+            write_version(self.error.render(), self.code)
+        } else {
+            // Keep clap's styling for help and usage errors.
+            self.error
+                .print()
+                .map_err(|err| USimpleError::new(1, err.to_string()))
+        };
+        if let Err(err) = result {
+            self.print_status.set(err.code());
+            crate::show!(err);
         }
-        // Always return Ok(()) to satisfy Display's contract and prevent panic
         Ok(())
     }
+}
+
+/// Write a version message (including its final newline) and report failure
+/// with the utility's own exit status. Rust's Stdout can suppress EBADF.
+pub fn write_version(version: impl Display, code: i32) -> UResult<()> {
+    let mut out = crate::io::stdout_line();
+    write!(out, "{version}")
+        .and_then(|()| out.flush())
+        .map_err(|err| {
+            let message = crate::translate!("common-write-error");
+            USimpleError::new(code, format!("{message}: {}", strip_errno(&err)))
+        })
 }
 
 #[cfg(test)]
