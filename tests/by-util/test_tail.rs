@@ -5950,6 +5950,139 @@ fn test_debug_follow_descriptor_device_uses_blocking_mode() {
 
 #[uutests::wasi_ignore(TailFollowDisabled)]
 #[test]
+#[cfg(target_os = "linux")]
+fn test_debug_follow_file_and_device_uses_polling_mode() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+
+    let mut child = ucmd
+        .args(&["--debug", "-f", "f", "/dev/null"])
+        .run_no_wait();
+
+    wait_for_stderr(&mut child, |stderr| stderr.contains(" mode\n"));
+    child.make_assertion().is_alive();
+    child
+        .kill()
+        .make_assertion()
+        .with_all_output()
+        .stderr_is("tail: using polling mode\n");
+}
+
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_follow_file_and_device_not_blocked_by_idle_fifo() {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.mkfifo("fifo");
+
+    // Following /dev/null selects polling, which reads every input on each pass.
+    let mut child = ucmd
+        .args(&["--debug", "-f", "-s.1", "f", "fifo", "/dev/null"])
+        .run_no_wait();
+
+    // Let the first read of the FIFO end: open a writer, then close it.
+    // The open fails with ENXIO until tail has opened the FIFO for reading.
+    let mut writer = None;
+    for _ in 0..500 {
+        if let Ok(w) = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(at.plus("fifo"))
+        {
+            writer = Some(w);
+            break;
+        }
+        child.delay(10);
+    }
+    drop(writer.expect("tail did not open the FIFO"));
+    wait_for_stderr(&mut child, |stderr| stderr.contains(" mode\n"));
+
+    // With a writer that stays idle, a blocking read of the FIFO never returns.
+    let _idle_writer = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(at.plus("fifo"))
+        .unwrap();
+    child.delay(300);
+    at.append("f", "appended\n");
+    for _ in 0..100 {
+        if child.stdout_all().contains("appended\n") {
+            break;
+        }
+        child.delay(50);
+    }
+    child.make_assertion().is_alive();
+    child
+        .kill()
+        .make_assertion()
+        .with_all_output()
+        .stdout_contains("appended\n");
+}
+
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_follow_file_and_device_not_blocked_by_idle_fifo_on_stdin() {
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.mkfifo("fifo");
+
+    // Standard input is the FIFO's read end, set back to blocking reads
+    // after an open that does not wait for a writer.
+    let reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(at.plus("fifo"))
+        .unwrap();
+    let flags = OFlag::from_bits_truncate(fcntl(&reader, FcntlArg::F_GETFL).unwrap());
+    fcntl(&reader, FcntlArg::F_SETFL(flags - OFlag::O_NONBLOCK)).unwrap();
+    // Data and no writer: the first read of standard input ends.
+    OpenOptions::new()
+        .write(true)
+        .open(at.plus("fifo"))
+        .unwrap()
+        .write_all(b"first\n")
+        .unwrap();
+
+    let mut child = ucmd
+        .args(&["--debug", "-f", "-s.1", "f", "-", "/dev/null"])
+        .set_stdin(reader)
+        .run_no_wait();
+    wait_for_stderr(&mut child, |stderr| stderr.contains(" mode\n"));
+
+    // With a writer that stays idle, a blocking read of the FIFO never returns.
+    let _idle_writer = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(at.plus("fifo"))
+        .unwrap();
+    child.delay(300);
+    at.append("f", "appended\n");
+    for _ in 0..100 {
+        if child.stdout_all().contains("appended\n") {
+            break;
+        }
+        child.delay(50);
+    }
+    child.make_assertion().is_alive();
+    child
+        .kill()
+        .make_assertion()
+        .with_all_output()
+        .stdout_contains("first\n")
+        .stdout_contains("appended\n");
+}
+
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
 #[cfg(unix)]
 fn test_debug_follow_name_device_uses_polling_mode() {
     let mut child = new_ucmd!()
