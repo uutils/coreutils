@@ -987,8 +987,9 @@ fn rename(
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     if let Some(ref context) = opts.context {
-        set_selinux_security_context(to, Some(context))
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        // -Z gives an empty context, which means the default context for `to`
+        let context = Some(context).filter(|c| !c.is_empty());
+        set_selinux_security_context(to, context).map_err(|e| io::Error::other(e.to_string()))?;
     }
 
     if opts.verbose {
