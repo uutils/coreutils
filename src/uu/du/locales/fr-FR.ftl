@@ -54,7 +54,6 @@ du-error-invalid-time-style = argument invalide { $style } pour 'style de temps'
     - 'long-iso'
     - 'iso'
     - +FORMAT (e.g., +%H:%M) pour un format de type 'date'
-  Essayez '{ $help }' pour plus d'informations.
 du-error-invalid-time-arg = les arguments 'birth' et 'creation' pour --time ne sont pas pris en charge sur cette plateforme.
 du-error-invalid-glob = Syntaxe d'exclusion invalide : { $error }
 du-error-cannot-read-directory = impossible de lire le répertoire { $path }
