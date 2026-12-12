@@ -24,6 +24,7 @@ use uucore::time::{FormatSystemTimeFallback, format, format_system_time};
 use uucore::{show_error, translate};
 
 const TAB: char = '\t';
+const BACKSPACE: u8 = b'\x08';
 const LINES_PER_PAGE: usize = 66;
 const LINES_PER_PAGE_FOR_FORM_FEED: usize = 63;
 const HEADER_LINES_PER_PAGE: usize = 5;
@@ -108,34 +109,11 @@ impl FileLine {
         buf: &[u8],
         options: &OutputOptions,
     ) -> Result<Self, PrError> {
-        let line_content = if let Some(expand_tabs) = &options.expand_tabs {
-            // Expanding tabs can make a line far longer than the input, so
-            // bound it like GNU does. The exact length is only worth measuring
-            // when every byte growing to a full tab stop could pass the limit.
-            let widest_stop = (expand_tabs.width as usize).max(8);
-            if buf.len().saturating_mul(widest_stop) > i32::MAX as usize {
-                let expanded = buf
-                    .iter()
-                    .fold(0, |len, b| len + expanded_byte_width(len, *b, expand_tabs));
-                if expanded > i32::MAX as usize {
-                    return Err(PrError::IntegerOverflow);
-                }
-            }
-            let mut result =
-                Vec::with_capacity(buf.len() + buf.len() / 20 * expand_tabs.width as usize);
-            for b in buf {
-                apply_expand_tab(&mut result, *b, expand_tabs);
-            }
-            result
-        } else {
-            buf.to_vec()
-        };
-
         Ok(Self {
             file_id,
             page_number,
             line_number: Some(line_number),
-            line_content,
+            line_content: prepare_line(buf, options.expand_tabs.as_ref())?,
             unterminated: false,
         })
     }
@@ -1169,30 +1147,53 @@ fn read_to_end(name: &OsStr) -> Result<Vec<u8>, PrError> {
     }
 }
 
-/// How many bytes `byte` takes once expanded, written at column `len`.
-fn expanded_byte_width(len: usize, byte: u8, expand_options: &ExpandTabsOptions) -> usize {
-    if byte == expand_options.input_char as u8 {
-        // If the byte encountered is the input char we use width to calculate
-        // the amount of spaces needed (if no input char given we stored '\t'
-        // in our struct)
-        expand_options.width as usize - (len % expand_options.width as usize)
-    } else if byte == TAB as u8 {
-        // If a byte got passed to the -e flag (eg -ea1)  which is not '\t' GNU
-        // still expands it but does not use an optionally given width parameter
-        // but does the '\t' expansion with the default value (8)
-        8 - (len % 8)
-    } else {
-        1
+/// Expand input tabs and keep backspaces within the current text column.
+fn prepare_line(buf: &[u8], tabs: Option<&ExpandTabsOptions>) -> Result<Vec<u8>, PrError> {
+    if tabs.is_none() && memchr::memchr(BACKSPACE, buf).is_none() {
+        return Ok(buf.to_vec());
     }
-}
 
-fn apply_expand_tab(chunk: &mut Vec<u8>, byte: u8, expand_options: &ExpandTabsOptions) {
-    if byte == expand_options.input_char as u8 || byte == TAB as u8 {
-        let spaces_needed = expanded_byte_width(chunk.len(), byte, expand_options);
-        chunk.extend(std::iter::repeat_n(b' ', spaces_needed));
-    } else {
-        chunk.push(byte);
+    // The input position can move backward even as the output buffer grows.
+    let mut column = 0_u64;
+    let runs = buf.iter().map(move |&byte| {
+        let tab_width = match tabs {
+            Some(tabs) if byte == tabs.input_char as u8 => tabs.width as u64,
+            _ if byte == TAB as u8 => 8,
+            _ => 0,
+        };
+        if tab_width != 0 {
+            let spaces = tab_width - column % tab_width;
+            column += spaces;
+            if tabs.is_some() {
+                return (b' ', spaces as usize);
+            }
+        } else if byte == BACKSPACE {
+            if column == 0 {
+                return (byte, 0);
+            }
+            column -= 1;
+        } else if byte.is_ascii_graphic() || byte == b' ' {
+            column += 1;
+        }
+        (byte, 1)
+    });
+
+    // Measure unusually large expansions before allocating any of their output.
+    let mut capacity = buf.len();
+    if let Some(tabs) = tabs
+        && buf.len().saturating_mul((tabs.width as usize).max(8)) > MAX_INT_VALUE
+    {
+        capacity = runs
+            .clone()
+            .try_fold(0_i32, |len, (_, count)| len.checked_add(count as i32))
+            .ok_or(PrError::IntegerOverflow)? as usize;
     }
+
+    let mut result = Vec::with_capacity(capacity);
+    for (byte, count) in runs {
+        result.extend(std::iter::repeat_n(byte, count));
+    }
+    Ok(result)
 }
 
 fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
