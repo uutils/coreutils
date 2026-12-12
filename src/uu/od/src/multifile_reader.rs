@@ -10,6 +10,8 @@ use std::fs::File;
 use std::io;
 #[cfg(unix)]
 use std::io::{Seek, SeekFrom};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::fd;
 
 use uucore::{display::Quotable, error::strip_errno, show_error, translate};
 
@@ -26,9 +28,9 @@ pub enum InputSource<'a> {
 /// can only be advanced by reading.
 enum CurrentReader {
     File(File),
-    #[cfg(any(unix, target_os = "wasi"))]
-    Stdin(uucore::io::RawReader<rustix::fd::BorrowedFd<'static>>),
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(not(windows))]
+    Stdin(uucore::io::StdinRaw),
+    #[cfg(windows)]
     Stdin(io::Stdin),
 }
 
@@ -42,11 +44,11 @@ impl io::Read for CurrentReader {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-impl rustix::fd::AsFd for CurrentReader {
-    fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
+impl fd::AsFd for CurrentReader {
+    fn as_fd(&self) -> fd::BorrowedFd<'_> {
         match self {
             Self::File(f) => f.as_fd(),
-            Self::Stdin(s) => s.0,
+            Self::Stdin(s) => s.as_fd(),
         }
     }
 }
@@ -90,9 +92,9 @@ impl MultifileReader<'_> {
                     // For performance reasons we do still do buffered reads from stdin, but
                     // the buffering is done elsewhere and in a way that is aware of the `-N`
                     // limit.
-                    #[cfg(any(unix, target_os = "wasi"))]
+                    #[cfg(not(windows))]
                     {
-                        let stdin = uucore::io::RawReader(rustix::stdio::stdin());
+                        let stdin = uucore::io::stdin_raw();
                         self.curr_file = Some(CurrentReader::Stdin(stdin));
                     }
 
@@ -100,9 +102,10 @@ impl MultifileReader<'_> {
                     // we don't need to prevent stdin buffering. This is sub-optimal (since
                     // there will still be additional buffering further up the stack), but
                     // doesn't seem worth worrying about at this time.
-                    #[cfg(not(any(unix, target_os = "wasi")))]
+                    #[cfg(windows)]
                     {
-                        self.curr_file = Some(CurrentReader::Stdin(io::stdin()));
+                        let stdin = io::stdin();
+                        self.curr_file = Some(CurrentReader::Stdin(stdin));
                     }
                     break;
                 }

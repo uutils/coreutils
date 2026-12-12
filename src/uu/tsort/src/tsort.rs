@@ -54,7 +54,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let mut g = Graph::new(input.to_string_lossy().to_string());
 
     if input == "-" {
-        process_input(io::stdin().lock(), &mut g)?;
+        #[cfg(not(windows))]
+        let stdin = BufReader::new(uucore::io::stdin_raw());
+        #[cfg(windows)]
+        let stdin = io::stdin().lock();
+        process_input(stdin, &mut g)?;
     } else {
         let mut options: OpenOptions;
         // Windows and WASI do not report a directory as a read error.

@@ -12,7 +12,9 @@ use clap::{Arg, ArgAction, Command};
 use memchr::memchr2;
 use std::ffi::OsString;
 use std::fs::{File, metadata};
-use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
+#[cfg(windows)]
+use std::io::IsTerminal;
+use std::io::{self, BufWriter, ErrorKind, Read, Write};
 #[cfg(any(unix, target_os = "wasi"))]
 use std::os::fd::AsFd;
 #[cfg(unix)]
@@ -372,13 +374,14 @@ fn cat_handle<R: FdReadable>(
 fn cat_path(path: &OsString, options: &OutputOptions, state: &mut OutputState) -> CatResult<()> {
     match get_input_type(path)? {
         InputType::StdIn => {
+            #[cfg(not(windows))]
+            let stdin = uucore::io::stdin_raw();
+            #[cfg(windows)]
             let stdin = io::stdin();
             let is_interactive = stdin.is_terminal();
             if !is_safe_overwrite(&stdin, &io::stdout()) {
                 return Err(CatError::OutputIsInput);
             }
-            #[cfg(any(unix, target_os = "wasi"))]
-            let stdin = uucore::io::StdinRaw::new();
             let mut handle = InputHandle {
                 reader: stdin,
                 is_interactive,

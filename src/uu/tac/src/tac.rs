@@ -12,7 +12,7 @@ use memchr::memmem;
 #[cfg(not(target_os = "wasi"))]
 use memmap2::Mmap;
 use std::ffi::{OsStr, OsString};
-use std::io::{BufWriter, Read, Write, stdin, stdout};
+use std::io::{BufWriter, Read, Write, stdout};
 use std::{fs::File, path::Path};
 #[cfg(all(unix, not(target_os = "fuchsia")))]
 use uucore::error::UError;
@@ -425,11 +425,15 @@ enum StdinData {
 /// Copy stdin to a temp file, then memory-map it.
 /// Falls back to reading directly into memory if temp file creation fails.
 fn buffer_stdin() -> std::io::Result<StdinData> {
+    #[cfg(not(windows))]
+    let mut stdin = uucore::io::stdin_raw();
+    #[cfg(windows)]
+    let mut stdin = std::io::stdin();
     // Try to create a temp file (respects TMPDIR)
     #[cfg(not(target_os = "wasi"))]
     if let Ok(mut tmp) = tempfile::tempfile() {
         // Temp file created - copy stdin to it, then read back
-        uucore::buf_copy::copy_fast(&mut stdin(), &mut tmp)?;
+        uucore::buf_copy::copy_fast(&mut stdin, &mut tmp)?;
         // SAFETY: `tmp` is an unlinked file owned by this process, so no other
         // process can open and truncate it. The mapping therefore stays valid
         // for its whole lifetime and cannot trigger SIGBUS (unlike mapping a
@@ -439,7 +443,7 @@ fn buffer_stdin() -> std::io::Result<StdinData> {
     };
     // Fall back to reading directly into memory (e.g., bad TMPDIR)
     let mut buf = Vec::new();
-    stdin().read_to_end(&mut buf)?;
+    stdin.read_to_end(&mut buf)?;
     Ok(StdinData::Vec(buf))
 }
 

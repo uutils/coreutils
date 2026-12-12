@@ -167,9 +167,9 @@ const BUFFER_SIZE: usize = 32768;
 
 fn for_each_stdin_chunk(mut process: impl FnMut(&[u8]) -> UResult<()>) -> UResult<()> {
     // StdinLock treats EBADF as EOF, including when stdin is open write-only.
-    #[cfg(any(unix, target_os = "wasi"))]
-    let mut input = uucore::io::StdinRaw::new();
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(not(windows))]
+    let mut input = uucore::io::stdin_raw();
+    #[cfg(windows)]
     let mut input = std::io::stdin().lock();
 
     let mut buf = [0; BUFFER_SIZE];
@@ -177,7 +177,7 @@ fn for_each_stdin_chunk(mut process: impl FnMut(&[u8]) -> UResult<()>) -> UResul
     // Some Unix filesystems allow reading raw directory entries. Check after
     // the first read so its error takes precedence and no entries reach stdout.
     #[cfg(unix)]
-    if uucore::fs::is_stdin_directory(&std::io::stdin()) {
+    if uucore::fs::is_stdin_directory() {
         return Err(read_error(ErrorKind::IsADirectory.into()));
     }
     while len != 0 {

@@ -36,6 +36,8 @@ use std::path::{Path, PathBuf};
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, set_exit_code};
 use uucore::fs::FileInformation;
+#[cfg(unix)]
+use uucore::io::stdin_raw;
 use uucore::{translate, translate_text};
 
 use uucore::{show, show_error};
@@ -135,8 +137,7 @@ fn tail_file(
     // path, so the read moves the offset that the caller shares.
     #[cfg(unix)]
     let open_result = if input.is_stdin() {
-        use std::os::fd::AsFd;
-        stdin().as_fd().try_clone_to_owned().map(File::from)
+        File::try_from(&stdin_raw())
     } else {
         open_file(path, settings.use_nonblocking())
     };
@@ -287,10 +288,10 @@ fn stdin_limit() -> u64 {
     use std::os::windows::io::AsHandle;
 
     #[cfg(unix)]
-    if let Ok(st) = rustix::fs::fstat(stdin())
+    if let Ok(st) = rustix::fs::fstat(stdin_raw())
         && rustix::fs::FileType::from_raw_mode(st.st_mode).is_file()
-        && is_stdout(&stdin())
-        && let Ok(pos) = rustix::fs::tell(stdin())
+        && is_stdout(&stdin_raw())
+        && let Ok(pos) = rustix::fs::tell(stdin_raw())
     {
         return u64::try_from(st.st_size).unwrap_or(0).saturating_sub(pos);
     }
@@ -321,7 +322,7 @@ fn tail_stdin(
     // e.g. see the differences between running ls -l /dev/stdin /dev/fd/0
     // on macOS and Linux.
     #[cfg(target_vendor = "apple")]
-    if uucore::fs::is_stdin_directory(&stdin()) {
+    if uucore::fs::is_stdin_directory() {
         set_exit_code(1);
         show_error!(
             "{}",

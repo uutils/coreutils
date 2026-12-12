@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::num::TryFromIntError;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsFd;
 #[cfg(windows)]
 use std::path::Path;
@@ -469,12 +469,10 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                     flush_stdout(&mut out)?;
                 }
             }
-            let stdin = io::stdin();
 
             #[cfg(unix)]
             {
-                let stdin_owned_fd = stdin.as_fd().try_clone_to_owned()?;
-                let mut stdin_file = File::from(stdin_owned_fd);
+                let mut stdin_file = File::try_from(&uucore::io::stdin_raw())?;
                 let current_pos = stdin_file.stream_position();
                 if let Ok(current_pos) = current_pos {
                     // We have a seekable file. Ensure we set the input stream to the
@@ -490,7 +488,7 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
 
             #[cfg(not(unix))]
             {
-                let mut stdin = stdin.lock();
+                let mut stdin = io::stdin().lock();
 
                 match options.mode {
                     Mode::FirstBytes(n) => print_n_bytes(&mut stdin, n, &mut out),

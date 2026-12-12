@@ -29,7 +29,7 @@ use nix::sys::termios::{
 use rustix::termios::{Winsize, tcgetwinsize, tcsetwinsize};
 use std::cmp::Ordering;
 use std::fs::File;
-use std::io::{self, Stdin, Write as _, stdin, stdout};
+use std::io::{self, Write as _, stdout};
 use std::num::IntErrorKind;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
@@ -139,7 +139,10 @@ struct Options<'a> {
 
 enum Device {
     File(File),
-    Stdin(Stdin),
+    #[cfg(not(windows))]
+    Stdin(uucore::io::StdinRaw),
+    #[cfg(windows)]
+    Stdin(io::Stdin),
 }
 
 #[derive(Debug)]
@@ -195,6 +198,7 @@ impl AsRawFd for Device {
 
 impl<'a> Options<'a> {
     fn from(matches: &'a ArgMatches) -> io::Result<Self> {
+        #[expect(clippy::single_match_else)]
         let (file, device_name) = match matches.get_one::<String>(options::FILE) {
             // Two notes here:
             // 1. O_NONBLOCK is needed because according to GNU docs, a
@@ -217,7 +221,13 @@ impl<'a> Options<'a> {
             // Per POSIX, stdin is used for TTY operations when no device is specified.
             // This matches GNU coreutils behavior: if stdin is not a TTY,
             // tcgetattr will fail with "Inappropriate ioctl for device".
-            None => (Device::Stdin(stdin()), "standard input".to_string()),
+            None => {
+                #[cfg(not(windows))]
+                let stdin = uucore::io::stdin_raw();
+                #[cfg(windows)]
+                let stdin = io::stdin();
+                (Device::Stdin(stdin), "standard input".to_string())
+            }
         };
         Ok(Self {
             all: matches.get_flag(options::ALL),
