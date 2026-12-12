@@ -21,6 +21,9 @@ fluent = { workspace = true }
 thiserror = { workspace = true }
 uucore = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+uucore = { workspace = true, features = ["rustix"] }
+
 [lints]
 workspace = true
 
