@@ -39,8 +39,8 @@ use uucore::display::Quotable;
 use uucore::error::{UError, UResult, UUsageError, set_exit_code, strip_errno};
 use uucore::fs::{
     FileInformation, MissingHandling, ResolveMode, are_hardlinks_to_same_file, canonicalize,
-    is_symlink_loop, normalize_path, path_ends_with_terminator, paths_refer_to_same_file,
-    replace_link,
+    get_metadata, is_symlink_loop, normalize_path, path_ends_with_terminator,
+    paths_refer_to_same_file, replace_link,
 };
 use uucore::{backup_control, update_control};
 // These are exposed for projects (e.g. nushell) that want to create an `Options` value, which
@@ -2984,11 +2984,7 @@ fn copy_file(
     let context = context.as_str();
 
     let source_metadata = {
-        let result = if options.dereference(source_in_command_line) {
-            fs::metadata(source)
-        } else {
-            fs::symlink_metadata(source)
-        };
+        let result = get_metadata(source, options.dereference(source_in_command_line));
         result.map_err(|err| {
             CpError::IoErrContext(
                 err,
