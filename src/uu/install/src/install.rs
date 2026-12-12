@@ -541,20 +541,26 @@ fn directory(paths: &[OsString], b: &Behavior) -> UResult<()> {
             //
             // Only the target gets the requested mode; newly created ancestors
             // use DEFAULT_MODE.
-            let created = create_dir_all_with(&path_to_create, &mut label_new_directories(b));
+            let mut new_dirs = Vec::new();
+            let created = create_dir_all_with(
+                &path_to_create,
+                &mut label_new_directories(b),
+                &mut new_dirs,
+            );
+            if b.verbose {
+                for dir in &new_dirs {
+                    writeln!(
+                        stdout(),
+                        "{}",
+                        translate!("install-verbose-creating-directory-step", "path" => dir.quote())
+                    )?;
+                }
+            }
             if let Err(e) = created.map_err_context(
                 || translate!("install-error-create-dir-failed", "path" => path_to_create.quote()),
             ) {
                 show!(e);
                 continue;
-            }
-
-            if b.verbose {
-                writeln!(
-                    stdout(),
-                    "{}",
-                    translate!("install-verbose-creating-directory", "path" => path_to_create.quote())
-                )?;
             }
         }
 
@@ -1556,32 +1562,39 @@ fn label_new_directories(_b: &Behavior) -> impl FnMut(&Path) -> std::io::Result<
 
 /// Like [`fs::create_dir_all`], and in the same steps so errors match, but calls
 /// `before_create` before each `mkdir` and keeps what it returns until it is done.
+/// Each directory it creates is pushed to `created`.
 fn create_dir_all_with<G>(
     path: &Path,
     before_create: &mut impl FnMut(&Path) -> std::io::Result<G>,
+    created: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     if path.as_os_str().is_empty() {
         return Ok(());
     }
-    match create_dir_with(path, before_create) {
+    match create_dir_with(path, before_create, created) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         res => return res,
     }
     if let Some(parent) = path.parent() {
-        create_dir_all_with(parent, before_create)?;
+        create_dir_all_with(parent, before_create, created)?;
     }
-    create_dir_with(path, before_create)
+    create_dir_with(path, before_create, created)
 }
 
 /// One `mkdir` of [`create_dir_all_with`], accepting a directory already there.
 fn create_dir_with<G>(
     dir: &Path,
     before_create: &mut impl FnMut(&Path) -> std::io::Result<G>,
+    created: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     let _created_with = before_create(dir)?;
     match fs::DirBuilder::new().mode(DEFAULT_MODE).create(dir) {
+        Ok(()) => {
+            created.push(dir.to_path_buf());
+            Ok(())
+        }
         Err(_) if dir.is_dir() => Ok(()),
-        res => res,
+        Err(e) => Err(e),
     }
 }
 
