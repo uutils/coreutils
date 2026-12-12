@@ -376,6 +376,38 @@ fn test_ignore_case_orders_punctuation_after_letters() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_pointer_width = "32"))]
+fn test_unique_sort_under_address_space_limit() {
+    // The reader halves the explicit 32 MiB budget. Keep the input below
+    // 16 MiB so reading EOF never requires a second chunk.
+    // Two-byte records need 90 MiB of 32-bit line descriptors. The
+    // input and descriptors fit with room for the full test binary, but
+    // a second descriptor array alone would exhaust the address space.
+    const MEMORY_LIMIT: u64 = 180 * 1024 * 1024;
+    const INPUT_SIZE: usize = 15 * 1024 * 1024;
+    const RECORD_PAIR: &[u8] = b"z\na\n";
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write_bytes("input", &RECORD_PAIR.repeat(INPUT_SIZE / RECORD_PAIR.len()));
+
+    let result = ucmd
+        .args(&["--parallel=1", "--buffer-size=32M", "--unique"])
+        .set_stdin(at.open("input"))
+        .env("LC_ALL", "C")
+        .env("MALLOC_ARENA_MAX", "1")
+        .limit(Resource::AS, MEMORY_LIMIT, MEMORY_LIMIT)
+        .limit(Resource::CORE, 0, 0)
+        .timeout(Duration::from_secs(120))
+        .run();
+    let status = result.exit_status();
+    assert!(
+        status.success(),
+        "sort failed under the address-space limit: {status}\nstderr: {}",
+        result.stderr_str()
+    );
+    result.stdout_only("a\nz\n");
+}
+
+#[test]
 fn test_ignore_case_unique_orders_punctuation_after_letters() {
     new_ucmd!()
         .arg("-fu")
