@@ -3765,6 +3765,20 @@ fn test_check_continues_after_checkfile_read_error() {
         .stderr_is("cksum: d: read error\n");
 }
 
+#[test]
+#[cfg(unix)]
+fn test_check_stdin_read_error_names_standard_input() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.mkdir("d");
+
+    // A directory as stdin gives a read error.
+    ucmd.args(&["-a", "md5", "--check"])
+        .set_stdin(std::fs::File::open(at.plus("d")).unwrap())
+        .fails_with_code(1)
+        .stderr_only("cksum: 'standard input': read error\n");
+}
+
 #[rstest]
 #[case::default_length(
     &[],
