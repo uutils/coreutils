@@ -5,6 +5,7 @@
 
 // spell-checker:ignore overridable colorterm
 
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
@@ -298,6 +299,19 @@ fn test_builtin_database_print_ls_colors_unknown_term() {
     new_ucmd!()
         .env("TERM", "no-such-terminal")
         .arg("--print-ls-colors")
+        .succeeds()
+        .no_output();
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::comment_only("# comment\n")]
+#[case::unknown_term("TERM no-such-terminal\nDIR 01;34\n")]
+fn test_print_ls_colors_no_entries(#[case] input: &str) {
+    new_ucmd!()
+        .env("TERM", "xterm")
+        .pipe_in(input)
+        .args(&["--print-ls-colors", "-"])
         .succeeds()
         .no_output();
 }
