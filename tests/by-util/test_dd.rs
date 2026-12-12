@@ -382,6 +382,29 @@ fn test_final_stats_noxfer() {
         .stderr_only("0+0 records in\n0+0 records out\n");
 }
 
+#[rstest]
+#[case::none_last("progress,none", "")]
+#[case::noxfer_last("none,noxfer", "0+1 records in\n0+1 records out\n")]
+fn test_status_level_list_last_wins(#[case] level: &str, #[case] stderr: &str) {
+    new_ucmd!()
+        .arg(format!("status={level}"))
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_is("abc")
+        .stderr_is(stderr);
+}
+
+#[rstest]
+#[case::unknown("none,bogus", "bogus")]
+#[case::empty("none,", "")]
+fn test_status_level_list_invalid(#[case] level: &str, #[case] invalid: &str) {
+    new_ucmd!()
+        .arg(format!("status={level}"))
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(format!("dd: invalid status level: '{invalid}'\n"));
+}
+
 #[test]
 fn test_final_stats_unspec() {
     new_ucmd!()
