@@ -1861,3 +1861,44 @@ fn test_offset_written_once_per_line() {
             .stdout_only(expected);
     }
 }
+
+#[rstest]
+#[case::all_pages(&[], "1.:X\n2.:Y\n3.A:\n4.B:\n5.C:Z\n6.D:\n")]
+#[case::skip_empty_first_page(&["+2"], "1.A:\n2.B:\n3.C:Z\n4.D:\n")]
+#[case::select_third_page(&["+3:3"], "3.C:Z\n4.D:\n")]
+#[case::explicit_start(&["+3:3", "-N8"], "8.C:Z\n9.D:\n")]
+fn test_merge_numbers_rows_across_form_feeds(#[case] pages: &[&str], #[case] expected: &str) {
+    let (at, mut cmd) = at_and_ucmd!();
+    at.write("one", "\x0cA\nB\n\x0cC\nD\n");
+    at.write("two", "X\nY\n\x0c\x0cZ\n");
+    cmd.args(&["-m", "-T", "-J", "-S:", "-n.1"])
+        .args(pages)
+        .args(&["one", "two"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_merge_preserves_an_empty_page_without_column_separators() {
+    let (at, mut cmd) = at_and_ucmd!();
+    at.write("one", "\x0c\x0cA\n");
+    at.write("two", "\x0c\x0cB\n");
+    cmd.args(&[
+        "-m", "-F", "-l12", "-D", "X", "-h", "H", "-W12", "-S:", "+2:2", "one", "two",
+    ])
+    .succeeds()
+    .stdout_only("\n\nX  H  Page 2\n\n\n\n\x0c");
+}
+
+#[rstest]
+#[case::empty("", "2.:C\n")]
+#[case::terminated("a\n", "3.:C\n")]
+#[case::unterminated("a", "2.:C\n")]
+fn test_merge_skip_past_first_input(#[case] first: &str, #[case] expected: &str) {
+    let (at, mut cmd) = at_and_ucmd!();
+    at.write("one", first);
+    at.write("two", "A\nB\n\x0cC\n");
+    cmd.args(&["-m", "-T", "-J", "-S:", "-n.1", "+2", "one", "two"])
+        .succeeds()
+        .stdout_only(expected);
+}
