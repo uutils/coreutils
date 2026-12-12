@@ -1933,12 +1933,23 @@ pub(crate) fn copy_attributes(
 
     let mode_explicitly_disabled = matches!(attributes.mode, Preserve::No { explicit: true });
 
+    // When ownership is preserved on Unix, `build_dir` creates new directories
+    // without group/other bits (0700) to avoid a permission race before chown.
+    // Restore the default umask-filtered mode afterward even with `--no-preserve=mode`.
+    #[cfg(unix)]
+    let restore_default_dir_mode = mode_explicitly_disabled
+        && dest_is_freshly_created_dir
+        && matches!(attributes.ownership, Preserve::Yes { .. });
+    #[cfg(not(unix))]
+    let restore_default_dir_mode = false;
+
     // preserve is true by default if the destination is created by us and it's a directory
-    let mode = if !mode_explicitly_disabled && dest_is_freshly_created_dir {
-        Preserve::Yes { required: false }
-    } else {
-        attributes.mode
-    };
+    let mode =
+        if (!mode_explicitly_disabled || restore_default_dir_mode) && dest_is_freshly_created_dir {
+            Preserve::Yes { required: false }
+        } else {
+            attributes.mode
+        };
 
     // A created directory only defaults to copying the source mode; unlike an
     // explicit preserve (-p/-a), GNU applies the umask to it.
@@ -1990,25 +2001,33 @@ pub(crate) fn copy_attributes(
         // permissions.
         if !dest.is_symlink() {
             #[cfg(unix)]
-            let source_perms = {
+            let dest_perms = {
                 use std::os::unix::fs::PermissionsExt;
-                let mut perms = source_metadata.permissions();
-                perms.set_mode(uucore::safe_copy::preserved_mode(
-                    perms.mode(),
-                    ownership_preserved.get(),
-                ));
-                if apply_umask_to_mode {
-                    // The umask never covers setuid/setgid, so clear them
-                    // explicitly: a non-preserving copy must not carry the
-                    // source's set-user/group-ID bits into the new directory.
-                    perms.set_mode(perms.mode() & !0o6000 & !uucore::mode::get_umask());
+                if restore_default_dir_mode {
+                    let mut perms = fs::symlink_metadata(dest)
+                        .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?
+                        .permissions();
+                    perms.set_mode((perms.mode() & 0o7000) | (0o777 & !uucore::mode::get_umask()));
+                    perms
+                } else {
+                    let mut perms = source_metadata.permissions();
+                    perms.set_mode(uucore::safe_copy::preserved_mode(
+                        perms.mode(),
+                        ownership_preserved.get(),
+                    ));
+                    if apply_umask_to_mode {
+                        // The umask never covers setuid/setgid, so clear them
+                        // explicitly: a non-preserving copy must not carry the
+                        // source's set-user/group-ID bits into the new directory.
+                        perms.set_mode(perms.mode() & !0o6000 & !uucore::mode::get_umask());
+                    }
+                    perms
                 }
-                perms
             };
             #[cfg(not(unix))]
-            let source_perms = source_metadata.permissions();
+            let dest_perms = source_metadata.permissions();
 
-            fs::set_permissions(dest, source_perms)
+            fs::set_permissions(dest, dest_perms)
                 .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
             // GNU `cp -p` preserves POSIX ACLs as part of mode. On Linux the
             // ACLs are stored as `system.posix_acl_*` xattrs; copy just those

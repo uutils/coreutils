@@ -9911,3 +9911,115 @@ fn test_cp_source_in_unsearchable_dir() {
     at.set_mode("d", 0o755);
     assert!(!at.file_exists("dest"));
 }
+
+#[cfg(unix)]
+fn assert_no_preserve_mode_dir_copy(
+    args: &[&str],
+    umask: libc::mode_t,
+    expected_dir_mode: u32,
+    expected_file_mode: u32,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("tree/sub");
+    at.touch("tree/sub/f");
+    at.set_mode("tree", 0o750);
+    at.set_mode("tree/sub", 0o700);
+    at.set_mode("tree/sub/f", 0o640);
+
+    ucmd.umask(umask)
+        .args(args)
+        .args(&["tree", "copy"])
+        .succeeds();
+
+    assert_eq!(
+        at.metadata("copy").permissions().mode() & 0o777,
+        expected_dir_mode
+    );
+    assert_eq!(
+        at.metadata("copy/sub").permissions().mode() & 0o777,
+        expected_dir_mode
+    );
+    assert_eq!(
+        at.metadata("copy/sub/f").permissions().mode() & 0o777,
+        expected_file_mode
+    );
+}
+
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[cfg(unix)]
+#[rstest]
+#[case::archive(&["-a", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
+#[case::preserve_recursive(&["-p", "-r", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
+#[case::preserve_ownership_first(&["-r", "--preserve=ownership", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
+#[case::preserve_ownership_after(&["-r", "--no-preserve=mode", "--preserve=ownership"], 0o022, 0o755, 0o644)]
+#[case::archive_umask_027(&["-a", "--no-preserve=mode"], 0o027, 0o750, 0o640)]
+#[case::archive_umask_002(&["-a", "--no-preserve=mode"], 0o002, 0o775, 0o664)]
+#[case::archive_umask_077(&["-a", "--no-preserve=mode"], 0o077, 0o700, 0o600)]
+#[case::recursive_only(&["-r", "--no-preserve=mode"], 0o022, 0o755, 0o644)]
+fn test_cp_no_preserve_mode_with_ownership_restores_dir_mode(
+    #[case] args: &[&str],
+    #[case] umask: libc::mode_t,
+    #[case] expected_dir_mode: u32,
+    #[case] expected_file_mode: u32,
+) {
+    assert_no_preserve_mode_dir_copy(args, umask, expected_dir_mode, expected_file_mode);
+}
+
+// Android's app-private filesystem refuses hard links.
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_cp_no_preserve_mode_with_ownership_link_restores_dir_mode() {
+    assert_no_preserve_mode_dir_copy(&["-al", "--no-preserve=mode"], 0o022, 0o755, 0o640);
+}
+
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_cp_no_preserve_mode_with_ownership_existing_dir_and_parents() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    at.mkdir_all("a/b/sub");
+    at.touch("a/b/sub/f");
+    at.set_mode("a", 0o750);
+    at.set_mode("a/b", 0o700);
+    at.set_mode("a/b/sub", 0o750);
+    at.set_mode("a/b/sub/f", 0o640);
+
+    // Pre-existing destination directory keeps its mode; freshly created subdirectories get default mode.
+    at.mkdir_all("existing/a");
+    at.set_mode("existing/a", 0o711);
+    scene
+        .ucmd()
+        .umask(0o022)
+        .args(&["-a", "--no-preserve=mode", "a", "existing"])
+        .succeeds();
+    assert_eq!(
+        at.metadata("existing/a").permissions().mode() & 0o777,
+        0o711
+    );
+    assert_eq!(
+        at.metadata("existing/a/b").permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(
+        at.metadata("existing/a/b/sub").permissions().mode() & 0o777,
+        0o755
+    );
+
+    // --parents creates ancestors and copied subdirectories with default mode.
+    at.mkdir("dst");
+    scene
+        .ucmd()
+        .umask(0o022)
+        .args(&["-a", "--parents", "--no-preserve=mode", "a/b/sub", "dst"])
+        .succeeds();
+    for path in ["dst/a", "dst/a/b", "dst/a/b/sub"] {
+        assert_eq!(
+            at.metadata(path).permissions().mode() & 0o777,
+            0o755,
+            "{path}"
+        );
+    }
+}
