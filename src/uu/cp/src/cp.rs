@@ -1732,13 +1732,24 @@ impl OverwriteMode {
                 }
                 Err(CpError::Skipped(false))
             }
-            Self::Interactive(_) => {
+            Self::Interactive(clobber) => {
                 let prompt_yes_result = if let Some((octal, human_readable)) =
                     file_mode_for_interactive_overwrite(path)
                 {
-                    let prompt_msg =
-                        translate!("cp-prompt-overwrite-with-mode", "path" => path.quote());
-                    prompt_yes!("{prompt_msg} {octal} ({human_readable})?")
+                    if clobber == ClobberMode::Standard {
+                        // The destination is written to in place, not replaced, so
+                        // answering "yes" does not remove the unwritable file.
+                        let prompt_msg = translate!(
+                            "cp-prompt-unwritable",
+                            "path" => path.quote(),
+                            "details" => format!("{octal}, {human_readable}")
+                        );
+                        prompt_yes!("{prompt_msg}")
+                    } else {
+                        let prompt_msg =
+                            translate!("cp-prompt-overwrite-with-mode", "path" => path.quote());
+                        prompt_yes!("{prompt_msg} {octal} ({human_readable})?")
+                    }
                 } else {
                     let prompt_msg = translate!("cp-prompt-overwrite", "path" => path.quote());
                     prompt_yes!("{prompt_msg}")
