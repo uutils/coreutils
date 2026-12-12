@@ -2483,6 +2483,30 @@ fn test_output_is_input() {
     assert_eq!(at.read("file"), input);
 }
 
+#[test]
+fn test_merge_missing_input_does_not_create_or_overwrite_output() {
+    {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write("today.ids", "TX-1042\n");
+
+        ucmd.args(&["-m", "-u", "-o", "ledger.ids", "ledger.ids", "today.ids"])
+            .fails_with_code(2)
+            .stderr_contains("sort: cannot read: ledger.ids:");
+        assert!(!at.file_exists("ledger.ids"));
+    }
+
+    {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write("today.ids", "TX-1042\n");
+        at.write("existing.ids", "keep\n");
+
+        ucmd.args(&["-m", "-o", "existing.ids", "missing.ids", "today.ids"])
+            .fails_with_code(2)
+            .stderr_contains("sort: cannot read: missing.ids:");
+        assert_eq!(at.read("existing.ids"), "keep\n");
+    }
+}
+
 #[rstest]
 #[case::newline('\n', &[])]
 #[case::newline_unique('\n', &["-u"])]
