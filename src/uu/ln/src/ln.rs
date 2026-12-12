@@ -513,6 +513,12 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         } else if let Err(stat_err) = fs::symlink_metadata(link_target) {
             // The source itself can't be accessed: name it, not the link
             failed_to_access(&source, stat_err)
+        } else if e.kind() == io::ErrorKind::AlreadyExists {
+            // Only the destination is at fault, so the source isn't named
+            LnError::IoContext(
+                UIoError::from(e),
+                translate!("ln-failed-to-create-hard-link-exists", "dest" => dst.quote()),
+            )
         } else {
             LnError::IoContext(
                 UIoError::from(e),
