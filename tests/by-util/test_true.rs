@@ -66,3 +66,25 @@ fn test_full() {
             .stderr_is("true: No space left on device\n");
     }
 }
+
+#[test]
+#[cfg(all(unix, feature = "true"))]
+fn test_closed_stdio_rust_std_cannot_open_dev_null() {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let res = std::process::Command::new("unshare")
+        .args([
+            "-rm",
+            "sh",
+            "-c",
+            &format!(
+                "mount -t tmpfs tmpfs /dev && {} true <&- >&- 2>&-",
+                uutests::util::get_tests_binary()
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(res.status.code(), Some(0));
+}
