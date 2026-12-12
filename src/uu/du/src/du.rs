@@ -11,7 +11,7 @@ use rustc_hash::FxHashSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirEntry, File, Metadata};
-use std::io::{self, BufRead, BufReader, Write, stdout};
+use std::io::{self, BufRead, BufReader, Read, Write};
 #[cfg(not(windows))]
 use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
@@ -23,12 +23,15 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::SystemTime;
 use uucore::diagnostics::OptionValue;
-use uucore::display::{Quotable, print_verbatim};
+use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UIoError, UResult, USimpleError, set_exit_code};
+#[cfg(unix)]
+use uucore::fs::FileInfo;
 use uucore::fs::SYMLINK_FOLLOW_LIMIT;
 use uucore::fsext::{MetadataTimeField, metadata_get_time};
 use uucore::i18n::decimal::locale_grouping_separator;
 use uucore::i18n::{UEncoding, get_numeric_locale};
+use uucore::io::stdout_line;
 use uucore::line_ending::LineEnding;
 #[cfg(all(unix, not(target_os = "redox")))]
 use uucore::safe_traversal::{DirFd, SymlinkBehavior};
@@ -103,6 +106,7 @@ struct StatPrinter {
     summarize: bool,
     separate_dirs: bool,
     total_text: String,
+    write_error: String,
 }
 
 #[derive(PartialEq, Clone)]
@@ -130,10 +134,12 @@ enum SizeFormat {
     BlockSize(u64, Option<String>),
 }
 
+// Only Windows needs a 128-bit file ID in the set of visited files.
+#[cfg(windows)]
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 struct FileInfo {
     file_id: u128,
-    dev_id: u64,
+    dev: u64,
 }
 
 struct Stat {
@@ -190,13 +196,6 @@ impl Stat {
         // Get metadata for the directory itself using fstat
         let safe_metadata = dir_fd.metadata()?;
 
-        // Create file info from the safe metadata
-        let file_info = safe_metadata.file_info();
-        let file_info_option = Some(FileInfo {
-            file_id: file_info.inode() as u128,
-            dev_id: file_info.device(),
-        });
-
         let blocks = safe_metadata.blocks();
 
         // Create a temporary std::fs::Metadata by reading the same path
@@ -214,7 +213,7 @@ impl Stat {
             },
             blocks,
             inodes: 1,
-            inode: file_info_option,
+            inode: Some(safe_metadata.file_info()),
             metadata: std_metadata,
             latest_time,
         })
@@ -272,10 +271,7 @@ fn get_blocks(path: &Path, _metadata: &Metadata) -> u64 {
     reason = "fn sig must match on all platforms"
 )]
 fn get_file_info(_path: &Path, metadata: &Metadata) -> Option<FileInfo> {
-    Some(FileInfo {
-        file_id: metadata.ino() as u128,
-        dev_id: metadata.dev(),
-    })
+    Some(FileInfo::from(metadata))
 }
 
 #[cfg(windows)]
@@ -300,7 +296,7 @@ fn get_file_info(path: &Path, _metadata: &Metadata) -> Option<FileInfo> {
         if success != 0 {
             result = Some(FileInfo {
                 file_id: std::mem::transmute::<FILE_ID_128, u128>(file_info.FileId),
-                dev_id: file_info.VolumeSerialNumber,
+                dev: file_info.VolumeSerialNumber,
             });
         }
     }
@@ -392,7 +388,7 @@ fn safe_du(
     options: &TraversalOptions,
     depth: usize,
     seen_inodes: &mut FxHashSet<FileInfo>,
-    print_tx: &mpsc::Sender<UResult<StatPrintInfo>>,
+    print_tx: &PrintSender,
     parent_fd: Option<&DirFd>,
     initial_stat: Option<io::Result<Stat>>,
 ) -> Result<Stat, Box<mpsc::SendError<UResult<StatPrintInfo>>>> {
@@ -519,11 +515,7 @@ fn safe_du(
         let is_dir = (lstat.st_mode as u32 & S_IFMT) == S_IFDIR;
         let entry_stat = lstat;
 
-        #[allow(clippy::unnecessary_cast)]
-        let file_info = (entry_stat.st_ino != 0).then_some(FileInfo {
-            file_id: entry_stat.st_ino as u128,
-            dev_id: entry_stat.st_dev as u64,
-        });
+        let file_info = (entry_stat.st_ino != 0).then(|| FileInfo::from_stat(&entry_stat));
 
         let safe_metadata = uucore::safe_traversal::Metadata::from_stat(entry_stat);
         let latest_time = options
@@ -580,15 +572,15 @@ fn safe_du(
         if options.one_file_system
             && is_dir
             && let (Some(this_inode), Some(my_inode)) = (this_stat.inode, my_stat.inode)
-            && this_inode.dev_id != my_inode.dev_id
+            && this_inode.dev != my_inode.dev
         {
             continue;
         }
 
         // Handle inodes
         if let Some(inode) = this_stat.inode
-            && !seen_inodes.insert(inode)
             && !options.count_links
+            && !seen_inodes.insert(inode)
         {
             continue;
         }
@@ -618,11 +610,7 @@ fn safe_du(
                     (None, b) => b,
                 }
             }
-            print_tx.send(Ok(StatPrintInfo {
-                stat: this_stat,
-                depth: depth + 1,
-                is_dir: true,
-            }))?;
+            print_tx.send(Ok(this_stat.into_print_info(depth + 1, true)))?;
         } else {
             my_stat.size += this_stat.size;
             my_stat.blocks += this_stat.blocks;
@@ -633,11 +621,7 @@ fn safe_du(
                 (None, b) => b,
             };
             if options.all {
-                print_tx.send(Ok(StatPrintInfo {
-                    stat: this_stat,
-                    depth: depth + 1,
-                    is_dir: false,
-                }))?;
+                print_tx.send(Ok(this_stat.into_print_info(depth + 1, false)))?;
             }
         }
     }
@@ -655,7 +639,7 @@ fn du_regular(
     options: &TraversalOptions,
     depth: usize,
     seen_inodes: &mut FxHashSet<FileInfo>,
-    print_tx: &mpsc::Sender<UResult<StatPrintInfo>>,
+    print_tx: &PrintSender,
     ancestors: Option<&mut FxHashSet<FileInfo>>,
     symlink_depth: Option<usize>,
 ) -> Result<Stat, Box<mpsc::SendError<UResult<StatPrintInfo>>>> {
@@ -749,14 +733,14 @@ fn du_regular(
                                 && this_stat.metadata.is_dir()
                                 && let (Some(this_inode), Some(my_inode)) =
                                     (this_stat.inode, my_stat.inode)
-                                && this_inode.dev_id != my_inode.dev_id
+                                && this_inode.dev != my_inode.dev
                             {
                                 continue;
                             }
 
                             if let Some(inode) = this_stat.inode
-                                && !seen_inodes.insert(inode)
                                 && !options.count_links
+                                && !seen_inodes.insert(inode)
                             {
                                 continue;
                             }
@@ -783,11 +767,7 @@ fn du_regular(
                                             (None, b) => b,
                                         };
                                 }
-                                print_tx.send(Ok(StatPrintInfo {
-                                    stat: this_stat,
-                                    depth: depth + 1,
-                                    is_dir: true,
-                                }))?;
+                                print_tx.send(Ok(this_stat.into_print_info(depth + 1, true)))?;
                             } else {
                                 my_stat.size += this_stat.size;
                                 my_stat.blocks += this_stat.blocks;
@@ -799,11 +779,8 @@ fn du_regular(
                                         (None, b) => b,
                                     };
                                 if options.all {
-                                    print_tx.send(Ok(StatPrintInfo {
-                                        stat: this_stat,
-                                        depth: depth + 1,
-                                        is_dir: false,
-                                    }))?;
+                                    print_tx
+                                        .send(Ok(this_stat.into_print_info(depth + 1, false)))?;
                                 }
                             }
                         }
@@ -896,23 +873,48 @@ fn build_exclude_patterns(matches: &ArgMatches) -> UResult<Vec<Pattern>> {
     Ok(exclude_patterns)
 }
 
-struct StatPrintInfo {
-    stat: Stat,
-    depth: usize,
-    /// Real directory bit; safe traversal leaves a placeholder metadata on children.
-    is_dir: bool,
+type PrintSender = mpsc::SyncSender<UResult<StatPrintInfo>>;
+
+enum StatPrintInfo {
+    Row {
+        path: PathBuf,
+        size: u64,
+        blocks: u64,
+        inodes: u64,
+        latest_time: Option<SystemTime>,
+        depth: usize,
+        /// Safe traversal uses the parent's metadata for children.
+        is_dir: bool,
+    },
+    Flush(mpsc::Sender<()>),
+}
+
+impl Stat {
+    // Keep traversal metadata and inode identities out of the printer queue.
+    fn into_print_info(self, depth: usize, is_dir: bool) -> StatPrintInfo {
+        StatPrintInfo::Row {
+            path: self.path,
+            size: self.size,
+            blocks: self.blocks,
+            inodes: self.inodes,
+            latest_time: self.latest_time,
+            depth,
+            is_dir,
+        }
+    }
 }
 
 /// Add the locale grouping requested by a leading apostrophe in SIZE.
-fn format_block_count(blocks: u64, grouping: bool) -> Vec<u8> {
+fn write_block_count(row: &mut Vec<u8>, blocks: u64, grouping: bool) -> io::Result<()> {
     if !grouping {
-        return blocks.to_string().into_bytes();
+        return write!(row, "{blocks}");
     }
 
     let digits = blocks.to_string();
     let separator = locale_grouping_separator();
     if separator.is_empty() || digits.len() < 4 {
-        return digits.into_bytes();
+        row.extend_from_slice(digits.as_bytes());
+        return Ok(());
     }
 
     let separator = if get_numeric_locale().1 == UEncoding::Ascii && separator == "\u{202f}" {
@@ -924,29 +926,18 @@ fn format_block_count(blocks: u64, grouping: bool) -> Vec<u8> {
         0 => 3,
         n => n,
     };
-    let mut grouped = Vec::with_capacity(digits.len() + separator.len());
-    grouped.extend_from_slice(&digits.as_bytes()[..first_group]);
+    row.extend_from_slice(&digits.as_bytes()[..first_group]);
     for chunk in digits.as_bytes()[first_group..].chunks(3) {
-        grouped.extend_from_slice(separator);
-        grouped.extend_from_slice(chunk);
+        row.extend_from_slice(separator);
+        row.extend_from_slice(chunk);
     }
-    grouped
+    Ok(())
 }
 
 impl StatPrinter {
-    fn choose_size(&self, stat: &Stat) -> u64 {
-        if self.inodes {
-            stat.inodes
-        } else if self.apparent_size {
-            stat.size
-        } else {
-            // The st_blocks field indicates the number of blocks allocated to the file, 512-byte units.
-            // See: http://linux.die.net/man/2/stat
-            stat.blocks * 512
-        }
-    }
-
     fn print_stats(&self, rx: &mpsc::Receiver<UResult<StatPrintInfo>>) -> UResult<()> {
+        let mut out = stdout_line();
+        let mut row = Vec::new();
         let mut grand_total = 0;
         // Depth 0 already includes children, except with --separate-dirs.
         let count_separate_dirs = self.total && self.separate_dirs;
@@ -955,25 +946,42 @@ impl StatPrinter {
         let mut grand_time = SystemTime::UNIX_EPOCH;
         while let Ok(received) = rx.recv() {
             match received {
-                Ok(stat_info) => {
-                    let size = self.choose_size(&stat_info.stat);
+                Ok(StatPrintInfo::Flush(done)) => {
+                    out.flush().map_err_context(|| self.write_error.clone())?;
+                    let _ = done.send(());
+                }
+                Ok(StatPrintInfo::Row {
+                    path,
+                    size,
+                    blocks,
+                    inodes,
+                    latest_time,
+                    depth,
+                    is_dir,
+                }) => {
+                    let size = if self.inodes {
+                        inodes
+                    } else if self.apparent_size {
+                        size
+                    } else {
+                        // st_blocks is measured in 512-byte units.
+                        blocks * 512
+                    };
 
-                    if stat_info.depth == 0 || (count_separate_dirs && stat_info.is_dir) {
+                    if depth == 0 || (count_separate_dirs && is_dir) {
                         grand_total += size;
                     }
-                    if track_total_time && let Some(time) = stat_info.stat.latest_time {
+                    if track_total_time && let Some(time) = latest_time {
                         grand_time = grand_time.max(time);
                     }
 
                     if !self
                         .threshold
                         .is_some_and(|threshold| threshold.should_exclude(size))
-                        && self
-                            .max_depth
-                            .is_none_or(|max_depth| stat_info.depth <= max_depth)
-                        && (!self.summarize || stat_info.depth == 0)
+                        && self.max_depth.is_none_or(|max_depth| depth <= max_depth)
+                        && (!self.summarize || depth == 0)
                     {
-                        self.print_stat(&stat_info.stat, size)?;
+                        self.write_row(&mut out, &mut row, size, latest_time, path.as_os_str())?;
                     }
                 }
                 Err(e) => show!(e),
@@ -982,81 +990,108 @@ impl StatPrinter {
 
         if self.total {
             let time = track_total_time.then_some(grand_time);
-            self.write_size_and_time(grand_total, time)?;
-            write!(stdout(), "{}{}", self.total_text, self.line_ending)?;
+            self.write_row(
+                &mut out,
+                &mut row,
+                grand_total,
+                time,
+                OsStr::new(&self.total_text),
+            )?;
         }
 
-        Ok(())
+        out.flush().map_err_context(|| self.write_error.clone())
     }
 
-    fn convert_size(&self, size: u64) -> Vec<u8> {
+    fn write_size(&self, row: &mut Vec<u8>, size: u64) -> io::Result<()> {
         match &self.size_format {
-            SizeFormat::HumanDecimal => uucore::format::human::human_readable(
-                size,
-                uucore::format::human::SizeFormat::Decimal,
-            )
-            .into_bytes(),
-            SizeFormat::HumanBinary => uucore::format::human::human_readable(
-                size,
-                uucore::format::human::SizeFormat::Binary,
-            )
-            .into_bytes(),
+            SizeFormat::HumanDecimal => row.extend_from_slice(
+                uucore::format::human::human_readable(
+                    size,
+                    uucore::format::human::SizeFormat::Decimal,
+                )
+                .as_bytes(),
+            ),
+            SizeFormat::HumanBinary => row.extend_from_slice(
+                uucore::format::human::human_readable(
+                    size,
+                    uucore::format::human::SizeFormat::Binary,
+                )
+                .as_bytes(),
+            ),
             SizeFormat::BlockSize(block_size, suffix) => {
-                if self.inodes {
-                    // we ignore block size (-B) with --inodes
-                    format_block_count(size, suffix.as_deref().is_some_and(|s| s.starts_with('\'')))
+                // --inodes ignores the block size and suffix, but honors grouping.
+                let blocks = if self.inodes {
+                    size
                 } else {
-                    let blocks = size.div_ceil(*block_size);
-                    let mut blocks = format_block_count(
-                        blocks,
-                        suffix.as_deref().is_some_and(|s| s.starts_with('\'')),
-                    );
-                    if let Some(suffix) = suffix {
-                        blocks.extend_from_slice(
-                            suffix.strip_prefix('\'').unwrap_or(suffix).as_bytes(),
-                        );
-                    }
-                    blocks
+                    size.div_ceil(*block_size)
+                };
+                let suffix = suffix.as_deref().unwrap_or_default();
+                write_block_count(row, blocks, suffix.starts_with('\''))?;
+                if !self.inodes {
+                    row.extend_from_slice(suffix.strip_prefix('\'').unwrap_or(suffix).as_bytes());
                 }
             }
         }
-    }
-
-    fn print_stat(&self, stat: &Stat, size: u64) -> UResult<()> {
-        self.write_size_and_time(size, stat.latest_time)?;
-        print_verbatim(&stat.path)?;
-        write!(stdout(), "{}", self.line_ending)?;
-
         Ok(())
     }
 
-    fn write_size_and_time(&self, size: u64, time: Option<SystemTime>) -> UResult<()> {
-        stdout().write_all(&self.convert_size(size))?;
-        write!(stdout(), "\t")?;
-
+    fn write_row(
+        &self,
+        out: &mut impl Write,
+        row: &mut Vec<u8>,
+        size: u64,
+        time: Option<SystemTime>,
+        name: &OsStr,
+    ) -> UResult<()> {
+        row.clear();
+        self.write_size(row, size)?;
+        row.push(b'\t');
         if self.time.is_some() {
             if let Some(time) = time {
                 format_system_time(
-                    &mut stdout(),
+                    row,
                     time,
                     &self.time_format,
                     FormatSystemTimeFallback::IntegerError,
                 )?;
-                write!(stdout(), "\t")?;
             } else {
-                write!(stdout(), "???\t")?;
+                row.extend_from_slice(b"???");
             }
+            row.push(b'\t');
         }
-
-        Ok(())
+        row.extend_from_slice(uucore::os_str_as_bytes(name)?);
+        row.push(self.line_ending.into());
+        out.write_all(row)
+            .map_err_context(|| self.write_error.clone())
     }
 }
 
-/// Read file paths from the specified file, separated by null characters
-fn read_files_from(file_name: &OsStr) -> io::Result<Vec<PathBuf>> {
-    let reader: Box<dyn BufRead> = if file_name == "-" {
+/// A filename list can be a pipe. Before refilling the input buffer, let
+/// the printer finish the previous batch, so an output failure can stop du
+/// even if the producer never sends another name.
+struct FileListReader {
+    input: Box<dyn Read>,
+    printer: PrintSender,
+}
+
+impl Read for FileListReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let (done, flushed) = mpsc::channel();
+        if self.printer.send(Ok(StatPrintInfo::Flush(done))).is_err() || flushed.recv().is_err() {
+            // The printer's error is returned when its thread is joined.
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.input.read(buf)
+    }
+}
+
+fn read_files_from(
+    file_name: &OsStr,
+    printer: PrintSender,
+) -> io::Result<impl Iterator<Item = UResult<PathBuf>> + '_> {
+    let input: Box<dyn Read> = if file_name == "-" {
         // Read from standard input
-        Box::new(BufReader::new(io::stdin()))
+        Box::new(io::stdin())
     } else {
         // First, check if the file_name is a directory
         let path = PathBuf::from(file_name);
@@ -1068,7 +1103,7 @@ fn read_files_from(file_name: &OsStr) -> io::Result<Vec<PathBuf>> {
 
         // Attempt to open the file and handle the error if it does not exist
         match File::open(file_name) {
-            Ok(file) => Box::new(BufReader::new(file)),
+            Ok(file) => Box::new(file),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(io::Error::other(
                     translate!("du-error-cannot-open-for-reading", "file" => file_name.quote()),
@@ -1078,11 +1113,12 @@ fn read_files_from(file_name: &OsStr) -> io::Result<Vec<PathBuf>> {
         }
     };
 
-    let mut paths = Vec::new();
-
-    for (i, line) in reader.split(b'\0').enumerate() {
-        let path = line?;
-
+    let reader = BufReader::new(FileListReader { input, printer });
+    Ok(reader.split(b'\0').enumerate().filter_map(move |(i, line)| {
+        let path = match line {
+            Ok(path) => path,
+            Err(e) => return Some(Err(e.into())),
+        };
         if path.is_empty() {
             let line_number = i + 1;
             show_error!(
@@ -1094,15 +1130,10 @@ fn read_files_from(file_name: &OsStr) -> io::Result<Vec<PathBuf>> {
             show_error!("{}", translate!("du-error-hyphen-file-name-not-allowed"));
             set_exit_code(1);
         } else {
-            // Do not deduplicate here: GNU du processes every entry and
-            // relies on inode-based deduplication during traversal (which is
-            // disabled by --count-links). Deduplicating by name would, e.g.,
-            // collapse repeated missing files into a single error.
-            paths.push(PathBuf::from(uucore::os_str_from_bytes(&path).unwrap()));
+            return Some(uucore::os_string_from_vec(path).map(PathBuf::from));
         }
-    }
-
-    Ok(paths)
+        None
+    }))
 }
 
 fn get_size_format_flag_arg_index_if_present(matches: &ArgMatches, arg: &str) -> Option<usize> {
@@ -1182,7 +1213,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         summarize,
     )?;
 
-    let files = if let Some(file_from) = matches.get_one::<OsString>(options::FILES0_FROM) {
+    // A slow output pipe must not let traversal queue an entire directory tree.
+    let (print_tx, rx) = mpsc::sync_channel(32);
+    let file_list = matches.get_one::<OsString>(options::FILES0_FROM);
+    let files: Box<dyn Iterator<Item = _>> = if let Some(file_from) = file_list {
         if let Some(file) = matches.get_one::<OsString>(options::FILE) {
             return Err(
                 io::Error::other(translate!("du-error-extra-operand-with-files0-from",
@@ -1192,14 +1226,14 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             );
         }
 
-        read_files_from(file_from)?
+        Box::new(read_files_from(file_from, print_tx.clone())?)
     } else if let Some(files) = matches.get_many::<OsString>(options::FILE) {
         // Do not deduplicate by name: GNU du processes every operand and relies
         // on inode-based deduplication during traversal (disabled by
         // --count-links), so repeated missing files are reported once each.
-        files.map(PathBuf::from).collect()
+        Box::new(files.map(|file| Ok(PathBuf::from(file))))
     } else {
-        vec![PathBuf::from(".")]
+        Box::new(std::iter::once(Ok(PathBuf::from("."))))
     };
 
     let time = matches.contains_id(options::TIME).then(|| {
@@ -1217,8 +1251,14 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         dereference: if matches.get_flag(options::DEREFERENCE) {
             Deref::All
         } else if matches.get_flag(options::DEREFERENCE_ARGS) {
-            // We don't care about the cost of cloning as it is rarely used
-            Deref::Args(files.clone())
+            Deref::Args(
+                matches
+                    .get_many::<OsString>(options::FILE)
+                    .into_iter()
+                    .flatten()
+                    .map(PathBuf::from)
+                    .collect(),
+            )
         } else {
             Deref::None
         },
@@ -1261,6 +1301,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         line_ending: LineEnding::from_zero_flag(matches.get_flag(options::NULL)),
         separate_dirs: matches.get_flag(options::SEPARATE_DIRS),
         total_text: translate!("du-total"),
+        write_error: translate!("common-write-error"),
     };
 
     if stat_printer.inodes
@@ -1273,13 +1314,30 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     // Use separate thread to print output, so we can print finished results while computation is still running
-    let (print_tx, rx) = mpsc::channel::<UResult<StatPrintInfo>>();
     let printing_thread = thread::spawn(move || stat_printer.print_stats(&rx));
+    let traversal_result = walk_operands(files, traversal_options, print_tx, file_list.is_some());
+    printing_thread
+        .join()
+        .map_err(|_| USimpleError::new(1, translate!("du-error-printing-thread-panicked")))??;
+    traversal_result
+}
 
+fn walk_operands(
+    files: impl Iterator<Item = UResult<PathBuf>>,
+    mut traversal_options: TraversalOptions,
+    print_tx: PrintSender,
+    files_from: bool,
+) -> UResult<()> {
     // Check existence of path provided in argument
     let mut seen_inodes: FxHashSet<FileInfo> = FxHashSet::default();
 
     'loop_file: for path in files {
+        let path = path?;
+        if files_from && let Deref::Args(operands) = &mut traversal_options.dereference {
+            // With a streamed list, -H needs only the current traversal root.
+            operands.clear();
+            operands.push(path.clone());
+        }
         // Skip if we don't want to ignore anything
         if !&traversal_options.excludes.is_empty() {
             let path_string = path.to_string_lossy();
@@ -1329,11 +1387,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     Ok(stat) => {
                         let is_dir = stat.metadata.is_dir();
                         print_tx
-                            .send(Ok(StatPrintInfo {
-                                stat,
-                                depth: 0,
-                                is_dir,
-                            }))
+                            .send(Ok(stat.into_print_info(0, is_dir)))
                             .map_err(|e| USimpleError::new(1, e.to_string()))?;
                     }
                     Err(e) => {
@@ -1364,11 +1418,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
                 let is_dir = stat.metadata.is_dir();
                 print_tx
-                    .send(Ok(StatPrintInfo {
-                        stat,
-                        depth: 0,
-                        is_dir,
-                    }))
+                    .send(Ok(stat.into_print_info(0, is_dir)))
                     .map_err(|e| USimpleError::new(1, e.to_string()))?;
             } else {
                 #[cfg(unix)]
@@ -1383,12 +1433,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             }
         }
     }
-
-    drop(print_tx);
-
-    printing_thread
-        .join()
-        .map_err(|_| USimpleError::new(1, translate!("du-error-printing-thread-panicked")))??;
 
     Ok(())
 }

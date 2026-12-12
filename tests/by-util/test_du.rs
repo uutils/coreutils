@@ -769,6 +769,12 @@ fn test_du_dereference_args() {
         assert!(stdout.contains("sublink"));
     }
 
+    ts.ucmd()
+        .args(&["-aH", "--files0-from=-"])
+        .pipe_in("sublink\0")
+        .succeeds()
+        .stdout_contains("sublink/file-ignore1\n");
+
     // Without the option
     let result = ts.ucmd().arg("-s").arg("sublink").succeeds();
     result.stdout_contains("0\tsublink\n");
@@ -2352,6 +2358,63 @@ fn test_du_files0_from_stdin() {
         .succeeds()
         .stdout_contains("testfile1")
         .stdout_contains("testfile2");
+}
+
+#[test]
+fn test_du_files0_from_preserves_rows_across_refills() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("long-name", "abc");
+    ts.fixtures.write("x", "d");
+
+    // Alternate long and short rows across input refills and printer flushes.
+    let input = "long-name\0x\0".repeat(1024);
+    let rows = concat!("3\tlong-name\0", "1\tx\0").repeat(1024);
+    ts.ucmd()
+        .args(&["-bl0c", "--files0-from=-"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(format!("{rows}4096\ttotal\0"))
+        .no_stderr();
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::newline("-l", 1)]
+#[case::nul("-l0", 1)]
+#[case::queued_rows("-l0", 256)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+fn test_du_files0_from_stops_on_write_error_before_eof(#[case] flags: &str, #[case] count: usize) {
+    use std::fs::OpenOptions;
+    use std::io::{Write, pipe};
+
+    let (input, mut writer) = pipe().unwrap();
+    writer.write_all(&b"/dev/null\0".repeat(count)).unwrap();
+    let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+
+    // Leave the writer open: du must report the output failure without waiting for EOF.
+    new_ucmd!()
+        .args(&[flags, "--files0-from=-"])
+        .set_stdin(input)
+        .set_stdout(full)
+        .timeout(std::time::Duration::from_secs(10))
+        .fails_with_code(1)
+        .stderr_is("du: write error: No space left on device\n");
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_du_files0_from_total_write_error() {
+    // An empty list writes only the NUL-terminated total, after the last input read.
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    new_ucmd!()
+        .args(&["-0c", "--files0-from=/dev/null"])
+        .set_stdout(full)
+        .fails_with_code(1)
+        .stderr_is("du: write error: No space left on device\n");
 }
 
 #[test]
