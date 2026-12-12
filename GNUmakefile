@@ -181,7 +181,8 @@ busybox-src:
 	fi ;
 
 # This is a busybox-specific config file their test suite wants to parse.
-$(BUILDDIR)/.config: $(BASEDIR)/.busybox-config
+# Order-only on the build: it creates $(BUILDDIR), which a parallel make may not have yet.
+$(BUILDDIR)/.config: $(BASEDIR)/.busybox-config | build-coreutils
 	$(INSTALL) -m 644 $< $@
 
 # Test under the busybox test suite

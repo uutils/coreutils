@@ -29,7 +29,7 @@ concurrency:
 jobs:
   detects-benchmarks:
     name: Detect changes on crates
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     outputs:
       package: ${{ steps.detect.outputs.package }}
     steps:
@@ -69,7 +69,7 @@ jobs:
     needs: detects-benchmarks
     if: needs.detects-benchmarks.outputs.package != '[]'
     name: Run ${{ matrix.type }} benchmarks for ${{ matrix.package }} (CodSpeed)
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: 0
@@ -89,6 +89,8 @@ jobs:
 
       - name: Run sccache-cache
         id: sccache-setup
+        # sccache wrapping cc breaks the Incredibuild compiler interception
+        if: ${{ !startsWith(runner.name, 'Incredibuild') }}
         uses: mozilla-actions/sccache-action@v0.0.11
         continue-on-error: true
       - name: Export sccache

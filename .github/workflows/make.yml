@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest , features: feat_os_unix }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -55,6 +55,8 @@ jobs:
     # Test build on the system missing libselinux (don't install libselinux1-dev at here)
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -278,7 +280,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: windows-latest , features: feat_os_windows }
+          - { os: incredibuild-windows-2022 , features: feat_os_windows }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -286,6 +288,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -384,7 +388,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest }
+          - { os: incredibuild-ubuntu-latest }
     steps:
     - name: Initialize workflow variables
       id: vars
@@ -398,6 +402,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -468,7 +474,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest }
+          - { os: incredibuild-ubuntu-latest }
     steps:
     - name: Initialize workflow variables
       id: vars
@@ -484,6 +490,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache

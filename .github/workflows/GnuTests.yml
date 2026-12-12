@@ -1,6 +1,6 @@
 name: GnuTests
 
-# spell-checker:ignore (abbrev/names) CodeCov gnulib GnuTests
+# spell-checker:ignore (abbrev/names) CodeCov gnulib GnuTests localedef
 # spell-checker:ignore (jargon) submodules devel
 # spell-checker:ignore (libs/utils) chksum gperf lcov libexpect limactl pyinotify shopt valgrind libattr libcap taiki-e zstd cpio
 # spell-checker:ignore (options) Ccodegen Coverflow Cpanic Zpanic
@@ -107,8 +107,9 @@ jobs:
       shell: bash
       run: |
         ## Use unshare
-        sudo sysctl -w kernel.unprivileged_userns_clone=1
-        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        # These knobs only exist on Debian/Ubuntu kernels, which restrict userns by default
+        sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
         ## Run GNU tests
         path_GNU='gnu'
         path_UUTILS='uutils'
@@ -299,7 +300,7 @@ jobs:
 
   qemu:
     name: Run GNU tests (SMACK/ROOTFS)
-    runs-on: ubuntu-latest # using Arch glibc
+    runs-on: incredibuild-ubuntu-latest # using Arch glibc
     steps:
     - name: Checkout code (uutils)
       uses: actions/checkout@v7.0.1
@@ -343,7 +344,7 @@ jobs:
       actions: read  # to download this run's own result artifacts
       contents: read  # for actions/checkout to fetch code, and to read the reference branch
     name: Aggregate GNU test results
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - name: Initialize workflow variables
       id: vars
@@ -613,7 +614,7 @@ jobs:
       actions: read  # to download this run's own result artifacts
       contents: write  # to push to the reference branch
     name: Publish reference GNU test results
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     ## Only one run may publish at a time.  The step below reads the currently
     ## published run id and then force-pushes; two overlapping runs could
     ## interleave those, letting an older one overwrite a newer reference.
