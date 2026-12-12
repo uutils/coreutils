@@ -626,7 +626,6 @@ fn test_line_continues_past_unreadable_file() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "a multi-byte char split across reads must count as one column"]
 fn test_multibyte_char_split_across_reads() {
     let scene = uutests::util::TestScenario::new(uutests::util_name!());
     scene
@@ -635,4 +634,18 @@ fn test_multibyte_char_split_across_reads() {
         .env("LC_ALL", "C.UTF-8")
         .succeeds()
         .stdout_only("\u{e9}\tz\n");
+}
+
+#[test]
+fn test_multibyte_char_split_across_read_buffers() {
+    // The lead byte of the two-byte character below is the last byte of the
+    // first read buffer and its continuation byte starts the next one. It
+    // counts as one column, so the eight spaces after it reach the next
+    // tab stop exactly and collapse to a single tab.
+    let (at, mut ucmd) = at_and_ucmd!();
+    let prefix = "a".repeat(8191);
+    at.write("long", &format!("{prefix}\u{e9}        z\n"));
+    ucmd.args(&["-a", "long"])
+        .succeeds()
+        .stdout_is(format!("{prefix}\u{e9}\tz\n"));
 }
