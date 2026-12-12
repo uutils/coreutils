@@ -21,7 +21,8 @@ fn init() {
     );
 }
 
-// `/usr/bin/coreutils` has the strongest AppArmor policy. Then argv0 should be supported.
+// The multicall `coreutils` binary already has the strongest AppArmor
+// profile, so argv0 may safely select the utility.
 #[test]
 #[cfg(all(feature = "env", unix))]
 fn binary_name_argv0_coreutils() {

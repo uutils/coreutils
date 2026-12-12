@@ -99,15 +99,15 @@ fn get_canonical_util_name(util_name: &str) -> &str {
 }
 
 /// Gets the binary path from command line arguments
-/// Panics if the binary path cannot be determined
 #[cfg(not(target_os = "linux"))]
 pub fn binary_path(argv0: OsString) -> PathBuf {
     PathBuf::from(argv0)
     // no fallback for empty args. current_exe() (/proc/self/exe) is valid only for hardlinks
 }
-/// Get actual binary path from kernel, not argv0, to prevent `env -a` from bypassing
-/// AppArmor, SELinux policies on hard-linked binaries
-#[cfg(target_os = "linux")] // Android cannot use AppArmor
+/// Pick the path used to identify the utility.
+/// The kernel path (`AT_EXECFN`) is kept only when it plausibly matches argv0,
+/// e.g. after a PATH lookup; otherwise argv0 is trusted as-is.
+#[cfg(target_os = "linux")] // Android has no AppArmor/SELinux
 pub fn binary_path(argv0: OsString) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     let execfn = rustix::param::linux_execfn();
@@ -118,10 +118,10 @@ pub fn binary_path(argv0: OsString) -> PathBuf {
     {
         exec_path.into()
     } else {
-        // No safe-traversal protection without /proc/self/exe.
-        // TODO: use /proc/self/exe. Then hardlink `true` mimics individual `false` binary:.
-        // `false` -> `true` works as `true` which matches with AppArmor.
-        // execfn is kept to avoid unnecessary `readlink(2)` in the case.
+        // Deliberately trust argv0 here: the former protection (shebang sniffing)
+        // was broken. Consequence: `env -a false /usr/bin/true` dispatches as
+        // `false` until the guard is restored via /proc/self/exe, making a
+        // hard-linked `true` behave like the individual `true` binary (#15785).
         argv0.into()
     }
 }
