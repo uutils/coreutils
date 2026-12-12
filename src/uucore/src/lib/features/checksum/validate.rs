@@ -327,10 +327,16 @@ impl LineFormat {
         let mut algo_parts = algo_substring.splitn(2, |&b| b == b'-');
         let algo = algo_parts.next()?;
 
-        // Parse algo_bits if present
-        let algo_bits = algo_parts
-            .next()
-            .and_then(|s| std::str::from_utf8(s).ok()?.parse::<usize>().ok());
+        // Parse algo_bits if present: a positive decimal number, with no sign
+        // and no leading zero. `identify_algo_name_and_length` rejects a bad
+        // suffix, after it records the algorithm name for the warning.
+        let algo_bits = algo_parts.next().map(|s| {
+            std::str::from_utf8(s)
+                .ok()
+                .filter(|s| !s.starts_with(['0', '+']))
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or(())
+        });
 
         // Check algo format: uppercase ASCII or digits or "BLAKE2b"
         let is_valid_algo = algo == b"BLAKE2b"
@@ -522,7 +528,9 @@ impl ByteSliceExt for [u8] {
 /// Hold the data extracted from a checksum line.
 struct LineInfo {
     algo_name: Option<String>,
-    algo_bit_len: Option<usize>,
+    /// The length suffix of the algorithm name, as in `SHA3-256`.
+    /// `None` if there is no suffix, `Err` if the suffix is malformed.
+    algo_bit_len: Option<Result<usize, ()>>,
     checksum: String,
     filename: Vec<u8>,
     /// The line started with a backslash: the file name must be unescaped.
@@ -736,6 +744,7 @@ fn identify_algo_name_and_length(
     }
 
     let hash_len = if let Some(bitlen) = line_info.algo_bit_len {
+        let bitlen = bitlen.map_err(|()| LineCheckError::ImproperlyFormatted)?;
         match line_algo {
             algo @ (ak::Blake2b | ak::Blake3) => {
                 let len = parse_blake_length(algo, BlakeLength::Int(bitlen))
@@ -1210,9 +1219,11 @@ mod tests {
                         String::from_utf8_lossy(filename)
                     );
                     assert_eq!(
-                        line_info
-                            .algo_bit_len
-                            .map(|m| m.to_string().as_bytes().to_owned()),
+                        line_info.algo_bit_len.map(|m| m
+                            .unwrap()
+                            .to_string()
+                            .as_bytes()
+                            .to_owned()),
                         bits.map(ToOwned::to_owned),
                         "failed for {}",
                         String::from_utf8_lossy(filename)
