@@ -519,16 +519,27 @@ fn parse_bytes_no_x(full: &str, s: &str) -> Result<u64, ParseError> {
         ..Default::default()
     };
     let (num, multiplier) = match (s.find('c'), s.rfind('w'), s.rfind('b')) {
-        (None, None, None) => match parser.parse_u64(s) {
-            Ok(n) => (n, 1),
-            Err(ParseSizeError::SizeTooBig(_)) => {
-                return Err(ParseError::InvalidNumberWithErrMsg(
-                    full.to_string(),
-                    "Value too large for defined data type".to_string(),
-                ));
+        (None, None, None) => {
+            // dd operands are decimal. Drop padding to avoid octal parsing,
+            // keeping one zero when the number is zero, even before a suffix.
+            let trimmed = s.trim_start_matches('0');
+            let size =
+                if trimmed.len() < s.len() && !trimmed.starts_with(|c: char| c.is_ascii_digit()) {
+                    &s[s.len() - trimmed.len() - 1..]
+                } else {
+                    trimmed
+                };
+            match parser.parse_u64(size) {
+                Ok(n) => (n, 1),
+                Err(ParseSizeError::SizeTooBig(_)) => {
+                    return Err(ParseError::InvalidNumberWithErrMsg(
+                        full.to_string(),
+                        "Value too large for defined data type".to_string(),
+                    ));
+                }
+                Err(_) => return Err(ParseError::InvalidNumber(full.to_string())),
             }
-            Err(_) => return Err(ParseError::InvalidNumber(full.to_string())),
-        },
+        }
         (Some(i), None, None) => (parse_bytes_only(s, i)?, 1),
         (None, Some(i), None) => (parse_bytes_only(s, i)?, 2),
         (None, None, Some(i)) => (parse_bytes_only(s, i)?, 512),
@@ -669,6 +680,16 @@ mod tests {
             parse_bytes_with_opt_multiplier("1wx2cx3w").unwrap(),
             2 * 2 * (3 * 2) // (1 * 2) * (2 * 1) * (3 * 2)
         );
+    }
+
+    #[test]
+    fn test_leading_zero_is_decimal() {
+        assert_eq!(parse_bytes_with_opt_multiplier("010").unwrap(), 10);
+        assert_eq!(parse_bytes_with_opt_multiplier("08").unwrap(), 8);
+        assert_eq!(parse_bytes_with_opt_multiplier("00").unwrap(), 0);
+        assert_eq!(parse_bytes_with_opt_multiplier("000KiB").unwrap(), 0);
+        assert_eq!(parse_bytes_with_opt_multiplier("010k").unwrap(), 10 * 1024);
+        assert_eq!(parse_bytes_with_opt_multiplier("010x2").unwrap(), 20);
     }
     #[test]
     fn test_parse_n() {
