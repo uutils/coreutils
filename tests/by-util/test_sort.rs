@@ -4096,11 +4096,7 @@ fn test_locale_posix_byte_order() {
 
 #[test]
 fn test_locale_with_ignore_case_flag() {
-    // When -f (ignore case) is used, the comparison uses custom_str_cmp
-    // which converts to uppercase for comparison. With -f flag, all letters
-    // are treated as equivalent regardless of case, so original order is preserved
-    // for equal keys (stable sort behavior within equal elements).
-    // Note: This may differ slightly from GNU in tie-breaking behavior.
+    // Case folding groups both spellings of each letter together.
     let result = new_ucmd!()
         .env("LC_ALL", "en_US.UTF-8")
         .arg("-f")
@@ -4282,6 +4278,40 @@ fn test_merge_breaks_collator_ties_like_a_full_sort() {
             .succeeds()
             .stdout_is(expected);
     }
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_merge_unique() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("catalog", "SKU1\nSKU-2\n");
+    at.write("updates", "sku-2\n");
+    ucmd.env("LC_ALL", "en_US.UTF-8")
+        .args(&["-mfu", "catalog", "updates"])
+        .succeeds()
+        .stdout_only("SKU1\nSKU-2\n");
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_field_keys() {
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["-t|", "-k1,1f", "-k2,2n", "-k3,3f", "-u"])
+        .pipe_in("sku-2|10|WH-2\nSKU1|10|X\nSKU-2|10|WH1\nSKU2|2|A\nsKu-2|10|wh1\nSKU-2|2|X\n")
+        .succeeds()
+        .stdout_only("SKU1|10|X\nSKU-2|2|X\nSKU-2|10|WH1\nsku-2|10|WH-2\nSKU2|2|A\n");
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_unique_control_bytes() {
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("-fu")
+        .pipe_in("ITEM\x01\nitem\x02\nItem\x01\n")
+        .succeeds()
+        .stdout_only("ITEM\x01\nitem\x02\n");
 }
 
 #[test]

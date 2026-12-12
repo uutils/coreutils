@@ -48,7 +48,7 @@ use uucore::error::strip_errno;
 use uucore::error::{UError, UResult, USimpleError, UUsageError};
 use uucore::extendedbigdecimal::ExtendedBigDecimal;
 #[cfg(feature = "i18n-collator")]
-use uucore::i18n::collator::{compute_sort_key_utf8, locale_cmp};
+use uucore::i18n::collator::locale_cmp;
 use uucore::i18n::datetime::get_locale_months;
 use uucore::line_ending::LineEnding;
 use uucore::numeric_str_cmp::{
@@ -340,6 +340,8 @@ struct Precomputed {
     num_infos_per_line: usize,
     floats_per_line: usize,
     selections_per_line: usize,
+    #[cfg(feature = "i18n-collator")]
+    folded_keys_per_line: usize,
     fast_lexicographic: bool,
     fast_locale_collation: bool,
     fast_ascii_insensitive: bool,
@@ -378,9 +380,9 @@ impl GlobalSettings {
     /// This function **must** be called before starting to sort, and `GlobalSettings` may not be altered
     /// afterwards.
     ///
-    /// When i18n-collator is enabled, `disable_fast_lexicographic` should be set to true if we're
+    /// When i18n-collator is enabled, `use_locale_collation` should be set to true if we're
     /// in a UTF-8 locale (to force locale-aware collation instead of byte comparison).
-    fn init_precomputed(&mut self, disable_fast_lexicographic: bool) {
+    fn init_precomputed(&mut self, use_locale_collation: bool) {
         self.precomputed.needs_tokens = self.selectors.iter().any(|s| s.needs_tokens);
         self.precomputed.selections_per_line =
             self.selectors.iter().filter(|s| s.needs_selection).count();
@@ -410,10 +412,19 @@ impl GlobalSettings {
             self.precomputed.tokenize_blank_thousands_sep && uses_human_numeric;
 
         self.precomputed.fast_lexicographic =
-            !disable_fast_lexicographic && self.can_use_fast_lexicographic();
+            !use_locale_collation && self.can_use_fast_lexicographic();
         self.precomputed.fast_locale_collation =
-            disable_fast_lexicographic && self.can_use_fast_lexicographic();
-        self.precomputed.fast_ascii_insensitive = self.can_use_fast_ascii_insensitive();
+            use_locale_collation && self.can_use_fast_lexicographic();
+        self.precomputed.fast_ascii_insensitive =
+            !use_locale_collation && self.can_use_fast_ascii_insensitive();
+        #[cfg(feature = "i18n-collator")]
+        {
+            self.precomputed.folded_keys_per_line = self
+                .selectors
+                .iter()
+                .filter(|selector| use_locale_collation && selector.settings.is_folded_text())
+                .count();
+        }
         self.precomputed.whole_line_numeric = self.can_use_whole_line_numeric();
     }
 
@@ -519,6 +530,13 @@ struct KeySettings {
     dictionary_order: bool,
     ignore_non_printing: bool,
     reverse: bool,
+}
+
+#[cfg(feature = "i18n-collator")]
+impl KeySettings {
+    fn is_folded_text(&self) -> bool {
+        self.mode == SortMode::Default && self.ignore_case
+    }
 }
 
 impl From<&GlobalSettings> for KeySettings {
@@ -710,10 +728,7 @@ impl<'a> Line<'a> {
     ) -> Self {
         #[cfg(feature = "i18n-collator")]
         if settings.precomputed.fast_locale_collation {
-            compute_sort_key_utf8(line, &mut line_data.collation_key_buffer);
-            line_data
-                .collation_key_ends
-                .push(line_data.collation_key_buffer.len());
+            line_data.push_collation_key(line);
             return Self { line, index };
         }
 
@@ -2831,7 +2846,24 @@ fn compare_lines_with_collator(a: &Line<'_>, b: &Line<'_>, settings: &GlobalSett
     if settings.reverse { cmp.reverse() } else { cmp }
 }
 
+// Keep this dispatch out of the merge heap's inline locale comparison.
+#[inline(never)]
 fn compare_by<'a>(
+    a: &Line<'a>,
+    b: &Line<'a>,
+    global_settings: &GlobalSettings,
+    a_line_data: &LineData<'a>,
+    b_line_data: &LineData<'a>,
+) -> Ordering {
+    // Keep comparisons for the other sort modes free of folded-key bookkeeping.
+    #[cfg(feature = "i18n-collator")]
+    if global_settings.precomputed.folded_keys_per_line != 0 {
+        return compare_lines::<true>(a, b, global_settings, a_line_data, b_line_data);
+    }
+    compare_lines::<false>(a, b, global_settings, a_line_data, b_line_data)
+}
+
+fn compare_lines<'a, const FOLDED_KEYS: bool>(
     a: &Line<'a>,
     b: &Line<'a>,
     global_settings: &GlobalSettings,
@@ -2877,6 +2909,8 @@ fn compare_by<'a>(
     }
 
     let mut selection_index = 0;
+    #[cfg(feature = "i18n-collator")]
+    let mut folded_key_index = 0;
     let mut num_info_index = 0;
     let mut parsed_float_index = 0;
 
@@ -2967,6 +3001,23 @@ fn compare_by<'a>(
             }
             SortMode::Month => month_compare(a_str, b_str),
             SortMode::Version => version_cmp(a_str, b_str),
+            #[cfg(feature = "i18n-collator")]
+            SortMode::Default if FOLDED_KEYS && settings.ignore_case => {
+                let stride = global_settings.precomputed.folded_keys_per_line;
+                let a_key = a_line_data.collation_key(a.index * stride + folded_key_index);
+                let b_key = b_line_data.collation_key(b.index * stride + folded_key_index);
+                folded_key_index += 1;
+                // ICU can assign identical weights to distinct bytes, such as control characters.
+                a_key.cmp(b_key).then_with(|| {
+                    custom_str_cmp(
+                        a_str,
+                        b_str,
+                        settings.ignore_non_printing,
+                        settings.dictionary_order,
+                        true,
+                    )
+                })
+            }
             SortMode::Default => {
                 // Use locale-aware comparison if feature is enabled and no custom flags are set
                 #[cfg(feature = "i18n-collator")]
