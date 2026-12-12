@@ -1,4 +1,4 @@
-# spell-checker:ignore (features) extendedbigdecimal tzdb zoneinfo logind libcrypto xxhash
+# spell-checker:ignore (features) extendedbigdecimal tzdb zoneinfo logind libcrypto xxhash datetime
 
 [package]
 name = "uucore"
@@ -33,6 +33,7 @@ jiff = { workspace = true, optional = true, features = [
 ] }
 libc = { workspace = true, optional = true }
 os_display = { workspace = true }
+parse_datetime = { workspace = true, optional = true }
 rustc-hash = { workspace = true }
 # Not optional: os_display already pulls unicode-width into every uucore build,
 # so making it a direct dependency here is free and keeps char_width available
@@ -255,6 +256,7 @@ version-cmp = []
 wide = []
 zeroed-alloc = ["dep:zerocopy"]
 time = ["jiff"]
+parse-datetime = ["dep:parse_datetime", "time"]
 uptime = [
   "jiff",
   "libc",

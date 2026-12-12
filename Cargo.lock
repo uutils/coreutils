@@ -4409,6 +4409,7 @@ dependencies = [
  "num-traits",
  "openssl",
  "os_display",
+ "parse_datetime",
  "procfs",
  "rustc-hash",
  "rustix",
