@@ -95,7 +95,7 @@ fn main() -> ExitCode {
         // todo: Remove support of "*box" from binary
         uucore::set_utility_is_second_arg();
         args.next()
-    } else if cfg!(all(target_os = "linux", target_env = "gnu"))
+    } else if cfg!(target_os = "linux")
         && let Some(util) = utility_from_real(&utils)
     {
         Some(OsString::from(util))
