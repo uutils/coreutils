@@ -2079,14 +2079,22 @@ fn test_cp_parents_multiple_files() {
     );
 }
 
-#[test]
-fn test_cp_parents_dest_not_directory() {
-    new_ucmd!()
-        .arg("--parents")
-        .arg(TEST_COPY_FROM_FOLDER_FILE)
-        .arg(TEST_HELLO_WORLD_DEST)
-        .fails()
-        .stderr_contains("with --parents, the destination must be a directory");
+#[rstest]
+#[case::file(&["a/b/f", "dest"])]
+#[case::dir(&["-r", "a", "dest"])]
+#[case::nested_dir(&["-r", "a/b", "dest"])]
+#[case::dir_onto_file(&["-r", "a", "file"])]
+fn test_cp_parents_dest_not_directory(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("a/b");
+    at.touch("a/b/f");
+    at.touch("file");
+    ucmd.arg("--parents")
+        .args(args)
+        .fails_with_code(1)
+        .stderr_only("cp: with --parents, the destination must be a directory\n");
+    assert!(!at.dir_exists("dest"));
+    assert!(at.file_exists("file"));
 }
 
 #[uutests::wasi_ignore(NoPermissionBits)]
