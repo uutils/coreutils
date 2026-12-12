@@ -2257,6 +2257,76 @@ fn test_follow_descriptor_vs_rename1() {
 
 #[uutests::wasi_ignore(TailFollowDisabled)]
 #[test]
+#[cfg(unix)]
+fn test_follow_descriptor_moved_while_other_file_changes() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "initial\n");
+    at.write("other", "");
+    at.mkdir("moved");
+
+    // A long sleep interval ensures the moved descriptor is read when events
+    // arrive for another file, without waiting for an idle timeout.
+    let mut p = ucmd
+        .args(&["-q", "-f", "--sleep-interval=30", "f", "other"])
+        .run_no_wait();
+    p.make_assertion_with_delay(DEFAULT_SLEEP_INTERVAL_MILLIS)
+        .with_current_output()
+        .stdout_only("initial\n");
+
+    at.rename("f", "moved/f");
+    p.make_assertion_with_delay(DEFAULT_SLEEP_INTERVAL_MILLIS)
+        .with_current_output()
+        .no_output();
+
+    at.append("moved/f", "followed-after-move\n");
+    at.append("other", "other\n");
+    p.make_assertion_with_delay(DEFAULT_SLEEP_INTERVAL_MILLIS)
+        .with_current_output()
+        .stdout_contains("followed-after-move\n")
+        .no_stderr();
+    p.kill().make_assertion().with_all_output().no_stderr();
+}
+
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
+#[cfg(unix)]
+fn test_follow_descriptor_retry_after_remove() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "initial\n");
+    let mut writer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(at.plus("f"))
+        .unwrap();
+
+    let mut p = ucmd.args(&["-f", "--retry", "-s.1", "f"]).run_no_wait();
+    p.make_assertion_with_delay(DEFAULT_SLEEP_INTERVAL_MILLIS)
+        .is_alive()
+        .with_current_output()
+        .stdout_is("initial\n")
+        .stderr_is("tail: warning: --retry only effective for the initial open\n");
+
+    at.remove("f");
+    p.make_assertion_with_delay(DEFAULT_SLEEP_INTERVAL_MILLIS)
+        .is_alive()
+        .with_current_output()
+        .no_output();
+
+    writeln!(writer, "after-remove").unwrap();
+    writer.flush().unwrap();
+    p.make_assertion_with_delay(DEFAULT_SLEEP_INTERVAL_MILLIS)
+        .is_alive()
+        .with_current_output()
+        .stdout_only("after-remove\n");
+
+    p.kill()
+        .make_assertion()
+        .with_all_output()
+        .stdout_is("initial\nafter-remove\n")
+        .stderr_is("tail: warning: --retry only effective for the initial open\n");
+}
+
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
 #[cfg(all(
     not(target_vendor = "apple"),
     not(target_os = "android"),
