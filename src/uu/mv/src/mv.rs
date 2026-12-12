@@ -122,6 +122,9 @@ pub struct Options {
 
     /// `--exchange` atomically exchange source and destination
     pub exchange: bool,
+
+    /// `--no-copy` fail instead of copying when renaming fails
+    pub no_copy: bool,
 }
 
 impl Default for Options {
@@ -139,6 +142,7 @@ impl Default for Options {
             debug: false,
             context: None,
             exchange: false,
+            no_copy: false,
         }
     }
 }
@@ -170,6 +174,7 @@ static OPT_DEBUG: &str = "debug";
 static OPT_CONTEXT: &str = "context";
 static OPT_SELINUX: &str = "selinux";
 static OPT_EXCHANGE: &str = "exchange";
+static OPT_NO_COPY: &str = "no-copy";
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
@@ -261,6 +266,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         debug: matches.get_flag(OPT_DEBUG),
         context,
         exchange,
+        no_copy: matches.get_flag(OPT_NO_COPY),
     };
 
     mv(&files[..], &opts)
@@ -380,6 +386,12 @@ pub fn uu_app() -> Command {
             Arg::new(OPT_EXCHANGE)
                 .long(OPT_EXCHANGE)
                 .help(translate!("mv-help-exchange"))
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new(OPT_NO_COPY)
+                .long(OPT_NO_COPY)
+                .help(translate!("mv-help-no-copy"))
                 .action(ArgAction::SetTrue),
         )
 }
@@ -936,7 +948,15 @@ fn rename(
         backup_path = backup_control::get_backup_path(opts.backup, to, &opts.suffix);
         if let Some(ref backup_path) = backup_path {
             // For backup renames, we don't need to track hardlinks as we're just moving the existing file
-            rename_with_fallback(to, backup_path, display_manager, false, None, None)?;
+            rename_with_fallback(
+                to,
+                backup_path,
+                display_manager,
+                false,
+                opts.no_copy,
+                None,
+                None,
+            )?;
         }
     }
 
@@ -976,13 +996,22 @@ fn rename(
             to,
             display_manager,
             opts.verbose,
+            opts.no_copy,
             hardlink_tracker,
             hardlink_scanner,
         )?;
     }
     #[cfg(not(unix))]
     {
-        rename_with_fallback(from, to, display_manager, opts.verbose, None, None)?;
+        rename_with_fallback(
+            from,
+            to,
+            display_manager,
+            opts.verbose,
+            opts.no_copy,
+            None,
+            None,
+        )?;
     }
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
@@ -1047,6 +1076,7 @@ fn rename_with_fallback(
     to: &Path,
     display_manager: Option<&MultiProgress>,
     verbose: bool,
+    no_copy: bool,
     #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
@@ -1061,7 +1091,7 @@ fn rename_with_fallback(
             || (err.kind() == io::ErrorKind::PermissionDenied
                 && from.is_file()
                 && can_delete_file(from));
-        if !should_fallback {
+        if !should_fallback || no_copy {
             return Err(err);
         }
         // Get metadata without following symlinks

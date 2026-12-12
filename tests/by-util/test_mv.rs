@@ -3052,6 +3052,36 @@ fn test_special_file_different_filesystem() {
     std::fs::remove_dir_all("/dev/shm/tmp").unwrap();
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_mv_no_copy() {
+    use tempfile::TempDir;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a", "a");
+    scene
+        .ucmd()
+        .args(&["--no-copy", "a", "b"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("b"), "a");
+
+    let other_fs_tempdir =
+        TempDir::new_in("/dev/shm/").expect("Unable to create temp directory in /dev/shm");
+    let target = other_fs_tempdir.path().join("b");
+    scene
+        .ucmd()
+        .arg("--no-copy")
+        .arg("b")
+        .arg(&target)
+        .fails_with_code(1)
+        .stderr_contains(format!("mv: cannot move 'b' to '{}': ", target.display()));
+    assert!(at.file_exists("b"));
+    assert!(!target.exists());
+}
+
 /// Test cross-device move with permission denied error
 /// Test partial failure handling where
 /// a cross-device move fails due to permission errors when removing the target file
