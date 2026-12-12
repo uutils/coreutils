@@ -153,6 +153,26 @@ fn test_nonexisting_file() {
         .stderr_contains(format!("cksum: {file_name}: No such file or directory"));
 }
 
+#[cfg(unix)]
+#[test]
+fn test_unreadable_directory_reports_open_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("private");
+    at.set_mode("private", 0o300);
+    // Privileged processes can still open the directory.
+    if std::fs::File::open(at.plus("private")).is_ok() {
+        return;
+    }
+
+    at.touch("empty");
+    let result = ucmd.args(&["private", "empty"]).run();
+    at.set_mode("private", 0o700);
+    result
+        .code_is(1)
+        .stdout_is("4294967295 0 empty\n")
+        .stderr_is("cksum: private: Permission denied\n");
+}
+
 #[test]
 fn test_nonexisting_file_out() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -2121,14 +2141,10 @@ fn test_check_directory_error() {
         "f",
         "BLAKE2b (d) = 786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce\n"
     );
-    #[cfg(not(windows))]
-    let err_msg = "cksum: d: Is a directory\n";
-    #[cfg(windows)]
-    let err_msg = "cksum: d: Permission denied\n";
     ucmd.arg("--check")
         .arg("f")
         .fails()
-        .stderr_contains(err_msg);
+        .stderr_contains("cksum: d: Is a directory\n");
 }
 
 #[test]
@@ -2257,9 +2273,6 @@ fn test_check_comment_leading_space() {
         .stderr_contains("WARNING: 1 line is improperly formatted");
 }
 
-/// This test checks alignment with GNU's error handling.
-/// Windows has a different logic and is guarded by [`test_check_directory_error`].
-#[cfg(not(windows))]
 #[test]
 fn test_check_failed_to_read() {
     // check `cksum`'s behavior when encountering directories or non existing files
@@ -3185,18 +3198,13 @@ mod cksum_check_mode {
             .fixtures
             .write("CHECKSUMS2", &format!("SM3 (dir) = {INVALID_SUM}\n"));
 
-        #[cfg(not(windows))]
-        let err_msg = "cksum: dir: Is a directory\n";
-        #[cfg(windows)]
-        let err_msg = "cksum: dir: Permission denied\n";
-
         scene
             .ucmd()
             .arg("--check")
             .arg("--status")
             .arg("CHECKSUMS2")
             .fails_with_code(1)
-            .stderr_only(err_msg);
+            .stderr_only("cksum: dir: Is a directory\n");
     }
 
     #[test]
@@ -3690,19 +3698,61 @@ mod debug_flag {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_check_readable_file_when_stat_fails() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("data", "abc");
+    scene.fixtures.write(
+        "sums",
+        "d41d8cd98f00b204e9800998ecf8427e  data\n\
+         900150983cd24fb0d6963f7d28e17f72  data\n",
+    );
+
+    // The Ubuntu MinRustV CI jobs install strace before running this suite.
+    let Ok(out) = std::process::Command::new("strace")
+        .args(["-o", "/dev/null", "-e", "inject=%%stat:error=EOVERFLOW"])
+        .arg("-P")
+        .arg(scene.fixtures.plus("data"))
+        .arg(&scene.bin_path)
+        .args(["cksum", "-a", "md5", "--check", "sums"])
+        .current_dir(scene.fixtures.as_string())
+        .env("LC_ALL", "C")
+        .output()
+    else {
+        return; // strace is unavailable
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("ptrace") {
+        return; // tracing is restricted
+    }
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(out.stdout, b"data: FAILED\ndata: OK\n");
+    assert_eq!(
+        stderr,
+        "cksum: WARNING: 1 computed checksum did NOT match\n"
+    );
+}
+
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(all(target_os = "linux", not(target_env = "musl")))]
 fn test_check_file_with_io_error() {
-    // /proc/self/mem causes EIO when read without proper seeking
-    new_ucmd!()
-        .arg("-a")
-        .arg("md5")
-        .arg("--check")
-        .pipe_in("d8e8fca2dc0f896fd7cb4cb0031ba249  /proc/self/mem\n")
-        .fails()
-        .stderr_contains("Input/output error")
-        .stdout_contains("FAILED open or read");
+    // Reading /proc/self/mem at offset zero fails with EIO.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("empty");
+    ucmd.args(&["-a", "md5", "--check"])
+        .pipe_in(
+            "d41d8cd98f00b204e9800998ecf8427e  /proc/self/mem\n\
+             d41d8cd98f00b204e9800998ecf8427e  empty\n",
+        )
+        .fails_with_code(1)
+        .stdout_is("/proc/self/mem: FAILED open or read\nempty: OK\n")
+        .stderr_is(
+            "cksum: /proc/self/mem: Input/output error\n\
+             cksum: WARNING: 1 listed file could not be read\n",
+        );
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]

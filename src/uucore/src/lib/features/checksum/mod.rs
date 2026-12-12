@@ -6,6 +6,7 @@
 // spell-checker:ignore bitlen
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{self, Read};
 use std::num::IntErrorKind;
 
@@ -21,6 +22,40 @@ use crate::{show_error, translate, translate_text};
 
 pub mod compute;
 pub mod validate;
+
+fn open_data_file(filename: &OsStr) -> io::Result<File> {
+    let file = match File::open(filename) {
+        // Windows denies opening a directory before it can be read.
+        #[cfg(windows)]
+        Err(err)
+            if err.kind() == io::ErrorKind::PermissionDenied
+                && std::path::Path::new(filename).is_dir() =>
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                translate!("error-is-a-directory-text"),
+            ));
+        }
+        result => result?,
+    };
+    // Some filesystems on BSD and Solaris allow reading directory entries as
+    // bytes. WASI Preview 1 reports a bad descriptor on read. If we cannot
+    // establish that the input is a directory, try reading it normally.
+    #[cfg(any(
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "illumos",
+        target_os = "netbsd",
+        target_os = "solaris",
+        all(target_os = "wasi", target_env = "p1")
+    ))]
+    if file.metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(io::Error::from_raw_os_error(
+            rustix::io::Errno::ISDIR.raw_os_error(),
+        ));
+    }
+    Ok(file)
+}
 
 pub const ALGORITHM_OPTIONS_SYSV: &str = "sysv";
 pub const ALGORITHM_OPTIONS_BSD: &str = "bsd";

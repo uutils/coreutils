@@ -16,7 +16,7 @@ use os_display::Quotable;
 
 use crate::checksum::{
     AlgoKind, BlakeLength, ChecksumError, HashLength, ReadingMode, ShaLength, SizedAlgoKind,
-    Xxh3Length, digest_reader, parse_blake_length, unescape_filename,
+    Xxh3Length, digest_reader, open_data_file, parse_blake_length, unescape_filename,
 };
 use crate::error::{FromIo, UError, UResult, USimpleError, strip_errno};
 use crate::io::stdout_line;
@@ -140,8 +140,6 @@ enum LineCheckError {
     CantOpenFile,
     /// there is nothing at the given path
     FileNotFound,
-    /// the given path leads to a directory
-    FileIsDirectory,
 }
 
 impl From<Box<dyn UError>> for LineCheckError {
@@ -651,25 +649,10 @@ fn get_file_to_check(
                 translate!("error-file-not-found"),
             ))
         } else {
-            File::open(filename)
+            open_data_file(filename)
         };
         match open_result {
-            Ok(f) => {
-                if f.metadata()
-                    .map_err(|_| LineCheckError::CantOpenFile)?
-                    .is_dir()
-                {
-                    print_error(io::Error::new(
-                        io::ErrorKind::IsADirectory,
-                        "Is a directory",
-                    ));
-                    // also regarded as a failed open
-                    failed_open()?;
-                    Err(LineCheckError::FileIsDirectory)
-                } else {
-                    Ok(Box::new(f))
-                }
-            }
+            Ok(f) => Ok(Box::new(f)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 if !opts.ignore_missing {
                     // yes, we have both stderr and stdout here
@@ -984,8 +967,7 @@ fn process_checksum_file(
     opts: ChecksumValidateOptions,
 ) -> Result<(), FileCheckError> {
     use LineCheckError::{
-        CantOpenFile, DigestMismatch, FileIsDirectory, FileNotFound, ImproperlyFormatted, Skipped,
-        UError,
+        CantOpenFile, DigestMismatch, FileNotFound, ImproperlyFormatted, Skipped, UError,
     };
 
     let mut res = ChecksumResult::default();
@@ -1079,7 +1061,7 @@ fn process_checksum_file(
                     );
                 }
             }
-            Err(CantOpenFile | FileIsDirectory) => res.failed_open_file += 1,
+            Err(CantOpenFile) => res.failed_open_file += 1,
             Err(FileNotFound) if !opts.ignore_missing => res.failed_open_file += 1,
             _ => (),
         }
