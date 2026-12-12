@@ -1179,6 +1179,62 @@ fn test_directory_header_with_multiple_files_zero_output() {
         .no_stderr();
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(StdioHandlesOpaque)]
+#[rstest::rstest]
+#[case::first_bytes("-c1", "x")]
+#[case::first_lines("-n1", "x\n")]
+#[case::all_but_last_bytes("-c-1", "x\ny")]
+#[case::all_but_last_lines("-n-1", "x\n")]
+#[case::all_but_zero("-n-0", "x\ny\n")]
+fn test_directory_stdin_and_next_operand(#[case] mode: &str, #[case] next: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("next", "x\ny\n");
+    scene
+        .ucmd()
+        .args(&[mode, "-", "next"])
+        .set_stdin(std::fs::File::open(".").unwrap())
+        .fails_with_code(1)
+        .stderr_is("head: error reading 'standard input': Is a directory\n")
+        .stdout_is(format!("==> 'standard input' <==\n\n==> next <==\n{next}"));
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::bytes("-c1", "a")]
+#[case::lines("-n1", "abc\n")]
+#[case::zero("-c0", "")]
+fn test_first_count_without_stat(#[case] mode: &str, #[case] expected: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("data", "abc\ndef\n");
+    let Ok(out) = std::process::Command::new("strace")
+        .args([
+            "-o",
+            "/dev/null",
+            "-e",
+            "inject=%%stat:error=EOVERFLOW",
+            "-P",
+        ])
+        .arg(scene.fixtures.plus("data"))
+        .arg(&scene.bin_path)
+        .args(["head", "-v", mode, "data"])
+        .current_dir(scene.fixtures.as_string())
+        .env("LC_ALL", "C")
+        .output()
+    else {
+        return; // strace is unavailable
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("ptrace") {
+        return; // tracing is restricted
+    }
+
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.is_empty());
+    assert_eq!(out.stdout, format!("==> data <==\n{expected}").as_bytes());
+}
+
 /// GNU `head` prints the `==> name <==` header only after the file is
 /// successfully opened. A file that exists but cannot be opened (e.g. no read
 /// permission) must therefore produce only an error and no header.
