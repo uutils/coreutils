@@ -211,6 +211,12 @@ impl Passwd {
     /// updated by `getgrouplist`, `ngroups` needs to be increased in a
     /// loop until `getgrouplist` stops returning -1.
     pub fn belongs_to(&self) -> Vec<gid_t> {
+        self.belongs_to_with_gid(self.gid)
+    }
+
+    /// Like [`Passwd::belongs_to`], but with `gid` as the user's primary
+    /// group instead of the one from the password database.
+    pub fn belongs_to_with_gid(&self, gid: gid_t) -> Vec<gid_t> {
         let mut ngroups: c_int = 8;
         let mut ngroups_old: c_int;
         let mut groups = vec![0; ngroups.try_into().unwrap()];
@@ -219,7 +225,7 @@ impl Passwd {
             if unsafe {
                 getgrouplist(
                     self.raw_name.as_ptr(),
-                    self.gid,
+                    gid,
                     groups.as_mut_ptr(),
                     &raw mut ngroups,
                 )
@@ -406,6 +412,27 @@ mod test {
         // GNU preserves nonconsecutive supplementary group duplicates.
         assert_eq!(sort_groups(vec![1, 2, 1, 2], 3), vec![3, 1, 2, 1, 2]);
         assert_eq!(sort_groups(vec![], 42), vec![42]);
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_os = "redox")))]
+    fn test_belongs_to_with_gid() {
+        use super::{Locate, Passwd};
+
+        let Ok(passwd) = Passwd::locate(0) else {
+            return;
+        };
+        let groups = passwd.belongs_to();
+        // The user is not listed in this group, so it only shows up as the seed.
+        let gid = groups.iter().max().unwrap_or(&0) + 1;
+        let seeded = passwd.belongs_to_with_gid(gid);
+        assert!(seeded.contains(&gid));
+        assert!(seeded.iter().all(|g| *g == gid || groups.contains(g)));
+        assert!(
+            groups
+                .iter()
+                .all(|g| *g == passwd.gid || seeded.contains(g))
+        );
     }
 
     #[test]
