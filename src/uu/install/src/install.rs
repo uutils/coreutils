@@ -341,7 +341,8 @@ pub fn uu_app() -> Command {
                 .help(translate!("install-help-context"))
                 .value_name("CONTEXT")
                 .value_parser(clap::value_parser!(String))
-                .num_args(0..=1),
+                .num_args(0..=1)
+                .require_equals(true),
         )
         .arg(
             Arg::new(ARG_FILES)
@@ -464,11 +465,14 @@ fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Beh
     let selinux_enabled = false;
 
     let mut context = matches.get_one::<String>(OPT_CONTEXT).cloned();
+    // A bare `--context`, like `-Z`, requests the default context.
+    let bare_context = matches.contains_id(OPT_CONTEXT) && context.is_none();
     if context.is_some() && !selinux_enabled {
         show_warning!("{}", translate!("install-warning-context-ignored"));
         context = None;
     }
-    let default_context = matches.get_flag(OPT_DEFAULT_CONTEXT) && selinux_enabled;
+    let default_context =
+        (matches.get_flag(OPT_DEFAULT_CONTEXT) || bare_context) && selinux_enabled;
     let privileged = !matches.get_flag(OPT_UNPRIVILEGED);
 
     Ok(Behavior {
