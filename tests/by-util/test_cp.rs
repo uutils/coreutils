@@ -964,9 +964,11 @@ fn test_cp_debug_skipped(#[case] args: &[&str], #[case] skipped: &str, #[case] c
     at.mkdir("dir");
     at.write("dir/src", "dest\n");
 
+    // Only -i reads the answer; the others may exit before it is written.
     ucmd.arg("--debug")
         .args(args)
         .pipe_in("n\n")
+        .ignore_stdin_write_error()
         .run()
         .code_is(code)
         .stdout_is(format!("skipped '{skipped}'\n"));
