@@ -52,7 +52,7 @@ jobs:
         job:
           # note: `cargo-udeps` panics when processing stdbuf/libstdbuf ("uu_stdbuf_libstdbuf"); either b/c of the 'cpp' crate or 'libstdbuf' itself
           #   ... b/c of the panic, a more limited feature set is tested (though only excluding `stdbuf`)
-          - { os: ubuntu-latest  , features: "feat_Tier1,feat_require_unix,feat_require_unix_utmpx" }
+          - { os: incredibuild-ubuntu-latest  , features: "feat_Tier1,feat_require_unix,feat_require_unix_utmpx" }
           - { os: macos-latest   , features: "feat_Tier1,feat_require_unix,feat_require_unix_utmpx" }
           - { os: windows-latest , features: feat_os_windows }
     steps:
@@ -100,7 +100,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest  , features: feat_os_unix }
 # for now, don't build it on mac & windows because the doc is only published from linux
 # + it needs a bunch of duplication for build
 # and I don't want to add a doc step in the regular build to avoid long builds
@@ -113,6 +113,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -156,14 +158,16 @@ jobs:
           src/uu/*/*.md
 
   min_version:
-    name: MinRustV # Minimum supported rust version (aka, MinSRV or MSRV)
+    # Minimum supported rust version (aka, MinSRV or MSRV)
+    # `label` keeps the name required by branch protection on renamed runners
+    name: MinRustV (${{ matrix.job.label || matrix.job.os }}, ${{ matrix.job.features }})
     runs-on: ${{ matrix.job.os }}
     strategy:
       matrix:
         job:
-          - { os: ubuntu-latest , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest , label: ubuntu-latest , features: feat_os_unix }
           # rustix defaults to raw Linux syscalls; make sure the libc backend works too
-          - { os: ubuntu-latest , features: "feat_os_unix,rustix/use-libc" }
+          - { os: incredibuild-ubuntu-latest , label: ubuntu-latest , features: "feat_os_unix,rustix/use-libc" }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -178,6 +182,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -217,8 +223,9 @@ jobs:
         sudo apt-get -y update ; sudo apt-get -y install attr fakeroot strace
         # Some tests are silently skipped if unshare failed
         # userns is enabled only on few jobs for security
-        sudo sysctl -w kernel.unprivileged_userns_clone=1
-        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        # These knobs only exist on Debian/Ubuntu kernels, which restrict userns by default
+        sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
     - name: Info
       shell: bash
       run: |
@@ -262,7 +269,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest , features: feat_os_unix }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -279,7 +286,7 @@ jobs:
   build_rust_stable:
     # Keep the name independent of `features`: these checks are required by
     # branch protection, so a renamed job would block every PR.
-    name: Build/stable (${{ matrix.job.os }}, ${{ matrix.job.name }})
+    name: Build/stable (${{ matrix.job.label || matrix.job.os }}, ${{ matrix.job.name }})
     needs: [ min_version, deps ]
     runs-on: ${{ matrix.job.os }}
     timeout-minutes: 90
@@ -287,7 +294,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , name: feat_os_unix    , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest  , label: ubuntu-latest  , name: feat_os_unix    , features: feat_os_unix }
           # Don't fail to build if SELinux specific utils are included by some reason.
           # But we are not interested in existence of stubs
           - { os: macos-latest   , name: feat_os_unix    , features: "feat_os_unix,chcon,runcon" }
@@ -303,6 +310,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -334,7 +343,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest  , features: feat_os_unix }
           # expensive runner - { os: macos-latest   , features: feat_os_unix }
           - { os: windows-latest , features: feat_os_windows }
     steps:
@@ -348,6 +357,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -435,6 +446,8 @@ jobs:
         key: "${{ matrix.job.os }}_${{ matrix.job.target }}"
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -561,7 +574,7 @@ jobs:
           ;;
         esac
         case '${{ matrix.job.os }}' in
-          ubuntu-*)
+          ubuntu-*|incredibuild-ubuntu-*)
             # selinux and systemd headers needed to build tests
             sudo rm -vf /etc/apt/sources.list.d/*.list
             sudo apt-get -y update
@@ -739,7 +752,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , features: unix }
+          - { os: incredibuild-ubuntu-latest  , features: unix }
           # FIXME: Re-enable macos code coverage
           # - { os: macos-latest   , features: macos }
           # FIXME: Re-enable Code Coverage on windows, which currently fails due to "profiler_builtins". See #6686.
@@ -754,6 +767,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -795,7 +810,7 @@ jobs:
       run: |
         ## Install/setup prerequisites
         case '${{ matrix.job.os }}' in
-          ubuntu-latest)
+          ubuntu-latest|incredibuild-ubuntu-latest)
             # selinux and systemd headers needed to build tests
             # acl: setfacl for coverage profile-trace dir default ACL (umask 0777 tests)
             sudo rm -vf /etc/apt/sources.list.d/*.list
@@ -866,7 +881,7 @@ jobs:
         job:
           # Linux: exercises OPENSSL_NO_VENDOR=1 (dynamic against system libcrypto). ubuntu-latest ships libssl-dev
           # binaries with OPENSSL_NO_VENDOR=0 are tested and published at build job
-          - { os: ubuntu-latest, features: "md5sum,sha1sum,sha224sum,sha256sum,sha384sum,sha512sum,cksum,openssl" }
+          - { os: incredibuild-ubuntu-latest, features: "md5sum,sha1sum,sha224sum,sha256sum,sha384sum,sha512sum,cksum,openssl" }
           # macOS: vendored only — system libcrypto needs OPENSSL_DIR
           # pointing at Homebrew, which isn't worth wiring up for a smoke test.
           # MinGW(UCRT): done at make.yml as actual consumer is MSYS2 only
@@ -880,6 +895,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -899,7 +916,7 @@ jobs:
   test_no_diagnostics:
     name: Build/No-diagnostics
     needs: [ min_version, deps ]
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     timeout-minutes: 60
     steps:
     - uses: actions/checkout@v7
@@ -911,6 +928,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -974,7 +993,7 @@ jobs:
 
   test_safe_traversal:
     name: Safe Traversal Security Check
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     needs: [ min_version, deps ]
 
     steps:
@@ -994,7 +1013,7 @@ jobs:
 
   test_open_once:
     name: Redundant Open Check
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     needs: [ min_version, deps ]
 
     steps:
@@ -1014,7 +1033,7 @@ jobs:
 
   test_toctou:
     name: TOCTOU Security Check
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     needs: [ min_version, deps ]
 
     steps:
