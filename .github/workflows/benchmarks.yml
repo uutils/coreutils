@@ -69,8 +69,9 @@ jobs:
     needs: detects-benchmarks
     if: needs.detects-benchmarks.outputs.package != '[]'
     name: Run ${{ matrix.type }} benchmarks for ${{ matrix.package }} (CodSpeed)
-    # valgrind needs personality(), which the Incredibuild containers forbid
-    runs-on: ubuntu-latest
+    # Simulation runs valgrind, which needs personality(): the Incredibuild
+    # containers forbid it
+    runs-on: ${{ matrix.type == 'memory' && 'incredibuild-ubuntu-latest' || 'ubuntu-latest' }}
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: 0
