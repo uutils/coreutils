@@ -170,27 +170,7 @@ impl OwnedFileDescriptorOrHandle {
     /// create by opening a file
     pub fn open_file(options: &OpenOptions, path: &Path) -> io::Result<Self> {
         let f = options.open(path)?;
-        Self::from(f)
-    }
-
-    /// conversion from borrowed native type
-    ///
-    /// e.g. `std::io::stdout()`, `std::fs::File`, ...
-    #[cfg(windows)]
-    pub fn from<T: AsHandle>(t: T) -> io::Result<Self> {
-        Ok(Self {
-            fx: t.as_handle().try_clone_to_owned()?,
-        })
-    }
-
-    /// conversion from borrowed native type
-    ///
-    /// e.g. `std::io::stdout()`, `std::fs::File`, ...
-    #[cfg(not(windows))]
-    pub fn from<T: AsFd>(t: T) -> io::Result<Self> {
-        Ok(Self {
-            fx: t.as_fd().try_clone_to_owned()?,
-        })
+        Self::try_from(f)
     }
 
     /// instantiates a corresponding `File`
@@ -229,6 +209,48 @@ impl From<OwnedFileDescriptorOrHandle> for Stdio {
         value.into_stdio()
     }
 }
+
+#[cfg(windows)]
+macro_rules! impl_try_from_as_handle {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl TryFrom<$ty> for OwnedFileDescriptorOrHandle {
+                type Error = io::Error;
+
+                #[inline]
+                fn try_from(t: $ty) -> Result<Self, Self::Error> {
+                    Ok(Self {
+                        fx: t.as_handle().try_clone_to_owned()?,
+                    })
+                }
+            }
+        )*
+    };
+}
+
+#[cfg(windows)]
+impl_try_from_as_handle!(File, io::Stdout);
+
+#[cfg(not(windows))]
+macro_rules! impl_try_from_as_fd {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl TryFrom<$ty> for OwnedFileDescriptorOrHandle {
+                type Error = io::Error;
+
+                #[inline]
+                fn try_from(value: $ty) -> Result<Self, Self::Error> {
+                    Ok(Self {
+                        fx: value.as_fd().try_clone_to_owned()?,
+                    })
+                }
+            }
+        )*
+    };
+}
+
+#[cfg(not(windows))]
+impl_try_from_as_fd!(File, io::Stdout);
 
 /// Read and discard up to `n` bytes from `reader`, using a `buf_size` buffer.
 ///
