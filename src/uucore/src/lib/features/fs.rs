@@ -890,7 +890,7 @@ pub fn are_hardlinks_or_one_way_symlink_to_same_file(source: &Path, target: &Pat
 #[cfg(any(unix, target_os = "wasi"))]
 pub fn path_ends_with_terminator(path: &Path) -> bool {
     #[cfg(unix)]
-    use std::os::unix::prelude::OsStrExt;
+    use std::os::unix::ffi::OsStrExt;
     #[cfg(all(target_os = "wasi", target_env = "p1"))]
     use std::os::wasi::ffi::OsStrExt;
 
@@ -910,7 +910,8 @@ pub fn path_ends_with_terminator(path: &Path) -> bool {
 
 #[cfg(windows)]
 pub fn path_ends_with_terminator(path: &Path) -> bool {
-    use std::os::windows::prelude::OsStrExt;
+    use std::os::windows::ffi::OsStrExt;
+
     path.as_os_str()
         .encode_wide()
         .last()

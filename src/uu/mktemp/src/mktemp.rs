@@ -18,9 +18,6 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
-#[cfg(unix)]
-use std::os::unix::prelude::PermissionsExt;
-
 use rand::{
     RngExt as _, SeedableRng as _,
     rngs::{self, SmallRng},
@@ -516,6 +513,9 @@ fn dry_exec(tmpdir: &Path, prefix: &OsStr, rand: usize, suffix: &OsStr) -> PathB
 /// If the temporary directory could not be written to disk or if the
 /// given directory `dir` does not exist.
 fn make_temp_dir(dir: &Path, prefix: &OsStr, rand: usize, suffix: &OsStr) -> UResult<PathBuf> {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
     let mut builder = Builder::new();
     builder.prefix(prefix).rand_bytes(rand).suffix(suffix);
 
