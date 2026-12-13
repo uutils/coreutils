@@ -1790,6 +1790,69 @@ fn test_du_one_file_system_counts_skipped_directory_as_operand() {
         .stdout_only("1\tlocal\n2\tlocal/mounted\n3\ttotal\n");
 }
 
+#[test]
+#[cfg(target_os = "linux")]
+fn test_du_one_file_system_skips_bind_mounted_file() {
+    use std::process::Command;
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("tree");
+    at.mkdir("ramfs");
+    at.write("tree/here", "kept");
+    at.touch("tree/target");
+
+    // Mount a tmpfs, then bind one of its files over tree/target.
+    let script = "{ mount -t tmpfs none ramfs && echo away > ramfs/file \
+                    && mount --bind ramfs/file tree/target; } || exit 99
+                  exec \"$1\" du -x --inodes tree";
+    let output = Command::new("unshare")
+        .args(["-rm", "sh", "-c", script, "sh"])
+        .arg(&ts.bin_path)
+        .current_dir(at.as_string())
+        .output()
+        .unwrap();
+    if output.status.code() == Some(99) {
+        println!("TEST SKIPPED: could not bind mount a file");
+        return;
+    }
+    // The directory and "here" are counted, the mounted file is not.
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\ttree\n");
+    assert!(output.status.success());
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_du_one_file_system_skips_file_on_other_device() {
+    use std::os::unix::fs::MetadataExt;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("tree");
+    at.write("tree/here", "kept");
+    let other = unwrap_or_return!(tempfile::tempdir_in("/dev/shm"));
+    let tree_dev = at.plus("tree").metadata().unwrap().dev();
+    // Some overlay filesystems give files another device than their directory.
+    if tree_dev == other.path().metadata().unwrap().dev()
+        || tree_dev != at.plus("tree/here").metadata().unwrap().dev()
+    {
+        return; // The test needs two filesystems.
+    }
+    let away = other.path().join("away");
+    std::fs::write(&away, "skipped").unwrap();
+    at.symlink_file(&away, "tree/elsewhere");
+
+    // The directory and "here" are counted, the file reached through -L is not.
+    ts.ucmd()
+        .args(&["-Lx", "--inodes", "tree"])
+        .succeeds()
+        .stdout_only("2\ttree\n");
+}
+
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
