@@ -8,7 +8,9 @@
 #[cfg(unix)]
 use rstest::rstest;
 #[cfg(unix)]
-use uutests::{at_and_ucmd, new_ucmd};
+use uutests::util::TestScenario;
+#[cfg(unix)]
+use uutests::{at_and_ucmd, new_ucmd, util_name};
 
 #[test]
 #[cfg(unix)]
@@ -29,15 +31,21 @@ fn test_get_current_niceness() {
 #[cfg(unix)]
 #[cfg(not(target_os = "android"))]
 fn test_nice_adj_negative() {
-    // This assumes the test suite is run as a normal (non-root) user, and as
-    // such attempting to set a negative niceness value will be rejected by
-    // the OS.  If it gets denied, then we know a negative value was parsed
-    // correctly.
-
-    new_ucmd!()
-        .args(&["--adj", "-20", "true"])
-        .succeeds()
-        .stderr_is("nice: warning: setpriority: Permission denied\n");
+    // A normal user is refused a negative niceness, which shows the value was
+    // parsed; root or CAP_SYS_NICE really lowers it. The inner nice prints it.
+    let ts = TestScenario::new(util_name!());
+    let result = ts
+        .ucmd()
+        .args(&["--adj", "-20"])
+        .arg(&ts.bin_path)
+        .arg("nice")
+        .succeeds();
+    if result.stderr_str().is_empty() {
+        let niceness: i32 = result.stdout_str().trim().parse().unwrap();
+        assert!(niceness < 0, "niceness {niceness} was not lowered");
+    } else {
+        result.stderr_is("nice: warning: setpriority: Permission denied\n");
+    }
 }
 
 #[test]
