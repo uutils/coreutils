@@ -3934,8 +3934,6 @@ fn test_copy_symlink_force() {
 #[cfg(unix)]
 #[cfg(not(target_os = "openbsd"))]
 fn test_no_preserve_mode() {
-    use std::os::unix::prelude::MetadataExt;
-
     const PERMS_ALL: u32 = if cfg!(target_os = "freebsd") {
         // Only the superuser can set the sticky bit on a file.
         0o6777
@@ -3965,8 +3963,6 @@ fn test_no_preserve_mode() {
 #[cfg(unix)]
 #[cfg(not(target_os = "openbsd"))]
 fn test_preserve_mode() {
-    use std::os::unix::prelude::MetadataExt;
-
     const PERMS_ALL: u32 = if cfg!(target_os = "freebsd") {
         // Only the superuser can set the sticky bit on a file.
         0o6777
@@ -6062,7 +6058,6 @@ fn test_cp_default_virtual_file() {
     // This file has existed at least since 2008, so we assume that it is present on "all" Linux kernels.
     // https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-profiling
 
-    use std::os::unix::prelude::MetadataExt;
     let ts = TestScenario::new(util_name!());
 
     // in case the kernel was not built with profiling support, e.g. WSL
@@ -8699,8 +8694,6 @@ fn test_cp_current_directory_verbose() {
 #[test]
 #[cfg(all(not(windows), not(target_os = "freebsd"), not(target_os = "openbsd")))]
 fn test_cp_current_directory_preserve_attributes() {
-    use std::os::unix::prelude::MetadataExt;
-
     let (at, mut ucmd) = at_and_ucmd!();
 
     // Create source directory with files

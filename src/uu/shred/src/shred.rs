@@ -13,8 +13,6 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-#[cfg(unix)]
-use std::os::unix::prelude::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
@@ -644,6 +642,9 @@ fn wipe_file(
     wipe_options: &WipeOptions,
     random_source: Option<&RefCell<File>>,
 ) -> UResult<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
     let WipeOptions {
         n_passes,
         remove_method,

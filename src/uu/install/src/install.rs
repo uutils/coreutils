@@ -20,7 +20,6 @@ use std::fs::{self, metadata};
 use std::fs::{File, OpenOptions};
 use std::io::{Write, stdout};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::os::unix::prelude::OsStrExt;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process;
 use uucore::backup_control::{self, BackupMode, backup_would_destroy_source};
@@ -603,6 +602,8 @@ fn is_valid_target(path: &Path) -> bool {
 /// Returns true, if one of the conditions above is met; else false.
 ///
 fn is_potential_directory_path(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
     let separator = MAIN_SEPARATOR as u8;
     path.as_os_str().as_bytes().last() == Some(&separator) || path.is_dir()
 }
@@ -613,6 +614,8 @@ fn is_potential_directory_path(path: &Path) -> bool {
 ///
 #[allow(clippy::cognitive_complexity)]
 fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
+    use std::os::unix::ffi::OsStrExt;
+
     // first check that paths contains at least one element
     if paths.is_empty() {
         return Err(UUsageError::new(
