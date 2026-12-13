@@ -55,7 +55,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     if input == "-" {
         #[cfg(not(windows))]
-        let stdin = BufReader::new(uucore::io::RawReader(rustix::stdio::stdin()));
+        let stdin = BufReader::new(uucore::stdio::stdin_raw());
         #[cfg(windows)]
         let stdin = io::stdin().lock();
         process_input(stdin, &mut g)?;

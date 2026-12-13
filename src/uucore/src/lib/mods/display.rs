@@ -110,8 +110,8 @@ pub trait OsWrite: io::Write {
 impl OsWrite for File {}
 impl OsWrite for Stdout {}
 impl OsWrite for StdoutLock<'_> {}
-#[cfg(all(feature = "rustix", not(windows)))]
-impl<T: std::os::fd::AsFd> OsWrite for crate::io::RawWriter<T> {}
+#[cfg(all(feature = "stdio", not(windows)))]
+impl OsWrite for crate::stdio::StdoutRaw {}
 // A future smarter Windows implementation can first flush the BufWriter before
 // doing a raw write.
 impl<W: OsWrite> OsWrite for BufWriter<W> {}

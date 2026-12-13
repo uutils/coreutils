@@ -10,6 +10,8 @@ use std::fs::File;
 use std::io;
 #[cfg(unix)]
 use std::io::{Seek, SeekFrom};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::fd;
 
 use uucore::{error::strip_errno, quoting_style::locale_aware_shell_escape, show_error, translate};
 
@@ -27,7 +29,7 @@ pub enum InputSource<'a> {
 enum CurrentReader {
     File(File),
     #[cfg(not(windows))]
-    Stdin(uucore::io::RawReader<rustix::fd::BorrowedFd<'static>>),
+    Stdin(uucore::stdio::StdinRaw),
     #[cfg(windows)]
     Stdin(io::Stdin),
 }
@@ -42,11 +44,11 @@ impl io::Read for CurrentReader {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-impl rustix::fd::AsFd for CurrentReader {
-    fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
+impl fd::AsFd for CurrentReader {
+    fn as_fd(&self) -> fd::BorrowedFd<'_> {
         match self {
             Self::File(f) => f.as_fd(),
-            Self::Stdin(s) => s.0,
+            Self::Stdin(s) => s.as_fd(),
         }
     }
 }
@@ -92,7 +94,7 @@ impl MultifileReader<'_> {
                     // limit.
                     #[cfg(not(windows))]
                     {
-                        let stdin = uucore::io::RawReader(rustix::stdio::stdin());
+                        let stdin = uucore::stdio::stdin_raw();
                         self.curr_file = Some(CurrentReader::Stdin(stdin));
                     }
 

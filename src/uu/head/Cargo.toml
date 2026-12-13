@@ -27,6 +27,7 @@ uucore = { workspace = true, features = [
   "lines",
   "fs",
   "quoting-style",
+  "stdio",
 ] }
 
 [features]

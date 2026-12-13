@@ -26,6 +26,7 @@ uucore = { workspace = true, features = [
   "pipes",
   "quoting-style",
   "signals",
+  "stdio",
 ] }
 
 [dev-dependencies]

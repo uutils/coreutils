@@ -20,6 +20,7 @@ fluent = { workspace = true }
 uucore = { workspace = true, features = [
   "checksum",
   "encoding",
+  "stdio",
   "sum",
   "hardware",
 ] }

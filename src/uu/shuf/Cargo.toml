@@ -23,10 +23,7 @@ rand = { workspace = true }
 rand_chacha = { workspace = true }
 rustc-hash = { workspace = true }
 sha3 = { workspace = true }
-uucore = { workspace = true, features = ["quoting-style", "rustix"] }
-
-[target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
-rustix = { workspace = true, features = ["std", "stdio"] }
+uucore = { workspace = true, features = ["quoting-style", "stdio"] }
 
 [[bin]]
 name = "shuf"

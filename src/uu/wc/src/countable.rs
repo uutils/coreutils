@@ -19,7 +19,7 @@ use std::io::StdinLock;
 use std::os::fd::AsFd;
 
 #[cfg(any(unix, target_os = "wasi"))]
-use uucore::io::StdinRaw;
+use uucore::stdio::StdinRaw;
 
 #[cfg(unix)]
 pub trait WordCountable: AsFd + Read {
