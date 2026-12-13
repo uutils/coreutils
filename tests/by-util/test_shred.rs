@@ -114,6 +114,31 @@ fn test_shred_remove_wipesync() {
     }
 }
 
+#[rstest::rstest]
+#[case::unlink_last(&["-u", "--remove=unlink"], "shred: f: removing\nshred: f: removed\n")]
+#[case::u_last(
+    &["--remove=unlink", "-u"],
+    "shred: f: removing\nshred: f: renamed to 0\nshred: f: removed\n"
+)]
+#[case::remove_twice(
+    &["--remove=wipe", "--remove=unlink"],
+    "shred: f: removing\nshred: f: removed\n"
+)]
+#[case::u_twice(
+    &["-u", "-u"],
+    "shred: f: removing\nshred: f: renamed to 0\nshred: f: removed\n"
+)]
+fn test_shred_last_remove_option_wins(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    ucmd.args(&["-n0", "-v"])
+        .args(args)
+        .arg("f")
+        .succeeds()
+        .stderr_is(expected);
+    assert!(!at.file_exists("f"));
+}
+
 #[test]
 fn test_shred_u() {
     let (at, mut ucmd) = at_and_ucmd!();
