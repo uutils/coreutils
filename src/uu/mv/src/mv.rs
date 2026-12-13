@@ -452,7 +452,13 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
         return Err(MvError::FailedToAccessNotADirectory(target.quote().to_string()).into());
     }
 
-    assert_not_same_file(source, target, target_is_dir, opts)?;
+    assert_not_same_file(
+        source,
+        source_metadata.is_symlink(),
+        target,
+        target_is_dir,
+        opts,
+    )?;
 
     if target_is_dir {
         if opts.no_target_dir {
@@ -530,6 +536,7 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
 
 fn assert_not_same_file(
     source: &Path,
+    source_is_symlink: bool,
     target: &Path,
     target_is_dir: bool,
     opts: &Options,
@@ -568,8 +575,9 @@ fn assert_not_same_file(
         }
     };
 
+    let same_path = canonicalized_source == canonicalized_target;
     let same_file = opts.backup == BackupMode::None
-        && (canonicalized_source.eq(&canonicalized_target)
+        && (same_path
             || are_hardlinks_to_same_file(source, target)
             || are_hardlinks_or_one_way_symlink_to_same_file(source, target));
 
@@ -596,18 +604,22 @@ fn assert_not_same_file(
     // The source name itself, without following it if it is a symlink. Moving
     // it onto itself must fail even with a backup, which would rename it away.
     // A trailing slash follows the symlink, so it names something else.
-    let same_entry = !path_ends_with_terminator(source)
-        && absolute(source)?
-            .parent()
-            .and_then(|parent| {
-                canonicalize(parent, MissingHandling::Normal, ResolveMode::Logical).ok()
-            })
-            .zip(source.file_name())
-            .is_some_and(|(parent, name)| parent.join(name) == canonicalized_target);
+    // Otherwise the name can only differ from the resolved source if it is a
+    // symlink, or follows one through a trailing `.`.
+    let same_entry =
+        (same_path || source_is_symlink || source.as_os_str().as_encoded_bytes().ends_with(b"."))
+            && !path_ends_with_terminator(source)
+            && absolute(source)?
+                .parent()
+                .and_then(|parent| {
+                    canonicalize(parent, MissingHandling::Normal, ResolveMode::Logical).ok()
+                })
+                .zip(source.file_name())
+                .is_some_and(|(parent, name)| parent.join(name) == canonicalized_target);
 
     if same_entry
         || same_file
-            && (canonicalized_source.eq(&canonicalized_target)
+            && (same_path
                 || source.eq(Path::new("."))
                 || source.ends_with("/.")
                 || source.is_file())
@@ -812,10 +824,10 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
     };
 
     for sourcepath in files {
-        if sourcepath.symlink_metadata().is_err() {
+        let Ok(source_metadata) = sourcepath.symlink_metadata() else {
             show!(MvError::NoSuchFile(sourcepath.quote().to_string()));
             continue;
-        }
+        };
 
         if let Some(ref pb) = count_progress {
             let msg = format!("{} (scanning hardlinks)", sourcepath.to_string_lossy());
@@ -840,7 +852,13 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
 
         // Check if we have mv dir1 dir2 dir2
         // And generate an error if this is the case
-        if let Err(e) = assert_not_same_file(sourcepath, target_dir, true, options) {
+        if let Err(e) = assert_not_same_file(
+            sourcepath,
+            source_metadata.is_symlink(),
+            target_dir,
+            true,
+            options,
+        ) {
             show!(e);
             continue;
         }
