@@ -1233,6 +1233,19 @@ fn test_stdin_w1_multibyte() {
 
 #[uutests::wasi_ignore(NoLocaleData)]
 #[test]
+fn test_empty_lc_all_uses_lc_ctype() {
+    new_ucmd!()
+        .args(&["-w", "1", "-c"])
+        .env("LC_ALL", "")
+        .env("LC_CTYPE", "en_US.UTF-8")
+        .env("LANG", "C")
+        .pipe_in("àx\náy\n")
+        .succeeds()
+        .stdout_is("      1 àx\n      1 áy\n");
+}
+
+#[uutests::wasi_ignore(NoLocaleData)]
+#[test]
 fn test_skip_chars_multibyte() {
     // Skipping two characters leaves "y" and "xy", which differ.
     new_ucmd!()
