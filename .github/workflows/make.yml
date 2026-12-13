@@ -408,7 +408,9 @@ jobs:
     - name: Install/setup prerequisites
       shell: bash
       run: |
-        sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
         ## Install/setup prerequisites
         make prepare-busytest
     - name: Run BusyBox test suite
@@ -494,7 +496,9 @@ jobs:
     - name: Install/setup prerequisites
       shell: bash
       run: |
-        sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
     - name: Build coreutils
       shell: bash
       run: |
