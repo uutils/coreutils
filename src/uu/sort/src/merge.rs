@@ -155,12 +155,13 @@ pub fn merge_with_file_limit<
         while files.len() > 0 {
             // Create the output before opening this batch's inputs, so that
             // creating it doesn't compete with them for file descriptors.
-            let mut tmp_file =
-                Tmp::create(tmp_dir.next_file()?, settings.compress_prog.as_deref())?;
+            let (file, tmp_path) = tmp_dir.next_file()?;
+            let failed_path = tmp_path.path().to_owned();
+            let mut tmp_file = Tmp::create((file, tmp_path), settings.compress_prog.as_deref())?;
             let merger = merge_without_limit(files.by_ref().take(batch_size), settings)?;
             merger.write_all_to(settings, tmp_file.as_write(), |error| {
-                SortError::WriteFailed {
-                    context: "write failed".into(),
+                SortError::TmpFileCloseFailed {
+                    path: failed_path,
                     error,
                 }
             })?;
@@ -470,6 +471,35 @@ impl FileMerger<'_> {
     }
 }
 
+/// Close `file` and return an error from `close`.
+///
+/// `File`'s destructor ignores that error. Non-Unix targets drop the handle;
+/// the caller has already flushed. That drop cannot fail, but the signature
+/// stays a `Result` so every caller reports a close failure the same way.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
+fn close_tmp_file(file: File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd as _;
+
+        let fd = file.into_raw_fd();
+        // SAFETY: `fd` is exclusively owned and is not used after this call.
+        // Do not retry on EINTR. On Linux the descriptor is already closed,
+        // and a retry could close a descriptor the process has reused.
+        let rc = unsafe { libc::close(fd) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        drop(file);
+        Ok(())
+    }
+}
+
 /// Wait for the child to exit and check its exit code.
 fn check_child_success(mut child: Child, program: &str) -> UResult<()> {
     if matches!(child.wait().map(|e| e.code()), Ok(Some(0) | None) | Err(_)) {
@@ -529,6 +559,17 @@ impl WriteableTmpFile for WriteablePlainTmpFile {
     }
 
     fn finished_writing(self) -> UResult<Self::Closed> {
+        let path = self.path.path().to_owned();
+        // `BufWriter`'s destructor drops a flush error, and `File`'s destructor
+        // drops a close error.
+        let file = self
+            .file
+            .into_inner()
+            .map_err(|err| SortError::TmpFileCloseFailed {
+                path: path.clone(),
+                error: err.into_error(),
+            })?;
+        close_tmp_file(file).map_err(|error| SortError::TmpFileCloseFailed { path, error })?;
         Ok(ClosedPlainTmpFile { path: self.path })
     }
 
@@ -606,7 +647,12 @@ impl WriteableTmpFile for WriteableCompressedTmpFile {
     }
 
     fn finished_writing(self) -> UResult<Self::Closed> {
-        drop(self.child_stdin);
+        let path = self.path.path().to_owned();
+        let mut stdin = self.child_stdin;
+        stdin
+            .flush()
+            .map_err(|error| SortError::TmpFileCloseFailed { path, error })?;
+        drop(stdin);
         check_child_success(self.child, &self.compress_prog)?;
         Ok(ClosedCompressedTmpFile {
             path: self.path,
