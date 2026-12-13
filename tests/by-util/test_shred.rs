@@ -139,6 +139,36 @@ fn test_shred_last_remove_option_wins(#[case] args: &[&str], #[case] expected: &
     assert!(!at.file_exists("f"));
 }
 
+#[rstest::rstest]
+#[case::verbose_twice(&["-v", "-v", "-n0", "-z", "-x"], "shred: f: pass 1/1 (000000)...\n", "\0\0\0\0\0\0\0\0")]
+#[case::iterations_last(&["-v", "-n", "1", "-n", "0", "-z", "-x"], "shred: f: pass 1/1 (000000)...\n", "\0\0\0\0\0\0\0\0")]
+#[case::size_last(&["-n0", "-z", "-s", "5", "-s", "3"], "", "\0\0\0defgh")]
+#[case::flags_twice(&["-n0", "-f", "-f", "-x", "-x", "-z", "-z"], "", "\0\0\0\0\0\0\0\0")]
+fn test_shred_repeated_option_last_wins(
+    #[case] args: &[&str],
+    #[case] stderr: &str,
+    #[case] content: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "abcdefgh");
+    ucmd.args(args).arg("f").succeeds().stderr_is(stderr);
+    assert_eq!(at.read("f"), content);
+}
+
+#[rstest::rstest]
+#[case::iterations_first(&["-n", "x", "-n", "1"], "shred: invalid number of passes: 'x'\n")]
+#[case::iterations_last(&["-n", "1", "-n", "x"], "shred: invalid number of passes: 'x'\n")]
+#[case::size_first(&["-s", "x", "-s", "3"], "shred: invalid file size: 'x'\n")]
+fn test_shred_repeated_option_checks_every_value(#[case] args: &[&str], #[case] stderr: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "abcdefgh");
+    ucmd.args(args)
+        .arg("f")
+        .fails_with_code(1)
+        .stderr_is(stderr);
+    assert_eq!(at.read("f"), "abcdefgh");
+}
+
 #[test]
 fn test_shred_u() {
     let (at, mut ucmd) = at_and_ucmd!();
