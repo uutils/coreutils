@@ -1691,7 +1691,6 @@ fn copy_source(
 #[cfg(unix)]
 fn file_mode_for_interactive_overwrite(path: &Path) -> Option<(String, String)> {
     use libc::{S_IWUSR, mode_t};
-    use std::os::unix::prelude::MetadataExt;
 
     match path.metadata() {
         Ok(me) => {
@@ -1958,7 +1957,6 @@ pub(crate) fn copy_attributes(
     #[cfg(unix)]
     let ownership_result = handle_preserve(attributes.ownership, || -> CopyResult<()> {
         use std::os::unix::fs::lchown;
-        use std::os::unix::prelude::MetadataExt;
 
         let dest_uid = source_metadata.uid();
         let dest_gid = source_metadata.gid();
