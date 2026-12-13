@@ -269,6 +269,48 @@ fn test_realpath_default_forbids_non_final_non_existent() {
     new_ucmd!().arg(p.to_str().unwrap()).fails();
 }
 
+#[rstest]
+#[case("-s")]
+#[case("--strip")]
+#[case("--no-symlinks")]
+fn test_realpath_strip_missing_parent(#[case] strip: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.relative_symlink_dir("nowhere", "dangling");
+
+    ucmd.args(&[strip, "--relative-to=.", "missing/x", "dangling/x"])
+        .succeeds()
+        .stdout_only(format!(
+            "missing{MAIN_SEPARATOR}x\ndangling{MAIN_SEPARATOR}x\n"
+        ));
+}
+
+#[rstest]
+#[case("file/x")]
+#[case("file/x/y")]
+fn test_realpath_strip_non_directory(#[case] path: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+
+    let result = ucmd.args(&["-s", path]).fails_with_code(1);
+    result.no_stdout();
+    #[cfg(unix)]
+    result.stderr_contains("Not a directory");
+}
+
+#[rstest]
+#[case::logical(&["-L", "missing/x"])]
+#[case::physical(&["-P", "missing/x"])]
+#[case::before_dotdot(&["-s", "missing/dir/../x"])]
+#[case::trailing_dot(&["-s", "missing/dir/.//"])]
+#[case::relative_to(&["-s", "--relative-to=missing/dir/.", "."])]
+fn test_realpath_requires_existing_directory(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("No such file or directory");
+}
+
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_realpath_existing() {

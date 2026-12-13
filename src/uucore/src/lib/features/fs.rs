@@ -334,7 +334,7 @@ impl<'a> From<Component<'a>> for OwningComponent {
     }
 }
 
-/// Confirm that `path` (already known to exist) is a directory, without
+/// Confirm that `path` exists and is a directory, without
 /// requiring permission to list its contents.
 ///
 /// `read_dir` alone would raise the right error for a non-directory, but
@@ -396,8 +396,9 @@ fn validate_parent_component(path: &Path) -> IOResult<()> {
 /// The `res_mode` parameter controls how symbolic links are
 /// resolved:
 ///
-/// * [`ResolveMode::None`] makes this function not try to resolve
-///   any symbolic links.
+/// * [`ResolveMode::None`] keeps symbolic links intact. With
+///   [`MissingHandling::Normal`], a parent may be missing unless it
+///   must be traversed by `..` or a trailing `.`.
 /// * [`ResolveMode::Physical`] makes this function resolve symlinks as they
 ///   are encountered
 /// * [`ResolveMode::Logical`] makes this function resolve '..' components
@@ -410,6 +411,7 @@ pub fn canonicalize<P: AsRef<Path>>(
     res_mode: ResolveMode,
 ) -> IOResult<PathBuf> {
     let original = original.as_ref();
+    let strip = res_mode == ResolveMode::None;
     let has_to_be_directory =
         (miss_mode == MissingHandling::Normal || miss_mode == MissingHandling::Existing) && {
             let path_str = original.to_string_lossy();
@@ -449,7 +451,7 @@ pub fn canonicalize<P: AsRef<Path>>(
                 result.pop();
             }
         }
-        if res_mode == ResolveMode::None {
+        if strip {
             continue;
         }
         match resolve_symlink(&result) {
@@ -482,6 +484,27 @@ pub fn canonicalize<P: AsRef<Path>>(
         MissingHandling::Existing => {
             if has_to_be_directory {
                 ensure_is_directory(&result)?;
+            }
+        }
+        MissingHandling::Normal if strip => {
+            // components() drops a trailing `.`, which still requires a directory.
+            let trailing_dot = path
+                .to_string_lossy()
+                .rsplit(std::path::is_separator)
+                .find(|part| !part.is_empty())
+                == Some(".");
+            if trailing_dot || (has_to_be_directory && result.exists()) {
+                ensure_is_directory(&result)?;
+            } else if let Err(err) = result.symlink_metadata() {
+                // A missing prefix is fine, but file/x must still fail with ENOTDIR.
+                if err.kind() != ErrorKind::NotFound {
+                    return Err(err);
+                }
+                // Windows also reports NotFound for a non-directory ancestor.
+                #[cfg(windows)]
+                if let Some(parent) = result.ancestors().skip(1).find(|p| p.exists()) {
+                    ensure_is_directory(parent)?;
+                }
             }
         }
         MissingHandling::Normal => {
