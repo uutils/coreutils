@@ -148,7 +148,7 @@ impl MultiWriter {
         use io::Read as _;
         const BUF_SIZE: usize = 32 * 1024;
         #[cfg(not(windows))]
-        let input = rustix::stdio::stdin();
+        let input = uucore::stdio::stdin_raw();
         #[cfg(windows)]
         let mut input = io::stdin();
         // needs 2 pipes to duplicate input multiple times
@@ -214,7 +214,7 @@ impl MultiWriter {
         let mut buf = [0u8; BUF_SIZE];
         loop {
             #[cfg(not(windows))]
-            let res = rustix::io::read(input, &mut buf)
+            let res = rustix::io::read(&input, &mut buf)
                 .map(|f| f.0)
                 .map_err(Error::from);
             #[cfg(windows)]
