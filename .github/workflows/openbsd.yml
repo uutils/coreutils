@@ -76,8 +76,7 @@ jobs:
         # Copy the test binaries out of target/ and point tests.sh at the
         # copies: they must run on the VM without a cargo build directory,
         # and target/ must not be synced to the VM.
-        mkdir -p uutests-standalone
-        cp target/x86_64-unknown-openbsd/debug/coreutils uutests-standalone/
+        install -Dm755 target/x86_64-unknown-openbsd/debug/coreutils uutests-standalone/coreutils
         while IFS= read -r bin; do
           cp "${bin}" "uutests-standalone/$(basename "${bin}")"
           echo "${GITHUB_WORKSPACE}/uutests-standalone/$(basename "${bin}")"
