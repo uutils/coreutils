@@ -211,18 +211,20 @@ fn test_exec_failure_remaps_exit_code_under_wasi() {
 }
 
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
-#[test]
+#[rstest]
+#[case::sign_middle("-2+4")]
+#[case::word("abc")]
+#[case::decimal("1.5")]
+#[case::double_dash("--")]
 #[cfg(unix)]
-fn test_sign_middle() {
+fn test_adjustment_not_an_integer(#[case] value: &str) {
     new_ucmd!()
-        .args(&["-n", "-2+4", "true"])
+        .args(&["-n", value, "true"])
         .fails_with_code(125)
         .no_stdout()
-        .stderr_contains("invalid");
+        // deliberately use different error message with GNU
+        .stderr_is(format!("nice: \"{value}\" is not an integer\n"));
 }
-//uu: "-2+4" is not a valid number: invalid digit found in string
-//gnu: invalid adjustment `-2+4'
-//Both message is fine
 
 #[test]
 #[cfg(unix)]
