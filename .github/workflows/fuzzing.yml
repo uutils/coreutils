@@ -129,6 +129,7 @@ jobs:
     - name: Use latest GNU coreutils as system coreutils
       run: |
         sudo dpkg -i coreutils.deb
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
         stty --version | grep 9.12
     - name: Build uufuzz library
@@ -203,6 +204,7 @@ jobs:
     - name: Use latest GNU coreutils as system coreutils
       run: |
         sudo dpkg -i coreutils.deb
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
         stty --version | grep 9.12
     - name: Install `cargo-fuzz`
