@@ -137,10 +137,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             Ok(num) => num,
             Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => i32::MAX,
             Err(e) if *e.kind() == std::num::IntErrorKind::NegOverflow => i32::MIN,
-            Err(e) => {
+            Err(_) => {
                 return Err(uucore::error::USimpleError::new(
                     125,
-                    translate!("nice-error-invalid-number", "value" => nstr, "error" => e),
+                    translate!("nice-error-invalid-number", "value" => nstr),
                 ));
             }
         },
