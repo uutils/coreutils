@@ -456,6 +456,32 @@ mod utmp_file {
     }
 
     #[test]
+    #[uutests::wasi_ignore(UnsupportedStdApi)]
+    fn test_current_terminal_requires_terminal_stdin() {
+        // The test runner supplies /dev/null as stdin. An empty ut_line must
+        // not match the empty result of a failed ttyname lookup.
+        let record = Record {
+            kind: USER_PROCESS,
+            user: "alice",
+            ..Record::default()
+        };
+        run_who(&[record], &["-m"]).no_output();
+    }
+
+    #[test]
+    #[uutests::wasi_ignore(UnsupportedStdApi)]
+    fn test_session_without_terminal_has_unknown_status() {
+        let record = Record {
+            kind: USER_PROCESS,
+            user: "alice",
+            ..Record::default()
+        };
+        run_who(&[record], &["-Tu"])
+            .stdout_contains("alice    ? ")
+            .stdout_contains("Nov 14 22:13   ? ");
+    }
+
+    #[test]
     fn test_each_selector() {
         let cases = [
             ("-b", "         system boot  Nov 14 22:13\n"),
