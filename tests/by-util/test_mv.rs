@@ -840,6 +840,38 @@ fn test_mv_same_broken_symlink() {
         .stderr_only("mv: 'broken' and 'broken' are the same file\n");
 }
 
+/// Moving a name onto itself must fail before anything is renamed, even
+/// with a backup or when the name is a symlink.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::file_backup(&["-b", "f", "f"], "mv: 'f' and 'f' are the same file\n")]
+#[case::symlink_backup(&["-b", "s", "./s"], "mv: 's' and './s' are the same file\n")]
+#[case::dangling_backup(
+    &["--backup=numbered", "dangling", "dangling"],
+    "mv: 'dangling' and 'dangling' are the same file\n"
+)]
+#[case::symlink_backup_into_dir(&["-b", "-t", ".", "s"], "mv: 's' and './s' are the same file\n")]
+#[case::dir_symlink(&["-T", "dl", "dl"], "mv: 'dl' and 'dl' are the same file\n")]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_same_entry(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "a");
+    at.symlink_file("f", "s");
+    at.symlink_file("missing", "dangling");
+    at.mkdir("d");
+    at.symlink_dir("d", "dl");
+    let entries = || std::fs::read_dir(at.as_string()).unwrap().count();
+    let before = entries();
+
+    ucmd.args(args).fails_with_code(1).stderr_only(expected);
+    assert_eq!(at.read("f"), "a");
+    assert!(at.symlink_exists("s"));
+    assert!(at.symlink_exists("dangling"));
+    assert!(at.symlink_exists("dl"));
+    // No backup was left behind.
+    assert_eq!(entries(), before);
+}
+
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_symlink_into_target() {

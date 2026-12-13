@@ -593,11 +593,24 @@ fn assert_not_same_file(
         _ => target.quote().to_string(),
     };
 
-    if same_file
-        && (canonicalized_source.eq(&canonicalized_target)
-            || source.eq(Path::new("."))
-            || source.ends_with("/.")
-            || source.is_file())
+    // The source name itself, without following it if it is a symlink. Moving
+    // it onto itself must fail even with a backup, which would rename it away.
+    // A trailing slash follows the symlink, so it names something else.
+    let same_entry = !path_ends_with_terminator(source)
+        && absolute(source)?
+            .parent()
+            .and_then(|parent| {
+                canonicalize(parent, MissingHandling::Normal, ResolveMode::Logical).ok()
+            })
+            .zip(source.file_name())
+            .is_some_and(|(parent, name)| parent.join(name) == canonicalized_target);
+
+    if same_entry
+        || same_file
+            && (canonicalized_source.eq(&canonicalized_target)
+                || source.eq(Path::new("."))
+                || source.ends_with("/.")
+                || source.is_file())
     {
         // GNU mv skips the same-file check when it would not replace the
         // target anyway (-n, --update=none), so this is a silent no-op.
