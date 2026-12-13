@@ -357,6 +357,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::WIPESYNC)
                 .short('u')
                 .help(translate!("shred-deallocate-help"))
+                .overrides_with_all([options::WIPESYNC, options::REMOVE])
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -371,6 +372,7 @@ pub fn uu_app() -> Command {
                 .num_args(0..=1)
                 .require_equals(true)
                 .default_missing_value(options::remove::WIPESYNC)
+                .overrides_with(options::REMOVE)
                 .help(translate!("shred-remove-help"))
                 .action(ArgAction::Set),
         )
