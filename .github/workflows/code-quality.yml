@@ -163,7 +163,7 @@ jobs:
     - name: Install/setup prerequisites
       shell: bash
       run: |
-        sudo npm install cspell -g ;
+        sudo npm install cspell --global --no-audit --no-fund
     - name: Run `cspell`
       shell: bash
       run: |
