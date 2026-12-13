@@ -107,8 +107,9 @@ jobs:
       shell: bash
       run: |
         ## Use unshare
-        sudo sysctl -w kernel.unprivileged_userns_clone=1
-        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        # These knobs only exist on Debian/Ubuntu kernels, which restrict userns by default
+        sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
         ## Run GNU tests
         path_GNU='gnu'
         path_UUTILS='uutils'
@@ -299,7 +300,7 @@ jobs:
 
   qemu:
     name: Run GNU tests (SMACK/ROOTFS)
-    runs-on: ubuntu-latest # using Arch glibc
+    runs-on: incredibuild-ubuntu-latest # using Arch glibc
     steps:
     - name: Checkout code (uutils)
       uses: actions/checkout@v7.0.1
@@ -344,7 +345,7 @@ jobs:
       actions: read  # to download this run's own result artifacts
       contents: read  # for actions/checkout to fetch code, and to read the reference branch
     name: Aggregate GNU test results
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - name: Initialize workflow variables
       id: vars

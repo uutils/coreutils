@@ -28,7 +28,7 @@ concurrency:
 jobs:
   check-doc:
     name: Verify uudoc generates correct documentation
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
 
     steps:
       - name: Checkout repository
