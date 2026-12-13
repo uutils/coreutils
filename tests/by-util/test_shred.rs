@@ -143,7 +143,7 @@ fn test_shred_last_remove_option_wins(#[case] args: &[&str], #[case] expected: &
 #[case::verbose_twice(&["-v", "-v", "-n0", "-z", "-x"], "shred: f: pass 1/1 (000000)...\n", "\0\0\0\0\0\0\0\0")]
 #[case::iterations_last(&["-v", "-n", "1", "-n", "0", "-z", "-x"], "shred: f: pass 1/1 (000000)...\n", "\0\0\0\0\0\0\0\0")]
 #[case::size_last(&["-n0", "-z", "-s", "5", "-s", "3"], "", "\0\0\0defgh")]
-#[case::flags_twice(&["-n0", "-f", "-f", "-x", "-x", "-z", "-z"], "", "\0\0\0\0\0\0\0\0")]
+#[case::flags_twice(&["-n0", "-x", "-x", "-z", "-z"], "", "\0\0\0\0\0\0\0\0")]
 fn test_shred_repeated_option_last_wins(
     #[case] args: &[&str],
     #[case] stderr: &str,
@@ -153,6 +153,17 @@ fn test_shred_repeated_option_last_wins(
     at.write("f", "abcdefgh");
     ucmd.args(args).arg("f").succeeds().stderr_is(stderr);
     assert_eq!(at.read("f"), content);
+}
+
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+fn test_shred_force_twice() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "abcdefgh");
+    ucmd.args(&["-n0", "-z", "-x", "-f", "-f", "f"])
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.read("f"), "\0\0\0\0\0\0\0\0");
 }
 
 #[rstest::rstest]
