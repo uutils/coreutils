@@ -18,8 +18,6 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-#[cfg(all(feature = "rustix", not(windows)))]
-use std::os::fd::BorrowedFd;
 #[cfg(not(windows))]
 use std::os::fd::{AsFd, OwnedFd};
 #[cfg(windows)]
@@ -102,35 +100,6 @@ impl<T: AsFd> io::Read for RawReader<T> {
     }
 }
 
-/// Stdin without buffering. Unlike [`io::Stdin`], a read error such as EBADF
-/// is returned instead of being read as end of file.
-#[cfg(all(feature = "rustix", not(windows)))]
-pub struct StdinRaw(io::Stdin);
-#[cfg(all(feature = "rustix", not(windows)))]
-impl StdinRaw {
-    pub fn new() -> Self {
-        Self(io::stdin())
-    }
-}
-#[cfg(all(feature = "rustix", not(windows)))]
-impl Default for StdinRaw {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-#[cfg(all(feature = "rustix", not(windows)))]
-impl io::Read for StdinRaw {
-    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        rustix::io::read(&self.0, b).map_err(Into::into)
-    }
-}
-#[cfg(all(feature = "rustix", not(windows)))]
-impl AsFd for StdinRaw {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
-    }
-}
-
 // create writer without buffering
 // catch `EBADF` when fd is read-only or closed
 #[cfg(all(feature = "rustix", not(windows)))]
@@ -147,12 +116,12 @@ impl<T: AsFd> io::Write for RawWriter<T> {
 
 // TODO(MSRV>=1.102): remove stdout_line <https://github.com/rust-lang/rust/pull/166117>
 // We reopened closed stdout as read-only at `.init_array` to catch `EBADF`.
-#[cfg(all(feature = "rustix", unix))]
+#[cfg(all(feature = "stdio", not(windows)))]
 pub fn stdout_line() -> Box<dyn io::Write> {
-    Box::new(io::LineWriter::new(RawWriter(io::stdout())))
+    Box::new(io::LineWriter::new(crate::stdio::stdout_raw()))
 }
 
-#[cfg(not(all(feature = "rustix", unix)))]
+#[cfg(not(all(feature = "stdio", not(windows))))]
 pub fn stdout_line() -> Box<dyn io::Write> {
     Box::new(io::stdout())
 }

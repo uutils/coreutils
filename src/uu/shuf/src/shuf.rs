@@ -276,7 +276,7 @@ fn parse_head_count(s: &str) -> Result<u64, String> {
 fn open_output(output: Option<&Path>) -> UResult<BufWriter<Box<dyn OsWrite>>> {
     let writer: Box<dyn OsWrite> = match output {
         #[cfg(not(windows))]
-        None => Box::new(uucore::io::RawWriter(rustix::stdio::stdout())),
+        None => Box::new(uucore::stdio::stdout_raw()),
         #[cfg(windows)]
         None => Box::new(io::stdout()),
         Some(s) => {
@@ -292,7 +292,7 @@ fn open_output(output: Option<&Path>) -> UResult<BufWriter<Box<dyn OsWrite>>> {
 fn read_input_file(filename: &Path) -> UResult<Vec<u8>> {
     if filename.as_os_str() == "-" {
         #[cfg(not(windows))]
-        let mut input = BufReader::with_capacity(BUF_SIZE, uucore::io::StdinRaw::new());
+        let mut input = BufReader::with_capacity(BUF_SIZE, uucore::stdio::stdin_raw());
         #[cfg(windows)]
         let mut input = io::stdin();
         let mut data = Vec::new();

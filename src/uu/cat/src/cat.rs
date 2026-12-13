@@ -12,13 +12,15 @@ use clap::{Arg, ArgAction, Command};
 use memchr::memchr2;
 use std::ffi::OsString;
 use std::fs::{File, metadata};
-use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
+use std::io::{self, BufWriter, ErrorKind, Read, Write};
 #[cfg(not(windows))]
 use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
 use uucore::error::{UResult, strip_errno};
 use uucore::quoting_style::locale_aware_shell_escape;
+#[cfg(not(windows))]
+use uucore::stdio::{stdin_raw, stdout_raw};
 use uucore::translate;
 use uucore::{fast_inc::fast_inc_one, format_usage};
 
@@ -370,15 +372,19 @@ fn cat_handle<R: FdReadable>(
 }
 
 fn cat_path(path: &OsString, options: &OutputOptions, state: &mut OutputState) -> CatResult<()> {
+    #[cfg(windows)]
+    use std::io::IsTerminal;
+
     match get_input_type(path)? {
         InputType::StdIn => {
+            #[cfg(not(windows))]
+            let stdin = stdin_raw();
+            #[cfg(windows)]
             let stdin = io::stdin();
             let is_interactive = stdin.is_terminal();
             if !is_safe_overwrite(&stdin, &io::stdout()) {
                 return Err(CatError::OutputIsInput);
             }
-            #[cfg(not(windows))]
-            let stdin = uucore::io::StdinRaw::new();
             let mut handle = InputHandle {
                 reader: stdin,
                 is_interactive,
@@ -485,29 +491,23 @@ fn get_input_type(path: &OsString) -> CatResult<InputType> {
 /// Writes handle to stdout with no configuration. This allows a
 /// simple memory copy.
 fn print_fast<R: FdReadable>(handle: &mut InputHandle<R>) -> CatResult<()> {
-    let stdout = io::stdout();
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let mut stdout = stdout;
     // Try to use the splice() system call for faster writing. If it works, we're done.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if uucore::pipes::splice_unbounded_auto::<true>(&handle.reader, &mut stdout)?.is_ok() {
+    if uucore::pipes::splice_unbounded_auto::<true>(&handle.reader, &mut stdout_raw())?.is_ok() {
         return Ok(());
     }
 
     // If we're not on Linux or Android, or the splice() call failed,
     // fall back on slower writing.
-    print_unbuffered(handle, stdout)
+    print_unbuffered(handle)
 }
 
 #[cfg_attr(any(target_os = "linux", target_os = "android"), inline(never))] // splice fast-path does not require this allocation
-fn print_unbuffered<R: FdReadable>(
-    handle: &mut InputHandle<R>,
-    stdout: io::Stdout,
-) -> CatResult<()> {
+fn print_unbuffered<R: FdReadable>(handle: &mut InputHandle<R>) -> CatResult<()> {
     #[cfg(not(windows))]
-    let mut stdout = uucore::io::RawWriter(stdout); // use raw syscall to remove buffering
+    let mut stdout = stdout_raw();
     #[cfg(windows)]
-    let mut stdout = stdout.lock();
+    let mut stdout = io::stdout().lock();
     let mut buf = [0; 1024 * 64];
     loop {
         match handle.reader.read(&mut buf) {

@@ -79,7 +79,7 @@ fn tee(options: &Options) -> Result<(), ()> {
         NamedWriter {
             name: translate!("tee-standard-output").into(),
             #[cfg(not(windows))]
-            inner: Writer::Stdout(uucore::io::RawWriter(rustix::stdio::stdout())),
+            inner: Writer::Stdout(uucore::stdio::stdout_raw()),
             #[cfg(windows)]
             inner: Writer::Stdout(io::stdout()),
         },
@@ -148,7 +148,7 @@ impl MultiWriter {
         use io::Read as _;
         const BUF_SIZE: usize = 32 * 1024;
         #[cfg(not(windows))]
-        let input = rustix::stdio::stdin();
+        let input = uucore::stdio::stdin_raw();
         #[cfg(windows)]
         let mut input = io::stdin();
         // needs 2 pipes to duplicate input multiple times
@@ -214,7 +214,7 @@ impl MultiWriter {
         let mut buf = [0u8; BUF_SIZE];
         loop {
             #[cfg(not(windows))]
-            let res = rustix::io::read(input, &mut buf)
+            let res = rustix::io::read(&input, &mut buf)
                 .map(|f| f.0)
                 .map_err(Error::from);
             #[cfg(windows)]
@@ -292,7 +292,7 @@ enum Writer {
     File(std::fs::File),
     // POSIX requires the tee utility not to buffer its output.
     #[cfg(not(windows))]
-    Stdout(uucore::io::RawWriter<rustix::fd::BorrowedFd<'static>>),
+    Stdout(uucore::stdio::StdoutRaw),
     #[cfg(windows)]
     Stdout(io::Stdout),
 }
@@ -324,7 +324,7 @@ impl rustix::fd::AsFd for NamedWriter {
     fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
         match &self.inner {
             Writer::File(f) => f.as_fd(),
-            Writer::Stdout(s) => s.0,
+            Writer::Stdout(s) => s.as_fd(),
         }
     }
 }

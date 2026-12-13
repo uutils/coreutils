@@ -19,7 +19,7 @@ doctest = false
 [dependencies]
 clap = { workspace = true }
 fluent = { workspace = true }
-uucore = { workspace = true, features = ["fs", "parser", "signals"] }
+uucore = { workspace = true, features = ["fs", "parser", "signals", "stdio"] }
 
 [dev-dependencies]
 divan = { workspace = true }
@@ -29,7 +29,7 @@ uucore = { workspace = true, features = ["benchmark"] }
 rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
-rustix = { workspace = true, features = ["stdio"] }
+rustix = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 rustix = { workspace = true, features = ["pipe"] }

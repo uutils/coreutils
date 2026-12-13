@@ -3424,7 +3424,6 @@ dependencies = [
  "memchr",
  "num-bigint",
  "num-prime",
- "rustix",
  "uucore",
 ]
 
@@ -3753,7 +3752,6 @@ dependencies = [
  "fluent",
  "half",
  "libc",
- "rustix",
  "tempfile",
  "uucore",
 ]
@@ -3979,7 +3977,6 @@ dependencies = [
  "rand 0.10.5",
  "rand_chacha 0.10.1",
  "rustc-hash",
- "rustix",
  "sha3",
  "uucore",
 ]

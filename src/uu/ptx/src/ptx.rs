@@ -306,7 +306,7 @@ type FileMap = Vec<(OsString, FileContent)>;
 
 fn stdin_reader() -> Box<dyn Read> {
     #[cfg(not(windows))]
-    let stdin = uucore::io::StdinRaw::new();
+    let stdin = uucore::stdio::stdin_raw();
     #[cfg(windows)]
     let stdin = std::io::stdin();
     Box::new(stdin)
