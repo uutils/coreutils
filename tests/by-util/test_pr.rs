@@ -936,15 +936,58 @@ fn test_separator_options_default_values() {
         .succeeds();
 }
 
-#[test]
-fn test_omit_pagination_option() {
-    // -T/--omit-pagination omits headers/trailers and eliminates form feeds
-    // TODO: verify output matches GNU pr behavior (form feed elimination)
-    new_ucmd!().args(&["-T"]).pipe_in("a\nb\n").succeeds();
+#[rstest]
+#[case::short_option(&["-t", "-l", "12", "+2:2"], 12)]
+#[case::long_option(&["--omit-header", "-l12", "--pages=2:2"], 12)]
+#[case::omit_pagination(&["-T", "-l12", "+2:2"], 12)]
+#[case::default_length(&["-t", "+2:2"], 66)]
+#[case::form_feed(&["-t", "-F", "+2:2"], 66)]
+fn test_full_page_length_without_headers(#[case] args: &[&str], #[case] length: usize) {
+    let expected = "second\n".repeat(length);
+    let input = format!("{}{expected}third\n", "first\n".repeat(length));
     new_ucmd!()
-        .args(&["--omit-pagination"])
-        .pipe_in("a\nb\n")
-        .succeeds();
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::after_newline(&["-t"], "A\n\x0cB\n", "A\n\x0cB\n")]
+#[case::down(&["-t", "-2", "-J", "-S:"], "A\nB\n\x0cC\nD\n", "A:B\n\x0cC:D\n")]
+#[case::across(&["-t", "-2", "-a", "-J", "-S:"], "A\nB\nC\x0cD\nE\n", "A:B\nC\n\x0cD:E\n")]
+#[case::empty_pages(&["-t", "-n:1"], "\x0c\x0c\nA\n\x0c", "\x0c\x0c1:A\n\x0c")]
+#[case::selected_page(&["-t", "+2:2"], "A\x0cB\x0cC", "B\n\x0c")]
+#[case::implicit_omit_header(&["-l10"], "A\x0c\nB", "A\n\x0cB\n")]
+#[case::short_page_implies_t(&["-T", "-l2"], "A\n\x0cB\n", "A\n\x0cB\n")]
+#[case::full_page(&["-t", "-l2", "+2:2"], "A\nB\n\x0c\nC\n", "C\n")]
+#[case::full_columns_down(&["-t", "-l2", "-2", "-J", "-S:", "+2"], "1\n2\n3\n4\nA\nB\n\x0cC\n", "A:C\nB\n")]
+#[case::full_columns_across(&["-t", "-l2", "-2", "-a", "-J", "-S:", "+2"], "1\n2\n3\n4\nA\n\x0cB\nC\n", "A:B\nC\n")]
+#[case::only_input_breaks(&["-t", "-F", "-l2"], "A\nB\nC\n\x0cD", "A\nB\nC\n\x0cD\n")]
+#[case::double_space(&["-t", "-d"], "A\x0cB\n\x0c", "A\n\x0cB\n\n\x0c")]
+#[case::omit_pagination(&["-T"], "\x0cA\n\x0c\x0cB\n", "A\nB\n")]
+#[case::omit_last(&["-t", "--omit-pagination"], "A\n\x0cB\n", "A\nB\n")]
+#[case::keep_last(&["-T", "-t"], "A\n\x0cB\n", "A\n\x0cB\n")]
+fn test_input_form_feeds_without_headers(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_merge_input_form_feeds_without_headers() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("left", "A\n\x0c\x0cB\n");
+    at.write("right", "1\n\x0c2\n");
+    ucmd.args(&["-m", "-t", "-J", "-S:", "left", "right"])
+        .succeeds()
+        .stdout_only("A:1\n\x0c:2\n\x0cB:\n");
 }
 
 #[test]
