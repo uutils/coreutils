@@ -28,6 +28,7 @@ tail-error-reading-file = erreur de lecture de '{ $file }' : { $error }
 tail-error-cannot-follow-file-type = { $file } : impossible de suivre la fin de ce type de fichier{ $msg }
 tail-error-cannot-open-for-reading = impossible d'ouvrir '{ $file }' en lecture
 tail-error-cannot-fstat = impossible de faire fstat { $file } : { $error }
+tail-error-cannot-statx = impossible de faire statx { $file } : { $error }
 tail-error-invalid-number-of-bytes = nombre d'octets invalide : { $arg }
 tail-error-invalid-number-of-lines = nombre de lignes invalide : { $arg }
 tail-error-invalid-number-of-seconds = nombre de secondes invalide : '{ $source }'

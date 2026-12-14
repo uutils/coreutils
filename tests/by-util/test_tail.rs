@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (ToDO) abcdefghijklmnopqrstuvwxyz efghijklmnopqrstuvwxyz vwxyz emptyfile file siette ocho nueve diez MULT watchme nofile wxyz cdefghijkl hijklmnop retargeted
-// spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE setrlimit SIGXFSZ EIO
+// spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE setrlimit SIGXFSZ EIO statx
 // spell-checker:ignore (jargon) tailable untailable datasame runneradmin tmpi
 // spell-checker:ignore (cmd) taskkill strace
 
@@ -649,20 +649,20 @@ fn test_follow_bad_fd() {
     // see also: https://github.com/uutils/coreutils/issues/2873
 }
 
-/// An fstat error on standard input other than EBADF (here EIO, injected with
-/// strace) is reported instead of being ignored.
+/// A stat error on standard input (here EIO, injected with strace into every
+/// stat-related syscall) is reported instead of being ignored.
 #[cfg(all(target_os = "linux", not(wasi_runner)))]
 #[rstest]
-#[case::no_follow(&[], "tail: cannot fstat 'standard input': Input/output error\n")]
+#[case::no_follow(&[], "tail: cannot statx 'standard input': Input/output error\n")]
 #[case::follow(
     &["-f"],
-    "tail: cannot fstat 'standard input': Input/output error\n\
+    "tail: cannot statx 'standard input': Input/output error\n\
      tail: error reading 'standard input': Input/output error\n"
 )]
-fn test_stdin_fstat_error_is_reported(#[case] args: &[&str], #[case] expected: &str) {
+fn test_stdin_stat_error_is_reported(#[case] args: &[&str], #[case] expected: &str) {
     let Ok(output) = std::process::Command::new("strace")
         .args(["-o", "/dev/null", "-P", "/dev/null"])
-        .args(["-e", "trace=fstat", "-e", "fault=fstat:error=EIO"])
+        .args(["-e", "trace=%%stat", "-e", "fault=%%stat:error=EIO"])
         .arg(uutests::util::get_tests_binary())
         .arg("tail")
         .args(args)
