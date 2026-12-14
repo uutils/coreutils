@@ -310,7 +310,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .get_many::<String>(options::SIZE)
         .into_iter()
         .flatten()
-        .try_fold(None, |_, s| get_size(Some(s), diag_args.as_deref()))?;
+        .try_fold(None, |_, s| get_size(s, diag_args.as_deref()).map(Some))?;
     let wipe_options = WipeOptions {
         n_passes: iterations,
         remove_method,
@@ -427,27 +427,20 @@ pub fn uu_app() -> Command {
 ///
 /// # Arguments
 ///
-/// * `size_str_opt` - The value as typed, or `None` when the option was not
-///   given.
+/// * `size` - The value as typed.
 /// * `diag_args` - The arguments as typed, for the caret, or `None` when they
 ///   were not kept.
-fn get_size(size_str_opt: Option<&str>, diag_args: Option<&[OsString]>) -> UResult<Option<u64>> {
-    let Some(size) = size_str_opt else {
-        return Ok(None);
-    };
-    match parse_size_u64(size) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) => {
-            let message = translate!("shred-invalid-file-size", "size" => size.quote());
-            Err(error.size_value_error(
-                diag_args,
-                &OptionValue::new(size, 's', options::SIZE),
-                0,
-                &message,
-                USimpleError::new(1, message.clone()),
-            ))
-        }
-    }
+fn get_size(size: &str, diag_args: Option<&[OsString]>) -> UResult<u64> {
+    parse_size_u64(size).map_err(|error| {
+        let message = translate!("shred-invalid-file-size", "size" => size.quote());
+        error.size_value_error(
+            diag_args,
+            &OptionValue::new(size, 's', options::SIZE),
+            0,
+            &message,
+            USimpleError::new(1, message.clone()),
+        )
+    })
 }
 
 fn pass_name(pass_type: &PassType) -> String {
