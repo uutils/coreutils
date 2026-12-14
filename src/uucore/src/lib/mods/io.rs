@@ -16,6 +16,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::mem::MaybeUninit;
 #[cfg(all(feature = "rustix", not(windows)))]
 use std::os::fd::BorrowedFd;
 #[cfg(not(windows))]
@@ -33,6 +34,23 @@ pub const DEFAULT_BUF_SIZE: usize = if cfg!(target_os = "espidf") {
 } else {
     8 * 1024
 };
+
+pub trait ReadUninit: io::Read {
+    /// Reads bytes into `buf` and returns the initialized prefix.
+    fn read_uninit<'a>(&mut self, buf: &'a mut [MaybeUninit<u8>]) -> io::Result<&'a [u8]> {
+        // SAFETY: `Read::read` requires the byte slice to be valid for writes
+        // and guarantees it initializes only the returned prefix.
+        let byte_buf =
+            unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len()) };
+        let n = self.read(byte_buf)?;
+        debug_assert!(n <= buf.len());
+
+        // SAFETY: `Read::read` guarantees that the first `n` bytes are initialized.
+        Ok(unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), n) })
+    }
+}
+
+impl<R: io::Read + ?Sized> ReadUninit for R {}
 
 /// Label error by read or write
 #[derive(Debug)]
@@ -277,8 +295,9 @@ pub fn read_and_discard<R: io::Read>(reader: &mut R, n: u64, buf_size: usize) ->
 
 #[cfg(test)]
 mod tests {
-    use super::read_and_discard;
+    use super::{ReadUninit, read_and_discard};
     use std::io::Cursor;
+    use std::mem::MaybeUninit;
 
     #[test]
     fn discard_within_input() {
@@ -292,5 +311,17 @@ mod tests {
         let mut r = Cursor::new(b"abc".to_vec());
         // Asking for more than is available returns only what was read.
         assert_eq!(read_and_discard(&mut r, 100, 4).unwrap(), 3);
+    }
+
+    #[test]
+    fn read_uninit_returns_initialized_bytes() {
+        let mut r = Cursor::new(b"abc");
+        let mut buf = [MaybeUninit::<u8>::uninit(); 8];
+
+        let filled = r.read_uninit(&mut buf).unwrap();
+        assert_eq!(filled, b"abc");
+
+        let filled = r.read_uninit(&mut buf).unwrap();
+        assert!(filled.is_empty());
     }
 }
