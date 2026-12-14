@@ -188,7 +188,7 @@ fn test_trailing_empty_adjustment() {
     );
 }
 
-#[rstest::rstest]
+#[rstest]
 #[case::short(&["-n", "", "echo", "a"])]
 #[case::short_before_number(&["-n", "", "5", "echo", "a"])]
 #[case::long(&["--adjustment", "", "echo", "a"])]
@@ -200,7 +200,7 @@ fn test_empty_adjustment(#[case] args: &[&str]) {
         .args(args)
         .fails_with_code(125)
         .no_stdout()
-        .stderr_is("nice: \"\" is not a valid number: cannot parse integer from empty string\n");
+        .stderr_is("nice: \"\" is not an integer\n");
 }
 
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
