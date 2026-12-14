@@ -21,6 +21,7 @@ use rustc_hash::FxHashSet;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::format_usage;
+use uucore::parser::shortcut_value_parser::ShortcutValueParser;
 use uucore::translate;
 
 /// GNU's regex engine treats a trailing lone backslash as a literal backslash,
@@ -301,7 +302,8 @@ fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
 
         // Indexing UTF-8 string requires walking from the beginning, which can hurts performance badly when the line is long.
         // Since we will be jumping around the line a lot, we dump the content into a Vec<char>, which can be indexed in constant time.
-        let chars_lines: Vec<Vec<char>> = lines.iter().map(|x| x.chars().collect()).collect();
+        // Whitespace is mapped to the space it is printed as here, once per line, rather than in every field cut from it.
+        let chars_lines: Vec<Vec<char>> = lines.iter().map(|x| output_chars(x)).collect();
         file_map.push((filename.clone(), FileContent { lines, chars_lines }));
     }
     Ok(file_map)
@@ -419,6 +421,45 @@ fn get_reference(
         line[beg..end].to_string()
     } else {
         String::new()
+    }
+}
+
+/// How `c` appears in an output field: like GNU, every ASCII whitespace
+/// character is printed as a plain space, so a tab, form feed or carriage
+/// return in the input cannot break up the output layout.
+///
+/// Each of these characters is a single byte and still whitespace once mapped,
+/// so byte lengths and whitespace trimming are the same either way.
+fn output_char(c: char) -> char {
+    if c.is_ascii_whitespace() || c == '\x0b' {
+        ' '
+    } else {
+        c
+    }
+}
+
+/// Whether `s` holds whitespace other than a space, which [`output_char`]
+/// changes. Usually it does not, and the text can be taken as is.
+fn has_output_whitespace(s: &str) -> bool {
+    s.bytes()
+        .any(|b| matches!(b, b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
+}
+
+/// `s` as it appears in an output field; see [`output_char`].
+fn output_text(s: &str) -> String {
+    if has_output_whitespace(s) {
+        s.chars().map(output_char).collect()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// The characters of `s` as they appear in an output field; see [`output_char`].
+fn output_chars(s: &str) -> Vec<char> {
+    if has_output_whitespace(s) {
+        s.chars().map(output_char).collect()
+    } else {
+        s.chars().collect()
     }
 }
 
@@ -779,7 +820,7 @@ fn prepare_line_chunks(
     };
 
     // Extract the keyword and text after it
-    let keyword = line[word_ref.position..word_ref.position_end].to_string();
+    let keyword = output_text(&line[word_ref.position..word_ref.position_end]);
     let all_after = &chars_line[char_position_end..];
 
     Chunks::new(config, all_before, keyword, all_after)
@@ -995,7 +1036,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::FORMAT)
                 .long(options::FORMAT)
                 .hide(true)
-                .value_parser(["roff", "tex"])
+                .value_parser(ShortcutValueParser::new(["roff", "tex"]))
                 .overrides_with_all([options::FORMAT, options::format::ROFF, options::format::TEX]),
         )
         .arg(

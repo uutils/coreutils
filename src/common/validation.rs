@@ -28,6 +28,8 @@ unsafe extern "C" {
 /// Terminates the process with `code`, flushing the PGO counters when the
 /// binary was built for profile training on Windows.
 pub fn exit(code: i32) -> ! {
+    #[cfg(target_os = "wasi")]
+    let code = uucore::error::wasi_safe_exit_code(code);
     #[cfg(all(pgo_training, windows))]
     // SAFETY: `__llvm_profile_write_file` is provided by the LLVM profiling
     // runtime, which is linked in whenever this cfg is set (the same build
@@ -97,53 +99,30 @@ fn get_canonical_util_name(util_name: &str) -> &str {
 }
 
 /// Gets the binary path from command line arguments
-/// Panics if the binary path cannot be determined
-#[cfg(any(
-    not(any(
-        target_os = "linux",
-        all(target_os = "android", target_pointer_width = "64")
-    )),
-    target_env = "musl"
-))]
-pub fn binary_path(args: &mut impl Iterator<Item = OsString>) -> PathBuf {
-    PathBuf::from(args.next().unwrap())
+#[cfg(not(target_os = "linux"))]
+pub fn binary_path(argv0: OsString) -> PathBuf {
+    PathBuf::from(argv0)
     // no fallback for empty args. current_exe() (/proc/self/exe) is valid only for hardlinks
 }
-/// Get actual binary path from kernel, not argv0, to prevent `env -a` from bypassing
-/// AppArmor, SELinux policies on hard-linked binaries
-#[cfg(all(
-    any(
-        target_os = "linux",
-        all(target_os = "android", target_pointer_width = "64")
-    ),
-    not(target_env = "musl")
-))]
-pub fn binary_path(args: &mut impl Iterator<Item = OsString>) -> PathBuf {
-    use std::fs::File;
-    use std::io::Read;
+/// Pick the path used to identify the utility.
+/// The kernel path (`AT_EXECFN`) is kept only when it plausibly matches argv0,
+/// e.g. after a PATH lookup; otherwise argv0 is trusted as-is.
+#[cfg(target_os = "linux")] // Android has no AppArmor
+pub fn binary_path(argv0: OsString) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     let execfn = rustix::param::linux_execfn();
     let execfn_bytes = execfn.to_bytes();
     let exec_path = Path::new(OsStr::from_bytes(execfn_bytes));
-    let argv0 = args.next().unwrap();
-    let mut shebang_buf = [0u8; 2];
     // When the names match, keep the kernel path: argv0 may lack the directory after PATH lookup.
     if execfn_bytes.rsplit(|&b| b == b'/').next() == argv0.as_bytes().rsplit(|&b| b == b'/').next()
     {
-        return exec_path.into();
-    }
-    // exec_path is wrong when called from a shebang, or via fexecve/execveat:
-    // the kernel reports /dev/fd/* and memfd_create/glibc's fallback /proc/self/fd/*
-    if execfn_bytes.starts_with(b"/proc/")
-        || execfn_bytes.starts_with(b"/dev/fd/")
-        || (File::open(Path::new(exec_path))
-            .and_then(|mut f| f.read_exact(&mut shebang_buf))
-            .is_ok()
-            && &shebang_buf == b"#!")
-    {
-        argv0.into()
-    } else {
         exec_path.into()
+    } else {
+        // Deliberately trust argv0 here: the former protection (shebang sniffing)
+        // was broken. Consequence: `env -a false /usr/bin/true` dispatches as
+        // `false` until the guard is restored via /proc/self/exe, making a
+        // hard-linked `true` behave like the individual `true` binary (#15785).
+        argv0.into()
     }
 }
 /// Extracts the binary name from a path

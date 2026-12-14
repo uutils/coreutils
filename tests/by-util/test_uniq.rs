@@ -122,10 +122,13 @@ fn test_stdin_skip_21_fields() {
         .stdout_is_fixture("skip-21-fields.expected");
 }
 
-#[test]
-fn test_stdin_skip_21_fields_obsolete() {
+#[rstest]
+#[case::joined(&["-21"])]
+#[case::split(&["-2", "-1"])]
+#[case::split_after_skip_fields(&["-f5", "-2", "-1"])]
+fn test_stdin_skip_21_fields_obsolete(#[case] args: &[&str]) {
     new_ucmd!()
-        .args(&["-21"])
+        .args(args)
         .pipe_in_fixture(SKIP_FIELDS)
         .succeeds()
         .stdout_is_fixture("skip-21-fields.expected");
@@ -137,6 +140,18 @@ fn test_stdin_skip_invalid_fields_obsolete() {
         .args(&["-5q"])
         .fails()
         .stderr_contains("error: unexpected argument '-q' found\n");
+}
+
+#[rstest]
+#[case::skip_fields("-cf2", "      3 a x 1\n      1 d z 2\n")]
+#[case::skip_chars("-us4", "d z 2\n")]
+#[case::check_chars("-cw1", "      2 a x 1\n      1 c y 1\n      1 d z 2\n")]
+fn test_clustered_option_value_is_not_obsolete(#[case] arg: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .arg(arg)
+        .pipe_in("a x 1\na y 1\nc y 1\nd z 2\n")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
@@ -202,6 +217,18 @@ fn test_all_repeated_followed_by_filename() {
     ucmd.args(&["--all-repeated", filename])
         .succeeds()
         .stdout_is("a\na\n");
+}
+
+#[rstest]
+#[case::all_repeated_skip_fields(&["--all-repeated", "-1"], "x a\ny a\nz b\nw b\n")]
+#[case::all_repeated_skip_chars(&["--all-repeated", "+1"], "x a\ny a\nz b\nw b\n")]
+#[case::group_skip_fields(&["--group", "-1"], "x a\ny a\n\nz b\nw b\n\nv c\n")]
+fn test_obsolete_skip_after_optional_method(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("x a\ny a\nz b\nw b\nv c\n")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
@@ -1362,6 +1389,25 @@ fn test_repeated_skip_fields_takes_the_last() {
         .pipe_in("x y a\nz w a\n")
         .succeeds()
         .stdout_is("x y a\n");
+}
+
+#[rstest]
+#[case::fields_after_short(&["-f", "2", "-1"], "a x 1\nb y 1\nd z 2\n")]
+#[case::fields_after_long(&["--skip-fields=2", "-1"], "a x 1\nb y 1\nd z 2\n")]
+#[case::fields_after_in_cluster(&["-f", "0", "-u2"], "d z 2\n")]
+#[case::fields_between(&["-1", "-f", "0", "-2"], "a x 1\nd z 2\n")]
+#[case::fields_before_cluster(&["-1", "-uf", "2"], "d z 2\n")]
+#[case::fields_before_long(&["-1", "--skip-f", "2"], "a x 1\nd z 2\n")]
+#[case::chars_after_short(&["-s", "4", "+0"], "a x 1\nb y 1\nc y 1\nd z 2\n")]
+#[case::chars_after_long(&["--skip-c=4", "+0"], "a x 1\nb y 1\nc y 1\nd z 2\n")]
+#[case::chars_before_cluster(&["+0", "-us4"], "d z 2\n")]
+#[case::chars_before_long(&["+0", "--skip-chars", "4"], "a x 1\nd z 2\n")]
+fn test_last_of_obsolete_and_new_skip_wins(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a x 1\nb y 1\nc y 1\nd z 2\n")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]

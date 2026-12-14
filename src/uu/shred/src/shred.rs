@@ -13,8 +13,6 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-#[cfg(unix)]
-use std::os::unix::prelude::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
@@ -359,6 +357,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::WIPESYNC)
                 .short('u')
                 .help(translate!("shred-deallocate-help"))
+                .overrides_with_all([options::WIPESYNC, options::REMOVE])
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -373,6 +372,7 @@ pub fn uu_app() -> Command {
                 .num_args(0..=1)
                 .require_equals(true)
                 .default_missing_value(options::remove::WIPESYNC)
+                .overrides_with(options::REMOVE)
                 .help(translate!("shred-remove-help"))
                 .action(ArgAction::Set),
         )
@@ -644,6 +644,9 @@ fn wipe_file(
     wipe_options: &WipeOptions,
     random_source: Option<&RefCell<File>>,
 ) -> UResult<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
     let WipeOptions {
         n_passes,
         remove_method,

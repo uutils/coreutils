@@ -5,6 +5,7 @@
 
 // spell-checker:ignore plass samp FFFD
 
+use rstest::rstest;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
 use uutests::{at_and_ucmd, new_ucmd};
@@ -301,6 +302,42 @@ fn test_fmt_continues_after_directory() {
         );
 }
 
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_fmt_reads_input_when_stat_fails() {
+    use std::process::Command;
+
+    let (at, scene) = uutests::at_and_ts!();
+    let input = at.plus_as_string("one-word-per-line.txt");
+    let trace_args = [
+        "-o",
+        "/dev/null",
+        "-e",
+        "inject=%%stat:error=EOVERFLOW",
+        "-P",
+        &input,
+    ];
+
+    if !Command::new("strace")
+        .args(trace_args)
+        .arg("true")
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("skipping: strace fault injection is unavailable");
+        return;
+    }
+
+    scene
+        .cmd("strace")
+        .args(&trace_args)
+        .arg(&scene.bin_path)
+        .args(&["fmt", &input])
+        .succeeds()
+        .stdout_only("this is a file with one word per line\n");
+}
+
 #[test]
 fn test_fmt_continues_after_missing_file() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -569,6 +606,19 @@ fn test_fmt_unicode_whitespace_handling() {
     }
 }
 
+#[rstest]
+#[case::crlf(&[], "a b\r\nc d\r\n", "a b\r c d\r\n")]
+#[case::crlf_split_only(&["-s"], "a b\r\nc d\r\n", "a b\r\nc d\r\n")]
+#[case::cr_line_is_not_blank(&[], "a\n\r\nb\n", "a \r b\n")]
+#[case::cr_vt_ff_end_a_word(&["-w1"], "a\rb\x0Bc\x0Cd e\n", "a\n\rb\n\x0Bc\n\x0Cd\ne\n")]
+fn test_fmt_keeps_cr_vt_ff(#[case] args: &[&str], #[case] input: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
 #[test]
 fn test_fmt_knuth_plass_line_breaking() {
     // Line breaking algorithm improvements: Test the enhanced Knuth-Plass optimal line breaking
@@ -807,4 +857,92 @@ fn test_fmt_tagged_one_line_paragraph_indent() {
             .succeeds()
             .stdout_only(expected);
     }
+}
+
+#[test]
+fn test_fmt_balances_lines_before_a_lone_last_word() {
+    for (width, input, expected) in [
+        (
+            "20",
+            "The quick brown fox jumps over the lazy dog.\n",
+            "The quick brown\nfox jumps over the\nlazy dog.\n",
+        ),
+        (
+            "15",
+            "one two three four five six seven\n",
+            "one two three\nfour five\nsix seven\n",
+        ),
+        ("10", "aaa bbb ccc ddd eee\n", "aaa\nbbb ccc\nddd eee\n"),
+        // already balanced, must stay as is
+        ("8", "aa bb cc dd ee\n", "aa bb cc\ndd ee\n"),
+        (
+            "10",
+            "aaa bbb ccc ddd eee fff\n",
+            "aaa bbb\nccc ddd\neee fff\n",
+        ),
+        (
+            "25",
+            "The quick brown fox jumps over the lazy dog.\n",
+            "The quick brown fox jumps\nover the lazy dog.\n",
+        ),
+    ] {
+        new_ucmd!()
+            .args(&["-w", width])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_fmt_tab_between_words_keeps_input_width() {
+    for (args, input, expected) in [
+        (vec!["-c"], "hello\nworld\tbye\n", "hello world   bye\n"),
+        (vec!["-c"], "a\tb\n\tc\td\n", "a\tb c\t  d\n"),
+        (vec![], "a\tb\na\tc\n", "a\tb a\t  c\n"),
+        (vec!["-q"], "a\tb\na\tc\n", "a\tb a\t  c\n"),
+        (vec![], "aaaaaaaaaaa\na\t\tb\n", "aaaaaaaaaaa a\t\t    b\n"),
+        (vec![], "a  \t  b\n", "a\t  b\n"),
+        (vec!["-s"], "x \tb\n", "x\tb\n"),
+        (vec!["-t"], "aaaaaaaaaa\n  b\tc\n", "aaaaaaaaaa b\t c\n"),
+        // a lone tab that would only advance one column is written as a space
+        (
+            vec![],
+            "aaaaaaaaaaaaa\na \tb\n",
+            "aaaaaaaaaaaaa a       b\n",
+        ),
+        (
+            vec![],
+            "aaaaaaaaaaaaa\na\t\t\tb\n",
+            "aaaaaaaaaaaaa a\t\t\t      b\n",
+        ),
+        (vec!["-w10"], "aaaaaaa bbbbbbb\tc\n", "aaaaaaa\nbbbbbbb c\n"),
+        (vec!["-w10"], "aaaaaaa b\tc\n", "aaaaaaa\nb\tc\n"),
+        (vec!["-p", ">"], "> a\tb\n> c\td\n", "> a\tb c\td\n"),
+        (vec!["-u"], "a\tb\nc\td\n", "a b c d\n"),
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_fmt_default_width_sentence_end_mid_paragraph() {
+    // Only the last word of the paragraph is kept off a line of its own. A
+    // sentence that ends mid-paragraph may start a line, as in GNU fmt.
+    new_ucmd!()
+        .pipe_in(
+            "The coreutils should be very reliable.  This means that we should never panic.  \
+             Therefore, you should avoid using unwrap and expect in the code.  \
+             Sometimes the use of unreachable can be justified with a comment.\n",
+        )
+        .succeeds()
+        .stdout_only(
+            "The coreutils should be very reliable.  This means that we should never\n\
+             panic.  Therefore, you should avoid using unwrap and expect in the code.\n\
+             Sometimes the use of unreachable can be justified with a comment.\n",
+        );
 }

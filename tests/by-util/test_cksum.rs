@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) asdf algo algos asha mgmt xffname hexa GFYEQ HYQK Yqxb dont checkfile unopenable
+// spell-checker:ignore (words) asdf algo algos asha mgmt xffname hexa GFYEQ HYQK Yqxb dont checkfile unopenable ZEZTN
 
 use rstest::rstest;
 use rstest_reuse::{apply, template};
@@ -740,6 +740,32 @@ fn test_check_write_error(#[case] after_ok: bool, #[case] stderr_before: &str) {
         ));
 }
 
+// Since Android 10, bionic opens /dev/null on a closed stdout before the program starts.
+#[rstest]
+#[cfg(all(unix, not(wasi_runner), not(target_os = "android")))]
+#[case::stops_before_next_file("lorem_ipsum.txt missing", "")]
+#[case::zero_flushes_at_exit(
+    "--zero lorem_ipsum.txt missing",
+    "cksum: missing: No such file or directory\n"
+)]
+#[case::check_report("-c sha256_single_file.expected", "")]
+#[case::check_cannot_open("-c missing.sums", "cksum: missing: No such file or directory\n")]
+fn test_closed_stdout(#[case] args: &str, #[case] stderr_before: &str) {
+    // Run through a shell so the process really starts with fd 1 closed.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write(
+        "missing.sums",
+        &format!("SHA256 (missing) = {}\n", "0".repeat(64)),
+    );
+    ts.cmd("sh")
+        .args(&["-c", &format!("\"$0\" {} {args} >&-", ts.util_name)])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_is(format!(
+            "{stderr_before}cksum: write error: Bad file descriptor\n"
+        ));
+}
+
 #[test]
 fn test_check_tagged_blanks_around_equal_sign() {
     // Like GNU, accept any blanks, or none, around the '=' of a tagged line,
@@ -876,6 +902,34 @@ fn test_check_untagged_with_invalid_length(#[case] algo: &str, #[case] digest: &
         .stdout_contains("a: OK")
         .stdout_does_not_contain("b: FAILED")
         .stderr_contains("WARNING: 1 line is improperly formatted");
+}
+
+#[rstest]
+#[case::md5("MD5", "d41d8cd98f00b204e9800998ecf8427e")]
+#[case::sha256(
+    "SHA256",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)]
+#[case::sha2_256(
+    "SHA2-256",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)]
+#[case::sha3_256(
+    "SHA3-256",
+    "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+)]
+fn test_check_tagged_with_invalid_length(#[case] tag: &str, #[case] digest: &str) {
+    // A tagged digest whose length does not match the algorithm is an
+    // improperly formatted line, not a FAILED check.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.touch("b");
+
+    ucmd.arg("-c")
+        .pipe_in(format!("{tag} (a) = {digest}\n{tag} (b) = e3b0\n"))
+        .succeeds()
+        .stdout_is("a: OK\n")
+        .stderr_is("cksum: WARNING: 1 line is improperly formatted\n");
 }
 
 #[test]
@@ -1435,6 +1489,12 @@ fn test_conflicting_options() {
         .fails_with_code(1)
         .no_stdout()
         .stderr_contains("cksum: the --tag option is meaningless when verifying checksums");
+
+    scene
+        .ucmd()
+        .args(&["--zero", "--tag", "-c", "f"])
+        .fails_with_code(1)
+        .stderr_only("cksum: the --zero option is not supported when verifying checksums\n");
 }
 
 #[test]
@@ -1905,6 +1965,21 @@ fn test_check_crlf_file_hashed_as_raw_bytes() {
         .stdout_contains("f: OK");
 }
 
+// The CR that ends a last line with no LF is not part of the line.
+#[rstest]
+#[case::untagged("60b725f10c9c85c70d97880dfe8191b3  a\r")]
+#[case::tagged("MD5 (a) = 60b725f10c9c85c70d97880dfe8191b3\r")]
+#[case::only_cr("60b725f10c9c85c70d97880dfe8191b3  a\n\r")]
+fn test_check_last_line_cr_without_lf(#[case] list: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.write("CHECKSUM", list);
+
+    ucmd.args(&["-a", "md5", "--check", "CHECKSUM"])
+        .succeeds()
+        .stdout_only("a: OK\n");
+}
+
 // Manage the mixed behavior
 // cksum --check -a sm3 CHECKSUMS
 // when CHECKSUM contains among other lines:
@@ -2100,6 +2175,18 @@ fn test_check_base64_hashes() {
         .arg("check")
         .succeeds()
         .stdout_is("empty: OK\nempty: OK\nempty: OK\n");
+}
+
+// A single space can follow a base64 digest, as it can follow a hexadecimal one.
+#[test]
+fn test_check_base64_digest_single_space() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.write("CHECKSUM", "YLcl8QychccNl4gN/oGRsw== a\n");
+
+    ucmd.args(&["-a", "md5", "--check", "CHECKSUM"])
+        .succeeds()
+        .stdout_only("a: OK\n");
 }
 
 #[test]
@@ -3581,6 +3668,18 @@ mod debug_flag {
                     "glibc.cpu.hwcaps=-AVX2 ",
                     "cksum: using avx2 hardware support",
                 ), // trailing spaces invalidate AVX2 disabling
+                (
+                    "glibc.cpu.hwcaps= -AVX2",
+                    "cksum: using avx2 hardware support",
+                ), // leading spaces invalidate AVX2 disabling
+                (
+                    "glibc.cpu.hwcaps=-AVX2:x=y=z",
+                    "cksum: using avx2 hardware support",
+                ), // glibc ignores the whole variable
+                (
+                    "x:glibc.cpu.hwcaps=-AVX2",
+                    "cksum: avx2 support not detected",
+                ), // glibc skips a setting without '=' before the last one
             ] {
                 new_ucmd!()
                     .arg("--debug")
@@ -3589,6 +3688,15 @@ mod debug_flag {
                     .succeeds()
                     .stderr_contains(expected);
             }
+        }
+
+        if is_x86_feature_detected!("avx") && is_x86_feature_detected!("pclmulqdq") {
+            new_ucmd!()
+                .arg("--debug")
+                .arg("lorem_ipsum.txt")
+                .env("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX")
+                .succeeds()
+                .stderr_contains("cksum: pclmul support not detected");
         }
     }
 
@@ -3650,6 +3758,37 @@ fn test_check_checkfile_with_io_error() {
         .fails()
         .stderr_contains("/proc/self/mem: read error")
         .no_stdout();
+}
+
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(unix)]
+fn test_check_continues_after_checkfile_read_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.touch("f");
+    at.mkdir("d");
+    at.write("sums", "d41d8cd98f00b204e9800998ecf8427e  f\n");
+
+    // A directory gives a read error. cksum still checks the list after it.
+    ucmd.args(&["-a", "md5", "--check", "d", "sums"])
+        .fails_with_code(1)
+        .stdout_is("f: OK\n")
+        .stderr_is("cksum: d: read error\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_check_stdin_read_error_names_standard_input() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.mkdir("d");
+
+    // A directory as stdin gives a read error.
+    ucmd.args(&["-a", "md5", "--check"])
+        .set_stdin(std::fs::File::open(at.plus("d")).unwrap())
+        .fails_with_code(1)
+        .stderr_only("cksum: 'standard input': read error\n");
 }
 
 #[rstest]
@@ -3967,6 +4106,109 @@ fn test_check_blake3_untagged(
         .pipe_in(untagged)
         .succeeds()
         .stdout_only("FILE: OK\n");
+}
+
+#[template]
+#[rstest]
+// Empty input values are the reference vectors published with xxHash.
+#[case(b"", "2d06800538d394c2", None)]
+#[case(b"", "2d06800538d394c2", Some(64))]
+#[case(b"", "99aa06d3014798d86001c324468d497f", Some(128))]
+#[case(b"uutils", "d74cd76b0cd5897d", Some(0))]
+#[case(b"uutils", "fec64465337c13d347ff579db36c6c4f", Some(128))]
+fn test_xxh3(#[case] input: &[u8], #[case] expected: &str, #[case] length: Option<usize>) {}
+
+fn xxh3_tag(length: Option<usize>) -> &'static str {
+    match length {
+        Some(128) => "XXH3-128",
+        _ => "XXH3-64",
+    }
+}
+
+#[apply(test_xxh3)]
+fn test_compute_xxh3(#[case] input: &[u8], #[case] expected: &str, #[case] length: Option<usize>) {
+    let length_args: Vec<String> = length.map_or(vec![], |len| vec!["-l".into(), len.to_string()]);
+
+    new_ucmd!()
+        .args(&["-a", "xxh3"])
+        .args(&length_args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(format!("{} (-) = {expected}\n", xxh3_tag(length)));
+
+    new_ucmd!()
+        .args(&["-a", "xxh3", "--untagged"])
+        .args(&length_args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(format!("{expected}  -\n"));
+}
+
+#[apply(test_xxh3)]
+fn test_check_xxh3(#[case] input: &[u8], #[case] digest: &str, #[case] length: Option<usize>) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write_bytes("in.bin", input);
+
+    // The tagged line carries the algorithm, so no -a is needed.
+    scene
+        .ucmd()
+        .arg("--check")
+        .pipe_in(format!("{} (in.bin) = {digest}\n", xxh3_tag(length)))
+        .succeeds()
+        .stdout_only("in.bin: OK\n");
+
+    // An untagged line gets its length from the digest size.
+    scene
+        .ucmd()
+        .args(&["--check", "-a", "xxh3"])
+        .pipe_in(format!("{digest}  in.bin\n"))
+        .succeeds()
+        .stdout_only("in.bin: OK\n");
+}
+
+#[test]
+fn test_xxh3_base64_roundtrip() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("data", "uutils");
+    at.write("sums", "XXH3-128 (data) = /sZEZTN8E9NH/1eds2xsTw==\n");
+    ucmd.args(&["--check", "sums"])
+        .succeeds()
+        .stdout_only("data: OK\n");
+}
+
+#[rstest]
+#[case("32")]
+#[case("256")]
+fn test_xxh3_invalid_length(#[case] length: &str) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["-a", "xxh3", "-l", length])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("cksum: digest length for 'XXH3' must be 64 or 128\n");
+}
+
+#[test]
+fn test_check_xxh3_unsupported_length_is_improperly_formatted() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("data", "uutils");
+    ucmd.arg("--check")
+        .pipe_in("XXH3-96 (data) = 000000000000000000000000\n")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("no properly formatted checksum lines found");
+}
+
+#[test]
+fn test_help() {
+    let result = new_ucmd!().env("LC_ALL", "C").arg("--help").succeeds();
+    result
+        .stdout_contains("multiple of 8 for blake2b")
+        .stdout_contains("384, or 512 for sha2")
+        .stdout_contains("64 or 128 for xxh3");
+    for algo in ["crc32b", "sha3", "sm3", "xxh3"] {
+        result.stdout_contains(format!("- {algo}: only available through cksum"));
+    }
 }
 
 #[test]

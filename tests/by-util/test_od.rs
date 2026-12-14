@@ -1080,6 +1080,22 @@ fn test_skip_bytes_proc_file_without_seeking() {
         .stdout_only("   e\n");
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_skip_past_u32_max_across_inputs() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("header", "HEAD:");
+    let mut payload = at.make_file("payload");
+    payload.seek(SeekFrom::Start(4_294_967_291)).unwrap();
+    payload.write_all(b"DRAFTFINAL").unwrap();
+
+    ucmd.args(&["-Ad", "-tc", "-j4G", "-N5", "header", "payload"])
+        .succeeds()
+        .stdout_only("4294967296   D   R   A   F   T\n4294967301\n");
+}
+
 #[test]
 fn test_skip_bytes_error() {
     let input = "12345";
@@ -1398,6 +1414,7 @@ fn test_od_invalid_bytes() {
     const INVALID_SIZE: &str = "x";
     const INVALID_SUFFIX: &str = "1fb4t";
     const BIG_SIZE: &str = "1Y";
+    const TOO_LARGE: &str = "9223372036854775808";
 
     let options = [
         "--read-bytes",
@@ -1424,7 +1441,40 @@ fn test_od_invalid_bytes() {
             .arg("file")
             .fails_with_code(1)
             .stderr_only(format!("od: {option} argument '{BIG_SIZE}' too large\n"));
+
+        new_ucmd!()
+            .arg(format!("{option}={TOO_LARGE}"))
+            .arg("file")
+            .fails_with_code(1)
+            .stderr_only(format!("od: {option} argument '{TOO_LARGE}' too large\n"));
     }
+}
+
+// The flag actually given is echoed, short or long.
+#[rstest::rstest]
+#[case("-j")]
+#[case("-N")]
+#[case("-S")]
+fn test_od_too_large_short_flag(#[case] flag: &str) {
+    const TOO_LARGE: &str = "9223372036854775808";
+    new_ucmd!()
+        .args(&[flag, TOO_LARGE])
+        .arg("file")
+        .fails_with_code(1)
+        .stderr_only(format!("od: {flag} argument '{TOO_LARGE}' too large\n"));
+}
+
+// A hex, decimal or octal number past u64::MAX is too large, not invalid.
+#[rstest::rstest]
+#[case("0x10000000000000000")]
+#[case("18446744073709551616")]
+#[case("02000000000000000000000")]
+fn test_od_too_large_past_u64(#[case] value: &str) {
+    new_ucmd!()
+        .arg(format!("--skip-bytes={value}"))
+        .arg("file")
+        .fails_with_code(1)
+        .stderr_only(format!("od: --skip-bytes argument '{value}' too large\n"));
 }
 
 #[test]

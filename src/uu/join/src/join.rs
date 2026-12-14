@@ -1041,6 +1041,7 @@ pub fn uu_app() -> Command {
                 .short('e')
                 .action(ArgAction::Append)
                 .num_args(1)
+                .allow_hyphen_values(true)
                 .value_name("EMPTY")
                 .help(translate!("join-help-e")),
         )
