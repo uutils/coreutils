@@ -6,7 +6,7 @@
 // spell-checker:ignore CLOEXEC RDONLY TOCTOU closedir dirp fdopendir fstatat openat REMOVEDIR unlinkat smallfile
 // spell-checker:ignore RAII dirfd fchownat fchown FchmodatFlags fchmodat fchmod mkdirat CREAT WRONLY ELOOP ENOTDIR EXCL EEXIST
 // spell-checker:ignore atimensec mtimensec ctimensec opath chmods fakeroot fakechroot EOVERFLOW chowned chmoded
-// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat FDCWD
+// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat FDCWD ENAMETOOLONG
 
 // Safe directory traversal using openat() and related syscalls
 // This module provides TOCTOU-safe filesystem operations for recursive traversal
@@ -22,7 +22,7 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 use std::{fs, io};
 
@@ -649,6 +649,11 @@ impl DirFd {
 /// Returns the existing ancestor path and a list of components that need to be created.
 /// Uses `metadata` (follows symlinks) so that symlinks to directories are treated as
 /// existing ancestors rather than components to create.
+///
+/// A path too long to be resolved (`ENAMETOOLONG`) is treated like a missing one,
+/// so that the deepest ancestor that still fits in `PATH_MAX` is returned. The
+/// rest is then walked relative to it, which also handles directories that
+/// already exist down there. A `..` component is kept in the list.
 fn find_existing_ancestor(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
     let mut current = path.to_path_buf();
     let mut components: Vec<OsString> = Vec::new();
@@ -665,11 +670,14 @@ fn find_existing_ancestor(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
             // A non-directory or a missing entry: record it as needing creation
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) => {}
             Err(e) => return Err(e),
         }
 
-        if let Some(file_name) = current.file_name() {
-            components.push(file_name.to_os_string());
+        match current.components().next_back() {
+            Some(Component::Normal(name)) => components.push(name.to_os_string()),
+            Some(Component::ParentDir) => components.push(OsString::from("..")),
+            _ => {}
         }
         if let Some(parent) = current.parent() {
             if parent.as_os_str().is_empty() {
@@ -778,6 +786,10 @@ pub fn create_dir_all_safe<G>(
 
     for component in &components_to_create {
         current.push(component);
+        if component == ".." {
+            dir_fd = dir_fd.open_subdir(component, SymlinkBehavior::NoFollow)?;
+            continue;
+        }
         let _created_with = before_create(&current)?;
         dir_fd = open_or_create_subdir(&dir_fd, component.as_os_str(), mode)?;
     }
@@ -1278,6 +1290,21 @@ mod tests {
         let (ancestor, missing) = find_existing_ancestor(&base.join("link/inner")).unwrap();
         assert_eq!(ancestor, base.join("link"));
         assert_eq!(missing, names(&["inner"]));
+
+        // `..` is kept, so the walk goes back up where the path does.
+        let (ancestor, missing) = find_existing_ancestor(&base.join("m1/../m2")).unwrap();
+        assert_eq!(ancestor, base);
+        assert_eq!(missing, names(&["m1", "..", "m2"]));
+
+        // A name too long to resolve is walked past like a missing entry.
+        let long = base.join("x".repeat(200)).join(
+            std::iter::repeat_n("y".repeat(200), 30)
+                .collect::<Vec<_>>()
+                .join("/"),
+        );
+        let (ancestor, missing) = find_existing_ancestor(&long).unwrap();
+        assert_eq!(ancestor, base);
+        assert_eq!(missing.len(), 31);
     }
 
     #[test]

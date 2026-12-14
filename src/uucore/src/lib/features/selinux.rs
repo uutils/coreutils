@@ -331,7 +331,11 @@ fn absolute_for_policy_lookup(path: &Path) -> Cow<'_, Path> {
         // pattern.
         _ => std::fs::canonicalize(path),
     };
-    resolved.map_or(Cow::Borrowed(path), Cow::Owned)
+    // A directory that cannot be resolved, for instance because its name is
+    // longer than PATH_MAX, is still looked up under an absolute name.
+    resolved
+        .or_else(|_| std::path::absolute(path))
+        .map_or(Cow::Borrowed(path), Cow::Owned)
 }
 
 /// Gets the SELinux security context for the given filesystem path.
@@ -578,6 +582,8 @@ mod tests {
             ("branch/../quokka", directory.join("quokka")),
             ("branch/..", directory.clone()),
             (".", directory.clone()),
+            // A directory that cannot be resolved still gives an absolute name.
+            ("missing/quokka", directory.join("missing/quokka")),
         ] {
             assert_eq!(absolute_for_policy_lookup(Path::new(given)), expected);
         }

@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (words) helloworld nodir n'source nconfined testdir ETXTBSY Cryptfs
-// spell-checker:ignore tvos watchos visionos
+// spell-checker:ignore tvos watchos visionos ENAMETOOLONG RDONLY CLOEXEC fchmod
 
 use rstest::rstest;
 use rustix::process::{getegid, geteuid};
@@ -69,6 +69,98 @@ fn test_install_twice_dir() {
     let at = &scene.fixtures;
 
     assert!(at.dir_exists(dir));
+}
+
+/// Component of the nested paths below. At about 100 bytes, it stays far below
+/// `NAME_MAX`, while 50 levels of it are longer than `PATH_MAX` (4096 on Linux).
+const NESTED_NAME: &str = "a_directory_name_of_about_one_hundred_bytes_so_that_fifty_levels_of_it_exceed_path_max_on_any_system";
+const NESTED_DEPTH: usize = 50;
+
+fn nested_path() -> String {
+    [NESTED_NAME; NESTED_DEPTH].join("/")
+}
+
+/// Open the deepest directory of [`nested_path`] below `dir`, one level at a
+/// time, as its full path is too long to open at once.
+fn open_nested(dir: &std::path::Path) -> rustix::io::Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{CWD, Mode, OFlags, openat};
+
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut fd = openat(CWD, dir, flags, Mode::empty())?;
+    for _ in 0..NESTED_DEPTH {
+        fd = openat(&fd, NESTED_NAME, flags, Mode::empty())?;
+    }
+    Ok(fd)
+}
+
+/// Permission bits of the deepest directory of [`nested_path`] below `dir`.
+fn nested_mode(dir: &std::path::Path) -> u32 {
+    let deepest = open_nested(dir).expect("every level was created");
+    rustix::fs::fstat(&deepest).unwrap().st_mode as u32 & 0o7777
+}
+
+#[test]
+fn test_install_dir_beyond_path_max() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let path = nested_path();
+    assert!(path.len() > 4096);
+
+    scene.ucmd().arg("-d").arg(&path).succeeds().no_output();
+    // The final directory is chmod'd to the default mode, not left at the umask.
+    assert_eq!(nested_mode(&at.subdir), 0o755);
+
+    // Existing directories are walked down to the last one, which gets the
+    // mode again.
+    let deepest = open_nested(&at.subdir).unwrap();
+    rustix::fs::fchmod(&deepest, rustix::fs::Mode::from_raw_mode(0o700)).unwrap();
+    scene.ucmd().arg("-d").arg(&path).succeeds().no_output();
+    assert_eq!(nested_mode(&at.subdir), 0o755);
+}
+
+#[test]
+fn test_install_dir_beyond_path_max_mode() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    scene
+        .ucmd()
+        .args(&["-d", "-m", "700"])
+        .arg(nested_path())
+        .succeeds()
+        .no_output();
+    assert_eq!(nested_mode(&at.subdir), 0o700);
+}
+
+#[test]
+fn test_install_dir_beyond_path_max_parent_component() {
+    // `a/..` goes back up, so the rest lands next to `a`, not inside it.
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    scene
+        .ucmd()
+        .arg("-d")
+        .arg(format!("a/../{}", nested_path()))
+        .succeeds()
+        .no_output();
+    assert!(at.dir_exists("a"));
+    assert!(!at.dir_exists(format!("a/{NESTED_NAME}")));
+    open_nested(&at.subdir).expect("every level was created next to a");
+}
+
+#[test]
+fn test_install_dir_name_too_long() {
+    // A single component longer than NAME_MAX still fails.
+    let long_name = "c".repeat(256);
+    let too_long = std::io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    new_ucmd!()
+        .args(&["-d", &long_name])
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "install: cannot create directory '{long_name}': {}\n",
+            strip_errno(&too_long)
+        ));
 }
 
 #[test]
