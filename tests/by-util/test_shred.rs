@@ -798,9 +798,17 @@ fn test_remove_reports_truncate_failure() {
     let (at, _ucmd) = at_and_ucmd!();
     at.write("notes.txt", "keep me around\n");
 
+    // -P limits the injection to notes.txt, sparing e.g. coverage profile writes.
     let Ok(out) = Command::new("strace")
         .current_dir(at.as_string())
-        .args(["-o", "/dev/null", "-e", "inject=ftruncate:error=EROFS"])
+        .args([
+            "-o",
+            "/dev/null",
+            "-e",
+            "inject=ftruncate:error=EROFS",
+            "-P",
+        ])
+        .arg(at.plus("notes.txt"))
         .arg(uutests::util::get_tests_binary())
         .args(["shred", "-u", "notes.txt"])
         .env("LC_ALL", "C")
