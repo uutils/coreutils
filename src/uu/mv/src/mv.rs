@@ -236,6 +236,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     if let Some(ref maybe_dir) = target_dir
         && !Path::new(&maybe_dir).is_dir()
     {
+        // A target that cannot be accessed at all is reported with the reason.
+        fs::metadata(maybe_dir).map_err_context(
+            || translate!("mv-error-target-directory", "path" => maybe_dir.quote()),
+        )?;
         return Err(MvError::TargetNotADirectory(maybe_dir.quote().to_string()).into());
     }
 
@@ -781,6 +785,9 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
     };
 
     if !target_dir.is_dir() {
+        // A target that cannot be accessed at all is reported with the reason.
+        fs::metadata(target_dir)
+            .map_err_context(|| translate!("mv-error-target", "path" => target_dir.quote()))?;
         return Err(MvError::NotADirectory(target_dir.quote().to_string()).into());
     }
 
