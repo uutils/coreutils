@@ -16,7 +16,7 @@ use std::io::Write;
 )))]
 use std::path::Path;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-use uucore::selinux::get_getfattr_output;
+use uucore::selinux::get_selinux_context;
 use uutests::new_ucmd;
 #[cfg(unix)]
 use uutests::util::TerminalSimulation;
@@ -3338,7 +3338,9 @@ fn test_mv_selinux_context_is_applied() {
     // Request a context whose type differs from the one the file already
     // has, so that the test fails if mv keeps the original context instead
     // of applying the requested one.
-    let src_context = get_getfattr_output(&at.plus_as_string("src"));
+    let src_context = get_selinux_context(at.plus_as_string("src"))
+        .expect("failed to read SELinux context")
+        .expect("source is missing a SELinux context");
     let mut fields: Vec<&str> = src_context.splitn(4, ':').collect();
     assert_eq!(
         fields.len(),
@@ -3361,7 +3363,9 @@ fn test_mv_selinux_context_is_applied() {
         .succeeds();
 
     assert!(!at.file_exists("src"));
-    let dst_context = get_getfattr_output(&at.plus_as_string("dst"));
+    let dst_context = get_selinux_context(at.plus_as_string("dst"))
+        .expect("failed to read SELinux context")
+        .expect("destination is missing a SELinux context");
     assert_eq!(
         dst_context, context,
         "mv --context didn't apply the requested context (source was {src_context})"
