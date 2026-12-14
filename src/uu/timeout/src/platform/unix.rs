@@ -57,7 +57,7 @@ pub(crate) fn prepare(
         #[cfg(target_os = "linux")]
         let death_sig = signal_from_raw(signal as i32);
         let sigpipe_was_ignored = uucore::signals::sigpipe_was_ignored();
-        let stdin_was_closed = uucore::signals::stdin_was_closed();
+        let stdin_was_closed = uucore::stdio::stdin_was_closed();
 
         unsafe {
             cmd_builder.pre_exec(move || {
