@@ -150,6 +150,20 @@ fn test_mv_move_multiple_files_into_file() {
     assert!(at.file_exists(file2));
 }
 
+#[rstest]
+#[case::target(&["f", "g", "missing"], "mv: target 'missing': No such file or directory\n")]
+#[case::target_slash(&["f", "g", "missing/"], "mv: target 'missing/': No such file or directory\n")]
+#[case::target_dir(&["-t", "missing", "f"], "mv: target directory 'missing': No such file or directory\n")]
+#[case::target_dir_slash(&["-t", "missing/", "f"], "mv: target directory 'missing/': No such file or directory\n")]
+fn test_mv_missing_target_directory(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.touch("g");
+    ucmd.args(args).fails_with_code(1).stderr_only(expected);
+    assert!(at.file_exists("f"));
+    assert!(!at.file_exists("missing"));
+}
+
 #[test]
 fn test_mv_move_file_between_dirs() {
     let (at, mut ucmd) = at_and_ucmd!();
