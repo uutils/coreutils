@@ -452,13 +452,7 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
         return Err(MvError::FailedToAccessNotADirectory(target.quote().to_string()).into());
     }
 
-    assert_not_same_file(
-        source,
-        source_metadata.is_symlink(),
-        target,
-        target_is_dir,
-        opts,
-    )?;
+    assert_not_same_file(source, target, target_is_dir, opts)?;
 
     if target_is_dir {
         if opts.no_target_dir {
@@ -536,7 +530,6 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
 
 fn assert_not_same_file(
     source: &Path,
-    source_is_symlink: bool,
     target: &Path,
     target_is_dir: bool,
     opts: &Options,
@@ -576,10 +569,11 @@ fn assert_not_same_file(
     };
 
     let same_path = canonicalized_source == canonicalized_target;
+    let source_is_symlink = source.is_symlink();
 
     // Allow moving a symlink onto another hard link of its referent; replacing
     // the symlink's target name or the file's only link is still refused below.
-    let symlink_onto_other_link = source.is_symlink()
+    let symlink_onto_other_link = source_is_symlink
         && !same_path
         && uucore::fs::FileInformation::from_path(target, false)
             .is_ok_and(|info| info.number_of_links() > 1);
@@ -610,11 +604,8 @@ fn assert_not_same_file(
         _ => target.quote().to_string(),
     };
 
-    // The source name itself, without following it if it is a symlink. Moving
-    // it onto itself must fail even with a backup, which would rename it away.
-    // A trailing slash follows the symlink, so it names something else.
-    // Otherwise the name can only differ from the resolved source if it is a
-    // symlink, or follows one through a trailing `.`.
+    // The source name itself, not what it resolves to: moving it onto itself
+    // must fail even with a backup. A trailing slash names the symlink's target.
     let same_entry =
         (same_path || source_is_symlink || source.as_os_str().as_encoded_bytes().ends_with(b"."))
             && !path_ends_with_terminator(source)
@@ -627,11 +618,11 @@ fn assert_not_same_file(
                 .is_some_and(|(parent, name)| parent.join(name) == canonicalized_target);
 
     if same_entry
-        || same_file
+        || (same_file
             && (same_path
                 || source.eq(Path::new("."))
                 || source.ends_with("/.")
-                || source.is_file())
+                || source.is_file()))
     {
         // GNU mv skips the same-file check when it would not replace the
         // target anyway (-n, --update=none), so this is a silent no-op.
@@ -833,10 +824,10 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
     };
 
     for sourcepath in files {
-        let Ok(source_metadata) = sourcepath.symlink_metadata() else {
+        if sourcepath.symlink_metadata().is_err() {
             show!(MvError::NoSuchFile(sourcepath.quote().to_string()));
             continue;
-        };
+        }
 
         if let Some(ref pb) = count_progress {
             let msg = format!("{} (scanning hardlinks)", sourcepath.to_string_lossy());
@@ -861,13 +852,7 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
 
         // Check if we have mv dir1 dir2 dir2
         // And generate an error if this is the case
-        if let Err(e) = assert_not_same_file(
-            sourcepath,
-            source_metadata.is_symlink(),
-            target_dir,
-            true,
-            options,
-        ) {
+        if let Err(e) = assert_not_same_file(sourcepath, target_dir, true, options) {
             show!(e);
             continue;
         }
