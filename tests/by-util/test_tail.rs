@@ -4,9 +4,9 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (ToDO) abcdefghijklmnopqrstuvwxyz efghijklmnopqrstuvwxyz vwxyz emptyfile file siette ocho nueve diez MULT watchme nofile wxyz cdefghijkl hijklmnop retargeted
-// spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE setrlimit SIGXFSZ
+// spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE setrlimit SIGXFSZ EIO
 // spell-checker:ignore (jargon) tailable untailable datasame runneradmin tmpi
-// spell-checker:ignore (cmd) taskkill
+// spell-checker:ignore (cmd) taskkill strace
 
 #![allow(
     clippy::unicode_not_nfc,
@@ -647,6 +647,37 @@ fn test_follow_bad_fd() {
 
     // WONT-FIX:
     // see also: https://github.com/uutils/coreutils/issues/2873
+}
+
+/// An fstat error on standard input other than EBADF (here EIO, injected with
+/// strace) is reported instead of being ignored.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::no_follow(&[], "tail: cannot fstat 'standard input': Input/output error\n")]
+#[case::follow(
+    &["-f"],
+    "tail: cannot fstat 'standard input': Input/output error\n\
+     tail: error reading 'standard input': Input/output error\n"
+)]
+fn test_stdin_fstat_error_is_reported(#[case] args: &[&str], #[case] expected: &str) {
+    let Ok(output) = std::process::Command::new("strace")
+        .args(["-o", "/dev/null", "-P", "/dev/null"])
+        .args(["-e", "trace=fstat", "-e", "fault=fstat:error=EIO"])
+        .arg(uutests::util::get_tests_binary())
+        .arg("tail")
+        .args(args)
+        .stdin(File::open("/dev/null").unwrap())
+        .output()
+    else {
+        return; // strace is not installed
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("strace:") {
+        return; // strace unavailable, e.g. restricted ptrace in a container
+    }
+    assert_eq!(stderr, expected);
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.status.code(), Some(1));
 }
 
 #[test]

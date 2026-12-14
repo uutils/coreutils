@@ -341,6 +341,25 @@ fn tail_stdin(
         return Ok(());
     }
 
+    // Any other fstat failure on standard input (e.g. an I/O error) is reported, not ignored.
+    #[cfg(unix)]
+    if let Err(errno) = rustix::fs::fstat(stdin()) {
+        let error = uucore::error::strip_errno(&io::Error::from(errno));
+        header_printer.print_input(input)?;
+        set_exit_code(1);
+        show_error!(
+            "{}",
+            translate!("tail-error-cannot-fstat", "file" => translate!("tail-stdin-header").quote(), "error" => error.clone())
+        );
+        if settings.follow.is_some() {
+            show_error!(
+                "{}",
+                translate!("tail-error-reading-file", "file" => translate!("tail-stdin-header"), "error" => error)
+            );
+        }
+        return Ok(());
+    }
+
     if let Some(path) = input.resolve() {
         #[cfg(not(unix))]
         let stdin_offset = 0;
