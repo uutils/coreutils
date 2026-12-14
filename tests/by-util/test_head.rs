@@ -1330,6 +1330,20 @@ head: invalid number of bytes: '1fb'
     }
 }
 
+#[rstest::rstest]
+#[case::empty("", "''")]
+#[case::minus_only("-", "''")]
+#[case::plus_only("+", "'+'")]
+#[case::blank(" ", "' '")]
+fn test_invalid_empty_count_is_quoted(#[case] count: &str, #[case] reported: &str) {
+    for (option, what) in [("-c", "bytes"), ("-n", "lines")] {
+        new_ucmd!()
+            .args(&[option, count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("head: invalid number of {what}: {reported}\n"));
+    }
+}
+
 #[test]
 fn test_invalid_count_keeps_its_leading_zeros() {
     // Leading zeros are stripped only so the count is read as decimal rather

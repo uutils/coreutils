@@ -106,7 +106,8 @@ pub fn parse_signed_num_max(src: &str) -> Result<SignedNum, ParseSizeError> {
 
     // Empty string after stripping sign is an error
     if size_string.is_empty() {
-        return Err(ParseSizeError::ParseFailure(src.to_string()));
+        let typed = src.strip_prefix('-').unwrap_or(src);
+        return Err(ParseSizeError::ParseFailure(format!("{}", typed.quote())));
     }
 
     // Remove leading zeros so size is interpreted as decimal, not octal
