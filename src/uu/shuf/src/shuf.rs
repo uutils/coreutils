@@ -11,7 +11,6 @@ use std::io::{self, BufReader, BufWriter, Read, Write, stdin, stdout};
 use std::num::IntErrorKind;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use clap::{Arg, ArgAction, Command, builder::ValueParser};
 use rand::{
@@ -212,7 +211,7 @@ pub fn uu_app() -> Command {
                 .value_name("COUNT")
                 .action(ArgAction::Append)
                 .help(translate!("shuf-help-head-count"))
-                .value_parser(u64::from_str),
+                .value_parser(parse_head_count),
         )
         .arg(
             Arg::new(options::OUTPUT)
@@ -262,6 +261,15 @@ pub fn uu_app() -> Command {
                 .value_parser(ValueParser::os_string())
                 .value_hint(clap::ValueHint::FilePath),
         )
+}
+
+/// A count too large for u64 is accepted and means "no limit", like GNU.
+fn parse_head_count(s: &str) -> Result<u64, String> {
+    match s.parse::<u64>() {
+        Ok(n) => Ok(n),
+        Err(e) if *e.kind() == IntErrorKind::PosOverflow => Ok(u64::MAX),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn open_output(output: Option<&Path>) -> UResult<BufWriter<Box<dyn OsWrite>>> {

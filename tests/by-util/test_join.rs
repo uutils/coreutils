@@ -1172,3 +1172,14 @@ fn test_o_separate_fields_only_before_a_file() {
         .succeeds()
         .stdout_only("1 a\n2 b\n3 c\n5 e\n8 h\n");
 }
+
+#[test]
+fn test_empty_value_may_look_like_an_option() {
+    // GNU takes the next argument as the value of -e, even if it is "-a1".
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "1 a\n2 b\n");
+    at.write("b", "2 x\n3 y\n");
+    ucmd.args(&["-e", "-a1", "-a1", "-o", "0,1.2,2.2", "a", "b"])
+        .succeeds()
+        .stdout_only("1 a -a1\n2 b x\n");
+}

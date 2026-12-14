@@ -709,6 +709,12 @@ fn test_hard_link_verbose() {
         .args(&["-v", file_a, file_b])
         .succeeds()
         .stdout_only(format!("'{file_b}' => '{file_a}'\n"));
+
+    scene
+        .ucmd()
+        .args(&["-v", "--backup=numbered", file_a, file_b])
+        .succeeds()
+        .stdout_only(format!("'{file_b}.~1~' ~ '{file_b}' => '{file_a}'\n"));
 }
 
 #[test]
@@ -732,7 +738,7 @@ fn test_symlink_verbose() {
         .ucmd()
         .args(&["-s", "-v", "-b", file_a, file_b])
         .succeeds()
-        .stdout_only(format!("'{file_b}' -> '{file_a}' (backup: '{file_b}~')\n"));
+        .stdout_only(format!("'{file_b}~' ~ '{file_b}' -> '{file_a}'\n"));
 }
 
 #[test]

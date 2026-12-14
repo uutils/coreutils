@@ -21,71 +21,49 @@ fn init() {
     );
 }
 
+// The multicall `coreutils` binary already has the strongest AppArmor
+// profile, so argv0 may safely select the utility.
 #[test]
-#[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
-))]
-fn binary_name_protection() {
+#[cfg(all(feature = "env", unix))]
+fn binary_name_argv0_coreutils() {
     let ts = TestScenario::new("env");
-    let bin = ts.bin_path.clone();
+    let coreutils = uutests::util::get_tests_binary();
     ts.ucmd()
         .arg("-a")
-        .arg("hijacked")
-        .arg(&bin)
+        .arg("env")
+        .arg(coreutils)
         .arg("--version")
         .succeeds()
-        .stdout_contains("coreutils");
+        .stdout_contains("env (uutils ");
 }
 
-// missing /proc/self/fd on Android?
-#[test]
+#[rstest::rstest]
+#[case::memfd(true, "/proc/self/fd")] // /proc/self/exe points /memfd:
+#[case::dev_fd_pointing_file(false, "/dev/fd")] // /proc/self/exe points a real file
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_memfd() {
-    use rustix::fs;
+fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     use std::process::Command;
-    let ts = TestScenario::new("true");
-    let fd = fs::memfd_create("a", fs::MemfdFlags::empty()).unwrap();
-    let mut file = std::fs::File::from(fd);
-    let mut source = std::fs::File::open(&ts.bin_path).unwrap();
-    std::io::copy(&mut source, &mut file).unwrap();
+    let file = if use_memfd {
+        let ts = TestScenario::new("true");
+        let fd = rustix::fs::memfd_create("a", rustix::fs::MemfdFlags::empty()).unwrap();
+        let mut file = std::fs::File::from(fd);
+        let mut source = std::fs::File::open(&ts.bin_path).unwrap();
+        std::io::copy(&mut source, &mut file).unwrap();
+        file
+    } else {
+        let coreutils = uutests::util::get_tests_binary();
+        std::fs::File::open(coreutils).unwrap()
+    };
     let raw_fd = file.as_raw_fd();
-    // Use argv0 instead of memfd's name.
     assert!(
-        Command::new(format!("/proc/self/fd/{raw_fd}"))
+        Command::new(format!("{at_execfn_dir}/{raw_fd}"))
             .arg0("true")
             .output()
             .unwrap()
             .status
             .success()
     );
-}
-
-#[test]
-#[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_fexecve() {
-    use std::process::Command;
-    if std::env::var_os("FEXECVE_CHILD").is_some() {
-        let coreutils = uutests::util::get_tests_binary();
-        let file = std::fs::File::open(coreutils).unwrap();
-        let empty_env: &[&std::ffi::CStr] = &[];
-        nix::unistd::fexecve(&file, &[c"true"], empty_env).unwrap();
-    }
-
-    let res = Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .arg("binary_name_fexecve")
-        .env("FEXECVE_CHILD", "1")
-        .output()
-        .unwrap();
-
-    assert_eq!(res.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    assert!(stdout.contains("running 1 test"), "{res:#?}");
-    // fexecve replaces child. So we can not see the result.
-    assert!(!stdout.contains("test result:"), "{res:#?}");
 }
 
 #[rstest::rstest]
@@ -357,7 +335,7 @@ fn test_sorted_utils() {
     assert!(out.lines().filter(|s| !s.is_empty()).is_sorted());
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu", feature = "echo"))]
+#[cfg(all(target_os = "linux", feature = "echo"))]
 #[rstest::rstest]
 #[case::relative_target_absolute_alias(false, false, false, true)]
 #[case::relative_target_path_lookup(false, true, false, true)]
@@ -378,7 +356,12 @@ fn test_utility_alias_symlink_chain(
     at.mkdir("bin");
     if real_binary_target {
         if std::fs::hard_link(&scene.bin_path, at.plus("bin/echo")).is_err() {
-            std::fs::copy(&scene.bin_path, at.plus("bin/echo")).unwrap();
+            // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
+            scene
+                .cmd("cp")
+                .arg(&scene.bin_path)
+                .arg(at.plus("bin/echo"))
+                .succeeds();
         }
     } else {
         symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
@@ -518,4 +501,29 @@ fn coreutils_prog_diagnostics_use_selected_name() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).starts_with("ls:"));
+}
+
+// keep this test even if we dropped support of legacy kernel to avoid unnecessary syscall
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
+    use std::process::Command;
+    // Don't care about intentionally hijacked /proc/self/exe, but care about the case VM accidentally saw host's /proc
+    let template = "mount -t tmpfs tmpfs /proc && mkdir -p /proc/self && ln -s /dev/null /proc/self/exe && strace -e trace=prctl -e fault=prctl {cmd} --version";
+    if !Command::new("unshare")
+        .args(["-rm", "sh", "-c"])
+        .arg(template.replace("{cmd}", "strace"))
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!("TEST SKIPPED: strace did not work under unshare");
+        return;
+    }
+    let coreutils = uutests::util::get_tests_binary();
+    let output = Command::new("unshare")
+        .args(["-rm", "sh", "-c"])
+        .arg(template.replace("{cmd}", coreutils))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 }

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore rsplit hexdigit bitlen invalidchecksum inva idchecksum xffname
+// spell-checker:ignore rsplit hexdigit bitlen inva idchecksum xffname
 
 use crate::util_name;
 
@@ -19,11 +19,12 @@ use crate::checksum::{
     Xxh3Length, digest_reader, parse_blake_length, unescape_filename,
 };
 use crate::error::{FromIo, UError, UResult, USimpleError, strip_errno};
+use crate::io::stdout_line;
 use crate::quoting_style::locale_aware_shell_escape;
 use crate::sum::{self, Blake2b, Blake3, DigestOutput};
 use crate::{
-    os_str_as_bytes, os_str_from_bytes, read_os_string_lines, show, show_warning_caps,
-    stdout_writer, translate, translate_text,
+    os_str_as_bytes, os_str_from_bytes, read_os_string_lines, show, show_warning_caps, translate,
+    translate_text,
 };
 
 /// To what level should checksum validation print logging info.
@@ -421,12 +422,8 @@ impl LineFormat {
         let (line, escaped) = Self::strip_escape_marker(line);
         let blank_idx = line.iter().position(|&b| b == b' ' || b == b'\t')?;
         let checksum = &line[..blank_idx];
-        if !checksum.iter().all(|&b| b.is_ascii_hexdigit()) || checksum.is_empty() {
-            return None;
-        }
-        // SAFETY: we just validated the contents of checksum, we can unsafely make a
-        // String from it
-        let checksum_utf8 = unsafe { String::from_utf8_unchecked(checksum.to_vec()) };
+
+        let checksum_utf8 = Self::validate_checksum_format(checksum)?;
 
         let filename = line.get(blank_idx + 1..)?;
 
@@ -633,7 +630,7 @@ fn get_file_to_check(
     } else {
         let failed_open = || {
             write_file_report(
-                stdout_writer(),
+                stdout_line(),
                 filename,
                 FileChecksumResult::CantOpen,
                 opts.verbose,
@@ -814,7 +811,7 @@ fn compute_and_check_digest_from_file(
                 );
 
                 write_file_report(
-                    stdout_writer(),
+                    stdout_line(),
                     real_filename_to_check,
                     FileChecksumResult::CantOpen,
                     opts.verbose,
@@ -830,7 +827,7 @@ fn compute_and_check_digest_from_file(
         DigestOutput::U16(n) => n.to_be_bytes() == expected_checksum,
     };
     write_file_report(
-        stdout_writer(),
+        stdout_line(),
         real_filename_to_check,
         FileChecksumResult::from_bool(checksum_correct),
         opts.verbose,
@@ -855,14 +852,11 @@ fn process_algo_based_line(
     // If the digest bitlen is known, we can check the format of the expected
     // checksum with it.
     let len_hint = match (algo_kind, algo_len) {
-        (AlgoKind::Blake2b | AlgoKind::Blake3, Some(byte_len)) => Some(byte_len.as_bits()),
-        (AlgoKind::Shake128 | AlgoKind::Shake256 | AlgoKind::Xxh3, Some(bit_len)) => {
-            Some(bit_len.as_bits())
-        }
+        (_, Some(len)) => Some(len.as_bits()),
         (AlgoKind::Shake128, None) => Some(sum::Shake128::DEFAULT_BIT_SIZE),
         (AlgoKind::Shake256, None) => Some(sum::Shake256::DEFAULT_BIT_SIZE),
         (AlgoKind::Xxh3, None) => Some(sum::Xxh3::BIT_SIZE_64),
-        _ => None,
+        _ => algo_kind.expected_digest_bit_len().map(HashLength::as_bits),
     }
     .map(HashLength::from_bits);
 
@@ -1030,7 +1024,7 @@ fn process_checksum_file(
                 1,
                 format!(
                     "{}: {}",
-                    filename_input.maybe_quote(),
+                    filename_display(),
                     translate!("common-read-error")
                 )
             ));
@@ -1346,7 +1340,8 @@ mod tests {
                 b"60b725f10c9c85c70d97880dfe8191b3\t",
                 Some((b"60b725f10c9c85c70d97880dfe8191b3", b"")),
             ),
-            (b"invalidchecksum test", None),
+            // Invalid checksums fail
+            (b"inva|idchecksum test", None),
         ];
 
         for (input, expected) in test_cases {
@@ -1405,7 +1400,7 @@ mod tests {
         cached_line_format = None;
 
         // Test invalid checksum line
-        let line_invalid = OsString::from("invalid checksum line");
+        let line_invalid = OsString::from("inva|id checksum line");
         assert!(LineInfo::parse(&line_invalid, &mut cached_line_format, true).is_none());
         assert!(cached_line_format.is_none());
 
@@ -1432,15 +1427,13 @@ mod tests {
 
         cached_line_format = None;
 
-        // Test trailing space after checksum line (should fail)
-        let line_algo_based_leading_space =
-            OsString::from("MD5 (example.txt) = d41d8cd98f00b204e9800998ecf8427e ");
-        let res = LineInfo::parse(
-            &line_algo_based_leading_space,
+        // Test trailing space after checksum line (should fail): it is not a
+        // tagged line, and "MD5" is not a digest
+        let res = check_md5_line(
+            "MD5 (example.txt) = d41d8cd98f00b204e9800998ecf8427e ",
             &mut cached_line_format,
-            true,
         );
-        assert!(res.is_none());
+        assert!(matches!(res, Err(LineCheckError::ImproperlyFormatted)));
         assert!(cached_line_format.is_none());
     }
 

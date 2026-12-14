@@ -338,7 +338,7 @@ fn test_no_change() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_permission_denied() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     if let Some(group) = getgroups().unwrap().first() {
         let (at, mut ucmd) = at_and_ucmd!();
@@ -356,7 +356,7 @@ fn test_permission_denied() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_subdir_permission_denied() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     if let Some(group) = getgroups().unwrap().first() {
         let (at, mut ucmd) = at_and_ucmd!();
@@ -375,7 +375,7 @@ fn test_subdir_permission_denied() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_traverse_symlinks() {
-    use std::os::unix::prelude::MetadataExt;
+    use std::os::unix::fs::MetadataExt;
     let groups = getgroups().unwrap();
     if groups.len() < 2 {
         return;
@@ -671,7 +671,7 @@ fn test_chgrp_recursive_on_file() {
 
 #[test]
 fn test_chgrp_exit_code_not_being_overwritten_by_last_file() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     let current_gid = getegid().as_raw();
     let (at, mut ucmd) = at_and_ucmd!();

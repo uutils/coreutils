@@ -1267,6 +1267,21 @@ fn test_install_backup_control(#[case] args: &[&str], #[case] backup_suffix: Opt
     }
 }
 
+// The destination is only reported as removed when it is not backed up.
+#[rstest]
+#[case::simple(&["-b", "source", "dest"], "'source' -> 'dest' (backup: 'dest~')\n")]
+#[case::numbered(&["--backup=numbered", "source", "dest"], "'source' -> 'dest' (backup: 'dest.~1~')\n")]
+#[case::target_dir(&["-b", "-t", "dir", "source"], "'source' -> 'dir/source' (backup: 'dir/source~')\n")]
+#[case::none(&["--backup=none", "source", "dest"], "removed 'dest'\n'source' -> 'dest'\n")]
+fn test_install_verbose_backup(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("source", "new");
+    at.write("dest", "old");
+    at.write("dir/source", "old");
+    ucmd.arg("-v").args(args).succeeds().stdout_only(expected);
+}
+
 // The long --backup option takes an optional value, so it is checked
 // separately from '-b' when the last operand is a directory.
 #[rstest]
@@ -2185,6 +2200,49 @@ fn test_install_symlink_same_file() {
         ));
 }
 
+#[rstest]
+#[case::plain(&["a", "e"], "e", "a", false)]
+#[case::compare(&["-C", "a", "e"], "e", "a", false)]
+#[case::backup(&["-b", "a", "e"], "e", "a", true)]
+#[case::target_dir(&["-t", "d", "a"], "d/a", "../a", false)]
+#[case::dir_operand(&["a", "d"], "d/a", "../a", false)]
+#[case::create_leading(&["-D", "a", "d/a"], "d/a", "../a", false)]
+#[case::chain(&["a", "f"], "f", "e", false)]
+fn test_install_replaces_symlink_to_source(
+    #[case] args: &[&str],
+    #[case] dest: &str,
+    #[case] link_target: &str,
+    #[case] backup: bool,
+) {
+    // The link is removed before writing, so the source is never touched.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "data");
+    at.mkdir("d");
+    at.relative_symlink_file("a", "e");
+    if dest != "e" {
+        at.relative_symlink_file(link_target, dest);
+    }
+    ucmd.args(&["-m644"]).args(args).succeeds().no_output();
+    assert!(!at.is_symlink(dest));
+    assert_eq!(at.read(dest), "data");
+    assert_eq!(at.read("a"), "data");
+    if backup {
+        assert!(at.is_symlink("e~"));
+    }
+}
+
+#[test]
+fn test_install_symlink_source_to_dest_is_same_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "data");
+    at.relative_symlink_file("a", "e");
+    ucmd.args(&["e", "a"])
+        .fails()
+        .stderr_contains("'e' and 'a' are the same file");
+    assert_eq!(at.read("a"), "data");
+    assert!(at.is_symlink("e"));
+}
+
 #[test]
 fn test_install_create_leading_same_file() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -2331,6 +2389,19 @@ fn test_install_no_target_directory_failing_usage_with_target_directory() {
             "a value is required for '--target-directory <DIRECTORY>' but none was supplied",
         )
         .stderr_contains("For more information, try '--help'");
+}
+
+#[rstest]
+#[case::short(&["-d", "-t", "dir", "newdir"])]
+#[case::reversed(&["-t", "dir", "-d", "newdir"])]
+#[case::clustered(&["-dt", "dir", "newdir"])]
+#[case::long(&["--directory", "--target-directory=dir", "newdir"])]
+fn test_install_target_directory_with_directory(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(args).fails_with_code(1); // clap's error message
+    assert!(!at.dir_exists("newdir"));
+    assert!(!at.dir_exists("dir/newdir"));
 }
 
 #[test]

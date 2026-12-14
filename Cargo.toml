@@ -97,7 +97,7 @@ num-bigint = "0.4.4"
 num-integer = "0.1.47"
 num-prime = "0.7.0"
 num-traits = "0.2.19"
-fancy-regex = { version = "0.20.0", default-features = false, features = [
+fancy-regex = { version = "0.21.0", default-features = false, features = [
   "std",
   "unicode",
   "leftmost_longest",
@@ -383,7 +383,7 @@ hex-literal.workspace = true
 rstest.workspace = true
 rstest_reuse.workspace = true
 
-[target.'cfg(all(any(target_os = "linux", all(target_os = "android", target_pointer_width = "64")), not(target_env = "musl")))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 # raw-backend's linux_execfn is not supported on linux < 6.4 if /proc is not mounted. So use-libc-auxv is needed
 rustix = { workspace = true, features = ["param", "use-libc-auxv"] }
 

@@ -209,6 +209,9 @@ sed -i 's/^print_ver_.*/require_selinux_/' tests/runcon/runcon-compute.sh
 sed -i 's/^print_ver_.*/require_selinux_/' tests/runcon/runcon-no-reorder.sh
 sed -i 's/^print_ver_.*/require_selinux_/' tests/chcon/chcon-fail.sh
 
+# test stdbuf itself instead of uniq
+sed -i "s|uniq|$(command -v uniq)|g" tests/misc/stdbuf.sh
+
 # Do not skip
 sed -i "s|skip_|true|g" tests/install/stdin.sh
 

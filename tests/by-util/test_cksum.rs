@@ -904,6 +904,34 @@ fn test_check_untagged_with_invalid_length(#[case] algo: &str, #[case] digest: &
         .stderr_contains("WARNING: 1 line is improperly formatted");
 }
 
+#[rstest]
+#[case::md5("MD5", "d41d8cd98f00b204e9800998ecf8427e")]
+#[case::sha256(
+    "SHA256",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)]
+#[case::sha2_256(
+    "SHA2-256",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+)]
+#[case::sha3_256(
+    "SHA3-256",
+    "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+)]
+fn test_check_tagged_with_invalid_length(#[case] tag: &str, #[case] digest: &str) {
+    // A tagged digest whose length does not match the algorithm is an
+    // improperly formatted line, not a FAILED check.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.touch("b");
+
+    ucmd.arg("-c")
+        .pipe_in(format!("{tag} (a) = {digest}\n{tag} (b) = e3b0\n"))
+        .succeeds()
+        .stdout_is("a: OK\n")
+        .stderr_is("cksum: WARNING: 1 line is improperly formatted\n");
+}
+
 #[test]
 fn test_check_algo() {
     for algo in ["bsd", "sysv", "crc", "crc32b"] {
@@ -1461,6 +1489,12 @@ fn test_conflicting_options() {
         .fails_with_code(1)
         .no_stdout()
         .stderr_contains("cksum: the --tag option is meaningless when verifying checksums");
+
+    scene
+        .ucmd()
+        .args(&["--zero", "--tag", "-c", "f"])
+        .fails_with_code(1)
+        .stderr_only("cksum: the --zero option is not supported when verifying checksums\n");
 }
 
 #[test]
@@ -1931,6 +1965,21 @@ fn test_check_crlf_file_hashed_as_raw_bytes() {
         .stdout_contains("f: OK");
 }
 
+// The CR that ends a last line with no LF is not part of the line.
+#[rstest]
+#[case::untagged("60b725f10c9c85c70d97880dfe8191b3  a\r")]
+#[case::tagged("MD5 (a) = 60b725f10c9c85c70d97880dfe8191b3\r")]
+#[case::only_cr("60b725f10c9c85c70d97880dfe8191b3  a\n\r")]
+fn test_check_last_line_cr_without_lf(#[case] list: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.write("CHECKSUM", list);
+
+    ucmd.args(&["-a", "md5", "--check", "CHECKSUM"])
+        .succeeds()
+        .stdout_only("a: OK\n");
+}
+
 // Manage the mixed behavior
 // cksum --check -a sm3 CHECKSUMS
 // when CHECKSUM contains among other lines:
@@ -2126,6 +2175,18 @@ fn test_check_base64_hashes() {
         .arg("check")
         .succeeds()
         .stdout_is("empty: OK\nempty: OK\nempty: OK\n");
+}
+
+// A single space can follow a base64 digest, as it can follow a hexadecimal one.
+#[test]
+fn test_check_base64_digest_single_space() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.write("CHECKSUM", "YLcl8QychccNl4gN/oGRsw== a\n");
+
+    ucmd.args(&["-a", "md5", "--check", "CHECKSUM"])
+        .succeeds()
+        .stdout_only("a: OK\n");
 }
 
 #[test]
@@ -3714,6 +3775,20 @@ fn test_check_continues_after_checkfile_read_error() {
         .fails_with_code(1)
         .stdout_is("f: OK\n")
         .stderr_is("cksum: d: read error\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_check_stdin_read_error_names_standard_input() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.mkdir("d");
+
+    // A directory as stdin gives a read error.
+    ucmd.args(&["-a", "md5", "--check"])
+        .set_stdin(std::fs::File::open(at.plus("d")).unwrap())
+        .fails_with_code(1)
+        .stderr_only("cksum: 'standard input': read error\n");
 }
 
 #[rstest]

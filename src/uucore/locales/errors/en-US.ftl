@@ -37,6 +37,7 @@ checksum-error-length-only-for-blake2b-sha2-sha3 = --length is only supported wi
 checksum-error-binary-text-conflict = the --binary and --text options are meaningless when verifying checksums
 checksum-error-text-without-untagged = --text mode is only supported with --untagged
 checksum-error-tag-check = the --tag option is meaningless when verifying checksums
+checksum-error-zero-check = the --zero option is not supported when verifying checksums
 checksum-error-text-after-tag = --tag does not support --text mode
 checksum-error-algorithm-not-supported-with-check = --check is not supported with --algorithm={"{"}bsd,sysv,crc,crc32b{"}"}
 checksum-error-combine-multiple-algorithms = You cannot combine multiple hash algorithms!

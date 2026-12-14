@@ -67,7 +67,7 @@ fn main() -> ExitCode {
     let utils = util_map();
     let mut args = uucore::args_os().peekable();
 
-    let binary = validation::binary_path(&mut args);
+    let binary = validation::binary_path(args.next().unwrap());
     let Some(binary_as_util) = validation::name(&binary) else {
         usage(&utils, "<unknown binary name>");
         return ExitCode::SUCCESS;
@@ -95,7 +95,7 @@ fn main() -> ExitCode {
         // todo: Remove support of "*box" from binary
         uucore::set_utility_is_second_arg();
         args.next()
-    } else if cfg!(all(target_os = "linux", target_env = "gnu"))
+    } else if cfg!(target_os = "linux")
         && let Some(util) = utility_from_real(&utils)
     {
         Some(OsString::from(util))
