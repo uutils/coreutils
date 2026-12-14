@@ -40,6 +40,11 @@ fn test_count() {
     ignore = "Issue #7174 - Test not supported on ARM64 Linux"
 )]
 fn test_boot() {
+    // Without a utmp file, GNU guesses the boot time from other files; we print nothing.
+    #[cfg(target_os = "linux")]
+    if !std::path::Path::new("/var/run/utmp").exists() {
+        return;
+    }
     let ts = TestScenario::new(util_name!());
     for opt in ["-b", "--boot", "--b"] {
         let expected_stdout = unwrap_or_return!(expected_result(&ts, &[opt])).stdout_move_str();

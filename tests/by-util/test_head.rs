@@ -958,33 +958,20 @@ fn test_read_backwards_bytes_proc_fs_version() {
     not(windows)
 ))]
 #[uutests::wasi_ignore(HostPathsNotVisible)]
-#[test]
-fn test_read_backwards_bytes_proc_fs_modules() {
-    let ts = TestScenario::new(util_name!());
-
-    let args = ["-c", "-1", "/proc/modules"];
-    let result = ts.ucmd().args(&args).succeeds();
-
-    // Only expect output if the file is not empty, e.g. it is empty in default WSL2.
-    if !ts.fixtures.read("/proc/modules").is_empty() {
-        assert!(!result.stdout().is_empty());
+#[rstest::rstest]
+#[case::bytes("-c")]
+#[case::lines("--lines")]
+fn test_read_backwards_proc_fs_modules(#[case] count_option: &str) {
+    // Kernels built without module support have no /proc/modules.
+    if !std::path::Path::new("/proc/modules").exists() {
+        return;
     }
-}
-
-#[cfg(all(
-    not(target_vendor = "apple"),
-    not(target_os = "android"),
-    not(target_os = "freebsd"),
-    not(target_os = "openbsd"),
-    not(windows)
-))]
-#[uutests::wasi_ignore(HostPathsNotVisible)]
-#[test]
-fn test_read_backwards_lines_proc_fs_modules() {
     let ts = TestScenario::new(util_name!());
 
-    let args = ["--lines", "-1", "/proc/modules"];
-    let result = ts.ucmd().args(&args).succeeds();
+    let result = ts
+        .ucmd()
+        .args(&[count_option, "-1", "/proc/modules"])
+        .succeeds();
 
     // Only expect output if the file is not empty, e.g. it is empty in default WSL2.
     if !ts.fixtures.read("/proc/modules").is_empty() {

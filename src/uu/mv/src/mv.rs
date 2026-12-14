@@ -576,10 +576,19 @@ fn assert_not_same_file(
     };
 
     let same_path = canonicalized_source == canonicalized_target;
+
+    // Allow moving a symlink onto another hard link of its referent; replacing
+    // the symlink's target name or the file's only link is still refused below.
+    let symlink_onto_other_link = source.is_symlink()
+        && !same_path
+        && uucore::fs::FileInformation::from_path(target, false)
+            .is_ok_and(|info| info.number_of_links() > 1);
+
     let same_file = opts.backup == BackupMode::None
         && (same_path
             || are_hardlinks_to_same_file(source, target)
-            || are_hardlinks_or_one_way_symlink_to_same_file(source, target));
+            || (!symlink_onto_other_link
+                && are_hardlinks_or_one_way_symlink_to_same_file(source, target)));
 
     // get the expected target path to show in errors
     // this is based on the argument and not canonicalized

@@ -576,9 +576,9 @@ fn safe_du(
             }
         }
 
+        // Skip anything mounted from another file system, files included.
         // A mount skipped here can still be a later command-line operand.
         if options.one_file_system
-            && is_dir
             && let (Some(this_inode), Some(my_inode)) = (this_stat.inode, my_stat.inode)
             && this_inode.dev_id != my_inode.dev_id
         {
@@ -746,7 +746,6 @@ fn du_regular(
                             }
 
                             if options.one_file_system
-                                && this_stat.metadata.is_dir()
                                 && let (Some(this_inode), Some(my_inode)) =
                                     (this_stat.inode, my_stat.inode)
                                 && this_inode.dev_id != my_inode.dev_id
