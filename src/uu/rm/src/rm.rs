@@ -423,6 +423,7 @@ pub fn uu_app() -> Command {
         .arg(
             Arg::new(OPT_NO_PRESERVE_ROOT)
                 .long(OPT_NO_PRESERVE_ROOT)
+                .overrides_with(OPT_PRESERVE_ROOT)
                 .help(translate!("rm-help-no-preserve-root"))
                 .action(ArgAction::SetTrue),
         )
