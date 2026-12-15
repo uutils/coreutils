@@ -33,7 +33,7 @@ concurrency:
 jobs:
   manpage-lint:
     name: Validate manpages with mandoc
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     strategy:
       matrix:
         locale: [en_US.UTF-8, fr_FR.UTF-8]

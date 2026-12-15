@@ -399,6 +399,23 @@ fn test_cp_same_file() {
         .stderr_contains(format!("'{file}' and '{file}' are the same file"));
 }
 
+#[rstest]
+#[case::no_clobber(&["-n", "a", "a"], "")]
+#[case::update_none(&["--update=none", "a", "a"], "")]
+#[case::into_directory(&["-n", "a", "."], "")]
+#[case::recursive(&["-rn", "d", "."], "")]
+#[case::debug(&["-n", "--debug", "a", "a"], "skipped 'a'\n")]
+fn test_cp_same_file_not_replaced(#[case] args: &[&str], #[case] stdout: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.mkdir("d");
+    at.write("d/f", "f\n");
+
+    ucmd.args(args).succeeds().stdout_only(stdout);
+    assert_eq!(at.read("a"), "a\n");
+    assert_eq!(at.read("d/f"), "f\n");
+}
+
 #[test]
 fn test_cp_multiple_files_target_is_file() {
     new_ucmd!()

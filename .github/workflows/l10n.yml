@@ -30,9 +30,9 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , features: "feat_os_unix" }
+          - { os: incredibuild-ubuntu-latest  , features: "feat_os_unix" }
           - { os: macos-latest   , features: "feat_os_unix" }
-          - { os: windows-latest , features: "feat_os_windows" }
+          - { os: incredibuild-windows-2022 , features: "feat_os_windows" }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -43,6 +43,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -55,7 +57,7 @@ jobs:
       run: |
         ## Install/setup prerequisites
         case '${{ matrix.job.os }}' in
-          ubuntu-*)
+          ubuntu-*|incredibuild-ubuntu-*)
             # selinux headers needed for testing
             sudo rm -vf /etc/apt/sources.list.d/*.list
             sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
@@ -79,12 +81,15 @@ jobs:
       shell: bash
       run: |
         ## Test l10n functionality
-        cargo test -p uucore locale
-        cargo test
+        # nextest, not `cargo test`: the Incredibuild cargo wrapper intercepts
+        # the test processes and breaks the ones lowering RLIMIT_NOFILE
+        cargo nextest run --hide-progress-bar --profile ci -p uucore locale
+        cargo test --doc -p uucore locale
+        cargo nextest run --hide-progress-bar --profile ci
 
   l10n_fluent_syntax:
     name: L10n/Fluent Syntax Check
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -132,7 +137,7 @@ jobs:
 
   l10n_clap_error_localization:
     name: L10n/Clap Error Localization Test
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -140,6 +145,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -297,7 +304,7 @@ jobs:
 
   l10n_french_integration:
     name: L10n/French Integration Test
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -305,6 +312,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -409,7 +418,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , features: "cat,ls,touch" }
+          - { os: incredibuild-ubuntu-latest  , features: "cat,ls,touch" }
           - { os: macos-latest   , features: "cat,ls,touch" }
     steps:
     - uses: actions/checkout@v7.0.1
@@ -418,6 +427,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -430,7 +441,7 @@ jobs:
       run: |
         ## Install/setup prerequisites
         case '${{ matrix.job.os }}' in
-          ubuntu-*)
+          ubuntu-*|incredibuild-ubuntu-*)
             sudo rm -vf /etc/apt/sources.list.d/*.list
             sudo apt-get -y update
             sudo apt-get -y install libselinux1-dev
@@ -565,7 +576,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest  , features: "cat,ls,touch" }
+          - { os: incredibuild-ubuntu-latest  , features: "cat,ls,touch" }
           - { os: macos-latest   , features: "cat,ls,touch" }
     steps:
     - uses: actions/checkout@v7.0.1
@@ -574,6 +585,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -586,7 +599,7 @@ jobs:
       run: |
         ## Install/setup prerequisites
         case '${{ matrix.job.os }}' in
-          ubuntu-*)
+          ubuntu-*|incredibuild-ubuntu-*)
             sudo rm -vf /etc/apt/sources.list.d/*.list
             sudo apt-get -y update
             sudo apt-get -y install libselinux1-dev
@@ -634,7 +647,7 @@ jobs:
         fi
 
         # Test French localization with make-installed binary (Ubuntu only)
-        if [ "${{ matrix.job.os }}" = "ubuntu-latest" ]; then
+        if [ "${{ matrix.job.os }}" = "incredibuild-ubuntu-latest" ]; then
           echo "Testing French localization with make-installed binary..."
 
           # Set French locale
@@ -899,7 +912,7 @@ jobs:
 
   l10n_locale_support_verification:
     name: L10n/Locale Support Verification
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -907,6 +920,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -1132,7 +1147,7 @@ jobs:
 
   l10n_embedded_locale_regression_test:
     name: L10n/Embedded Locale Regression Test
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -1140,6 +1155,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -1160,7 +1177,7 @@ jobs:
 
   l10n_locale_embedding_cat:
     name: L10n/Locale Embedding - Cat Utility
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -1194,7 +1211,7 @@ jobs:
 
   l10n_locale_embedding_ls:
     name: L10n/Locale Embedding - Ls Utility
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -1228,7 +1245,7 @@ jobs:
 
   l10n_locale_embedding_multicall:
     name: L10n/Locale Embedding - Multicall Binary
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -1264,7 +1281,7 @@ jobs:
 
   l10n_locale_embedding_cargo_install:
     name: L10n/Locale Embedding - Cargo Install
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -1274,6 +1291,8 @@ jobs:
         key: cargo-install-locale-embedding
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
