@@ -82,6 +82,9 @@ fn test_default_wrap_with_newlines() {
 #[case::wide_characters_in_column_mode(&["-w", "5"], "\u{B250}\u{B250}\u{B250}\n", "\u{B250}\u{B250}\n\u{B250}\n")]
 #[case::wide_characters_with_characters_option(&["--characters", "-w", "5"], "\u{B250}\u{B250}\u{B250}\n", "\u{B250}\u{B250}\u{B250}\n")]
 #[case::wide_characters_with_characters_short_option(&["-c", "-w", "5"], "\u{B250}\u{B250}\u{B250}\n", "\u{B250}\u{B250}\u{B250}\n")]
+#[case::characters_after_bytes_wins(&["-b", "-c", "-w4"], "ab\tcd\n", "ab\n\t\ncd\n")]
+#[case::bytes_after_characters_wins(&["--characters", "--bytes", "-w4"], "ab\tcd\n", "ab\tc\nd\n")]
+#[case::bytes_after_characters_wins_clustered(&["-cb", "-w4"], "ab\tcd\n", "ab\tc\nd\n")]
 #[case::should_preserve_empty_line_without_final_newline(&["-w2"], "12\n\n34", "12\n\n34")]
 #[case::should_preserve_empty_line_and_final_newline(&["-w2"], "12\n\n34\n", "12\n\n34\n")]
 #[case::should_not_add_newline_when_line_longer_than_fold(&["-w2"], "1234", "12\n34")]
@@ -865,6 +868,33 @@ fn test_width_invalid() {
             .fails_with_code(1)
             .stderr_is(format!("fold: invalid number of columns: '{width}'\n"));
     }
+}
+
+#[rstest]
+#[case::space(" 3")]
+#[case::space_and_plus(" +3")]
+#[case::all_blanks("\t\n\x0B\x0C\r 3")]
+fn test_width_leading_blanks(#[case] width: &str) {
+    new_ucmd!()
+        .args(&["-w", width])
+        .pipe_in("abcdef\n")
+        .succeeds()
+        .stdout_only("abc\ndef\n");
+}
+
+#[rstest]
+#[case::trailing_space("3 ", "fold: invalid number of columns: '3 '\n")]
+#[case::space_and_minus(" -3", "fold: invalid number of columns: ' -3'\n")]
+#[case::space_and_letter(" 3x", "fold: invalid number of columns: ' 3x'\n")]
+#[case::space_and_zero(
+    " 0",
+    "fold: invalid number of columns: ' 0': Numerical result out of range\n"
+)]
+fn test_width_blanks_rejected(#[case] width: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-w", width])
+        .fails_with_code(1)
+        .stderr_only(expected);
 }
 
 #[test]

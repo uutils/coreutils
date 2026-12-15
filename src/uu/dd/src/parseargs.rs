@@ -346,13 +346,15 @@ impl Parser {
             .map_err(|_| ParseError::BsOutOfRange(arg.to_string()))
     }
 
+    /// Parse a comma-separated list of levels, of which the last one wins.
     fn parse_status_level(val: &str) -> Result<StatusLevel, ParseError> {
-        match val {
-            "none" => Ok(StatusLevel::None),
-            "noxfer" => Ok(StatusLevel::Noxfer),
-            "progress" => Ok(StatusLevel::Progress),
-            _ => Err(ParseError::StatusLevelNotRecognized(val.to_string())),
-        }
+        val.split(',')
+            .try_fold(StatusLevel::None, |_, level| match level {
+                "none" => Ok(StatusLevel::None),
+                "noxfer" => Ok(StatusLevel::Noxfer),
+                "progress" => Ok(StatusLevel::Progress),
+                _ => Err(ParseError::StatusLevelNotRecognized(level.to_string())),
+            })
     }
 
     #[allow(clippy::cognitive_complexity)]
@@ -408,8 +410,9 @@ impl Parser {
                 // Output-only flags
                 "append" => o.append = true,
                 "seek_bytes" => o.seek_bytes = true,
-                // GNU silently ignores iflags given as oflag.
-                "fullblock" | "count_bytes" | "skip_bytes" => {}
+                // GNU silently ignores these iflags given as oflag, but not
+                // fullblock.
+                "count_bytes" | "skip_bytes" => {}
                 _ => return Err(ParseError::OutputFlagNoMatch(f.to_string())),
             }
         }

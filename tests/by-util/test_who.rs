@@ -5,6 +5,14 @@
 
 // spell-checker:ignore (flags) runlevel mesg
 
+#![cfg(any(
+    target_vendor = "apple",
+    target_os = "cygwin",
+    target_os = "freebsd",
+    target_os = "linux",
+    target_os = "netbsd",
+))]
+
 use uutests::new_ucmd;
 use uutests::unwrap_or_return;
 use uutests::util::{TestScenario, expected_result, gnu_cmd_result};
@@ -27,12 +35,16 @@ fn test_count() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 #[cfg_attr(
     all(target_arch = "aarch64", target_os = "linux"),
     ignore = "Issue #7174 - Test not supported on ARM64 Linux"
 )]
 fn test_boot() {
+    // Without a utmp file, GNU guesses the boot time from other files; we print nothing.
+    #[cfg(target_os = "linux")]
+    if !std::path::Path::new("/var/run/utmp").exists() {
+        return;
+    }
     let ts = TestScenario::new(util_name!());
     for opt in ["-b", "--boot", "--b"] {
         let expected_stdout = unwrap_or_return!(expected_result(&ts, &[opt])).stdout_move_str();
@@ -72,7 +84,6 @@ fn test_short() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_login() {
     let ts = TestScenario::new(util_name!());
     for opt in ["-l", "--login", "--log"] {
@@ -83,7 +94,6 @@ fn test_login() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_m() {
     let ts = TestScenario::new(util_name!());
     let expected_stdout = unwrap_or_return!(expected_result(&ts, &["-m"])).stdout_move_str();
@@ -92,7 +102,6 @@ fn test_m() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_process() {
     let ts = TestScenario::new(util_name!());
     for opt in ["-p", "--process", "--p"] {
@@ -103,7 +112,6 @@ fn test_process() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_runlevel() {
     let ts = TestScenario::new(util_name!());
     for opt in ["-r", "--runlevel", "--r"] {
@@ -117,7 +125,6 @@ fn test_runlevel() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_time() {
     let ts = TestScenario::new(util_name!());
     for opt in ["-t", "--time", "--t"] {
@@ -153,7 +160,6 @@ fn test_mesg() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_arg1_arg2() {
     let args = ["am", "i"];
     let ts = TestScenario::new(util_name!());
@@ -208,7 +214,6 @@ fn test_lookup() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_dead() {
     let ts = TestScenario::new(util_name!());
     for opt in ["-d", "--dead", "--de"] {

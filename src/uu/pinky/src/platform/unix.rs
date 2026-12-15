@@ -18,8 +18,6 @@ use uucore::utmpx::{self, Utmpx, UtmpxRecord, time};
 use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io;
-use std::io::prelude::*;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 fn get_long_usage() -> String {
@@ -84,6 +82,8 @@ struct Terminal {
 impl Terminal {
     /// Query the device the entry names, relative to `/dev`.
     fn query(device: &str) -> Self {
+        use std::os::unix::fs::MetadataExt;
+
         let mut path = PathBuf::from("/dev");
         path.push(device);
 
@@ -295,7 +295,7 @@ impl Pinky {
 
     /// One line per session, restricted to the named accounts when any were
     /// given on the command line.
-    fn list_sessions(&self, writer: &mut impl Write) -> io::Result<()> {
+    fn list_sessions(&self, writer: &mut impl io::Write) -> io::Result<()> {
         if self.layout.header {
             writeln!(writer, "{}", self.header_row())?;
         }
@@ -311,7 +311,7 @@ impl Pinky {
 
     /// A paragraph per named account, drawn from the password file and from
     /// the dot files in the account's home directory.
-    fn describe_users(&self, writer: &mut impl Write) -> io::Result<()> {
+    fn describe_users(&self, writer: &mut impl io::Write) -> io::Result<()> {
         for name in &self.names {
             write!(
                 writer,

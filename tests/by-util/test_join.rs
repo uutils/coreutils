@@ -3,8 +3,9 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) autoformat nocheck FILENUM
+// spell-checker:ignore (words) autoformat nocheck FILENUM svcabc
 
+use rstest::rstest;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
 use std::fs::OpenOptions;
 #[cfg(unix)]
@@ -490,6 +491,30 @@ fn empty_format() {
         .stderr_is("join: invalid file number in field spec: ''\n");
 }
 
+#[rstest]
+#[case::space("1.1,2.2 ")]
+#[case::comma("1.1,2.2,")]
+#[case::tab("1.1 2.2\t")]
+fn format_with_a_trailing_separator(#[case] format: &str) {
+    new_ucmd!()
+        .args(&["-o", format, "fields_1.txt", "fields_2.txt"])
+        .succeeds()
+        .stdout_only("1 a\n2 b\n3 c\n5 e\n8 h\n");
+}
+
+#[rstest]
+#[case::two_trailing("1.1  ")]
+#[case::comma_and_space("1.1, ")]
+#[case::leading(" 1.1")]
+#[case::doubled_inside("1.1,,2.2")]
+#[case::separator_only(",")]
+fn format_with_an_empty_field(#[case] format: &str) {
+    new_ucmd!()
+        .args(&["-o", format, "fields_1.txt", "fields_2.txt"])
+        .fails_with_code(1)
+        .stderr_contains("join: invalid file number in field spec: ''");
+}
+
 #[test]
 fn empty_key() {
     new_ucmd!()
@@ -897,6 +922,24 @@ fn test_locale_collation() {
         .stdout_contains("ab:d 1 x");
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
+#[cfg(unix)]
+#[test]
+fn test_locale_collation_does_not_pair_punctuation_variants() {
+    // The collator gives no weight to `-`, but the keys differ.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.write("accounts", "admin:1\n");
+    at.write("requests", "ad-min:2\n");
+
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["-t:", "accounts", "requests"])
+        .succeeds()
+        .no_stdout();
+}
+
 #[uutests::wasi_ignore(Usize32BitOverflow)]
 #[test]
 fn test_incompatible_fields_reports_exact_field_number() {
@@ -1108,4 +1151,35 @@ fn test_o_separate_fields_leave_two_files() {
         // Windows quotes the name differently, so only check the operand is reported.
         .stderr_contains("1.3")
         .stderr_contains("No such file or directory");
+}
+
+#[test]
+fn test_o_separate_fields_only_before_a_file() {
+    // A separate field is only taken while a file operand still follows it.
+    for args in [
+        &["fields_1.txt", "fields_2.txt", "-o", "1.1", "1.2"][..],
+        &["fields_1.txt", "fields_2.txt", "-o", "1.1", "2.2", "1.2"],
+    ] {
+        new_ucmd!()
+            .args(args)
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!("join: extra operand '{}'", args[4]));
+    }
+
+    new_ucmd!()
+        .args(&["fields_1.txt", "-o", "1.1", "2.2", "fields_2.txt"])
+        .succeeds()
+        .stdout_only("1 a\n2 b\n3 c\n5 e\n8 h\n");
+}
+
+#[test]
+fn test_empty_value_may_look_like_an_option() {
+    // GNU takes the next argument as the value of -e, even if it is "-a1".
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "1 a\n2 b\n");
+    at.write("b", "2 x\n3 y\n");
+    ucmd.args(&["-e", "-a1", "-a1", "-o", "0,1.2,2.2", "a", "b"])
+        .succeeds()
+        .stdout_only("1 a -a1\n2 b x\n");
 }
