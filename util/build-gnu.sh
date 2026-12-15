@@ -209,8 +209,8 @@ sed -i 's/^print_ver_.*/require_selinux_/' tests/runcon/runcon-compute.sh
 sed -i 's/^print_ver_.*/require_selinux_/' tests/runcon/runcon-no-reorder.sh
 sed -i 's/^print_ver_.*/require_selinux_/' tests/chcon/chcon-fail.sh
 
-# We use coreutils yes
-sed -i "s|--coreutils-prog=||g" tests/misc/coreutils.sh
+# test stdbuf itself instead of uniq
+sed -i "s|uniq|$(command -v uniq)|g" tests/misc/stdbuf.sh
 
 # Do not skip
 sed -i "s|skip_|true|g" tests/install/stdin.sh
@@ -353,9 +353,6 @@ sed -i -e '/test \$n_stat1 = \$n_stat2 \\/c\
 echo "n_stat1 = \$n_stat1"\n\
 echo "n_stat2 = \$n_stat2"\n\
 test \$n_stat1 -ge \$n_stat2 \\' tests/ls/stat-free-color.sh
-
-# for clap
-sed -i -e  "s|Try 'md5sum --help' for more information.\\\n||" tests/cksum/md5sum.pl
 
 # Our ls command always outputs ANSI color codes prepended with a zero. However,
 # in the case of GNU, it seems inconsistent. Nevertheless, it looks like it

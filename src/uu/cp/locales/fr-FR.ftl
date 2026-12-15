@@ -75,7 +75,9 @@ cp-error-with-parents-dest-must-be-dir = avec --parents, la destination doit êt
 cp-error-not-replacing = ne remplace pas { $file }
 cp-error-failed-get-current-dir = échec de l'obtention du répertoire actuel { $error }
 cp-error-failed-set-permissions = impossible de définir les permissions { $path }
+cp-error-failed-to-preserve-ownership = échec de la préservation de la propriété pour { $path }
 cp-error-backup-mutually-exclusive = les options --backup et --no-clobber sont mutuellement exclusives
+cp-error-cannot-make-both-links = impossible de créer à la fois des liens physiques et symboliques
 cp-error-invalid-argument = argument invalide { $arg } pour '{ $option }'
 cp-error-option-not-implemented = Option '{ $option }' pas encore implémentée.
 cp-error-not-all-files-copied = Tous les fichiers n'ont pas été copiés
@@ -93,6 +95,7 @@ cp-error-selinux-context-conflict = impossible de combiner --context (-Z) avec -
 cp-error-cannot-create-fifo = impossible de créer le fifo { $path } : Le fichier existe
 cp-error-cannot-create-special-file = impossible de créer le fichier spécial { $path } : { $error }
 cp-error-cannot-create-regular-file = impossible de créer le fichier standard { $path }
+cp-error-cannot-create-directory = impossible de créer le répertoire { $path }
 cp-error-invalid-attribute = attribut invalide { $value }
 cp-error-failed-to-create-whole-tree = échec de la création de l'arborescence complète
 cp-error-failed-to-create-directory = Échec de la création du répertoire : { $error }
@@ -115,6 +118,7 @@ cp-warning-source-specified-more-than-once = { $file_type } source { $source } s
 # Messages verbeux et de débogage
 cp-debug-skipped = { $path } ignoré
 cp-verbose-removed = supprimé { $path }
+cp-verbose-backup = (sauvegarde : { $backup })
 cp-debug-copy-offload = copy offload : { $offload }, reflink : { $reflink }, sparse detection : { $sparse }
 
 # Invites

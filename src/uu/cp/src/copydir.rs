@@ -32,7 +32,7 @@ use walkdir::{DirEntry, WalkDir};
 use crate::set_selinux_context;
 use crate::{
     CopyMode, CopyResult, CpError, Options, aligned_ancestors, copy_attributes, copy_file,
-    create_parent_dirs, print_verbose_output, set_parent_dirs_attributes,
+    create_parent_dirs, parents_destination, print_verbose_output, set_parent_dirs_attributes,
 };
 
 /// Represents a directory that needs permission fixup after copying its contents.
@@ -285,7 +285,7 @@ fn copy_direntry(
         if !dest.exists() {
             build_dir(dest, false, options, Some(&entry.source_absolute))?;
             if options.verbose {
-                print_verbose_output(false, progress_bar, &entry.source_relative, dest)?;
+                print_verbose_output(false, progress_bar, &entry.source_relative, dest, None)?;
             }
             return Ok(true);
         }
@@ -402,26 +402,21 @@ pub(crate) fn copy_directory(
     // a -> d/a
     // a/b -> d/a/b
     //
-    let parents_dest = options.parents.then(|| target.join(root));
+    let parents_dest = options
+        .parents
+        .then(|| parents_destination(root, target))
+        .transpose()?;
     let mut parent_dirs = Vec::new();
     let mut copy_tree = || -> CopyResult<()> {
         let tmp = match (parents_dest.as_ref(), root.parent()) {
-            (Some(parents_dest), Some(parent)) => {
+            (Some(parents_dest), Some(_)) => {
                 create_parent_dirs(root, parents_dest, options, &mut parent_dirs)?;
                 if root
                     .components()
                     .next_back()
                     .is_some_and(|component| matches!(component, Component::ParentDir))
                 {
-                    build_dir(parents_dest, false, options, Some(root)).map_err(
-                        |err| match err {
-                            CpError::IoErr(io_err) => CpError::IoErrContext(
-                                io_err,
-                                format!("cannot create directory {}", parents_dest.quote()),
-                            ),
-                            err => err,
-                        },
-                    )?;
+                    build_dir(parents_dest, false, options, Some(root))?;
                 }
                 if options.verbose {
                     // For example, if copying file `a/b/c` and its parents
@@ -434,7 +429,14 @@ pub(crate) fn copy_directory(
                         println!("{} -> {}", x.display(), y.display());
                     }
                 }
-                target.join(parent)
+                if ends_with_dot_component(root) {
+                    // For `src/.`, copy its contents under `dest/src/.`. The final
+                    // `.` requires `dest/src` to resolve to a directory and keeps
+                    // `/.` in the destination paths printed by `--verbose`.
+                    parents_dest.join(".")
+                } else {
+                    parents_dest.parent().unwrap_or(target).to_path_buf()
+                }
             }
             _ => target.to_path_buf(),
         };
@@ -632,7 +634,8 @@ pub(crate) fn copy_directory(
 /// assert!(!path_has_prefix(Path::new("/usr/bin"), Path::new("/var/log")))
 /// ```
 pub fn path_has_prefix(p1: &Path, p2: &Path) -> io::Result<bool> {
-    let pathbuf1 = canonicalize(p1, MissingHandling::Normal, ResolveMode::Logical)?;
+    // The target is often not created yet, and its parents may be missing too.
+    let pathbuf1 = canonicalize(p1, MissingHandling::Missing, ResolveMode::Logical)?;
     let pathbuf2 = canonicalize(p2, MissingHandling::Normal, ResolveMode::Logical)?;
 
     Ok(pathbuf1.starts_with(pathbuf2))
@@ -693,7 +696,12 @@ fn build_dir(
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, mode);
     }
 
-    builder.create(path)?;
+    builder.create(path).map_err(|e| {
+        CpError::IoErrContext(
+            e,
+            translate!("cp-error-cannot-create-directory", "path" => path.quote()),
+        )
+    })?;
     Ok(())
 }
 

@@ -48,7 +48,9 @@ jobs:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - uses: taiki-e/install-action@nextest
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: nextest
     - uses: Swatinem/rust-cache@v2
     # Test build on the system missing libselinux (don't install libselinux1-dev at here)
     - name: Run sccache-cache
@@ -406,7 +408,9 @@ jobs:
     - name: Install/setup prerequisites
       shell: bash
       run: |
-        sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
         ## Install/setup prerequisites
         make prepare-busytest
     - name: Run BusyBox test suite
@@ -492,7 +496,9 @@ jobs:
     - name: Install/setup prerequisites
       shell: bash
       run: |
-        sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
     - name: Build coreutils
       shell: bash
       run: |

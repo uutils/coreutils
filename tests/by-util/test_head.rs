@@ -349,6 +349,16 @@ fn test_obsolete_lines_suffix() {
 }
 
 #[test]
+fn test_obsolete_bad_format_names_the_argument() {
+    for arg in ["-5x", "-5c3"] {
+        new_ucmd!()
+            .arg(arg)
+            .fails_with_code(1)
+            .stderr_is(format!("head: parse error: bad argument format: '{arg}'\n"));
+    }
+}
+
+#[test]
 fn test_multiple_files() {
     new_ucmd!()
         .args(&["emptyfile.txt", "emptyfile.txt"])
@@ -948,33 +958,20 @@ fn test_read_backwards_bytes_proc_fs_version() {
     not(windows)
 ))]
 #[uutests::wasi_ignore(HostPathsNotVisible)]
-#[test]
-fn test_read_backwards_bytes_proc_fs_modules() {
-    let ts = TestScenario::new(util_name!());
-
-    let args = ["-c", "-1", "/proc/modules"];
-    let result = ts.ucmd().args(&args).succeeds();
-
-    // Only expect output if the file is not empty, e.g. it is empty in default WSL2.
-    if !ts.fixtures.read("/proc/modules").is_empty() {
-        assert!(!result.stdout().is_empty());
+#[rstest::rstest]
+#[case::bytes("-c")]
+#[case::lines("--lines")]
+fn test_read_backwards_proc_fs_modules(#[case] count_option: &str) {
+    // Kernels built without module support have no /proc/modules.
+    if !std::path::Path::new("/proc/modules").exists() {
+        return;
     }
-}
-
-#[cfg(all(
-    not(target_vendor = "apple"),
-    not(target_os = "android"),
-    not(target_os = "freebsd"),
-    not(target_os = "openbsd"),
-    not(windows)
-))]
-#[uutests::wasi_ignore(HostPathsNotVisible)]
-#[test]
-fn test_read_backwards_lines_proc_fs_modules() {
     let ts = TestScenario::new(util_name!());
 
-    let args = ["--lines", "-1", "/proc/modules"];
-    let result = ts.ucmd().args(&args).succeeds();
+    let result = ts
+        .ucmd()
+        .args(&[count_option, "-1", "/proc/modules"])
+        .succeeds();
 
     // Only expect output if the file is not empty, e.g. it is empty in default WSL2.
     if !ts.fixtures.read("/proc/modules").is_empty() {
@@ -1062,6 +1059,21 @@ fn test_write_to_dev_full() {
     }
 }
 
+/// The output of several files is written at the end, and its error must still be reported.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
+#[test]
+fn test_write_to_dev_full_multiple_files() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("a", "a\n");
+    ts.fixtures.write("b", "b\n");
+    let dev_full = std::fs::File::create("/dev/full").unwrap();
+    ts.ucmd()
+        .args(&["a", "b"])
+        .set_stdout(dev_full)
+        .fails_with_code(1)
+        .stderr_is("head: error writing 'standard output': No space left on device\n");
+}
+
 #[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
@@ -1124,6 +1136,28 @@ fn test_directory_header_with_multiple_files() {
         .fails_with_code(1)
         .stdout_is("==> d <==\n\n==> f <==\nhello")
         .stderr_contains("Is a directory");
+}
+
+/// Errors come after the output of the files before them, as with GNU.
+#[cfg(not(windows))]
+#[test]
+fn test_errors_after_earlier_output() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.write("a", "a1\na2\n");
+    at.mkdir("d");
+    at.write("b", "b1\n");
+    ts.ucmd()
+        .args(&["-n1", "a", "missing", "d", "b"])
+        .stderr_to_stdout()
+        .fails_with_code(1)
+        .stdout_is(
+            "==> a <==\na1\n\
+             head: cannot open 'missing' for reading: No such file or directory\n\
+             \n==> d <==\n\
+             head: error reading 'd': Is a directory\n\
+             \n==> b <==\nb1\n",
+        );
 }
 
 /// With `-c 0` (zero output), the directory header is still printed but no

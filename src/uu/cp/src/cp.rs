@@ -39,8 +39,8 @@ use uucore::display::Quotable;
 use uucore::error::{UError, UResult, UUsageError, set_exit_code, strip_errno};
 use uucore::fs::{
     FileInformation, MissingHandling, ResolveMode, are_hardlinks_to_same_file, canonicalize,
-    get_filename, is_symlink_loop, normalize_path, path_ends_with_terminator,
-    paths_refer_to_same_file, replace_link,
+    is_symlink_loop, normalize_path, path_ends_with_terminator, paths_refer_to_same_file,
+    replace_link,
 };
 use uucore::{backup_control, update_control};
 // These are exposed for projects (e.g. nushell) that want to create an `Options` value, which
@@ -487,7 +487,7 @@ fn show_debug(copy_debug: &CopyDebug) -> io::Result<()> {
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
 
-    stdout.write_all(debug_string.as_bytes())?;
+    writeln!(stdout, "{debug_string}")?;
     stdout.flush()?;
 
     Ok(())
@@ -559,6 +559,11 @@ pub fn uu_app() -> Command {
         options::ATTRIBUTES_ONLY,
         options::COPY_CONTENTS,
     ];
+    const MODE_ARGS_WITHOUT_LINK_PAIR: &[&str] = &[
+        options::REFLINK,
+        options::ATTRIBUTES_ONLY,
+        options::COPY_CONTENTS,
+    ];
     Command::new("cp")
         .version(uucore::crate_version!())
         .about(translate!("cp-about"))
@@ -601,7 +606,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::LINK)
                 .short('l')
                 .long(options::LINK)
-                .overrides_with_all(MODE_ARGS)
+                .overrides_with_all(MODE_ARGS_WITHOUT_LINK_PAIR)
                 .help(translate!("cp-help-link"))
                 .action(ArgAction::SetTrue),
         )
@@ -645,7 +650,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::SYMBOLIC_LINK)
                 .short('s')
                 .long(options::SYMBOLIC_LINK)
-                .overrides_with_all(MODE_ARGS)
+                .overrides_with_all(MODE_ARGS_WITHOUT_LINK_PAIR)
                 .help(translate!("cp-help-symbolic-link"))
                 .action(ArgAction::SetTrue),
         )
@@ -821,6 +826,16 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
     let options = Options::from_matches(&matches)?;
+
+    // GNU rejects the combination outright; letting the last flag win silently
+    // creates a hard link where the caller asked for a symbolic one, or the
+    // reverse.
+    if matches.get_flag(options::LINK) && matches.get_flag(options::SYMBOLIC_LINK) {
+        return Err(UUsageError::new(
+            EXIT_ERR,
+            translate!("cp-error-cannot-make-both-links"),
+        ));
+    }
 
     if options.overwrite == OverwriteMode::NoClobber && options.backup != BackupMode::None {
         return Err(UUsageError::new(
@@ -1457,6 +1472,9 @@ fn show_error_if_needed(error: &CpError) {
 pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult<()> {
     let target_type = TargetType::determine(sources, target);
     verify_target_type(target, target_type)?;
+    if options.parents && !target.is_dir() {
+        return Err(translate!("cp-error-with-parents-dest-must-be-dir").into());
+    }
 
     let mut non_fatal_errors = false;
     let mut seen_sources = HashSet::with_capacity(sources.len());
@@ -1561,6 +1579,14 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
     }
 }
 
+/// Map a full source operand underneath the target for `--parents`.
+fn parents_destination(source: &Path, target: &Path) -> CopyResult<PathBuf> {
+    // Strip the filesystem root, including any Windows drive or UNC prefix,
+    // before joining. For a relative path the prefix is empty.
+    let root = source.ancestors().last().unwrap_or(source);
+    localize_to_target(root, source, target)
+}
+
 fn construct_dest_path(
     source_path: &Path,
     target: &Path,
@@ -1575,28 +1601,14 @@ fn construct_dest_path(
         );
     }
 
-    if options.parents && !target.is_dir() {
-        return Err(translate!("cp-error-with-parents-dest-must-be-dir").into());
-    }
-
     Ok(match target_type {
+        TargetType::Directory if options.parents => parents_destination(source_path, target)?,
         TargetType::Directory => {
-            let root = if options.parents {
-                if source_path.has_root() && cfg!(unix) {
-                    Path::new("/")
-                } else {
-                    Path::new("")
-                }
-            } else {
-                if source_path == Path::new(".") && target.is_dir() {
-                    // Special case: when copying current directory (.) to an existing directory,
-                    // return the target path directly instead of trying to construct a path
-                    // relative to the source's parent. This ensures we copy the contents of
-                    // the current directory into the target directory, not create a subdirectory.
-                    return Ok(target.to_path_buf());
-                }
-                source_path.parent().unwrap_or(source_path)
-            };
+            if source_path == Path::new(".") && target.is_dir() {
+                // Copy the contents of the current directory into the target.
+                return Ok(target.to_path_buf());
+            }
+            let root = source_path.parent().unwrap_or(source_path);
             localize_to_target(root, source_path, target)?
         }
         TargetType::File => target.to_path_buf(),
@@ -1677,7 +1689,6 @@ fn copy_source(
 #[cfg(unix)]
 fn file_mode_for_interactive_overwrite(path: &Path) -> Option<(String, String)> {
     use libc::{S_IWUSR, mode_t};
-    use std::os::unix::prelude::MetadataExt;
 
     match path.metadata() {
         Ok(me) => {
@@ -1732,6 +1743,9 @@ impl OverwriteMode {
                 if prompt_yes_result {
                     Ok(())
                 } else {
+                    if debug {
+                        println!("{}", translate!("cp-debug-skipped", "path" => path.quote()));
+                    }
                     Err(CpError::Skipped(true))
                 }
             }
@@ -1883,6 +1897,24 @@ fn copy_extended_attrs(source: &Path, dest: &Path, skip_selinux: bool) -> CopyRe
     Ok(())
 }
 
+/// Whether a failure to preserve ownership must be reported. Permission-style
+/// errors are expected for unprivileged users (EPERM/EACCES), for IDs that are
+/// not mapped in a user namespace (EINVAL) and on filesystems without
+/// ownership support (ENOTSUP/EOPNOTSUPP), so those stay silent.
+#[cfg(unix)]
+fn is_chown_error_fatal(error: &CpError) -> bool {
+    // `is_enotsup_error` covers EOPNOTSUPP; ENOTSUP differs from it on some
+    // platforms (e.g. macOS), so it is listed here too.
+    let expected = |e: &io::Error| {
+        matches!(
+            e.raw_os_error(),
+            Some(libc::EPERM | libc::EACCES | libc::EINVAL | libc::ENOTSUP)
+        )
+    };
+    !is_enotsup_error(error)
+        && !matches!(error, CpError::IoErr(e) | CpError::IoErrContext(e, _) if expected(e))
+}
+
 /// Copy the specified attributes from one path to another.
 /// If `skip_selinux_xattr` is true, the security.selinux xattr will not be copied
 /// (used when -Z is specified to set the default context instead).
@@ -1921,42 +1953,32 @@ pub(crate) fn copy_attributes(
     let ownership_preserved = std::cell::Cell::new(true);
 
     // Ownership must be changed first to avoid interfering with mode change.
+    // A failure is reported only after the mode is applied, so the destination
+    // never keeps looser permissions than the source.
     #[cfg(unix)]
-    handle_preserve(attributes.ownership, || -> CopyResult<()> {
-        use std::os::unix::prelude::MetadataExt;
-        use uucore::perms::Verbosity;
-        use uucore::perms::VerbosityLevel;
-        use uucore::perms::wrap_chown;
+    let ownership_result = handle_preserve(attributes.ownership, || -> CopyResult<()> {
+        use std::os::unix::fs::lchown;
 
         let dest_uid = source_metadata.uid();
         let dest_gid = source_metadata.gid();
-        let meta = &dest
-            .symlink_metadata()
-            .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
 
-        let try_chown = {
-            |uid| {
-                wrap_chown(
-                    dest,
-                    meta,
-                    uid,
-                    Some(dest_gid),
-                    false,
-                    Verbosity {
-                        groups_only: false,
-                        level: VerbosityLevel::Silent,
-                    },
-                )
-            }
+        let Err(e) = lchown(dest, Some(dest_uid), Some(dest_gid)) else {
+            return Ok(());
         };
-        // gnu compatibility: cp doesn't report an error if it fails to set the ownership,
-        // and will fall back to changing only the gid if possible.
-        if try_chown(Some(dest_uid)).is_err() {
-            ownership_preserved.set(false);
-            let _ = try_chown(None);
+        ownership_preserved.set(false);
+        let error = CpError::IoErrContext(
+            e,
+            translate!("cp-error-failed-to-preserve-ownership", "path" => dest.quote()),
+        );
+        // gnu compatibility: other errors (e.g. EIO) are reported, but a
+        // permission-style failure is not, and cp then tries to preserve only
+        // the group, ignoring the result.
+        if is_chown_error_fatal(&error) {
+            return Err(error);
         }
+        let _ = lchown(dest, None, Some(dest_gid));
         Ok(())
-    })?;
+    });
 
     handle_preserve(mode, || -> CopyResult<()> {
         // The `chmod()` system call that underlies the
@@ -2009,6 +2031,9 @@ pub(crate) fn copy_attributes(
         Ok(())
     })?;
 
+    #[cfg(unix)]
+    ownership_result?;
+
     handle_preserve(attributes.timestamps, || -> CopyResult<()> {
         let (atime, mtime) = source_times(&source_metadata, context)?;
         // `set_file_times` opens the destination (O_RDONLY) before calling
@@ -2045,7 +2070,7 @@ pub(crate) fn copy_attributes(
             )
         })?;
         if let Some(context) = context {
-            context.set_for_path(dest, false, false).map_err(|e| {
+            context.set_for_path(dest, false).map_err(|e| {
                 // Keep the errno: the ENOTSUP of a mount with a fixed context is
                 // what -a and --preserve=all have to stay quiet about.
                 let source = match e {
@@ -2119,8 +2144,8 @@ fn symlink_file(
         CpError::IoErrContext(
             e,
             translate!("cp-error-cannot-create-symlink",
-                           "dest" => get_filename(dest).unwrap_or("?").quote(),
-                           "source" => get_filename(source).unwrap_or("?").quote()),
+                           "dest" => dest.quote(),
+                           "source" => source.quote()),
         )
     })?;
     if let Ok(file_info) = FileInformation::from_path(dest, false) {
@@ -2150,13 +2175,13 @@ fn backup_dest(dest: &Path, backup_path: &Path, is_dest_symlink: bool) -> CopyRe
     Ok(())
 }
 
-/// Decide whether `source` and `dest` are the same directory entry, as opposed
-/// to merely being two different hard links to the same inode.
-fn paths_are_same_entry(source: &Path, dest: &Path) -> bool {
+/// Only allow a backup or unlink of a hard link if the paths resolve to
+/// distinct entries. A failed lookup cannot establish that it is safe.
+fn paths_are_distinct_entries(source: &Path, dest: &Path) -> bool {
     canonicalize(source, MissingHandling::Normal, ResolveMode::Physical)
         .ok()
         .zip(canonicalize(dest, MissingHandling::Normal, ResolveMode::Physical).ok())
-        .is_some_and(|(s, d)| s == d)
+        .is_some_and(|(s, d)| s != d)
 }
 
 /// Decide whether source and destination files are the same and
@@ -2190,7 +2215,7 @@ fn is_forbidden_to_copy_to_same_file(
         if dest_is_symlink {
             return false;
         }
-        if !dest_is_symlink && !source_is_symlink && dest != source {
+        if !dest_is_symlink && !source_is_symlink && paths_are_distinct_entries(source, dest) {
             return false;
         }
     }
@@ -2244,13 +2269,22 @@ fn verify_relative_symlink_in_cwd(source: &Path, dest: &Path, options: &Options)
 }
 
 /// Back up, remove, or leave intact the destination file, depending on the options.
+/// Returns the path of the backup, if one was made.
 fn handle_existing_dest(
     source: &Path,
     dest: &Path,
     options: &Options,
     source_in_command_line: bool,
     copied_files: &HashMap<FileInformation, PathBuf>,
-) -> CopyResult<()> {
+) -> CopyResult<Option<PathBuf>> {
+    // -n and --update=none never replace `dest`, so it may also be `source`.
+    if options.update == UpdateMode::None || options.overwrite == OverwriteMode::NoClobber {
+        if options.debug {
+            println!("{}", translate!("cp-debug-skipped", "path" => dest.quote()));
+        }
+        return Err(CpError::Skipped(false));
+    }
+
     // Disallow copying a file to itself, unless `--force` and
     // `--backup` are both specified.
     if is_forbidden_to_copy_to_same_file(source, dest, options, source_in_command_line) {
@@ -2260,26 +2294,19 @@ fn handle_existing_dest(
         .into());
     }
 
-    if options.update == UpdateMode::None {
-        if options.debug {
-            println!("skipped {}", dest.quote());
-        }
-        return Err(CpError::Skipped(false));
-    }
-
     if options.update != UpdateMode::IfOlder {
         options.overwrite.verify(dest, options.debug)?;
     }
 
     let mut is_dest_removed = false;
     let backup_path = backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
-    if let Some(backup_path) = backup_path {
+    if let Some(backup_path) = &backup_path {
         if backup_would_destroy_source(source, dest, &options.backup_suffix, options.backup, true) {
             return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote())
             .into());
         }
         is_dest_removed = dest.is_symlink();
-        backup_dest(dest, &backup_path, is_dest_removed)?;
+        backup_dest(dest, backup_path, is_dest_removed)?;
     }
     if !is_dest_removed {
         delete_dest_if_needed_and_allowed(
@@ -2291,7 +2318,7 @@ fn handle_existing_dest(
         )?;
     }
 
-    Ok(())
+    Ok(backup_path)
 }
 
 /// Checks if:
@@ -2314,7 +2341,10 @@ fn delete_dest_if_needed_and_allowed(
                     // Using `readonly` here to check if `dest` needs to be deleted is not correct:
                     // "On Unix-based platforms this checks if any of the owner, group or others write permission bits are set. It does not check if the current user is in the file's assigned group. It also does not check ACLs. Therefore the return value of this function cannot be relied upon to predict whether attempts to read or write the file will actually succeed."
                     // This results in some copy operations failing, because this necessary deletion is being skipped.
-                    is_symlink_loop(dest) || fs::metadata(dest)?.permissions().readonly()
+                    is_symlink_loop(dest)
+                        || (fs::metadata(dest)?.permissions().readonly()
+                            // `cp -bf f f` only makes the backup, so keep the source.
+                            && paths_are_distinct_entries(source, dest))
                 }
                 ClobberMode::RemoveDestination => true,
                 ClobberMode::Standard => {
@@ -2395,31 +2425,14 @@ fn delete_path(path: &Path, options: &Options) -> CopyResult<()> {
 /// assert_eq!(actual, expected);
 /// ```
 fn aligned_ancestors<'a>(source: &'a Path, dest: &'a Path) -> Vec<(&'a Path, &'a Path)> {
-    // Collect the ancestors of each. For example, if `source` is
-    // "a/b/c", then the ancestors are "a/b/c", "a/b", "a/", and "".
-    let source_ancestors: Vec<&Path> = source.ancestors().collect();
-    let dest_ancestors: Vec<&Path> = dest.ancestors().collect();
-
-    // For this particular application, we don't care about the null
-    // path "" and we don't care about the full path (e.g. "a/b/c"),
-    // so we exclude those.
-    let n = source_ancestors.len();
-    let source_ancestors = &source_ancestors[1..n - 1];
-
-    // Get the matching number of elements from the ancestors of the
-    // destination path (for example, get "d/a" and "d/a/b").
-    let k = source_ancestors.len();
-    let dest_ancestors = &dest_ancestors[1..=k];
-
-    // Now we have two slices of the same length, so we zip them.
-    let mut result = vec![];
-    for (x, y) in source_ancestors
-        .iter()
-        .rev()
-        .zip(dest_ancestors.iter().rev())
-    {
-        result.push((*x, *y));
-    }
+    // dest is always deeper than source; skip the full paths and drop the root
+    let mut result: Vec<_> = source
+        .ancestors()
+        .skip(1)
+        .zip(dest.ancestors().skip(1))
+        .collect();
+    result.pop();
+    result.reverse();
     result
 }
 
@@ -2506,16 +2519,17 @@ pub(crate) fn print_verbose_output(
     progress_bar: Option<&ProgressBar>,
     source: &Path,
     dest: &Path,
+    backup: Option<&Path>,
 ) -> CopyResult<()> {
     if let Some(pb) = progress_bar {
         // Suspend (hide) the progress bar so the println won't overlap with the progress bar.
-        pb.suspend(|| print_paths(parents, source, dest))
+        pb.suspend(|| print_paths(parents, source, dest, backup))
     } else {
-        print_paths(parents, source, dest)
+        print_paths(parents, source, dest, backup)
     }
 }
 
-fn print_paths(parents: bool, source: &Path, dest: &Path) -> CopyResult<()> {
+fn print_paths(parents: bool, source: &Path, dest: &Path, backup: Option<&Path>) -> CopyResult<()> {
     use std::io::Write;
 
     // Buffer the output so a failed write (e.g. stdout redirected to a full
@@ -2534,7 +2548,16 @@ fn print_paths(parents: bool, source: &Path, dest: &Path) -> CopyResult<()> {
         }
     }
 
-    writeln!(out, "{}", context_for(source, dest)).map_err(write_err)?;
+    write!(out, "{}", context_for(source, dest)).map_err(write_err)?;
+    if let Some(backup) = backup {
+        write!(
+            out,
+            " {}",
+            translate!("cp-verbose-backup", "backup" => backup.quote())
+        )
+        .map_err(write_err)?;
+    }
+    writeln!(out).map_err(write_err)?;
     out.flush().map_err(write_err)?;
     Ok(())
 }
@@ -2587,7 +2610,7 @@ fn handle_copy_mode(
             .map_err(|e| {
                 CpError::IoErrContext(
                     e,
-                    translate!("cp-error-cannot-create-hard-link", "dest" => get_filename(dest).unwrap_or("?").quote(), "source" => get_filename(source).unwrap_or("?").quote())
+                    translate!("cp-error-cannot-create-hard-link", "dest" => dest.quote(), "source" => source.quote())
                 )
             })?;
         }
@@ -2645,6 +2668,12 @@ fn handle_copy_mode(
                         let src_time = source_metadata.modified()?;
                         let dest_time = dest_metadata.modified()?;
                         if src_time <= dest_time {
+                            if options.debug {
+                                println!(
+                                    "{}",
+                                    translate!("cp-debug-skipped", "path" => dest.quote())
+                                );
+                            }
                             return Ok(PerformedAction::Skipped);
                         }
 
@@ -2826,7 +2855,7 @@ fn copy_file(
             )
             && options.backup == BackupMode::None
         {
-            fs::remove_file(dest)?;
+            delete_path(dest, options)?;
         }
     }
 
@@ -2837,11 +2866,12 @@ fn copy_file(
             options.overwrite,
             OverwriteMode::Clobber(ClobberMode::RemoveDestination)
         )
-        && !paths_are_same_entry(source, dest)
+        && paths_are_distinct_entries(source, dest)
     {
-        fs::remove_file(dest)?;
+        delete_path(dest, options)?;
     }
 
+    let mut backup_path = None;
     if initial_dest_metadata.is_some()
         && (!options.attributes_only
             || matches!(
@@ -2867,7 +2897,8 @@ fn copy_file(
                 }
             }
         }
-        handle_existing_dest(source, dest, options, source_in_command_line, copied_files)?;
+        backup_path =
+            handle_existing_dest(source, dest, options, source_in_command_line, copied_files)?;
         if are_hardlinks_to_same_file(source, dest) {
             if options.copy_mode == CopyMode::Copy {
                 return Ok(());
@@ -2923,7 +2954,13 @@ fn copy_file(
             fs::hard_link(new_source, dest)?;
 
             if options.verbose {
-                print_verbose_output(options.parents, progress_bar, source, dest)?;
+                print_verbose_output(
+                    options.parents,
+                    progress_bar,
+                    source,
+                    dest,
+                    backup_path.as_deref(),
+                )?;
             }
 
             return Ok(());
@@ -2972,7 +3009,13 @@ fn copy_file(
     )?;
 
     if options.verbose && performed_action != PerformedAction::Skipped {
-        print_verbose_output(options.parents, progress_bar, source, dest)?;
+        print_verbose_output(
+            options.parents,
+            progress_bar,
+            source,
+            dest,
+            backup_path.as_deref(),
+        )?;
     }
 
     // TODO: implement something similar to gnu's lchown
@@ -3346,6 +3389,18 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn test_parents_destination_strips_windows_roots() {
+        let target = Path::new(r"D:\backup");
+        for source in [r"C:\dir\file", r"\\server\share\dir\file", r"\dir\file"] {
+            assert_eq!(
+                super::parents_destination(Path::new(source), target).unwrap(),
+                target.join(r"dir\file")
+            );
+        }
+    }
+
     #[test]
     fn test_aligned_ancestors() {
         let actual = aligned_ancestors(Path::new("a/b/c"), Path::new("d/a/b/c"));
@@ -3354,7 +3409,37 @@ mod tests {
             (Path::new("a/b"), Path::new("d/a/b")),
         ];
         assert_eq!(actual, expected);
+
+        let actual = aligned_ancestors(Path::new(""), Path::new("dest"));
+        assert!(actual.is_empty());
+
+        let actual = aligned_ancestors(Path::new("a"), Path::new("d/a"));
+        assert!(actual.is_empty());
+
+        let actual = aligned_ancestors(Path::new("a/b"), Path::new("d/a/b"));
+        let expected = vec![(Path::new("a"), Path::new("d/a"))];
+        assert_eq!(actual, expected);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_is_chown_error_fatal() {
+        use crate::{CpError, is_chown_error_fatal};
+        use std::io::Error;
+        let fatal = |errno| is_chown_error_fatal(&CpError::IoErr(Error::from_raw_os_error(errno)));
+        assert!(fatal(libc::EIO));
+        assert!(fatal(libc::EROFS));
+        for errno in [
+            libc::EPERM,
+            libc::EACCES,
+            libc::EINVAL,
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+        ] {
+            assert!(!fatal(errno));
+        }
+    }
+
     #[test]
     fn test_diff_attrs() {
         assert_eq!(

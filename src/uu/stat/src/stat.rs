@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 use uucore::diagnostics::OptionValue;
-use uucore::error::{UError, UResult, USimpleError};
+use uucore::error::{UError, UResult, USimpleError, set_exit_code};
 use uucore::i18n::get_ctype_encoding;
 use uucore::quoting_style::{QuotingStyle, escape_name, quoting_style_from_env};
 use uucore::translate;
@@ -483,6 +483,32 @@ fn print_os_str(s: &OsString, flags: Flags, width: usize, precision: Precision) 
         let lossy_string = s.to_string_lossy();
         print_str(&lossy_string, flags, width, precision);
     }
+}
+
+/// The SELinux security context of `file`, or why it cannot be read.
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn security_context(file: &OsStr, follow_symbolic_links: bool) -> Result<String, String> {
+    use uucore::selinux::{SeLinuxError, get_selinux_security_context};
+
+    match get_selinux_security_context(Path::new(file), follow_symbolic_links) {
+        Ok(context) => Ok(context),
+        Err(SeLinuxError::SELinuxNotEnabled) => Err(context_not_supported()),
+        // These wrap the cause in a sentence of their own; the caller
+        // already says what failed.
+        Err(
+            SeLinuxError::FileOpenFailure(cause) | SeLinuxError::ContextRetrievalFailure(cause),
+        ) => Err(cause),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))))]
+fn security_context(_file: &OsStr, _follow_symbolic_links: bool) -> Result<String, String> {
+    Err(context_not_supported())
+}
+
+fn context_not_supported() -> String {
+    strip_errno(&io::Error::from_raw_os_error(uucore::libc::ENOTSUP))
 }
 
 fn quote_file_name(file_name: &OsStr, quoting_style: QuotingStyle) -> String {
@@ -1016,17 +1042,15 @@ impl Stater {
             .get_many::<OsString>(options::FILES)
             .map(|v| v.cloned().collect())
             .unwrap();
-        let format_str = if matches.contains_id(options::PRINTF) {
-            matches
-                .get_one::<String>(options::PRINTF)
-                .expect("Invalid format string")
-        } else {
-            matches
-                .get_one::<String>(options::FORMAT)
-                .map_or("", |s| s.as_str())
-        };
-
         let use_printf = matches.contains_id(options::PRINTF);
+        let format_option = if use_printf {
+            options::PRINTF
+        } else {
+            options::FORMAT
+        };
+        // An empty format given by the user is still used instead of the default.
+        let user_format = matches.get_one::<String>(format_option).map(String::as_str);
+        let format_str = user_format.unwrap_or_default();
         let terse = matches.get_flag(options::TERSE);
         let show_fs = matches.get_flag(options::FILE_SYSTEM);
 
@@ -1037,17 +1061,13 @@ impl Stater {
             OptionValue::with_names(
                 format_str,
                 if use_printf { None } else { Some('c') },
-                Some(if use_printf {
-                    options::PRINTF
-                } else {
-                    options::FORMAT
-                }),
+                Some(format_option),
             )
         };
         // A format stat built itself cannot hold an unknown directive, so an
         // error there is our bug, has nothing to point at, and is raised now.
         let mut format_error = None;
-        let default_tokens = if format_str.is_empty() {
+        let default_tokens = if user_format.is_none() {
             let (tokens, error) =
                 Self::generate_tokens(&Self::default_format(show_fs, terse, false), use_printf);
             if let Some(error) = error {
@@ -1080,7 +1100,7 @@ impl Stater {
         Ok(Self {
             follow: matches.get_flag(options::DEREFERENCE),
             show_fs,
-            from_user: !format_str.is_empty(),
+            from_user: user_format.is_some(),
             files,
             mount_list: OnceCell::new(),
             mount_list_needed,
@@ -1146,10 +1166,7 @@ impl Stater {
         display_name: &str,
         file: &OsString,
         file_type: FileType,
-        #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
         follow_symbolic_links: bool,
-        #[cfg(not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))))]
-        _: bool,
     ) -> Result<(), i32> {
         match *t {
             Token::Byte(byte) => print_raw_byte(byte),
@@ -1176,34 +1193,24 @@ impl Stater {
                     // See coreutils/gnulib/lib/stat-size.h ST_NBLOCKSIZE // spell-checker:disable-line
                     'B' => OutputType::Unsigned(512),
                     // SELinux security context string
-                    'C' => {
-                        #[cfg(all(
-                            feature = "selinux",
-                            any(target_os = "linux", target_os = "android")
-                        ))]
-                        {
-                            if uucore::selinux::is_selinux_enabled() {
-                                match uucore::selinux::get_selinux_security_context(
-                                    Path::new(file),
-                                    follow_symbolic_links,
-                                ) {
-                                    Ok(ctx) => OutputType::Str(ctx),
-                                    Err(_) => OutputType::Str(translate!(
-                                        "stat-selinux-failed-get-context"
-                                    )),
-                                }
-                            } else {
-                                OutputType::Str(translate!("stat-selinux-unsupported-system"))
-                            }
+                    'C' => match security_context(file, follow_symbolic_links) {
+                        Ok(context) => OutputType::Str(context),
+                        Err(error) => {
+                            show_error!(
+                                "{}",
+                                translate!(
+                                    "stat-selinux-failed-get-context",
+                                    "file" => quote_file_name(
+                                        OsStr::new(display_name),
+                                        QuotingStyle::SHELL_ESCAPE_ALWAYS
+                                    ),
+                                    "error" => error
+                                )
+                            );
+                            set_exit_code(1);
+                            OutputType::Str("?".to_string())
                         }
-                        #[cfg(not(all(
-                            feature = "selinux",
-                            any(target_os = "linux", target_os = "android")
-                        )))]
-                        {
-                            OutputType::Str(translate!("stat-selinux-unsupported-os"))
-                        }
-                    }
+                    },
                     // device number in decimal
                     'd' if flag.major => OutputType::Unsigned(major(meta.dev() as _) as u64),
                     'd' if flag.minor => OutputType::Unsigned(minor(meta.dev() as _) as u64),
