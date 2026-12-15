@@ -22,9 +22,9 @@ use uucore::show_error;
 use uucore::translate;
 
 use super::super::{
-    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend, remove_file,
-    report_verbose_write_error, show_permission_denied_error, show_removal_error,
-    verbose_removed_directory, verbose_removed_file,
+    InteractiveMode, Options, handle_removal_error, is_dir_empty, is_readable_metadata,
+    prompt_descend, remove_file, report_verbose_write_error, show_permission_denied_error,
+    show_removal_error, verbose_removed_directory, verbose_removed_file,
 };
 
 #[inline]
@@ -135,10 +135,10 @@ pub fn safe_remove_file(
         Err(e) => {
             if e.kind() == std::io::ErrorKind::PermissionDenied {
                 show_error!("cannot remove {}: {}", path.quote(), strip_errno(&e));
+                Some(true)
             } else {
-                let _ = show_removal_error(e, path);
+                Some(handle_removal_error(e, path, options))
             }
-            Some(true)
         }
     }
 }
@@ -163,12 +163,7 @@ pub fn safe_remove_empty_dir(
             report_verbose_write_error(verbose_removed_directory(path, options));
             Some(false)
         }
-        Err(e) => {
-            let e =
-                e.map_err_context(|| translate!("rm-error-cannot-remove", "file" => path.quote()));
-            show_error!("{e}");
-            Some(true)
-        }
+        Err(e) => Some(handle_removal_error(e, path, options)),
     }
 }
 
@@ -220,10 +215,7 @@ fn handle_unlink(
     options: &Options,
 ) -> bool {
     if let Err(e) = dir_fd.unlink_at(entry_name, is_dir) {
-        let e = e
-            .map_err_context(|| translate!("rm-error-cannot-remove", "file" => entry_path.quote()));
-        show_error!("{e}");
-        true
+        handle_removal_error(e, entry_path, options)
     } else {
         report_verbose_write_error(if is_dir {
             verbose_removed_directory(entry_path, options)
@@ -237,6 +229,7 @@ fn handle_unlink(
 /// Helper function to remove directory handling special cases
 pub fn remove_dir_with_special_cases(path: &Path, options: &Options, error_occurred: bool) -> bool {
     match fs::remove_dir(path) {
+        Err(e) if options.force && e.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) if !error_occurred && !is_readable(path) => {
             // For compatibility with GNU test case
             // `tests/rm/unread2.sh`, show "Permission denied" in this
@@ -305,7 +298,7 @@ pub fn safe_remove_dir_recursive(
             FileInfo::new(metadata.dev(), metadata.ino()),
         ),
         Err(e) => {
-            return show_removal_error(e, path);
+            return handle_removal_error(e, path, options);
         }
     };
 
@@ -338,7 +331,7 @@ pub fn safe_remove_dir_recursive(
                 // show permission denied error for GNU compatibility
                 return show_permission_denied_error(path);
             }
-            return show_removal_error(e, path);
+            return handle_removal_error(e, path, options);
         }
     };
 
@@ -358,7 +351,7 @@ pub fn safe_remove_dir_recursive(
             return true;
         }
         Err(e) => {
-            return show_removal_error(e, path);
+            return handle_removal_error(e, path, options);
         }
     }
 
@@ -489,6 +482,9 @@ pub fn safe_remove_dir_recursive_impl(
                 match cur_fd.reopen_parent(&parent.id) {
                     Ok(fd) => fd,
                     Err(e) => {
+                        if options.force && e.kind() == std::io::ErrorKind::NotFound {
+                            return error;
+                        }
                         // Name the parent, not the entry we came up from.
                         path_buf.truncate(parent.path_len);
                         return show_removal_error(e, path_of(&path_buf));
@@ -640,4 +636,33 @@ pub fn safe_remove_dir_recursive_impl(
     // safe_traversal stat_at is not supported on Redox
     // This shouldn't be called on Redox, but provide a stub for compilation
     true // Return error
+}
+
+#[cfg(all(test, not(target_os = "redox")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_handle_unlink_ignores_missing_entry_when_forced() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let dir_fd = DirFd::open(temp_dir.path(), SymlinkBehavior::NoFollow).unwrap();
+        let missing = OsStr::new("vanished");
+        let missing_path = temp_dir.path().join("vanished");
+
+        let mut opts = Options {
+            force: true,
+            ..Options::default()
+        };
+        assert!(!handle_unlink(
+            &dir_fd,
+            missing,
+            &missing_path,
+            false,
+            &opts
+        ));
+        assert!(!handle_unlink(&dir_fd, missing, &missing_path, true, &opts));
+
+        opts.force = false;
+        assert!(handle_unlink(&dir_fd, missing, &missing_path, false, &opts));
+    }
 }
