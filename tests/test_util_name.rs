@@ -217,12 +217,11 @@ fn util_name_single() {
 }
 
 #[test]
-#[cfg(unix)]
 fn util_invalid_name_help() {
     use std::process::Command;
 
     let scenario = TestScenario::new("invalid_name");
-    symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
+    hard_link_or_copy(&scenario.bin_path, &scenario.fixtures.plus("invalid_name"));
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .arg("--help")
         .status()
@@ -274,12 +273,11 @@ fn util_non_utf8_dispatch() {
 }
 
 #[test]
-#[cfg(unix)]
 fn util_invalid_name_invalid_command() {
     use std::process::Command;
 
     let scenario = TestScenario::new("invalid_name");
-    symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
+    hard_link_or_copy(&scenario.bin_path, &scenario.fixtures.plus("invalid_name"));
 
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .status()
@@ -459,11 +457,11 @@ fn coreutils_prog_option() {
 }
 
 #[test]
-#[cfg(all(unix, feature = "true", feature = "ls"))]
+#[cfg(all(feature = "true", feature = "ls"))]
 fn recognized_name_takes_precedence_over_coreutils_prog() {
     let scene = TestScenario::new("dispatch");
     let true_path = scene.fixtures.plus("true");
-    symlink_file(&scene.bin_path, &true_path).unwrap();
+    hard_link_or_copy(&scene.bin_path, &true_path);
 
     scene
         .cmd(true_path)
@@ -475,11 +473,11 @@ fn recognized_name_takes_precedence_over_coreutils_prog() {
 #[rstest::rstest]
 #[case(&[])]
 #[case(&["--help"])]
-#[cfg(all(unix, feature = "true"))]
+#[cfg(feature = "true")]
 fn coreutils_prog_option_under_unknown_name(#[case] extra_args: &[&str]) {
     let scene = TestScenario::new("dispatch");
     let alias = scene.fixtures.plus("invalid_name");
-    symlink_file(&scene.bin_path, &alias).unwrap();
+    hard_link_or_copy(&scene.bin_path, &alias);
     let output = std::process::Command::new(&alias)
         .arg("--coreutils-prog=true")
         .args(extra_args)
