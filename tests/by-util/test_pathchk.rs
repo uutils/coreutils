@@ -6,7 +6,7 @@
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
 #[cfg(unix)]
-use uutests::new_ucmd;
+use uutests::{at_and_ucmd, new_ucmd};
 
 #[test]
 #[cfg(unix)]
@@ -71,6 +71,20 @@ fn test_posix_mode() {
         .fails()
         .no_stdout();
 
+    // _POSIX_PATH_MAX (256) includes the terminating null byte, so 255 bytes
+    // is the longest portable file name
+    new_ucmd!()
+        .args(&["-p", &format!("{}a", "a/".repeat(127))])
+        .succeeds()
+        .no_output();
+    let path = format!("{}ab", "a/".repeat(127));
+    new_ucmd!()
+        .args(&["-p", &path])
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "pathchk: limit 255 exceeded by length 256 of file name '{path}'\n"
+        ));
+
     // fail on long filename
     new_ucmd!()
         .args(&[
@@ -82,6 +96,17 @@ fn test_posix_mode() {
 
     // fail on non-portable chars
     new_ucmd!().args(&["-p", "dir#/$file"]).fails().no_stdout();
+}
+
+#[test]
+#[cfg(unix)]
+fn test_posix_mode_does_not_look_up_path() {
+    // -p only checks the name itself, so a path through a regular file is fine
+    for flag in ["-p", "--portability"] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.touch("file");
+        ucmd.args(&[flag, "file/x"]).succeeds().no_output();
+    }
 }
 
 #[test]
