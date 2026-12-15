@@ -453,7 +453,7 @@ fn print_seq(
         }
     }
 
-    let mut value = first;
+    let mut value = first.clone();
 
     let mut is_first_iteration = true;
     while !done_printing(&value, &increment, &last) {
@@ -461,13 +461,101 @@ fn print_seq(
             stdout.write_all(separator.as_encoded_bytes())?;
         }
         format.fmt(&mut stdout, &value)?;
-        // TODO Implement augmenting addition.
-        value = value + increment.clone();
         is_first_iteration = false;
+        let Some(next) = next_value(&value, &first, &increment, &last) else {
+            break;
+        };
+        // TODO Implement augmenting addition.
+        value = next;
     }
     if !is_first_iteration {
         stdout.write_all(terminator.as_encoded_bytes())?;
     }
     stdout.flush()?;
     Ok(())
+}
+
+fn is_nan(value: &ExtendedBigDecimal) -> bool {
+    matches!(
+        value,
+        ExtendedBigDecimal::Nan | ExtendedBigDecimal::MinusNan
+    )
+}
+
+/// Add `increment` to `value`, returning `None` when the sequence has stalled.
+///
+/// A sequence stalls when the addition produces NaN, or when the result is
+/// equal to the previous value. An initial infinite bound is allowed to keep
+/// repeating while the range still extends in the direction of the increment
+/// (for example `seq -- -inf 0`), because there is no reachable final value
+/// that would make the unchanged value an error.
+fn next_value(
+    value: &ExtendedBigDecimal,
+    first: &ExtendedBigDecimal,
+    increment: &ExtendedBigDecimal,
+    last: &ExtendedBigDecimal,
+) -> Option<ExtendedBigDecimal> {
+    let next = value.clone() + increment.clone();
+    if is_nan(&next) {
+        return None;
+    }
+    if &next != value {
+        return Some(next);
+    }
+    // Once a finite start has reached infinity, keep emitting it while the
+    // range bound permits it (for example `seq 1 inf inf`).
+    if value != first {
+        return Some(next);
+    }
+    let zero = ExtendedBigDecimal::zero();
+    let stays_open = match value {
+        ExtendedBigDecimal::MinusInfinity => increment > &zero && last != value,
+        ExtendedBigDecimal::Infinity => increment < &zero && last != value,
+        _ => false,
+    };
+    if stays_open { Some(next) } else { None }
+}
+
+#[cfg(test)]
+mod next_value_tests {
+    use super::*;
+
+    #[test]
+    fn stops_when_positive_infinity_cannot_change() {
+        let inf = ExtendedBigDecimal::Infinity;
+        let step = ExtendedBigDecimal::from(1u8);
+        assert!(next_value(&inf, &inf, &-step, &inf).is_none());
+    }
+
+    #[test]
+    fn stops_when_negative_infinity_cannot_reach_negative_infinity() {
+        let ninf = ExtendedBigDecimal::MinusInfinity;
+        let step = ExtendedBigDecimal::from(3u8);
+        assert!(next_value(&ninf, &ninf, &step, &ninf).is_none());
+    }
+
+    #[test]
+    fn stops_on_nan_from_opposite_infinities() {
+        let inf = ExtendedBigDecimal::Infinity;
+        let zero = ExtendedBigDecimal::from(0u8);
+        let step = ExtendedBigDecimal::MinusInfinity;
+        assert!(next_value(&inf, &inf, &step, &zero).is_none());
+    }
+
+    #[test]
+    fn open_ended_negative_infinity_keeps_looping() {
+        let ninf = ExtendedBigDecimal::MinusInfinity;
+        let step = ExtendedBigDecimal::from(1u8);
+        let last = ExtendedBigDecimal::from(0u8);
+        let next = next_value(&ninf, &ninf, &step, &last).unwrap();
+        assert_eq!(next, ExtendedBigDecimal::MinusInfinity);
+    }
+
+    #[test]
+    fn finite_start_that_reaches_infinity_keeps_going_until_last() {
+        let first = ExtendedBigDecimal::from(1u8);
+        let inf = ExtendedBigDecimal::Infinity;
+        let next = next_value(&inf, &first, &inf, &inf).unwrap();
+        assert_eq!(next, ExtendedBigDecimal::Infinity);
+    }
 }
