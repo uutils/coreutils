@@ -1653,19 +1653,24 @@ const SORT_IN_PLACE_MAX: usize = 32;
 /// Sorts like `sort_unstable_by`, but moves each item at most once instead of
 /// shifting it again and again: a `PathData` is a few hundred bytes.
 fn sort_by_index<T>(items: &mut [T], mut cmp: impl FnMut(&T, &T) -> std::cmp::Ordering) {
-    if items.len() <= SORT_IN_PLACE_MAX {
-        items.sort_unstable_by(cmp);
-        return;
-    }
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by(|&a, &b| cmp(&items[a], &items[b]));
+    let len = match u32::try_from(items.len()) {
+        Ok(len) if items.len() > SORT_IN_PLACE_MAX => len,
+        // Short slices, and the unlistable case of more than u32::MAX entries
+        _ => {
+            items.sort_unstable_by(cmp);
+            return;
+        }
+    };
+    // u32 indices keep the extra memory to 4 bytes per entry.
+    let mut order: Vec<u32> = (0..len).collect();
+    order.sort_unstable_by(|&a, &b| cmp(&items[a as usize], &items[b as usize]));
     // Position i takes the item at order[i]. Walk each cycle of that permutation
     // once, marking a filled position by pointing its entry at itself.
     for start in 0..order.len() {
         let mut i = start;
         loop {
-            let j = order[i];
-            order[i] = i;
+            let j = order[i] as usize;
+            order[i] = i as u32;
             if j == start {
                 break;
             }
@@ -1815,7 +1820,7 @@ mod tests {
     use super::{SORT_IN_PLACE_MAX, sort_by_index};
 
     #[test]
-    fn test_sort_by_index_matches_a_stable_sort() {
+    fn test_sort_by_index_sorts_every_item() {
         // Lengths on both sides of the threshold, with repeated keys, in orders
         // whose permutations have both short and long cycles
         for len in [0, 1, 2, SORT_IN_PLACE_MAX, SORT_IN_PLACE_MAX + 1, 100, 1000] {
@@ -1823,17 +1828,12 @@ mod tests {
                 let mut items: Vec<(usize, usize)> =
                     (0..len).map(|i| ((i * step) % 37, i)).collect();
                 let mut expected = items.clone();
-                expected.sort_by_key(|item| item.0);
+                expected.sort_unstable();
                 sort_by_index(&mut items, |a, b| a.0.cmp(&b.0));
-                if len > SORT_IN_PLACE_MAX {
-                    assert_eq!(items, expected);
-                } else {
-                    // Sorted in place, where equal keys may come out in any order
-                    assert!(items.is_sorted_by_key(|item| item.0));
-                    items.sort_unstable();
-                    expected.sort_unstable();
-                    assert_eq!(items, expected);
-                }
+                // Equal keys may come out in any order
+                assert!(items.is_sorted_by_key(|item| item.0));
+                items.sort_unstable();
+                assert_eq!(items, expected);
             }
         }
     }
