@@ -13,8 +13,6 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-#[cfg(unix)]
-use std::os::unix::prelude::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
@@ -359,6 +357,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::WIPESYNC)
                 .short('u')
                 .help(translate!("shred-deallocate-help"))
+                .overrides_with_all([options::WIPESYNC, options::REMOVE])
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -373,6 +372,7 @@ pub fn uu_app() -> Command {
                 .num_args(0..=1)
                 .require_equals(true)
                 .default_missing_value(options::remove::WIPESYNC)
+                .overrides_with(options::REMOVE)
                 .help(translate!("shred-remove-help"))
                 .action(ArgAction::Set),
         )
@@ -638,12 +638,25 @@ fn is_special_file(metadata: &fs::Metadata) -> bool {
     !metadata.is_file()
 }
 
+/// Whether `path` is `f/` with `f` a non-directory. Not every Windows
+/// filesystem reports this as "Not a directory"; some say the name is invalid.
+fn is_file_with_trailing_slash(path: &Path) -> bool {
+    // `components()` drops the trailing separators without a lossy conversion.
+    matches!(
+        path.as_os_str().as_encoded_bytes().last(),
+        Some(b'/' | b'\\')
+    ) && fs::metadata(path.components().collect::<PathBuf>()).is_ok_and(|md| !md.is_dir())
+}
+
 #[allow(clippy::cognitive_complexity)]
 fn wipe_file(
     path_str: &OsString,
     wipe_options: &WipeOptions,
     random_source: Option<&RefCell<File>>,
 ) -> UResult<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
     let WipeOptions {
         n_passes,
         remove_method,
@@ -715,7 +728,10 @@ fn wipe_file(
             ));
         }
         Ok(md) => md,
-        Err(err) if err.kind() == io::ErrorKind::NotADirectory => {
+        Err(err)
+            if err.kind() == io::ErrorKind::NotADirectory
+                || (cfg!(windows) && is_file_with_trailing_slash(path)) =>
+        {
             return Err(USimpleError::new(
                 1,
                 translate_text!("shred-failed-to-open-for-writing-not-a-directory", "file" => display_path.maybe_quote()),

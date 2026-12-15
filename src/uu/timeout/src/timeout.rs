@@ -17,7 +17,7 @@ use std::io::{ErrorKind, Write};
 use std::process::{self, Child, Stdio};
 use std::time::Duration;
 use uucore::display::Quotable;
-use uucore::error::{UResult, USimpleError, UUsageError};
+use uucore::error::{UResult, USimpleError, UUsageError, strip_errno};
 use uucore::parser::parse_time;
 use uucore::process::{ChildExt, TimeoutRet};
 use uucore::translate;
@@ -283,7 +283,11 @@ fn timeout(
         };
         USimpleError::new(
             status_code,
-            translate!("timeout-error-failed-to-execute-process", "error" => err),
+            translate!(
+                "timeout-error-failed-to-run-command",
+                "command" => cmd[0].quote(),
+                "error" => strip_errno(&err)
+            ),
         )
     })?;
 

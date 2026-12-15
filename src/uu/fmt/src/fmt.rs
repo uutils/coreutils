@@ -203,8 +203,8 @@ fn process_file(
     fmt_opts: &FmtOptions,
     ostream: &mut BufWriter<Stdout>,
 ) -> UResult<()> {
-    let mut fp = BufReader::new(if file_name == "-" {
-        Box::new(stdin()) as Box<dyn Read + 'static>
+    let mut fp = FileOrStdReader::new(if file_name == "-" {
+        Box::new(stdin())
     } else {
         let path = Path::new(file_name);
         // Like GNU fmt, report a file that can't be read and go on with the next one.
@@ -217,30 +217,37 @@ fn process_file(
                 return Ok(());
             }
         };
-        match f.metadata() {
-            Ok(m) if m.is_dir() => {
-                show!(USimpleError::new(
-                    1,
-                    translate!("fmt-error-reading-is-directory", "file" => path.quote())
-                ));
-                return Ok(());
-            }
-            Ok(_) => {}
-            Err(e) => {
-                show!(e.map_err_context(
-                    || translate!("fmt-error-cannot-get-metadata", "file" => path.quote())
-                ));
-                return Ok(());
-            }
+        // A read may succeed on a UFS directory on DragonFly BSD and NetBSD.
+        // FreeBSD also permits this on supported filesystems for root when
+        // security.bsd.allow_read_dir is enabled (see read(2)). Wasmtime's
+        // WASI Preview 1 fd_read can return EBADF for a directory. Check the
+        // file type here so fmt consistently reports "Is a directory".
+        #[cfg(any(
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            all(target_os = "wasi", target_env = "p1")
+        ))]
+        if f.metadata().is_ok_and(|m| m.is_dir()) {
+            show!(USimpleError::new(
+                1,
+                translate!("fmt-error-reading-is-directory", "file" => path.quote())
+            ));
+            return Ok(());
         }
-
-        Box::new(f) as Box<dyn Read + 'static>
+        Box::new(f)
     });
 
     let p_stream = ParagraphStream::new(fmt_opts, &mut fp);
     for para_result in p_stream {
         match para_result {
-            Err(nfl) => {
+            Err(parasplit::ParagraphStreamError::IoError(e)) => {
+                show!(e.map_err_context(
+                    || translate!("fmt-error-read", "file" => Path::new(file_name).quote())
+                ));
+                break;
+            }
+            Err(parasplit::ParagraphStreamError::NoFormatLine(nfl)) => {
                 ostream
                     .write_all(&nfl.line)
                     .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
@@ -273,7 +280,7 @@ fn extract_files(matches: &ArgMatches) -> UResult<Vec<OsString>> {
     let in_first_pos = matches
         .index_of(options::FILES_OR_WIDTH)
         .is_some_and(|x| x == 1);
-    let is_neg = |s: &str| s.parse::<isize>().is_ok_and(|w| w < 0);
+    let is_width = |s: &str| s.starts_with('-') && s.parse::<isize>().is_ok_and(|w| w <= 0);
 
     let files: UResult<Vec<OsString>> = matches
         .get_many::<OsString>(options::FILES_OR_WIDTH)
@@ -282,7 +289,7 @@ fn extract_files(matches: &ArgMatches) -> UResult<Vec<OsString>> {
         .enumerate()
         .filter_map(|(i, x)| {
             let x_str = x.to_string_lossy();
-            if is_neg(&x_str) {
+            if is_width(&x_str) {
                 if in_first_pos && i == 0 {
                     None
                 } else {

@@ -2,6 +2,19 @@ tr-about = Traduire ou supprimer des caractères
 tr-usage = tr [OPTION]... ENSEMBLE1 [ENSEMBLE2]
 tr-after-help = Traduire, compresser et/ou supprimer des caractères de l'entrée standard, en écrivant vers la sortie standard.
 
+  Dans ENSEMBLE1 et ENSEMBLE2, un caractère se représente lui-même, sauf :
+    \NNN       l'octet de valeur octale NNN (1 à 3 chiffres)
+    \\ \a \b \f \n \r \t \v  barre oblique inverse et échappements C
+    a-z        les caractères de a à z
+  { "  [c*N]" }      c répété N fois ; N est en octal s'il commence par 0
+  { "  [c*]" }       dans ENSEMBLE2, c répété jusqu'à la longueur d'ENSEMBLE1
+  { "  [:classe:]" } alnum alpha blank cntrl digit graph lower print punct
+               space upper xdigit ; en traduction, ENSEMBLE2 n'accepte que
+               lower et upper, à la même place que dans ENSEMBLE1
+  { "  [=c=]" }      le caractère c ; interdit dans ENSEMBLE2 en traduction
+  Un ENSEMBLE2 plus court est complété par son dernier caractère ; -t coupe
+  plutôt ENSEMBLE1.
+
 # Messages d'aide
 tr-help-complement = utiliser le complément d'ENSEMBLE1
 tr-help-delete = supprimer les caractères dans ENSEMBLE1, ne pas traduire
@@ -18,7 +31,7 @@ tr-error-missing-operand-deleting-squeezing = opérande manquant après { $set }
 tr-error-extra-operand-deleting-without-squeezing = opérande supplémentaire { $operand }
   Une seule chaîne peut être donnée lors de la suppression sans compression des répétitions.
 tr-error-extra-operand-simple = opérande supplémentaire { $operand }
-tr-error-read-directory = erreur de lecture : Est un répertoire
+tr-error-read = { common-read-error } : { $error }
 tr-error-write-error = erreur d'écriture
 
 # Messages d'avertissement

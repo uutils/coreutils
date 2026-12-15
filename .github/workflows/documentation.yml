@@ -38,7 +38,10 @@ jobs:
 
       - name: Install/setup prerequisites
         shell: bash
-        run: sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev libsystemd-dev libacl1-dev libattr1-dev libcap-dev
+        run: |
+          sudo rm -vf /etc/apt/sources.list.d/*.list
+          sudo apt-get -y update
+          sudo apt-get -y install libselinux1-dev libsystemd-dev libacl1-dev libattr1-dev libcap-dev
 
       - name: Download tldr
         run: curl -L https://github.com/tldr-pages/tldr/releases/latest/download/tldr.zip -o docs/tldr.zip
