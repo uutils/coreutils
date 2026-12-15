@@ -14,6 +14,8 @@ seq-error-parse = invalid { $type } argument: { $arg }
 seq-error-zero-increment = invalid Zero increment value: { $arg }
 seq-error-no-arguments = missing operand
 seq-error-format-and-equal-width = format string may not be specified when printing equal width strings
+seq-error-format-ends-in-percent = format { $format } ends in %
+seq-error-format-unknown-directive = format { $format } has unknown %{ $directive } directive
 
 # Parse error types
 seq-parse-error-type-float = floating point
