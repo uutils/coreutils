@@ -341,22 +341,22 @@ impl<'parser> Parser<'parser> {
             "MiB" | "miB" | "M" | "m" => (1024, 2),
             "GiB" | "giB" | "G" | "g" => (1024, 3),
             "TiB" | "tiB" | "T" | "t" => (1024, 4),
-            "PiB" | "piB" | "P" | "p" => (1024, 5),
-            "EiB" | "eiB" | "E" | "e" => (1024, 6),
-            "ZiB" | "ziB" | "Z" | "z" => (1024, 7),
-            "YiB" | "yiB" | "Y" | "y" => (1024, 8),
-            "RiB" | "riB" | "R" | "r" => (1024, 9),
-            "QiB" | "qiB" | "Q" | "q" => (1024, 10),
+            "PiB" | "P" => (1024, 5),
+            "EiB" | "E" => (1024, 6),
+            "ZiB" | "Z" => (1024, 7),
+            "YiB" | "Y" => (1024, 8),
+            "RiB" | "R" => (1024, 9),
+            "QiB" | "Q" => (1024, 10),
             "KB" | "kB" | "KD" | "kD" => (1000, 1),
             "MB" | "mB" | "MD" | "mD" => (1000, 2),
             "GB" | "gB" | "GD" | "gD" => (1000, 3),
             "TB" | "tB" | "TD" | "tD" => (1000, 4),
-            "PB" | "pB" | "PD" | "pD" => (1000, 5),
-            "EB" | "eB" | "ED" | "eD" => (1000, 6),
-            "ZB" | "zB" | "ZD" | "zD" => (1000, 7),
-            "YB" | "yB" | "YD" | "yD" => (1000, 8),
-            "RB" | "rB" | "RD" | "rD" => (1000, 9),
-            "QB" | "qB" | "QD" | "qD" => (1000, 10),
+            "PB" | "PD" => (1000, 5),
+            "EB" | "ED" => (1000, 6),
+            "ZB" | "ZD" => (1000, 7),
+            "YB" | "YD" => (1000, 8),
+            "RB" | "RD" => (1000, 9),
+            "QB" | "QD" => (1000, 10),
             _ if numeric_string.is_empty() => return Err(ParseSizeError::parse_failure(size)),
             _ => return Err(ParseSizeError::invalid_suffix(size)),
         };
@@ -779,8 +779,10 @@ mod tests {
             assert_eq!(Ok(2 * 1024_u128.pow(exp)), parse_size_u128(&s));
             let s = format!("2{c}iB"); // KiB
             assert_eq!(Ok(2 * 1024_u128.pow(exp)), parse_size_u128(&s));
-            let s = format!("2{}iB", c.to_lowercase()); // kiB
-            assert_eq!(Ok(2 * 1024_u128.pow(exp)), parse_size_u128(&s));
+            if exp <= 4 {
+                let s = format!("2{}iB", c.to_lowercase()); // kiB
+                assert_eq!(Ok(2 * 1024_u128.pow(exp)), parse_size_u128(&s));
+            }
 
             // suffix only
             let s = format!("{c}B"); // KB
@@ -789,8 +791,26 @@ mod tests {
             assert_eq!(Ok(1024_u128.pow(exp)), parse_size_u128(&s));
             let s = format!("{c}iB"); // KiB
             assert_eq!(Ok(1024_u128.pow(exp)), parse_size_u128(&s));
-            let s = format!("{}iB", c.to_lowercase()); // kiB
-            assert_eq!(Ok(1024_u128.pow(exp)), parse_size_u128(&s));
+            if exp <= 4 {
+                let s = format!("{}iB", c.to_lowercase()); // kiB
+                assert_eq!(Ok(1024_u128.pow(exp)), parse_size_u128(&s));
+            }
+        }
+    }
+
+    #[test]
+    fn lowercase_suffixes_above_t() {
+        for c in ['p', 'e', 'z', 'y', 'r', 'q'] {
+            for form in ["", "B", "iB", "D"] {
+                let s = format!("1{c}{form}");
+                assert!(
+                    variant_eq(
+                        &parse_size_u128(&s).unwrap_err(),
+                        &ParseSizeError::InvalidSuffix(String::new())
+                    ),
+                    "{s}"
+                );
+            }
         }
     }
 
