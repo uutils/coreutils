@@ -109,7 +109,7 @@ pub fn base_app(about: String, usage: String) -> Command {
         .arg(
             Arg::new(options::DECODE)
                 .short('d')
-                .visible_short_alias('D')
+                .short_alias('D') // macOS compatibility
                 .long(options::DECODE)
                 .help(translate!("base-common-help-decode"))
                 .action(ArgAction::SetTrue)
