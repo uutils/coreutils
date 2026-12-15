@@ -231,7 +231,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Install prek
-        run: pip install prek
+        uses: taiki-e/install-action@v2
+        with:
+          tool: prek
 
       - name: Cache prek environments
         uses: actions/cache@v6
