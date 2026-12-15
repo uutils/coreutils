@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore btotal sigval
+// spell-checker:ignore btotal sigval sigaction sigemptyset sighandler
 
 //! Read and write progress tracking for dd.
 //!
@@ -13,7 +13,7 @@
 //! updater that runs in its own thread.
 
 use std::io::Write;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -417,6 +417,59 @@ pub(crate) enum StatusLevel {
 
     /// Print no status information.
     None,
+}
+
+#[cfg(unix)]
+static SIGINT_RECEIVED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+pub(crate) fn sigint_received() -> bool {
+    SIGINT_RECEIVED.load(Ordering::Relaxed)
+}
+
+#[cfg(unix)]
+extern "C" fn sigint_handler(_: core::ffi::c_int) {
+    SIGINT_RECEIVED.store(true, Ordering::Relaxed);
+}
+
+/// Make an interrupt end the copy gracefully, so the statistics are still printed.
+///
+/// `SA_RESTART` is left out on purpose: a read blocked on a quiet input must
+/// return with `EINTR` so that the copy can notice the signal. An interrupt
+/// that was ignored when `dd` started (for example under `nohup`) stays ignored.
+#[cfg(unix)]
+pub(crate) fn install_sigint_handler() -> std::io::Result<()> {
+    // SAFETY: "action" and "previous" are fully initialized before sigaction
+    // reads them, and the handler only stores to an atomic, which is
+    // async-signal-safe.
+    unsafe {
+        let mut previous: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGINT, std::ptr::null(), &raw mut previous) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if previous.sa_sigaction == libc::SIG_IGN {
+            return Ok(());
+        }
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction =
+            sigint_handler as extern "C" fn(core::ffi::c_int) as libc::sighandler_t;
+        libc::sigemptyset(&raw mut action.sa_mask);
+        if libc::sigaction(libc::SIGINT, &raw const action, std::ptr::null_mut()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Die from the interrupt the way an unhandled one would, once the statistics are out.
+#[cfg(unix)]
+pub(crate) fn reraise_sigint() {
+    // SAFETY: restoring the default action and raising a signal have no
+    // memory-safety preconditions.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::raise(libc::SIGINT);
+    }
 }
 
 /// Return a closure that can be used in its own thread to print progress info.
