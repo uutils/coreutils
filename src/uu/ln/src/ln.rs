@@ -393,6 +393,27 @@ fn is_same_entry(src: &Path, dst: &Path) -> bool {
     }
 }
 
+/// Decide whether a hard link from `src` to `dst` would replace `src` itself.
+/// A hard link is made to a symlink rather than its target, so neither the
+/// file nor the entry comparison follows a final symlink.
+fn is_same_hard_link_entry(src: &Path, dst: &Path) -> bool {
+    let entry = |path: &Path| {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        let dir = canonicalize(
+            parent.unwrap_or(Path::new(".")),
+            MissingHandling::Normal,
+            ResolveMode::Physical,
+        )
+        .ok()?;
+        Some(dir.join(path.file_name()?))
+    };
+    paths_refer_to_same_file(src, dst, false)
+        && match (entry(src), entry(dst)) {
+            (Some(src), Some(dst)) => src == dst,
+            _ => true,
+        }
+}
+
 fn failed_to_access(source: &Path, err: io::Error) -> LnError {
     LnError::IoContext(
         UIoError::from(err),
@@ -449,12 +470,18 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             return Err(LnError::CannotOverwriteDirectory(dst.to_owned()));
         }
         backup_path = backup_control::get_backup_path(settings.backup, dst, &settings.suffix);
-        if settings.backup != BackupMode::None && !settings.symbolic {
-            // `ln --backup f f`: the backup would move `f` away before the
-            // link is made, so detect the same file first, for any backup mode
-            if paths_refer_to_same_file(src, dst, true) && is_same_entry(src, dst) {
-                return Err(LnError::SameFile(src.to_owned(), dst.to_owned()));
+        let is_same_file = || match &hard_link_src {
+            Some(hard_link_src) => is_same_hard_link_entry(hard_link_src, dst),
+            None => {
+                !dst.is_symlink()
+                    && paths_refer_to_same_file(src, dst, true)
+                    && is_same_entry(src, dst)
             }
+        };
+        // `ln --backup f f`: the backup would move `f` away before the
+        // link is made, so detect the same file first, for any backup mode
+        if settings.backup != BackupMode::None && !settings.symbolic && is_same_file() {
+            return Err(LnError::SameFile(src.to_owned(), dst.to_owned()));
         }
         match settings.overwrite {
             OverwriteMode::NoClobber => {}
@@ -467,11 +494,7 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             }
             OverwriteMode::Force => {
                 // A backup moves the destination away before the link is made.
-                if backup_path.is_none()
-                    && !dst.is_symlink()
-                    && paths_refer_to_same_file(src, dst, true)
-                    && is_same_entry(src, dst)
-                {
+                if backup_path.is_none() && is_same_file() {
                     // Even in force overwrite mode, verify we are not targeting the same entry and return a SameFile error if so
                     return Err(LnError::SameFile(src.to_owned(), dst.to_owned()));
                 }
