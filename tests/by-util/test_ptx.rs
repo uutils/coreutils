@@ -467,6 +467,44 @@ fn test_default_width_72() {
 }
 
 #[test]
+fn test_gap_size_above_isize_max() {
+    // Above isize::MAX on both 64-bit and 32-bit targets. Such values used to
+    // panic or abort while laying out the output.
+    for args in [
+        ["-g", "9223372036854775808"],
+        ["--gap-size", "18446744073709551615"],
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .pipe_in("bar\n")
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!("invalid value '{}'", args[1]))
+            // The upper bound depends on the binary's pointer width, which can
+            // differ from the test harness's (wasm32 under the WASI runner).
+            .stderr_contains("is not in 1..=");
+    }
+}
+
+#[test]
+fn test_width_above_isize_max() {
+    for args in [
+        ["-w", "9223372036854775808"],
+        ["--width", "18446744073709551615"],
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .pipe_in("bar\n")
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!("invalid value '{}'", args[1]))
+            // The upper bound depends on the binary's pointer width, which can
+            // differ from the test harness's (wasm32 under the WASI runner).
+            .stderr_contains("is not in 1..=");
+    }
+}
+
+#[test]
 fn test_invalid_regex_word_trailing_backslash() {
     new_ucmd!().args(&["-W", "bar\\"]).succeeds().no_stderr();
 }
