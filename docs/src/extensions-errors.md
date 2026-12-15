@@ -23,71 +23,6 @@ Each utility below shows the plain one-line message first - what uutils
 prints when stderr is not a terminal, and in most cases exactly what GNU
 prints - then the report rendered on a terminal, colors included.
 
-### `test`
-
-Before:
-
-<pre class="diag"><span class="a-p">$</span> test 7 -eq zap
-test: invalid integer &#x27;zap&#x27;</pre>
-
-After:
-
-<pre class="diag"><span class="a-p">$</span> test 7 -eq zap
-test: invalid integer &#x27;zap&#x27;
-   <span class="a-d">╭─[</span> test:1:7 <span class="a-d">]</span>
-   <span class="a-d">│</span>
- <span class="a-d">1 │</span> <span class="a-s">7 -eq </span><span class="a-e">zap</span>
- <span class="a-f">  │</span>       <span class="a-e">───</span>
- <span class="a-f">  │</span>
- <span class="a-f">  │</span> <span class="a-h">Help</span>: -eq, -ne, -lt, -le, -gt and -ge compare integers; use =, !=, &lt; or &gt; to compare strings
- <span class="a-f">  │</span>       -eq equal, -ne not equal, -lt less than, -le less than or equal, -gt greater than, -ge greater than or equal
-<span class="a-d">───╯</span></pre>
-
-[Try it in the playground](https://uutils.org/playground/?cmd=test+7+-eq+zap).
-
-### `cut`
-
-A list of ranges is often long, and only one item in it is wrong:
-
-Before:
-
-<pre class="diag"><span class="a-p">$</span> cut -f 1,4-2,9-12 notes.txt
-cut: invalid decreasing range</pre>
-
-After:
-
-<pre class="diag"><span class="a-p">$</span> cut -f 1,4-2,9-12 notes.txt
-cut: invalid decreasing range
-   <span class="a-d">╭─[</span> cut:1:10 <span class="a-d">]</span>
-   <span class="a-d">│</span>
- <span class="a-d">1 │</span> <span class="a-s">cut -f 1,</span><span class="a-e">4-2</span><span class="a-s">,9-12 notes.txt</span>
- <span class="a-f">  │</span>          <span class="a-e">─┬─</span>
- <span class="a-f">  │</span>           <span class="a-e">╰───</span> this range ends before it starts
- <span class="a-f">  │</span>
- <span class="a-f">  │</span> <span class="a-h">Help</span>: a list is N, N-M, N- or -M, separated by commas, as in -f1,4-6,9-
-<span class="a-d">───╯</span></pre>
-
-### `expr`
-
-Before:
-
-<pre class="diag"><span class="a-p">$</span> expr 9 + foo
-expr: non-integer argument</pre>
-
-After:
-
-<pre class="diag"><span class="a-p">$</span> expr 9 + foo
-expr: non-integer argument
-   <span class="a-d">╭─[</span> expr:1:5 <span class="a-d">]</span>
-   <span class="a-d">│</span>
- <span class="a-d">1 │</span> <span class="a-s">9 + </span><span class="a-e">foo</span>
- <span class="a-f">  │</span>     <span class="a-e">───</span>
- <span class="a-f">  │</span>
- <span class="a-f">  │</span> <span class="a-h">Help</span>: arithmetic operators need integers; use = or != to compare strings instead
-<span class="a-d">───╯</span></pre>
-
-[Try it in the playground](https://uutils.org/playground/?cmd=expr+9+%2B+foo).
-
 ### `chmod`
 
 The caret can point *inside* an argument, at the exact character that broke
@@ -109,28 +44,6 @@ chmod: invalid operator (expected +, -, or =, but found ?)
  <span class="a-f">  │</span>
  <span class="a-f">  │</span> <span class="a-h">Help</span>: a mode is either octal, as in 644, or clauses such as u+rwx,go-w
 <span class="a-d">───╯</span></pre>
-
-### `tr`
-
-Before:
-
-<pre class="diag"><span class="a-p">$</span> tr &#x27;qw[y-b]&#x27; x
-tr: range-endpoints of &#x27;y-b&#x27; are in reverse collating sequence order</pre>
-
-After:
-
-<pre class="diag"><span class="a-p">$</span> tr &#x27;qw[y-b]&#x27; x
-tr: range-endpoints of &#x27;y-b&#x27; are in reverse collating sequence order
-   <span class="a-d">╭─[</span> tr:1:7 <span class="a-d">]</span>
-   <span class="a-d">│</span>
- <span class="a-d">1 │</span> <span class="a-s">tr qw[</span><span class="a-e">y-b</span><span class="a-s">] x</span>
- <span class="a-f">  │</span>       <span class="a-e">─┬─</span>
- <span class="a-f">  │</span>        <span class="a-e">╰───</span> did you mean &#x27;b-y&#x27;?
- <span class="a-f">  │</span>
- <span class="a-f">  │</span> <span class="a-h">Help</span>: a range goes from the lower character to the higher one, as in a-z
-<span class="a-d">───╯</span></pre>
-
-[Try it in the playground](https://uutils.org/playground/?cmd=tr+%27qw%5By-b%5D%27+x).
 
 ### `csplit`
 
@@ -158,121 +71,26 @@ csplit: &#x27;/a{2,1}/&#x27;: invalid pattern
 The label is quoted from the regex engine rather than translated, since that
 is the only place the wording exists.
 
-### `sort`
+### `cut`
+
+A list of ranges is often long, and only one item in it is wrong:
 
 Before:
 
-<pre class="diag"><span class="a-p">$</span> sort -k2.3x notes.txt
-sort: stray character in field spec: invalid field specification &#x27;2.3x&#x27;</pre>
+<pre class="diag"><span class="a-p">$</span> cut -f 1,4-2,9-12 notes.txt
+cut: invalid decreasing range</pre>
 
 After:
 
-<pre class="diag"><span class="a-p">$</span> sort -k2.3x notes.txt
-sort: stray character in field spec: invalid field specification &#x27;2.3x&#x27;
-   <span class="a-d">╭─[</span> sort:1:11 <span class="a-d">]</span>
+<pre class="diag"><span class="a-p">$</span> cut -f 1,4-2,9-12 notes.txt
+cut: invalid decreasing range
+   <span class="a-d">╭─[</span> cut:1:10 <span class="a-d">]</span>
    <span class="a-d">│</span>
- <span class="a-d">1 │</span> <span class="a-s">sort -k2.3</span><span class="a-e">x</span><span class="a-s"> notes.txt</span>
- <span class="a-f">  │</span>           <span class="a-e">─</span>
+ <span class="a-d">1 │</span> <span class="a-s">cut -f 1,</span><span class="a-e">4-2</span><span class="a-s">,9-12 notes.txt</span>
+ <span class="a-f">  │</span>          <span class="a-e">─┬─</span>
+ <span class="a-f">  │</span>           <span class="a-e">╰───</span> this range ends before it starts
  <span class="a-f">  │</span>
- <span class="a-f">  │</span> <span class="a-h">Help</span>: a key is FIELD[.CHAR][OPTS][,FIELD[.CHAR][OPTS]], as in -k2.3,4nr
-<span class="a-d">───╯</span></pre>
-
-[Try it in the playground](https://uutils.org/playground/?cmd=sort+-k2.3x+fruits.txt).
-
-### `numfmt`
-
-Before:
-
-<pre class="diag"><span class="a-p">$</span> numfmt --format=%q 1000
-numfmt: invalid format &#x27;%q&#x27;, directive must be %[0][&#x27;][-][N][.][N]f</pre>
-
-After:
-
-<pre class="diag"><span class="a-p">$</span> numfmt --format=%q 1000
-numfmt: invalid format &#x27;%q&#x27;, directive must be %[0][&#x27;][-][N][.][N]f
-   <span class="a-d">╭─[</span> numfmt:1:18 <span class="a-d">]</span>
-   <span class="a-d">│</span>
- <span class="a-d">1 │</span> <span class="a-s">numfmt --format=%</span><span class="a-e">q</span><span class="a-s"> 1000</span>
- <span class="a-f">  │</span>                  <span class="a-e">┬</span>
- <span class="a-f">  │</span>                  <span class="a-e">╰──</span> f is the only conversion numfmt has; %d, %e, %g and the other C conversions are not accepted
- <span class="a-f">  │</span>
- <span class="a-f">  │</span> <span class="a-h">Help</span>: a format is [PREFIX]%[0][&#x27;][-][WIDTH][.PRECISION]f[SUFFIX], as in &quot;%&#x27;-10.2f&quot;
-<span class="a-d">───╯</span></pre>
-
-[Try it in the playground](https://uutils.org/playground/?cmd=numfmt+--format%3D%25q+1000).
-
-### `printf`
-
-Before:
-
-<pre class="diag"><span class="a-p">$</span> printf %5.2c q
-printf: %5.2c: invalid conversion specification</pre>
-
-After:
-
-<pre class="diag"><span class="a-p">$</span> printf %5.2c q
-printf: %5.2c: invalid conversion specification
-   <span class="a-d">╭─[</span> printf:1:8 <span class="a-d">]</span>
-   <span class="a-d">│</span>
- <span class="a-d">1 │</span> <span class="a-s">printf </span><span class="a-e">%5.2c</span><span class="a-s"> q</span>
- <span class="a-f">  │</span>        <span class="a-e">─────</span>
- <span class="a-f">  │</span>
- <span class="a-f">  │</span> <span class="a-h">Help</span>: %d, %s, %x, %f and the other C conversions are accepted, plus %b and %q; a literal % is written %%
-<span class="a-d">───╯</span></pre>
-
-The same goes for a broken escape: `printf 'a\xzb'` puts the caret under the
-`\x` that is missing its hexadecimal digits.
-
-[Try it in the playground](https://uutils.org/playground/?cmd=printf+%255.2c+q).
-
-### `env`
-
-`env -S` takes a whole command line and splits it as a shell would. Its
-messages name an offset, which is precisely the thing a caret can show
-instead:
-
-Before:
-
-<pre class="diag"><span class="a-p">$</span> env -S &#x27;echo ${1FOO}&#x27;
-env: only ${VARNAME} expansion is supported, error at: ${1FOO}</pre>
-
-After:
-
-<pre class="diag"><span class="a-p">$</span> env -S &#x27;echo ${1FOO}&#x27;
-env: only ${VARNAME} expansion is supported, error at: ${1FOO}
-   <span class="a-d">╭─[</span> env:1:14 <span class="a-d">]</span>
-   <span class="a-d">│</span>
- <span class="a-d">1 │</span> <span class="a-s">env -S &#x27;echo </span><span class="a-e">${1</span><span class="a-s">FOO}&#x27;</span>
- <span class="a-f">  │</span>              <span class="a-e">─┬─</span>
- <span class="a-f">  │</span>               <span class="a-e">╰───</span> a variable name cannot start with a digit
- <span class="a-f">  │</span>
- <span class="a-f">  │</span> <span class="a-h">Help</span>: only $NAME and ${NAME} are expanded; the other shell forms are not
-<span class="a-d">───╯</span></pre>
-
-Note that the `-S` string holds spaces, so it is echoed back quoted - and the
-caret still points inside it.
-
-### `head`
-
-A SIZE is a number and a unit, and the caret says which of the two was
-rejected:
-
-Before:
-
-<pre class="diag"><span class="a-p">$</span> head -c 1fb notes.txt
-head: invalid number of bytes: &#x27;1fb&#x27;</pre>
-
-After:
-
-<pre class="diag"><span class="a-p">$</span> head -c 1fb notes.txt
-head: invalid number of bytes: &#x27;1fb&#x27;
-   <span class="a-d">╭─[</span> head:1:10 <span class="a-d">]</span>
-   <span class="a-d">│</span>
- <span class="a-d">1 │</span> <span class="a-s">head -c 1</span><span class="a-e">fb</span><span class="a-s"> notes.txt</span>
- <span class="a-f">  │</span>          <span class="a-e">─┬</span>
- <span class="a-f">  │</span>           <span class="a-e">╰──</span> not a known unit
- <span class="a-f">  │</span>
- <span class="a-f">  │</span> <span class="a-h">Help</span>: a size is a number and an optional unit: K, M, G and so on for 1024, KB, MB, GB for 1000
+ <span class="a-f">  │</span> <span class="a-h">Help</span>: a list is N, N-M, N- or -M, separated by commas, as in -f1,4-6,9-
 <span class="a-d">───╯</span></pre>
 
 ### `dd`
@@ -363,6 +181,188 @@ dd: invalid number: &#x27;99999999999999999999999&#x27;: Value too large for def
 <span class="a-d">───╯</span></pre>
 
 [Try it in the playground](https://uutils.org/playground/?cmd=dd+conv%3Ducase%2Czap).
+
+### `env`
+
+`env -S` takes a whole command line and splits it as a shell would. Its
+messages name an offset, which is precisely the thing a caret can show
+instead:
+
+Before:
+
+<pre class="diag"><span class="a-p">$</span> env -S &#x27;echo ${1FOO}&#x27;
+env: only ${VARNAME} expansion is supported, error at: ${1FOO}</pre>
+
+After:
+
+<pre class="diag"><span class="a-p">$</span> env -S &#x27;echo ${1FOO}&#x27;
+env: only ${VARNAME} expansion is supported, error at: ${1FOO}
+   <span class="a-d">╭─[</span> env:1:14 <span class="a-d">]</span>
+   <span class="a-d">│</span>
+ <span class="a-d">1 │</span> <span class="a-s">env -S &#x27;echo </span><span class="a-e">${1</span><span class="a-s">FOO}&#x27;</span>
+ <span class="a-f">  │</span>              <span class="a-e">─┬─</span>
+ <span class="a-f">  │</span>               <span class="a-e">╰───</span> a variable name cannot start with a digit
+ <span class="a-f">  │</span>
+ <span class="a-f">  │</span> <span class="a-h">Help</span>: only $NAME and ${NAME} are expanded; the other shell forms are not
+<span class="a-d">───╯</span></pre>
+
+Note that the `-S` string holds spaces, so it is echoed back quoted - and the
+caret still points inside it.
+
+### `expr`
+
+Before:
+
+<pre class="diag"><span class="a-p">$</span> expr 9 + foo
+expr: non-integer argument</pre>
+
+After:
+
+<pre class="diag"><span class="a-p">$</span> expr 9 + foo
+expr: non-integer argument
+   <span class="a-d">╭─[</span> expr:1:5 <span class="a-d">]</span>
+   <span class="a-d">│</span>
+ <span class="a-d">1 │</span> <span class="a-s">9 + </span><span class="a-e">foo</span>
+ <span class="a-f">  │</span>     <span class="a-e">───</span>
+ <span class="a-f">  │</span>
+ <span class="a-f">  │</span> <span class="a-h">Help</span>: arithmetic operators need integers; use = or != to compare strings instead
+<span class="a-d">───╯</span></pre>
+
+[Try it in the playground](https://uutils.org/playground/?cmd=expr+9+%2B+foo).
+
+### `head`
+
+A SIZE is a number and a unit, and the caret says which of the two was
+rejected:
+
+Before:
+
+<pre class="diag"><span class="a-p">$</span> head -c 1fb notes.txt
+head: invalid number of bytes: &#x27;1fb&#x27;</pre>
+
+After:
+
+<pre class="diag"><span class="a-p">$</span> head -c 1fb notes.txt
+head: invalid number of bytes: &#x27;1fb&#x27;
+   <span class="a-d">╭─[</span> head:1:10 <span class="a-d">]</span>
+   <span class="a-d">│</span>
+ <span class="a-d">1 │</span> <span class="a-s">head -c 1</span><span class="a-e">fb</span><span class="a-s"> notes.txt</span>
+ <span class="a-f">  │</span>          <span class="a-e">─┬</span>
+ <span class="a-f">  │</span>           <span class="a-e">╰──</span> not a known unit
+ <span class="a-f">  │</span>
+ <span class="a-f">  │</span> <span class="a-h">Help</span>: a size is a number and an optional unit: K, M, G and so on for 1024, KB, MB, GB for 1000
+<span class="a-d">───╯</span></pre>
+
+### `numfmt`
+
+Before:
+
+<pre class="diag"><span class="a-p">$</span> numfmt --format=%q 1000
+numfmt: invalid format &#x27;%q&#x27;, directive must be %[0][&#x27;][-][N][.][N]f</pre>
+
+After:
+
+<pre class="diag"><span class="a-p">$</span> numfmt --format=%q 1000
+numfmt: invalid format &#x27;%q&#x27;, directive must be %[0][&#x27;][-][N][.][N]f
+   <span class="a-d">╭─[</span> numfmt:1:18 <span class="a-d">]</span>
+   <span class="a-d">│</span>
+ <span class="a-d">1 │</span> <span class="a-s">numfmt --format=%</span><span class="a-e">q</span><span class="a-s"> 1000</span>
+ <span class="a-f">  │</span>                  <span class="a-e">┬</span>
+ <span class="a-f">  │</span>                  <span class="a-e">╰──</span> f is the only conversion numfmt has; %d, %e, %g and the other C conversions are not accepted
+ <span class="a-f">  │</span>
+ <span class="a-f">  │</span> <span class="a-h">Help</span>: a format is [PREFIX]%[0][&#x27;][-][WIDTH][.PRECISION]f[SUFFIX], as in &quot;%&#x27;-10.2f&quot;
+<span class="a-d">───╯</span></pre>
+
+[Try it in the playground](https://uutils.org/playground/?cmd=numfmt+--format%3D%25q+1000).
+
+### `printf`
+
+Before:
+
+<pre class="diag"><span class="a-p">$</span> printf %5.2c q
+printf: %5.2c: invalid conversion specification</pre>
+
+After:
+
+<pre class="diag"><span class="a-p">$</span> printf %5.2c q
+printf: %5.2c: invalid conversion specification
+   <span class="a-d">╭─[</span> printf:1:8 <span class="a-d">]</span>
+   <span class="a-d">│</span>
+ <span class="a-d">1 │</span> <span class="a-s">printf </span><span class="a-e">%5.2c</span><span class="a-s"> q</span>
+ <span class="a-f">  │</span>        <span class="a-e">─────</span>
+ <span class="a-f">  │</span>
+ <span class="a-f">  │</span> <span class="a-h">Help</span>: %d, %s, %x, %f and the other C conversions are accepted, plus %b and %q; a literal % is written %%
+<span class="a-d">───╯</span></pre>
+
+The same goes for a broken escape: `printf 'a\xzb'` puts the caret under the
+`\x` that is missing its hexadecimal digits.
+
+[Try it in the playground](https://uutils.org/playground/?cmd=printf+%255.2c+q).
+
+### `sort`
+
+Before:
+
+<pre class="diag"><span class="a-p">$</span> sort -k2.3x notes.txt
+sort: stray character in field spec: invalid field specification &#x27;2.3x&#x27;</pre>
+
+After:
+
+<pre class="diag"><span class="a-p">$</span> sort -k2.3x notes.txt
+sort: stray character in field spec: invalid field specification &#x27;2.3x&#x27;
+   <span class="a-d">╭─[</span> sort:1:11 <span class="a-d">]</span>
+   <span class="a-d">│</span>
+ <span class="a-d">1 │</span> <span class="a-s">sort -k2.3</span><span class="a-e">x</span><span class="a-s"> notes.txt</span>
+ <span class="a-f">  │</span>           <span class="a-e">─</span>
+ <span class="a-f">  │</span>
+ <span class="a-f">  │</span> <span class="a-h">Help</span>: a key is FIELD[.CHAR][OPTS][,FIELD[.CHAR][OPTS]], as in -k2.3,4nr
+<span class="a-d">───╯</span></pre>
+
+[Try it in the playground](https://uutils.org/playground/?cmd=sort+-k2.3x+fruits.txt).
+
+### `test`
+
+Before:
+
+<pre class="diag"><span class="a-p">$</span> test 7 -eq zap
+test: invalid integer &#x27;zap&#x27;</pre>
+
+After:
+
+<pre class="diag"><span class="a-p">$</span> test 7 -eq zap
+test: invalid integer &#x27;zap&#x27;
+   <span class="a-d">╭─[</span> test:1:7 <span class="a-d">]</span>
+   <span class="a-d">│</span>
+ <span class="a-d">1 │</span> <span class="a-s">7 -eq </span><span class="a-e">zap</span>
+ <span class="a-f">  │</span>       <span class="a-e">───</span>
+ <span class="a-f">  │</span>
+ <span class="a-f">  │</span> <span class="a-h">Help</span>: -eq, -ne, -lt, -le, -gt and -ge compare integers; use =, !=, &lt; or &gt; to compare strings
+ <span class="a-f">  │</span>       -eq equal, -ne not equal, -lt less than, -le less than or equal, -gt greater than, -ge greater than or equal
+<span class="a-d">───╯</span></pre>
+
+[Try it in the playground](https://uutils.org/playground/?cmd=test+7+-eq+zap).
+
+### `tr`
+
+Before:
+
+<pre class="diag"><span class="a-p">$</span> tr &#x27;qw[y-b]&#x27; x
+tr: range-endpoints of &#x27;y-b&#x27; are in reverse collating sequence order</pre>
+
+After:
+
+<pre class="diag"><span class="a-p">$</span> tr &#x27;qw[y-b]&#x27; x
+tr: range-endpoints of &#x27;y-b&#x27; are in reverse collating sequence order
+   <span class="a-d">╭─[</span> tr:1:7 <span class="a-d">]</span>
+   <span class="a-d">│</span>
+ <span class="a-d">1 │</span> <span class="a-s">tr qw[</span><span class="a-e">y-b</span><span class="a-s">] x</span>
+ <span class="a-f">  │</span>       <span class="a-e">─┬─</span>
+ <span class="a-f">  │</span>        <span class="a-e">╰───</span> did you mean &#x27;b-y&#x27;?
+ <span class="a-f">  │</span>
+ <span class="a-f">  │</span> <span class="a-h">Help</span>: a range goes from the lower character to the higher one, as in a-z
+<span class="a-d">───╯</span></pre>
+
+[Try it in the playground](https://uutils.org/playground/?cmd=tr+%27qw%5By-b%5D%27+x).
 
 ## Compatibility
 
