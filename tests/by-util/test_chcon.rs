@@ -40,6 +40,14 @@ fn reference_errors() {
 }
 
 #[test]
+fn missing_file_error_has_no_errno() {
+    new_ucmd!()
+        .args(&["-t", "wombat_t", "no_such_burrow"])
+        .fails_with_code(1)
+        .stderr_is("chcon: Accessing failed on 'no_such_burrow'. No such file or directory.\n");
+}
+
+#[test]
 fn recursive_errors() {
     for args in [
         &["--verbose", "-P"] as &[&str],
