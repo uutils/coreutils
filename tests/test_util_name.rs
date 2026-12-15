@@ -117,10 +117,6 @@ fn execution_phrase_double() {
     use std::process::Command;
 
     let scenario = TestScenario::new("ls");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     let output = Command::new(&scenario.bin_path)
         .arg("ls")
         .arg("--some-invalid-arg")
@@ -144,10 +140,6 @@ fn util_name_double() {
     };
 
     let scenario = TestScenario::new("sort");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     let mut child = Command::new(&scenario.bin_path)
         .arg("sort")
         .stdin(Stdio::piped())
@@ -171,10 +163,6 @@ fn util_name_single() {
     };
 
     let scenario = TestScenario::new("sort");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
 
     symlink_file(&scenario.bin_path, scenario.fixtures.plus("uu-sort")).unwrap();
     let mut child = Command::new(scenario.fixtures.plus("uu-sort"))
@@ -197,10 +185,6 @@ fn util_invalid_name_help() {
     use std::process::Command;
 
     let scenario = TestScenario::new("invalid_name");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .arg("--help")
@@ -259,10 +243,6 @@ fn util_invalid_name_invalid_command() {
 
     let scenario = TestScenario::new("invalid_name");
     symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
 
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .status()
@@ -276,10 +256,6 @@ fn util_version() {
     use std::process::{Command, Stdio};
 
     let scenario = TestScenario::new("--version");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     for arg in ["-V", "--version"] {
         let child = Command::new(&scenario.bin_path)
             .arg(arg)
@@ -303,10 +279,6 @@ fn test_musl_no_dynamic_deps() {
     use std::process::Command;
 
     let scenario = TestScenario::new("test_musl_no_dynamic_deps");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
 
     let output = Command::new("readelf")
         .arg("-d")
