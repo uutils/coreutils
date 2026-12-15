@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore memmem algo PCLMULQDQ refin xorout Hdlc libcrypto SSSE FIPS
+// spell-checker:ignore memmem algo PCLMULQDQ refin xorout Hdlc libcrypto SSSE FIPS xxhsum
 
 //! Implementations of digest functions, like md5 and sha1.
 //!
@@ -68,21 +68,10 @@ pub trait Digest {
     }
 
     fn result(&mut self) -> io::Result<DigestOutput> {
-        let mut buf: Vec<u8> = Vec::new();
-        try_reserve_zeroed(&mut buf, self.output_bytes())?;
+        let mut buf = crate::zeroed_alloc::try_new_vec(self.output_bytes())?;
         self.hash_finalize(&mut buf);
         Ok(DigestOutput::Vec(buf))
     }
-}
-
-/// Grows `buf` to `len` zero bytes, returning an [`io::Error`] with
-/// [`io::ErrorKind::OutOfMemory`] instead of aborting the process if the
-/// allocation can't be satisfied (e.g. an absurdly large `--length`, #12869).
-fn try_reserve_zeroed(buf: &mut Vec<u8>, len: usize) -> io::Result<()> {
-    buf.try_reserve_exact(len)
-        .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-    buf.resize(len, 0);
-    Ok(())
 }
 
 /// first element of the tuple is the blake2b state
@@ -210,9 +199,58 @@ impl Digest for Sm3 {
     }
 }
 
+/// XXH3, in its 64 or 128-bit variant. Not a cryptographic hash: it is meant
+/// to detect accidental corruption quickly.
+pub struct Xxh3 {
+    state: xxhash_rust::xxh3::Xxh3Default,
+    bits: usize,
+}
+
+impl Xxh3 {
+    pub const BIT_SIZE_64: usize = 64;
+    pub const BIT_SIZE_128: usize = 128;
+
+    pub fn new_64() -> Self {
+        Self::with_bits(Self::BIT_SIZE_64)
+    }
+
+    pub fn new_128() -> Self {
+        Self::with_bits(Self::BIT_SIZE_128)
+    }
+
+    fn with_bits(bits: usize) -> Self {
+        Self {
+            state: xxhash_rust::xxh3::Xxh3Default::new(),
+            bits,
+        }
+    }
+}
+
+impl Digest for Xxh3 {
+    fn hash_update(&mut self, input: &[u8]) {
+        self.state.update(input);
+    }
+
+    fn hash_finalize(&mut self, out: &mut [u8]) {
+        // Big endian, the canonical byte order used by xxhsum.
+        if self.bits == Self::BIT_SIZE_128 {
+            out.copy_from_slice(&self.state.digest128().to_be_bytes());
+        } else {
+            out.copy_from_slice(&self.state.digest().to_be_bytes());
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state.reset();
+    }
+
+    fn output_bits(&self) -> usize {
+        self.bits
+    }
+}
+
 pub struct Crc {
     digest: crc_fast::Digest,
-    size: usize,
 }
 
 impl Crc {
@@ -235,7 +273,6 @@ impl Default for Crc {
     fn default() -> Self {
         Self {
             digest: crc_fast::Digest::new_with_params(Self::get_posix_cksum_params()),
-            size: 0,
         }
     }
 }
@@ -243,18 +280,18 @@ impl Default for Crc {
 impl Digest for Crc {
     fn hash_update(&mut self, input: &[u8]) {
         self.digest.update(input);
-        self.size += input.len();
     }
 
     fn hash_finalize(&mut self, out: &mut [u8]) {
-        // Add the size at the end of the buffer.
-        let mut sz = self.size;
+        // Append the POSIX length suffix to a copy so it doesn't count as input.
+        let mut digest = self.digest;
+        let mut sz = digest.get_amount();
         while sz > 0 {
-            self.digest.update(&[sz as u8]);
+            digest.update(&[sz as u8]);
             sz >>= 8;
         }
 
-        out.copy_from_slice(&self.digest.finalize().to_ne_bytes());
+        out.copy_from_slice(&digest.finalize().to_ne_bytes());
     }
 
     fn result(&mut self) -> io::Result<DigestOutput> {
@@ -267,7 +304,6 @@ impl Digest for Crc {
 
     fn reset(&mut self) {
         self.digest.reset();
-        self.size = 0;
     }
 
     fn output_bits(&self) -> usize {
@@ -454,8 +490,7 @@ macro_rules! impl_digest_shake {
             }
 
             fn result(&mut self) -> io::Result<DigestOutput> {
-                let mut bytes = Vec::new();
-                try_reserve_zeroed(&mut bytes, self.output_bits().div_ceil(8))?;
+                let mut bytes = crate::zeroed_alloc::try_new_vec(self.output_bits().div_ceil(8))?;
                 self.hash_finalize(&mut bytes);
                 Ok(DigestOutput::Vec(bytes))
             }
@@ -746,7 +781,7 @@ mod tests {
         assert_eq!(result_crlf, result_lf);
     }
 
-    use super::{Crc, Digest};
+    use super::{Crc, Digest, DigestOutput};
 
     #[test]
     fn test_crc_basic_functionality() {
@@ -851,6 +886,24 @@ mod tests {
 
             assert_eq!(result, expected, "CRC mismatch for input: '{input}'");
         }
+    }
+
+    #[test]
+    fn test_crc_length_crosses_4_gib() {
+        let mut crc = Crc::default();
+        crc.hash_update(&[0]);
+        // Double the zero-filled input 32 times without reading 4 GiB.
+        for _ in 0..32 {
+            let previous = crc.digest;
+            crc.digest.combine(&previous);
+        }
+        assert_eq!(crc.result().unwrap(), DigestOutput::Crc(4_215_202_376));
+        crc.hash_update(&[0; 17]);
+        assert_eq!(crc.result().unwrap(), DigestOutput::Crc(836_864_969));
+
+        crc.reset();
+        crc.hash_update(&[0; 17]);
+        assert_eq!(crc.result().unwrap(), DigestOutput::Crc(3_073_325_368));
     }
 
     #[test]

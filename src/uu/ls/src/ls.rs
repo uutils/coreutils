@@ -83,7 +83,7 @@ enum LsError {
         _ => if 9 == .1.raw_os_error().unwrap_or(1) {
             translate!("ls-error-cannot-open-directory-bad-descriptor", "path" => .0.quote())
         } else {
-            translate!("ls-error-unknown-io-error", "path" => .0.quote(), "error" => format!("{:?}", .1))
+            translate!("ls-error-cannot-access", "path" => .0.quote(), "error" => strip_errno(.1))
         },
     })]
     IOErrorContext(PathBuf, std::io::Error, bool),
@@ -364,8 +364,8 @@ pub fn uu_app() -> Command {
     .arg(
         Arg::new(options::TIME)
             .long(options::TIME)
-            .help(translate!("ls-help-show-time-field"))
-            .value_name("field")
+            .help(translate!("ls-help-time-type"))
+            .value_name("type")
             .value_parser(ShortcutValueParser::new([
                 PossibleValue::new("atime").alias("access").alias("use"),
                 PossibleValue::new("ctime").alias("status"),
@@ -843,10 +843,21 @@ impl<'a> PathData<'a> {
             )
         };
 
+        let md: OnceCell<Option<Metadata>> = OnceCell::new();
         let must_dereference = match &config.dereference {
             Dereference::All => true,
             Dereference::Args => command_line,
-            Dereference::DirArgs => command_line && p_buf.metadata().is_ok_and(|m| m.is_dir()),
+            Dereference::DirArgs => {
+                if command_line
+                    && let Ok(metadata) = p_buf.metadata()
+                    && metadata.is_dir()
+                {
+                    md.get_or_init(|| Some(metadata));
+                    true
+                } else {
+                    false
+                }
+            }
             Dereference::None => false,
         };
 
@@ -857,7 +868,6 @@ impl<'a> PathData<'a> {
         // Why prefer to check the DirEntry file_type()?  B/c the call is
         // nearly free compared to a metadata() call on a Path
         let ft: OnceCell<Option<FileType>> = OnceCell::new();
-        let md: OnceCell<Option<Metadata>> = OnceCell::new();
         let security_context: OnceCell<Box<str>> = OnceCell::new();
 
         let de: RefCell<Option<DirEntry>> = if let Some(de) = dir_entry {
@@ -932,6 +942,11 @@ impl<'a> PathData<'a> {
     }
 
     fn file_type(&self) -> Option<&FileType> {
+        // A dangling link keeps its read_dir type, but the failed lookup
+        // of its target must still be reported.
+        if self.must_dereference {
+            self.metadata();
+        }
         self.ft
             .get_or_init(|| self.metadata().map(Metadata::file_type))
             .as_ref()
@@ -949,8 +964,13 @@ impl<'a> PathData<'a> {
     }
 
     fn security_context(&self, config: &Config) -> &str {
-        self.security_context
-            .get_or_init(|| get_security_context(&self.p_buf, self.must_dereference, config).into())
+        self.security_context.get_or_init(|| {
+            // metadata() reports lookup errors once and retains the result for all columns.
+            if self.must_dereference && self.metadata().is_none() {
+                return "?".into();
+            }
+            get_security_context(&self.p_buf, self.must_dereference, config).into()
+        })
     }
 
     fn path(&self) -> &Path {
@@ -1299,6 +1319,10 @@ fn collect_directory_entries<O: LsOutput>(
         ));
     }
 
+    let dir = path_data.path();
+    // Entries of "." get no "./" prefix, so error messages name them as given by `read_dir`.
+    let dir_is_dot = dir.as_os_str() == ".";
+
     for raw_entry in read_dir.by_ref() {
         let dir_entry = match raw_entry {
             Ok(path) => path,
@@ -1309,11 +1333,19 @@ fn collect_directory_entries<O: LsOutput>(
             }
         };
 
-        if should_display(&dir_entry, config) {
+        let file_name = dir_entry.file_name();
+        if should_display(&dir_entry, &file_name, config) {
+            // What `dir_entry.path()` returns, as `read_dir` was opened on `path_data.path()`,
+            // but allocated at its final size instead of grown to it.
+            let mut path = PathBuf::with_capacity(dir.as_os_str().len() + 1 + file_name.len());
+            if !dir_is_dot {
+                path.push(dir);
+            }
+            path.push(&file_name);
             entries.push(PathData::new(
-                dir_entry.path().into(),
+                path.into(),
                 Some(dir_entry),
-                None,
+                Some(file_name.into()),
                 config,
                 false,
                 false,
@@ -1322,7 +1354,10 @@ fn collect_directory_entries<O: LsOutput>(
     }
 
     sort_entries(entries, config);
-    entries.shrink_to_fit();
+    // Shrinking an empty listing would free the buffer the next directory then regrows.
+    if !entries.is_empty() {
+        entries.shrink_to_fit();
+    }
 
     Ok(())
 }
@@ -1358,7 +1393,7 @@ struct DirId(u64, u64);
 
 impl DirId {
     fn new(info: &FileInformation) -> Self {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         return Self(info.dev(), info.inode());
         #[cfg(windows)]
         return Self(info.dev(), info.file_index());
@@ -1431,10 +1466,6 @@ fn enter_directory<O: LsOutput>(
             false,
         );
 
-        if !entry.is_first {
-            output.write_dir_header(&path_data, config, false)?;
-        }
-
         let mut current_read_dir = if entry.is_first {
             initial_read_dir
                 .take()
@@ -1454,29 +1485,28 @@ fn enter_directory<O: LsOutput>(
             }
         };
 
+        if !entry.is_first {
+            output.write_dir_header(&path_data, config, false)?;
+        }
+
         collect_directory_entries(entries, &path_data, config, output, &mut current_read_dir)?;
         write_directory_entries(entries, config, output)?;
 
         if config.recursive {
+            let in_dot = entry.path.as_os_str() == ".";
             for child in entries
                 .iter()
                 .filter(|p| p.file_type().is_some_and(FileType::is_dir) && !p.is_dot_dir)
                 .rev()
             {
-                let child_path = child.path().to_path_buf();
+                // Entries of "." have bare names; put the "./" back for the header.
+                let child_path = if in_dot {
+                    entry.path.join(child.file_name())
+                } else {
+                    child.path().to_path_buf()
+                };
                 let child_must_dereference = child.must_dereference;
                 let child_command_line = child.command_line;
-
-                // Try to read_dir now to eagerly report errors, matching GNU.
-                if let Err(err) = fs::read_dir(&child_path) {
-                    output.flush()?;
-                    show!(LsError::IOErrorContext(
-                        child_path.clone(),
-                        err,
-                        child_command_line,
-                    ));
-                    continue;
-                }
 
                 let info = match FileInformation::from_path(&child_path, child_must_dereference) {
                     Ok(info) => info,
@@ -1561,10 +1591,12 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             .then(a.path().cmp(b.path()))
         }),
         Sort::Extension => entries.sort_unstable_by(|a, b| {
-            a.path()
-                .extension()
-                .cmp(&b.path().extension())
-                .then(a.path().file_stem().cmp(&b.path().file_stem()))
+            // The extension runs from the last dot, so ".", ".." and dotfiles have one too.
+            let [ext_a, ext_b] = [a, b].map(|p| {
+                let name = p.display_name().as_encoded_bytes();
+                &name[name.iter().rposition(|&c| c == b'.').unwrap_or(name.len())..]
+            });
+            ext_a.cmp(ext_b).then_with(|| name_cmp(a, b))
         }),
         Sort::Width => entries.sort_unstable_by(|a, b| {
             a.display_name()
@@ -1575,7 +1607,7 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
         Sort::None => {}
     }
 
-    if config.reverse {
+    if config.reverse && config.sort != Sort::None {
         entries.reverse();
     }
 
@@ -1673,25 +1705,19 @@ fn file_is_executable(md: &Metadata) -> bool {
 
 /// This returns the `SELinux` security context as UTF8 `String`.
 /// In the long term this should be changed to [`OsStr`], see discussions at #2621/#2656
+#[cfg_attr(
+    not(any(
+        all(feature = "selinux", any(target_os = "linux", target_os = "android")),
+        all(feature = "smack", target_os = "linux")
+    )),
+    allow(unused_variables)
+)]
 fn get_security_context<'a>(
     path: &'a Path,
     must_dereference: bool,
     config: &'a Config,
 ) -> Cow<'a, str> {
     static SUBSTITUTE_STRING: &str = "?";
-
-    // If we must dereference, ensure that the symlink is actually valid even if the system
-    // does not support SELinux.
-    // Conforms to the GNU coreutils where a dangling symlink results in exit code 1.
-    if must_dereference && let Err(err) = get_metadata_with_deref_opt(path, must_dereference) {
-        // The Path couldn't be dereferenced, so return early and set exit code 1
-        // to indicate a minor error
-        // Only show error when context display is requested to avoid duplicate messages
-        if config.context {
-            show!(LsError::IOErrorContext(path.to_path_buf(), err, false));
-        }
-        return Cow::Borrowed(SUBSTITUTE_STRING);
-    }
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     if config.selinux_supported {

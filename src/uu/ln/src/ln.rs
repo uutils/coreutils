@@ -393,6 +393,30 @@ fn is_same_entry(src: &Path, dst: &Path) -> bool {
     }
 }
 
+fn failed_to_access(source: &Path, err: io::Error) -> LnError {
+    LnError::IoContext(
+        UIoError::from(err),
+        translate!("ln-failed-to-access", "file" => source.quote()),
+    )
+}
+
+/// Validate and resolve a hard-link source before modifying the destination.
+fn resolve_hard_link_source(source: &Path, logical: bool) -> LnResult<PathBuf> {
+    let access_err = |e| failed_to_access(source, e);
+    let metadata = fs::symlink_metadata(source).map_err(access_err)?;
+    if logical && metadata.file_type().is_symlink() {
+        let resolved = fs::canonicalize(source).map_err(access_err)?;
+        if resolved.is_dir() {
+            return Err(LnError::FailedToCreateHardLinkDir(source.to_path_buf()));
+        }
+        Ok(resolved)
+    } else if metadata.is_dir() {
+        Err(LnError::FailedToCreateHardLinkDir(source.to_path_buf()))
+    } else {
+        Ok(source.to_path_buf())
+    }
+}
+
 /// Create symlink to src at dst with the given settings
 ///
 /// This is made public to allow other apps to use `ln` as a library.
@@ -405,6 +429,15 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         relative_path(src, dst)
     } else {
         src.into()
+    };
+
+    // Validate hard-link sources before prompting or backing up the
+    // destination, so a missing or directory source cannot clobber an
+    // existing backup file.
+    let hard_link_src = if settings.symbolic {
+        None
+    } else {
+        Some(resolve_hard_link_source(&source, settings.logical)?)
     };
 
     if dst.is_symlink() || dst.exists() {
@@ -455,20 +488,6 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         }
     }
 
-    // Resolved once: this can fail independently of the destination.
-    let hard_link_src = if settings.symbolic {
-        None
-    } else if settings.logical && source.is_symlink() {
-        Some(fs::canonicalize(&source).map_err(|e| {
-            LnError::IoContext(
-                UIoError::from(e),
-                translate!("ln-failed-to-access", "file" => source.quote()),
-            )
-        })?)
-    } else {
-        Some(source.to_path_buf())
-    };
-
     // Link first, matching GNU. Replacing uses a temp name + `renameat`, so
     // `dst` is never briefly free for another user to claim.
     let link_target = hard_link_src.as_deref().unwrap_or(&source);
@@ -493,10 +512,7 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             LnError::FailedToCreateHardLinkDir(source.to_path_buf())
         } else if let Err(stat_err) = fs::symlink_metadata(link_target) {
             // The source itself can't be accessed: name it, not the link
-            LnError::IoContext(
-                UIoError::from(stat_err),
-                translate!("ln-failed-to-access", "file" => source.quote()),
-            )
+            failed_to_access(&source, stat_err)
         } else {
             LnError::IoContext(
                 UIoError::from(e),
@@ -525,15 +541,10 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         let mut out = stdout();
         // Like GNU, `->` marks a symbolic link and `=>` a hard link.
         let arrow = if settings.symbolic { "->" } else { "=>" };
-        write!(out, "{} {arrow} {}", dst.quote(), source.quote())?;
-        match backup_path {
-            Some(path) => writeln!(
-                out,
-                " ({})",
-                translate!("ln-backup", "backup" => path.quote())
-            )?,
-            None => writeln!(out)?,
+        if let Some(path) = backup_path {
+            write!(out, "{} ~ ", path.quote())?;
         }
+        writeln!(out, "{} {arrow} {}", dst.quote(), source.quote())?;
     }
     Ok(())
 }
@@ -567,7 +578,7 @@ fn windows_link_target(src: &Path) -> PathBuf {
     PathBuf::from(OsString::from_wide(&wide))
 }
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 pub fn symlink<P1: AsRef<Path>, P2: AsRef<Path>>(src: P1, dst: P2) -> io::Result<()> {
     rustix::fs::symlink(src.as_ref(), dst.as_ref()).map_err(io::Error::from)
 }

@@ -5,6 +5,7 @@
 
 // spell-checker:ignore regfile parentdir
 
+use rstest::rstest;
 use uutests::util::{TestScenario, get_root_path};
 use uutests::{at_and_ucmd, new_ucmd, path_concat, util_name};
 
@@ -81,6 +82,37 @@ fn test_canonicalize_existing_keeps_going_after_a_missing_operand() {
 }
 
 #[uutests::wasi_ignore(GuestRootPathResolution)]
+#[rstest]
+#[case::canonicalize("-f")]
+#[case::canonicalize_existing("-e")]
+#[case::canonicalize_missing("-m")]
+fn test_canonicalize_empty_operand(#[case] mode: &str) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("dir");
+    let dir = path_concat!(at.root_dir_resolved(), "dir") + "\n";
+
+    // An empty operand is a missing file, not the current directory, and
+    // does not stop the operands after it.
+    scene
+        .ucmd()
+        .args(&[mode, "", "dir"])
+        .fails_with_code(1)
+        .stdout_is(&dir)
+        .no_stderr();
+
+    let result = scene
+        .ucmd()
+        .args(&["-v", mode, "", "dir"])
+        .fails_with_code(1);
+    result.stdout_is(&dir);
+    #[cfg(not(windows))]
+    result.stderr_is("readlink: '': No such file or directory\n");
+    #[cfg(windows)]
+    result.stderr_contains("readlink: '': ");
+}
+
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_canonicalize() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -110,6 +142,69 @@ fn test_canonicalize_missing() {
     let expect = path_concat!(at.root_dir_resolved(), GIBBERISH) + "\n";
     println!("actual: {actual:?}");
     println!("expect: {expect:?}");
+    assert_eq!(actual, expect);
+}
+
+#[uutests::wasi_ignore(GuestRootPathResolution)]
+#[test]
+fn test_canonicalize_precedence() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    // 1. -e then -f: -f came last, so it resolves missing file (parent exists) and succeeds
+    let actual = scene
+        .ucmd()
+        .args(&["-e", "--canonicalize", "missing"])
+        .succeeds()
+        .stdout_move_str();
+    let expect = path_concat!(at.root_dir_resolved(), "missing") + "\n";
+    assert_eq!(actual, expect);
+
+    // 2. -f then -e: -e came last, so it fails on non-existent file
+    scene
+        .ucmd()
+        .args(&["--canonicalize", "-e", "missing"])
+        .fails_with_code(1)
+        .no_stdout();
+
+    // 3. -e then -m: -m came last, so it resolves path with missing parent dir and succeeds
+    let actual = scene
+        .ucmd()
+        .args(&[
+            "--canonicalize-existing",
+            "--canonicalize-missing",
+            "missing/nested",
+        ])
+        .succeeds()
+        .stdout_move_str();
+    let expect = path_concat!(at.root_dir_resolved(), "missing", "nested") + "\n";
+    assert_eq!(actual, expect);
+
+    // 4. -m then -e: -e came last, so it fails on missing path
+    scene
+        .ucmd()
+        .args(&[
+            "--canonicalize-missing",
+            "--canonicalize-existing",
+            "missing/nested",
+        ])
+        .fails_with_code(1)
+        .no_stdout();
+
+    // 5. -m then -f: -f came last, so it fails when parent directory does not exist
+    scene
+        .ucmd()
+        .args(&["-m", "-f", "missing/nested"])
+        .fails_with_code(1)
+        .no_stdout();
+
+    // 6. -f then -m: -m came last, so it succeeds even when parent directory is missing
+    let actual = scene
+        .ucmd()
+        .args(&["-f", "-m", "missing/nested"])
+        .succeeds()
+        .stdout_move_str();
+    let expect = path_concat!(at.root_dir_resolved(), "missing", "nested") + "\n";
     assert_eq!(actual, expect);
 }
 

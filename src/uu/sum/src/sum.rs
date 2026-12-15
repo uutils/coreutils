@@ -14,10 +14,8 @@ use uucore::display::{OsWrite, Quotable};
 use uucore::error::{UResult, USimpleError, strip_errno};
 use uucore::translate;
 
+use uucore::io::DEFAULT_BUF_SIZE;
 use uucore::{format_usage, show};
-
-// Fixed to 8 KiB (equivalent to `std::sys::io::DEFAULT_BUF_SIZE` on most targets)
-const DEFAULT_BUF_SIZE: usize = 8 * 1024;
 
 fn bsd_sum(mut reader: impl Read) -> std::io::Result<(usize, u16)> {
     let mut buf = [0; DEFAULT_BUF_SIZE];
