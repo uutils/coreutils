@@ -17,4 +17,4 @@ tee-help-output-error-exit-nopipe = exit on write errors to any output that are 
 tee-error-stdin = read error: { $error }
 
 # Other messages
-tee-standard-output = 'standard output'
+tee-standard-output = standard output

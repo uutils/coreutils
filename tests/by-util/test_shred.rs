@@ -114,6 +114,31 @@ fn test_shred_remove_wipesync() {
     }
 }
 
+#[rstest::rstest]
+#[case::unlink_last(&["-u", "--remove=unlink"], "shred: f: removing\nshred: f: removed\n")]
+#[case::u_last(
+    &["--remove=unlink", "-u"],
+    "shred: f: removing\nshred: f: renamed to 0\nshred: f: removed\n"
+)]
+#[case::remove_twice(
+    &["--remove=wipe", "--remove=unlink"],
+    "shred: f: removing\nshred: f: removed\n"
+)]
+#[case::u_twice(
+    &["-u", "-u"],
+    "shred: f: removing\nshred: f: renamed to 0\nshred: f: removed\n"
+)]
+fn test_shred_last_remove_option_wins(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    ucmd.args(&["-n0", "-v"])
+        .args(args)
+        .arg("f")
+        .succeeds()
+        .stderr_is(expected);
+    assert!(!at.file_exists("f"));
+}
+
 #[test]
 fn test_shred_u() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -612,6 +637,7 @@ fn test_numeric_looking_file_name_verbose_remove() {
 #[uutests::wasi_ignore(StdioHandlesOpaque)]
 #[test]
 #[cfg(unix)]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_shred_dash_wipes_stdout_file() {
     let (at, mut ucmd) = at_and_ucmd!();
     let file = "secret.txt";
@@ -638,6 +664,7 @@ fn test_shred_dash_wipes_stdout_file() {
 #[uutests::wasi_ignore(StdioHandlesOpaque)]
 #[test]
 #[cfg(unix)]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_shred_dash_remove_truncates_but_does_not_unlink_stdout() {
     for remove_arg in [
         "-u",
@@ -719,7 +746,7 @@ fn test_shred_socket() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[cfg(not(wasi_runner))]
 fn test_stat_failure_reports_open_error() {
     // Make stat and open fail with different errors on the same path: the
@@ -762,7 +789,7 @@ fn test_stat_failure_reports_open_error() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[cfg(not(wasi_runner))]
 fn test_remove_reports_truncate_failure() {
     // When the data cannot be deallocated, say so and keep the file.
@@ -771,9 +798,17 @@ fn test_remove_reports_truncate_failure() {
     let (at, _ucmd) = at_and_ucmd!();
     at.write("notes.txt", "keep me around\n");
 
+    // -P limits the injection to notes.txt, sparing e.g. coverage profile writes.
     let Ok(out) = Command::new("strace")
         .current_dir(at.as_string())
-        .args(["-o", "/dev/null", "-e", "inject=ftruncate:error=EROFS"])
+        .args([
+            "-o",
+            "/dev/null",
+            "-e",
+            "inject=ftruncate:error=EROFS",
+            "-P",
+        ])
+        .arg(at.plus("notes.txt"))
         .arg(uutests::util::get_tests_binary())
         .args(["shred", "-u", "notes.txt"])
         .env("LC_ALL", "C")

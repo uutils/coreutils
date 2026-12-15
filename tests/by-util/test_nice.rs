@@ -6,30 +6,46 @@
 // spell-checker:ignore getpriority setpriority
 
 #[cfg(unix)]
-use uutests::new_ucmd;
+use rstest::rstest;
+#[cfg(unix)]
+use uutests::util::TestScenario;
+#[cfg(unix)]
+use uutests::{at_and_ucmd, new_ucmd, util_name};
 
 #[test]
 #[cfg(unix)]
 #[cfg(not(target_os = "android"))]
 fn test_get_current_niceness() {
-    // Test that the nice command with no arguments returns the default nice value
+    // Test that the nice command with no arguments returns the default nice value.
+    // WASI has no getpriority syscall, so nice always reports a fixed niceness of 0
+    // there, regardless of the host's actual value.
+    #[cfg(wasi_runner)]
+    let nice = 0;
+    #[cfg(not(wasi_runner))]
     let nice = rustix::process::getpriority_process(None).unwrap();
     new_ucmd!().succeeds().stdout_is(format!("{nice}\n"));
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 #[cfg(not(target_os = "android"))]
 fn test_nice_adj_negative() {
-    // This assumes the test suite is run as a normal (non-root) user, and as
-    // such attempting to set a negative niceness value will be rejected by
-    // the OS.  If it gets denied, then we know a negative value was parsed
-    // correctly.
-
-    new_ucmd!()
-        .args(&["--adj", "-20", "true"])
-        .succeeds()
-        .stderr_is("nice: warning: setpriority: Permission denied\n");
+    // A normal user is refused a negative niceness, which shows the value was
+    // parsed; root or CAP_SYS_NICE really lowers it. The inner nice prints it.
+    let ts = TestScenario::new(util_name!());
+    let result = ts
+        .ucmd()
+        .args(&["--adj", "-20"])
+        .arg(&ts.bin_path)
+        .arg("nice")
+        .succeeds();
+    if result.stderr_str().is_empty() {
+        let niceness: i32 = result.stdout_str().trim().parse().unwrap();
+        assert!(niceness < 0, "niceness {niceness} was not lowered");
+    } else {
+        result.stderr_is("nice: warning: setpriority: Permission denied\n");
+    }
 }
 
 #[test]
@@ -41,12 +57,14 @@ fn test_adjustment_with_no_command_should_error() {
         .usage_error("A command must be given with an adjustment.");
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_command_with_no_adjustment() {
     new_ucmd!().args(&["echo", "a"]).succeeds().stdout_is("a\n");
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_command_with_no_args() {
@@ -56,6 +74,7 @@ fn test_command_with_no_args() {
         .stdout_is("\n");
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_command_with_args() {
@@ -65,6 +84,7 @@ fn test_command_with_args() {
         .stdout_is("a b c\n");
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_command_where_command_takes_n_flag() {
@@ -74,6 +94,7 @@ fn test_command_where_command_takes_n_flag() {
         .stdout_is("a");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(unix)]
 fn test_command_with_non_utf8_args() {
@@ -87,6 +108,7 @@ fn test_command_with_non_utf8_args() {
         .stdout_only_bytes(b"a\xffb\n");
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_non_utf8_command_not_found() {
@@ -98,6 +120,23 @@ fn test_non_utf8_command_not_found() {
         .fails_with_code(127)
         .no_stdout()
         .stderr_contains("no-such-command-\\xFF");
+}
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::not_found("no-such-command", 127, "No such file or directory")]
+#[case::directory("./dir", 126, "Permission denied")]
+#[cfg(unix)]
+fn test_exec_error_has_no_os_error_suffix(
+    #[case] command: &str,
+    #[case] code: i32,
+    #[case] error: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.arg(command)
+        .fails_with_code(code)
+        .stderr_only(format!("nice: '{command}': {error}\n"));
 }
 
 #[test]
@@ -127,6 +166,7 @@ fn test_invalid_argument() {
     new_ucmd!().arg("--invalid").fails_with_code(125);
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_bare_adjustment() {
@@ -148,6 +188,7 @@ fn test_trailing_empty_adjustment() {
     );
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_nice_huge() {
@@ -161,6 +202,7 @@ fn test_nice_huge() {
         .no_stdout();
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_nice_huge_negative() {
@@ -168,15 +210,41 @@ fn test_nice_huge_negative() {
     //.stderr_contains("Permission denied"); Depending on platform?
 }
 
+// Because WASI lacks subprocess support, `nice` fails with exit code 126.
+// This tests that Wasmtime exits cleanly via `proc_exit` rather than trapping.
 #[test]
+#[cfg(all(unix, wasi_runner))]
+fn test_exec_failure_remaps_exit_code_under_wasi() {
+    new_ucmd!().arg("true").fails_with_code(125);
+}
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::sign_middle("-2+4")]
+#[case::word("abc")]
+#[case::decimal("1.5")]
+#[case::double_dash("--")]
 #[cfg(unix)]
-fn test_sign_middle() {
+fn test_adjustment_not_an_integer(#[case] value: &str) {
     new_ucmd!()
-        .args(&["-n", "-2+4", "true"])
+        .args(&["-n", value, "true"])
         .fails_with_code(125)
         .no_stdout()
-        .stderr_contains("invalid");
+        // deliberately use different error message with GNU
+        .stderr_is(format!("nice: \"{value}\" is not an integer\n"));
 }
-//uu: "-2+4" is not a valid number: invalid digit found in string
-//gnu: invalid adjustment `-2+4'
-//Both message is fine
+
+#[test]
+#[cfg(unix)]
+fn test_adjustment_accepts_leading_blanks() {
+    new_ucmd!()
+        .args(&["-n", " 3", "echo", "hi"])
+        .succeeds()
+        .stdout_only("hi\n");
+    new_ucmd!()
+        .args(&["-n", "3 ", "echo", "hi"])
+        .fails_with_code(125);
+    new_ucmd!()
+        .args(&["-n", " ", "echo", "hi"])
+        .fails_with_code(125);
+}

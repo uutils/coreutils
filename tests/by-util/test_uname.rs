@@ -46,6 +46,20 @@ fn test_uname_all_omits_unknown_fields(
     }
 }
 
+#[rstest::rstest]
+#[case::all("-a")]
+#[case::all_labeled("--all-labeled")]
+#[case::kernel_name("-s")]
+#[case::machine("--machine")]
+#[case::processor("-p")]
+fn test_uname_repeated_option(#[case] arg: &str) {
+    let expected = new_ucmd!().arg(arg).succeeds();
+    new_ucmd!()
+        .args(&[arg, arg])
+        .succeeds()
+        .stdout_only(expected.stdout_str());
+}
+
 #[test]
 fn test_uname_name() {
     new_ucmd!().arg("-n").succeeds();

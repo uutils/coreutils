@@ -20,7 +20,6 @@ use std::fs::{self, metadata};
 use std::fs::{File, OpenOptions};
 use std::io::{Write, stdout};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::os::unix::prelude::OsStrExt;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process;
 use uucore::backup_control::{self, BackupMode, backup_would_destroy_source};
@@ -31,7 +30,7 @@ use uucore::error::{FromIo, UError, UResult, UUsageError, strip_errno};
 use uucore::fs::{are_files_identical, dir_strip_dot_for_creation};
 use uucore::perms::{Verbosity, VerbosityLevel, wrap_chown};
 #[cfg(not(target_os = "redox"))]
-use uucore::safe_traversal::{DirFd, SymlinkBehavior, create_dir_all_safe};
+use uucore::safe_traversal::{DirFd, FileInfo, SymlinkBehavior, create_dir_all_safe};
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 use uucore::selinux::{
     SeLinuxError, contexts_differ, get_selinux_security_context, is_selinux_enabled,
@@ -56,6 +55,7 @@ pub struct Behavior {
     compare: bool,
     strip: bool,
     strip_program: String,
+    caller_umask: u32,
     create_leading: bool,
     target_dir: Option<OsString>,
     no_target_dir: bool,
@@ -210,8 +210,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let behavior = behavior(&matches, diag_args.as_deref())?;
 
-    // Like GNU, work with the umask cleared: new ancestor directories get
-    // exactly DEFAULT_MODE and the strip program sees a umask of 0.
+    // Like GNU, work with the umask cleared for new ancestor directories and
+    // file creation. The strip program keeps the caller's umask.
     uucore::mode::with_umask(0, || match behavior.main_function {
         MainFunction::Directory => directory(&paths, &behavior),
         MainFunction::Standard => standard(paths, &behavior),
@@ -305,7 +305,8 @@ pub fn uu_app() -> Command {
                 .help(translate!("install-help-target-directory"))
                 .value_name("DIRECTORY")
                 .value_hint(clap::ValueHint::DirPath)
-                .value_parser(clap::value_parser!(OsString)),
+                .value_parser(clap::value_parser!(OsString))
+                .conflicts_with(OPT_DIRECTORY),
         )
         .arg(
             Arg::new(OPT_NO_TARGET_DIRECTORY)
@@ -482,6 +483,7 @@ fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Beh
         compare,
         strip,
         strip_program,
+        caller_umask: uucore::mode::get_umask(),
         create_leading: matches.get_flag(OPT_CREATE_LEADING),
         target_dir,
         no_target_dir,
@@ -539,20 +541,26 @@ fn directory(paths: &[OsString], b: &Behavior) -> UResult<()> {
             //
             // Only the target gets the requested mode; newly created ancestors
             // use DEFAULT_MODE.
-            let created = create_dir_all_with(&path_to_create, &mut label_new_directories(b));
+            let mut new_dirs = Vec::new();
+            let created = create_dir_all_with(
+                &path_to_create,
+                &mut label_new_directories(b),
+                &mut new_dirs,
+            );
+            if b.verbose {
+                for dir in &new_dirs {
+                    writeln!(
+                        stdout(),
+                        "{}",
+                        translate!("install-verbose-creating-directory-step", "path" => dir.quote())
+                    )?;
+                }
+            }
             if let Err(e) = created.map_err_context(
                 || translate!("install-error-create-dir-failed", "path" => path_to_create.quote()),
             ) {
                 show!(e);
                 continue;
-            }
-
-            if b.verbose {
-                writeln!(
-                    stdout(),
-                    "{}",
-                    translate!("install-verbose-creating-directory", "path" => path_to_create.quote())
-                )?;
             }
         }
 
@@ -601,6 +609,8 @@ fn is_valid_target(path: &Path) -> bool {
 /// Returns true, if one of the conditions above is met; else false.
 ///
 fn is_potential_directory_path(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
     let separator = MAIN_SEPARATOR as u8;
     path.as_os_str().as_bytes().last() == Some(&separator) || path.is_dir()
 }
@@ -611,6 +621,8 @@ fn is_potential_directory_path(path: &Path) -> bool {
 ///
 #[allow(clippy::cognitive_complexity)]
 fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
+    use std::os::unix::ffi::OsStrExt;
+
     // first check that paths contains at least one element
     if paths.is_empty() {
         return Err(UUsageError::new(
@@ -796,6 +808,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
         }
 
         if b.backup_mode.ne(&BackupMode::None)
+            && !is_replaceable_symlink(source, &target)
             && let Ok(to_abs) = target.canonicalize()
             && source
                 .canonicalize()
@@ -814,16 +827,12 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                 // Check before the destination is removed below, which would
                 // remove the source if both are the same file.
                 let source_meta = metadata(source)?;
-                if let Ok(to_stat) =
-                    parent_fd.stat_at(filename.as_os_str(), SymlinkBehavior::Follow)
+                if !is_replaceable_symlink(source, &target)
+                    && let Ok(to_stat) =
+                        parent_fd.stat_at(filename.as_os_str(), SymlinkBehavior::Follow)
+                    && FileInfo::from(&source_meta) == FileInfo::from_stat(&to_stat)
                 {
-                    // st_dev and st_ino types vary by platform (i32/u32 on macOS, u64 on Linux)
-                    #[allow(clippy::unnecessary_cast)]
-                    if source_meta.dev() == to_stat.st_dev as u64
-                        && source_meta.ino() == to_stat.st_ino as u64
-                    {
-                        return Err(InstallError::SameFile(source.clone(), target.clone()).into());
-                    }
+                    return Err(InstallError::SameFile(source.clone(), target.clone()).into());
                 }
 
                 let backup_path = perform_backup(source, &target, b)?;
@@ -1002,7 +1011,8 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
 
     // A dangling symlink is still a destination entry to back up.
     if to.symlink_metadata().is_ok() {
-        if b.verbose {
+        // A backed up destination is renamed, not removed.
+        if b.verbose && b.backup_mode == BackupMode::None {
             writeln!(
                 stdout(),
                 "{}",
@@ -1039,6 +1049,12 @@ fn copy_file_safe(from: &Path, to_parent_fd: &DirFd, to_filename: &std::ffi::OsS
     Ok(())
 }
 
+/// A destination symlink is removed before writing, so it may point at the
+/// source unless the source is itself a link that could go through it.
+fn is_replaceable_symlink(from: &Path, to: &Path) -> bool {
+    to.is_symlink() && !from.is_symlink()
+}
+
 /// Copy a file from one path to another. Handles the certain cases of special
 /// files (e.g character specials).
 ///
@@ -1054,7 +1070,8 @@ fn copy_file_safe(from: &Path, to_parent_fd: &DirFd, to_filename: &std::ffi::OsS
 fn copy_file(from: &Path, to: &Path) -> UResult<()> {
     use std::os::unix::fs::OpenOptionsExt;
     // Pipe-backed descriptors can be opened even when canonicalize fails.
-    if let Ok(to_abs) = to.canonicalize()
+    if !is_replaceable_symlink(from, to)
+        && let Ok(to_abs) = to.canonicalize()
         && from.canonicalize().is_ok_and(|from_abs| from_abs == to_abs)
     {
         return Err(InstallError::SameFile(from.to_path_buf(), to.to_path_buf()).into());
@@ -1121,7 +1138,11 @@ fn strip_file(to: &Path, b: &Behavior) -> UResult<()> {
     } else {
         to.to_path_buf()
     };
-    match process::Command::new(&b.strip_program).arg(&to).status() {
+    // GNU runs the strip program with the caller's umask rather than the
+    // zeroed umask used for the installed file.
+    match uucore::mode::with_umask(b.caller_umask, || {
+        process::Command::new(&b.strip_program).arg(&to).status()
+    }) {
         Ok(status) => {
             if !status.success() {
                 // Follow GNU's behavior: if strip fails, removes the target
@@ -1554,32 +1575,39 @@ fn label_new_directories(_b: &Behavior) -> impl FnMut(&Path) -> std::io::Result<
 
 /// Like [`fs::create_dir_all`], and in the same steps so errors match, but calls
 /// `before_create` before each `mkdir` and keeps what it returns until it is done.
+/// Each directory it creates is pushed to `created`.
 fn create_dir_all_with<G>(
     path: &Path,
     before_create: &mut impl FnMut(&Path) -> std::io::Result<G>,
+    created: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     if path.as_os_str().is_empty() {
         return Ok(());
     }
-    match create_dir_with(path, before_create) {
+    match create_dir_with(path, before_create, created) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         res => return res,
     }
     if let Some(parent) = path.parent() {
-        create_dir_all_with(parent, before_create)?;
+        create_dir_all_with(parent, before_create, created)?;
     }
-    create_dir_with(path, before_create)
+    create_dir_with(path, before_create, created)
 }
 
 /// One `mkdir` of [`create_dir_all_with`], accepting a directory already there.
 fn create_dir_with<G>(
     dir: &Path,
     before_create: &mut impl FnMut(&Path) -> std::io::Result<G>,
+    created: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     let _created_with = before_create(dir)?;
     match fs::DirBuilder::new().mode(DEFAULT_MODE).create(dir) {
+        Ok(()) => {
+            created.push(dir.to_path_buf());
+            Ok(())
+        }
         Err(_) if dir.is_dir() => Ok(()),
-        res => res,
+        Err(e) => Err(e),
     }
 }
 
