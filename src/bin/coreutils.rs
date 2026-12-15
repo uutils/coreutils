@@ -16,25 +16,39 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
 
-fn usage<T>(utils: &UtilityMap<T>, name: &str) {
+fn matched_utility<T>(name: &[u8], utils: &UtilityMap<T>) -> Option<&'static str> {
+    if name.ends_with(b"utils") {
+        return None;
+    }
+    // Prefer stty over tty, and never treat *utils as ls.
+    utils
+        .keys()
+        .filter(|&&util| name.ends_with(util.as_bytes()))
+        .max_by_key(|util| util.len())
+        .copied()
+}
+
+fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
+    // resolve symlink chain to match with (path-based) AppArmor profile.
+    // Depending on /proc/self/exe is fine since this is an extension.
+    // GNUmakefile installs hardlinks by default.
+    let target = std::env::current_exe().ok()?;
+    let name = target.file_stem()?;
+    matched_utility(name.as_encoded_bytes(), utils)
+}
+
+fn usage<T>(utils: &UtilityMap<T>, name: &[u8]) {
+    let name = String::from_utf8_lossy(name);
     let display_list = utils.keys().copied().join(", ");
     let width = cmp::min(textwrap::termwidth(), 100) - 8; // (opinion/heuristic) max 100 chars wide with 4 character side indentions
     let indent_list = textwrap::indent(&textwrap::fill(&display_list, width), "    ");
-    #[cfg(feature = "feat_common_core")]
-    let common_core_string = "
-Functions:
-      '<uutils>' [arguments...]
-
-";
-    #[cfg(not(feature = "feat_common_core"))]
-    let common_core_string = "";
     let s = format!(
         "{name} {VERSION} (multi-call binary)
 
 Usage: {name} [function [arguments...]]
        {name} --list
 
-{common_core_string}Options:
+Options:
       --list    lists all defined functions, one per row
 
 Currently defined functions:
@@ -52,29 +66,43 @@ Currently defined functions:
 #[allow(clippy::cognitive_complexity)]
 fn main() -> ExitCode {
     let utils = util_map();
-    let mut args = uucore::args_os();
+    let mut args = uucore::args_os().peekable();
 
-    let binary = validation::binary_path(&mut args);
-    let Some(binary_as_util) = validation::name(&binary) else {
-        usage(&utils, "<unknown binary name>");
+    let binary = validation::binary_path(args.next().unwrap());
+    let Some(file_stem) = binary.file_stem() else {
+        usage(&utils, b"<unknown binary name>");
         return ExitCode::SUCCESS;
     };
+    let binary_as_util = file_stem.as_encoded_bytes();
 
     // binary name ends with util name?
-    let is_coreutils = binary_as_util.ends_with("utils");
-    let matched_util = utils
-        .keys()
-        .filter(|&&u| binary_as_util.ends_with(u) && !is_coreutils)
-        .max_by_key(|u| u.len()); //Prefer stty more than tty. *utils is not ls
-
-    let util_name = if let Some(&util) = matched_util {
+    let is_coreutils = binary_as_util.ends_with(b"utils");
+    let util_name = if let Some(util) = matched_utility(binary_as_util, &utils) {
         Some(OsString::from(util))
-    } else if is_coreutils || binary_as_util.ends_with("box") {
+    } else if is_coreutils
+        && let Some(util) = args
+            .peek()
+            .and_then(|arg| arg.to_str())
+            .and_then(|arg| arg.strip_prefix("--coreutils-prog="))
+    {
+        if !utils.contains_key(util) {
+            return validation::not_found(&OsString::from(util));
+        }
+        uucore::set_utility_name(util.to_owned());
+        let util = OsString::from(util);
+        uucore::set_utility_is_second_arg();
+        args.next();
+        Some(util)
+    } else if is_coreutils || binary_as_util.ends_with(b"box") {
         // todo: Remove support of "*box" from binary
         uucore::set_utility_is_second_arg();
         args.next()
+    } else if cfg!(target_os = "linux")
+        && let Some(util) = utility_from_real(&utils)
+    {
+        Some(OsString::from(util))
     } else {
-        return validation::not_found(&OsString::from(binary_as_util));
+        return validation::not_found(file_stem);
     };
 
     // 0th argument equals util name?
@@ -122,7 +150,13 @@ fn main() -> ExitCode {
             // #[cfg(not(feature = "only_english"))]
             validation::setup_localization_or_exit(util);
             let code = uumain(vec![util_os].into_iter().chain(args));
+            // `exit` remaps the code for WASI's `proc_exit`; preview 2 also maps
+            // every nonzero `ExitCode` returned from main to 1, so WASI always
+            // has to go through `exit` rather than return.
+            #[cfg(target_os = "wasi")]
+            exit(code);
             // ExitCode only holds a u8; larger codes (Windows) go through exit.
+            #[cfg(not(target_os = "wasi"))]
             return u8::try_from(code).map_or_else(|_| exit(code), ExitCode::from);
         }
         // GNU coreutils --help string shows help for coreutils
@@ -131,13 +165,16 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         } else if util.starts_with('-') {
             // Argument looks like an option but wasn't recognized
-            return validation::unrecognized_option(binary_as_util, &util_os);
+            return validation::unrecognized_option(
+                &String::from_utf8_lossy(binary_as_util),
+                &util_os,
+            );
         }
         return validation::not_found(&util_os);
     }
     // GNU just fails, but busybox tests needs usage
     // todo: patch the test suite instead
-    if binary_as_util.ends_with("box") {
+    if binary_as_util.ends_with(b"box") {
         usage(&utils, binary_as_util);
     } else {
         let _ = writeln!(io::stderr(), "coreutils: missing argument");

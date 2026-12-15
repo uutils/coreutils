@@ -15,7 +15,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::read_dir;
 use std::hash::Hash;
 use std::io::{Error, ErrorKind, Result as IOResult, Stdin};
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -58,13 +58,13 @@ macro_rules! has {
 /// Information to uniquely identify a file
 #[derive(Clone)]
 pub struct FileInformation(
-    #[cfg(any(unix, target_os = "wasi"))] rustix::fs::Stat,
+    #[cfg(not(windows))] rustix::fs::Stat,
     #[cfg(windows)] BY_HANDLE_FILE_INFORMATION,
 );
 
 impl FileInformation {
     /// Get information from a currently open file
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     pub fn from_file(file: &impl AsFd) -> IOResult<Self> {
         let stat = rustix::fs::fstat(file)?;
         Ok(Self(stat))
@@ -86,7 +86,7 @@ impl FileInformation {
     /// If `path` points to a symlink and `dereference` is true, information about
     /// the link's target will be returned.
     pub fn from_path(path: impl AsRef<Path>, dereference: bool) -> IOResult<Self> {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         {
             let stat = if dereference {
                 rustix::fs::stat(path.as_ref())
@@ -113,7 +113,7 @@ impl FileInformation {
     }
 
     pub fn file_size(&self) -> u64 {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         {
             assert!(self.0.st_size >= 0, "File size is negative");
             self.0.st_size.try_into().unwrap()
@@ -130,7 +130,7 @@ impl FileInformation {
     }
 
     pub fn number_of_links(&self) -> u64 {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         {
             #[cfg(any(target_os = "aix", target_os = "haiku"))]
             return self.0.st_nlink.try_into().unwrap();
@@ -142,7 +142,7 @@ impl FileInformation {
         return self.0.nNumberOfLinks as u64;
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     pub fn inode(&self) -> u64 {
         #[cfg(target_os = "haiku")]
         return self.0.st_ino.try_into().unwrap();
@@ -152,14 +152,14 @@ impl FileInformation {
     }
 
     pub fn dev(&self) -> u64 {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         return self.0.st_dev as _;
         #[cfg(windows)]
         return self.0.dwVolumeSerialNumber as _;
     }
 }
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 impl PartialEq for FileInformation {
     fn eq(&self, other: &Self) -> bool {
         self.0.st_dev == other.0.st_dev && self.0.st_ino == other.0.st_ino
@@ -178,7 +178,7 @@ impl Eq for FileInformation {}
 
 impl Hash for FileInformation {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         {
             self.0.st_dev.hash(state);
             self.0.st_ino.hash(state);
@@ -188,6 +188,39 @@ impl Hash for FileInformation {
             self.0.dwVolumeSerialNumber.hash(state);
             self.file_index().hash(state);
         }
+    }
+}
+
+/// The device and inode numbers of a file, which together identify it.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub struct FileInfo {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+#[cfg(unix)]
+impl FileInfo {
+    /// Create [`FileInfo`] from device and inode numbers
+    pub fn new(dev: u64, ino: u64) -> Self {
+        Self { dev, ino }
+    }
+
+    /// Get the device number
+    pub fn device(&self) -> u64 {
+        self.dev
+    }
+
+    /// Get the inode number
+    pub fn inode(&self) -> u64 {
+        self.ino
+    }
+}
+
+#[cfg(unix)]
+impl From<&fs::Metadata> for FileInfo {
+    fn from(metadata: &fs::Metadata) -> Self {
+        Self::new(metadata.dev(), metadata.ino())
     }
 }
 
@@ -301,7 +334,7 @@ impl<'a> From<Component<'a>> for OwningComponent {
     }
 }
 
-/// Confirm that `path` (already known to exist) is a directory, without
+/// Confirm that `path` exists and is a directory, without
 /// requiring permission to list its contents.
 ///
 /// `read_dir` alone would raise the right error for a non-directory, but
@@ -336,8 +369,9 @@ fn ensure_is_directory(path: &Path) -> IOResult<()> {
 /// The `res_mode` parameter controls how symbolic links are
 /// resolved:
 ///
-/// * [`ResolveMode::None`] makes this function not try to resolve
-///   any symbolic links.
+/// * [`ResolveMode::None`] keeps symbolic links intact. With
+///   [`MissingHandling::Normal`], a parent may be missing unless it
+///   must be traversed by `..` or a trailing `.`.
 /// * [`ResolveMode::Physical`] makes this function resolve symlinks as they
 ///   are encountered
 /// * [`ResolveMode::Logical`] makes this function resolve '..' components
@@ -350,6 +384,7 @@ pub fn canonicalize<P: AsRef<Path>>(
     res_mode: ResolveMode,
 ) -> IOResult<PathBuf> {
     let original = original.as_ref();
+    let strip = res_mode == ResolveMode::None;
     let has_to_be_directory =
         (miss_mode == MissingHandling::Normal || miss_mode == MissingHandling::Existing) && {
             let path_str = original.to_string_lossy();
@@ -380,10 +415,14 @@ pub fn canonicalize<P: AsRef<Path>>(
             }
             OwningComponent::CurDir => {}
             OwningComponent::ParentDir => {
+                // Even in strip mode, `..` must traverse an existing directory.
+                if strip && miss_mode == MissingHandling::Normal {
+                    ensure_is_directory(&result)?;
+                }
                 result.pop();
             }
         }
-        if res_mode == ResolveMode::None {
+        if strip {
             continue;
         }
         match resolve_symlink(&result) {
@@ -416,6 +455,27 @@ pub fn canonicalize<P: AsRef<Path>>(
         MissingHandling::Existing => {
             if has_to_be_directory {
                 ensure_is_directory(&result)?;
+            }
+        }
+        MissingHandling::Normal if strip => {
+            // components() drops a trailing `.`, which still requires a directory.
+            let trailing_dot = path
+                .to_string_lossy()
+                .rsplit(std::path::is_separator)
+                .find(|part| !part.is_empty())
+                == Some(".");
+            if trailing_dot || (has_to_be_directory && result.exists()) {
+                ensure_is_directory(&result)?;
+            } else if let Err(err) = result.symlink_metadata() {
+                // A missing prefix is fine, but file/x must still fail with ENOTDIR.
+                if err.kind() != ErrorKind::NotFound {
+                    return Err(err);
+                }
+                // Windows also reports NotFound for a non-directory ancestor.
+                #[cfg(windows)]
+                if let Some(parent) = result.ancestors().skip(1).find(|p| p.exists()) {
+                    ensure_is_directory(parent)?;
+                }
             }
         }
         MissingHandling::Normal => {
@@ -636,6 +696,14 @@ pub fn path_is_root_dir<P: AsRef<Path>>(path: P, dereference: bool) -> bool {
     }
 }
 
+/// Whether `meta`, a stat already taken, describes `/`. Unlike [`path_is_root_dir`],
+/// it does not look the path up again, which a rename could have re-pointed.
+#[cfg(unix)]
+pub fn metadata_is_root_dir(meta: &impl MetadataExt) -> bool {
+    root_file_information()
+        .is_some_and(|root| root.dev() == meta.dev() && root.inode() == meta.ino())
+}
+
 /// Check if two files are identical by comparing their contents.
 ///
 /// Returns `Ok(true)` if both files exist, are regular files, and have identical contents.
@@ -775,8 +843,8 @@ pub fn is_symlink_loop(path: &Path) -> bool {
     true
 }
 
-#[cfg(not(any(unix, target_os = "wasi")))]
-// Hard link comparison is not supported on non-Unix, non-WASI platforms
+#[cfg(windows)]
+// Hard link comparison is not supported on Windows.
 pub fn are_hardlinks_to_same_file(_source: &Path, _target: &Path) -> bool {
     false
 }
@@ -791,10 +859,10 @@ pub fn are_hardlinks_to_same_file(_source: &Path, _target: &Path) -> bool {
 /// # Returns
 ///
 /// * `bool` - Returns `true` if the paths are hard links to the same file, and `false` otherwise.
-// Uses `rustix` because it exposes st_ino/st_dev on both Unix and WASI on
-// stable, unlike the platform-specific std MetadataExt traits.
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 pub fn are_hardlinks_to_same_file(source: &Path, target: &Path) -> bool {
+    // TODO(feature(wasi_ext)): use OS-specific extensions to `std::fs::Metadata` once stabilised.
+
     // The target is usually the one that does not exist, so look it up first
     // and return early instead of also querying the source for nothing.
     let Ok(target_stat) = rustix::fs::lstat(target) else {
@@ -807,7 +875,7 @@ pub fn are_hardlinks_to_same_file(source: &Path, target: &Path) -> bool {
     source_stat.st_ino == target_stat.st_ino && source_stat.st_dev == target_stat.st_dev
 }
 
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 pub fn are_hardlinks_or_one_way_symlink_to_same_file(_source: &Path, _target: &Path) -> bool {
     false
 }
@@ -822,7 +890,7 @@ pub fn are_hardlinks_or_one_way_symlink_to_same_file(_source: &Path, _target: &P
 /// # Returns
 ///
 /// * `bool` - Returns `true` if either of above conditions are true, and `false` otherwise.
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 pub fn are_hardlinks_or_one_way_symlink_to_same_file(source: &Path, target: &Path) -> bool {
     // As above, look up the target first: if it does not exist, there is
     // nothing to compare the source with.
@@ -846,10 +914,10 @@ pub fn are_hardlinks_or_one_way_symlink_to_same_file(source: &Path, target: &Pat
 /// # Arguments
 ///
 /// * `path` - A reference to the path to be checked.
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 pub fn path_ends_with_terminator(path: &Path) -> bool {
     #[cfg(unix)]
-    use std::os::unix::prelude::OsStrExt;
+    use std::os::unix::ffi::OsStrExt;
     #[cfg(all(target_os = "wasi", target_env = "p1"))]
     use std::os::wasi::ffi::OsStrExt;
 
@@ -869,7 +937,8 @@ pub fn path_ends_with_terminator(path: &Path) -> bool {
 
 #[cfg(windows)]
 pub fn path_ends_with_terminator(path: &Path) -> bool {
-    use std::os::windows::prelude::OsStrExt;
+    use std::os::windows::ffi::OsStrExt;
+
     path.as_os_str()
         .encode_wide()
         .last()
@@ -1229,19 +1298,29 @@ mod tests {
     #[cfg(unix)]
     use tempfile::{NamedTempFile, tempdir};
 
-    // `tempfile` is unusable on WASI (`std::env::temp_dir` aborts there), so
-    // tests create a uniquely named directory under the current (preopened,
-    // on WASI) directory and clean it up on drop.
+    // Keep fixtures outside the crate so Cargo's concurrent doctest/build-script
+    // scans cannot race their removal. WASI needs the preopened current directory
+    // because `std::env::temp_dir` aborts there.
     struct ScratchDir(PathBuf);
 
     impl ScratchDir {
         fn new(tag: &str) -> Self {
-            use std::sync::atomic::{AtomicU32, Ordering};
-            static COUNTER: AtomicU32 = AtomicU32::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = PathBuf::from(format!("uucore_fs_test_{tag}_{n}"));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir(&path).unwrap();
+            #[cfg(not(target_os = "wasi"))]
+            let path = tempfile::Builder::new()
+                .prefix(&format!("uucore_fs_test_{tag}_"))
+                .tempdir()
+                .unwrap()
+                .keep();
+            #[cfg(target_os = "wasi")]
+            let path = {
+                use std::sync::atomic::{AtomicU32, Ordering};
+                static COUNTER: AtomicU32 = AtomicU32::new(0);
+                let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let path = PathBuf::from(format!("uucore_fs_test_{tag}_{n}"));
+                let _ = fs::remove_dir_all(&path);
+                fs::create_dir(&path).unwrap();
+                path
+            };
             Self(path)
         }
 
@@ -1254,6 +1333,21 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(not(target_os = "wasi"))]
+    #[test]
+    fn test_scratch_dir_uses_temp_directory_and_cleans_up() {
+        let first = ScratchDir::new("isolation");
+        let second = ScratchDir::new("isolation");
+        let path = first.0.clone();
+        assert_eq!(path.parent(), Some(env::temp_dir().as_path()));
+        assert_ne!(path, second.0);
+        fs::write(first.join("fixture"), "test").unwrap();
+        drop(second);
+        assert_eq!(fs::read_to_string(first.join("fixture")).unwrap(), "test");
+        drop(first);
+        assert!(!path.exists());
     }
 
     struct NormalizePathTestCase<'a> {
@@ -1618,7 +1712,7 @@ mod tests {
         assert!(are_files_identical(&file1, dir.join("non_existent_file_path")).is_err());
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_file_information_equality_same_file() {
         let dir = ScratchDir::new("eq_same");
@@ -1642,6 +1736,9 @@ mod tests {
         assert!(!path_is_root_dir(dir.path(), true));
         assert!(!path_is_root_dir(dir.path().join("nonexistent"), true));
         assert!(!path_is_root_dir("", true));
+
+        assert!(metadata_is_root_dir(&fs::metadata("/").unwrap()));
+        assert!(!metadata_is_root_dir(&fs::metadata(dir.path()).unwrap()));
     }
 
     /// A symlink to `/` counts only when the caller would follow it.
@@ -1656,7 +1753,7 @@ mod tests {
         assert!(!path_is_root_dir(&link, false));
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_file_information_equality_hard_link() {
         let dir = ScratchDir::new("eq_hl");
@@ -1670,7 +1767,7 @@ mod tests {
         assert!(info1 == info2);
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_file_information_inequality_different_files() {
         let dir = ScratchDir::new("neq");
@@ -1684,7 +1781,7 @@ mod tests {
         assert!(info1 != info2);
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_file_information_hash_consistent_with_eq() {
         use std::collections::hash_map::DefaultHasher;
@@ -1706,7 +1803,7 @@ mod tests {
         assert_eq!(h1.finish(), h2.finish());
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_are_hardlinks_to_same_file_missing_path() {
         let dir = ScratchDir::new("missing");
@@ -1718,7 +1815,7 @@ mod tests {
         assert!(!are_hardlinks_to_same_file(&missing, &file));
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_are_hardlinks_or_one_way_symlink_different_files() {
         let dir = ScratchDir::new("sym_neq");
@@ -1730,7 +1827,7 @@ mod tests {
         assert!(!are_hardlinks_or_one_way_symlink_to_same_file(&a, &b));
     }
 
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     #[test]
     fn test_are_hardlinks_or_one_way_symlink_missing_path() {
         let dir = ScratchDir::new("sym_missing");
@@ -1761,6 +1858,24 @@ mod tests {
         // Source symlink resolves (stat) to the target, matched against the
         // target's own lstat.
         assert!(are_hardlinks_or_one_way_symlink_to_same_file(&link, &file));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_file_info_from_metadata() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("file");
+        let link = dir.path().join("link");
+        let other = dir.path().join("other");
+        fs::write(&file, "a").unwrap();
+        fs::hard_link(&file, &link).unwrap();
+        fs::write(&other, "a").unwrap();
+
+        let info = FileInfo::from(&fs::metadata(&file).unwrap());
+        let meta = fs::metadata(&file).unwrap();
+        assert_eq!(info, FileInfo::new(meta.dev(), meta.ino()));
+        assert_eq!(info, FileInfo::from(&fs::metadata(&link).unwrap()));
+        assert_ne!(info, FileInfo::from(&fs::metadata(&other).unwrap()));
     }
 
     #[cfg(unix)]

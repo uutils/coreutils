@@ -82,6 +82,9 @@ fn test_default_wrap_with_newlines() {
 #[case::wide_characters_in_column_mode(&["-w", "5"], "\u{B250}\u{B250}\u{B250}\n", "\u{B250}\u{B250}\n\u{B250}\n")]
 #[case::wide_characters_with_characters_option(&["--characters", "-w", "5"], "\u{B250}\u{B250}\u{B250}\n", "\u{B250}\u{B250}\u{B250}\n")]
 #[case::wide_characters_with_characters_short_option(&["-c", "-w", "5"], "\u{B250}\u{B250}\u{B250}\n", "\u{B250}\u{B250}\u{B250}\n")]
+#[case::characters_after_bytes_wins(&["-b", "-c", "-w4"], "ab\tcd\n", "ab\n\t\ncd\n")]
+#[case::bytes_after_characters_wins(&["--characters", "--bytes", "-w4"], "ab\tcd\n", "ab\tc\nd\n")]
+#[case::bytes_after_characters_wins_clustered(&["-cb", "-w4"], "ab\tcd\n", "ab\tc\nd\n")]
 #[case::should_preserve_empty_line_without_final_newline(&["-w2"], "12\n\n34", "12\n\n34")]
 #[case::should_preserve_empty_line_and_final_newline(&["-w2"], "12\n\n34\n", "12\n\n34\n")]
 #[case::should_not_add_newline_when_line_longer_than_fold(&["-w2"], "1234", "12\n34")]
@@ -206,6 +209,50 @@ fn test_fold_preserves_invalid_utf8_sequences() {
         .pipe_in(bad_input.to_vec())
         .succeeds()
         .stdout_is_bytes(bad_input);
+}
+
+/// An invalid byte must not make fold split the valid multibyte characters
+/// around it in the same read buffer.
+#[rstest]
+#[case::wide_before_invalid(b"\xe7\x95\x8c\n\xff\n")]
+#[case::wide_after_invalid(b"\xff\n\xe7\x95\x8c\n")]
+#[case::wide_around_invalid(b"\xe7\x95\x8c\n\xff\n\xe7\x95\x8c\n")]
+#[case::narrow_before_invalid(b"\xc3\xa9\xc3\xa9\n\xff\n")]
+fn test_fold_keeps_utf8_characters_next_to_invalid_bytes(#[case] input: &[u8]) {
+    for extra in [None, Some("-s"), Some("-c")] {
+        let mut cmd = new_ucmd!();
+        cmd.arg("-w2");
+        if let Some(option) = extra {
+            cmd.arg(option);
+        }
+        cmd.pipe_in(input.to_vec())
+            .succeeds()
+            .stdout_is_bytes(input);
+    }
+}
+
+/// A line that wraps next to an invalid byte: like GNU, the invalid byte
+/// takes one column and the wide character after or before it moves to its
+/// own line. With `-c`, both fit in two characters and nothing wraps.
+#[rstest]
+#[case::wide_after_invalid(b"\xff\xe7\x95\x8c\n", b"\xff\n\xe7\x95\x8c\n")]
+#[case::wide_before_invalid(b"\xe7\x95\x8c\xff\n", b"\xe7\x95\x8c\n\xff\n")]
+fn test_fold_wraps_next_to_invalid_byte(#[case] input: &[u8], #[case] expected: &[u8]) {
+    for extra in [None, Some("-s")] {
+        let mut cmd = new_ucmd!();
+        cmd.arg("-w2");
+        if let Some(option) = extra {
+            cmd.arg(option);
+        }
+        cmd.pipe_in(input.to_vec())
+            .succeeds()
+            .stdout_is_bytes(expected);
+    }
+    new_ucmd!()
+        .args(&["-w2", "-c"])
+        .pipe_in(input.to_vec())
+        .succeeds()
+        .stdout_is_bytes(input);
 }
 
 #[rstest]
@@ -715,6 +762,18 @@ fn test_tab_advances_at_non_utf8_character() {
         .succeeds()
         .stdout_is_fixture_bytes("non_utf8_tab_stops_w8.expected");
 }
+/// A tab that folds after a non-UTF-8 byte starts the next line at column 0.
+#[rstest]
+#[case::default(&["-w12"])]
+#[case::spaces(&["-s", "-w12"])]
+fn test_tab_after_fold_at_non_utf8_character(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(&b"\xffaaaaaaaaa\tX\n"[..])
+        .succeeds()
+        .stdout_is_bytes(b"\xffaaaaaaaaa\n\tX\n");
+}
+
 #[test]
 fn test_all_tab_advances_at_non_utf8_character() {
     new_ucmd!()
@@ -811,6 +870,33 @@ fn test_width_invalid() {
     }
 }
 
+#[rstest]
+#[case::space(" 3")]
+#[case::space_and_plus(" +3")]
+#[case::all_blanks("\t\n\x0B\x0C\r 3")]
+fn test_width_leading_blanks(#[case] width: &str) {
+    new_ucmd!()
+        .args(&["-w", width])
+        .pipe_in("abcdef\n")
+        .succeeds()
+        .stdout_only("abc\ndef\n");
+}
+
+#[rstest]
+#[case::trailing_space("3 ", "fold: invalid number of columns: '3 '\n")]
+#[case::space_and_minus(" -3", "fold: invalid number of columns: ' -3'\n")]
+#[case::space_and_letter(" 3x", "fold: invalid number of columns: ' 3x'\n")]
+#[case::space_and_zero(
+    " 0",
+    "fold: invalid number of columns: ' 0': Numerical result out of range\n"
+)]
+fn test_width_blanks_rejected(#[case] width: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-w", width])
+        .fails_with_code(1)
+        .stderr_only(expected);
+}
+
 #[test]
 fn test_width_overflow() {
     new_ucmd!()
@@ -903,4 +989,28 @@ fn test_dash_operand_reads_stdin() {
         .ignore_stdin_write_error()
         .fails()
         .stderr_contains("invalid number of columns: '-'");
+}
+
+/// A tab or wide character must fold correctly after the 8 KiB streaming flush.
+#[rstest]
+#[case::ascii_tab(vec![b'a'; 8192], "-w8192", b"\tX\n")]
+#[case::utf8_tab("\u{E9}".repeat(4096).into_bytes(), "-w4100", "\t\u{E9}\n".as_bytes())]
+#[case::non_utf8_tab([&b"\xff"[..], &[b'a'; 8191]].concat(), "-w8192", b"\tX\n")]
+#[case::wide_character(vec![b'a'; 8192], "-w8193", "\u{754C}X\n".as_bytes())]
+fn test_fold_after_long_line_is_flushed(
+    #[case] first_line: Vec<u8>,
+    #[case] width: &str,
+    #[case] rest: &[u8],
+) {
+    let mut input = first_line.clone();
+    input.extend_from_slice(rest);
+    let mut expected = first_line;
+    expected.push(b'\n');
+    expected.extend_from_slice(rest);
+
+    new_ucmd!()
+        .arg(width)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is_bytes(expected);
 }

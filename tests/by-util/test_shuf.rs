@@ -17,7 +17,7 @@ fn test_invalid_arg() {
 
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn test_getrandom_fail() {
     // getrandom is missing from legacy kernel
     use std::process::Command;
@@ -462,6 +462,19 @@ fn test_invalid_unicode_in_filename() {
     let result = ucmd.arg(filename).succeeds();
     result.no_stderr();
     assert_eq!(result.stdout(), b"foo\n");
+}
+
+#[test]
+fn test_head_count_overflow_means_no_limit() {
+    for count in ["18446744073709551616", "99999999999999999999999"] {
+        let result = new_ucmd!()
+            .args(&["-n", count, "-e", "a", "b", "c"])
+            .succeeds();
+        result.no_stderr();
+        let mut lines: Vec<_> = result.stdout_str().lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["a", "b", "c"]);
+    }
 }
 
 #[test]

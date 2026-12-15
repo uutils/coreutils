@@ -26,7 +26,8 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use uucore::error::{FromIo, UResult};
+use uucore::error::UResult;
+use uucore::fs::FileInformation;
 
 use crate::{
     GlobalSettings, Output, SortError,
@@ -43,11 +44,14 @@ fn replace_output_file_in_input_files(
     tmp_dir: &mut TmpDirWrapper,
 ) -> UResult<Option<TmpPath>> {
     let mut copy: Option<TmpPath> = None;
-    if let Some(Ok(output_path)) = output.map(|path| Path::new(path).canonicalize()) {
+    if let Some(output_path) = output.map(Path::new)
+        && let Ok(output_info) = FileInformation::from_path(output_path, true)
+    {
         for file in files {
-            if Path::new(file)
-                .canonicalize()
-                .is_ok_and(|file_path| file_path == output_path)
+            // Different hard links have different canonical paths but still
+            // share the file that will be truncated when output begins.
+            if FileInformation::from_path(Path::new(file), true)
+                .is_ok_and(|input_info| input_info == output_info)
             {
                 if let Some(copy) = &copy {
                     *file = copy.path().into();
@@ -56,7 +60,7 @@ fn replace_output_file_in_input_files(
                     // than `fs::copy`, which would put the source's permission bits
                     // on the temporary file and undo the 0600 it was created with.
                     let (mut copy_file, copy_path) = tmp_dir.next_file()?;
-                    let mut source = File::open(&output_path)
+                    let mut source = File::open(output_path)
                         .map_err(|error| SortError::OpenTmpFileFailed { error })?;
                     io::copy(&mut source, &mut copy_file)
                         .map_err(|error| SortError::OpenTmpFileFailed { error })?;
@@ -154,7 +158,12 @@ pub fn merge_with_file_limit<
             let mut tmp_file =
                 Tmp::create(tmp_dir.next_file()?, settings.compress_prog.as_deref())?;
             let merger = merge_without_limit(files.by_ref().take(batch_size), settings)?;
-            merger.write_all_to(settings, tmp_file.as_write(), || "write failed".into())?;
+            merger.write_all_to(settings, tmp_file.as_write(), |error| {
+                SortError::WriteFailed {
+                    context: "write failed".into(),
+                    error,
+                }
+            })?;
             temporary_files.push(tmp_file.finished_writing()?);
         }
         merge_with_file_limit::<_, _, Tmp>(
@@ -347,18 +356,18 @@ struct FileMerger<'a> {
 impl FileMerger<'_> {
     /// Write the merged contents to the output file.
     fn write_all(self, settings: &GlobalSettings, output: Output) -> UResult<()> {
-        let ctx = output.write_failed_context();
+        let write_failed = output.write_failed();
         let mut out = output.into_write()?;
-        self.write_all_to(settings, &mut out, &ctx)?;
-        out.flush().map_err_context(ctx)
+        self.write_all_to(settings, &mut out, &write_failed)?;
+        out.flush().map_err(|error| write_failed(error).into())
     }
 
-    /// Write the merged contents to `out`, reporting write errors with `ctx`.
+    /// Write the merged contents to `out`, mapping write errors with `write_failed`.
     fn write_all_to(
         mut self,
         settings: &GlobalSettings,
         out: &mut impl Write,
-        ctx: impl FnOnce() -> String,
+        write_failed: impl FnOnce(io::Error) -> SortError,
     ) -> UResult<()> {
         let write_result = loop {
             match self.write_next(out, settings) {
@@ -396,7 +405,9 @@ impl FileMerger<'_> {
         let reader_result = reader_join_handle.join().unwrap();
         // A write failure is what the user needs to hear about; the reader hitting an error
         // on the way down is secondary.
-        write_result.map_err_context(ctx).and(reader_result)
+        write_result
+            .map_err(|error| write_failed(error).into())
+            .and(reader_result)
     }
 
     fn write_next(

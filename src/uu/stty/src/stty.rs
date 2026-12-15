@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore clocal erange tcgetattr tcsetattr tcsanow tiocgwinsz tiocswinsz cfgetospeed cfsetospeed ushort vmin vtime cflag lflag ispeed ospeed
+// spell-checker:ignore clocal erange tcgetattr tcsetattr tcsanow tiocgwinsz tiocswinsz cfgetospeed cfsetospeed ushort vmin vtime cflag lflag ispeed ospeed openpty
 // spell-checker:ignore parenb parodd cmspar hupcl cstopb cread clocal crtscts CSIZE
 // spell-checker:ignore ignbrk brkint ignpar parmrk inpck istrip inlcr igncr icrnl ixoff ixon iuclc ixany imaxbel iutf
 // spell-checker:ignore opost olcuc ocrnl onlcr onocr onlret ofdel nldly crdly tabdly bsdly vtdly ffdly ofill
@@ -29,11 +29,11 @@ use nix::sys::termios::{
 use rustix::termios::{Winsize, tcgetwinsize, tcsetwinsize};
 use std::cmp::Ordering;
 use std::fs::File;
-use std::io::{self, Stdin, stdin, stdout};
+use std::io::{self, Stdin, Write as _, stdin, stdout};
 use std::num::IntErrorKind;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
-use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError};
+use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::format_usage;
 use uucore::parser::num_parser::ExtendedParser;
 use uucore::translate;
@@ -104,6 +104,16 @@ impl<T> Flag<T> {
     pub const fn sane(mut self) -> Self {
         self.sane = true;
         self
+    }
+
+    fn apply(&self, termios: &mut Termios, enabled: bool)
+    where
+        T: TermiosFlag,
+    {
+        if enabled && let Some(group) = self.group {
+            group.apply(termios, false);
+        }
+        self.flag.apply(termios, enabled);
     }
 }
 
@@ -266,17 +276,17 @@ fn stty(opts: &Options) -> UResult<()> {
                 }
                 "line" => {
                     let line = args_iter.next().ok_or_else(|| missing_arg(arg))?;
-                    let n = parse_u8_or_err(line).map_err(|e| USimpleError::new(1, e))?;
+                    let n = line.parse::<u8>().map_err(|e| create_parse_err(&e, line))?;
                     valid_args.push(ArgOptions::Special(SpecialSetting::Line(n)));
                 }
                 "min" => {
                     let min = args_iter.next().ok_or_else(|| missing_arg(arg))?;
-                    let n = parse_u8_or_err(min).map_err(|e| USimpleError::new(1, e))?;
+                    let n = min.parse::<u8>().map_err(|e| create_parse_err(&e, min))?;
                     valid_args.push(ArgOptions::Mapping((S::VMIN, n)));
                 }
                 "time" => {
                     let time = args_iter.next().ok_or_else(|| missing_arg(arg))?;
-                    let n = parse_u8_or_err(time).map_err(|e| USimpleError::new(1, e))?;
+                    let n = time.parse::<u8>().map_err(|e| create_parse_err(&e, time))?;
                     valid_args.push(ArgOptions::Mapping((S::VTIME, n)));
                 }
                 "rows" => {
@@ -421,15 +431,14 @@ fn invalid_speed(arg: &str, speed: &str) -> Box<dyn UError> {
 }
 
 /// GNU uses different error messages if values overflow or underflow a u8,
-/// this function returns the appropriate error message in the case of overflow or underflow, or u8 on success
-fn parse_u8_or_err(arg: &str) -> Result<u8, String> {
-    arg.parse::<u8>().map_err(|e| {
-        if *e.kind() == IntErrorKind::PosOverflow {
-            translate!("stty-error-invalid-integer-argument-value-too-large", "value" => format!("'{arg}'"))
-        } else {
-            translate!("stty-error-invalid-integer-argument", "value" => format!("'{arg}'"))
-        }
-    })
+/// this function returns the appropriate error message in the case of overflow or underflow
+fn create_parse_err(e: &std::num::ParseIntError, arg: &str) -> Box<dyn UError> {
+    let msg = if *e.kind() == IntErrorKind::PosOverflow {
+        translate!("stty-error-invalid-integer-argument-value-too-large", "value" => format!("'{arg}'"))
+    } else {
+        translate!("stty-error-invalid-integer-argument", "value" => format!("'{arg}'"))
+    };
+    USimpleError::new(1, msg)
 }
 
 /// Parse an integer with hex (0x/0X) and octal (0) prefix support, wrapping to u16.
@@ -477,15 +486,26 @@ fn check_flag_group<T>(flag: &Flag<T>, remove: bool) -> bool {
     remove && flag.group.is_some()
 }
 
-fn print_special_setting(setting: &PrintSetting, fd: impl AsFd) -> io::Result<()> {
+fn print_special_setting(setting: &PrintSetting, fd: impl AsFd) -> Result<(), SttyError> {
     match setting {
         PrintSetting::Size => {
-            let size = tcgetwinsize(fd)?;
-            println!("{} {}", size.ws_row, size.ws_col);
+            let size = tcgetwinsize(fd).map_err(io::Error::from)?;
+            writeln!(stdout(), "{} {}", size.ws_row, size.ws_col).map_err(SttyError::Write)?;
         }
     }
     Ok(())
 }
+
+#[derive(Debug, thiserror::Error)]
+enum SttyError {
+    /// Wrapper around `io::Error`
+    #[error("{}", strip_errno(.0))]
+    Io(#[from] io::Error),
+    #[error("{}: {}", translate!("common-write-error"), strip_errno(.0))]
+    Write(io::Error),
+}
+
+impl UError for SttyError {}
 
 /// Handles line wrapping for stty output to fit within terminal width
 struct WrappedPrinter {
@@ -517,29 +537,31 @@ impl WrappedPrinter {
         }
     }
 
-    fn print(&mut self, token: &str) {
+    fn print(&mut self, token: &str) -> Result<(), SttyError> {
         let token_len = self.prefix().chars().count() + token.chars().count();
         if self.current > 0 && self.current + token_len > self.width {
-            println!();
+            writeln!(stdout()).map_err(SttyError::Write)?;
             self.current = 0;
             self.first_in_line = true;
         }
 
-        print!("{}{token}", self.prefix());
+        write!(stdout(), "{}{token}", self.prefix()).map_err(SttyError::Write)?;
         self.current += token_len;
         self.first_in_line = false;
+        Ok(())
     }
 
     fn prefix(&self) -> &str {
         if self.first_in_line { "" } else { " " }
     }
 
-    fn flush(&mut self) {
+    fn flush(&mut self) -> Result<(), SttyError> {
         if self.current > 0 {
-            println!();
+            writeln!(stdout()).map_err(SttyError::Write)?;
             self.current = 0;
             self.first_in_line = false;
         }
+        Ok(())
     }
 }
 
@@ -548,23 +570,27 @@ fn print_terminal_size(
     opts: &Options,
     window_size: Option<&Winsize>,
     term_size: Option<&Winsize>,
-) {
+) -> Result<(), SttyError> {
     let speed = termios.output_speed();
     let mut printer = WrappedPrinter::new(window_size);
-    printer.print(&translate!("stty-output-speed", "speed" => speed));
+    printer.print(&translate!("stty-output-speed", "speed" => speed))?;
     if opts.all {
         let term_size = term_size.as_ref().expect("terminal size should be set");
         printer.print(
             &translate!("stty-output-rows-columns", "rows" => term_size.ws_row, "columns" => term_size.ws_col),
-        );
+        )?;
     }
 
-    #[cfg(any(target_os = "linux", target_os = "redox"))]
-    {
-        let line = termios.line_discipline;
-        printer.print(&translate!("stty-output-line", "line" => line));
-    }
-    printer.flush();
+    #[cfg(any(
+        target_os = "android",
+        target_os = "fuchsia",
+        target_os = "haiku",
+        target_os = "linux",
+        target_os = "redox"
+    ))]
+    printer.print(&translate!("stty-output-line", "line" => termios.line_discipline))?;
+    printer.flush()?;
+    Ok(())
 }
 
 fn cc_to_index(option: &str) -> Option<S> {
@@ -706,7 +732,7 @@ fn print_control_chars(
     termios: &Termios,
     opts: &Options,
     term_size: Option<&Winsize>,
-) -> nix::Result<()> {
+) -> UResult<()> {
     if !opts.all {
         // Print only control chars that differ from sane defaults
         let mut printer = WrappedPrinter::new(term_size);
@@ -718,10 +744,10 @@ fn print_control_chars(
                 printer.print(&format!(
                     "{text} = {};",
                     control_char_to_string(current_val)?
-                ));
+                ))?;
             }
         }
-        printer.flush();
+        printer.flush()?;
         return Ok(());
     }
 
@@ -730,36 +756,39 @@ fn print_control_chars(
         printer.print(&format!(
             "{text} = {};",
             control_char_to_string(termios.control_chars[*cc_index as usize])?
-        ));
+        ))?;
     }
     printer.print(&translate!("stty-output-min-time",
         "min" => termios.control_chars[S::VMIN as usize],
         "time" => termios.control_chars[S::VTIME as usize]
-    ));
-    printer.flush();
+    ))?;
+    printer.flush()?;
     Ok(())
 }
 
-fn print_in_save_format(termios: &Termios) {
-    print!(
+fn print_in_save_format(termios: &Termios) -> Result<(), SttyError> {
+    write!(
+        stdout(),
         "{:x}:{:x}:{:x}:{:x}",
         termios.input_flags.bits(),
         termios.output_flags.bits(),
         termios.control_flags.bits(),
         termios.local_flags.bits()
-    );
+    )
+    .map_err(SttyError::Write)?;
     for cc in termios.control_chars {
-        print!(":{cc:x}");
+        write!(stdout(), ":{cc:x}").map_err(SttyError::Write)?;
     }
-    println!();
+    writeln!(stdout()).map_err(SttyError::Write)?;
+    Ok(())
 }
 
-fn print_settings(termios: &Termios, opts: &Options) -> io::Result<()> {
+fn print_settings(termios: &Termios, opts: &Options) -> UResult<()> {
     if opts.save {
-        print_in_save_format(termios);
+        print_in_save_format(termios)?;
     } else {
         let term_size = if opts.all {
-            Some(tcgetwinsize(&opts.file)?)
+            Some(tcgetwinsize(&opts.file).map_err(io::Error::from)?)
         } else {
             tcgetwinsize(&opts.file).ok()
         };
@@ -773,18 +802,18 @@ fn print_settings(termios: &Termios, opts: &Options) -> io::Result<()> {
 
         // GNU linked against glibc 2.42 provides us baudrate 51 which panics nix::sys::termios::cfgetospeed
         // so we repeat syscall until we replace nix with rustix...
-        let rustix_termios = rustix::termios::tcgetattr(&opts.file)?;
+        let rustix_termios = rustix::termios::tcgetattr(&opts.file).map_err(io::Error::from)?;
         print_terminal_size(
             &rustix_termios,
             opts,
             window_size.as_ref(),
             term_size.as_ref(),
-        );
+        )?;
         print_control_chars(termios, opts, window_size.as_ref())?;
-        print_flags(termios, opts, CONTROL_FLAGS, window_size.as_ref());
-        print_flags(termios, opts, INPUT_FLAGS, window_size.as_ref());
-        print_flags(termios, opts, OUTPUT_FLAGS, window_size.as_ref());
-        print_flags(termios, opts, LOCAL_FLAGS, window_size.as_ref());
+        print_flags(termios, opts, CONTROL_FLAGS, window_size.as_ref())?;
+        print_flags(termios, opts, INPUT_FLAGS, window_size.as_ref())?;
+        print_flags(termios, opts, OUTPUT_FLAGS, window_size.as_ref())?;
+        print_flags(termios, opts, LOCAL_FLAGS, window_size.as_ref())?;
     }
     Ok(())
 }
@@ -794,7 +823,7 @@ fn print_flags<T: TermiosFlag>(
     opts: &Options,
     flags: &[Flag<T>],
     term_size: Option<&Winsize>,
-) {
+) -> Result<(), SttyError> {
     let mut printer = WrappedPrinter::new(term_size);
     for &Flag {
         name,
@@ -807,17 +836,17 @@ fn print_flags<T: TermiosFlag>(
         let val = flag.is_in(termios, group);
         if group.is_some() {
             if val && (!sane || opts.all) {
-                printer.print(name);
+                printer.print(name)?;
             }
         } else if opts.all || val != sane {
             if !val {
-                printer.print(&format!("-{name}"));
+                printer.print(&format!("-{name}"))?;
                 continue;
             }
-            printer.print(name);
+            printer.print(name)?;
         }
     }
-    printer.flush();
+    printer.flush()
 }
 
 /// Apply a single setting
@@ -825,16 +854,16 @@ fn apply_setting(termios: &mut Termios, setting: &AllFlags) -> nix::Result<()> {
     match setting {
         AllFlags::Baud(_, _) => apply_baud_rate_flag(termios, setting)?,
         AllFlags::ControlFlags((setting, disable)) => {
-            setting.flag.apply(termios, !disable);
+            setting.apply(termios, !disable);
         }
         AllFlags::InputFlags((setting, disable)) => {
-            setting.flag.apply(termios, !disable);
+            setting.apply(termios, !disable);
         }
         AllFlags::LocalFlags((setting, disable)) => {
-            setting.flag.apply(termios, !disable);
+            setting.apply(termios, !disable);
         }
         AllFlags::OutputFlags((setting, disable)) => {
-            setting.flag.apply(termios, !disable);
+            setting.apply(termios, !disable);
         }
     }
     Ok(())
@@ -881,7 +910,11 @@ fn apply_saved_state(termios: &mut Termios, state: &(CFlags, CCFlags)) {
 }
 
 fn apply_special_setting(
-    _termios: &mut Termios,
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "android")),
+        expect(unused_variables)
+    )]
+    termios: &mut Termios,
     setting: &SpecialSetting,
     fd: impl AsFd,
 ) -> io::Result<()> {
@@ -897,7 +930,7 @@ fn apply_special_setting(
             // nix only defines Termios's `line_discipline` field on these platforms
             #[cfg(any(target_os = "linux", target_os = "android"))]
             {
-                _termios.line_discipline = *n;
+                termios.line_discipline = *n;
             }
         }
     }
@@ -1119,6 +1152,29 @@ impl TermiosFlag for LocalFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(any(target_os = "aix", target_os = "redox", target_os = "fuchsia")))]
+    fn test_apply_character_size_preserves_other_control_flags() {
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let mut termios = tcgetattr(&pty.slave).unwrap();
+        let other_flags = ControlFlags::CLOCAL | ControlFlags::CREAD;
+        let sizes = [
+            ("cs5", ControlFlags::CS5),
+            ("cs6", ControlFlags::CS6),
+            ("cs7", ControlFlags::CS7),
+            ("cs8", ControlFlags::CS8),
+        ];
+
+        for (_, initial) in sizes {
+            for (name, expected) in sizes {
+                termios.control_flags = initial | other_flags;
+                let flag = CONTROL_FLAGS.iter().find(|flag| flag.name == name).unwrap();
+                apply_setting(&mut termios, &AllFlags::ControlFlags((flag, false))).unwrap();
+                assert_eq!(termios.control_flags, expected | other_flags);
+            }
+        }
+    }
 
     // Essential unit tests for complex internal parsing and logic functions.
 
@@ -1364,47 +1420,32 @@ mod tests {
         assert_eq!(get_sane_control_char(S::VDISCARD), 15); // ^O
     }
 
-    // Tests for parse_u8_or_err
+    // Tests for create_parse_err
     #[test]
-    fn test_parse_u8_or_err_valid() {
-        assert_eq!(parse_u8_or_err("0").unwrap(), 0);
-        assert_eq!(parse_u8_or_err("255").unwrap(), 255);
-        assert_eq!(parse_u8_or_err("128").unwrap(), 128);
-        assert_eq!(parse_u8_or_err("1").unwrap(), 1);
-    }
-
-    #[test]
-    fn test_parse_u8_or_err_overflow() {
-        // Test that overflow values return an error
+    fn test_create_parse_err_overflow() {
+        // Test error message for overflow
         // Note: In test environment, translate!() returns the key, not the translated string
         // spell-checker:ignore Valeur
-        let err = parse_u8_or_err("256").unwrap_err();
+        let err = create_parse_err(&"256".parse::<u8>().unwrap_err(), "256").to_string();
         assert!(
             err.contains("value-too-large")
                 || err.contains("Value too large")
                 || err.contains("Valeur trop grande"),
             "Expected overflow error, got: {err}"
         );
-
-        assert!(parse_u8_or_err("1000").is_err());
-        assert!(parse_u8_or_err("65536").is_err());
     }
 
     #[test]
-    fn test_parse_u8_or_err_invalid() {
-        // Test that invalid values return an error
+    fn test_create_parse_err_invalid() {
+        // Test error message for invalid values
         // Note: In test environment, translate!() returns the key, not the translated string
         // spell-checker:ignore entier invalide
-        let err = parse_u8_or_err("-1").unwrap_err();
+        let err = create_parse_err(&"-1".parse::<u8>().unwrap_err(), "-1").to_string();
         assert!(
             err.contains("invalid-integer-argument")
                 || err.contains("invalid integer argument")
                 || err.contains("argument entier invalide"),
             "Expected invalid argument error, got: {err}"
         );
-
-        assert!(parse_u8_or_err("abc").is_err());
-        assert!(parse_u8_or_err("").is_err());
-        assert!(parse_u8_or_err("12.5").is_err());
     }
 }

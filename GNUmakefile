@@ -65,7 +65,6 @@ TOYBOX_SRC  := $(TOYBOX_ROOT)/toybox-$(TOYBOX_VER)
 
 # Detect the target system
 # See https://doc.rust-lang.org/beta/rustc/platform-support.html
-# todo: support building wasm
 OS := $(or $(CARGO_BUILD_TARGET),$(shell rustc --print host-tuple))
 
 # hardlinks are better default since
@@ -79,11 +78,18 @@ SELINUX_PROGS := \
 
 $(info Detected OS = $(OS))
 
-ifeq (,$(findstring windows,$(OS)))
-	FEATURE_EXTRACT_UTILS := feat_os_unix
-else
+ifneq (,$(findstring windows,$(OS)))
 	FEATURE_EXTRACT_UTILS := windows
+else ifneq (,$(findstring openbsd,$(OS)))
+	FEATURE_EXTRACT_UTILS := feat_Tier1,feat_require_unix
+else ifneq (,$(findstring redox,$(OS)))
+	FEATURE_EXTRACT_UTILS := feat_os_unix_redox
+else ifneq (,$(findstring wasip,$(OS)))
+	FEATURE_EXTRACT_UTILS := feat_wasm
+else
+	FEATURE_EXTRACT_UTILS := feat_os_unix
 endif
+
 PROGS := $(shell cargo tree --depth 1 --features $(FEATURE_EXTRACT_UTILS) --format "{lib}" --prefix none | sed -n 's/^uu_//p')
 
 ifeq ($(SELINUX_ENABLED),1)
@@ -175,7 +181,8 @@ busybox-src:
 	fi ;
 
 # This is a busybox-specific config file their test suite wants to parse.
-$(BUILDDIR)/.config: $(BASEDIR)/.busybox-config
+# Order-only on the build: it creates $(BUILDDIR), which a parallel make may not have yet.
+$(BUILDDIR)/.config: $(BASEDIR)/.busybox-config | build-coreutils
 	$(INSTALL) -m 644 $< $@
 
 # Test under the busybox test suite
@@ -297,14 +304,11 @@ endif
 install: build install-manpages install-completions install-locales
 	$(INSTALL) -d $(INSTALLDIR_BIN)
 ifneq (,$(and $(findstring stdbuf,$(UTILS)),$(findstring feat_external_libstdbuf,$(CARGOFLAGS))))
-ifneq (,$(findstring cygwin,$(OS)))
-	$(INSTALL) -d $(DESTDIR)$(LIBSTDBUF_DIR)
-	$(INSTALL) -m 755 $(BUILDDIR)/deps/stdbuf.dll $(DESTDIR)$(LIBSTDBUF_DIR)/libstdbuf.dll
-else ifneq (,$(findstring windows,$(OS)))
+ifneq (,$(findstring windows,$(OS)))
 	@echo "NOTE: Windows stdbuf depends on Cygwin's libstdbuf.dll"
 else
 	$(INSTALL) -d $(DESTDIR)$(LIBSTDBUF_DIR)
-	$(INSTALL) -m 755 $(BUILDDIR)/deps/libstdbuf.* $(DESTDIR)$(LIBSTDBUF_DIR)/
+	$(INSTALL) -m 755 $(BUILDDIR)/libstdbuf.* $(DESTDIR)$(LIBSTDBUF_DIR)/
 endif
 endif
 ifeq (${MULTICALL}, y)

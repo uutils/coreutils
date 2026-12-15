@@ -21,13 +21,17 @@ mv-error-no-such-file = cannot stat {$path}: No such file or directory
 mv-error-cannot-stat-not-directory = cannot stat {$path}: Not a directory
 mv-error-same-file = {$source} and {$target} are the same file
 mv-error-self-target-subdirectory = cannot move {$source} to a subdirectory of itself, {$target}
-mv-error-directory-to-non-directory = cannot overwrite directory {$path} with non-directory
+mv-error-directory-to-non-directory = cannot overwrite directory {$path} with non-directory {$source}
 mv-error-non-directory-to-directory = cannot overwrite non-directory {$target} with directory {$source}
 mv-error-not-directory = target {$path}: Not a directory
 mv-error-target-not-directory = target directory {$path}: Not a directory
+mv-error-target = target {$path}
+mv-error-target-directory = target directory {$path}
 mv-error-failed-access-not-directory = failed to access {$path}: Not a directory
 mv-error-backup-with-no-clobber = cannot combine --backup with -n/--no-clobber or --update=none-fail
-mv-error-extra-operand = mv: extra operand {$operand}
+mv-error-backup-with-exchange = cannot combine --backup with --exchange, -n, or --update=none-fail
+mv-error-extra-operand = extra operand {$operand}
+mv-error-multiple-target-directories = multiple target directories specified
 mv-error-backup-might-destroy-source = backing up {$target} might destroy source;  {$source} not moved
 mv-error-will-not-overwrite-just-created = will not overwrite just-created {$target} with {$source}
 mv-error-not-replacing = not replacing {$target}
@@ -39,6 +43,7 @@ mv-error-no-symlink-support = your operating system does not support symlinks
 mv-error-permission-denied = Permission denied
 mv-error-inter-device-move-failed = inter-device move failed: {$from} to {$to}; unable to remove target: {$err}
 mv-error-setting-attribute = setting attribute {$name}: {$err}
+mv-error-setting-attributes = setting attributes for {$path}: {$err}
 mv-error-exchange-two-operands = --exchange requires exactly two operands
 mv-error-exchange-not-supported = --exchange is not supported on this platform
 
