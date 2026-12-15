@@ -284,6 +284,7 @@ fn test_symlink_overwrite_force_overrides_interactive() {
 #[case::no_target_directory(&["-T", "-T", "-f"])]
 #[case::relative(&["-r", "-r", "-f"])]
 #[case::verbose(&["-v", "-v", "-f"])]
+#[case::symbolic(&["-s", "-f"])]
 fn test_symlink_repeated_option(#[case] args: &[&str]) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.symlink_file("a", "link");
@@ -293,6 +294,22 @@ fn test_symlink_repeated_option(#[case] args: &[&str]) {
         .succeeds()
         .no_stderr();
     assert_eq!(at.resolve_link("link"), "b");
+}
+
+#[rstest]
+#[case::backup(&["-b", "-b"], "link~")]
+#[case::suffix(&["-b", "-S", "x", "-S", "y"], "linky")]
+fn test_symlink_repeated_backup_option(#[case] args: &[&str], #[case] backup: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("a", "link");
+    ucmd.arg("-s")
+        .args(args)
+        .args(&["b", "link"])
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.resolve_link("link"), "b");
+    assert_eq!(at.resolve_link(backup), "a");
+    assert!(!at.is_symlink("linkx"));
 }
 
 #[rstest]
