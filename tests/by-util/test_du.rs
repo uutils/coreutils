@@ -156,6 +156,13 @@ fn test_du_invalid_size() {
             .arg("/tmp")
             .fails_with_code(1)
             .stderr_only(format!("du: --{s} argument '1Y' too large\n"));
+        for size in ["1p", "1e", "1z", "1y", "1r", "1q", "1eB", "1piB"] {
+            ts.ucmd()
+                .arg(format!("--{s}={size}"))
+                .arg("/tmp")
+                .fails_with_code(1)
+                .stderr_only(format!("du: invalid suffix in --{s} argument '{size}'\n"));
+        }
     }
 }
 
