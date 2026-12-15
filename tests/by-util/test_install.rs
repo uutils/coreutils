@@ -2387,6 +2387,25 @@ fn test_install_no_target_directory_failing_combine_with_target_directory() {
         );
 }
 
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+#[case::long(&["--target-directory=d1", "-t", "d2"])]
+#[case::missing_first(&["-t", "missing", "-t", "d2"])]
+#[case::no_target_directory(&["-T", "-t", "d1", "-t", "d2"])]
+fn test_install_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("f")
+        .fails_with_code(1)
+        .stderr_only("install: multiple target directories specified\n");
+    assert!(!at.file_exists("d1/f"));
+    assert!(!at.file_exists("d2/f"));
+}
+
 #[test]
 fn test_install_no_target_directory_failing_usage_with_target_directory() {
     let scene = TestScenario::new(util_name!());
