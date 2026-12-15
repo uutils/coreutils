@@ -9,8 +9,6 @@
 //!
 //! Format sizes like gnulibs [`human_readable()`] would
 
-use unit_prefix::NumberPrefix;
-
 #[derive(Copy, Clone, PartialEq)]
 pub enum SizeFormat {
     Bytes,
@@ -25,22 +23,30 @@ pub enum SizeFormat {
 ///    that is commonly used to denote Kibi, Mebi, etc.
 /// 4. Kibi and Kilo are denoted differently ("k" and "K", respectively)
 /// 5. The decimal separator follows `LC_NUMERIC` ("1.3M" in C, "1,3M" in `fr_FR`)
-fn format_prefixed(prefixed: &NumberPrefix<f64>) -> String {
-    match prefixed {
-        NumberPrefix::Standalone(bytes) => bytes.to_string(),
-        NumberPrefix::Prefixed(prefix, bytes) => {
-            // Remove the "i" from "Ki", "Mi", etc. if present
-            let prefix_str = prefix.symbol().trim_end_matches('i');
+fn format_prefixed(size: u64, base: u64, prefixes: &[&str; 6]) -> String {
+    if size < base {
+        return size.to_string();
+    }
+    let mut unit = base;
+    let mut index = 0;
+    while size / unit >= base {
+        unit *= base;
+        index += 1;
+    }
 
-            // Check whether we get more than 10 if we round up to the first decimal
-            // because we want do display 9.81 as "9.9", not as "10".
-            if (10.0 * bytes).ceil() >= 100.0 {
-                format!("{:.0}{prefix_str}", bytes.ceil())
-            } else {
-                let number = format!("{:.1}", (10.0 * bytes).ceil() / 10.0);
-                format!("{}{prefix_str}", localize_decimal(number))
-            }
+    // Check whether we get more than 10 if we round up to the first decimal
+    // because we want do display 9.81 as "9.9", not as "10".
+    let tenths = (u128::from(size) * 10).div_ceil(u128::from(unit));
+    if tenths >= 100 {
+        let whole = size.div_ceil(unit);
+        if whole >= base {
+            let number = localize_decimal("1.0".to_string());
+            return format!("{number}{}", prefixes[index + 1]);
         }
+        format!("{whole}{}", prefixes[index])
+    } else {
+        let number = format!("{}.{}", tenths / 10, tenths % 10);
+        format!("{}{}", localize_decimal(number), prefixes[index])
     }
 }
 
@@ -62,8 +68,8 @@ fn localize_decimal(s: String) -> String {
 
 pub fn human_readable(size: u64, sfmt: SizeFormat) -> String {
     match sfmt {
-        SizeFormat::Binary => format_prefixed(&NumberPrefix::binary(size as f64)),
-        SizeFormat::Decimal => format_prefixed(&NumberPrefix::decimal(size as f64)),
+        SizeFormat::Binary => format_prefixed(size, 1024, &["K", "M", "G", "T", "P", "E"]),
+        SizeFormat::Decimal => format_prefixed(size, 1000, &["k", "M", "G", "T", "P", "E"]),
         SizeFormat::Bytes => size.to_string(),
     }
 }
@@ -75,6 +81,15 @@ fn test_human_readable() {
         (133_456_345, SizeFormat::Binary, "128M"),
         (12 * 1024 * 1024, SizeFormat::Binary, "12M"),
         (8500, SizeFormat::Binary, "8.4K"),
+        (1023 * 1024, SizeFormat::Binary, "1023K"),
+        (1023 * 1024 + 1, SizeFormat::Binary, "1.0M"),
+        (1024 * 1024 - 1, SizeFormat::Binary, "1.0M"),
+        (1024 * 1024 * 1024 - 1, SizeFormat::Binary, "1.0G"),
+        (999_000, SizeFormat::Decimal, "999k"),
+        (999_001, SizeFormat::Decimal, "1.0M"),
+        ((1 << 53) + 1, SizeFormat::Binary, "8.1P"),
+        (u64::MAX, SizeFormat::Binary, "16E"),
+        (u64::MAX, SizeFormat::Decimal, "19E"),
     ];
 
     // The separator comes from the locale the test process runs under.

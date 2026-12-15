@@ -3991,6 +3991,34 @@ fn test_ls_indicator_style() {
 
 #[cfg(not(any(target_vendor = "apple", windows, target_os = "openbsd")))] // Truncate not available on mac or win
 #[test]
+fn test_ls_human_carries_into_next_unit() {
+    let scene = TestScenario::new(util_name!());
+    for (size, flag, expected) in [
+        ("1047552", "-h", " 1023K "),
+        ("1047553", "-h", " 1.0M "),
+        ("1073741823", "-h", " 1.0G "),
+        ("999000", "--si", " 999k "),
+        ("999001", "--si", " 1.0M "),
+    ] {
+        let file = format!("test-human-carry-{size}");
+        scene
+            .cmd("truncate")
+            .arg("-s")
+            .arg(size)
+            .arg(&file)
+            .succeeds();
+        scene
+            .ucmd()
+            .arg("-l")
+            .arg(flag)
+            .arg(&file)
+            .succeeds()
+            .stdout_contains(expected);
+    }
+}
+
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "openbsd")))] // Truncate not available on mac or win
+#[test]
 fn test_ls_human_si() {
     let scene = TestScenario::new(util_name!());
     let file1 = "test_human-1";
