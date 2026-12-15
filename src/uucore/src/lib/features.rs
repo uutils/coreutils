@@ -111,7 +111,7 @@ pub mod selinux;
 pub mod signals;
 #[cfg(all(feature = "smack", target_os = "linux"))]
 pub mod smack;
-#[cfg(has_signals)]
+pub mod startup;
 pub mod stdio;
 #[cfg(all(feature = "systemd_logind", target_os = "linux"))]
 pub mod systemd_logind;

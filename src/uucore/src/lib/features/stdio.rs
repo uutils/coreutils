@@ -17,23 +17,8 @@ static STDIN_WAS_CLOSED: AtomicBool = AtomicBool::new(false);
 static STDERR_WAS_CLOSED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
-static STARTUP_STATE_WAS_CAPTURED: AtomicBool = AtomicBool::new(false);
-
-/// Captures stdio and SIGPIPE state at process initialization, before `main()` runs.
-///
-/// # Safety
-/// Called from `.init_array` before `main()`. Only reads stdio/SIGPIPE state and reopens closed stdio.
-#[cfg(unix)]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn capture_startup_state() {
-    use nix::libc;
-
-    // No spinlock because we're single-threaded at this point
-    if STARTUP_STATE_WAS_CAPTURED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-
-    // Capture stdio state
+pub(super) fn capture_stdio_state() {
+    // SAFETY: F_GETFD takes no additional argument and accepts any descriptor number.
     let is_closed = |i: libc::c_int| unsafe { libc::fcntl(i, libc::F_GETFD) == -1 };
     let stdin_was_closed = is_closed(libc::STDIN_FILENO);
     STDIN_WAS_CLOSED.store(stdin_was_closed, Ordering::Relaxed);
@@ -54,31 +39,6 @@ pub unsafe extern "C" fn capture_startup_state() {
         // SAFETY: no preconditions.
         unsafe { libc::abort() }
     }
-
-    super::signals::capture_sigpipe_state();
-}
-
-/// Initializes startup state capture. Call once at crate root level.
-#[macro_export]
-#[cfg(unix)]
-macro_rules! init_startup_state_capture {
-    () => {
-        #[cfg(not(target_vendor = "apple"))]
-        #[used]
-        #[unsafe(link_section = ".init_array")]
-        static CAPTURE_STARTUP_STATE: unsafe extern "C" fn() = $crate::stdio::capture_startup_state;
-
-        #[cfg(target_vendor = "apple")]
-        #[used]
-        #[unsafe(link_section = "__DATA,__mod_init_func")]
-        static CAPTURE_STARTUP_STATE: unsafe extern "C" fn() = $crate::stdio::capture_startup_state;
-    };
-}
-
-#[macro_export]
-#[cfg(not(unix))]
-macro_rules! init_startup_state_capture {
-    () => {};
 }
 
 #[cfg(unix)]
@@ -101,7 +61,7 @@ pub const fn stderr_was_closed() -> bool {
     false
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "pipes"))]
 pub fn ensure_stdout_not_broken() -> std::io::Result<bool> {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
     use nix::sys::stat::{SFlag, fstat};

@@ -117,6 +117,11 @@ pub use crate::features::process;
 pub use crate::features::safe_copy;
 #[cfg(all(feature = "safe-traversal", unix, not(target_os = "redox")))]
 pub use crate::features::safe_traversal;
+#[cfg(has_signals)]
+pub use crate::features::signals;
+#[doc(hidden)]
+pub use crate::features::startup;
+pub use crate::features::stdio;
 #[cfg(all(
     feature = "utmpx",
     any(
@@ -128,8 +133,6 @@ pub use crate::features::safe_traversal;
     )
 ))]
 pub use crate::features::utmpx;
-#[cfg(has_signals)]
-pub use crate::features::{signals, stdio};
 // ** windows-only
 #[cfg(all(windows, feature = "wide"))]
 pub use crate::features::wide;
