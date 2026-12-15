@@ -969,6 +969,7 @@ fn test_cp_arg_update_long_after_short(#[case] args: &[&str]) {
 
 #[rstest]
 #[case::update(&["-u", "src", "dest"], "dest", 0)]
+#[case::update_backup(&["-bu", "src", "dest"], "dest", 0)]
 #[case::update_older(&["--update=older", "src", "dest"], "dest", 0)]
 #[case::update_into_dir(&["-u", "src", "dir/"], "dir/src", 0)]
 #[case::interactive_no(&["-i", "src", "dest"], "dest", 1)]

@@ -2330,6 +2330,9 @@ fn handle_existing_dest(
             && let Ok(dest_metadata) = fs::symlink_metadata(dest)
             && source_metadata.modified()? <= dest_metadata.modified()?
         {
+            if options.debug {
+                println!("{}", translate!("cp-debug-skipped", "path" => dest.quote()));
+            }
             return Err(CpError::Skipped(false));
         }
         // Ask before the backup, so that answering no leaves no backup behind.
