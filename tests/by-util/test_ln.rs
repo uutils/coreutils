@@ -275,6 +275,42 @@ fn test_symlink_overwrite_force_overrides_interactive() {
     assert_eq!(at.resolve_link(link), file_b);
 }
 
+#[rstest]
+#[case::force(&["-f", "-f"])]
+#[case::interactive(&["-i", "-i", "-f"])]
+#[case::no_dereference(&["-n", "-n", "-f"])]
+#[case::logical(&["-L", "-L", "-f"])]
+#[case::physical(&["-P", "-P", "-f"])]
+#[case::no_target_directory(&["-T", "-T", "-f"])]
+#[case::relative(&["-r", "-r", "-f"])]
+#[case::verbose(&["-v", "-v", "-f"])]
+fn test_symlink_repeated_option(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("a", "link");
+    ucmd.arg("-s")
+        .args(args)
+        .args(&["b", "link"])
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.resolve_link("link"), "b");
+}
+
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+fn test_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("a")
+        .fails_with_code(1)
+        .stderr_only("ln: multiple target directories specified\n");
+    assert!(!at.file_exists("d1/a"));
+    assert!(!at.file_exists("d2/a"));
+}
+
 #[test]
 fn test_symlink_interactive() {
     let scene = TestScenario::new(util_name!());
