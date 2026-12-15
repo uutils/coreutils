@@ -5,45 +5,16 @@
 
 // spell-checker:ignore tvos watchos visionos
 
-use cfg_aliases::cfg_aliases;
 use std::env;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+#[path = "../../cfg_aliases.rs"]
+mod cfg_aliases;
+
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
-    cfg_aliases! {
-        // Directory open flags that grant search but not read access.
-        // tests/by-util/test_install.rs repeats the union of these targets.
-        has_o_path: { any(target_os = "linux", target_os = "android") },
-        has_o_search: { any(
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "illumos",
-            target_os = "solaris",
-            target_vendor = "apple"
-        ) },
-        // Targets that build the signals module.
-        has_signals: { all(
-            feature = "signals",
-            any(
-                windows,
-                target_vendor = "apple",
-                target_os = "aix",
-                target_os = "android",
-                target_os = "cygwin",
-                target_os = "freebsd",
-                target_os = "haiku",
-                target_os = "hurd",
-                target_os = "illumos",
-                target_os = "linux",
-                target_os = "netbsd",
-                target_os = "openbsd",
-                target_os = "redox",
-                target_os = "solaris"
-            )
-        ) },
-    }
+    cfg_aliases::register();
 
     let out_dir = env::var("OUT_DIR")?;
 
