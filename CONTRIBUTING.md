@@ -186,6 +186,8 @@ UTF-8! Whenever we are dealing with paths, we should therefore stick with
 `OsStr` and `Path`. Make sure that you only convert to `str`/`String` if you
 know that something is always valid UTF-8. If you need more operations on
 `OsStr`, you can use the [`bstr`](https://docs.rs/bstr/latest/bstr/) crate.
+For environment variables, prefer `OsStr`-based APIs such as `env::var_os` to
+preserve non-UTF-8 values.
 
 ### Doc-comments
 
