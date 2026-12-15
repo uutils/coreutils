@@ -477,6 +477,8 @@ fn test_gap_size_above_isize_max() {
         new_ucmd!()
             .args(&args)
             .pipe_in("bar\n")
+            // ptx exits on the bad value before it reads any input.
+            .ignore_stdin_write_error()
             .fails_with_code(1)
             .no_stdout()
             .stderr_contains(format!("invalid value '{}'", args[1]))
@@ -495,6 +497,8 @@ fn test_width_above_isize_max() {
         new_ucmd!()
             .args(&args)
             .pipe_in("bar\n")
+            // ptx exits on the bad value before it reads any input.
+            .ignore_stdin_write_error()
             .fails_with_code(1)
             .no_stdout()
             .stderr_contains(format!("invalid value '{}'", args[1]))
