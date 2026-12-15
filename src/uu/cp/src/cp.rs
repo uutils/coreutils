@@ -2277,6 +2277,14 @@ fn handle_existing_dest(
     source_in_command_line: bool,
     copied_files: &HashMap<FileInformation, PathBuf>,
 ) -> CopyResult<Option<PathBuf>> {
+    // -n and --update=none never replace `dest`, so it may also be `source`.
+    if options.update == UpdateMode::None || options.overwrite == OverwriteMode::NoClobber {
+        if options.debug {
+            println!("{}", translate!("cp-debug-skipped", "path" => dest.quote()));
+        }
+        return Err(CpError::Skipped(false));
+    }
+
     // Disallow copying a file to itself, unless `--force` and
     // `--backup` are both specified.
     if is_forbidden_to_copy_to_same_file(source, dest, options, source_in_command_line) {
@@ -2284,13 +2292,6 @@ fn handle_existing_dest(
                        "source" => source.quote(),
                        "dest" => dest.quote())
         .into());
-    }
-
-    if options.update == UpdateMode::None {
-        if options.debug {
-            println!("skipped {}", dest.quote());
-        }
-        return Err(CpError::Skipped(false));
     }
 
     if options.update != UpdateMode::IfOlder {
