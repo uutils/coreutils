@@ -1995,3 +1995,68 @@ fn test_skip_near_max_offset_reports_overflow() {
         .no_stdout()
         .stderr_is("od: offset overflow\n");
 }
+
+#[test]
+fn test_traditional_label_out_of_range() {
+    // See test_traditional_offset_overflow_diagnosed for why WASM differs.
+    let wasm = std::env::var("UUTESTS_WASM_RUNNER").is_ok();
+    let erange = erange_message();
+    for label in ["0xffffffffffffffff", "0x8000000000000000"] {
+        let cmd = new_ucmd!()
+            .args(&["--traditional", "-", "0", label])
+            .pipe_in("0123456789ABCDEF0123")
+            .fails_with_code(1);
+        if wasm {
+            cmd.stderr_contains(format!("od: {label}:"));
+        } else {
+            cmd.stderr_only(format!("od: {label}: {erange}\n"));
+        }
+    }
+}
+
+#[test]
+fn test_out_of_range_operand_is_a_file_name_without_plus() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("0x8000000000000000", "wxyz");
+    ucmd.arg("0x8000000000000000").succeeds().stdout_only(
+        "0000000 074167 075171
+0000004
+",
+    );
+}
+
+#[test]
+fn test_traditional_out_of_range_operand_is_not_a_file_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("0x8000000000000000", "wxyz");
+    ucmd.args(&["--traditional", "0x8000000000000000"])
+        .pipe_in("0123")
+        .fails_with_code(1)
+        .stderr_contains("od: 0x8000000000000000: ")
+        .no_stdout();
+}
+
+#[test]
+fn test_traditional_label_too_large() {
+    new_ucmd!()
+        .args(&["--traditional", "-", "0", "0x7ffffffffffffff8"])
+        .pipe_in("0123456789ABCDEF0123")
+        .stderr_to_stdout()
+        .fails_with_code(1)
+        .stdout_is(
+            "0000000 (777777777777777777770) 030460 031462 032464 033466 034470 041101 042103 043105\n0000020 od: pseudo address too large for input\n",
+        );
+
+    // the label may reach i64::MAX
+    new_ucmd!()
+        .args(&["--traditional", "-", "0", "0x7fffffffffffffeb"])
+        .pipe_in("0123456789ABCDEF0123")
+        .succeeds()
+        .stdout_only(unindent(
+            r"
+            0000000 (777777777777777777753) 030460 031462 032464 033466 034470 041101 042103 043105
+            0000020 (777777777777777777773) 030460 031462
+            0000024 (777777777777777777777)
+            ",
+        ));
+}

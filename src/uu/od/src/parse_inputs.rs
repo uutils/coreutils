@@ -89,13 +89,12 @@ pub fn parse_inputs(matches: &dyn CommandLineOpts) -> Result<CommandLineInputs, 
                     }
                 }
                 Err(e) => {
-                    // If it's an overflow error, propagate it
-                    // Otherwise, treat it as a filename
-                    let err = std::io::Error::from_raw_os_error(libc::ERANGE);
-                    let msg = err.to_string();
-                    let expected_msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
-
-                    if e == expected_msg {
+                    // If it's an overflow error of an offset, propagate it.
+                    // Otherwise, treat it as a filename: a single operand is
+                    // only an offset if it starts with '+'.
+                    let is_offset = input_strings.len() == 2
+                        || input_strings[0].as_encoded_bytes().starts_with(b"+");
+                    if is_offset && e == out_of_range_message() {
                         return Err(format!(
                             "{}: {e}",
                             input_strings[input_strings.len() - 1]
@@ -125,18 +124,26 @@ pub fn parse_inputs_traditional(input_strings: &[&OsStr]) -> Result<CommandLineI
         0 => Ok(CommandLineInputs::FileNames(vec!["-".into()])),
         1 => {
             let offset0 = parse_offset_operand(input_strings[0]);
-            Ok(match offset0 {
-                Ok(n) => CommandLineInputs::FileAndOffset(("-".into(), n, None)),
-                _ => CommandLineInputs::FileNames(
+            match offset0 {
+                Ok(n) => Ok(CommandLineInputs::FileAndOffset(("-".into(), n, None))),
+                Err(e) if e == out_of_range_message() => Err(format!(
+                    "{}: {e}",
+                    input_strings[0].maybe_quote().external(true)
+                )),
+                Err(_) => Ok(CommandLineInputs::FileNames(
                     input_strings.iter().map(|&s| s.to_os_string()).collect(),
-                ),
-            })
+                )),
+            }
         }
         2 => {
             let offset0 = parse_offset_operand(input_strings[0]);
             let offset1 = parse_offset_operand(input_strings[1]);
             match (offset0, offset1) {
                 (Ok(n), Ok(m)) => Ok(CommandLineInputs::FileAndOffset(("-".into(), n, Some(m)))),
+                (Err(e), Ok(_)) if e == out_of_range_message() => Err(format!(
+                    "{}: {e}",
+                    input_strings[0].maybe_quote().external(true)
+                )),
                 (_, Ok(m)) => Ok(CommandLineInputs::FileAndOffset((
                     input_strings[0].to_os_string(),
                     m,
@@ -171,6 +178,14 @@ pub fn parse_inputs_traditional(input_strings: &[&OsStr]) -> Result<CommandLineI
             translate!("od-error-too-many-inputs", "input" => input_strings[3].maybe_quote().external(true)),
         ),
     }
+}
+
+/// The error `parse_offset_operand` returns for a value that is out of range.
+fn out_of_range_message() -> String {
+    let err = std::io::Error::from_raw_os_error(libc::ERANGE);
+    let msg = err.to_string();
+    // Strip "(os error N)" if present to match Perl's $!
+    msg.split(" (os error").next().unwrap_or(&msg).to_string()
 }
 
 /// parses format used by offset and label on the command line
@@ -225,15 +240,15 @@ pub fn parse_offset_operand(input: &OsStr) -> Result<u64, String> {
 
     match u64::from_str_radix(&s[start..len], radix) {
         Ok(i) => {
-            // Check for overflow during multiplication
-            if let Some(result) = i.checked_mul(multiply) {
+            // Check for overflow during multiplication. Like GNU od, also reject
+            // values that do not fit in a signed 64-bit offset.
+            if let Some(result) = i
+                .checked_mul(multiply)
+                .filter(|&r| i64::try_from(r).is_ok())
+            {
                 Ok(result)
             } else {
-                let err = std::io::Error::from_raw_os_error(libc::ERANGE);
-                let msg = err.to_string();
-                // Strip "(os error N)" if present to match Perl's $!
-                let msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
-                Err(msg)
+                Err(out_of_range_message())
             }
         }
         Err(e) => {
@@ -241,12 +256,7 @@ pub fn parse_offset_operand(input: &OsStr) -> Result<u64, String> {
             // from_str_radix returns IntErrorKind::PosOverflow for overflow
             use std::num::IntErrorKind;
             match e.kind() {
-                IntErrorKind::PosOverflow => {
-                    let err = std::io::Error::from_raw_os_error(libc::ERANGE);
-                    let msg = err.to_string();
-                    let msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
-                    Err(msg)
-                }
+                IntErrorKind::PosOverflow => Err(out_of_range_message()),
                 _ => Err(translate!("od-error-parse-failed")),
             }
         }
@@ -348,6 +358,29 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_inputs_out_of_range() {
+        let parse =
+            |args: &[&str]| parse_inputs(&uu_app().get_matches_from([&["od"], args].concat()));
+        let big = "0x8000000000000000";
+
+        // a single operand without '+' is a file name
+        assert_eq!(
+            CommandLineInputs::FileNames(vec![big.into()]),
+            parse(&[big]).unwrap()
+        );
+        parse(&["+0x8000000000000000"]).unwrap_err();
+        parse(&["file1", big]).unwrap_err();
+
+        // with --traditional, a number that is out of range is always an error
+        parse(&["--traditional", big]).unwrap_err();
+        parse(&["--traditional", big, "10"]).unwrap_err();
+        parse(&["--traditional", "10", big]).unwrap_err();
+        parse(&["--traditional", "file1", big]).unwrap_err();
+        parse(&["--traditional", "file1", big, "10"]).unwrap_err();
+        parse(&["--traditional", "file1", "10", big]).unwrap_err();
+    }
+
+    #[test]
     fn test_parse_inputs_traditional() {
         // it should not return FileAndOffset to signal no offset was entered on the command line.
         assert_eq!(
@@ -445,5 +478,11 @@ mod tests {
         assert_eq!(5120, parse_offset_operand_str("10.b").unwrap()); // b suffix = *512
         assert_eq!(5120, parse_offset_operand_str("+10.b").unwrap()); // b suffix = *512
         assert_eq!(267, parse_offset_operand_str("0x10b").unwrap()); // hex
+        assert_eq!(
+            i64::MAX as u64,
+            parse_offset_operand_str("0x7fffffffffffffff").unwrap()
+        );
+        parse_offset_operand_str("0x8000000000000000").unwrap_err();
+        parse_offset_operand_str("77777777777777777777b").unwrap_err();
     }
 }
