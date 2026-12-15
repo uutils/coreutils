@@ -341,7 +341,8 @@ pub fn uu_app() -> Command {
                 .help(translate!("install-help-context"))
                 .value_name("CONTEXT")
                 .value_parser(clap::value_parser!(String))
-                .num_args(0..=1),
+                .num_args(0..=1)
+                .require_equals(true),
         )
         .arg(
             Arg::new(ARG_FILES)
@@ -1615,6 +1616,28 @@ fn create_dir_with<G>(
 mod tests {
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     use super::derive_context_from_parent;
+    use super::{ARG_FILES, OPT_CONTEXT, uu_app};
+
+    #[test]
+    fn test_context_optional_value_does_not_consume_operand() {
+        let matches = uu_app()
+            .try_get_matches_from(["install", "--context", "a.txt", "newfile"])
+            .unwrap();
+        assert_eq!(matches.get_one::<String>(OPT_CONTEXT), None);
+        let files: Vec<_> = matches
+            .get_many::<std::ffi::OsString>(ARG_FILES)
+            .unwrap()
+            .collect();
+        assert_eq!(files, ["a.txt", "newfile"]);
+
+        let matches = uu_app()
+            .try_get_matches_from(["install", "--context=ctx", "a.txt", "newfile"])
+            .unwrap();
+        assert_eq!(
+            matches.get_one::<String>(OPT_CONTEXT).map(String::as_str),
+            Some("ctx")
+        );
+    }
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     #[test]
