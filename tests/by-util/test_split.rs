@@ -305,10 +305,53 @@ fn test_split_additional_suffix_hyphen_value() {
     assert_eq!(glob.collate(), at.read_bytes(name));
 }
 
+#[rstest]
+#[case::elide_empty_files("-e")]
+#[case::unbuffered("-u")]
+#[case::verbose("--verbose")]
+fn test_split_repeated_flag(#[case] flag: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n2\n");
+    ucmd.args(&[flag, flag, "in"]).succeeds();
+    assert_eq!(at.read("xaa"), "1\n2\n");
+}
+
+#[rstest]
+#[case::suffix_length(&["-a", "3", "-a", "1"], "xa")]
+#[case::additional_suffix(&["--additional-suffix=.a", "--additional-suffix=.b"], "xaa.b")]
+fn test_split_repeated_option_keeps_last(#[case] args: &[&str], #[case] file: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n");
+    ucmd.args(args).arg("in").succeeds();
+    assert_eq!(at.read(file), "1\n");
+}
+
+#[rstest]
+#[case::bytes(&["-b", "2", "-b", "3"])]
+#[case::line_bytes(&["-C", "2", "-C", "3"])]
+#[case::lines(&["-l", "2", "-l", "3"])]
+#[case::number(&["-n", "2", "-n", "3"])]
+fn test_split_repeated_strategy_fails(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n");
+    ucmd.args(args).arg("in").fails_with_code(1);
+}
+
 // note: the test_filter* tests below are unix-only
 // windows support has been waived for now because of the difficulty of getting
 // the `cmd` call right
 // see https://github.com/rust-lang/rust/issues/29494
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+#[cfg(unix)]
+fn test_filter_repeated_keeps_last() {
+    new_ucmd!()
+        .args(&["--filter=echo first", "--filter=cat"])
+        .pipe_in("1\n")
+        .succeeds()
+        .stdout_is("1\n");
+}
 
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
@@ -440,12 +483,22 @@ fn test_split_lines_number() {
         .ucmd()
         .args(&["--lines", "0", "file"])
         .fails_with_code(1)
-        .stderr_only("split: invalid number of lines: 0\n");
+        .stderr_only("split: invalid number of lines: '0'\n");
     scene
         .ucmd()
         .args(&["-0", "file"])
         .fails_with_code(1)
-        .stderr_only("split: invalid number of lines: 0\n");
+        .stderr_only("split: invalid number of lines: '0'\n");
+    scene
+        .ucmd()
+        .args(&["--lines", "00", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '00'\n");
+    scene
+        .ucmd()
+        .args(&["-00", "file"])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '0'\n");
     scene
         .ucmd()
         .args(&["--lines", "2fb", "file"])
@@ -2069,37 +2122,29 @@ fn test_short_write_on_last_chunk_is_reported() {
     }
 }
 
+/// A zero SIZE or NUMBER is rejected with the value quoted, in both option forms.
 #[test]
 fn test_split_invalid_input() {
-    // Test if stdout/stderr for '--lines' option is correct
     let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-    at.touch("file");
+    scene.fixtures.touch("file");
 
-    scene
-        .ucmd()
-        .args(&["--lines", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of lines: 0");
-    scene
-        .ucmd()
-        .args(&["-C", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of bytes: 0");
-    scene
-        .ucmd()
-        .args(&["-b", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of bytes: 0");
-    scene
-        .ucmd()
-        .args(&["-n", "0", "file"])
-        .fails()
-        .no_stdout()
-        .stderr_contains("split: invalid number of chunks: '0'");
+    for (option, message) in [
+        ("-l", "invalid number of lines"),
+        ("--lines", "invalid number of lines"),
+        ("-b", "invalid number of bytes"),
+        ("--bytes", "invalid number of bytes"),
+        ("-C", "invalid number of bytes"),
+        ("--line-bytes", "invalid number of bytes"),
+        ("-n", "invalid number of chunks"),
+        ("--number", "invalid number of chunks"),
+    ] {
+        scene
+            .ucmd()
+            .args(&[option, "0", "file"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!("split: {message}: '0'\n"));
+    }
 }
 
 /// Test if there are invalid (non UTF-8) in the arguments - unix

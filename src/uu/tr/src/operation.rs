@@ -19,7 +19,7 @@ use std::{
     char,
     error::Error,
     fmt::{Debug, Display},
-    io::{BufRead, Write},
+    io::Write,
     ops::Range,
 };
 use uucore::error::{FromIo, UError, UResult};
@@ -990,38 +990,23 @@ impl SymbolTranslator for SqueezeOperation {
     }
 }
 
-pub fn translate_input<T, R, W>(input: &mut R, output: &mut W, mut translator: T) -> UResult<()>
-where
-    T: SymbolTranslator,
-    R: BufRead,
-    W: Write,
-{
-    const BUFFER_SIZE: usize = 32768; // Large buffer for better throughput
-    let mut buf = [0; BUFFER_SIZE];
-    let mut output_buf = Vec::with_capacity(BUFFER_SIZE);
-
-    loop {
-        let length = match input.read(&mut buf[..]) {
-            Ok(0) => break, // EOF reached
-            Ok(len) => len,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.map_err_context(|| translate!("tr-error-read-error"))),
-        };
-
-        // Process the buffer and collect translated chars to output
+pub fn translate_input<T: SymbolTranslator, W: Write>(
+    output: &mut W,
+    mut translator: T,
+) -> UResult<()> {
+    let mut output_buf = Vec::with_capacity(crate::BUFFER_SIZE);
+    crate::for_each_stdin_chunk(|chunk| {
         output_buf.clear();
-        for &byte in &buf[..length] {
+        for &byte in chunk {
             if let Some(translated) = translator.translate(byte) {
                 output_buf.push(translated);
             }
         }
-
         if !output_buf.is_empty() {
             crate::simd::write_output(output, &output_buf)?;
         }
-    }
-
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Platform-specific flush operation

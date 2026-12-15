@@ -44,7 +44,7 @@ use std::str::Utf8Error;
 use std::sync::OnceLock;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, strip_errno};
+use uucore::error::strip_errno;
 use uucore::error::{UError, UResult, USimpleError, UUsageError};
 use uucore::extendedbigdecimal::ExtendedBigDecimal;
 #[cfg(feature = "i18n-collator")]
@@ -151,6 +151,12 @@ pub enum SortError {
     #[error("{}", translate_text!("sort-cannot-read", "path" => format!("{}", .path.maybe_quote()), "error" => strip_errno(.error)))]
     ReadFailed {
         path: PathBuf,
+        error: std::io::Error,
+    },
+
+    #[error("{context}: {}", strip_errno(.error))]
+    WriteFailed {
+        context: String,
         error: std::io::Error,
     },
 
@@ -285,13 +291,17 @@ impl Output {
         }
     }
 
-    /// Error context for a failed write to this output, naming the file or standard output.
-    fn write_failed_context(&self) -> impl Fn() -> String + use<> {
+    /// Mapper turning an `io::Error` from writing to this output into a `SortError`
+    /// that names the file or standard output.
+    fn write_failed(&self) -> impl Fn(std::io::Error) -> SortError + use<> {
         let output_name = self
             .as_output_name()
             .unwrap_or(OsStr::new("standard output"))
             .to_owned();
-        move || translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote())
+        move |error| SortError::WriteFailed {
+            context: translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote()),
+            error,
+        }
     }
 }
 
@@ -2212,16 +2222,17 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let ignore_non_printing = matches.get_flag(options::IGNORE_NONPRINTING);
     let ignore_case = matches.get_flag(options::IGNORE_CASE);
 
-    if !matches.contains_id(options::KEY)
-        && ordering_incompatible(mode_flags, dictionary_order, ignore_non_printing)
-    {
-        let opts = ordering_opts_string(
+    let global_conflict = ordering_incompatible(mode_flags, dictionary_order, ignore_non_printing);
+    let global_conflict_error = || {
+        incompatible_options_error(&ordering_opts_string(
             mode_flags,
             dictionary_order,
             ignore_non_printing,
             ignore_case,
-        );
-        return Err(incompatible_options_error(&opts));
+        ))
+    };
+    if global_conflict && !matches.contains_id(options::KEY) {
+        return Err(global_conflict_error());
     }
 
     settings.mode = mode_flags.to_mode();
@@ -2405,9 +2416,20 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     if let Some(values) = matches.get_many::<String>(options::KEY) {
+        let mut inherited_conflict = false;
         for value in values {
+            if global_conflict && !value.bytes().any(is_ordering_option_char) {
+                inherited_conflict = true;
+            }
             let selector = match FieldSelector::parse(value, &settings) {
                 Ok(selector) => selector,
+                // The first ordering conflict wins, but a malformed key takes precedence.
+                Err(error)
+                    if inherited_conflict
+                        && matches!(error.kind, KeyErrorKind::IncompatibleOptions) =>
+                {
+                    continue;
+                }
                 Err(error) => {
                     return Err(uucore::diagnostics::error_after_report(
                         key_args.as_deref(),
@@ -2417,6 +2439,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 }
             };
             settings.selectors.push(selector);
+        }
+        if inherited_conflict {
+            return Err(global_conflict_error());
         }
     }
 
@@ -3348,12 +3373,12 @@ fn print_sorted<'a, T: Iterator<Item = &'a Line<'a>>>(
     settings: &GlobalSettings,
     output: Output,
 ) -> UResult<()> {
-    let ctx = output.write_failed_context();
+    let write_failed = output.write_failed();
     let mut writer = output.into_write()?;
     for line in iter {
-        line.write(&mut writer, settings).map_err_context(&ctx)?;
+        line.write(&mut writer, settings).map_err(&write_failed)?;
     }
-    writer.flush().map_err_context(ctx)?;
+    writer.flush().map_err(write_failed)?;
     Ok(())
 }
 

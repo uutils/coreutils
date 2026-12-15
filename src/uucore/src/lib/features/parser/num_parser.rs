@@ -493,7 +493,8 @@ pub(crate) fn parse(
     // Note: literals with ' and " prefixes are parsed earlier on in argument parsing,
     // before UTF-8 conversion.
 
-    let trimmed_input = input.trim_ascii_start();
+    // Skip what C's isspace() accepts, like strtod; trim_ascii_start() keeps '\v'
+    let trimmed_input = input.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
 
     // Initial minus/plus sign
     let (negative, unsigned) = if let Some(trimmed_input) = trimmed_input.strip_prefix('-') {
@@ -1239,6 +1240,7 @@ mod tests {
         assert_eq!(Ok(-3), i64::extended_parse(" \t-0x3"));
         assert_eq!(Ok(-4), i64::extended_parse(" \n-0x4"));
         assert_eq!(Ok(-5), i64::extended_parse(" \n\t\u{000d}-0x5"));
+        assert_eq!(Ok(-6), i64::extended_parse("\u{000b}\u{000c}-0x6"));
 
         // Ensure that trailing whitespace is still a partial match
         assert_eq!(

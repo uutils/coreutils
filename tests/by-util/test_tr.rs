@@ -35,19 +35,108 @@ fn test_invalid_input() {
         .stderr_contains("tr: extra operand '<'");
     #[cfg(unix)]
     {
-        let cmd = new_ucmd!()
-            .args(&["1", "1"])
-            // will test "tr 1 1 < ."
-            .set_stdin(std::process::Stdio::from(std::fs::File::open(".").unwrap()))
-            .fails_with_code(1);
-        if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
-            // On WASI the fluent translation key may appear instead of the
-            // translated text, but the OS error string is still present.
-            cmd.stderr_contains("Is a directory");
+        // Wasmtime's Preview 2 stdin stream reports only a generic I/O error.
+        let error = if cfg!(wasip2_runner) {
+            "I/O error"
         } else {
-            cmd.stderr_contains("tr: read error: Is a directory");
-        }
+            "Is a directory"
+        };
+        new_ucmd!()
+            .args(&["1", "1"])
+            .set_stdin(std::fs::File::open(".").unwrap())
+            .fails_with_code(1)
+            .stderr_only(format!("tr: read error: {error}\n"));
     }
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::translate(&["a", "b"])]
+#[case::delete(&["-d", "a"])]
+#[case::squeeze(&["-s", "a"])]
+#[case::translate_and_squeeze(&["-s", "a", "b"])]
+#[case::delete_and_squeeze(&["-ds", "a", "b"])]
+fn test_write_only_stdin(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let error = if cfg!(wasip2_runner) {
+        "I/O error"
+    } else {
+        "Bad file descriptor"
+    };
+    ucmd.args(args)
+        .set_stdin(std::fs::File::create(at.plus("input")).unwrap())
+        .fails_with_code(1)
+        .stderr_only(format!("tr: read error: {error}\n"));
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::translate(&["a", "b"], "bbXbb")]
+#[case::delete_and_squeeze(&["-ds", "X", "a"], "a")]
+fn test_read_error_after_data(#[case] args: &[&str], #[case] expected: &str) {
+    use std::io::Write;
+
+    let (_, controller, mut replica) = uutests::util::pty_path();
+    replica.write_all(b"aaXaa").unwrap();
+    // Closing the replica makes the controller return EIO after the queued bytes.
+    drop(replica);
+    // The Linux test harness also passes this PTY to Wasmtime when testing a WASI binary.
+    let error = if cfg!(wasi_runner) {
+        "I/O error".to_owned()
+    } else {
+        uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO))
+    };
+    new_ucmd!()
+        .args(args)
+        .set_stdin(controller)
+        .fails_with_code(1)
+        .stdout_is(expected)
+        .stderr_is(format!("tr: read error: {error}\n"));
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[test]
+fn test_interrupted_stdin_reads() {
+    use std::fs::File;
+    use std::process::Command;
+
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("input", "aba\n");
+    let input = at.plus("input");
+    // Interrupt the first read and the read after the data, before EOF.
+    let Ok(output) = Command::new("strace")
+        .arg("-P")
+        .arg(&input)
+        .arg("-o")
+        .arg(at.plus("trace"))
+        .args(["-e", "inject=read:error=EINTR:when=1+2"])
+        .arg(&scene.bin_path)
+        .args(["tr", "a", "x"])
+        .stdin(File::open(input).unwrap())
+        .output()
+    else {
+        return; // missing strace
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("ptrace") || stderr.contains("invalid inject") {
+        return; // syscall injection unavailable
+    }
+
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(output.stdout, b"xbx\n");
+    let trace = at.read("trace");
+    assert_eq!(trace.matches("(INJECTED)").count(), 2, "{trace}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_invalid_set_before_read_error() {
+    new_ucmd!()
+        .args(&["a", ""])
+        .set_stdin(std::fs::File::open(".").unwrap())
+        .fails_with_code(1)
+        .stderr_only("tr: when not truncating set1, string2 must be non-empty\n");
 }
 
 #[rstest]

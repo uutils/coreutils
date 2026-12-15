@@ -24,7 +24,7 @@ use std::thread;
 use std::time::SystemTime;
 use uucore::diagnostics::OptionValue;
 use uucore::display::{Quotable, print_verbatim};
-use uucore::error::{FromIo, UError, UResult, USimpleError, set_exit_code};
+use uucore::error::{FromIo, UError, UIoError, UResult, USimpleError, set_exit_code};
 use uucore::fs::SYMLINK_FOLLOW_LIMIT;
 use uucore::fsext::{MetadataTimeField, metadata_get_time};
 use uucore::i18n::decimal::locale_grouping_separator;
@@ -576,9 +576,9 @@ fn safe_du(
             }
         }
 
+        // Skip anything mounted from another file system, files included.
         // A mount skipped here can still be a later command-line operand.
         if options.one_file_system
-            && is_dir
             && let (Some(this_inode), Some(my_inode)) = (this_stat.inode, my_stat.inode)
             && this_inode.dev_id != my_inode.dev_id
         {
@@ -746,7 +746,6 @@ fn du_regular(
                             }
 
                             if options.one_file_system
-                                && this_stat.metadata.is_dir()
                                 && let (Some(this_inode), Some(my_inode)) =
                                     (this_stat.inode, my_stat.inode)
                                 && this_inode.dev_id != my_inode.dev_id
@@ -840,24 +839,26 @@ enum DuError {
 
     #[error("{}", translate!("du-error-invalid-glob", "error" => _0))]
     InvalidGlob(PatternError),
+
+    #[error("{0}")]
+    ExcludeFromRead(Box<UIoError>),
 }
 
 impl UError for DuError {
     fn usage(&self) -> bool {
         // GNU points at --help for a bad --max-depth argument.
-        matches!(self, Self::InvalidMaxDepthArg(_))
+        matches!(self, Self::InvalidMaxDepthArg(_) | Self::ExcludeFromRead(_))
     }
 }
 
 /// Read a file and return each line in a vector of String
-fn file_as_vec(filename: impl AsRef<Path>) -> UResult<Vec<String>> {
+fn file_as_vec(filename: impl AsRef<Path>) -> io::Result<Vec<String>> {
     let buf: Box<dyn BufRead> = if filename.as_ref() == Path::new("-") {
         Box::new(io::stdin().lock())
     } else {
         Box::new(BufReader::new(File::open(filename)?))
     };
-    let lines = buf.lines().collect::<Result<Vec<String>, _>>()?;
-    Ok(lines)
+    buf.lines().collect()
 }
 
 /// Given the `--exclude-from` and/or `--exclude` arguments, returns the globset lists
@@ -866,8 +867,12 @@ fn build_exclude_patterns(matches: &ArgMatches) -> UResult<Vec<Pattern>> {
     let exclude_from_iterator = matches
         .get_many::<String>(options::EXCLUDE_FROM)
         .unwrap_or_default()
-        .map(file_as_vec)
-        .collect::<UResult<Vec<Vec<String>>>>()?
+        .map(|f| {
+            file_as_vec(f).map_err(|e| {
+                DuError::ExcludeFromRead(e.map_err_context(|| f.maybe_quote().to_string()))
+            })
+        })
+        .collect::<Result<Vec<Vec<String>>, _>>()?
         .into_iter()
         .flatten();
 
@@ -1177,13 +1182,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     )?;
 
     let files = if let Some(file_from) = matches.get_one::<OsString>(options::FILES0_FROM) {
-        if file_from == "-" && matches.get_one::<OsString>(options::FILE).is_some() {
+        if let Some(file) = matches.get_one::<OsString>(options::FILE) {
             return Err(
                 io::Error::other(translate!("du-error-extra-operand-with-files0-from",
-                    "file" => matches
-                        .get_one::<OsString>(options::FILE)
-                        .unwrap()
-                        .quote()
+                    "file" => file.quote()
                 ))
                 .into(),
             );
@@ -1430,8 +1432,36 @@ fn parse_time_style(s: Option<&String>) -> UResult<String> {
     }
 }
 
+/// Parse `--max-depth` like a C integer with base from the prefix (`0x`, `0b`, `0`),
+/// allowing leading blanks and a sign; the value must fit `0..=i64::MAX`.
+fn parse_depth_value(s: &str) -> Option<usize> {
+    let s = s.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
+    let (negative, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let (radix, digits) = if let Some(hex) = s.strip_prefix("0x").or(s.strip_prefix("0X")) {
+        (16, hex)
+    } else if let Some(bin) = s.strip_prefix("0b").or(s.strip_prefix("0B")) {
+        (2, bin)
+    } else if s.len() > 1 && s.starts_with('0') {
+        (8, &s[1..])
+    } else {
+        (10, s)
+    };
+    // `from_str_radix` takes a sign of its own, so check the digits first.
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    let depth = u64::from_str_radix(digits, radix)
+        .ok()
+        .filter(|&depth| i64::try_from(depth).is_ok() && (!negative || depth == 0))?;
+    // A depth beyond what usize holds is as good as no limit.
+    Some(usize::try_from(depth).unwrap_or(usize::MAX))
+}
+
 fn parse_depth(max_depth_str: Option<&str>, summarize: bool) -> UResult<Option<usize>> {
-    let max_depth = max_depth_str.as_ref().and_then(|s| s.parse::<usize>().ok());
+    let max_depth = max_depth_str.and_then(parse_depth_value);
     match (max_depth_str, max_depth) {
         (Some(s), None) => Err(DuError::InvalidMaxDepthArg(s.into()).into()),
         // Like GNU, -s with a depth of 0 only says they are the same thing.
@@ -1645,6 +1675,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::EXCLUDE)
                 .long(options::EXCLUDE)
                 .value_name("PATTERN")
+                .allow_hyphen_values(true)
                 .help(translate!("du-help-exclude"))
                 .action(ArgAction::Append),
         )
@@ -1654,6 +1685,7 @@ pub fn uu_app() -> Command {
                 .long("exclude-from")
                 .value_name("FILE")
                 .value_hint(clap::ValueHint::FilePath)
+                .allow_hyphen_values(true)
                 .help(translate!("du-help-exclude-from"))
                 .action(ArgAction::Append),
         )
@@ -1663,6 +1695,7 @@ pub fn uu_app() -> Command {
                 .value_name("FILE")
                 .value_hint(clap::ValueHint::FilePath)
                 .value_parser(clap::value_parser!(OsString))
+                .allow_hyphen_values(true)
                 .help(translate!("du-help-files0-from"))
                 .action(ArgAction::Append),
         )

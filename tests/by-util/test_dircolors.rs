@@ -5,6 +5,7 @@
 
 // spell-checker:ignore overridable colorterm
 
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
@@ -130,6 +131,22 @@ fn test_stdin() {
 }
 
 #[test]
+fn test_unrecognized_keyword_location() {
+    new_ucmd!()
+        .pipe_in("TERM xterm\nBOGUS 01\n")
+        .env("TERM", "xterm")
+        .args(&["-b", "-"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: -:2: unrecognized keyword BOGUS\n");
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("db", "DIR 01;34\nbogus 01\n");
+    ucmd.args(&["-b", "db"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: db:2: unrecognized keyword bogus\n");
+}
+
+#[test]
 fn test_quoting() {
     new_ucmd!()
         .pipe_in("exec 'echo Hello;:'\n")
@@ -225,6 +242,14 @@ fn test_dircolors_for_dir_as_file() {
         .stderr_only("dircolors: dir: read error: Is a directory\n");
 }
 
+#[test]
+fn test_dircolors_missing_file() {
+    new_ucmd!()
+        .args(&["-b", "missing"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: missing: No such file or directory\n");
+}
+
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
@@ -290,6 +315,19 @@ fn test_builtin_database_print_ls_colors_unknown_term() {
     new_ucmd!()
         .env("TERM", "no-such-terminal")
         .arg("--print-ls-colors")
+        .succeeds()
+        .no_output();
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::comment_only("# comment\n")]
+#[case::unknown_term("TERM no-such-terminal\nDIR 01;34\n")]
+fn test_print_ls_colors_no_entries(#[case] input: &str) {
+    new_ucmd!()
+        .env("TERM", "xterm")
+        .pipe_in(input)
+        .args(&["--print-ls-colors", "-"])
         .succeeds()
         .no_output();
 }

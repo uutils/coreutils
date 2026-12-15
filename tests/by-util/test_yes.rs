@@ -23,6 +23,21 @@ fn run(args: &[impl AsRef<OsStr>], expected: &[u8]) {
 }
 
 #[test]
+#[cfg(all(unix, not(wasi_runner)))]
+fn test_closed_stdout() {
+    let res = std::process::Command::new("sh")
+        .args([
+            "-c",
+            &format!("{} yes >&-", uutests::util::get_tests_binary()),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(res.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert_eq!(stderr, "yes: standard output: Bad file descriptor\n");
+}
+
+#[test]
 fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
 }
