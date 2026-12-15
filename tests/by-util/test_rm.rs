@@ -2039,3 +2039,38 @@ fn test_dash_hint_is_shell_escaped() {
         .fails_with_code(1)
         .stderr_contains("./'-a'$'\\t''b'\\''c'' to remove the file '-a'$'\\t''b'\\''c'.");
 }
+
+#[cfg(unix)]
+#[test]
+fn test_rm_rf_ignores_concurrently_deleted_entries() {
+    use std::fs;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    for run in 0..10 {
+        let dir_name = format!("concurrent_{run}");
+        at.mkdir(&dir_name);
+        let dir_path = at.plus(&dir_name);
+        for idx in 0..300 {
+            at.touch(format!("{dir_name}/f{idx}"));
+        }
+
+        let barrier = Arc::new(Barrier::new(2));
+        let worker_barrier = Arc::clone(&barrier);
+        let worker_dir = dir_path.clone();
+        let handle = thread::spawn(move || {
+            worker_barrier.wait();
+            for idx in (0..300).rev() {
+                let _ = fs::remove_file(worker_dir.join(format!("f{idx}")));
+            }
+        });
+
+        barrier.wait();
+        ts.ucmd().args(&["-rf", &dir_name]).succeeds().no_stderr();
+        handle.join().unwrap();
+        assert!(!at.dir_exists(&dir_name));
+    }
+}
