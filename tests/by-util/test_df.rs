@@ -107,28 +107,15 @@ fn test_inodes_not_supported_windows() {
 
 #[test]
 fn test_df_output() {
-    let expected = if cfg!(target_vendor = "apple") {
-        vec![
-            "Filesystem",
-            "Size",
-            "Used",
-            "Avail",
-            "Capacity",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    } else {
-        vec![
-            "Filesystem",
-            "Size",
-            "Used",
-            "Avail",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    };
+    let expected = vec![
+        "Filesystem",
+        "Size",
+        "Used",
+        "Avail",
+        "Use%",
+        "Mounted",
+        "on",
+    ];
     let output = new_ucmd!()
         .arg("-H")
         .arg("--total")
@@ -199,28 +186,15 @@ fn test_df_rounding() {
 
 #[test]
 fn test_df_output_overridden() {
-    let expected = if cfg!(target_vendor = "apple") {
-        vec![
-            "Filesystem",
-            "Size",
-            "Used",
-            "Avail",
-            "Capacity",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    } else {
-        vec![
-            "Filesystem",
-            "Size",
-            "Used",
-            "Avail",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    };
+    let expected = vec![
+        "Filesystem",
+        "Size",
+        "Used",
+        "Avail",
+        "Use%",
+        "Mounted",
+        "on",
+    ];
     let output = new_ucmd!()
         .arg("-hH")
         .arg("--total")
@@ -233,28 +207,15 @@ fn test_df_output_overridden() {
 
 #[test]
 fn test_default_headers() {
-    let expected = if cfg!(target_vendor = "apple") {
-        vec![
-            "Filesystem",
-            "1K-blocks",
-            "Used",
-            "Available",
-            "Capacity",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    } else {
-        vec![
-            "Filesystem",
-            "1K-blocks",
-            "Used",
-            "Available",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    };
+    let expected = vec![
+        "Filesystem",
+        "1K-blocks",
+        "Used",
+        "Available",
+        "Use%",
+        "Mounted",
+        "on",
+    ];
     let output = new_ucmd!().succeeds().stdout_str_lossy();
     let actual = output.lines().take(1).collect::<Vec<&str>>()[0];
     let actual = actual.split_whitespace().collect::<Vec<_>>();
@@ -685,6 +646,24 @@ fn test_default_block_size_in_posix_portability_mode() {
         .succeeds()
         .stdout_str_lossy();
     assert_eq!(get_header(&output), "512-blocks");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_posix_portability_has_one_percentage_column() {
+    // -P is the six-column POSIX layout with a single percentage column on
+    // every platform. Only the shape of the output is checked, not the numbers.
+    let output = new_ucmd!().args(&["-P", "/"]).succeeds().stdout_str_lossy();
+    let mut lines = output.lines();
+
+    let header: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(header.len(), 7, "header: {header:?}");
+    assert_eq!(header[4], "Capacity", "header: {header:?}");
+
+    let row: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(row.len(), 6, "row: {row:?}");
+    assert!(row[4].ends_with('%'), "row: {row:?}");
+    assert_eq!(row[5], "/", "row: {row:?}");
 }
 
 #[test]
