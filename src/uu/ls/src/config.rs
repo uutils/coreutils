@@ -229,6 +229,7 @@ pub struct Config {
     pub(crate) long: LongFormat,
     pub(crate) alloc_size: bool,
     pub(crate) file_size_block_size: u64,
+    pub(crate) digit_grouping: bool,
     #[allow(dead_code)]
     pub(crate) block_size: u64, // is never read on Windows
     pub(crate) width: u16,
@@ -745,7 +746,8 @@ impl Config {
             } else if opt_hr {
                 (DEFAULT_FILE_SIZE_BLOCK_SIZE, DEFAULT_BLOCK_SIZE)
             } else {
-                let size = parse_size_non_zero_u64(opt_block_size).map_err(|error| {
+                let size_arg = opt_block_size.strip_prefix('\'').unwrap_or(opt_block_size);
+                let size = parse_size_non_zero_u64(size_arg).map_err(|error| {
                     let ls_error = LsError::BlockSizeParseError(opt_block_size.clone());
                     let message = ls_error.to_string();
                     error.size_value_error(
@@ -968,6 +970,9 @@ impl Config {
             long,
             alloc_size: options.get_flag(options::size::ALLOCATION_SIZE),
             file_size_block_size,
+            digit_grouping: opt_block_size.is_some_and(|s| s.starts_with('\''))
+                && !opt_si
+                && !opt_hr,
             block_size,
             width,
             quoting_style,

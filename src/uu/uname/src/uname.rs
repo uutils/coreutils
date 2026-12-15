@@ -187,6 +187,7 @@ pub fn uu_app() -> Command {
         .about(translate!("uname-about"))
         .override_usage(format_usage(&translate!("uname-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::ALL)
                 .short('a')

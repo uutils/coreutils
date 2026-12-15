@@ -181,7 +181,8 @@ busybox-src:
 	fi ;
 
 # This is a busybox-specific config file their test suite wants to parse.
-$(BUILDDIR)/.config: $(BASEDIR)/.busybox-config
+# Order-only on the build: it creates $(BUILDDIR), which a parallel make may not have yet.
+$(BUILDDIR)/.config: $(BASEDIR)/.busybox-config | build-coreutils
 	$(INSTALL) -m 644 $< $@
 
 # Test under the busybox test suite
@@ -303,14 +304,11 @@ endif
 install: build install-manpages install-completions install-locales
 	$(INSTALL) -d $(INSTALLDIR_BIN)
 ifneq (,$(and $(findstring stdbuf,$(UTILS)),$(findstring feat_external_libstdbuf,$(CARGOFLAGS))))
-ifneq (,$(findstring cygwin,$(OS)))
-	$(INSTALL) -d $(DESTDIR)$(LIBSTDBUF_DIR)
-	$(INSTALL) -m 755 $(BUILDDIR)/deps/stdbuf.dll $(DESTDIR)$(LIBSTDBUF_DIR)/libstdbuf.dll
-else ifneq (,$(findstring windows,$(OS)))
+ifneq (,$(findstring windows,$(OS)))
 	@echo "NOTE: Windows stdbuf depends on Cygwin's libstdbuf.dll"
 else
 	$(INSTALL) -d $(DESTDIR)$(LIBSTDBUF_DIR)
-	$(INSTALL) -m 755 $(BUILDDIR)/deps/libstdbuf.* $(DESTDIR)$(LIBSTDBUF_DIR)/
+	$(INSTALL) -m 755 $(BUILDDIR)/libstdbuf.* $(DESTDIR)$(LIBSTDBUF_DIR)/
 endif
 endif
 ifeq (${MULTICALL}, y)

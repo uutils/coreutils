@@ -107,6 +107,28 @@ fn byte_width(bytes: &[u8]) -> usize {
     width
 }
 
+/// Returns the width after the character at `idx` and the bytes it uses, with tabs
+/// advancing to the next multiple of `tabwidth`.
+fn advance_indent(width: usize, bytes: &[u8], idx: usize, tabwidth: usize) -> (usize, usize) {
+    if bytes[idx] == b'\t' {
+        return ((width / tabwidth + 1) * tabwidth, 1);
+    }
+    let info = decode_char_info(bytes, idx);
+    (width + info.width, info.consumed)
+}
+
+/// Like [`byte_width`], with tabs advancing to the next multiple of `tabwidth`.
+fn indent_width(bytes: &[u8], tabwidth: usize) -> usize {
+    let mut width = 0;
+    let mut idx = 0;
+    while idx < bytes.len() {
+        let consumed;
+        (width, consumed) = advance_indent(width, bytes, idx, tabwidth);
+        idx += consumed;
+    }
+    width
+}
+
 /// GNU fmt has a more restrictive definition of whitespace than Unicode.
 /// It only considers ASCII whitespace characters (space, tab, newline, etc.)
 /// and excludes many Unicode whitespace characters like non-breaking spaces.
@@ -115,8 +137,10 @@ fn is_fmt_whitespace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C')
 }
 
+/// Blanks between words and in the indent. `\r`, `\v` and `\f` end a word
+/// but are kept as the start of the next one.
 fn is_fmt_whitespace_byte(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C)
+    matches!(b, b' ' | b'\t' | b'\n')
 }
 
 // lines with PSKIP, lacking PREFIX, or which are entirely blank are
@@ -135,24 +159,6 @@ pub struct NoFormatLine {
     blank: bool,
     /// Whether the line ends with a newline in the output
     pub newline: bool,
-}
-
-impl Line {
-    /// when we know that it's a [`Line::FormatLine`], as in the [`ParagraphStream`] iterator
-    fn get_formatline(self) -> FileLine {
-        match self {
-            Self::FormatLine(fl) => fl,
-            Self::NoFormatLine(..) => panic!("Found NoFormatLine when expecting FormatLine"),
-        }
-    }
-
-    /// when we know that it's a [`Line::NoFormatLine`], as in the [`ParagraphStream`] iterator
-    fn get_noformatline(self) -> NoFormatLine {
-        match self {
-            Self::NoFormatLine(nfl) => nfl,
-            Self::FormatLine(..) => panic!("Found FormatLine when expecting NoFormatLine"),
-        }
-    }
 }
 
 /// Each line's prefix has to be considered to know whether to merge it with
@@ -240,15 +246,9 @@ impl FileLines<'_> {
                 break;
             }
 
-            if byte == b'\t' {
-                indent_len = (indent_len / self.opts.tabwidth + 1) * self.opts.tabwidth;
-                idx += 1;
-                continue;
-            }
-
-            let info = decode_char_info(bytes, idx);
-            indent_len += info.width;
-            idx += info.consumed;
+            let consumed;
+            (indent_len, consumed) = advance_indent(indent_len, bytes, idx, self.opts.tabwidth);
+            idx += consumed;
         }
         if indent_end == bytes.len() {
             indent_end = idx;
@@ -258,85 +258,78 @@ impl FileLines<'_> {
 }
 
 impl Iterator for FileLines<'_> {
-    type Item = Line;
+    type Item = Result<Line, std::io::Error>;
 
-    fn next(&mut self) -> Option<Line> {
+    fn next(&mut self) -> Option<Self::Item> {
         let mut buf = Vec::new();
-        self.reader
-            .read_until(b'\n', &mut buf)
-            .ok()
-            .filter(|n| *n > 0)?;
+
+        // Distinguish EOF from an actual read error.
+        match self.reader.read_until(b'\n', &mut buf) {
+            Ok(0) => return None,
+            Ok(_) => {}
+            Err(e) => return Some(Err(e)),
+        }
+
+        // Preserve newline information from main.
         let has_newline = buf.ends_with(b"\n");
         if has_newline {
             buf.pop();
-            if buf.ends_with(b"\r") {
-                buf.pop();
-            }
         }
+
         let n = buf;
 
-        // if this line is entirely whitespace,
-        // emit a blank line
-        // Err(true) indicates that this was a linebreak,
-        // which is important to know when detecting mail headers
+        // Empty or whitespace-only line.
         if n.iter().all(|&b| is_fmt_whitespace_byte(b)) {
-            return Some(Line::NoFormatLine(NoFormatLine {
+            return Some(Ok(Line::NoFormatLine(NoFormatLine {
                 line: Vec::new(),
                 blank: true,
                 newline: true,
-            }));
+            })));
         }
 
         let (pmatch, poffset) = self.match_prefix(&n[..]);
 
-        // if this line does not match the prefix,
-        // emit the line unprocessed (even when it lacks a final newline)
-        // and iterate again
+        // Lines without the requested prefix pass through.
         if !pmatch {
-            return Some(Line::NoFormatLine(NoFormatLine {
+            return Some(Ok(Line::NoFormatLine(NoFormatLine {
                 line: n,
                 blank: false,
                 newline: has_newline,
-            }));
+            })));
         }
 
-        // if the line matches the prefix, but is blank after,
-        // don't allow lines to be combined through it (that is,
-        // treat it like a blank line, except that since it's
-        // not truly blank we will not allow mail headers on the
-        // following line)
+        // Lines containing only a prefix and whitespace.
         if n[poffset + self.opts.prefix.as_ref().map_or(0, String::len)..]
             .iter()
             .all(|&b| is_fmt_whitespace_byte(b))
         {
-            return Some(Line::NoFormatLine(NoFormatLine {
+            return Some(Ok(Line::NoFormatLine(NoFormatLine {
                 line: n,
                 blank: false,
                 newline: true,
-            }));
+            })));
         }
 
-        // skip if this line matches the anti_prefix
-        // (NOTE definition of match_anti_prefix is TRUE if we should process)
+        // Lines excluded by the anti-prefix pass through.
         if !self.match_anti_prefix(&n[..]) {
-            return Some(Line::NoFormatLine(NoFormatLine {
+            return Some(Ok(Line::NoFormatLine(NoFormatLine {
                 line: n,
                 blank: false,
                 newline: has_newline,
-            }));
+            })));
         }
 
-        // figure out the indent, prefix, and prefixindent ending points
         let prefix_end = poffset + self.opts.prefix.as_ref().map_or(0, String::len);
+
         let (indent_end, prefix_len, indent_len) = self.compute_indent(&n[..], prefix_end);
 
-        Some(Line::FormatLine(FileLine {
+        Some(Ok(Line::FormatLine(FileLine {
             line: n,
             indent_end,
             prefix_indent_end: poffset,
             indent_len,
             prefix_len,
-        }))
+        })))
     }
 }
 
@@ -413,25 +406,39 @@ impl ParagraphStream<'_> {
     }
 }
 
+pub enum ParagraphStreamError {
+    /// A line that should be passed through unformatted
+    NoFormatLine(NoFormatLine),
+    /// An IO error encountered while reading
+    IoError(std::io::Error),
+}
+
 impl Iterator for ParagraphStream<'_> {
-    type Item = Result<Paragraph, NoFormatLine>;
+    type Item = Result<Paragraph, ParagraphStreamError>;
 
     #[allow(clippy::cognitive_complexity)]
-    fn next(&mut self) -> Option<Result<Paragraph, NoFormatLine>> {
-        // return a NoFormatLine in an Err; it should immediately be output
-        let noformat = match self.lines.peek()? {
-            Line::FormatLine(_) => false,
-            Line::NoFormatLine(_) => true,
-        };
+    fn next(&mut self) -> Option<Self::Item> {
+        // Return unformatted lines directly, but propagate read errors.
+        match self.lines.peek()? {
+            Err(_) => {
+                // peek() confirmed the next item is a read error.
+                let Some(Err(e)) = self.lines.next() else {
+                    unreachable!("peeked read error must still be available");
+                };
+                return Some(Err(ParagraphStreamError::IoError(e)));
+            }
+            Ok(Line::FormatLine(_)) => {}
+            Ok(Line::NoFormatLine(_)) => {
+                let Some(Ok(Line::NoFormatLine(nfl))) = self.lines.next() else {
+                    unreachable!("peeked unformatted line must still be available");
+                };
 
-        // found a NoFormatLine, immediately dump it out
-        if noformat {
-            let nfl = self.lines.next().unwrap().get_noformatline();
-            self.next_mail = nfl.blank;
-            return Some(Err(nfl));
+                self.next_mail = nfl.blank;
+                return Some(Err(ParagraphStreamError::NoFormatLine(nfl)));
+            }
         }
 
-        // found a FormatLine, now build a paragraph
+        // Found a FormatLine; build a paragraph.
         let mut init_str = Vec::new();
         let mut init_end = 0;
         let mut init_len = 0;
@@ -443,16 +450,14 @@ impl Iterator for ParagraphStream<'_> {
         let mut p_lines = Vec::new();
 
         let mut in_mail = false;
-        let mut second_done = false; // for when we use crown or tagged mode
-        while let Some(Line::FormatLine(fl)) = self.lines.peek() {
+        let mut second_done = false; // for crown or tagged mode
+
+        while let Some(Ok(Line::FormatLine(fl))) = self.lines.peek() {
             if p_lines.is_empty() {
-                // first time through the loop, get things set up
-                // detect mail header
+                // First time through the loop: set up the paragraph.
                 if self.opts.mail && self.next_mail && ParagraphStream::is_mail_header(fl) {
                     in_mail = true;
-                    // there can't be any indent or prefixindent because otherwise is_mail_header
-                    // would fail since there cannot be any whitespace before the colon in a
-                    // valid header field
+                    // Mail headers have no indent or prefix indent.
                     indent_str.extend_from_slice(b"  ");
                     indent_len = 2;
                 } else {
@@ -464,49 +469,47 @@ impl Iterator for ParagraphStream<'_> {
                         second_done = true;
                     }
 
-                    // these will be overwritten in the 2nd line of crown or tagged mode, but
-                    // we are not guaranteed to get to the 2nd line, e.g., if the next line
-                    // is a NoFormatLine or None. Thus, we set sane defaults the 1st time around
+                    // Initialize indentation from the first line.
                     indent_str.extend_from_slice(&fl.line[..fl.indent_end]);
                     indent_len = fl.indent_len;
                     indent_end = fl.indent_end;
 
-                    // save these to check for matching lines
                     prefix_len = fl.prefix_len;
                     prefix_indent_end = fl.prefix_indent_end;
 
-                    // in tagged mode, add 4 spaces of additional indenting by default
-                    // (gnu fmt's behavior is different: it seems to find the closest column to
-                    // indent_end that is divisible by 3. But honestly that behavior seems
-                    // pretty arbitrary.
-                    // Perhaps a better default would be 1 TABWIDTH? But ugh that's so big.
+                    // In tagged mode, until a second line gives the indent, GNU fmt
+                    // puts the following lines right after the prefix, 3 columns in
+                    // when the first line starts at column 0.
                     if self.opts.tagged {
-                        indent_str.extend_from_slice(b"    ");
-                        indent_len += 4;
+                        let prefix_end = indent_str
+                            .iter()
+                            .rposition(|&b| !is_fmt_whitespace_byte(b))
+                            .map_or(0, |i| i + 1);
+                        indent_str.truncate(prefix_end);
+                        indent_len = indent_width(&indent_str, self.opts.tabwidth);
+                        if fl.indent_len == 0 {
+                            indent_str.extend_from_slice(b"   ");
+                            indent_len = 3;
+                        }
                     }
                 }
             } else if in_mail {
-                // lines following mail headers must begin with spaces
+                // Lines following mail headers must begin with spaces.
                 if fl.indent_end == 0 || (self.opts.prefix.is_some() && fl.prefix_indent_end == 0) {
-                    break; // this line does not begin with spaces
+                    break;
                 }
             } else if !second_done {
-                // now we have enough info to handle crown margin and tagged mode
-
-                // in both crown and tagged modes we require that prefix_len is the same
+                // In crown and tagged modes, prefix information must match.
                 if prefix_len != fl.prefix_len || prefix_indent_end != fl.prefix_indent_end {
                     break;
                 }
 
                 // in tagged mode, indent has to be *different* on following lines
-                if self.opts.tagged
-                    && indent_len - 4 == fl.indent_len
-                    && indent_end == fl.indent_end
-                {
+                if self.opts.tagged && init_len == fl.indent_len && init_end == fl.indent_end {
                     break;
                 }
 
-                // this is part of the same paragraph, get the indent info from this line
+                // Use the second line's indentation.
                 indent_str.clear();
                 indent_str.extend_from_slice(&fl.line[..fl.indent_end]);
                 indent_len = fl.indent_len;
@@ -514,7 +517,7 @@ impl Iterator for ParagraphStream<'_> {
 
                 second_done = true;
             } else {
-                // detect mismatch
+                // A mismatch indicates the start of another paragraph.
                 if indent_end != fl.indent_end
                     || prefix_indent_end != fl.prefix_indent_end
                     || indent_len != fl.indent_len
@@ -524,17 +527,20 @@ impl Iterator for ParagraphStream<'_> {
                 }
             }
 
-            p_lines.push(self.lines.next().unwrap().get_formatline().line);
+            // peek() confirmed that this is a formatted line.
+            let Some(Ok(Line::FormatLine(fl))) = self.lines.next() else {
+                unreachable!("peeked formatted line must still be available");
+            };
 
-            // when we're in split-only mode, we never join lines, so stop here
+            p_lines.push(fl.line);
+
+            // In split-only mode, never join lines.
             if self.opts.split_only {
                 break;
             }
         }
 
-        // if this was a mail header, then the next line can be detected as one. Otherwise, it cannot.
-        // NOTE next_mail is true at ParagraphStream instantiation, and is set to true after a blank
-        // NoFormatLine.
+        // Allow another mail header only after a mail header paragraph.
         self.next_mail = in_mail;
 
         Some(Ok(Paragraph {
@@ -584,8 +590,8 @@ impl<'a> ParaWords<'a> {
                         word: x,
                         word_start: 0,
                         word_nchars: byte_width(x),
-                        before_tab: None,
-                        after_tab: 0,
+                        space_width: 0,
+                        space_has_tab: false,
                         sentence_start: false,
                         ends_punct: false,
                         new_line: false,
@@ -595,21 +601,30 @@ impl<'a> ParaWords<'a> {
             // first line
             self.words.extend(if self.opts.crown || self.opts.tagged {
                 // crown and tagged mode has the "init" in the first line, so slice from there
-                WordSplit::new(self.opts, &self.para.lines[0][self.para.init_end..])
+                WordSplit::new(
+                    self.opts,
+                    &self.para.lines[0][self.para.init_end..],
+                    self.para.init_len,
+                )
             } else {
                 // otherwise we slice from the indent
-                WordSplit::new(self.opts, &self.para.lines[0][self.para.indent_end..])
+                WordSplit::new(
+                    self.opts,
+                    &self.para.lines[0][self.para.indent_end..],
+                    self.para.indent_len,
+                )
             });
 
             if self.para.lines.len() > 1 {
                 let indent_end = self.para.indent_end;
+                let indent_len = self.para.indent_len;
                 let opts = self.opts;
                 self.words.extend(
                     self.para
                         .lines
                         .iter()
                         .skip(1)
-                        .flat_map(|x| WordSplit::new(opts, &x[indent_end..])),
+                        .flat_map(|x| WordSplit::new(opts, &x[indent_end..], indent_len)),
                 );
             }
         }
@@ -625,33 +640,30 @@ struct WordSplit<'a> {
     bytes: &'a [u8],
     length: usize,
     position: usize,
+    /// input column of `position`, with tabs expanded
+    column: usize,
     prev_punct: bool,
 }
 
 impl WordSplit<'_> {
-    fn analyze_tabs(&self, bytes: &[u8]) -> (Option<usize>, usize, Option<usize>) {
-        let mut beforetab = None;
-        let mut aftertab = 0;
-        let mut word_start = None;
-        for (idx, b) in bytes.iter().enumerate() {
-            if !is_fmt_whitespace_byte(*b) {
-                word_start = Some(idx);
-                break;
-            } else if *b == b'\t' {
-                if beforetab.is_none() {
-                    beforetab = Some(aftertab);
-                    aftertab = 0;
-                } else {
-                    aftertab = (aftertab / self.opts.tabwidth + 1) * self.opts.tabwidth;
-                }
-            } else {
-                aftertab += 1;
+    /// Returns the input width of the whitespace at the start of `bytes` (tabs
+    /// expanded from `self.column`), whether it contains a tab, and where the
+    /// next word starts.
+    fn analyze_tabs(&self, bytes: &[u8]) -> (usize, bool, Option<usize>) {
+        let mut column = self.column;
+        let mut has_tab = false;
+        for (idx, &b) in bytes.iter().enumerate() {
+            if !is_fmt_whitespace_byte(b) {
+                return (column - self.column, has_tab, Some(idx));
             }
+            has_tab |= b == b'\t';
+            (column, _) = advance_indent(column, bytes, idx, self.opts.tabwidth);
         }
-        (beforetab, aftertab, word_start)
+        (column - self.column, has_tab, None)
     }
 
-    fn new<'b>(opts: &'b FmtOptions, bytes: &'b [u8]) -> WordSplit<'b> {
+    /// `column` is the input column at which `bytes` starts.
+    fn new<'b>(opts: &'b FmtOptions, bytes: &'b [u8], column: usize) -> WordSplit<'b> {
         let start = bytes
             .iter()
             .position(|&b| !is_fmt_whitespace_byte(b))
@@ -662,6 +674,7 @@ impl WordSplit<'_> {
             bytes: trimmed,
             length: trimmed.len(),
             position: 0,
+            column,
             prev_punct: false,
         }
     }
@@ -677,7 +690,7 @@ impl WordSplit<'_> {
         while idx < self.length {
             let info = decode_char_info(self.bytes, idx);
             let is_whitespace = info.is_ascii && info.ch.is_some_and(is_fmt_whitespace);
-            if is_whitespace {
+            if is_whitespace && idx > word_start {
                 break;
             }
             word_nchars += info.width;
@@ -696,8 +709,10 @@ pub struct WordInfo<'a> {
     pub word: &'a [u8],
     pub word_start: usize,
     pub word_nchars: usize,
-    pub before_tab: Option<usize>,
-    pub after_tab: usize,
+    /// input width of the whitespace before the word, with tabs expanded
+    pub space_width: usize,
+    /// whether that whitespace contains a tab
+    pub space_has_tab: bool,
     pub sentence_start: bool,
     pub ends_punct: bool,
     pub new_line: bool,
@@ -716,9 +731,9 @@ impl<'a> Iterator for WordSplit<'a> {
         let new_line = old_position == 0;
 
         // find the start of the next word, and record if we find a tab character
-        let (before_tab, after_tab, word_start) =
-            if let (b, a, Some(s)) = self.analyze_tabs(&self.bytes[old_position..]) {
-                (b, a, s + old_position)
+        let (space_width, space_has_tab, word_start) =
+            if let (w, t, Some(s)) = self.analyze_tabs(&self.bytes[old_position..]) {
+                (w, t, s + old_position)
             } else {
                 self.position = self.length;
                 return None;
@@ -729,24 +744,24 @@ impl<'a> Iterator for WordSplit<'a> {
         // points to whitespace character OR end of string
         let (next_position, word_nchars, last_ascii) = self.scan_word_end(word_start);
         self.position = next_position;
+        self.column += space_width + word_nchars;
 
         let word_start_relative = word_start - old_position;
         // if the previous sentence was punctuation and this sentence has >2 whitespace or one tab, is a new sentence.
-        let is_start_of_sentence =
-            self.prev_punct && (before_tab.is_some() || word_start_relative > 1);
+        let is_start_of_sentence = self.prev_punct && (space_has_tab || word_start_relative > 1);
 
         // now record whether this word ends in punctuation
         let ends_punct = last_ascii.is_some_and(WordSplit::is_punctuation_byte);
         self.prev_punct = ends_punct;
 
-        let (word, word_start_relative, before_tab, after_tab) = if self.opts.uniform {
-            (&self.bytes[word_start..self.position], 0, None, 0)
+        let (word, word_start_relative, space_width, space_has_tab) = if self.opts.uniform {
+            (&self.bytes[word_start..self.position], 0, 0, false)
         } else {
             (
                 &self.bytes[old_position..self.position],
                 word_start_relative,
-                before_tab,
-                after_tab,
+                space_width,
+                space_has_tab,
             )
         };
 
@@ -754,8 +769,8 @@ impl<'a> Iterator for WordSplit<'a> {
             word,
             word_start: word_start_relative,
             word_nchars,
-            before_tab,
-            after_tab,
+            space_width,
+            space_has_tab,
             sentence_start: is_start_of_sentence,
             ends_punct,
             new_line,

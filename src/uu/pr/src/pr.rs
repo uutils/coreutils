@@ -9,7 +9,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use itertools::Itertools;
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
-use std::fs::metadata;
+use std::fs::{File, metadata};
 use std::io::{self, Read, Write, stderr, stdin, stdout};
 use std::num::IntErrorKind;
 use std::path::PathBuf;
@@ -18,12 +18,13 @@ use std::string::FromUtf8Error;
 use std::time::SystemTime;
 
 use uucore::display::Quotable;
-use uucore::error::{UResult, strip_errno};
+use uucore::error::{UResult, set_exit_code, strip_errno};
 use uucore::format_usage;
 use uucore::time::{FormatSystemTimeFallback, format, format_system_time};
 use uucore::{show_error, translate};
 
 const TAB: char = '\t';
+const BACKSPACE: u8 = b'\x08';
 const LINES_PER_PAGE: usize = 66;
 const LINES_PER_PAGE_FOR_FORM_FEED: usize = 63;
 const HEADER_LINES_PER_PAGE: usize = 5;
@@ -74,10 +75,14 @@ struct OutputOptions {
     start_page: usize,
     end_page: Option<usize>,
     display_header_and_trailer: bool,
+    keep_input_form_feeds: bool,
     content_lines_per_page: usize,
     page_separator_char: String,
     column_mode_options: Option<ColumnModeOptions>,
     merge_files_print: Option<usize>,
+    /// Number of merged files that could be opened. The others keep their
+    /// share of the page width but get no column.
+    merge_files_open: usize,
     offset_spaces: usize,
     form_feed_used: bool,
     col_sep_for_printing: String,
@@ -90,8 +95,13 @@ struct OutputOptions {
 struct FileLine {
     file_id: usize,
     page_number: usize,
-    line_number: usize,
+    /// `None` for a filler cell or an empty page with a form feed.
+    line_number: Option<usize>,
     line_content: Vec<u8>,
+    /// The line ended at EOF or a form feed instead of a newline.
+    unterminated: bool,
+    /// Keep the break with its file's last line when merging pages.
+    followed_by_form_feed: bool,
 }
 
 impl FileLine {
@@ -101,24 +111,15 @@ impl FileLine {
         line_number: usize,
         buf: &[u8],
         options: &OutputOptions,
-    ) -> Self {
-        let line_content = if let Some(expand_tabs) = &options.expand_tabs {
-            let mut result =
-                Vec::with_capacity(buf.len() + buf.len() / 20 * expand_tabs.width as usize);
-            for b in buf {
-                apply_expand_tab(&mut result, *b, expand_tabs);
-            }
-            result
-        } else {
-            buf.to_vec()
-        };
-
-        Self {
+    ) -> Result<Self, PrError> {
+        Ok(Self {
             file_id,
             page_number,
-            line_number,
-            line_content,
-        }
+            line_number: Some(line_number),
+            line_content: prepare_line(buf, options.expand_tabs.as_ref())?,
+            unterminated: false,
+            followed_by_form_feed: false,
+        })
     }
 }
 
@@ -133,7 +134,7 @@ struct ColumnModeOptions {
 struct NumberingMode {
     width: usize,
     separator: String,
-    first_number: usize,
+    first_number: Option<usize>,
 }
 
 impl Default for NumberingMode {
@@ -141,7 +142,7 @@ impl Default for NumberingMode {
         Self {
             width: 5,
             separator: TAB.to_string(),
-            first_number: 1,
+            first_number: None,
         }
     }
 }
@@ -174,6 +175,9 @@ enum PrError {
 
     #[error("pr: {path}: {}", strip_errno(error))]
     ReadPath { path: PathBuf, error: io::Error },
+
+    #[error("pr: {}", translate!("pr-error-integer-overflow"))]
+    IntegerOverflow,
 }
 
 impl From<FromUtf8Error> for PrError {
@@ -253,6 +257,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::OMIT_HEADER)
                 .short('t')
                 .long(options::OMIT_HEADER)
+                .overrides_with(options::OMIT_PAGINATION)
                 .help(translate!("pr-help-omit-header"))
                 .action(ArgAction::SetTrue),
         )
@@ -411,13 +416,33 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     for file_group in file_groups {
         let result_options = build_options(&matches, &file_group, &operands);
-        let options = match result_options {
+        let mut options = match result_options {
             Ok(options) => options,
             Err(err) => {
                 print_error(&matches, &err);
                 return Err(1.into());
             }
         };
+
+        // A file that cannot be opened is reported and skipped, and the
+        // remaining files are still printed.
+        let file_group: Vec<_> = file_group
+            .into_iter()
+            .filter(|&path| {
+                path == FILE_STDIN
+                    || File::open(path)
+                        .map_err(|error| {
+                            let path = PathBuf::from(path);
+                            print_error(&matches, &PrError::ReadPath { path, error });
+                            set_exit_code(1);
+                        })
+                        .is_ok()
+            })
+            .collect();
+        if file_group.is_empty() {
+            continue;
+        }
+        options.merge_files_open = file_group.len();
 
         let cmd_result = file_group
             .iter()
@@ -455,15 +480,25 @@ fn recreate_arguments(args: &[OsString], cmd: &Command) -> (Vec<OsString>, Colum
 
     // `-e` takes an optional attached argument, which clap cannot express, so it is filled in
     // here. Without it clap would report a missing value for `-tre`, or swallow the following
-    // argument, usually a file name, for a bare `-e`.
+    // argument, usually a file name, for a bare `-e`. clap also drops the `=` of `-e=VALUE`,
+    // yet for `-e` it is the CHAR to expand, so that value is handed over as its own argument.
     let expand_tabs_option = arguments
         .iter()
         .take_while(|arg| *arg != "--")
         .enumerate()
-        .filter_map(|(pos, value)| value.to_str().map(|value| (pos, value)))
-        .find(|(_, value)| e_regex.is_match(value.trim()));
-    if let Some((pos, value)) = expand_tabs_option {
-        arguments[pos] = format!("{}\t8", value.trim()).into();
+        .find_map(|(pos, value)| {
+            let value = value.to_str()?;
+            if e_regex.is_match(value.trim()) {
+                return Some((pos, vec![format!("{}\t8", value.trim())]));
+            }
+            let split = value.find("e=")? + 1;
+            let (flags, char_value) = value.split_at(split);
+            e_regex
+                .is_match(flags)
+                .then(|| (pos, vec![flags.to_string(), char_value.to_string()]))
+        });
+    if let Some((pos, replacement)) = expand_tabs_option {
+        arguments.splice(pos..=pos, replacement.into_iter().map(OsString::from));
     }
 
     // Take out the whole-token legacy operands before `--`, keeping the first
@@ -582,6 +617,9 @@ enum PageSpecError {
 fn parse_page_spec(spec: &str) -> Result<(usize, Option<usize>), PageSpecError> {
     use PageSpecError::{InvalidSuffix, NotANumber, NotARange, TooLarge};
     fn number(part: &str) -> Result<(usize, &str), PageSpecError> {
+        // Blanks and one `+` may come before the digits.
+        let part = part.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+        let part = part.strip_prefix('+').unwrap_or(part);
         let digits_end = part
             .bytes()
             .position(|b| !b.is_ascii_digit())
@@ -768,13 +806,12 @@ fn build_options(
         OsString::from,
     );
 
-    let default_first_number = NumberingMode::default().first_number;
     let first_number = parse_usize(
         matches,
         options::FIRST_LINE_NUMBER,
         &translate!("pr-error-invalid-first-line-number"),
     )
-    .unwrap_or(Ok(default_first_number))?;
+    .transpose()?;
 
     let number = matches
         .get_one::<String>(options::NUMBER_LINES)
@@ -782,7 +819,7 @@ fn build_options(
             let invalid = |arg: &str| PrError::EncounteredErrors {
                 msg: format!(
                     "{}\n{}",
-                    translate!("pr-error-invalid-number-argument", "arg" => arg),
+                    translate!("pr-error-invalid-number-argument", "arg" => arg.quote()),
                     translate!("pr-try-help-message")
                 ),
             };
@@ -840,11 +877,12 @@ fn build_options(
         })
         .transpose()?
         .or_else(|| {
-            if matches.contains_id(options::NUMBER_LINES) {
-                Some(NumberingMode::default())
-            } else {
-                None
-            }
+            matches
+                .contains_id(options::NUMBER_LINES)
+                .then(|| NumberingMode {
+                    first_number,
+                    ..NumberingMode::default()
+                })
         });
 
     let expand_tabs = matches
@@ -856,7 +894,7 @@ fn build_options(
                     let invalid = |arg: &str| PrError::EncounteredErrors {
                         msg: format!(
                             "{}\n{}",
-                            translate!("pr-error-invalid-expand-tab-argument", "arg" => arg),
+                            translate!("pr-error-invalid-expand-tab-argument", "arg" => arg.quote()),
                             translate!("pr-try-help-message")
                         ),
                     };
@@ -933,7 +971,9 @@ fn build_options(
         None => plus_range.unwrap_or((1, None)),
     };
 
-    let default_lines_per_page = if form_feed_used {
+    let omit_header = matches.get_flag(options::OMIT_HEADER);
+    let omit_pagination = matches.get_flag(options::OMIT_PAGINATION);
+    let default_lines_per_page = if form_feed_used && !omit_header && !omit_pagination {
         LINES_PER_PAGE_FOR_FORM_FEED
     } else {
         LINES_PER_PAGE
@@ -946,19 +986,14 @@ fn build_options(
     )
     .unwrap_or(Ok(default_lines_per_page))?;
 
-    // `pr --help` states the rule twice: a page length of 10 or less implies
-    // `-t`. At exactly 10 the old `<` left the header and trailer in place and
-    // subtracted them from the page, so the page had no room for content at all.
-    let page_length_le_ht = page_length <= (HEADER_LINES_PER_PAGE + TRAILER_LINES_PER_PAGE);
-
-    let display_header_and_trailer = !page_length_le_ht
-        && !matches.get_flag(options::OMIT_HEADER)
-        && !matches.get_flag(options::OMIT_PAGINATION);
-
-    let content_lines_per_page = if page_length_le_ht {
-        page_length
+    // A page too short for the header and trailer implies -t.
+    let margins = HEADER_LINES_PER_PAGE + TRAILER_LINES_PER_PAGE;
+    let keep_input_form_feeds = omit_header || page_length <= margins;
+    let display_header_and_trailer = !keep_input_form_feeds && !omit_pagination;
+    let content_lines_per_page = if display_header_and_trailer {
+        page_length - margins
     } else {
-        page_length - (HEADER_LINES_PER_PAGE + TRAILER_LINES_PER_PAGE)
+        page_length
     };
 
     let page_separator_char = if matches.get_flag(options::FORM_FEED) {
@@ -1018,7 +1053,7 @@ fn build_options(
     let column_mode_options = column_option_value.map(|columns| ColumnModeOptions {
         columns,
         width: column_width,
-        column_separator,
+        column_separator: column_separator.clone(),
         across_mode,
     });
 
@@ -1048,7 +1083,7 @@ fn build_options(
     let col_sep_for_printing = column_mode_options.as_ref().map_or_else(
         || {
             merge_files_print
-                .map(|_k| DEFAULT_COLUMN_SEPARATOR.to_string())
+                .map(|_k| column_separator.clone())
                 .unwrap_or_default()
         },
         |i| i.column_separator.clone(),
@@ -1057,13 +1092,20 @@ fn build_options(
     let columns_to_print =
         merge_files_print.unwrap_or_else(|| column_mode_options.as_ref().map_or(1, |i| i.columns));
 
-    let line_width = if join_lines {
+    // Like GNU pr, -s without -w or -W merges files unpadded and untruncated.
+    let merge_with_char_separator = merge_files_print.is_some()
+        && matches.contains_id(options::COLUMN_CHAR_SEPARATOR)
+        && !matches.contains_id(options::COLUMN_WIDTH)
+        && !matches.contains_id(options::PAGE_WIDTH);
+
+    let line_width = if join_lines || merge_with_char_separator {
         None
     } else if columns_to_print > 1 {
         Some(
             column_mode_options
                 .as_ref()
-                .map_or(DEFAULT_COLUMN_WIDTH, |i| i.width),
+                // -W sets the merged line width and takes precedence over -w.
+                .map_or(page_width.unwrap_or(column_width), |i| i.width),
         )
     } else {
         page_width
@@ -1079,10 +1121,12 @@ fn build_options(
         start_page,
         end_page,
         display_header_and_trailer,
+        keep_input_form_feeds,
         content_lines_per_page,
         page_separator_char,
         column_mode_options,
         merge_files_print,
+        merge_files_open: paths.len(),
         offset_spaces,
         form_feed_used,
         col_sep_for_printing,
@@ -1106,25 +1150,53 @@ fn read_to_end(name: &OsStr) -> Result<Vec<u8>, PrError> {
     }
 }
 
-fn apply_expand_tab(chunk: &mut Vec<u8>, byte: u8, expand_options: &ExpandTabsOptions) {
-    if byte == expand_options.input_char as u8 {
-        // If the byte encountered is the input char we use width to calculate
-        // the amount of spaces needed (if no input char given we stored '\t'
-        // in our struct)
-        let spaces_needed =
-            expand_options.width as usize - (chunk.len() % expand_options.width as usize);
-        chunk.extend(std::iter::repeat_n(b' ', spaces_needed));
-    } else if byte == TAB as u8 {
-        // If a byte got passed to the -e flag (eg -ea1)  which is not '\t' GNU
-        // still expands it but does not use an optionally given width parameter
-        // but does the '\t' expansion with the default value (8)
-        let spaces_needed = 8 - (chunk.len() % 8);
-        chunk.extend(std::iter::repeat_n(b' ', spaces_needed));
-    } else {
-        // This arm means the byte is neither '\t' nor the bytes to be
-        // expanded
-        chunk.push(byte);
+/// Expand input tabs and keep backspaces within the current text column.
+fn prepare_line(buf: &[u8], tabs: Option<&ExpandTabsOptions>) -> Result<Vec<u8>, PrError> {
+    if tabs.is_none() && memchr::memchr(BACKSPACE, buf).is_none() {
+        return Ok(buf.to_vec());
     }
+
+    // The input position can move backward even as the output buffer grows.
+    let mut column = 0_u64;
+    let runs = buf.iter().map(move |&byte| {
+        let tab_width = match tabs {
+            Some(tabs) if byte == tabs.input_char as u8 => tabs.width as u64,
+            _ if byte == TAB as u8 => 8,
+            _ => 0,
+        };
+        if tab_width != 0 {
+            let spaces = tab_width - column % tab_width;
+            column += spaces;
+            if tabs.is_some() {
+                return (b' ', spaces as usize);
+            }
+        } else if byte == BACKSPACE {
+            if column == 0 {
+                return (byte, 0);
+            }
+            column -= 1;
+        } else if byte.is_ascii_graphic() || byte == b' ' {
+            column += 1;
+        }
+        (byte, 1)
+    });
+
+    // Measure unusually large expansions before allocating any of their output.
+    let mut capacity = buf.len();
+    if let Some(tabs) = tabs
+        && buf.len().saturating_mul((tabs.width as usize).max(8)) > MAX_INT_VALUE
+    {
+        capacity = runs
+            .clone()
+            .try_fold(0_i32, |len, (_, count)| len.checked_add(count as i32))
+            .ok_or(PrError::IntegerOverflow)? as usize;
+    }
+
+    let mut result = Vec::with_capacity(capacity);
+    for (byte, count) in runs {
+        result.extend(std::iter::repeat_n(byte, count));
+    }
+    Ok(result)
 }
 
 fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
@@ -1134,7 +1206,7 @@ fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
     let buf = read_to_end(name)?;
 
     let mut writer = stdout().lock();
-    let (pages, page_count) = get_pages(options, 0, &buf);
+    let (pages, page_count) = get_pages(options, 0, &buf)?;
     if options.start_page > page_count {
         show_error!(
             "{}",
@@ -1157,15 +1229,37 @@ fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
     Ok(0)
 }
 
+/// A page of lines, along with its page number.
+type NumberedPage = (usize, Vec<FileLine>);
+
+/// After a full page, each column can start with one redundant form feed.
+/// Consume the column start even if the first line has no form feed.
+fn take_column_start(options: &OutputOptions, next_column: &mut usize, line: usize) -> bool {
+    if *next_column >= get_columns(options) {
+        return false;
+    }
+
+    // Across the page, the first row starts every column. Down the page,
+    // the starts are a full column apart.
+    let start = match &options.column_mode_options {
+        Some(columns) if columns.across_mode => *next_column,
+        _ => *next_column * text_lines_per_page(options),
+    };
+    if line != start {
+        return false;
+    }
+    *next_column += 1;
+    true
+}
+
 /// Group lines of a file into pages.
 ///
 /// Returns a list of the form `(page_num, lines)` and the total page count.
-///
 fn get_pages(
     options: &OutputOptions,
     file_id: usize,
     buf: &[u8],
-) -> (Vec<(usize, Vec<FileLine>)>, usize) {
+) -> Result<(Vec<NumberedPage>, usize), PrError> {
     let start_page = options.start_page;
     let end_page = options.end_page;
     let lines_needed_per_page = lines_to_read_for_page(options);
@@ -1173,6 +1267,9 @@ fn get_pages(
     // Keep a running total of the number of lines read, starting with
     // 0 or another specified number.
     let mut line_num = get_start_line_number(options);
+    // An explicit `-N` numbers from the first printed page, so lines on
+    // skipped pages must not count towards it.
+    let explicit_first_number = options.number.as_ref().and_then(|n| n.first_number);
 
     // We will collect each page into a list of pages, along with
     // its page number.
@@ -1184,73 +1281,73 @@ fn get_pages(
     let mut page = vec![];
     let mut page_num = 0;
 
-    // Remember the index of the end of the last line to use as the
-    // beginning of the next line.
+    // Keep a finished page if it is printed and start the next one. With an
+    // explicit `-N`, a skipped page restarts the line numbering (pages past
+    // `end_page` are never printed, so resetting there is harmless).
+    let mut finish_page = |page_num: &mut usize, page: &mut Vec<FileLine>, line_num: &mut usize| {
+        if start_page <= *page_num + 1 && end_page.is_none_or(|e| *page_num < e) {
+            pages.push((*page_num, std::mem::take(page)));
+        } else if let Some(n) = explicit_first_number {
+            *line_num = n;
+        }
+        *page_num += 1;
+        page.clear();
+    };
+
+    // The first page has no preceding break to skip.
+    let mut next_column = get_columns(options);
     let mut prev = 0;
-
-    // Search for either the form feed character `\f` or the newline
-    // character `\n`. The newline character marks the end of a line,
-    // and a page comprises several lines. A form feed character marks
-    // the end of a page regardless of how many lines have been read.
     for i in memchr::memchr2_iter(FF, NL, buf) {
-        if buf[i] == FF {
-            // Treat everything up to (but not including) the form feed
-            // character as the last line of the page.
-            if i > 0 && i == prev && buf[i - 1] == NL {
-                // If the file has the pattern `\n\f`, don't treat the
-                // `\f` as its own line; instead ignore the empty line.
+        let content = &buf[prev..i];
+        prev = i + 1;
+        let form_feed = buf[i] == FF;
+        // A newline immediately following a form feed is part of the break.
+        if !form_feed && content.is_empty() && i > 0 && buf[i - 1] == FF {
+            continue;
+        }
+        let column_start = take_column_start(options, &mut next_column, page.len());
+        if column_start && form_feed && content.is_empty() {
+            continue;
+        }
+
+        // A form feed on its own ends a page without adding a numbered
+        // blank line in headerless output.
+        let blank_body = options.display_header_and_trailer && (i == 0 || buf[i - 1] == FF);
+        if !form_feed || !content.is_empty() || blank_body {
+            // TODO Count lines on skipped pages without storing their contents.
+            let mut line = FileLine::from_buf(file_id, page_num, line_num, content, options)?;
+            line.unterminated = form_feed;
+            page.push(line);
+            line_num += 1;
+        }
+        if !form_feed {
+            if page.len() < lines_needed_per_page {
+                continue;
+            }
+            if !options.display_header_and_trailer {
+                next_column = 0;
+            }
+        } else if options.keep_input_form_feeds {
+            if let Some(last) = page.last_mut() {
+                last.followed_by_form_feed = true;
             } else {
-                let file_line =
-                    FileLine::from_buf(file_id, page_num, line_num, &buf[prev..i], options);
-                page.push(file_line);
-                line_num += 1;
-            }
-
-            // Remember where the last line ended.
-            prev = i + 1;
-
-            // The page is finished, so we add it to the list of
-            // pages and clear the `page` buffer for the next
-            // iteration.
-            //
-            // TODO Optimization opportunity: don't bother pushing
-            // lines and pages if we aren't going to display it.
-            if start_page <= page_num + 1 && end_page.is_none_or(|e| page_num < e) {
-                pages.push((page_num, std::mem::take(&mut page)));
-            }
-            page_num += 1;
-            page.clear();
-        } else {
-            // Add everything up to (but not including) the newline
-            // character as one line of the page.
-            if i > 0 && i == prev && buf[i - 1] == FF {
-                // If the file has the pattern `\f\n`, don't treat the
-                // `\n` as its own line; instead ignore the empty line.
-            } else {
-                let file_line =
-                    FileLine::from_buf(file_id, page_num, line_num, &buf[prev..i], options);
-                page.push(file_line);
-                line_num += 1;
-            }
-
-            // Remember where the last line ended.
-            prev = i + 1;
-
-            // If the page is finished, add it to the list of pages
-            // and clear the `page` buffer for the next iteration.
-            if page.len() >= lines_needed_per_page {
-                if start_page <= page_num + 1 && end_page.is_none_or(|e| page_num < e) {
-                    pages.push((page_num, std::mem::take(&mut page)));
-                }
-                page_num += 1;
-                page.clear();
+                // Empty pages need a cell to carry the break through merge
+                // mode, but it must not print a row or use a line number.
+                page.push(FileLine {
+                    file_id,
+                    page_number: page_num,
+                    followed_by_form_feed: true,
+                    ..FileLine::default()
+                });
             }
         }
+        finish_page(&mut page_num, &mut page, &mut line_num);
     }
 
     // Consider all trailing bytes as the last line.
     if prev < buf.len() {
-        let file_line = FileLine::from_buf(file_id, page_num, line_num, &buf[prev..], options);
+        let mut file_line = FileLine::from_buf(file_id, page_num, line_num, &buf[prev..], options)?;
+        file_line.unterminated = true;
         page.push(file_line);
     }
 
@@ -1259,7 +1356,7 @@ fn get_pages(
         pages.push((page_num, std::mem::take(&mut page)));
     }
 
-    (pages, page_num + 1)
+    Ok((pages, page_num + 1))
 }
 
 /// Key used to group lines together according to their file and page number.
@@ -1315,7 +1412,7 @@ fn get_file_line_groups(
 
         // Split the text into pages and collect each line for
         // subsequent grouping.
-        let (pages, _) = get_pages(options, file_id, &buf);
+        let (pages, _) = get_pages(options, file_id, &buf)?;
         for (_, mut page) in pages {
             all_lines.append(&mut page);
         }
@@ -1364,15 +1461,36 @@ fn write_page(
     let line_separator = options.line_separator.as_bytes();
     let page_separator = options.page_separator_char.as_bytes();
 
-    let header = header_content(options, page);
     let trailer_content = trailer_content(options);
 
-    for x in header {
-        writer.write_all(&x)?;
+    if let Some(header_line) = header_content(options, page) {
+        // The header is a blank line, another blank line, the header text and
+        // two more blank lines. The left margin goes on the first blank line
+        // and on the header text line, and is streamed rather than allocated.
+        write_offset_spaces(writer, options.offset_spaces)?;
+        writer.write_all(line_separator)?;
+        writer.write_all(line_separator)?;
+        write_offset_spaces(writer, options.offset_spaces)?;
+        writer.write_all(&header_line)?;
+        writer.write_all(line_separator)?;
+        writer.write_all(line_separator)?;
         writer.write_all(line_separator)?;
     }
 
-    write_columns(writer, lines, options)?;
+    let (print_columns, print_form_feed) = if options.display_header_and_trailer {
+        (true, false)
+    } else {
+        // In merge mode the text and the form feed may come from different files.
+        lines.iter().fold((false, false), |(text, feed), line| {
+            (
+                text || line.line_number.is_some(),
+                feed || line.followed_by_form_feed,
+            )
+        })
+    };
+    if print_columns {
+        write_columns(writer, lines, options)?;
+    }
 
     for (index, x) in trailer_content.iter().enumerate() {
         writer.write_all(x.as_bytes())?;
@@ -1380,8 +1498,10 @@ fn write_page(
             writer.write_all(line_separator)?;
         }
     }
-    if options.display_header_and_trailer || options.form_feed_used {
+    if options.display_header_and_trailer {
         writer.write_all(page_separator)?;
+    } else if print_form_feed {
+        writer.write_all(&[FF])?;
     }
     writer.flush()?;
     Ok(())
@@ -1498,11 +1618,7 @@ fn write_columns(
 ) -> io::Result<()> {
     let line_separator = options.content_line_separator.as_bytes();
 
-    let content_lines_per_page = if options.double_space {
-        options.content_lines_per_page / 2
-    } else {
-        options.content_lines_per_page
-    };
+    let content_lines_per_page = text_lines_per_page(options);
 
     let columns = options
         .merge_files_print
@@ -1554,10 +1670,21 @@ fn write_columns(
     // Without a page trailer there is nothing to pad the page out to.
     let no_trailer = feed_line_present || !options.display_header_and_trailer;
     for row in table {
-        // Merged files are padded with empty cells to fill the page; once
-        // every file has run out there is nothing left to print.
-        if merge && no_trailer && row.iter().all(Option::is_none) {
-            break;
+        let row = if merge {
+            &row[..options.merge_files_open]
+        } else {
+            &row[..]
+        };
+        // Merged files are padded with empty cells to fill the page. Once every
+        // file has run out, the rest of the page is filled with empty lines like
+        // GNU pr, unless there is no trailer, in which case nothing is left to
+        // print.
+        if merge && row.iter().all(Option::is_none) {
+            if no_trailer {
+                break;
+            }
+            writer.write_all(line_separator)?;
+            continue;
         }
         // On a page that is not completely filled the last row stops part way
         // through, and its final cell must not be followed by a column
@@ -1579,7 +1706,11 @@ fn write_columns(
                 Some(file_line) => file_line,
             };
 
-            write_offset_spaces(writer, options.offset_spaces)?;
+            // Like GNU pr, the margin is written once per line, before the
+            // first column.
+            if i == 0 {
+                write_offset_spaces(writer, options.offset_spaces)?;
+            }
             writer.write_all(&get_line_for_printing(
                 options,
                 line_to_print,
@@ -1596,7 +1727,18 @@ fn write_columns(
         if cells_written == 0 && not_found_break && no_trailer {
             break;
         }
-        writer.write_all(line_separator)?;
+        // Like GNU pr, -d adds its blank line only after a line that ended
+        // with a newline, so an input whose last line lacks one ends there.
+        // With a header and trailer the page is padded to its length anyway.
+        let single_unterminated = !options.display_header_and_trailer
+            && !merge
+            && columns == 1
+            && matches!(row.first(), Some(Some(line)) if line.unterminated);
+        if single_unterminated {
+            writer.write_all(b"\n")?;
+        } else {
+            writer.write_all(line_separator)?;
+        }
     }
 
     Ok(())
@@ -1663,10 +1805,14 @@ fn char_prefix_len(bytes: &[u8], n: usize) -> usize {
     len
 }
 
-fn get_formatted_line_number(opts: &OutputOptions, line_number: usize, index: usize) -> String {
+fn get_formatted_line_number(
+    opts: &OutputOptions,
+    line_number: Option<usize>,
+    index: usize,
+) -> String {
     let should_show_line_number =
         opts.number.is_some() && (opts.merge_files_print.is_none() || index == 0);
-    if should_show_line_number && line_number != 0 {
+    if let Some(line_number) = line_number.filter(|_| should_show_line_number) {
         let line_str = line_number.to_string();
         let num_opt = opts.number.as_ref().unwrap();
         let width = num_opt.width;
@@ -1681,11 +1827,11 @@ fn get_formatted_line_number(opts: &OutputOptions, line_number: usize, index: us
     }
 }
 
-/// Returns a five line header content if displaying header is not disabled by
-/// using `NO_HEADER_TRAILER_OPTION` option.
-fn header_content(options: &OutputOptions, page: usize) -> Vec<Vec<u8>> {
+/// Returns the header text line (date, file name and page number) if displaying
+/// the header is not disabled by using `NO_HEADER_TRAILER_OPTION` option.
+fn header_content(options: &OutputOptions, page: usize) -> Option<Vec<u8>> {
     if !options.display_header_and_trailer {
-        return Vec::new();
+        return None;
     }
 
     // The header should be formatted with proper spacing:
@@ -1728,7 +1874,7 @@ fn header_content(options: &OutputOptions, page: usize) -> Vec<Vec<u8>> {
         .concat()
     };
 
-    vec![Vec::new(), Vec::new(), header_line, Vec::new(), Vec::new()]
+    Some(header_line)
 }
 
 /// Returns five empty lines as trailer content if displaying trailer
@@ -1751,19 +1897,26 @@ fn trailer_content(options: &OutputOptions) -> Vec<String> {
 /// If -N is specified the first line number changes otherwise
 /// default is 1.
 fn get_start_line_number(opts: &OutputOptions) -> usize {
-    opts.number.as_ref().map_or(1, |i| i.first_number)
+    opts.number
+        .as_ref()
+        .and_then(|i| i.first_number)
+        .unwrap_or(1)
 }
 
 /// Returns number of lines to read from input for constructing one page of pr output.
 /// If double space -d is used lines are halved.
 /// If columns --columns is used the lines are multiplied by the value.
 fn lines_to_read_for_page(opts: &OutputOptions) -> usize {
-    let content_lines_per_page = opts.content_lines_per_page;
-    let columns = get_columns(opts);
+    text_lines_per_page(opts) * get_columns(opts)
+}
+
+/// Returns how many lines of text fit on a page. With -d every other line is
+/// blank, but a page always holds at least one line of text.
+fn text_lines_per_page(opts: &OutputOptions) -> usize {
     if opts.double_space {
-        (content_lines_per_page / 2) * columns
+        (opts.content_lines_per_page / 2).max(1)
     } else {
-        content_lines_per_page * columns
+        opts.content_lines_per_page
     }
 }
 

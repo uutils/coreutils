@@ -220,7 +220,8 @@ fn test_reference() {
             .arg("/etc")
             .fails()
             // group name can differ, so just check the first part of the message
-            .stderr_contains("chgrp: changing group of '/etc': Operation not permitted\nfailed to change group of '/etc' from ");
+            .stderr_contains("chgrp: changing group of '/etc': Operation not permitted\n")
+            .stdout_contains("failed to change group of '/etc' from ");
     }
 }
 
@@ -233,7 +234,8 @@ fn test_reference() {
         .arg("/etc")
         .fails()
         // group name can differ, so just check the first part of the message
-        .stderr_contains("chgrp: changing group of '/etc': Operation not permitted\nfailed to change group of '/etc' from ");
+        .stderr_contains("chgrp: changing group of '/etc': Operation not permitted\n")
+        .stdout_contains("failed to change group of '/etc' from ");
 }
 
 #[test]
@@ -336,7 +338,7 @@ fn test_no_change() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_permission_denied() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     if let Some(group) = getgroups().unwrap().first() {
         let (at, mut ucmd) = at_and_ucmd!();
@@ -354,7 +356,7 @@ fn test_permission_denied() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_subdir_permission_denied() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     if let Some(group) = getgroups().unwrap().first() {
         let (at, mut ucmd) = at_and_ucmd!();
@@ -373,7 +375,7 @@ fn test_subdir_permission_denied() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_traverse_symlinks() {
-    use std::os::unix::prelude::MetadataExt;
+    use std::os::unix::fs::MetadataExt;
     let groups = getgroups().unwrap();
     if groups.len() < 2 {
         return;
@@ -669,7 +671,7 @@ fn test_chgrp_recursive_on_file() {
 
 #[test]
 fn test_chgrp_exit_code_not_being_overwritten_by_last_file() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     let current_gid = getegid().as_raw();
     let (at, mut ucmd) = at_and_ucmd!();
@@ -748,4 +750,33 @@ fn test_chgrp_cannot_access_vs_cannot_dereference() {
         .arg("dangling")
         .fails_with_code(1)
         .stderr_is("chgrp: cannot dereference 'dangling': No such file or directory\n");
+}
+
+/// With -R -v, a failed change below the operand is reported as for the operand.
+#[cfg(not(target_os = "openbsd"))]
+#[test]
+fn test_chgrp_recursive_verbose_reports_failed_entry() {
+    use std::os::unix::fs::MetadataExt;
+    use uucore::entries::gid2grp;
+
+    // Root can give the files to any group, so nothing fails.
+    if rustix::process::geteuid().is_root() {
+        println!("Test skipped: running as root");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/file");
+    let group = gid2grp(at.plus("dir").metadata().unwrap().gid()).unwrap();
+
+    ucmd.args(&["-R", "-v", "bin", "dir"])
+        .fails_with_code(1)
+        .stdout_is(format!(
+            "failed to change group of 'dir' from {group} to bin\n\
+             failed to change group of 'dir/file' from {group} to bin\n"
+        ))
+        .stderr_is(
+            "chgrp: changing group of 'dir': Operation not permitted\n\
+             chgrp: changing group of 'dir/file': Operation not permitted\n",
+        );
 }
