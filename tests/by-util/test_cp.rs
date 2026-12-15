@@ -698,6 +698,24 @@ fn test_cp_target_directory_is_file() {
         .stderr_contains(format!("'{TEST_HOW_ARE_YOU_SOURCE}' is not a directory"));
 }
 
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+#[case::long(&["--target-directory=d1", "--target-dir", "d2"])]
+#[case::missing_first(&["-t", "missing", "-t", "d2"])]
+fn test_cp_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("a")
+        .fails_with_code(1)
+        .stderr_only("cp: multiple target directories specified\n");
+    assert!(!at.file_exists("d1/a"));
+    assert!(!at.file_exists("d2/a"));
+}
+
 #[test]
 fn test_cp_arg_update_interactive_error() {
     new_ucmd!()
