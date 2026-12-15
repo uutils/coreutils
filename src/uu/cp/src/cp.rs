@@ -584,6 +584,7 @@ pub fn uu_app() -> Command {
                 .value_name(options::TARGET_DIRECTORY)
                 .value_hint(clap::ValueHint::DirPath)
                 .value_parser(ValueParser::path_buf())
+                .action(ArgAction::Append)
                 .help(translate!("cp-help-target-directory")),
         )
         .arg(
@@ -1134,6 +1135,14 @@ impl Options {
 
         // Parse target directory options
         let no_target_dir = matches.get_flag(options::NO_TARGET_DIRECTORY);
+        if matches
+            .get_many::<PathBuf>(options::TARGET_DIRECTORY)
+            .is_some_and(|dirs| dirs.len() > 1)
+        {
+            return Err(CpError::InvalidArgument(translate!(
+                "cp-error-multiple-target-directories"
+            )));
+        }
         let target_dir = matches
             .get_one::<PathBuf>(options::TARGET_DIRECTORY)
             .cloned();
