@@ -123,7 +123,9 @@ jobs:
     - name: Install/setup prerequisites
       shell: bash
       run: |
-        sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
     - name: Initialize workflow variables
       id: vars
       shell: bash
@@ -211,6 +213,7 @@ jobs:
       run: |
         # Install a package for one of the tests
         # Some tests are silently skipped if some tools are missing
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get -y update ; sudo apt-get -y install attr fakeroot strace
         # Some tests are silently skipped if unshare failed
         # userns is enabled only on few jobs for security
@@ -542,14 +545,17 @@ jobs:
         ## Install/setup prerequisites
         case '${{ matrix.job.target }}' in
           arm-unknown-linux-gnueabihf)
+            sudo rm -vf /etc/apt/sources.list.d/*.list
             sudo apt-get -y update
             sudo apt-get -y install gcc-arm-linux-gnueabihf
           ;;
           aarch64-unknown-linux-*)
+            sudo rm -vf /etc/apt/sources.list.d/*.list
             sudo apt-get -y update
             sudo apt-get -y install gcc-aarch64-linux-gnu
           ;;
           riscv64gc-unknown-linux-*)
+            sudo rm -vf /etc/apt/sources.list.d/*.list
             sudo apt-get -y update
             sudo apt-get -y install gcc-riscv64-linux-gnu
           ;;
@@ -557,6 +563,7 @@ jobs:
         case '${{ matrix.job.os }}' in
           ubuntu-*)
             # selinux and systemd headers needed to build tests
+            sudo rm -vf /etc/apt/sources.list.d/*.list
             sudo apt-get -y update
             sudo apt-get -y install libselinux1-dev libsystemd-dev
             # pinky is a tool to show logged-in users from utmp, and gecos fields from /etc/passwd.
@@ -743,7 +750,7 @@ jobs:
         persist-credentials: false
     - uses: taiki-e/install-action@v2
       with:
-        tool: nextest,grcov@0.8.24
+        tool: nextest,grcov@0.10.9
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
@@ -791,6 +798,7 @@ jobs:
           ubuntu-latest)
             # selinux and systemd headers needed to build tests
             # acl: setfacl for coverage profile-trace dir default ACL (umask 0777 tests)
+            sudo rm -vf /etc/apt/sources.list.d/*.list
             sudo apt-get -y update
             sudo apt-get -y install libselinux1-dev libsystemd-dev acl
             # pinky is a tool to show logged-in users from utmp, and gecos fields from /etc/passwd.
@@ -975,7 +983,10 @@ jobs:
         persist-credentials: false
     - uses: Swatinem/rust-cache@v2
     - name: Install strace and libselinux headers (needed to build chcon)
-      run: sudo apt-get update && sudo apt-get install -y strace libselinux1-dev
+      run: |
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get update
+        sudo apt-get install -y strace libselinux1-dev
     - name: Build utilities with safe traversal
       run: cargo build --profile=release-small -p uu_rm -p uu_chmod -p uu_chown -p uu_chgrp -p uu_mv -p uu_du -p uu_split -p uu_chcon
     - name: Run safe traversal verification
@@ -992,7 +1003,10 @@ jobs:
         persist-credentials: false
     - uses: Swatinem/rust-cache@v2
     - name: Install strace
-      run: sudo apt-get update && sudo apt-get install -y strace
+      run: |
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get update
+        sudo apt-get install -y strace
     - name: Build utilities for redundant open checks
       run: cargo build --profile=release-small -p uu_cp -p uu_mv
     - name: Run redundant open verification
@@ -1009,7 +1023,10 @@ jobs:
         persist-credentials: false
     - uses: Swatinem/rust-cache@v2
     - name: Install strace
-      run: sudo apt-get update && sudo apt-get install -y strace
+      run: |
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get update
+        sudo apt-get install -y strace
     - name: Build utilities for TOCTOU checks
       run: cargo build --profile=release-small -p uu_mkfifo -p uu_touch -p uu_head
     - name: Run TOCTOU verification

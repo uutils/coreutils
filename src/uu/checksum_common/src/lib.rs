@@ -18,8 +18,9 @@ use uucore::checksum::compute::{
 use uucore::checksum::validate::{self, ChecksumTool, ChecksumValidateOptions, ChecksumVerbose};
 use uucore::checksum::{AlgoKind, ChecksumError, HashLength, SizedAlgoKind};
 use uucore::error::UResult;
+use uucore::io::stdout_line;
 use uucore::line_ending::LineEnding;
-use uucore::{crate_version, format_usage, localized_help_template, stdout_writer, util_name};
+use uucore::{crate_version, format_usage, localized_help_template, util_name};
 
 mod cli;
 pub use cli::ChecksumCommand;
@@ -182,6 +183,9 @@ pub fn checksum_main(
         if algo.is_some_and(AlgoKind::is_legacy) {
             return Err(ChecksumError::AlgorithmNotSupportedWithCheck.into());
         }
+        if matches.get_flag(options::ZERO) {
+            return Err(ChecksumError::ZeroCheck.into());
+        }
         // Maybe, we should just use clap
         if tag {
             return Err(ChecksumError::TagCheck.into());
@@ -220,7 +224,7 @@ pub fn checksum_main(
         has_file_operands,
     };
 
-    perform_checksum_computation(stdout_writer(), opts, files)?;
+    perform_checksum_computation(stdout_line(), opts, files)?;
 
     Ok(())
 }

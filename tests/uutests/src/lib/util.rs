@@ -1084,8 +1084,20 @@ pub fn recursive_copy(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Root of the filesystem the test fixtures live on. On Windows this is the
+/// drive of the temporary directory, which is not always `C:`.
 pub fn get_root_path() -> &'static str {
-    if cfg!(windows) { "C:\\" } else { "/" }
+    if cfg!(windows) {
+        static ROOT: OnceLock<String> = OnceLock::new();
+        ROOT.get_or_init(|| match env::temp_dir().components().next() {
+            Some(std::path::Component::Prefix(prefix)) => {
+                format!("{}\\", prefix.as_os_str().to_string_lossy())
+            }
+            _ => "C:\\".to_owned(),
+        })
+    } else {
+        "/"
+    }
 }
 
 /// Compares the extended attributes (xattrs) of two files or directories.
@@ -3467,6 +3479,14 @@ pub fn run_ucmd_as_root_with_stdin_stdout(
             Err(e) => Err(format!("{UUTILS_WARNING}: {e}")),
         }
     }
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+pub fn unshare_mountable() -> bool {
+    Command::new("unshare")
+        .args(["-rm", "mount", "-t", "tmpfs", "tmpfs", "/etc"])
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Sanity checks for test utils

@@ -522,6 +522,8 @@ pub enum ChecksumError {
     TextWithoutUntagged,
     #[error("{}", translate!("checksum-error-tag-check"))]
     TagCheck,
+    #[error("{}", translate!("checksum-error-zero-check"))]
+    ZeroCheck,
     #[error("{}", translate!("checksum-error-text-after-tag"))]
     TextAfterTag,
     #[error("{}", translate!("checksum-error-algorithm-not-supported-with-check"))]
@@ -539,6 +541,18 @@ pub enum ChecksumError {
 impl UError for ChecksumError {
     fn code(&self) -> i32 {
         1
+    }
+
+    fn usage(&self) -> bool {
+        matches!(
+            self,
+            Self::CheckOnlyFlag(_)
+                | Self::BinaryTextConflict
+                | Self::TextWithoutUntagged
+                | Self::TagCheck
+                | Self::ZeroCheck
+                | Self::TextAfterTag
+        )
     }
 }
 
@@ -573,7 +587,7 @@ pub fn digest_reader<T: Read>(
     digest: &mut Box<dyn Digest>,
     reader: &mut T,
     mode: ReadingMode,
-) -> io::Result<(DigestOutput, usize)> {
+) -> io::Result<(DigestOutput, u64)> {
     digest.reset();
 
     // Read bytes from `reader` and write those bytes to `digest`.
@@ -589,7 +603,7 @@ pub fn digest_reader<T: Read>(
     // "\n". But when "\r" is the last character read, we need to force
     // it to be written.)
     let mut digest_writer = DigestWriter::new(digest, mode == ReadingMode::Binary);
-    let output_size = io::copy(reader, &mut digest_writer)? as usize;
+    let output_size = io::copy(reader, &mut digest_writer)?;
     digest_writer.finalize();
 
     Ok((digest.result()?, output_size))

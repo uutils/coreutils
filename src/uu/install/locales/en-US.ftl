@@ -62,7 +62,6 @@ install-warning-compare-ignored = the --compare (-C) option is ignored when you 
 install-warning-no-strip-with-program = WARNING: ignoring --strip-program option as -s option was not specified
 
 # Verbose output
-install-verbose-creating-directory = creating directory { $path }
 install-verbose-creating-directory-step = install: creating directory { $path }
 install-verbose-removed = removed { $path }
 install-verbose-backup = (backup: { $backup })

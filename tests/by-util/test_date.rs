@@ -495,6 +495,20 @@ fn test_date_utc_output_formats() {
     }
 }
 
+#[rstest]
+#[case::iso_then_email(&["-I", "-R"], "Thu, 01 Jan 1970 00:00:01 +0000\n")]
+#[case::iso_then_rfc_3339(&["-Iseconds", "--rfc-3339=ns"], "1970-01-01 00:00:01.000000000+00:00\n")]
+#[case::email_then_rfc_3339(&["-R", "--rfc-3339=seconds"], "1970-01-01 00:00:01+00:00\n")]
+#[case::rfc_3339_twice(&["--rfc-3339=ns", "--rfc-3339=date"], "1970-01-01\n")]
+fn test_date_last_output_format_wins(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .env("TZ", "UTC")
+        .args(&["-d", "@1"])
+        .args(args)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_date_rejects_multiple_output_formats() {
     new_ucmd!()
@@ -3446,6 +3460,14 @@ fn test_date_format_modifier_underscore_padding() {
         .args(&["-d", "1999-06-01", "+%_10m"])
         .succeeds()
         .stdout_is("         6\n");
+}
+
+#[test]
+fn test_date_format_modifier_width_on_newline_and_tab() {
+    new_ucmd!()
+        .args(&["-d", "2026-03-04", "+[%5n|%5t|%^5n|%05t]"])
+        .succeeds()
+        .stdout_is("[    \n|    \t|    \n|0000\t]\n");
 }
 
 #[test]

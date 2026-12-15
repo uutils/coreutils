@@ -21,71 +21,49 @@ fn init() {
     );
 }
 
+// The multicall `coreutils` binary already has the strongest AppArmor
+// profile, so argv0 may safely select the utility.
 #[test]
-#[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
-))]
-fn binary_name_protection() {
+#[cfg(all(feature = "env", unix))]
+fn binary_name_argv0_coreutils() {
     let ts = TestScenario::new("env");
-    let bin = ts.bin_path.clone();
+    let coreutils = uutests::util::get_tests_binary();
     ts.ucmd()
         .arg("-a")
-        .arg("hijacked")
-        .arg(&bin)
+        .arg("env")
+        .arg(coreutils)
         .arg("--version")
         .succeeds()
-        .stdout_contains("coreutils");
+        .stdout_contains("env (uutils ");
 }
 
-// missing /proc/self/fd on Android?
-#[test]
+#[rstest::rstest]
+#[case::memfd(true, "/proc/self/fd")] // /proc/self/exe points /memfd:
+#[case::dev_fd_pointing_file(false, "/dev/fd")] // /proc/self/exe points a real file
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_memfd() {
-    use rustix::fs;
+fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     use std::process::Command;
-    let ts = TestScenario::new("true");
-    let fd = fs::memfd_create("a", fs::MemfdFlags::empty()).unwrap();
-    let mut file = std::fs::File::from(fd);
-    let mut source = std::fs::File::open(&ts.bin_path).unwrap();
-    std::io::copy(&mut source, &mut file).unwrap();
+    let file = if use_memfd {
+        let ts = TestScenario::new("true");
+        let fd = rustix::fs::memfd_create("a", rustix::fs::MemfdFlags::empty()).unwrap();
+        let mut file = std::fs::File::from(fd);
+        let mut source = std::fs::File::open(&ts.bin_path).unwrap();
+        std::io::copy(&mut source, &mut file).unwrap();
+        file
+    } else {
+        let coreutils = uutests::util::get_tests_binary();
+        std::fs::File::open(coreutils).unwrap()
+    };
     let raw_fd = file.as_raw_fd();
-    // Use argv0 instead of memfd's name.
     assert!(
-        Command::new(format!("/proc/self/fd/{raw_fd}"))
+        Command::new(format!("{at_execfn_dir}/{raw_fd}"))
             .arg0("true")
             .output()
             .unwrap()
             .status
             .success()
     );
-}
-
-#[test]
-#[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_fexecve() {
-    use std::process::Command;
-    if std::env::var_os("FEXECVE_CHILD").is_some() {
-        let coreutils = uutests::util::get_tests_binary();
-        let file = std::fs::File::open(coreutils).unwrap();
-        let empty_env: &[&std::ffi::CStr] = &[];
-        nix::unistd::fexecve(&file, &[c"true"], empty_env).unwrap();
-    }
-
-    let res = Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .arg("binary_name_fexecve")
-        .env("FEXECVE_CHILD", "1")
-        .output()
-        .unwrap();
-
-    assert_eq!(res.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    assert!(stdout.contains("running 1 test"), "{res:#?}");
-    // fexecve replaces child. So we can not see the result.
-    assert!(!stdout.contains("test result:"), "{res:#?}");
 }
 
 #[rstest::rstest]
@@ -232,43 +210,46 @@ fn util_invalid_name_help() {
     assert_eq!(code, Some(1));
 }
 
-#[test]
-// The exact set of permitted filenames depends on many factors. Non-UTF-8 strings
-// work on very few platforms, but linux works, especially because it also increases
-// the likelihood that a filesystem is being used that supports non-UTF-8 filenames.
 #[cfg(target_os = "linux")]
-fn util_non_utf8_name_help() {
-    // Make sure we don't crash even if the util name is invalid UTF-8.
-    use std::{
-        ffi::OsStr,
-        os::unix::ffi::OsStrExt,
-        process::{Command, Stdio},
-    };
+fn non_utf_with(name: &[u8], arg: &str) -> std::process::Output {
+    use std::os::unix::ffi::OsStrExt as _;
+    let ts = TestScenario::new("invalid_name");
+    let path = ts.fixtures.plus(std::ffi::OsStr::from_bytes(name));
+    symlink_file(&ts.bin_path, &path).unwrap();
+    std::process::Command::new(&path).arg(arg).output().unwrap()
+}
 
-    let scenario = TestScenario::new("invalid_name");
-    let non_utf8_path = scenario.fixtures.plus(OsStr::from_bytes(b"\xff"));
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
+#[test]
+#[cfg(target_os = "linux")]
+fn util_non_utf8_not_found() {
+    let output = non_utf_with(b"\xff", "--help");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, b"coreutils: unknown program '$'\\xFF''\n");
+}
 
-    symlink_file(&scenario.bin_path, &non_utf8_path).unwrap();
-    let child = Command::new(&non_utf8_path)
-        .arg("--help")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
+#[test]
+#[cfg(target_os = "linux")]
+fn util_non_utf8_prefix_help() {
+    let output = non_utf_with(b"\xffcoreutils", "--help");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stderr, b"");
     let output_str = String::from_utf8(output.stdout).unwrap();
     assert!(output_str.contains("(multi-call binary)"), "{output_str:?}");
     assert!(
-        output_str.contains("Usage: <unknown binary name> [function "),
+        output_str.contains("Usage: \u{FFFD}coreutils [function [arguments...]]"),
         "{output_str:?}"
     );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", feature = "echo"))]
+fn util_non_utf8_dispatch() {
+    let output = non_utf_with(b"\xffecho", "hello");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout, "hello\n");
 }
 
 #[test]
@@ -357,7 +338,7 @@ fn test_sorted_utils() {
     assert!(out.lines().filter(|s| !s.is_empty()).is_sorted());
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu", feature = "echo"))]
+#[cfg(all(target_os = "linux", feature = "echo"))]
 #[rstest::rstest]
 #[case::relative_target_absolute_alias(false, false, false, true)]
 #[case::relative_target_path_lookup(false, true, false, true)]

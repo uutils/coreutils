@@ -548,3 +548,36 @@ fn test_repeated_flags_are_accepted() {
             "                               hello   world\n"
         ));
 }
+
+#[test]
+fn test_whitespace_in_fields_is_output_as_space() {
+    new_ucmd!()
+        .pipe_in("ab\tcd\x0bef\x0cgh\rij kl\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "                                       ab cd ef gh ij kl\n",
+            "                                  ab   cd ef gh ij kl\n",
+            "                               ab cd   ef gh ij kl\n",
+            "                            ab cd ef   gh ij kl\n",
+            "                         ab cd ef gh   ij kl\n",
+            "                      ab cd ef gh ij   kl\n",
+        ));
+    new_ucmd!()
+        .args(&["-T"])
+        .pipe_in("ab\tcd ef\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "\\xx {}{}{ab}{ cd ef}{}\n",
+            "\\xx {}{ab}{cd}{ ef}{}\n",
+            "\\xx {}{ab cd}{ef}{}{}\n",
+        ));
+    // A keyword spanning a tab has the tab replaced as well.
+    new_ucmd!()
+        .args(&["-W", "[^ ]+"])
+        .pipe_in("ab\tcd ef\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "                                       ab cd ef\n",
+            "                               ab cd   ef\n",
+        ));
+}

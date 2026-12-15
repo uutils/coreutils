@@ -8,6 +8,7 @@
 
 #[cfg(not(windows))]
 use regex::Regex;
+use rstest::rstest;
 
 #[cfg(not(windows))]
 use uutests::unwrap_or_return;
@@ -1789,6 +1790,69 @@ fn test_du_one_file_system_counts_skipped_directory_as_operand() {
         .stdout_only("1\tlocal\n2\tlocal/mounted\n3\ttotal\n");
 }
 
+#[test]
+#[cfg(target_os = "linux")]
+fn test_du_one_file_system_skips_bind_mounted_file() {
+    use std::process::Command;
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("tree");
+    at.mkdir("ramfs");
+    at.write("tree/here", "kept");
+    at.touch("tree/target");
+
+    // Mount a tmpfs, then bind one of its files over tree/target.
+    let script = "{ mount -t tmpfs none ramfs && echo away > ramfs/file \
+                    && mount --bind ramfs/file tree/target; } || exit 99
+                  exec \"$1\" du -x --inodes tree";
+    let output = Command::new("unshare")
+        .args(["-rm", "sh", "-c", script, "sh"])
+        .arg(&ts.bin_path)
+        .current_dir(at.as_string())
+        .output()
+        .unwrap();
+    if output.status.code() == Some(99) {
+        println!("TEST SKIPPED: could not bind mount a file");
+        return;
+    }
+    // The directory and "here" are counted, the mounted file is not.
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\ttree\n");
+    assert!(output.status.success());
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_du_one_file_system_skips_file_on_other_device() {
+    use std::os::unix::fs::MetadataExt;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("tree");
+    at.write("tree/here", "kept");
+    let other = unwrap_or_return!(tempfile::tempdir_in("/dev/shm"));
+    let tree_dev = at.plus("tree").metadata().unwrap().dev();
+    // Some overlay filesystems give files another device than their directory.
+    if tree_dev == other.path().metadata().unwrap().dev()
+        || tree_dev != at.plus("tree/here").metadata().unwrap().dev()
+    {
+        return; // The test needs two filesystems.
+    }
+    let away = other.path().join("away");
+    std::fs::write(&away, "skipped").unwrap();
+    at.symlink_file(&away, "tree/elsewhere");
+
+    // The directory and "here" are counted, the file reached through -L is not.
+    ts.ucmd()
+        .args(&["-Lx", "--inodes", "tree"])
+        .succeeds()
+        .stdout_only("2\ttree\n");
+}
+
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
@@ -2185,12 +2249,14 @@ fn test_du_option_values_starting_with_hyphen() {
         .stdout_contains("keep");
 }
 
-#[test]
-fn test_du_exclude_from_nonexistent_file() {
+#[rstest]
+#[case::long("--exclude-from=nonexistent-file", "nonexistent-file")]
+#[case::short("-Xno such file", "'no such file'")]
+fn test_du_exclude_from_nonexistent_file(#[case] arg: &str, #[case] name: &str) {
     new_ucmd!()
-        .arg("--exclude-from=nonexistent-file")
-        .fails()
-        .stderr_contains("du: No such file or directory");
+        .arg(arg)
+        .fails_with_code(1)
+        .usage_error(format!("{name}: No such file or directory"));
 }
 
 #[test]
@@ -2210,8 +2276,8 @@ fn test_du_exclude_from_stdin() {
 fn test_du_exclude_from_read_error() {
     new_ucmd!()
         .arg("--exclude-from=/proc/self/mem")
-        .fails()
-        .stderr_contains("du: Input/output error");
+        .fails_with_code(1)
+        .usage_error("/proc/self/mem: Input/output error");
 }
 
 #[cfg(not(windows))]
@@ -2400,17 +2466,18 @@ fn test_du_files0_from_dir() {
     assert_eq!(result.stderr_str(), "du: dir: read error: Is a directory\n");
 }
 
-#[test]
-fn test_du_files0_from_combined() {
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
+#[rstest]
+#[case::stdin("--files0-from=-")]
+#[case::file("--files0-from=filelist")]
+fn test_du_files0_from_combined(#[case] files0_from: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("filelist", "dir\0");
 
-    at.mkdir("dir");
-
-    let result = ts.ucmd().arg("--files0-from=-").arg("foo").fails();
-    let stderr = result.stderr_str();
-
-    assert!(stderr.contains("file operands cannot be combined with --files0-from"));
+    ucmd.args(&[files0_from, "foo"])
+        .fails_with_code(1)
+        .stderr_is(
+            "du: extra operand 'foo'\nfile operands cannot be combined with --files0-from\n",
+        );
 }
 
 #[test]
@@ -3149,6 +3216,50 @@ fn test_du_negative_max_depth_is_rejected() {
         .fails_with_code(1)
         .no_stdout()
         .stderr_contains("du: invalid maximum depth '-3'");
+}
+
+#[test]
+fn test_du_max_depth_takes_a_c_integer() {
+    // GNU du reads the depth like a C integer: leading blanks, a sign, and a
+    // base from the prefix (0x hex, 0b binary, 0 octal).
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("d/1/2/3/4/5/6/7/8/9");
+
+    for (depth, lines) in [
+        ("010", 9),
+        ("012", 10),
+        ("0x3", 4),
+        ("0XA", 10),
+        ("0b11", 4),
+        (" \t3", 4),
+        ("+0x2", 3),
+        ("-0", 1),
+        ("0", 1),
+        ("077777777777777777777", 10),
+    ] {
+        let result = ts.ucmd().args(&["-d", depth, "d"]).succeeds();
+        result.no_stderr();
+        let out = result.stdout_str();
+        assert_eq!(out.lines().count(), lines, "-d {depth:?}: {out}");
+    }
+
+    for depth in [
+        "08",
+        "0x",
+        "0b",
+        "0b2",
+        "3 ",
+        "+ 3",
+        "-0x1",
+        "9223372036854775808",
+    ] {
+        ts.ucmd()
+            .args(&["-d", depth, "d"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!("du: invalid maximum depth '{depth}'"));
+    }
 }
 
 #[test]

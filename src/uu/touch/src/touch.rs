@@ -213,13 +213,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let mut filenames: Vec<&OsString> = matches
         .get_many::<OsString>(ARG_FILES)
-        .ok_or_else(|| {
-            USimpleError::new(
-                1,
-                translate!("touch-error-missing-file-operand", "help_command" => uucore::execution_phrase().to_string()),
-            )
-        })?
-        .collect();
+        .map(Iterator::collect)
+        .unwrap_or_default();
 
     let no_deref = matches.get_flag(options::NO_DEREF);
 
@@ -282,6 +277,7 @@ pub fn uu_app() -> Command {
         .about(translate!("touch-about"))
         .override_usage(format_usage(&translate!("touch-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .disable_help_flag(true)
         .arg(
             Arg::new(options::HELP)
@@ -351,6 +347,7 @@ pub fn uu_app() -> Command {
                 .long(options::TIME)
                 .help(translate!("touch-help-time"))
                 .value_name("WORD")
+                .action(ArgAction::Append)
                 .value_parser(ShortcutValueParser::new([
                     PossibleValue::new("atime").alias("access").alias("use"),
                     PossibleValue::new("mtime").alias("modify"),
@@ -379,6 +376,7 @@ pub fn uu_app() -> Command {
 /// # Errors
 ///
 /// Possible causes:
+/// - `files` is empty
 /// - The user doesn't have permission to access the file
 /// - One of the directory components of the file path doesn't exist.
 /// - Dangling symlink is given and -r/--reference is used.
@@ -444,6 +442,11 @@ pub fn touch(files: &[InputFile], opts: &Options) -> Result<(), TouchError> {
     } else {
         (atime, mtime)
     };
+
+    // Checked only now so that a bad date or reference file is reported first.
+    if files.is_empty() {
+        return Err(TouchError::MissingFileOperand);
+    }
 
     for (ind, file) in files.iter().enumerate() {
         let (path, is_stdout) = match file {
@@ -580,18 +583,14 @@ fn touch_file(
 /// - If `-m` is passed but not `-a`, only modification time is changed
 /// - If neither or both are passed, both times are changed
 fn determine_atime_mtime_change(matches: &ArgMatches) -> ChangeTimes {
-    // If `--time` is given, Some(true) if equivalent to `-a`, Some(false) if equivalent to `-m`
-    // If `--time` not given, None
-    let time_access_only = if matches.contains_id(options::TIME) {
+    // Repeated `--time` values add up, like `-a` and `-m`.
+    let time_given = |name: &str| {
         matches
-            .get_one::<String>(options::TIME)
-            .map(|time| time.contains("access") || time.contains("atime") || time.contains("use"))
-    } else {
-        None
+            .get_many::<String>(options::TIME)
+            .is_some_and(|mut times| times.any(|time| time == name))
     };
-
-    let atime_only = matches.get_flag(options::ACCESS) || time_access_only.unwrap_or_default();
-    let mtime_only = matches.get_flag(options::MODIFICATION) || !time_access_only.unwrap_or(true);
+    let atime_only = matches.get_flag(options::ACCESS) || time_given("atime");
+    let mtime_only = matches.get_flag(options::MODIFICATION) || time_given("mtime");
 
     if atime_only && !mtime_only {
         ChangeTimes::AtimeOnly

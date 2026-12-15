@@ -118,6 +118,7 @@ cp-warning-source-specified-more-than-once = { $file_type } source { $source } s
 # Messages verbeux et de débogage
 cp-debug-skipped = { $path } ignoré
 cp-verbose-removed = supprimé { $path }
+cp-verbose-backup = (sauvegarde : { $backup })
 cp-debug-copy-offload = copy offload : { $offload }, reflink : { $reflink }, sparse detection : { $sparse }
 
 # Invites

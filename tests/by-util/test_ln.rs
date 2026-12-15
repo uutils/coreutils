@@ -447,6 +447,19 @@ fn test_ln_backup_empty_suffix_defaults_to_tilde() {
 }
 
 #[test]
+fn test_symlink_repeated_backup_keeps_last_method() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("b", "b");
+
+    ucmd.args(&["-s", "--backup=numbered", "--backup", "a", "b"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.resolve_link("b"), "a");
+    assert_eq!(at.read("b.~1~"), "b");
+}
+
+#[test]
 fn test_symlink_suffix_without_backup_option() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
@@ -709,6 +722,12 @@ fn test_hard_link_verbose() {
         .args(&["-v", file_a, file_b])
         .succeeds()
         .stdout_only(format!("'{file_b}' => '{file_a}'\n"));
+
+    scene
+        .ucmd()
+        .args(&["-v", "--backup=numbered", file_a, file_b])
+        .succeeds()
+        .stdout_only(format!("'{file_b}.~1~' ~ '{file_b}' => '{file_a}'\n"));
 }
 
 #[test]
@@ -732,7 +751,7 @@ fn test_symlink_verbose() {
         .ucmd()
         .args(&["-s", "-v", "-b", file_a, file_b])
         .succeeds()
-        .stdout_only(format!("'{file_b}' -> '{file_a}' (backup: '{file_b}~')\n"));
+        .stdout_only(format!("'{file_b}~' ~ '{file_b}' -> '{file_a}'\n"));
 }
 
 #[test]

@@ -125,6 +125,7 @@ pub fn uu_app() -> Command {
         .about(translate!("mkdir-about"))
         .override_usage(format_usage(&translate!("mkdir-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .after_help(translate!("mkdir-after-help"))
         .arg(
             Arg::new(options::MODE)
@@ -139,7 +140,6 @@ pub fn uu_app() -> Command {
                 .short('p')
                 .long(options::PARENTS)
                 .help(translate!("mkdir-help-parents"))
-                .overrides_with(options::PARENTS)
                 .action(ArgAction::SetTrue),
         )
         .arg(

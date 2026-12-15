@@ -39,7 +39,6 @@ mod mods; // core cross-platform modules
 pub use uucore_procs::*;
 
 // * cross-platform modules
-#[cfg(all(feature = "fs", any(unix, windows, target_os = "wasi")))]
 pub use crate::mods::io;
 pub use crate::mods::{clap_localization, display, error, line_ending, locale, os, panic, posix};
 
@@ -437,31 +436,6 @@ pub fn read_yes() -> bool {
     std::io::stdin().read_line(&mut s).is_ok() && matches!(s.chars().next(), Some('y' | 'Y'))
 }
 
-/// Return `io::stdout()`, or, if stdout was closed at startup (Rust then
-/// reopens it as `/dev/null`), a line-buffered writer that fails with EBADF.
-/// Flush it at the end, or the error of a partial last line is lost.
-pub fn stdout_writer() -> Box<dyn std::io::Write> {
-    #[cfg(all(has_signals, unix))]
-    if signals::stdout_was_closed() {
-        /// A writer that fails like a closed file descriptor.
-        struct ClosedStdout;
-
-        impl std::io::Write for ClosedStdout {
-            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::from_raw_os_error(libc::EBADF))
-            }
-
-            // With no output, a closed stdout is not an error.
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        return Box::new(std::io::LineWriter::new(ClosedStdout));
-    }
-    Box::new(std::io::stdout())
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("{}", translate!(
     "error-non-utf8-os-str",
@@ -475,14 +449,14 @@ impl error::UError for NonUtf8OsStrError {}
 
 /// Converts an `OsStr` to a UTF-8 `&[u8]`.
 ///
-/// This always succeeds on unix platforms,
-/// and fails on other platforms if the string can't be coerced to UTF-8.
-#[cfg_attr(any(unix, target_os = "wasi"), expect(clippy::unnecessary_wraps))]
+/// This conversion is infallible on non-Windows platforms.
+/// On Windows, it fails if the string cannot be represented as UTF-8.
+#[cfg_attr(not(windows), expect(clippy::unnecessary_wraps))]
 pub fn os_str_as_bytes(os_string: &OsStr) -> Result<&[u8], NonUtf8OsStrError> {
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     return Ok(os_string.as_encoded_bytes());
 
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     os_string
         .to_str()
         .ok_or_else(|| NonUtf8OsStrError {
@@ -493,13 +467,13 @@ pub fn os_str_as_bytes(os_string: &OsStr) -> Result<&[u8], NonUtf8OsStrError> {
 
 /// Performs a potentially lossy conversion from `OsStr` to UTF-8 bytes.
 ///
-/// This is always lossless on unix platforms,
-/// and wraps [`OsStr::to_string_lossy`] on non-unix platforms.
+/// This conversion is lossless on non-Windows platforms.
+/// On Windows, it uses [`OsStr::to_string_lossy`] to handle non-UTF-8 strings.
 pub fn os_str_as_bytes_lossy(os_string: &OsStr) -> Cow<'_, [u8]> {
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     return Cow::from(os_string.as_encoded_bytes());
 
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     match os_string.to_string_lossy() {
         Cow::Borrowed(slice) => Cow::from(slice.as_bytes()),
         Cow::Owned(owned) => Cow::from(owned.into_bytes()),
@@ -564,8 +538,9 @@ pub fn os_string_to_vec(s: OsString) -> error::UResult<Vec<u8>> {
     Ok(v)
 }
 
-/// Equivalent to `std::BufRead::lines` which outputs each line as a `Vec<u8>`,
-/// which avoids panicking on non UTF-8 input.
+/// Like `std::io::BufRead::lines`, but outputs each line as a `Vec<u8>`, so a
+/// line that is not UTF-8 is not an error. It also removes a `\r` that ends
+/// a last line with no `\n`.
 fn read_byte_lines<R: std::io::Read>(
     mut buf_reader: BufReader<R>,
 ) -> impl Iterator<Item = error::UResult<Vec<u8>>> {
@@ -576,12 +551,11 @@ fn read_byte_lines<R: std::io::Read>(
             Ok(0) => None,
             Err(e) => Some(Err(e.into())),
             Ok(_) => {
-                // Trim (\r)\n
                 if buf.ends_with(b"\n") {
                     buf.pop();
-                    if buf.ends_with(b"\r") {
-                        buf.pop();
-                    }
+                }
+                if buf.ends_with(b"\r") {
+                    buf.pop();
                 }
 
                 Some(Ok(buf))
