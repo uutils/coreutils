@@ -193,6 +193,22 @@ fn test_if_windows_batch_files_can_be_executed() {
     assert!(result.stdout_str().contains("Hello Windows World!"));
 }
 
+#[cfg(windows)]
+#[test]
+fn test_ignore_environment_runs_command() {
+    // bash (e.g. Git Bash) exports `_`, which sorts last in the block.
+    // Removing every variable used to leave its tail behind, and spawning
+    // the command then failed with ERROR_INVALID_PARAMETER.
+    let ts = TestScenario::new(util_name!());
+    ts.ucmd()
+        .env("_", "C:\\x")
+        .arg("-i")
+        .arg(&ts.bin_path)
+        .arg("env")
+        .succeeds()
+        .no_output();
+}
+
 #[cfg(feature = "echo")]
 #[test]
 fn test_debug_1() {
