@@ -294,10 +294,10 @@ impl Output {
     /// Mapper turning an `io::Error` from writing to this output into a `SortError`
     /// that names the file or standard output.
     fn write_failed(&self) -> impl Fn(std::io::Error) -> SortError + use<> {
-        let output_name = self
-            .as_output_name()
-            .unwrap_or(OsStr::new("standard output"))
-            .to_owned();
+        let output_name = self.as_output_name().map_or_else(
+            || OsString::from(translate!("sort-standard-output")),
+            OsStr::to_owned,
+        );
         move |error| SortError::WriteFailed {
             context: translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote()),
             error,
