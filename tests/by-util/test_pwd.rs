@@ -194,3 +194,15 @@ pub mod untrustworthy_pwd_var {
             .stdout_is(env.subdir + "\n");
     }
 }
+
+#[test]
+fn test_repeated_options() {
+    for args in [
+        &["-L", "-L"][..],
+        &["-P", "-P"],
+        &["--logical", "-L"],
+        &["--physical", "-P"],
+    ] {
+        new_ucmd!().args(args).succeeds();
+    }
+}
