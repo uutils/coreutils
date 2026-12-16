@@ -921,6 +921,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn embedded_locales_follow_build_lang() {
+        // Run with LANG=C, fr_FR.UTF-8, then C in the same target directory to catch stale output.
+        let lang = option_env!("LANG").unwrap_or_default();
+        let french = matches!(lang.split('.').next(), Some("fr_FR" | "fr-FR"));
+        assert!(get_embedded_locale("uucore/en-US.ftl").is_some());
+        assert_eq!(
+            get_embedded_locale("uucore/fr-FR.ftl").is_some(),
+            cfg!(target_os = "wasi") || french
+        );
+    }
+
+    #[test]
     fn embedded_locales_are_escaped_not_raw() {
         // `.ftl` content is untrusted: translations sync into the tree from a
         // public translation platform. A raw string ends at `"#`, so content
