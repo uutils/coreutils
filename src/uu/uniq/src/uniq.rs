@@ -211,9 +211,9 @@ impl Uniq {
 
     fn is_c_locale() -> bool {
         ["LC_ALL", "LC_CTYPE", "LANG"]
-            .iter()
-            .find_map(|&key| std::env::var_os(key))
-            .filter(|v| !v.is_empty())
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .find(|v| !v.is_empty())
             .is_none_or(|v| v == "C" || v == "POSIX")
     }
 

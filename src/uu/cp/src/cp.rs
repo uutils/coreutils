@@ -584,6 +584,7 @@ pub fn uu_app() -> Command {
                 .value_name(options::TARGET_DIRECTORY)
                 .value_hint(clap::ValueHint::DirPath)
                 .value_parser(ValueParser::path_buf())
+                .action(ArgAction::Append)
                 .help(translate!("cp-help-target-directory")),
         )
         .arg(
@@ -1134,6 +1135,14 @@ impl Options {
 
         // Parse target directory options
         let no_target_dir = matches.get_flag(options::NO_TARGET_DIRECTORY);
+        if matches
+            .get_many::<PathBuf>(options::TARGET_DIRECTORY)
+            .is_some_and(|dirs| dirs.len() > 1)
+        {
+            return Err(CpError::InvalidArgument(translate!(
+                "cp-error-multiple-target-directories"
+            )));
+        }
         let target_dir = matches
             .get_one::<PathBuf>(options::TARGET_DIRECTORY)
             .cloned();
@@ -1472,6 +1481,9 @@ fn show_error_if_needed(error: &CpError) {
 pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult<()> {
     let target_type = TargetType::determine(sources, target);
     verify_target_type(target, target_type)?;
+    if options.parents && !target.is_dir() {
+        return Err(translate!("cp-error-with-parents-dest-must-be-dir").into());
+    }
 
     let mut non_fatal_errors = false;
     let mut seen_sources = HashSet::with_capacity(sources.len());
@@ -1576,6 +1588,14 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
     }
 }
 
+/// Map a full source operand underneath the target for `--parents`.
+fn parents_destination(source: &Path, target: &Path) -> CopyResult<PathBuf> {
+    // Strip the filesystem root, including any Windows drive or UNC prefix,
+    // before joining. For a relative path the prefix is empty.
+    let root = source.ancestors().last().unwrap_or(source);
+    localize_to_target(root, source, target)
+}
+
 fn construct_dest_path(
     source_path: &Path,
     target: &Path,
@@ -1590,28 +1610,14 @@ fn construct_dest_path(
         );
     }
 
-    if options.parents && !target.is_dir() {
-        return Err(translate!("cp-error-with-parents-dest-must-be-dir").into());
-    }
-
     Ok(match target_type {
+        TargetType::Directory if options.parents => parents_destination(source_path, target)?,
         TargetType::Directory => {
-            let root = if options.parents {
-                if source_path.has_root() && cfg!(unix) {
-                    Path::new("/")
-                } else {
-                    Path::new("")
-                }
-            } else {
-                if source_path == Path::new(".") && target.is_dir() {
-                    // Special case: when copying current directory (.) to an existing directory,
-                    // return the target path directly instead of trying to construct a path
-                    // relative to the source's parent. This ensures we copy the contents of
-                    // the current directory into the target directory, not create a subdirectory.
-                    return Ok(target.to_path_buf());
-                }
-                source_path.parent().unwrap_or(source_path)
-            };
+            if source_path == Path::new(".") && target.is_dir() {
+                // Copy the contents of the current directory into the target.
+                return Ok(target.to_path_buf());
+            }
+            let root = source_path.parent().unwrap_or(source_path);
             localize_to_target(root, source_path, target)?
         }
         TargetType::File => target.to_path_buf(),
@@ -1692,7 +1698,6 @@ fn copy_source(
 #[cfg(unix)]
 fn file_mode_for_interactive_overwrite(path: &Path) -> Option<(String, String)> {
     use libc::{S_IWUSR, mode_t};
-    use std::os::unix::prelude::MetadataExt;
 
     match path.metadata() {
         Ok(me) => {
@@ -1747,6 +1752,9 @@ impl OverwriteMode {
                 if prompt_yes_result {
                     Ok(())
                 } else {
+                    if debug {
+                        println!("{}", translate!("cp-debug-skipped", "path" => path.quote()));
+                    }
                     Err(CpError::Skipped(true))
                 }
             }
@@ -1959,7 +1967,6 @@ pub(crate) fn copy_attributes(
     #[cfg(unix)]
     let ownership_result = handle_preserve(attributes.ownership, || -> CopyResult<()> {
         use std::os::unix::fs::lchown;
-        use std::os::unix::prelude::MetadataExt;
 
         let dest_uid = source_metadata.uid();
         let dest_gid = source_metadata.gid();
@@ -2279,6 +2286,14 @@ fn handle_existing_dest(
     source_in_command_line: bool,
     copied_files: &HashMap<FileInformation, PathBuf>,
 ) -> CopyResult<Option<PathBuf>> {
+    // -n and --update=none never replace `dest`, so it may also be `source`.
+    if options.update == UpdateMode::None || options.overwrite == OverwriteMode::NoClobber {
+        if options.debug {
+            println!("{}", translate!("cp-debug-skipped", "path" => dest.quote()));
+        }
+        return Err(CpError::Skipped(false));
+    }
+
     // Disallow copying a file to itself, unless `--force` and
     // `--backup` are both specified.
     if is_forbidden_to_copy_to_same_file(source, dest, options, source_in_command_line) {
@@ -2286,13 +2301,6 @@ fn handle_existing_dest(
                        "source" => source.quote(),
                        "dest" => dest.quote())
         .into());
-    }
-
-    if options.update == UpdateMode::None {
-        if options.debug {
-            println!("skipped {}", dest.quote());
-        }
-        return Err(CpError::Skipped(false));
     }
 
     if options.update != UpdateMode::IfOlder {
@@ -2426,31 +2434,14 @@ fn delete_path(path: &Path, options: &Options) -> CopyResult<()> {
 /// assert_eq!(actual, expected);
 /// ```
 fn aligned_ancestors<'a>(source: &'a Path, dest: &'a Path) -> Vec<(&'a Path, &'a Path)> {
-    // Collect the ancestors of each. For example, if `source` is
-    // "a/b/c", then the ancestors are "a/b/c", "a/b", "a/", and "".
-    let source_ancestors: Vec<&Path> = source.ancestors().collect();
-    let dest_ancestors: Vec<&Path> = dest.ancestors().collect();
-
-    // For this particular application, we don't care about the null
-    // path "" and we don't care about the full path (e.g. "a/b/c"),
-    // so we exclude those.
-    let n = source_ancestors.len();
-    let source_ancestors = &source_ancestors[1..n - 1];
-
-    // Get the matching number of elements from the ancestors of the
-    // destination path (for example, get "d/a" and "d/a/b").
-    let k = source_ancestors.len();
-    let dest_ancestors = &dest_ancestors[1..=k];
-
-    // Now we have two slices of the same length, so we zip them.
-    let mut result = vec![];
-    for (x, y) in source_ancestors
-        .iter()
-        .rev()
-        .zip(dest_ancestors.iter().rev())
-    {
-        result.push((*x, *y));
-    }
+    // dest is always deeper than source; skip the full paths and drop the root
+    let mut result: Vec<_> = source
+        .ancestors()
+        .skip(1)
+        .zip(dest.ancestors().skip(1))
+        .collect();
+    result.pop();
+    result.reverse();
     result
 }
 
@@ -2686,6 +2677,12 @@ fn handle_copy_mode(
                         let src_time = source_metadata.modified()?;
                         let dest_time = dest_metadata.modified()?;
                         if src_time <= dest_time {
+                            if options.debug {
+                                println!(
+                                    "{}",
+                                    translate!("cp-debug-skipped", "path" => dest.quote())
+                                );
+                            }
                             return Ok(PerformedAction::Skipped);
                         }
 
@@ -3401,6 +3398,18 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn test_parents_destination_strips_windows_roots() {
+        let target = Path::new(r"D:\backup");
+        for source in [r"C:\dir\file", r"\\server\share\dir\file", r"\dir\file"] {
+            assert_eq!(
+                super::parents_destination(Path::new(source), target).unwrap(),
+                target.join(r"dir\file")
+            );
+        }
+    }
+
     #[test]
     fn test_aligned_ancestors() {
         let actual = aligned_ancestors(Path::new("a/b/c"), Path::new("d/a/b/c"));
@@ -3408,6 +3417,16 @@ mod tests {
             (Path::new("a"), Path::new("d/a")),
             (Path::new("a/b"), Path::new("d/a/b")),
         ];
+        assert_eq!(actual, expected);
+
+        let actual = aligned_ancestors(Path::new(""), Path::new("dest"));
+        assert!(actual.is_empty());
+
+        let actual = aligned_ancestors(Path::new("a"), Path::new("d/a"));
+        assert!(actual.is_empty());
+
+        let actual = aligned_ancestors(Path::new("a/b"), Path::new("d/a/b"));
+        let expected = vec![(Path::new("a"), Path::new("d/a"))];
         assert_eq!(actual, expected);
     }
 

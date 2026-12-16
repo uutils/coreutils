@@ -5,6 +5,7 @@
 
 // spell-checker:ignore overridable colorterm
 
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
@@ -127,6 +128,22 @@ fn test_stdin() {
         .args(&["-b", "-"])
         .succeeds()
         .stdout_only("LS_COLORS='tw=40;33:';\nexport LS_COLORS\n");
+}
+
+#[test]
+fn test_unrecognized_keyword_location() {
+    new_ucmd!()
+        .pipe_in("TERM xterm\nBOGUS 01\n")
+        .env("TERM", "xterm")
+        .args(&["-b", "-"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: -:2: unrecognized keyword BOGUS\n");
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("db", "DIR 01;34\nbogus 01\n");
+    ucmd.args(&["-b", "db"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: db:2: unrecognized keyword bogus\n");
 }
 
 #[test]
@@ -298,6 +315,19 @@ fn test_builtin_database_print_ls_colors_unknown_term() {
     new_ucmd!()
         .env("TERM", "no-such-terminal")
         .arg("--print-ls-colors")
+        .succeeds()
+        .no_output();
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::comment_only("# comment\n")]
+#[case::unknown_term("TERM no-such-terminal\nDIR 01;34\n")]
+fn test_print_ls_colors_no_entries(#[case] input: &str) {
+    new_ucmd!()
+        .env("TERM", "xterm")
+        .pipe_in(input)
+        .args(&["--print-ls-colors", "-"])
         .succeeds()
         .no_output();
 }

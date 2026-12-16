@@ -33,7 +33,7 @@ concurrency:
 jobs:
   detect:
     name: Detect changes on crates
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     outputs:
       targets: ${{ steps.detect.outputs.targets }}
       all: ${{ steps.detect.outputs.all }}
@@ -129,6 +129,7 @@ jobs:
     - name: Use latest GNU coreutils as system coreutils
       run: |
         sudo dpkg -i coreutils.deb
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
         stty --version | grep 9.12
     - name: Build uufuzz library
@@ -157,7 +158,7 @@ jobs:
     name: Build the fuzzers
     needs: detect
     if: needs.detect.outputs.all == 'true'
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -203,6 +204,7 @@ jobs:
     - name: Use latest GNU coreutils as system coreutils
       run: |
         sudo dpkg -i coreutils.deb
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
         stty --version | grep 9.12
     - name: Install `cargo-fuzz`
@@ -290,7 +292,7 @@ jobs:
   fuzz-summary:
     needs: [detect, fuzz-run]
     name: Fuzzing Summary
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     if: always() && needs.detect.outputs.targets != '[]'
     steps:
       - uses: actions/checkout@v7.0.1

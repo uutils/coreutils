@@ -1604,6 +1604,21 @@ fn test_install_dir_req_verbose() {
         .stdout_contains("install: creating directory 'sub5/a'\ninstall: creating directory 'sub5/a/b'\ninstall: creating directory 'sub5/a/b/c'\n'source_file1' -> 'sub5/a/b/c/file'");
 }
 
+#[rstest]
+#[case::nested(&["a/b"], "install: creating directory 'a'\ninstall: creating directory 'a/b'\n")]
+#[case::existing_parent(&["dir/b/c"], "install: creating directory 'dir/b'\ninstall: creating directory 'dir/b/c'\n")]
+#[case::several(&["x", "y/z"], "install: creating directory 'x'\ninstall: creating directory 'y'\ninstall: creating directory 'y/z'\n")]
+#[case::dot_and_slashes(&["p/./q", "r//s"], "install: creating directory 'p'\ninstall: creating directory 'p/./q'\ninstall: creating directory 'r'\ninstall: creating directory 'r//s'\n")]
+#[case::existing(&["dir"], "")]
+fn test_install_dir_verbose(#[case] dirs: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(&["-d", "-v"])
+        .args(dirs)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_install_chown_file_invalid() {
     let scene = TestScenario::new(util_name!());
@@ -2200,6 +2215,49 @@ fn test_install_symlink_same_file() {
         ));
 }
 
+#[rstest]
+#[case::plain(&["a", "e"], "e", "a", false)]
+#[case::compare(&["-C", "a", "e"], "e", "a", false)]
+#[case::backup(&["-b", "a", "e"], "e", "a", true)]
+#[case::target_dir(&["-t", "d", "a"], "d/a", "../a", false)]
+#[case::dir_operand(&["a", "d"], "d/a", "../a", false)]
+#[case::create_leading(&["-D", "a", "d/a"], "d/a", "../a", false)]
+#[case::chain(&["a", "f"], "f", "e", false)]
+fn test_install_replaces_symlink_to_source(
+    #[case] args: &[&str],
+    #[case] dest: &str,
+    #[case] link_target: &str,
+    #[case] backup: bool,
+) {
+    // The link is removed before writing, so the source is never touched.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "data");
+    at.mkdir("d");
+    at.relative_symlink_file("a", "e");
+    if dest != "e" {
+        at.relative_symlink_file(link_target, dest);
+    }
+    ucmd.args(&["-m644"]).args(args).succeeds().no_output();
+    assert!(!at.is_symlink(dest));
+    assert_eq!(at.read(dest), "data");
+    assert_eq!(at.read("a"), "data");
+    if backup {
+        assert!(at.is_symlink("e~"));
+    }
+}
+
+#[test]
+fn test_install_symlink_source_to_dest_is_same_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "data");
+    at.relative_symlink_file("a", "e");
+    ucmd.args(&["e", "a"])
+        .fails()
+        .stderr_contains("'e' and 'a' are the same file");
+    assert_eq!(at.read("a"), "data");
+    assert!(at.is_symlink("e"));
+}
+
 #[test]
 fn test_install_create_leading_same_file() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -2346,6 +2404,19 @@ fn test_install_no_target_directory_failing_usage_with_target_directory() {
             "a value is required for '--target-directory <DIRECTORY>' but none was supplied",
         )
         .stderr_contains("For more information, try '--help'");
+}
+
+#[rstest]
+#[case::short(&["-d", "-t", "dir", "newdir"])]
+#[case::reversed(&["-t", "dir", "-d", "newdir"])]
+#[case::clustered(&["-dt", "dir", "newdir"])]
+#[case::long(&["--directory", "--target-directory=dir", "newdir"])]
+fn test_install_target_directory_with_directory(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(args).fails_with_code(1); // clap's error message
+    assert!(!at.dir_exists("newdir"));
+    assert!(!at.dir_exists("dir/newdir"));
 }
 
 #[test]

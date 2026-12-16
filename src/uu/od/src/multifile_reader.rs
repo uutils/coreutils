@@ -26,9 +26,9 @@ pub enum InputSource<'a> {
 /// can only be advanced by reading.
 enum CurrentReader {
     File(File),
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     Stdin(uucore::io::RawReader<rustix::fd::BorrowedFd<'static>>),
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     Stdin(io::Stdin),
 }
 
@@ -90,7 +90,7 @@ impl MultifileReader<'_> {
                     // For performance reasons we do still do buffered reads from stdin, but
                     // the buffering is done elsewhere and in a way that is aware of the `-N`
                     // limit.
-                    #[cfg(any(unix, target_os = "wasi"))]
+                    #[cfg(not(windows))]
                     {
                         let stdin = uucore::io::RawReader(rustix::stdio::stdin());
                         self.curr_file = Some(CurrentReader::Stdin(stdin));
@@ -100,7 +100,7 @@ impl MultifileReader<'_> {
                     // we don't need to prevent stdin buffering. This is sub-optimal (since
                     // there will still be additional buffering further up the stack), but
                     // doesn't seem worth worrying about at this time.
-                    #[cfg(not(any(unix, target_os = "wasi")))]
+                    #[cfg(windows)]
                     {
                         self.curr_file = Some(CurrentReader::Stdin(io::stdin()));
                     }

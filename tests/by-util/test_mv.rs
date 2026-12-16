@@ -8,7 +8,12 @@
 
 use rstest::rstest;
 use std::io::Write;
-#[cfg(not(windows))]
+#[cfg(not(any(
+    windows,
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_vendor = "apple"
+)))]
 use std::path::Path;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 use uucore::selinux::get_getfattr_output;
@@ -143,6 +148,20 @@ fn test_mv_move_multiple_files_into_file() {
 
     assert!(at.file_exists(file1));
     assert!(at.file_exists(file2));
+}
+
+#[rstest]
+#[case::target(&["f", "g", "missing"], "mv: target 'missing': No such file or directory\n")]
+#[case::target_slash(&["f", "g", "missing/"], "mv: target 'missing/': No such file or directory\n")]
+#[case::target_dir(&["-t", "missing", "f"], "mv: target directory 'missing': No such file or directory\n")]
+#[case::target_dir_slash(&["-t", "missing/", "f"], "mv: target directory 'missing/': No such file or directory\n")]
+fn test_mv_missing_target_directory(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.touch("g");
+    ucmd.args(args).fails_with_code(1).stderr_only(expected);
+    assert!(at.file_exists("f"));
+    assert!(!at.file_exists("missing"));
 }
 
 #[test]
@@ -820,6 +839,74 @@ fn test_mv_same_symlink() {
         .arg(file_a)
         .fails()
         .stderr_only(format!("mv: '{file_c}' and '{file_a}' are the same file\n"));
+}
+
+/// A symlink and another hard link of its referent are different files.
+/// Replacing that link leaves the data reachable through the remaining link.
+/// Replacing the name the symlink points at still destroys the data.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_symlink_onto_other_hard_link_of_referent() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("f", "s");
+
+    ucmd.arg("s").arg("h").succeeds().no_output();
+    assert!(!at.symlink_exists("s"));
+    assert!(at.symlink_exists("h"));
+    assert_eq!(at.read_symlink("h"), "f");
+    assert_eq!(at.read("f"), "payload");
+
+    // The destination is the name the symlink points at, and another link
+    // still exists. The move must be refused and the file left unchanged.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("f", "s");
+    ucmd.arg("s")
+        .arg("f")
+        .fails()
+        .stderr_only("mv: 's' and 'f' are the same file\n");
+    assert!(at.symlink_exists("s"));
+    assert!(!at.symlink_exists("f"));
+    assert_eq!(at.read("f"), "payload");
+    assert_eq!(at.read("h"), "payload");
+
+    // The file's only name is the one the symlink points at.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.relative_symlink_file("f", "s");
+    ucmd.arg("s")
+        .arg("f")
+        .fails()
+        .stderr_only("mv: 's' and 'f' are the same file\n");
+    assert!(at.symlink_exists("s"));
+    assert_eq!(at.read("f"), "payload");
+
+    // The symlink names the other link. Replacing `f` leaves `h`.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("h", "s");
+    ucmd.arg("s").arg("f").succeeds().no_output();
+    assert!(!at.symlink_exists("s"));
+    assert!(at.symlink_exists("f"));
+    assert_eq!(at.read_symlink("f"), "h");
+    assert_eq!(at.read("h"), "payload");
+
+    // A relative symlink in another directory.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.mkdir("sub");
+    at.relative_symlink_file("../f", "sub/s");
+    ucmd.arg("sub/s").arg("h").succeeds().no_output();
+    assert!(!at.symlink_exists("sub/s"));
+    assert!(at.symlink_exists("h"));
+    assert_eq!(at.read_symlink("h"), "../f");
+    assert_eq!(at.read("f"), "payload");
 }
 
 #[test]
@@ -3037,19 +3124,32 @@ fn test_mv_mixed_hardlinks_and_regular_files() {
     assert_ne!(r1_meta.ino(), r2_meta.ino());
 }
 
-#[cfg(not(windows))]
-#[ignore = "requires access to a different filesystem"]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 #[test]
 fn test_special_file_different_filesystem() {
-    let (at, mut ucmd) = at_and_ucmd!();
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
     at.mkfifo("f");
-    // TODO Use `TestScenario::mount_temp_fs()` for this purpose and
-    // un-ignore this test.
-    std::fs::create_dir("/dev/shm/tmp").unwrap();
-    ucmd.args(&["f", "/dev/shm/tmp"]).succeeds().no_output();
+    at.mkdir("dest");
+    let fifo = at.plus_as_string("f");
+    let dest = at.plus_as_string("dest");
+    let coreutils = uutests::util::get_tests_binary();
+    ts.cmd("unshare")
+        .args(&[
+            "-rm",
+            "sh",
+            "-c",
+            &format!(
+                "mount -t tmpfs tmpfs {dest} && {coreutils} mv {fifo} {dest} && test -p {dest}/f"
+            ),
+        ])
+        .succeeds()
+        .no_output();
     assert!(!at.file_exists("f"));
-    assert!(Path::new("/dev/shm/tmp/f").exists());
-    std::fs::remove_dir_all("/dev/shm/tmp").unwrap();
 }
 
 /// Test cross-device move with permission denied error

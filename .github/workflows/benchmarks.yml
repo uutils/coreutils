@@ -11,6 +11,8 @@ on:
       - 'src/uucore_procs/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '.cargo/config.toml'
+      - '.github/workflows/benchmarks.yml'
   push:
     branches:
       - main
@@ -27,7 +29,7 @@ concurrency:
 jobs:
   detects-benchmarks:
     name: Detect changes on crates
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     outputs:
       package: ${{ steps.detect.outputs.package }}
     steps:
@@ -48,7 +50,7 @@ jobs:
 
           changed=$(git diff --name-only "$base" "${{ github.sha }}")
 
-          if echo "$changed" | grep -qE '^(Cargo\.(toml|lock)|src/(uucore|uucore_procs)/)'; then
+          if echo "$changed" | grep -qE '^(Cargo\.(toml|lock)|\.cargo/config\.toml|\.github/workflows/benchmarks\.yml)$|^src/(uucore|uucore_procs)/'; then
             candidates=$(ls src/uu)
           else
             candidates=$(echo "$changed" | awk -F'/' '/^src\/uu\// {print $3}' | sort -u)
@@ -67,9 +69,9 @@ jobs:
     needs: detects-benchmarks
     if: needs.detects-benchmarks.outputs.package != '[]'
     name: Run ${{ matrix.type }} benchmarks for ${{ matrix.package }} (CodSpeed)
-    # CodSpeed's valgrind package depends on libc6-dbg, which is not
-    # installable on the ubuntu-26.04 runner image yet.
-    runs-on: ubuntu-24.04
+    # Simulation runs valgrind, which needs personality(): the Incredibuild
+    # containers forbid it, so it stays on GitHub runners
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: 0
@@ -78,7 +80,8 @@ jobs:
       # (rust-cache + sccache + CodSpeed) at once triggers HTTP 429s.
       max-parallel: 12
       matrix:
-        type: [simulation, memory]
+        # memory benchmarks disabled for the Incredibuild evaluation
+        type: [simulation]
         package: ${{ fromJson(needs.detects-benchmarks.outputs.package) }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -89,6 +92,8 @@ jobs:
 
       - name: Run sccache-cache
         id: sccache-setup
+        # sccache wrapping cc breaks the Incredibuild compiler interception
+        if: ${{ !startsWith(runner.name, 'Incredibuild') }}
         uses: mozilla-actions/sccache-action@v0.0.11
         continue-on-error: true
       - name: Export sccache

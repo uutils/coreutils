@@ -15,7 +15,7 @@ use operation::{
 };
 use simd::process_input;
 use std::ffi::OsString;
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 use std::io::Write;
 use std::io::{Error, ErrorKind, Read, stdout};
 use uucore::display::Quotable;
@@ -102,9 +102,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // costs a search for the last newline and an extra write per chunk.
     // Every chunk is written as soon as it is translated, so `-u` has nothing
     // left to do here.
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     let mut output = uucore::io::RawWriter(stdout());
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     let mut output = FlushEachChunk {
         inner: stdout().lock(),
         enabled: matches.get_flag(options::UNBUFFERED),
@@ -167,9 +167,9 @@ const BUFFER_SIZE: usize = 32768;
 
 fn for_each_stdin_chunk(mut process: impl FnMut(&[u8]) -> UResult<()>) -> UResult<()> {
     // StdinLock treats EBADF as EOF, including when stdin is open write-only.
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     let mut input = uucore::io::StdinRaw::new();
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     let mut input = std::io::stdin().lock();
 
     let mut buf = [0; BUFFER_SIZE];
@@ -207,13 +207,13 @@ fn read_error(err: Error) -> Box<dyn UError> {
 
 /// `Stdout` holds back what follows the last newline; with `-u`, flush it
 /// after every chunk so that a partial line is not held back either.
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 struct FlushEachChunk<W: Write> {
     inner: W,
     enabled: bool,
 }
 
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 impl<W: Write> Write for FlushEachChunk<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.inner.write(buf)

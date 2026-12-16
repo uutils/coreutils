@@ -44,13 +44,13 @@ enum HeadError {
     #[error("{}", translate!("head-error-reading-file", "name" => name.quote(), "err" => err))]
     Io { name: PathBuf, err: io::Error },
 
-    #[error("{}", translate!("head-error-parse-error", "err" => 0))]
+    #[error("{}", translate!("head-error-parse-error", "err" => .0))]
     ParseError(String),
 
     #[error("{}", translate!("head-error-num-too-large"))]
     NumTooLarge(#[from] TryFromIntError),
 
-    #[error("{}", translate!("head-error-clap", "err" => 0))]
+    #[error("{}", translate!("head-error-clap", "err" => .0))]
     Clap(#[from] clap::Error),
 
     #[error("{0}")]

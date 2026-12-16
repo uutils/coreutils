@@ -114,6 +114,31 @@ fn test_shred_remove_wipesync() {
     }
 }
 
+#[rstest::rstest]
+#[case::unlink_last(&["-u", "--remove=unlink"], "shred: f: removing\nshred: f: removed\n")]
+#[case::u_last(
+    &["--remove=unlink", "-u"],
+    "shred: f: removing\nshred: f: renamed to 0\nshred: f: removed\n"
+)]
+#[case::remove_twice(
+    &["--remove=wipe", "--remove=unlink"],
+    "shred: f: removing\nshred: f: removed\n"
+)]
+#[case::u_twice(
+    &["-u", "-u"],
+    "shred: f: removing\nshred: f: renamed to 0\nshred: f: removed\n"
+)]
+fn test_shred_last_remove_option_wins(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    ucmd.args(&["-n0", "-v"])
+        .args(args)
+        .arg("f")
+        .succeeds()
+        .stderr_is(expected);
+    assert!(!at.file_exists("f"));
+}
+
 #[test]
 fn test_shred_u() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -773,9 +798,17 @@ fn test_remove_reports_truncate_failure() {
     let (at, _ucmd) = at_and_ucmd!();
     at.write("notes.txt", "keep me around\n");
 
+    // -P limits the injection to notes.txt, sparing e.g. coverage profile writes.
     let Ok(out) = Command::new("strace")
         .current_dir(at.as_string())
-        .args(["-o", "/dev/null", "-e", "inject=ftruncate:error=EROFS"])
+        .args([
+            "-o",
+            "/dev/null",
+            "-e",
+            "inject=ftruncate:error=EROFS",
+            "-P",
+        ])
+        .arg(at.plus("notes.txt"))
         .arg(uutests::util::get_tests_binary())
         .args(["shred", "-u", "notes.txt"])
         .env("LC_ALL", "C")

@@ -33,7 +33,7 @@ concurrency:
 jobs:
   manpage-lint:
     name: Validate manpages with mandoc
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     strategy:
       matrix:
         locale: [en_US.UTF-8, fr_FR.UTF-8]
@@ -47,6 +47,7 @@ jobs:
       - name: Install prerequisites
         shell: bash
         run: |
+          sudo rm -vf /etc/apt/sources.list.d/*.list
           sudo apt-get update
           sudo apt-get install -y mandoc locales-all
           sudo apt-get install -y libselinux1-dev libsystemd-dev libacl1-dev libattr1-dev libcap-dev

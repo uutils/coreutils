@@ -22,6 +22,11 @@ use uucore::{format_usage, show_error};
 const OPT_CANONICALIZE: &str = "canonicalize";
 const OPT_CANONICALIZE_MISSING: &str = "canonicalize-missing";
 const OPT_CANONICALIZE_EXISTING: &str = "canonicalize-existing";
+const CANONICALIZE_OPTS: [&str; 3] = [
+    OPT_CANONICALIZE,
+    OPT_CANONICALIZE_EXISTING,
+    OPT_CANONICALIZE_MISSING,
+];
 const OPT_NO_NEWLINE: &str = "no-newline";
 const OPT_QUIET: &str = "quiet";
 const OPT_SILENT: &str = "silent";
@@ -123,13 +128,15 @@ pub fn uu_app() -> Command {
                 .short('f')
                 .long(OPT_CANONICALIZE)
                 .help(translate!("readlink-help-canonicalize"))
+                .overrides_with_all(CANONICALIZE_OPTS)
                 .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new(OPT_CANONICALIZE_EXISTING)
                 .short('e')
-                .long("canonicalize-existing")
+                .long(OPT_CANONICALIZE_EXISTING)
                 .help(translate!("readlink-help-canonicalize-existing"))
+                .overrides_with_all(CANONICALIZE_OPTS)
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -137,6 +144,7 @@ pub fn uu_app() -> Command {
                 .short('m')
                 .long(OPT_CANONICALIZE_MISSING)
                 .help(translate!("readlink-help-canonicalize-missing"))
+                .overrides_with_all(CANONICALIZE_OPTS)
                 .action(ArgAction::SetTrue),
         )
         .arg(

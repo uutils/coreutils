@@ -58,15 +58,15 @@ jobs:
       shell: bash
       run: |
         ## Install dependencies
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get update
         ## Check that build-gnu.sh works on the non SELinux system by installing libselinux only on lima
         sudo apt-get install -y gperf gdb python3-pyinotify valgrind libexpect-perl libacl1-dev libattr1-dev libcap-dev attr quilt
     - name: Use GNU as the system coreutils
       shell: bash
       run: |
-        if dpkg -s coreutils-from-uutils >/dev/null 2>&1; then
-          sudo apt-get install -y --allow-remove-essential coreutils-from-gnu coreutils-from-uutils-
-        fi
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get install -y --allow-remove-essential coreutils-from-gnu coreutils-from-uutils-
     - name: Add various locales
       shell: bash
       run: |
@@ -107,8 +107,9 @@ jobs:
       shell: bash
       run: |
         ## Use unshare
-        sudo sysctl -w kernel.unprivileged_userns_clone=1
-        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        # These knobs only exist on Debian/Ubuntu kernels, which restrict userns by default
+        sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
         ## Run GNU tests
         path_GNU='gnu'
         path_UUTILS='uutils'
@@ -299,7 +300,7 @@ jobs:
 
   qemu:
     name: Run GNU tests (SMACK/ROOTFS)
-    runs-on: ubuntu-latest # using Arch glibc
+    runs-on: incredibuild-ubuntu-latest # using Arch glibc
     steps:
     - name: Checkout code (uutils)
       uses: actions/checkout@v7.0.1
@@ -313,6 +314,7 @@ jobs:
       run: (mkdir -p gnu && cd gnu && bash ../uutils/util/fetch-gnu.sh)
     - name: Install dependencies
       run: |
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get update
         sudo apt-get install -y qemu-system-x86 zstd cpio
     - name: Run GNU SMACK/ROOTFS tests
@@ -343,7 +345,7 @@ jobs:
       actions: read  # to download this run's own result artifacts
       contents: read  # for actions/checkout to fetch code, and to read the reference branch
     name: Aggregate GNU test results
-    runs-on: ubuntu-latest
+    runs-on: incredibuild-ubuntu-latest
     steps:
     - name: Initialize workflow variables
       id: vars
