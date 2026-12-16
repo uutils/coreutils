@@ -763,7 +763,7 @@ fn test_date_error_echoes_input_verbatim() {
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_date_set_permissions_error() {
-    if !(geteuid().is_root() || uucore::os::is_wsl_1()) {
+    if !(geteuid().is_root() || uutests::util::is_wsl_1()) {
         let result = new_ucmd!()
             .arg("--set")
             .arg("2020-03-11 21:45:00+08:00")
@@ -781,7 +781,7 @@ fn test_date_set_permissions_error() {
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_date_set_hyphen_prefixed_values() {
     // test -s flag accepts hyphen-prefixed values like "-3 days"
-    if !(geteuid().is_root() || uucore::os::is_wsl_1()) {
+    if !(geteuid().is_root() || uutests::util::is_wsl_1()) {
         let test_cases = vec!["-1 hour", "-2 days", "-3 weeks", "-1 month"];
         // The echoed date is relative to "now", so match its shape only.
         let re = Regex::new(r"^\w{3} \w{3} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} UTC \d{4}\n$").unwrap();
@@ -834,7 +834,7 @@ fn test_date_set_valid_2() {
 fn test_date_set_echo_honors_format_and_utc() {
     // The echo is printed even when the set fails (GNU does the same), so
     // the format and `-u` handling can be checked without privileges.
-    if !(geteuid().is_root() || uucore::os::is_wsl_1()) {
+    if !(geteuid().is_root() || uutests::util::is_wsl_1()) {
         // The echo goes through the user's format string.
         new_ucmd!()
             .args(&["--set", "2020-03-12 13:30:00+08:00", "+%F %T %Z"])
