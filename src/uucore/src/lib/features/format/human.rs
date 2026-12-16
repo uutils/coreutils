@@ -35,7 +35,7 @@ fn format_prefixed(size: u64, base: u64, prefixes: &[&str; 6]) -> String {
     }
 
     // Check whether we get more than 10 if we round up to the first decimal
-    // because we want do display 9.81 as "9.9", not as "10".
+    // because we want to display 9.81 as "9.9", not as "10".
     let tenths = (u128::from(size) * 10).div_ceil(u128::from(unit));
     if tenths >= 100 {
         let whole = size.div_ceil(unit);
