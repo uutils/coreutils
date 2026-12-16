@@ -29,7 +29,7 @@ options might be missing or different behavior might be experienced.
 <div class="oranda-hide">
 
 We provide prebuilt binaries, manpages, and shell completions at https://github.com/uutils/coreutils/releases/latest .
-It is desirable to build and test `main` branch before reporting any bugs.
+Bug reporters should build and test the latest commit on the `main` branch.
 
 Minimal compatible glibc version is same with ubuntu-latest runner. Use `coreutils-*-musl` if `coreutils-*-gnu` is not compatible with your system.
 
