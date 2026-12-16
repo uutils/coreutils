@@ -1309,6 +1309,16 @@ jobs:
         sudo locale-gen --keep-existing fr_FR.UTF-8
         locale -a | grep -i fr || exit 1
 
+    - name: Test locale embedding when LANG changes
+      shell: bash
+      env:
+        UUCORE_TARGET_UTIL: 'yes'
+        CARGO_TARGET_DIR: ${{ runner.temp }}/locale-rebuild
+      run: |
+        for lang in C fr_FR.UTF-8 C; do
+          LANG="$lang" cargo test --locked -p uucore --lib embedded_locales_follow_build_lang
+        done
+
     - name: Test English locale embedding (default)
       run: |
         export LANG=en_US.UTF-8
