@@ -803,11 +803,9 @@ mod tests {
         for c in ['p', 'e', 'z', 'y', 'r', 'q'] {
             for form in ["", "B", "iB", "D"] {
                 let s = format!("1{c}{form}");
-                assert!(
-                    variant_eq(
-                        &parse_size_u128(&s).unwrap_err(),
-                        &ParseSizeError::InvalidSuffix(String::new())
-                    ),
+                assert_eq!(
+                    parse_size_u128(&s).unwrap_err(),
+                    ParseSizeError::InvalidSuffix(format!("{}", s.quote())),
                     "{s}"
                 );
             }
