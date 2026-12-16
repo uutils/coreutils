@@ -15,16 +15,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, strip_errno};
+use uucore::error::strip_errno;
 use uucore::prompt_yes;
 use uucore::safe_traversal::{DirFd, FileInfo, FileStat, OPEN_DIR_FDS, SymlinkBehavior};
 use uucore::show_error;
 use uucore::translate;
 
 use super::super::{
-    InteractiveMode, Options, handle_removal_error, is_dir_empty, is_readable_metadata,
-    prompt_descend, remove_file, report_verbose_write_error, show_permission_denied_error,
-    show_removal_error, verbose_removed_directory, verbose_removed_file,
+    InteractiveMode, Options, handle_error_with_force, is_dir_empty, is_ignored_missing,
+    is_readable_metadata, prompt_descend, remove_file, report_verbose_write_error,
+    show_permission_denied_error, show_removal_error, verbose_removed_directory,
+    verbose_removed_file,
 };
 
 #[inline]
@@ -137,7 +138,7 @@ pub fn safe_remove_file(
                 show_error!("cannot remove {}: {}", path.quote(), strip_errno(&e));
                 Some(true)
             } else {
-                Some(handle_removal_error(e, path, options))
+                Some(handle_error_with_force(e, path, options))
             }
         }
     }
@@ -163,24 +164,8 @@ pub fn safe_remove_empty_dir(
             report_verbose_write_error(verbose_removed_directory(path, options));
             Some(false)
         }
-        Err(e) => Some(handle_removal_error(e, path, options)),
+        Err(e) => Some(handle_error_with_force(e, path, options)),
     }
-}
-
-/// Helper to handle errors with force mode consideration
-fn handle_error_with_force(e: std::io::Error, path: &Path, options: &Options) -> bool {
-    // Permission denied errors should be shown even in force mode
-    // This matches GNU rm behavior
-    if e.kind() == std::io::ErrorKind::PermissionDenied {
-        show_permission_denied_error(path);
-        return true;
-    }
-
-    if !options.force {
-        let e = e.map_err_context(|| translate!("rm-error-cannot-remove", "file" => path.quote()));
-        show_error!("{e}");
-    }
-    !options.force
 }
 
 /// Helper to handle permission denied errors
@@ -215,7 +200,7 @@ fn handle_unlink(
     options: &Options,
 ) -> bool {
     if let Err(e) = dir_fd.unlink_at(entry_name, is_dir) {
-        handle_removal_error(e, entry_path, options)
+        handle_error_with_force(e, entry_path, options)
     } else {
         report_verbose_write_error(if is_dir {
             verbose_removed_directory(entry_path, options)
@@ -229,7 +214,7 @@ fn handle_unlink(
 /// Helper function to remove directory handling special cases
 pub fn remove_dir_with_special_cases(path: &Path, options: &Options, error_occurred: bool) -> bool {
     match fs::remove_dir(path) {
-        Err(e) if options.force && e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) if is_ignored_missing(&e, options) => false,
         Err(_) if !error_occurred && !is_readable(path) => {
             // For compatibility with GNU test case
             // `tests/rm/unread2.sh`, show "Permission denied" in this
@@ -298,7 +283,7 @@ pub fn safe_remove_dir_recursive(
             FileInfo::new(metadata.dev(), metadata.ino()),
         ),
         Err(e) => {
-            return handle_removal_error(e, path, options);
+            return handle_error_with_force(e, path, options);
         }
     };
 
@@ -331,7 +316,7 @@ pub fn safe_remove_dir_recursive(
                 // show permission denied error for GNU compatibility
                 return show_permission_denied_error(path);
             }
-            return handle_removal_error(e, path, options);
+            return handle_error_with_force(e, path, options);
         }
     };
 
@@ -351,7 +336,7 @@ pub fn safe_remove_dir_recursive(
             return true;
         }
         Err(e) => {
-            return handle_removal_error(e, path, options);
+            return handle_error_with_force(e, path, options);
         }
     }
 
@@ -482,9 +467,6 @@ pub fn safe_remove_dir_recursive_impl(
                 match cur_fd.reopen_parent(&parent.id) {
                     Ok(fd) => fd,
                     Err(e) => {
-                        if options.force && e.kind() == std::io::ErrorKind::NotFound {
-                            return error;
-                        }
                         // Name the parent, not the entry we came up from.
                         path_buf.truncate(parent.path_len);
                         return show_removal_error(e, path_of(&path_buf));
