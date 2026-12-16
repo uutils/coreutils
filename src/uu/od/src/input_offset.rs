@@ -18,12 +18,14 @@ pub enum Radix {
 
 /// provides the byte offset printed at the left margin
 pub struct InputOffset {
-    /// The radix to print the byte offset. [`Radix::NoPrefix`] will not print a byte offset.
+    /// The radix to print the byte offset. [`Radix::NoPrefix`] will not print a byte offset,
+    /// unless a label is used.
     radix: Radix,
     /// The current position. Initialize at `new`, increase using `increase_position`.
     byte_pos: u64,
     /// An optional label printed in parentheses, typically different from `byte_pos`,
     /// but will increase with the same value if `byte_pos` in increased.
+    /// Like GNU od, [`Radix::NoPrefix`] prints `byte_pos` in parentheses instead.
     label: Option<u64>,
 }
 
@@ -48,6 +50,7 @@ impl InputOffset {
 
     /// Fails if the label has grown past `i64::MAX`, the largest pseudo-address
     /// GNU od accepts. Like GNU od, the byte offset of the line is still printed first.
+    /// With [`Radix::NoPrefix`] the label is not printed, so it cannot be too large.
     pub fn check_label(&self, writer: &mut impl Write) -> UResult<()> {
         match self.label {
             Some(l) if i64::try_from(l).is_err() && self.radix != Radix::NoPrefix => {
@@ -96,7 +99,7 @@ impl fmt::Display for InputOffset {
             (Radix::Octal, None) => write!(f, "{:07o}", self.byte_pos),
             (Radix::Octal, Some(l)) => write!(f, "{:07o} ({l:07o})", self.byte_pos),
             (Radix::NoPrefix, None) => Ok(()),
-            (Radix::NoPrefix, Some(l)) => write!(f, "({l:07o})"),
+            (Radix::NoPrefix, Some(_)) => write!(f, "({:07o})", self.byte_pos),
         }
     }
 }
@@ -159,8 +162,9 @@ fn test_input_offset_with_label() {
     sut.set_radix(Radix::Octal);
     assert_eq!("0000024 (0000036)", &sut.format_byte_offset());
 
+    // like GNU od, the byte offset is shown instead of the label
     sut.set_radix(Radix::NoPrefix);
-    assert_eq!("(0000036)", &sut.format_byte_offset());
+    assert_eq!("(0000024)", &sut.format_byte_offset());
 
     sut.increase_position(10);
     sut.set_radix(Radix::Octal);

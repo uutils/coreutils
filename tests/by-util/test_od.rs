@@ -1462,11 +1462,11 @@ fn test_traditional_only_label() {
         .success()
         .stdout_only(unindent(
             r"
-            (0000020)   i   j   k   l   m   n   o   p   q   r   s   t   u   v   w   x
+            (0000010)   i   j   k   l   m   n   o   p   q   r   s   t   u   v   w   x
                         i   j   k   l   m   n   o   p   q   r   s   t   u   v   w   x
-            (0000040)   y   z
+            (0000030)   y   z
                         y   z
-            (0000042)
+            (0000032)
             ",
         ));
 }
@@ -2057,6 +2057,18 @@ fn test_traditional_label_too_large() {
             0000000 (777777777777777777753) 030460 031462 032464 033466 034470 041101 042103 043105
             0000020 (777777777777777777773) 030460 031462
             0000024 (777777777777777777777)
+            ",
+        ));
+
+    // without an address radix, the byte offset is shown instead of the label
+    new_ucmd!()
+        .args(&["-An", "--traditional", "-", "4", "0x7ffffffffffffff8"])
+        .pipe_in("0123456789ABCDEF0123")
+        .succeeds()
+        .stdout_only(unindent(
+            r"
+            (0000004) 032464 033466 034470 041101 042103 043105 030460 031462
+            (0000024)
             ",
         ));
 }
