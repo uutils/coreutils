@@ -9,7 +9,7 @@ use clap::builder::ValueParser;
 use clap::parser::ValuesRef;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::ffi::OsString;
-use std::io::{Write, stdout};
+use std::io::{ErrorKind, Write, stdout};
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use uucore::error::ExitCode;
@@ -231,12 +231,11 @@ fn create_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
                 .take_while(|path| !path.as_os_str().is_empty()),
         );
 
-        // Second pass: create directories from root to leaf
-        // Only create those that don't exist
+        // Second pass: create directories from root to leaf, without a
+        // stat of each one first.
         dirs_to_create
             .iter()
             .rev()
-            .filter(|dir| !dir.exists())
             .try_for_each(|dir| create_single_dir(dir, true, config))?;
     }
 
@@ -265,8 +264,6 @@ fn create_dir_with_mode(path: &Path, _mode: u32, _shaped_umask: u32) -> std::io:
 }
 
 // Helper function to create a single directory with appropriate permissions
-// `is_parent` argument is not used on windows
-#[cfg_attr(not(unix), allow(unused_variables))]
 fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
     #[cfg(unix)]
     let (mkdir_mode, shaped_umask) = {
@@ -294,6 +291,11 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
     // Label the directory at creation, as GNU does; relabelling after leaves a window.
     #[cfg(all(feature = "selinux", any(target_os = "android", target_os = "linux")))]
     let _selinux_guard = if config.set_security_context && uucore::selinux::is_selinux_enabled() {
+        // Looking up the default context is costly, so skip parents that
+        // already exist.
+        if is_parent && config.context.is_none() && path.is_dir() {
+            return Ok(());
+        }
         let mode = uucore::libc::S_IFDIR | mkdir_mode as uucore::libc::mode_t;
         match uucore::selinux::FsCreateContext::new(path, Some(mode), config.context) {
             Ok(guard) => Some(guard),
@@ -323,27 +325,41 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
             Ok(())
         }
 
-        Err(_) if config.recursive && path.is_dir() => {
-            // Directory already exists - check if this is a logical directory creation
-            // (i.e., not just a parent reference like "test_dir/..")
-            let ends_with_parent_dir = matches!(
-                path.components().next_back(),
-                Some(std::path::Component::ParentDir)
-            );
-
-            // Print verbose message for logical directories, even if they exist
-            // This matches GNU behavior for paths like "test_dir/../test_dir_a"
-            if config.verbose && is_parent && config.recursive && !ends_with_parent_dir {
-                writeln!(
-                    stdout(),
-                    "{}",
-                    translate!("mkdir-verbose-created-directory", "util_name" => "mkdir", "path" => path.quote())
-                )?;
-            }
-            Ok(())
+        // A parent that is not a directory fails the next mkdir instead.
+        Err(e) if is_parent && e.kind() == ErrorKind::AlreadyExists => Ok(()),
+        // An existing directory can fail with another error, such as `C:\`
+        // on Windows, which gives access denied.
+        Err(_) if config.recursive && path.is_dir() => Ok(()),
+        Err(e) => {
+            #[cfg(unix)]
+            let (path, e) = blame_dangling_parent(path, e, config);
+            Err(e.map_err_context(|| {
+                translate_text!("mkdir-error-cannot-create-directory", "path" => locale_aware_c_single_escape(path))
+            }))
         }
-        Err(e) => Err(e.map_err_context(|| {
-            translate_text!("mkdir-error-cannot-create-directory", "path" => locale_aware_c_single_escape(path))
-        })),
+    }
+}
+
+/// With `-p`, report a parent that is a dangling or looping symlink.
+#[cfg(unix)]
+fn blame_dangling_parent<'a>(
+    path: &'a Path,
+    err: std::io::Error,
+    config: &Config,
+) -> (&'a Path, std::io::Error) {
+    let errno = match err.raw_os_error() {
+        Some(uucore::libc::ENOENT) => uucore::libc::EEXIST,
+        Some(uucore::libc::ELOOP) => uucore::libc::ELOOP,
+        _ => return (path, err),
+    };
+    match path.parent() {
+        Some(parent)
+            if config.recursive
+                && parent.symlink_metadata().is_ok_and(|m| m.is_symlink())
+                && !parent.exists() =>
+        {
+            (parent, std::io::Error::from_raw_os_error(errno))
+        }
+        _ => (path, err),
     }
 }
