@@ -214,7 +214,8 @@ fn handle_unlink(
 /// Helper function to remove directory handling special cases
 pub fn remove_dir_with_special_cases(path: &Path, options: &Options, error_occurred: bool) -> bool {
     match fs::remove_dir(path) {
-        Err(e) if is_ignored_missing(&e, options) => false,
+        // Check before `is_readable`/`read_dir`, which both treat a vanished dir as unreadable.
+        Err(e) if is_ignored_missing(&e, options) => error_occurred,
         Err(_) if !error_occurred && !is_readable(path) => {
             // For compatibility with GNU test case
             // `tests/rm/unread2.sh`, show "Permission denied" in this
@@ -646,5 +647,18 @@ mod tests {
 
         opts.force = false;
         assert!(handle_unlink(&dir_fd, missing, &missing_path, false, &opts));
+    }
+
+    #[test]
+    fn test_remove_dir_with_special_cases_ignores_missing_when_forced() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let missing_path = temp_dir.path().join("vanished_dir");
+        let opts = Options {
+            force: true,
+            ..Options::default()
+        };
+
+        assert!(!remove_dir_with_special_cases(&missing_path, &opts, false));
+        assert!(remove_dir_with_special_cases(&missing_path, &opts, true));
     }
 }
