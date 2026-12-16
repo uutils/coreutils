@@ -423,13 +423,20 @@ expensive_tests = []
 #
 # Enable with: `cargo build --release --features json`
 json = [
+  "date?/json",
   "df?/json",
   "dir?/json",
   "du?/json",
+  "env?/json",
+  "id?/json",
   "ls?/json",
+  "printenv?/json",
   "stat?/json",
+  "uname?/json",
+  "uptime?/json",
   "vdir?/json",
   "wc?/json",
+  "who?/json",
 ]
 # Opt-in: use OpenSSL (libcrypto) for md5/sha1/sha2-family digests in the
 # checksum utilities instead of the pure-Rust crates. Provides large speedups
