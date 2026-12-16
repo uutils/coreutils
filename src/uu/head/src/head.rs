@@ -375,6 +375,9 @@ fn head_backwards_file(
     out: &mut impl Write,
 ) -> io::Result<u64> {
     let st = input.metadata()?;
+    if st.is_dir() {
+        return Err(io::ErrorKind::IsADirectory.into());
+    }
     let seekable = is_seekable(input);
     let blksize_limit = uucore::fs::sane_blksize::sane_blksize_from_metadata(&st);
     if !seekable || st.len() <= blksize_limit || options.presume_input_pipe {
@@ -508,7 +511,8 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
         } else {
             // When 0 bytes or 0 lines are requested, there is nothing to
             // read, so we should succeed on directories just like GNU head
-            // does. Skip opening the file entirely in that case.
+            // does.
+            #[cfg(windows)]
             let zero_output = matches!(options.mode, Mode::FirstBytes(0) | Mode::FirstLines(0));
 
             // GNU head prints "==> name <==" for existing files and
@@ -561,22 +565,9 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                 }
             };
 
-            let metadata = match file_handle.metadata() {
-                Ok(m) => m,
-                Err(err) => {
-                    flush_and_show(
-                        &mut out,
-                        err.map_err_context(
-                            || translate!("head-error-cannot-open", "name" => file.quote()),
-                        ),
-                    )?;
-                    continue;
-                }
-            };
-
             print_header(&mut out)?;
-            if metadata.is_dir() {
-                if !zero_output {
+            match head_file(&mut file_handle, options, &mut out) {
+                Err(err) if err.kind() == io::ErrorKind::IsADirectory => {
                     flush_and_show(
                         &mut out,
                         USimpleError::new(
@@ -584,10 +575,10 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                             translate!("head-error-reading-file", "name" => file.quote(), "err" => "Is a directory"),
                         ),
                     )?;
+                    continue;
                 }
-                continue;
-            }
-            head_file(&mut file_handle, options, &mut out)?;
+                result => result?,
+            };
             Ok(())
         };
         if let Err(err) = res {
