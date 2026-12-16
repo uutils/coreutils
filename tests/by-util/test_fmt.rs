@@ -964,23 +964,40 @@ fn test_fmt_long_paragraph_has_no_short_line_inside() {
 }
 
 #[test]
+fn test_fmt_long_paragraph_keeps_indent_and_prefix() {
+    let words = 100_000;
+    for (args, start) in [(&[][..], "    "), (&["-p", "#"][..], "# ")] {
+        let result = new_ucmd!()
+            .args(args)
+            .pipe_in(format!("{start}a\n").repeat(words))
+            .succeeds();
+        let lines: Vec<&str> = result.stdout_str().lines().collect();
+        let (last, rest) = lines.split_last().unwrap();
+        assert!(last.len() <= 75);
+        for line in rest {
+            assert!((60..=75).contains(&line.len()), "{line:?}");
+        }
+        let mut count = 0;
+        for line in &lines {
+            let text = line.strip_prefix(start).unwrap();
+            assert!(text.split(' ').all(|word| word == "a"), "{line:?}");
+            count += text.split(' ').count();
+        }
+        assert_eq!(count, words);
+    }
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn test_fmt_long_paragraph_with_limited_memory() {
     use rlimit::Resource;
-    use std::io::Write;
     use std::process::Stdio;
     use uutests::util::TestScenario;
 
     let ts = TestScenario::new(uutests::util_name!());
-    // One paragraph larger than the child's memory limit.
+    // One 8 MiB paragraph, which needs more than the child's memory limit when held whole.
     let path = ts.fixtures.plus("long-paragraph");
-    let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
-    let chunk = b"word\n".repeat(256 * 1024);
-    for _ in 0..64 {
-        file.write_all(&chunk).unwrap();
-    }
-    file.flush().unwrap();
-    drop(file);
+    std::fs::write(&path, b"word\n".repeat(8 * 1024 * 1024 / 5)).unwrap();
     let mut cmd = ts.ucmd();
     cmd.arg("long-paragraph").set_stdout(Stdio::null());
     if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
