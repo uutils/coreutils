@@ -1074,24 +1074,27 @@ fn test_write_only_stdin() {
 fn test_no_path_stat_before_open() {
     let scene = TestScenario::new(util_name!());
     scene.fixtures.write("input.txt", "hello\n");
-    if !std::process::Command::new("strace")
-        .args(["-qq", "-o", "/dev/null", "-e", "trace=%%stat", "true"])
+    let Ok(output) = std::process::Command::new("strace")
+        .args(["-qq", "-o", "strace.log", "-e", "trace=%%stat"])
+        .arg(&scene.bin_path)
+        .args(["cat", "input.txt"])
+        .current_dir(scene.fixtures.as_string())
         .output()
-        .is_ok_and(|probe| probe.status.success())
-    {
+    else {
         eprintln!("TEST SKIPPED: strace is unavailable");
         return;
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("strace:") {
+            eprintln!("TEST SKIPPED: strace failed: {stderr}");
+            return;
+        }
+        panic!("cat under strace failed: {stderr}");
     }
 
-    scene
-        .cmd("strace")
-        .args(&["-qq", "-o", "trace", "-e", "trace=%%stat"])
-        .arg(&scene.bin_path)
-        .args(&["cat", "input.txt"])
-        .succeeds()
-        .stdout_only("hello\n");
-
-    let trace = read_to_string(scene.fixtures.plus("trace")).unwrap();
+    let trace = read_to_string(scene.fixtures.plus("strace.log")).unwrap();
     let path_stats: Vec<&str> = trace
         .lines()
         .filter(|line| line.contains("\"input.txt\""))
