@@ -292,7 +292,9 @@ impl Observer {
 
                         if path.is_tailable() {
                             // Add existing regular files to `Watcher` (InotifyWatcher).
-                            if !watcher_rx.watch_with_parent(&path)? && !self.orphans.contains(&path) {
+                            if !watcher_rx.watch_with_parent(&path)?
+                                && !self.orphans.contains(&path)
+                            {
                                 self.orphans.push(path);
                             }
                         } else if let Some(active_parent) = path.parent().filter(|p| p.is_dir()) {
