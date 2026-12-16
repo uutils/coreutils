@@ -8,6 +8,8 @@
 mod blocks;
 mod columns;
 mod filesystem;
+#[cfg(feature = "json")]
+mod json;
 mod platform;
 mod table;
 
@@ -500,9 +502,7 @@ where
 /// Display filesystem usage information as a table on stdout.
 ///
 /// `paths` has the same meaning as in [`filesystems`].
-pub fn df(paths: Option<&[&Path]>, opt: &Options) -> UResult<()> {
-    let filesystems = filesystems(paths, opt)?;
-
+pub fn df(filesystems: Vec<Filesystem>, opt: &Options) -> UResult<()> {
     // Every path given on the command line was rejected; `filesystems` has
     // already emitted a diagnostic for each, so there is no table to print.
     if filesystems.is_empty() {
@@ -537,11 +537,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .get_many::<OsString>(OPT_PATHS)
         .map(|paths| paths.map(Path::new).collect());
 
-    df(paths.as_deref(), &opt)
+    let filesystems = filesystems(paths.as_deref(), &opt)?;
+
+    #[cfg(feature = "json")]
+    if uucore::json::is_json(&matches) {
+        return Ok(uucore::json::print_json(&json::to_json(filesystems, &opt))?);
+    }
+
+    df(filesystems, &opt)
 }
 
 pub fn uu_app() -> Command {
-    Command::new("df")
+    let cmd = Command::new("df")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template(uucore::util_name()))
         .about(translate!("df-about"))
@@ -634,6 +641,10 @@ pub fn uu_app() -> Command {
         .arg(
             Arg::new(OPT_OUTPUT)
                 .long("output")
+                // `--output-format` makes these prefixes ambiguous for
+                // `infer_long_args`, so spell them out to keep them meaning
+                // `--output`.
+                .aliases(["o", "ou", "out", "outp", "outpu"])
                 .value_name("FIELD_LIST")
                 .action(ArgAction::Append)
                 .num_args(0..)
@@ -697,7 +708,12 @@ pub fn uu_app() -> Command {
                 .action(ArgAction::Append)
                 .value_parser(ValueParser::os_string())
                 .value_hint(clap::ValueHint::AnyPath),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "df-help-output-format"
+    )));
+    cmd
 }
 
 #[cfg(test)]

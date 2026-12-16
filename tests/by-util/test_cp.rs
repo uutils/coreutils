@@ -4377,8 +4377,8 @@ fn test_cp_recursive_char_device(#[case] flag: &str) {
             at.plus("null").metadata().unwrap().rdev()
         );
         assert_eq!(
-            null2_metadata.permissions().mode() & 0o777,
-            mode.bits() as _
+            Mode::from_bits_truncate((null2_metadata.permissions().mode() & 0o777) as _),
+            mode
         );
     } else {
         print!("Test skipped; copying a char device node requires CAP_MKNOD");
