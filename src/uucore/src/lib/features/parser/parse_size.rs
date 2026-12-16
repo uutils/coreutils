@@ -779,7 +779,7 @@ mod tests {
             assert_eq!(Ok(2 * 1024_u128.pow(exp)), parse_size_u128(&s));
             let s = format!("2{c}iB"); // KiB
             assert_eq!(Ok(2 * 1024_u128.pow(exp)), parse_size_u128(&s));
-            if exp <= 4 {
+            if matches!(c, 'K' | 'M' | 'G' | 'T') {
                 let s = format!("2{}iB", c.to_lowercase()); // kiB
                 assert_eq!(Ok(2 * 1024_u128.pow(exp)), parse_size_u128(&s));
             }
@@ -791,7 +791,7 @@ mod tests {
             assert_eq!(Ok(1024_u128.pow(exp)), parse_size_u128(&s));
             let s = format!("{c}iB"); // KiB
             assert_eq!(Ok(1024_u128.pow(exp)), parse_size_u128(&s));
-            if exp <= 4 {
+            if matches!(c, 'K' | 'M' | 'G' | 'T') {
                 let s = format!("{}iB", c.to_lowercase()); // kiB
                 assert_eq!(Ok(1024_u128.pow(exp)), parse_size_u128(&s));
             }
