@@ -1074,30 +1074,22 @@ fn test_write_only_stdin() {
 fn test_no_path_stat_before_open() {
     let scene = TestScenario::new(util_name!());
     scene.fixtures.write("input.txt", "hello\n");
-    let Ok(output) = std::process::Command::new("strace")
-        .args(["-qq", "-o", "trace"])
-        .args([
-            "-e",
-            "trace=?stat,?stat64,?lstat,?lstat64,?newfstatat,?fstatat64,?statx",
-        ])
-        .arg(&scene.bin_path)
-        .args(["cat", "input.txt"])
-        .current_dir(scene.fixtures.as_string())
+    if !std::process::Command::new("strace")
+        .args(["-qq", "-o", "/dev/null", "-e", "trace=%%stat", "true"])
         .output()
-    else {
+        .is_ok_and(|probe| probe.status.success())
+    {
         eprintln!("TEST SKIPPED: strace is unavailable");
         return;
-    };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("ptrace") {
-            eprintln!("TEST SKIPPED: strace cannot trace under restricted ptrace");
-            return;
-        }
     }
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"hello\n");
-    assert!(output.stderr.is_empty(), "{output:?}");
+
+    scene
+        .cmd("strace")
+        .args(&["-qq", "-o", "trace", "-e", "trace=%%stat"])
+        .arg(&scene.bin_path)
+        .args(&["cat", "input.txt"])
+        .succeeds()
+        .stdout_only("hello\n");
 
     let trace = read_to_string(scene.fixtures.plus("trace")).unwrap();
     let path_stats: Vec<&str> = trace
