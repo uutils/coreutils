@@ -7,9 +7,7 @@
 
 mod platform;
 
-use crate::platform::is_safe_overwrite;
-#[cfg(unix)]
-use crate::platform::is_safe_overwrite_with_stat;
+use crate::platform::OutputIdentity;
 use clap::{Arg, ArgAction, Command};
 use memchr::memchr2;
 use std::ffi::OsString;
@@ -361,9 +359,6 @@ fn open_input_file(path: &OsString) -> CatResult<File> {
                 return CatError::NoSuchDeviceOrAddress;
             }
         }
-        if e.kind() == ErrorKind::IsADirectory {
-            return CatError::IsDirectory;
-        }
         #[cfg(unix)]
         if e.kind() == ErrorKind::Unsupported
             && std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket())
@@ -380,11 +375,16 @@ fn open_input_file(path: &OsString) -> CatResult<File> {
     })
 }
 
-fn cat_path(path: &OsString, options: &OutputOptions, state: &mut OutputState) -> CatResult<()> {
+fn cat_path(
+    path: &OsString,
+    options: &OutputOptions,
+    state: &mut OutputState,
+    output_identity: &OutputIdentity,
+) -> CatResult<()> {
     if path == "-" {
         let stdin = io::stdin();
         let is_interactive = stdin.is_terminal();
-        if !is_safe_overwrite(&stdin, &io::stdout()) {
+        if !output_identity.is_safe_overwrite(&stdin, &io::stdout()) {
             return Err(CatError::OutputIsInput);
         }
         #[cfg(not(windows))]
@@ -405,7 +405,7 @@ fn cat_path(path: &OsString, options: &OutputOptions, state: &mut OutputState) -
                 rustix::fs::FileType::Socket => return Err(CatError::NoSuchDeviceOrAddress),
                 _ => {}
             }
-            if !is_safe_overwrite_with_stat(&file, &input_stat, &io::stdout()) {
+            if !output_identity.is_safe_overwrite_with_stat(&file, &input_stat, &io::stdout()) {
                 return Err(CatError::OutputIsInput);
             }
         }
@@ -421,7 +421,7 @@ fn cat_path(path: &OsString, options: &OutputOptions, state: &mut OutputState) -
     }
     #[cfg(windows)]
     {
-        if !is_safe_overwrite(&file, &io::stdout()) {
+        if !output_identity.is_safe_overwrite(&file, &io::stdout()) {
             return Err(CatError::OutputIsInput);
         }
     }
@@ -443,16 +443,17 @@ where
         one_blank_kept: false,
     };
     let mut error_messages: Vec<String> = Vec::new();
+    let stdout = io::stdout();
+    let output_identity = OutputIdentity::from_output(&stdout);
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if options.can_print_fast() {
         // All operands share stdout. Try to resize it once.
-        let _ =
-            rustix::pipe::fcntl_setpipe_size(io::stdout(), uucore::pipes::MAX_ROOTLESS_PIPE_SIZE);
+        let _ = rustix::pipe::fcntl_setpipe_size(&stdout, uucore::pipes::MAX_ROOTLESS_PIPE_SIZE);
     }
 
     for path in files {
-        if let Err(err) = cat_path(path, options, &mut state) {
+        if let Err(err) = cat_path(path, options, &mut state, &output_identity) {
             if let CatError::Write(ref io_err) = err {
                 handle_broken_pipe(io_err);
                 error_messages.push(err.to_string());
