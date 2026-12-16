@@ -38,8 +38,8 @@ fn format_prefixed(size: u64, base: u64, prefixes: &[&str; 6]) -> String {
     // because we want to display 9.81 as "9.9", not as "10".
     let tenths = (u128::from(size) * 10).div_ceil(u128::from(unit));
     if tenths >= 100 {
-        let whole = size.div_ceil(unit);
-        if whole >= base {
+        let whole = tenths.div_ceil(10);
+        if whole >= u128::from(base) {
             let number = localize_decimal("1.0".to_string());
             return format!("{number}{}", prefixes[index + 1]);
         }
