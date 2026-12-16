@@ -144,12 +144,11 @@ fn paste(
 
             while let read @ 1.. = input_source.read_until(line_ending_byte, &mut output)? {
                 remove_trailing_line_ending_byte(line_ending_byte, read, &mut output);
+                stdout.write_all(&output)?;
+                output.clear();
                 delimiter_state.write_delimiter(&mut output);
             }
 
-            delimiter_state.remove_trailing_delimiter(&mut output);
-
-            stdout.write_all(&output)?;
             stdout.write_all(line_ending_byte_array_ref)?;
 
             // In serial mode each input file is concatenated onto its own
