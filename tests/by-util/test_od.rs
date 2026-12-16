@@ -105,7 +105,17 @@ fn test_non_utf8_filename_errors(
         .args(&files)
         .fails_with_code(1)
         .stdout_is(" 61 62\n")
-        .stderr_is(format!("od: $'invalid-\\xFF': {error}\n"));
+        .stderr_is(format!("od: 'invalid-'$'\\377': {error}\n"));
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("od: {name}: No such file or directory\n"));
 }
 
 // Test that od can read one file and dump with default format
