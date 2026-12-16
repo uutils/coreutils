@@ -356,6 +356,21 @@ pub struct Paragraph {
     indent_end: usize,
     /// we need to know if this is a mail header because we do word splitting differently in that case
     pub mail_header: bool,
+    /// the paragraph reached [`MAX_PARAGRAPH_BYTES`] and continues in the next one
+    pub cut: bool,
+}
+
+/// Size at which a paragraph is formatted and continued in a new one, to bound memory.
+const MAX_PARAGRAPH_BYTES: usize = 64 * 1024;
+
+/// What a cut paragraph's continuation needs: its indentation and the line it starts with.
+struct Continuation {
+    line: Vec<u8>,
+    indent_str: Vec<u8>,
+    indent_len: usize,
+    indent_end: usize,
+    prefix_len: usize,
+    prefix_indent_end: usize,
 }
 
 /// An iterator producing a stream of paragraphs from a stream of lines
@@ -364,6 +379,7 @@ pub struct ParagraphStream<'a> {
     lines: Peekable<FileLines<'a>>,
     next_mail: bool,
     opts: &'a FmtOptions,
+    continuation: Option<Continuation>,
 }
 
 impl ParagraphStream<'_> {
@@ -374,6 +390,15 @@ impl ParagraphStream<'_> {
             lines,
             next_mail: true,
             opts,
+            continuation: None,
+        }
+    }
+
+    /// Start the next paragraph with `line`, the last output line of a cut paragraph,
+    /// so that it is formatted again together with the rest of that paragraph.
+    pub fn continue_with(&mut self, line: Vec<u8>) {
+        if let Some(c) = &mut self.continuation {
+            c.line = line;
         }
     }
 
@@ -418,17 +443,20 @@ impl Iterator for ParagraphStream<'_> {
 
     #[allow(clippy::cognitive_complexity)]
     fn next(&mut self) -> Option<Self::Item> {
+        let continuation = self.continuation.take().filter(|c| !c.line.is_empty());
         // Return unformatted lines directly, but propagate read errors.
-        match self.lines.peek()? {
-            Err(_) => {
+        match self.lines.peek() {
+            _ if continuation.is_some() => {}
+            None => return None,
+            Some(Err(_)) => {
                 // peek() confirmed the next item is a read error.
                 let Some(Err(e)) = self.lines.next() else {
                     unreachable!("peeked read error must still be available");
                 };
                 return Some(Err(ParagraphStreamError::IoError(e)));
             }
-            Ok(Line::FormatLine(_)) => {}
-            Ok(Line::NoFormatLine(_)) => {
+            Some(Ok(Line::FormatLine(_))) => {}
+            Some(Ok(Line::NoFormatLine(_))) => {
                 let Some(Ok(Line::NoFormatLine(nfl))) = self.lines.next() else {
                     unreachable!("peeked unformatted line must still be available");
                 };
@@ -451,6 +479,22 @@ impl Iterator for ParagraphStream<'_> {
 
         let mut in_mail = false;
         let mut second_done = false; // for crown or tagged mode
+        let mut p_bytes = 0;
+        let mut cut = false;
+
+        if let Some(c) = continuation {
+            init_str.clone_from(&c.indent_str);
+            init_len = c.indent_len;
+            init_end = c.indent_end;
+            indent_str = c.indent_str;
+            indent_len = c.indent_len;
+            indent_end = c.indent_end;
+            prefix_len = c.prefix_len;
+            prefix_indent_end = c.prefix_indent_end;
+            second_done = true;
+            p_bytes = c.line.len();
+            p_lines.push(c.line);
+        }
 
         while let Some(Ok(Line::FormatLine(fl))) = self.lines.peek() {
             if p_lines.is_empty() {
@@ -532,10 +576,24 @@ impl Iterator for ParagraphStream<'_> {
                 unreachable!("peeked formatted line must still be available");
             };
 
+            p_bytes += fl.line.len();
             p_lines.push(fl.line);
 
             // In split-only mode, never join lines.
             if self.opts.split_only {
+                break;
+            }
+
+            if !in_mail && second_done && p_bytes >= MAX_PARAGRAPH_BYTES {
+                self.continuation = Some(Continuation {
+                    line: Vec::new(),
+                    indent_str: indent_str.clone(),
+                    indent_len,
+                    indent_end,
+                    prefix_len,
+                    prefix_indent_end,
+                });
+                cut = true;
                 break;
             }
         }
@@ -552,6 +610,7 @@ impl Iterator for ParagraphStream<'_> {
             indent_len,
             indent_end,
             mail_header: in_mail,
+            cut,
         }))
     }
 }

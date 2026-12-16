@@ -238,8 +238,9 @@ fn process_file(
         Box::new(f)
     });
 
-    let p_stream = ParagraphStream::new(fmt_opts, &mut fp);
-    for para_result in p_stream {
+    let mut p_stream = ParagraphStream::new(fmt_opts, &mut fp);
+    let mut cut_output = Vec::new();
+    while let Some(para_result) = p_stream.next() {
         match para_result {
             Err(parasplit::ParagraphStreamError::IoError(e)) => {
                 show!(e.map_err_context(
@@ -256,6 +257,26 @@ fn process_file(
                         .write_all(b"\n")
                         .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
                 }
+            }
+            Ok(para) if para.cut => {
+                // Hold back the last line; the next paragraph formats it again with the rest.
+                cut_output.clear();
+                break_lines(&para, fmt_opts, &mut cut_output)
+                    .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
+                cut_output.pop();
+                let last_line = cut_output
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map_or(cut_output.len(), |i| i + 1);
+                ostream
+                    .write_all(&cut_output[..last_line])
+                    .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
+                if last_line == cut_output.len() {
+                    ostream
+                        .write_all(b"\n")
+                        .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
+                }
+                p_stream.continue_with(cut_output.split_off(last_line));
             }
             Ok(para) => break_lines(&para, fmt_opts, ostream)
                 .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?,

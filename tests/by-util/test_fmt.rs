@@ -946,3 +946,55 @@ fn test_fmt_default_width_sentence_end_mid_paragraph() {
              Sometimes the use of unreachable can be justified with a comment.\n",
         );
 }
+
+#[test]
+fn test_fmt_long_paragraph_has_no_short_line_inside() {
+    // A paragraph longer than the size fmt formats at once is continued from its
+    // last formatted line, so no short line appears where the parts meet.
+    let words = 100_000;
+    let result = new_ucmd!().pipe_in("a\n".repeat(words)).succeeds();
+    let out = result.stdout_str();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(out.split_whitespace().count(), words);
+    let (last, rest) = lines.split_last().unwrap();
+    assert!(last.len() <= 75);
+    for line in rest {
+        assert!((60..=75).contains(&line.len()), "{line:?}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_fmt_long_paragraph_with_limited_memory() {
+    use rlimit::Resource;
+    use std::io::Write;
+    use std::process::Stdio;
+    use uutests::util::TestScenario;
+
+    let ts = TestScenario::new(uutests::util_name!());
+    // One paragraph larger than the child's memory limit.
+    let path = ts.fixtures.plus("long-paragraph");
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let chunk = b"word\n".repeat(256 * 1024);
+    for _ in 0..64 {
+        file.write_all(&chunk).unwrap();
+    }
+    file.flush().unwrap();
+    drop(file);
+    let mut cmd = ts.ucmd();
+    cmd.arg("long-paragraph").set_stdout(Stdio::null());
+    if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
+        cmd.env(
+            "WASMTIME_WASM_MAX_MEMORY_SIZE",
+            (64 * 1024 * 1024).to_string(),
+        );
+    } else {
+        let memory_limit = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            128 * 1024 * 1024
+        } else {
+            64 * 1024 * 1024
+        };
+        cmd.limit(Resource::AS, memory_limit, memory_limit);
+    }
+    cmd.succeeds().no_stderr();
+}
