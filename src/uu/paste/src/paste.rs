@@ -147,6 +147,8 @@ fn paste(
                 remove_trailing_line_ending_byte(line_ending_byte, read, &mut output);
                 stdout.write_all(&output)?;
                 output.clear();
+                // The next line is read in after this delimiter; after the last line,
+                // the delimiter is never written.
                 delimiter_state.write_delimiter(&mut output);
             }
 
