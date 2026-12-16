@@ -45,23 +45,25 @@ pub fn uumain(mut args: impl uucore::Args) -> i32 {
 }
 
 pub fn uu_app() -> Command {
-    Command::new("true")
-        .version(crate_version!())
-        .help_template(uucore::localized_help_template("true"))
-        .about(translate!("true-about"))
-        // We provide our own help and version options, to ensure maximum compatibility with GNU.
-        .disable_help_flag(true)
-        .disable_version_flag(true)
-        .arg(
-            Arg::new("help")
-                .long("help")
-                .help(translate!("true-help-text"))
-                .action(ArgAction::Help),
-        )
-        .arg(
-            Arg::new("version")
-                .long("version")
-                .help(translate!("true-version-text"))
-                .action(ArgAction::Version),
-        )
+    uucore::clap_localization::localize_clap_help_sections(
+        Command::new("true")
+            .version(crate_version!())
+            .help_template(uucore::localized_help_template("true"))
+            .about(translate!("true-about"))
+            // We provide our own help and version options, to ensure maximum compatibility with GNU.
+            .disable_help_flag(true)
+            .disable_version_flag(true)
+            .arg(
+                Arg::new("help")
+                    .long("help")
+                    .help(translate!("true-help-text"))
+                    .action(ArgAction::Help),
+            )
+            .arg(
+                Arg::new("version")
+                    .long("version")
+                    .help(translate!("true-version-text"))
+                    .action(ArgAction::Version),
+            ),
+    )
 }

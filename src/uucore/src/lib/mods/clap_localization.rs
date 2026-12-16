@@ -16,7 +16,7 @@ use crate::error::{UResult, USimpleError};
 use crate::locale::{translate, translate_text};
 
 use clap::error::{ContextKind, ErrorKind};
-use clap::{ArgMatches, Command, Error};
+use clap::{Arg, ArgAction, ArgMatches, Command, Error};
 
 use std::error::Error as StdError;
 use std::ffi::OsString;
@@ -478,6 +478,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    let cmd = localize_clap_help_sections(cmd);
     cmd.try_get_matches_from(itr).map_err(|e| {
         if e.exit_code() == 0 {
             e.into() // Preserve help/version
@@ -521,12 +522,79 @@ pub fn handle_clap_error_with_exit_code(err: Error, exit_code: i32) -> ! {
     formatter.print_error_and_exit(&err, exit_code);
 }
 
+/// Leak a translated string into a `'static` str for clap builders that only
+/// accept `&'static str` unless the `string` feature is enabled.
+fn leak_translated(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+/// Localize clap help section headings and the auto-generated `--help` /
+/// `--version` flag descriptions.
+///
+/// Clap hardcodes English `"Arguments"` / `"Options"` headings and
+/// `"Print help"` / `"Print version"` texts. Setting [`Arg::help_heading`]
+/// moves args into custom (localizable) sections; replacing the auto help /
+/// version flags supplies localized descriptions.
+///
+/// Safe to call more than once: args that already have a help heading are
+/// left alone, and flags are only replaced while clap's auto flags are still
+/// enabled.
+pub fn localize_clap_help_sections(mut cmd: Command) -> Command {
+    let _ = crate::locale::setup_localization(crate::util_name());
+
+    let arguments_heading = leak_translated(translate!("common-arguments"));
+    let options_heading = leak_translated(translate!("common-options"));
+    let help_help = translate!("help-flag-help");
+    let version_help = translate!("help-flag-version");
+
+    cmd = cmd.mut_args(|arg| {
+        if arg.get_help_heading().is_some() {
+            return arg;
+        }
+        if arg.is_positional() {
+            arg.help_heading(arguments_heading)
+        } else {
+            arg.help_heading(options_heading)
+        }
+    });
+
+    // `mut_args` does not touch clap's built-in help/version; replace them.
+    if !cmd.is_disable_help_flag_set() {
+        cmd = cmd.disable_help_flag(true).arg(
+            Arg::new("help")
+                .short('h')
+                .long("help")
+                .action(ArgAction::Help)
+                .help(help_help)
+                .help_heading(options_heading),
+        );
+    }
+
+    if !cmd.is_disable_version_flag_set() {
+        cmd = cmd.disable_version_flag(true).arg(
+            Arg::new("version")
+                .short('V')
+                .long("version")
+                .action(ArgAction::Version)
+                .help(version_help)
+                .help_heading(options_heading),
+        );
+    }
+
+    cmd
+}
+
 /// Configures a clap `Command` with proper localization and color settings.
 ///
 /// This function sets up a `Command` with:
 /// - Appropriate color settings based on environment variables (`NO_COLOR`, `CLICOLOR_FORCE`, etc.)
 /// - Localized help template with proper formatting
 /// - TTY detection for automatic color enabling/disabling
+///
+/// Help section headings and auto `--help`/`--version` text are localized
+/// later in [`handle_clap_result`] / [`localize_clap_help_sections`], after
+/// utilities finish adding their own flags (many call this helper first, then
+/// `.disable_help_flag(true)` and re-add `--help`).
 ///
 /// # Arguments
 ///
@@ -710,6 +778,10 @@ mod tests {
             "common-usage",
             "common-tip",
             "common-help-suggestion",
+            "common-arguments",
+            "common-options",
+            "help-flag-help",
+            "help-flag-version",
             "clap-error-unexpected-argument",
             "clap-error-invalid-value",
             "clap-error-missing-required-arguments",
@@ -733,8 +805,53 @@ mod tests {
                 assert_eq!(get_message("common-error"), "erreur");
                 assert_eq!(get_message("common-usage"), "Utilisation");
                 assert_eq!(get_message("common-tip"), "conseil");
+                assert_eq!(
+                    get_message("help-flag-help"),
+                    "Afficher les informations d'aide"
+                );
+                assert_eq!(
+                    get_message("help-flag-version"),
+                    "Afficher les informations de version"
+                );
             }
         });
+    }
+
+    #[test]
+    fn test_localize_clap_help_sections_replaces_english_defaults() {
+        use crate::locale::setup_localization;
+
+        temp_env::with_vars(
+            [
+                ("LANG", Some("fr_FR.UTF-8")),
+                ("LC_ALL", Some("fr_FR.UTF-8")),
+            ],
+            || {
+                let _ = setup_localization("test");
+                let mut cmd = localize_clap_help_sections(
+                    Command::new("test")
+                        .version("1.0")
+                        .arg(Arg::new("input").help("Input file")),
+                );
+                let help = cmd.render_help().to_string();
+                assert!(
+                    help.contains("Afficher les informations d'aide"),
+                    "expected localized --help text, got:\n{help}"
+                );
+                assert!(
+                    help.contains("Afficher les informations de version"),
+                    "expected localized --version text, got:\n{help}"
+                );
+                assert!(
+                    !help.contains("Print help"),
+                    "English Print help should be gone, got:\n{help}"
+                );
+                assert!(
+                    !help.contains("Print version"),
+                    "English Print version should be gone, got:\n{help}"
+                );
+            },
+        );
     }
 }
 // spell-checker:enable
