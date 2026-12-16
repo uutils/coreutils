@@ -65,6 +65,7 @@ fsxattr
 fullblock
 getfacl
 getfattr
+getdents
 getopt
 gibi
 gibibytes
@@ -135,6 +136,7 @@ pseudoprime
 pseudoprimes
 quantiles
 readonly
+readdirplus
 reimplementation
 ROOTFS
 reparse

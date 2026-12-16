@@ -8609,6 +8609,62 @@ fn test_no_extra_stat_without_recursion() {
     assert_eq!(count, 1, "expected a single stat of the directory operand");
 }
 
+/// Metadata for `-l` / color must be fetched while `read_dir` is still open, so
+/// FUSE adaptive READDIRPLUS keeps attaching attributes to later getdents
+/// batches. Without that, every `stat` lands after the last getdents and cold
+/// FUSE mounts become minutes-slow.
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(not(wasi_runner))]
+fn test_metadata_lookups_interleaved_with_getdents() {
+    use std::process::Command;
+
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.mkdir("many");
+    // Enough short names that getdents needs more than one 32 KiB batch.
+    for i in 0..2500 {
+        scene.fixtures.touch(format!("many/f{i:04}").as_str());
+    }
+
+    let Ok(output) = Command::new("strace")
+        .args(["-qq", "-e", "trace=getdents64,getdents,statx"])
+        .arg(&scene.bin_path)
+        .arg(scene.util_name.as_str())
+        .args(["-l", "many"])
+        .current_dir(scene.fixtures.as_string())
+        .output()
+    else {
+        return;
+    };
+    let trace = String::from_utf8_lossy(&output.stderr);
+    if !trace.contains('(') {
+        return; // strace unavailable, e.g. restricted ptrace in a container
+    }
+    assert!(output.status.success(), "{trace}");
+
+    let mut saw_getdents = false;
+    let mut saw_stat_after_getdents = false;
+    let mut saw_getdents_after_stat = false;
+    for line in trace.lines() {
+        let is_getdents = line.contains("getdents");
+        // Entry lookups use `statx(dirfd, "name", ...)`; ignore path-based AT_FDCWD noise.
+        let is_entry_stat = line.contains("statx(") && !line.contains("AT_FDCWD");
+        if is_getdents {
+            saw_getdents = true;
+            if saw_stat_after_getdents {
+                saw_getdents_after_stat = true;
+            }
+        } else if is_entry_stat && saw_getdents {
+            saw_stat_after_getdents = true;
+        }
+    }
+
+    assert!(
+        saw_getdents && saw_stat_after_getdents && saw_getdents_after_stat,
+        "expected getdents → statx → getdents interleaving, got:\n{trace}"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn test_write_error() {
