@@ -1585,6 +1585,28 @@ fn test_preserve_root_symlink_to_root() {
     assert!(at.symlink_exists("rootlink"));
 }
 
+/// A `--preserve-root` given after `--no-preserve-root` must re-enable the
+/// failsafe: the last of the two options wins, as in GNU.
+/// Using `-i` with a "n" answer keeps this safe even if the failsafe is off.
+#[cfg(unix)]
+#[test]
+fn test_preserve_root_last_option_wins() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.symlink_dir("/", "rootlink");
+
+    ucmd.arg("-ri")
+        .arg("--no-preserve-root")
+        .arg("--preserve-root")
+        .arg("rootlink/")
+        .pipe_in("n\n")
+        .fails()
+        .stderr_contains("it is dangerous to operate recursively on")
+        .stderr_contains("(same as '/')");
+
+    assert!(at.symlink_exists("rootlink"));
+}
+
 /// Test that the "same as '/'" error escapes control characters in the name.
 #[cfg(unix)]
 #[test]

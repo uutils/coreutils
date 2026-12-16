@@ -424,7 +424,9 @@ pub fn uu_app() -> Command {
             Arg::new(OPT_NO_PRESERVE_ROOT)
                 .long(OPT_NO_PRESERVE_ROOT)
                 .help(translate!("rm-help-no-preserve-root"))
-                .action(ArgAction::SetTrue),
+                .action(ArgAction::SetTrue)
+                // When both options are given, the last one wins (as in GNU).
+                .overrides_with(OPT_PRESERVE_ROOT),
         )
         .arg(
             Arg::new(OPT_PRESERVE_ROOT)
@@ -435,7 +437,9 @@ pub fn uu_app() -> Command {
                 .num_args(0..=1)
                 .require_equals(true)
                 .value_name("all")
-                .value_parser(["all"]),
+                .value_parser(["all"])
+                // When both options are given, the last one wins (as in GNU).
+                .overrides_with(OPT_NO_PRESERVE_ROOT),
         )
         .arg(
             Arg::new(OPT_RECURSIVE)
@@ -1138,6 +1142,47 @@ fn is_symlink_dir(metadata: &Metadata) -> bool {
 }
 
 mod tests {
+
+    #[test]
+    // `--preserve-root` and `--no-preserve-root` do not reject each other, so
+    // when both are given the last one on the command line must win, like GNU.
+    fn test_preserve_root_last_option_wins() {
+        use crate::{OPT_NO_PRESERVE_ROOT, OPT_PRESERVE_ROOT, uu_app};
+
+        let resolve = |args: &[&str]| {
+            let m = uu_app().try_get_matches_from(args).unwrap();
+            let preserve_root = !m.get_flag(OPT_NO_PRESERVE_ROOT);
+            let preserve_root_all = m
+                .get_one::<String>(OPT_PRESERVE_ROOT)
+                .is_some_and(|value| value == "all");
+            (preserve_root, preserve_root_all)
+        };
+
+        // No option: protected by default.
+        assert_eq!(resolve(&["rm", "-r", "x"]), (true, false));
+        // Single options.
+        assert_eq!(
+            resolve(&["rm", "-r", "--preserve-root", "x"]),
+            (true, false)
+        );
+        assert_eq!(
+            resolve(&["rm", "-r", "--no-preserve-root", "x"]),
+            (false, false)
+        );
+        // Last option wins when both are present.
+        assert_eq!(
+            resolve(&["rm", "-r", "--no-preserve-root", "--preserve-root", "x"]),
+            (true, false)
+        );
+        assert_eq!(
+            resolve(&["rm", "-r", "--preserve-root", "--no-preserve-root", "x"]),
+            (false, false)
+        );
+        assert_eq!(
+            resolve(&["rm", "-r", "--no-preserve-root", "--preserve-root=all", "x"]),
+            (true, true)
+        );
+    }
 
     #[test]
     // Testing whether path the `/////` collapses to `/`
