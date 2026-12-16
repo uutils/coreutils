@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore NOFILE nonewline cmdline setrlimit ELOOP bcde acde
+// spell-checker:ignore NOFILE nonewline cmdline setrlimit ELOOP bcde acde newfstatat fstatat statx lstat ptrace
 
 #[cfg(target_os = "linux")]
 use rlimit::Resource;
@@ -1067,4 +1067,81 @@ fn test_write_only_stdin() {
             .stdout_is(stdout)
             .stderr_is("cat: -: Bad file descriptor\n");
     }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_no_path_stat_before_open() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("input.txt", "hello\n");
+    let Ok(output) = std::process::Command::new("strace")
+        .args(["-qq", "-o", "trace"])
+        .args([
+            "-e",
+            "trace=?stat,?stat64,?lstat,?lstat64,?newfstatat,?fstatat64,?statx",
+        ])
+        .arg(&scene.bin_path)
+        .args(["cat", "input.txt"])
+        .current_dir(scene.fixtures.as_string())
+        .output()
+    else {
+        eprintln!("TEST SKIPPED: strace is unavailable");
+        return;
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("ptrace") {
+            eprintln!("TEST SKIPPED: strace cannot trace under restricted ptrace");
+            return;
+        }
+    }
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"hello\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let trace = read_to_string(scene.fixtures.plus("trace")).unwrap();
+    let path_stats: Vec<&str> = trace
+        .lines()
+        .filter(|line| line.contains("\"input.txt\""))
+        .collect();
+    assert!(
+        path_stats.is_empty(),
+        "cat should not stat input path before opening: {path_stats:?}"
+    );
+}
+
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(unix)]
+fn test_unreadable_directory_reports_permission_denied() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("unreadable_dir");
+    let dir_path = at.plus("unreadable_dir");
+    std::fs::set_permissions(&dir_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    // Running as root bypasses permission checks, so open() would succeed.
+    let can_open = File::open(&dir_path).is_ok();
+    let result = (!can_open).then(|| ucmd.arg("unreadable_dir").run());
+
+    std::fs::set_permissions(&dir_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    if let Some(result) = result {
+        result
+            .failure()
+            .code_is(1)
+            .stderr_is("cat: unreadable_dir: Permission denied\n");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn test_directory_through_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("real_dir");
+    at.relative_symlink_dir("real_dir", "link_to_dir");
+    ucmd.arg("link_to_dir")
+        .fails_with_code(1)
+        .stderr_is("cat: link_to_dir: Is a directory\n");
 }

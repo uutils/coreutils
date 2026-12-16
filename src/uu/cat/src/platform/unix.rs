@@ -3,11 +3,10 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore lseek
+// spell-checker:ignore lseek fstat
 
-use rustix::fs::{OFlags, SeekFrom, fcntl_getfl};
+use rustix::fs::{OFlags, SeekFrom, Stat, fcntl_getfl, fstat};
 use std::os::fd::AsFd;
-use uucore::fs::FileInformation;
 
 /// An unsafe overwrite occurs when the same nonempty file is used as both stdin and stdout,
 /// and the file offset of stdin is positioned earlier than that of stdout.
@@ -15,18 +14,28 @@ use uucore::fs::FileInformation;
 /// via stdout, which can then be read again by stdin and written again by stdout,
 /// causing an infinite loop and potential file corruption.
 pub fn is_safe_overwrite<I: AsFd, O: AsFd>(input: &I, output: &O) -> bool {
-    // `FileInformation::from_file` returns an error if the file descriptor is closed, invalid,
-    // or refers to a non-regular file (e.g., socket, pipe, or special device).
-    let Ok(input_info) = FileInformation::from_file(input) else {
+    // `fstat` returns an error if the file descriptor is closed or invalid.
+    let Ok(input_stat) = fstat(input) else {
         return true;
     };
-    let Ok(output_info) = FileInformation::from_file(output) else {
+    is_safe_overwrite_with_stat(input, &input_stat, output)
+}
+
+/// Same as [`is_safe_overwrite`], reusing an already-fetched `fstat` of `input`.
+pub fn is_safe_overwrite_with_stat<I: AsFd, O: AsFd>(
+    input: &I,
+    input_stat: &Stat,
+    output: &O,
+) -> bool {
+    let Ok(output_stat) = fstat(output) else {
         return true;
     };
-    if input_info != output_info {
+    if input_stat.st_dev != output_stat.st_dev || input_stat.st_ino != output_stat.st_ino {
         return true;
     }
-    let file_size = output_info.file_size();
+    let Ok(file_size) = u64::try_from(output_stat.st_size) else {
+        return true;
+    };
     if file_size == 0 {
         return true;
     }
@@ -54,7 +63,8 @@ fn is_appending<F: AsFd>(file: &F) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::platform::unix::{is_appending, is_safe_overwrite};
+    use crate::platform::unix::{is_appending, is_safe_overwrite, is_safe_overwrite_with_stat};
+    use rustix::fs::fstat;
     use std::fs::OpenOptions;
     use std::io::{Seek, SeekFrom, Write};
     use tempfile::NamedTempFile;
@@ -108,5 +118,17 @@ mod tests {
         nonempty_write.seek(SeekFrom::Start(1)).unwrap();
         assert!(is_safe_overwrite(&nonempty_write, &nonempty));
         assert!(!is_safe_overwrite(&nonempty, &nonempty_write));
+
+        let nonempty_stat = fstat(&nonempty).unwrap();
+        assert!(!is_safe_overwrite_with_stat(
+            &nonempty,
+            &nonempty_stat,
+            &nonempty_write
+        ));
+        assert!(!is_safe_overwrite_with_stat(
+            &nonempty,
+            &nonempty_stat,
+            &nonempty_append
+        ));
     }
 }

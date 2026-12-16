@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 #[cfg(unix)]
-pub use self::unix::is_safe_overwrite;
+pub use self::unix::{is_safe_overwrite, is_safe_overwrite_with_stat};
 
 #[cfg(windows)]
 pub use self::windows::is_safe_overwrite;
