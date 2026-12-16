@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 
-#[cfg(not(any(target_os = "freebsd", windows)))]
+#[cfg(not(target_os = "freebsd"))]
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 #[cfg(target_os = "linux")]
@@ -95,14 +95,32 @@ fn test_df_output_arg() {
 
 #[test]
 #[cfg(windows)]
-fn test_inodes_not_supported_windows() {
-    // The notice goes to stdout with exit 0, before any other option is validated.
-    for args in [&["-i"][..], &["-i", "--block-size=bogus"][..]] {
-        new_ucmd!()
-            .args(args)
-            .succeeds()
-            .stdout_only("df: doesn't support -i option\n");
-    }
+fn test_inodes_unknown_windows() {
+    let output = new_ucmd!()
+        .args(&["-i", "--total", "."])
+        .succeeds()
+        .stdout_str_lossy();
+    let mut lines = output.lines().skip(1);
+    let row: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(&row[1..5], ["-", "-", "-", "-"]);
+    let total: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(total, ["total", "-", "-", "-", "-", "-"]);
+}
+
+#[test]
+#[cfg(windows)]
+fn test_mount_point_windows() {
+    let output = new_ucmd!()
+        .args(&["--output=source,target,size,avail", "."])
+        .succeeds()
+        .stdout_str_lossy();
+    let row: Vec<&str> = output.lines().nth(1).unwrap().split_whitespace().collect();
+    assert_eq!(row[0], row[1]);
+    assert!(row[1].ends_with('\\'));
+    let size: u64 = row[2].parse().unwrap();
+    let avail: u64 = row[3].parse().unwrap();
+    assert!(size > 0);
+    assert!(avail <= size);
 }
 
 #[test]
@@ -155,7 +173,7 @@ fn test_df_follows_symlinks() {
     );
 }
 
-// `at_and_ucmd` is not imported on FreeBSD or Windows.
+// `at_and_ucmd` is not imported on FreeBSD.
 #[cfg(all(unix, not(target_os = "freebsd")))]
 #[test]
 fn test_df_operand_is_not_matched_by_a_file_named_like_a_mount_source() {
@@ -624,6 +642,11 @@ fn test_iuse_percentage() {
 
     for line in lines {
         let mut iter = line.split_whitespace();
+        if cfg!(windows) {
+            // Windows reports no inode counts.
+            assert_eq!(iter.collect::<Vec<_>>(), ["-", "-", "-"]);
+            continue;
+        }
         let reported_inodes = iter.next().unwrap().parse::<f64>().unwrap();
         let reported_iused = iter.next().unwrap().parse::<f64>().unwrap();
         let reported_percentage = iter.next().unwrap();
@@ -1089,7 +1112,7 @@ fn test_output_file_all_filesystems() {
 }
 
 #[test]
-#[cfg(not(any(target_os = "freebsd", windows)))] // FIXME: fix test for FreeBSD & Win
+#[cfg(not(target_os = "freebsd"))] // FIXME: fix test for FreeBSD
 fn test_output_file_specific_files() {
     // Create three files.
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1108,7 +1131,7 @@ fn test_output_file_specific_files() {
 }
 
 #[test]
-#[cfg(not(any(target_os = "freebsd", windows)))] // FIXME: fix test for FreeBSD & Win
+#[cfg(not(target_os = "freebsd"))] // FIXME: fix test for FreeBSD
 fn test_file_column_width_if_filename_contains_unicode_chars() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.touch("äöü.txt");
@@ -1143,7 +1166,7 @@ fn test_output_field_no_more_than_once() {
 }
 
 #[test]
-#[cfg(not(any(target_os = "freebsd", windows)))] // FIXME: fix test for FreeBSD & Win
+#[cfg(not(target_os = "freebsd"))] // FIXME: fix test for FreeBSD
 fn test_nonexistent_file() {
     new_ucmd!()
         .arg("does-not-exist")
