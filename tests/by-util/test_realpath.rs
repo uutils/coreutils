@@ -822,3 +822,23 @@ fn test_realpath_no_symlinks_missing_allows_parent_of_file() {
     at.touch("file");
     ucmd.args(&["-s", "-m", "file/.."]).succeeds();
 }
+
+#[test]
+fn test_realpath_no_symlinks_existing_requires_every_component() {
+    // `-s -e` still walks the path: a component that is missing anywhere in
+    // it fails, not only when the missing part is the last one.
+    let (_at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-s", "-e", "missing/child"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("No such file or directory");
+}
+
+#[test]
+fn test_realpath_no_symlinks_existing_file_succeeds() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    ucmd.args(&["-s", "-e", "file"])
+        .succeeds()
+        .stdout_is(path_concat!(at.root_dir_resolved(), "file") + "\n");
+}
