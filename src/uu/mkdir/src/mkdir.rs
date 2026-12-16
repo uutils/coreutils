@@ -9,7 +9,7 @@ use clap::builder::ValueParser;
 use clap::parser::ValuesRef;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::ffi::OsString;
-use std::io::{Write, stdout};
+use std::io::{ErrorKind, Write, stdout};
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use uucore::error::ExitCode;
@@ -231,12 +231,11 @@ fn create_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
                 .take_while(|path| !path.as_os_str().is_empty()),
         );
 
-        // Second pass: create directories from root to leaf
-        // Only create those that don't exist
+        // Second pass: create directories from root to leaf, without a
+        // stat of each one first.
         dirs_to_create
             .iter()
             .rev()
-            .filter(|dir| !dir.exists())
             .try_for_each(|dir| create_single_dir(dir, true, config))?;
     }
 
@@ -323,6 +322,8 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
             Ok(())
         }
 
+        // A parent that is not a directory fails the next mkdir instead.
+        Err(e) if is_parent && e.kind() == ErrorKind::AlreadyExists => Ok(()),
         Err(_) if config.recursive && path.is_dir() => {
             // Directory already exists - check if this is a logical directory creation
             // (i.e., not just a parent reference like "test_dir/..")
@@ -342,8 +343,36 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
             }
             Ok(())
         }
-        Err(e) => Err(e.map_err_context(|| {
-            translate_text!("mkdir-error-cannot-create-directory", "path" => locale_aware_c_single_escape(path))
-        })),
+        Err(e) => {
+            #[cfg(unix)]
+            let (path, e) = blame_dangling_parent(path, e, config);
+            Err(e.map_err_context(|| {
+                translate_text!("mkdir-error-cannot-create-directory", "path" => locale_aware_c_single_escape(path))
+            }))
+        }
+    }
+}
+
+/// With `-p`, report a parent that is a dangling or looping symlink.
+#[cfg(unix)]
+fn blame_dangling_parent<'a>(
+    path: &'a Path,
+    err: std::io::Error,
+    config: &Config,
+) -> (&'a Path, std::io::Error) {
+    let errno = match err.raw_os_error() {
+        Some(uucore::libc::ENOENT) => uucore::libc::EEXIST,
+        Some(uucore::libc::ELOOP) => uucore::libc::ELOOP,
+        _ => return (path, err),
+    };
+    match path.parent() {
+        Some(parent)
+            if config.recursive
+                && parent.symlink_metadata().is_ok_and(|m| m.is_symlink())
+                && !parent.exists() =>
+        {
+            (parent, std::io::Error::from_raw_os_error(errno))
+        }
+        _ => (path, err),
     }
 }
