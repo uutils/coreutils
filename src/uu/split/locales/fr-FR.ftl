@@ -39,7 +39,6 @@ split-error-invalid-hex-suffix-start = { $value } : valeur de départ invalide p
 split-error-cannot-open-for-reading = impossible d'ouvrir { $file } en lecture
 split-error-would-overwrite-input = { $file } écraserait l'entrée ; abandon
 split-error-cannot-determine-file-size = { $input } : impossible de déterminer la taille du fichier
-split-error-cannot-read-from-input = { $input } : impossible de lire depuis l'entrée : { $error }
 split-error-unable-to-open-file = impossible d'ouvrir { $file } ; abandon
 split-error-unable-to-reopen-file = impossible de rouvrir { $file } ; abandon
 split-error-file-descriptor-limit = limite de descripteurs de fichiers atteinte, mais aucun descripteur de fichier à fermer. { $count } écrivains fermés auparavant.
