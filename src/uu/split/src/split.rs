@@ -987,6 +987,9 @@ impl ManageOutFiles for OutFiles {
     }
 }
 
+/// Smallest copy buffer for `--number`, as the default 8 KiB block size is about twice as slow
+const MIN_CHUNK_BUF_SIZE: usize = 128 * 1024;
+
 /// Split a file or STDIN into a specific number of chunks by byte.
 ///
 /// When file size cannot be evenly divided into the number of chunks of the same size,
@@ -1020,6 +1023,7 @@ fn n_chunks_by_byte(
     reader: &mut impl Read,
     num_chunks: u64,
     kth_chunk: Option<u64>,
+    io_blksize: usize,
 ) -> UResult<()> {
     // Get the size of the input in bytes
     let initial_buf = &mut Vec::new();
@@ -1080,12 +1084,11 @@ fn n_chunks_by_byte(
         out_files = OutFiles::init(num_chunks, settings, false)?;
     }
 
-    let mut buf = Vec::with_capacity((chunk_size_base + 1) as usize);
+    let mut buf = uucore::zeroed_alloc::try_new_vec(io_blksize.max(MIN_CHUNK_BUF_SIZE))?;
     for i in 1_u64..=num_chunks {
         let chunk_size = chunk_size_base + (chunk_size_reminder > i - 1) as u64;
-        buf.clear();
         if num_bytes > 0 {
-            // Read `chunk_size` bytes from the reader into `buf`
+            // Copy `chunk_size` bytes from the reader to the output,
             // except the last.
             //
             // The last chunk gets all remaining bytes so that if the number
@@ -1099,17 +1102,25 @@ fn n_chunks_by_byte(
                 }
             };
 
-            let n_bytes_read = reader.by_ref().take(limit).read_to_end(&mut buf).map_err(|e| USimpleError::new(1,translate!("split-error-cannot-read-from-input", "input" => settings.input.maybe_quote(), "error" => e)))?;
-            num_bytes -= n_bytes_read as u64;
-            if let Some(chunk_number) = kth_chunk {
-                if i == chunk_number {
-                    stdout_writer.write_all(&buf)?;
+            let mut chunk_reader = reader.by_ref().take(limit);
+            loop {
+                let n_bytes_read = chunk_reader.read(&mut buf).map_err(|e| USimpleError::new(1,translate!("split-error-cannot-read-from-input", "input" => settings.input.maybe_quote(), "error" => e)))?;
+                if n_bytes_read == 0 {
                     break;
                 }
-            } else {
-                let idx = (i - 1) as usize;
-                let writer = out_files.get_writer(idx, settings)?;
-                custom_write_all(&buf, writer, settings)?;
+                num_bytes -= n_bytes_read as u64;
+                if let Some(chunk_number) = kth_chunk {
+                    if i == chunk_number {
+                        stdout_writer.write_all(&buf[..n_bytes_read])?;
+                    }
+                } else {
+                    let idx = (i - 1) as usize;
+                    let writer = out_files.get_writer(idx, settings)?;
+                    custom_write_all(&buf[..n_bytes_read], writer, settings)?;
+                }
+            }
+            if kth_chunk == Some(i) {
+                break;
             }
         } else {
             break;
@@ -1516,11 +1527,15 @@ fn split(settings: &Settings) -> UResult<()> {
 
     match settings.strategy {
         Strategy::Number(NumberType::Bytes(num_chunks)) => {
-            n_chunks_by_byte(settings, &mut reader, num_chunks, None)
+            n_chunks_by_byte(settings, &mut reader, num_chunks, None, io_blksize)
         }
-        Strategy::Number(NumberType::KthBytes(chunk_number, num_chunks)) => {
-            n_chunks_by_byte(settings, &mut reader, num_chunks, Some(chunk_number))
-        }
+        Strategy::Number(NumberType::KthBytes(chunk_number, num_chunks)) => n_chunks_by_byte(
+            settings,
+            &mut reader,
+            num_chunks,
+            Some(chunk_number),
+            io_blksize,
+        ),
         Strategy::Number(NumberType::Lines(num_chunks)) => {
             n_chunks_by_line(settings, &mut reader, num_chunks, None, io_blksize)
         }
