@@ -466,46 +466,25 @@ fn test_default_width_72() {
         .stdout_only(format!("{}bar\n", " ".repeat(39)));
 }
 
-#[test]
-fn test_gap_size_above_isize_max() {
-    // Above isize::MAX on both 64-bit and 32-bit targets. Such values used to
-    // panic or abort while laying out the output.
-    for args in [
-        ["-g", "9223372036854775808"],
-        ["--gap-size", "18446744073709551615"],
-    ] {
-        new_ucmd!()
-            .args(&args)
-            .pipe_in("bar\n")
-            // ptx exits on the bad value before it reads any input.
-            .ignore_stdin_write_error()
-            .fails_with_code(1)
-            .no_stdout()
-            .stderr_contains(format!("invalid value '{}'", args[1]))
-            // The upper bound depends on the binary's pointer width, which can
-            // differ from the test harness's (wasm32 under the WASI runner).
-            .stderr_contains("is not in 1..=");
-    }
-}
-
-#[test]
-fn test_width_above_isize_max() {
-    for args in [
-        ["-w", "9223372036854775808"],
-        ["--width", "18446744073709551615"],
-    ] {
-        new_ucmd!()
-            .args(&args)
-            .pipe_in("bar\n")
-            // ptx exits on the bad value before it reads any input.
-            .ignore_stdin_write_error()
-            .fails_with_code(1)
-            .no_stdout()
-            .stderr_contains(format!("invalid value '{}'", args[1]))
-            // The upper bound depends on the binary's pointer width, which can
-            // differ from the test harness's (wasm32 under the WASI runner).
-            .stderr_contains("is not in 1..=");
-    }
+// Above isize::MAX on both 64-bit and 32-bit targets. Such values used to make
+// ptx panic or abort while laying out the output.
+#[rstest]
+#[case::gap_short("-g", "9223372036854775808")]
+#[case::gap_long("--gap-size", "18446744073709551615")]
+#[case::width_short("-w", "9223372036854775808")]
+#[case::width_long("--width", "18446744073709551615")]
+fn test_size_above_isize_max(#[case] option: &str, #[case] value: &str) {
+    new_ucmd!()
+        .args(&[option, value])
+        .pipe_in("bar\n")
+        // ptx exits on the bad value before it reads any input.
+        .ignore_stdin_write_error()
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(format!("invalid value '{value}'"))
+        // The upper bound depends on the binary's pointer width, which can
+        // differ from the test harness's (wasm32 under the WASI runner).
+        .stderr_contains("is not in 1..=");
 }
 
 #[test]
