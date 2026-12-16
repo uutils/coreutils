@@ -860,6 +860,41 @@ fn test_fmt_tagged_one_line_paragraph_indent() {
 }
 
 #[test]
+fn test_fmt_tagged_indent_carries_over_paragraphs() {
+    for (args, input, expected) in [
+        // a one-line paragraph at column 0 sets the indent to 3
+        (
+            vec!["-t", "-w10"],
+            "ab\n\n  cd ef gh ij kl\n",
+            "ab\n\n  cd ef gh\n   ij kl\n",
+        ),
+        // the second line of a paragraph sets the indent
+        (
+            vec!["-t", "-w10"],
+            "ab\n     cd\n\n  ef gh ij kl mn\n",
+            "ab cd\n\n  ef gh ij\n     kl mn\n",
+        ),
+        (
+            vec!["-t", "-w10", "-p", "#"],
+            "#ab\n#    cd\n\n#ef gh ij kl mn\n",
+            "#ab cd\n\n#ef gh ij\n#    kl mn\n",
+        ),
+        // a one-line paragraph at the previous indent resets it to 0
+        (
+            vec!["-t", "-w10"],
+            "ab\n\n   cd\n\n  ef gh ij kl mn\n",
+            "ab\n\n   cd\n\n  ef gh ij\nkl mn\n",
+        ),
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
 fn test_fmt_balances_lines_before_a_lone_last_word() {
     for (width, input, expected) in [
         (
