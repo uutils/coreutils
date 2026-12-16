@@ -110,10 +110,18 @@ fn show_removal_error(error: io::Error, path: &Path) -> bool {
     true
 }
 
-/// Report a removal error, ignoring missing entries when `--force` is active.
-fn handle_removal_error(error: io::Error, path: &Path, options: &Options) -> bool {
-    if options.force && error.kind() == io::ErrorKind::NotFound {
+/// Whether an error represents a missing entry that `--force` should silently ignore.
+fn is_ignored_missing(error: &io::Error, options: &Options) -> bool {
+    options.force && error.kind() == io::ErrorKind::NotFound
+}
+
+/// Report a removal error, ignoring missing entries when `--force` is active and formatting
+/// permission errors cleanly.
+fn handle_error_with_force(error: io::Error, path: &Path, options: &Options) -> bool {
+    if is_ignored_missing(&error, options) {
         false
+    } else if error.kind() == io::ErrorKind::PermissionDenied {
+        show_permission_denied_error(path)
     } else {
         show_removal_error(error, path)
     }
@@ -136,7 +144,7 @@ fn remove_dir_with_feedback(path: &Path, options: &Options) -> bool {
             report_verbose_write_error(verbose_removed_directory(path, options));
             false
         }
-        Err(e) => handle_removal_error(e, path, options),
+        Err(e) => handle_error_with_force(e, path, options),
     }
 }
 
@@ -683,7 +691,7 @@ fn remove_dir_recursive(
     // directory, like `ln -s . link`.
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(e) => return handle_removal_error(e, path, options),
+        Err(e) => return handle_error_with_force(e, path, options),
     };
     if is_symlink_dir(&metadata) {
         return remove_dir(path, options, progress_bar);
@@ -713,7 +721,7 @@ fn remove_dir_recursive(
         if path.to_str().is_some_and(|s| s.len() > 1000) {
             match fs::remove_dir_all(path) {
                 Ok(_) => return false,
-                Err(e) => return handle_removal_error(e, path, options),
+                Err(e) => return handle_error_with_force(e, path, options),
             }
         }
 
@@ -745,7 +753,7 @@ fn remove_dir_recursive(
 
         // Try removing the directory itself.
         match fs::remove_dir(path) {
-            Err(e) if options.force && e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) if is_ignored_missing(&e, options) => {}
             Err(_) if !error && !is_readable(path) => {
                 // For compatibility with GNU test case
                 // `tests/rm/unread2.sh`, show "Permission denied" in this
@@ -908,7 +916,7 @@ fn remove_file(path: &Path, options: &Options, progress_bar: Option<&ProgressBar
                         RmError::CannotRemovePermissionDenied(path.as_os_str().to_os_string())
                     );
                 } else {
-                    return handle_removal_error(e, path, options);
+                    return handle_error_with_force(e, path, options);
                 }
                 return true;
             }
