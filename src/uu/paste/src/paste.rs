@@ -7,7 +7,7 @@ use clap::{Arg, ArgAction, Command};
 use std::cell::{OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Stdin, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Read, Stdin, Write, stdin, stdout};
 use std::iter::Cycle;
 use std::path::Path;
 use std::rc::Rc;
@@ -139,6 +139,7 @@ fn paste(
     let mut output = Vec::new();
 
     if serial {
+        let mut stdout = BufWriter::new(&mut stdout);
         for input_source in &mut input_source_vec {
             output.clear();
 
@@ -156,6 +157,7 @@ fn paste(
             // element for the next file rather than carrying the cycle over.
             delimiter_state.reset_to_first_delimiter();
         }
+        stdout.flush()?;
     } else {
         let mut eof = vec![false; input_source_vec_len];
 
