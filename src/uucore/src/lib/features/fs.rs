@@ -1882,6 +1882,9 @@ mod tests {
 
         // The link contents resolve relative to the link's own directory, so
         // point it at the sibling file by name.
+        #[cfg(unix)]
+        unix::fs::symlink("file", &link).unwrap();
+        #[cfg(all(target_os = "wasi", target_env = "p1"))]
         rustix::fs::symlinkat("file", rustix::fs::CWD, &link).unwrap();
 
         // Source symlink resolves (stat) to the target, matched against the
