@@ -88,13 +88,13 @@ pub fn parse_inputs(matches: &dyn CommandLineOpts) -> Result<CommandLineInputs, 
                         )));
                     }
                 }
-                Err(e) => {
-                    // If it's an overflow error of an offset, propagate it.
-                    // Otherwise, treat it as a filename: a single operand is
-                    // only an offset if it starts with '+'.
+                Err(e @ ParseOffsetError::OutOfRange) => {
+                    // An offset that is out of range is an error. Otherwise treat
+                    // the operand as a file name: a single operand is only an
+                    // offset if it starts with '+'.
                     let is_offset = input_strings.len() == 2
                         || input_strings[0].as_encoded_bytes().starts_with(b"+");
-                    if is_offset && e == out_of_range_message() {
+                    if is_offset {
                         return Err(format!(
                             "{}: {e}",
                             input_strings[input_strings.len() - 1]
@@ -103,6 +103,7 @@ pub fn parse_inputs(matches: &dyn CommandLineOpts) -> Result<CommandLineInputs, 
                         ));
                     }
                 }
+                Err(ParseOffsetError::Invalid) => {}
             }
         }
     }
@@ -126,11 +127,11 @@ pub fn parse_inputs_traditional(input_strings: &[&OsStr]) -> Result<CommandLineI
             let offset0 = parse_offset_operand(input_strings[0]);
             match offset0 {
                 Ok(n) => Ok(CommandLineInputs::FileAndOffset(("-".into(), n, None))),
-                Err(e) if e == out_of_range_message() => Err(format!(
+                Err(e @ ParseOffsetError::OutOfRange) => Err(format!(
                     "{}: {e}",
                     input_strings[0].maybe_quote().external(true)
                 )),
-                Err(_) => Ok(CommandLineInputs::FileNames(
+                Err(ParseOffsetError::Invalid) => Ok(CommandLineInputs::FileNames(
                     input_strings.iter().map(|&s| s.to_os_string()).collect(),
                 )),
             }
@@ -140,7 +141,7 @@ pub fn parse_inputs_traditional(input_strings: &[&OsStr]) -> Result<CommandLineI
             let offset1 = parse_offset_operand(input_strings[1]);
             match (offset0, offset1) {
                 (Ok(n), Ok(m)) => Ok(CommandLineInputs::FileAndOffset(("-".into(), n, Some(m)))),
-                (Err(e), Ok(_)) if e == out_of_range_message() => Err(format!(
+                (Err(e @ ParseOffsetError::OutOfRange), Ok(_)) => Err(format!(
                     "{}: {e}",
                     input_strings[0].maybe_quote().external(true)
                 )),
@@ -180,7 +181,17 @@ pub fn parse_inputs_traditional(input_strings: &[&OsStr]) -> Result<CommandLineI
     }
 }
 
-/// The error `parse_offset_operand` returns for a value that is out of range.
+/// The ways `parse_offset_operand` can fail.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ParseOffsetError {
+    /// The operand is not an offset, so it might be a file name.
+    #[error("{}", translate!("od-error-parse-failed"))]
+    Invalid,
+    /// The operand is a number that does not fit in a signed 64-bit offset.
+    #[error("{}", out_of_range_message())]
+    OutOfRange,
+}
+
 fn out_of_range_message() -> String {
     let err = std::io::Error::from_raw_os_error(libc::ERANGE);
     let msg = err.to_string();
@@ -189,25 +200,23 @@ fn out_of_range_message() -> String {
 }
 
 /// parses format used by offset and label on the command line
-pub fn parse_offset_operand(input: &OsStr) -> Result<u64, String> {
-    let s = input
-        .to_str()
-        .ok_or_else(|| translate!("od-error-parse-failed"))?;
+pub fn parse_offset_operand(input: &OsStr) -> Result<u64, ParseOffsetError> {
+    let s = input.to_str().ok_or(ParseOffsetError::Invalid)?;
     if s.is_empty() {
-        return Err(translate!("od-error-parse-failed"));
+        return Err(ParseOffsetError::Invalid);
     }
 
     if s.contains(' ') {
-        return Err(translate!("od-error-parse-failed"));
+        return Err(ParseOffsetError::Invalid);
     }
 
     if s.starts_with("++") || s.starts_with("+-") {
-        return Err(translate!("od-error-parse-failed"));
+        return Err(ParseOffsetError::Invalid);
     }
 
     // Reject strings starting with "-" (negative numbers not allowed)
     if s.starts_with('-') {
-        return Err(translate!("od-error-parse-failed"));
+        return Err(ParseOffsetError::Invalid);
     }
 
     let mut start = 0;
@@ -235,7 +244,7 @@ pub fn parse_offset_operand(input: &OsStr) -> Result<u64, String> {
 
     // Check if the substring is empty after processing prefixes/suffixes
     if start >= len {
-        return Err(translate!("od-error-parse-failed"));
+        return Err(ParseOffsetError::Invalid);
     }
 
     match u64::from_str_radix(&s[start..len], radix) {
@@ -248,7 +257,7 @@ pub fn parse_offset_operand(input: &OsStr) -> Result<u64, String> {
             {
                 Ok(result)
             } else {
-                Err(out_of_range_message())
+                Err(ParseOffsetError::OutOfRange)
             }
         }
         Err(e) => {
@@ -256,8 +265,8 @@ pub fn parse_offset_operand(input: &OsStr) -> Result<u64, String> {
             // from_str_radix returns IntErrorKind::PosOverflow for overflow
             use std::num::IntErrorKind;
             match e.kind() {
-                IntErrorKind::PosOverflow => Err(out_of_range_message()),
-                _ => Err(translate!("od-error-parse-failed")),
+                IntErrorKind::PosOverflow => Err(ParseOffsetError::OutOfRange),
+                _ => Err(ParseOffsetError::Invalid),
             }
         }
     }
@@ -445,7 +454,7 @@ mod tests {
         .unwrap_err();
     }
 
-    fn parse_offset_operand_str(s: &str) -> Result<u64, String> {
+    fn parse_offset_operand_str(s: &str) -> Result<u64, ParseOffsetError> {
         parse_offset_operand(OsStr::new(s))
     }
 
@@ -482,7 +491,17 @@ mod tests {
             i64::MAX as u64,
             parse_offset_operand_str("0x7fffffffffffffff").unwrap()
         );
-        parse_offset_operand_str("0x8000000000000000").unwrap_err();
-        parse_offset_operand_str("77777777777777777777b").unwrap_err();
+        assert_eq!(
+            Err(ParseOffsetError::OutOfRange),
+            parse_offset_operand_str("0x8000000000000000")
+        );
+        assert_eq!(
+            Err(ParseOffsetError::OutOfRange),
+            parse_offset_operand_str("77777777777777777777b")
+        );
+        assert_eq!(
+            Err(ParseOffsetError::OutOfRange),
+            parse_offset_operand_str("100000000000000000000000")
+        );
     }
 }
