@@ -122,7 +122,7 @@ impl NumberType {
         fn parse_number(value: &str) -> Option<u64> {
             let digits = value.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
             let digits = digits.strip_prefix('+').unwrap_or(digits);
-            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             digits.parse().ok()
