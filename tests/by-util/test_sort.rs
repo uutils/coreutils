@@ -3121,6 +3121,30 @@ fn test_sort_general_numeric_extremes() {
 }
 
 #[test]
+fn test_debug_numeric_warning_names_locale_decimal_point() {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["--debug", "-n"])
+        .pipe_in("1.9\n")
+        .succeeds()
+        .stderr_contains("numbers use '.' as a decimal point in this locale");
+
+    let Ok(locale_fr_utf8) = env::var("LOCALE_FR_UTF8") else {
+        return;
+    };
+    if locale_fr_utf8 == "none" {
+        return;
+    }
+
+    new_ucmd!()
+        .env("LC_ALL", &locale_fr_utf8)
+        .args(&["--debug", "-n"])
+        .pipe_in("1,9\n")
+        .succeeds()
+        .stderr_contains("numbers use ',' as a decimal point in this locale");
+}
+
+#[test]
 fn test_g_float_locale_decimal_separator() {
     let Ok(locale_fr_utf8) = env::var("LOCALE_FR_UTF8") else {
         return;
