@@ -232,7 +232,7 @@ impl Source {
         let offset = i64::try_from(n).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                translate!("dd-error-input-block-too-large"),
+                translate!("dd-error-bs-out-of-range", "param" => "ibs"),
             )
         })?;
         let result = match self {
