@@ -889,3 +889,45 @@ fn test_kill_with_rtmin_offset() {
         .succeeds();
     target.assert_signaled(sig);
 }
+
+#[test]
+fn test_kill_repeated_options() {
+    // Flags may be given more than once.
+    new_ucmd!().args(&["-l", "-l"]).succeeds();
+    new_ucmd!().args(&["--list", "--list"]).succeeds();
+    new_ucmd!().args(&["-t", "-t"]).succeeds();
+    new_ucmd!().args(&["-L", "--table"]).succeeds();
+
+    // For -s the last specification wins and earlier ones are not
+    // validated: signal 0 only checks that the target exists, so the
+    // target must survive `-s KILL -s 0` and `-s IAMNOTASIGNAL -s 0`,
+    // and also `-9 -s 0` (the obsolete form comes first, so -s is later).
+    let mut target = Target::new();
+    let pid = format!("{}", target.pid());
+    for args in [
+        vec!["-s", "KILL", "-s", "0"],
+        vec!["-s", "IAMNOTASIGNAL", "--signal=0"],
+        vec!["-n", "9", "-s", "0"],
+        vec!["-9", "-s", "0"],
+    ] {
+        new_ucmd!().args(&args).arg(&pid).succeeds();
+        assert!(
+            target.child.try_wait().unwrap().is_none(),
+            "target died after {args:?}"
+        );
+    }
+
+    // A bad signal given last is still rejected.
+    new_ucmd!()
+        .args(&["-s", "0", "-s", "IAMNOTASIGNAL"])
+        .arg(&pid)
+        .fails()
+        .stderr_contains("'IAMNOTASIGNAL': invalid signal");
+
+    // And the last valid specification is the one sent.
+    new_ucmd!()
+        .args(&["-s", "0", "-s", "KILL"])
+        .arg(&pid)
+        .succeeds();
+    target.assert_signaled(9);
+}
