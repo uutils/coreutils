@@ -308,6 +308,53 @@ fn test_mktemp_dry_run() {
         .fails();
 }
 
+#[rstest::rstest]
+#[case::directory("-d")]
+#[case::dry_run("-u")]
+#[case::quiet("-q")]
+#[case::t("-t")]
+fn test_mktemp_repeated_flag(#[case] flag: &str) {
+    new_ucmd!()
+        .args(&[flag, flag, "-u", TEST_TEMPLATE1])
+        .succeeds();
+}
+
+#[rstest::rstest]
+#[case::p(&["-p", "a", "-p", "b"], "b", "")]
+#[case::tmpdir(&["--tmpdir=a", "--tmpdir=b"], "b", "")]
+#[case::suffix(&["-p", "a", "--suffix=.a", "--suffix=.b"], "a", ".b")]
+fn test_mktemp_repeated_option_keeps_last(
+    #[case] args: &[&str],
+    #[case] dir: &str,
+    #[case] suffix: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("a");
+    at.mkdir("b");
+    ucmd.args(args)
+        .args(&["-u", "XXXXXX"])
+        .succeeds()
+        .stdout_str_check(|out| {
+            let out = out.trim_end();
+            std::path::Path::new(out).parent() == Some(std::path::Path::new(dir))
+                && out.ends_with(suffix)
+        });
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_mktemp_tmpdir_without_value_resets_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("a");
+    let tmp = at.as_string();
+    ucmd.env(TMPDIR, &tmp)
+        .args(&["--tmpdir=a", "--tmpdir", "-u", "XXXXXX"])
+        .succeeds()
+        .stdout_str_check(|out| {
+            std::path::Path::new(out.trim_end()).parent() == Some(std::path::Path::new(&tmp))
+        });
+}
+
 #[test]
 fn test_mktemp_quiet() {
     let scene = TestScenario::new(util_name!());
@@ -604,7 +651,7 @@ fn test_respect_template_directory() {
 }
 
 #[cfg(unix)]
-#[uutests::wasi_ignore(PathCreateDirectoryNoModeParam)]
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 fn test_directory_permissions() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1318,6 +1365,7 @@ fn test_mktemp_hidden_file_single_dot() {
 
 // When the name cannot be printed the caller never learns it, so the file must
 // not be left behind for nothing to clean up.
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_write_error_removes_the_temporary_file() {
@@ -1336,6 +1384,7 @@ fn test_write_error_removes_the_temporary_file() {
     assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
 }
 
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_write_error_removes_the_temporary_directory() {

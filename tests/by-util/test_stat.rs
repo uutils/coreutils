@@ -45,6 +45,18 @@ fn test_format_hyphen_leading_as_separate_arg() {
         .stdout_is("-/\n");
 }
 
+#[rstest]
+#[case::format(&["-c", "%n", "-c", "%s"], "12\n")]
+#[case::printf(&["--printf", "%n", "--printf", "%s"], "12")]
+#[case::dereference(&["-L", "-L", "-c", "%s"], "12\n")]
+#[case::terse(&["-t", "-t", "-c", "%s"], "12\n")]
+#[case::file_system(&["-f", "-f", "-c", "%n"], "f\n")]
+fn test_repeated_option(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(args).arg("f").succeeds().stdout_only(expected);
+}
+
 #[cfg(unix)]
 const NORMAL_FORMAT_STR: &str =
     "%a %A %b %B %d %D %f %F %g %G %h %i %m %n %o %s %u %U %x %X %y %Y %z %Z"; // avoid "%w %W" (birth/creation) due to `stat` limitations and linux kernel & rust version capability variations
@@ -881,6 +893,24 @@ fn test_format_adds_newline_after_trailing_newline() {
         .stdout_only(".\n");
 }
 
+#[rstest]
+#[case::format_short(&["-c", "", "."], "\n")]
+#[case::format_long(&["--format=", "."], "\n")]
+#[case::format_two_files(&["-c", "", ".", "."], "\n\n")]
+#[case::format_terse(&["-t", "-c", "", "."], "\n")]
+#[case::printf(&["--printf=", "."], "")]
+fn test_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[rstest]
+#[case::format(&["-f", "-c", "", "."], "\n")]
+#[case::printf(&["-f", "--printf=", "."], "")]
+fn test_fs_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
 #[test]
 fn test_default_formats_end_with_a_single_newline() {
     let ts = TestScenario::new(util_name!());
@@ -970,6 +1000,27 @@ fn test_stat_selinux() {
     let result = ts.ucmd().arg("--printf='%C'").arg("/bin/").succeeds();
     let s: Vec<_> = result.stdout_str().split(':').collect();
     assert_eq!(s.len(), 4);
+}
+
+#[test]
+#[cfg(not(feature = "selinux"))]
+fn test_context_without_selinux() {
+    // A context that cannot be read is printed as "?" and reported, and the
+    // rest of the format is still used.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    let result = ucmd
+        .args(&["-c", "%n %3C|%-3C| %s", "f"])
+        .fails_with_code(1);
+    result.stdout_is("f   ?|?  | 0\n");
+    let stderr = result.stderr_str();
+    assert_eq!(stderr.lines().count(), 2, "{stderr}");
+    for line in stderr.lines() {
+        assert!(
+            line.starts_with("stat: failed to get security context of 'f': "),
+            "{line}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -1197,4 +1248,14 @@ fn test_alternate_octal_adds_a_single_zero(#[case] format: &str, #[case] expecte
     ucmd.args(&["-c", format, "f", "z"])
         .succeeds()
         .stdout_is(expected);
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_default_format_device_type_label() {
+    new_ucmd!()
+        .arg("/dev/null")
+        .succeeds()
+        .stdout_contains(" Device type: ");
 }

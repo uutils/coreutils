@@ -55,6 +55,7 @@ install-error-missing-file-operand = missing file operand
 install-error-missing-destination-operand = missing destination file operand after { $path }
 install-error-failed-to-remove = Failed to remove existing file { $path }. { $error }
 install-error-will-not-overwrite-just-created = will not overwrite just-created { $dest } with { $source }
+install-error-multiple-target-directories = multiple target directories specified
 
 # Warning messages
 install-warning-context-ignored = ignoring --context; it requires an SELinux-enabled kernel
@@ -62,7 +63,6 @@ install-warning-compare-ignored = the --compare (-C) option is ignored when you 
 install-warning-no-strip-with-program = WARNING: ignoring --strip-program option as -s option was not specified
 
 # Verbose output
-install-verbose-creating-directory = creating directory { $path }
 install-verbose-creating-directory-step = install: creating directory { $path }
 install-verbose-removed = removed { $path }
 install-verbose-backup = (backup: { $backup })

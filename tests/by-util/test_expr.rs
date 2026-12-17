@@ -6,8 +6,9 @@
 // spell-checker:ignore αbcdef ; (people) kkos
 // spell-checker:ignore aabcccd aabcd aabd abbb abbbd abbcabc abbcac abbcbbbd abbcbd
 // spell-checker:ignore abbccd abcabc abcac acabc andand bigcmp bignum emptysub
-// spell-checker:ignore orempty oror bcdef fedcb GHSA xjfw pqfw
+// spell-checker:ignore orempty oror bcdef fedcb GHSA xjfw pqfw zabc
 
+use rstest::rstest;
 use uutests::new_ucmd;
 
 #[test]
@@ -622,6 +623,29 @@ fn test_substr_large_length_capacity_overflow() {
         .stdout_only("abc\n");
 }
 
+#[rstest]
+#[case::from_first("1", "abc\n")]
+#[case::from_second("2", "bc\n")]
+#[case::from_last("3", "c\n")]
+fn test_substr_length_beyond_usize_takes_the_rest(#[case] pos: &str, #[case] expected: &str) {
+    let huge = usize::MAX.to_string() + "0";
+    new_ucmd!()
+        .args(&["substr", "abc", pos, &huge])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::position_past_the_end("4", "")]
+#[case::negative_length("1", "-")]
+fn test_substr_length_beyond_usize_is_empty(#[case] pos: &str, #[case] sign: &str) {
+    let huge = usize::MAX.to_string() + "0";
+    new_ucmd!()
+        .args(&["substr", "abc", pos, &format!("{sign}{huge}")])
+        .fails_with_code(1)
+        .stdout_only("\n");
+}
+
 #[test]
 fn test_escape() {
     new_ucmd!().args(&["+", "1"]).succeeds().stdout_only("1\n");
@@ -684,6 +708,39 @@ fn test_num_str_comparison() {
         .args(&["1a", "<", "1", "+", "1"])
         .succeeds()
         .stdout_is("1\n");
+}
+
+#[test]
+fn test_integer_syntax_is_optional_minus_and_digits() {
+    // Anything else, like a leading `+` or a `_` separator, is a string.
+    for args in [
+        &["+1", "+", "1"],
+        &["1", "+", "+1"],
+        &["1_0", "+", "5"],
+        &["1_", "+", "1"],
+        &["6", "/", "+2"],
+    ] {
+        new_ucmd!()
+            .args(args)
+            .fails_with_code(2)
+            .stderr_only("expr: non-integer argument\n");
+    }
+
+    for (args, expected) in [
+        (&["+5", "=", "5"], "0\n"),
+        (&["1_0", "=", "10"], "0\n"),
+        (&["1_0", "<", "9"], "1\n"),
+        (&["+5", "!=", "5"], "1\n"),
+        (&["-00", "=", "0"], "1\n"),
+        (&["01", "+", "1"], "2\n"),
+    ] {
+        new_ucmd!().args(args).run().stdout_only(expected);
+    }
+
+    new_ucmd!()
+        .args(&["substr", "abcdef", "+2", "3"])
+        .fails_with_code(1)
+        .stdout_only("\n");
 }
 
 #[test]
@@ -1642,6 +1699,26 @@ mod locale_aware {
                 .run()
                 .code_is(code)
                 .stdout_only(output);
+        }
+    }
+
+    #[uutests::wasi_ignore(NoLocaleData)]
+    #[test]
+    fn test_expr_equality_is_exact_in_locale() {
+        // The collator gives no weight to punctuation, but `=` must still
+        // tell these strings apart.
+        for (left, right) in [("/srv/uploads/../..", "/srv/uploads"), ("r.o.o.t", "root")] {
+            new_ucmd!()
+                .args(&[left, "=", right])
+                .env("LC_ALL", "en_US.UTF-8")
+                .run()
+                .code_is(1)
+                .stdout_only("0\n");
+            new_ucmd!()
+                .args(&[left, "!=", right])
+                .env("LC_ALL", "en_US.UTF-8")
+                .succeeds()
+                .stdout_only("1\n");
         }
     }
 }
