@@ -2596,13 +2596,13 @@ fn test_cp_preserve_xattr() {
     let src_file = "a";
     let dst_file = "b";
 
-    // Prepare the source file
-    at.touch(src_file);
+    // Prepare the source file, with an old mtime rather than a sleep, so the
+    // copy cannot land in the same second on a slow or busy runner.
+    at.make_file(src_file)
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
     #[cfg(unix)]
     at.set_mode(src_file, 0o0500);
-
-    // Sleep so that the time stats are different
-    sleep(Duration::from_secs(1));
 
     // TODO: create a destination that does not allow copying of xattr and context
     // Copy
