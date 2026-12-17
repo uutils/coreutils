@@ -770,8 +770,25 @@ fn parse_print_settings(matches: &clap::ArgMatches) -> UResult<(bool, bool, bool
 }
 
 fn get_and_parse_field_number(matches: &clap::ArgMatches, key: &str) -> UResult<Option<usize>> {
-    let value = matches.get_one::<String>(key).map(String::as_str);
-    parse_field_number_option(value)
+    // GNU join lets the field options repeat, but only with the same value.
+    let mut field: Option<usize> = None;
+    for value in matches.get_many::<String>(key).unwrap_or_default() {
+        let parsed = parse_field_number_option(Some(value))?;
+        match (field, parsed) {
+            (Some(first), Some(next)) if first != next => {
+                return Err(USimpleError::new(
+                    1,
+                    translate!(
+                        "join-error-incompatible-fields",
+                        "field1" => first.saturating_add(1),
+                        "field2" => next.saturating_add(1)
+                    ),
+                ));
+            }
+            _ => field = parsed,
+        }
+    }
+    Ok(field)
 }
 
 /// What separates the fields of a `-o` list.
@@ -799,8 +816,16 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
     settings.numeric = matches.get_flag("n");
     settings.key1 = get_field_number(keys, key1)?;
     settings.key2 = get_field_number(keys, key2)?;
-    if let Some(value_os) = matches.get_one::<OsString>("t") {
-        settings.separator = parse_separator(value_os)?;
+    if let Some(mut tabs) = matches.get_many::<OsString>("t") {
+        // GNU join lets `-t` repeat, but only with the same separator.
+        let tab = tabs.next().unwrap();
+        if tabs.any(|t| t != tab) {
+            return Err(USimpleError::new(
+                1,
+                translate!("join-error-incompatible-tabs"),
+            ));
+        }
+        settings.separator = parse_separator(tab)?;
     }
     if let Some(formats) = matches.get_many::<String>("o") {
         let formats: Vec<&String> = formats.collect();
@@ -1020,6 +1045,7 @@ pub fn uu_app() -> Command {
         .about(translate!("join-about"))
         .override_usage(format_usage(&translate!("join-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new("a")
                 .short('a')
@@ -1062,6 +1088,8 @@ pub fn uu_app() -> Command {
         .arg(
             Arg::new("j")
                 .short('j')
+                .action(ArgAction::Append)
+                .num_args(1)
                 .value_name("FIELD")
                 .allow_hyphen_values(true)
                 .help(translate!("join-help-j")),
@@ -1077,6 +1105,8 @@ pub fn uu_app() -> Command {
         .arg(
             Arg::new("t")
                 .short('t')
+                .action(ArgAction::Append)
+                .num_args(1)
                 .value_name("CHAR")
                 .value_parser(ValueParser::os_string())
                 .allow_hyphen_values(true)
@@ -1085,6 +1115,8 @@ pub fn uu_app() -> Command {
         .arg(
             Arg::new("1")
                 .short('1')
+                .action(ArgAction::Append)
+                .num_args(1)
                 .value_name("FIELD")
                 .allow_hyphen_values(true)
                 .help(translate!("join-help-1")),
@@ -1092,6 +1124,8 @@ pub fn uu_app() -> Command {
         .arg(
             Arg::new("2")
                 .short('2')
+                .action(ArgAction::Append)
+                .num_args(1)
                 .value_name("FIELD")
                 .allow_hyphen_values(true)
                 .help(translate!("join-help-2")),
