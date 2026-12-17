@@ -30,63 +30,25 @@ use uucore::{display::Quotable, show};
 
 use uucore::translate;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 enum MoreError<'a> {
+    #[error("{}", translate!("more-error-is-directory", "path" => .0.quote()))]
     IsDirectory(PathBuf),
+    #[error("{}", translate!(
+        "more-error-cannot-open",
+        "path" => .0.quote(),
+        "error" => strip_errno(.1)
+    ))]
     CannotOpen(PathBuf, std::io::Error),
+    #[error("{}", translate!(
+        "more-error-cannot-read",
+        "path" => .0.map_or_else(|| "standard input".to_string(), |path| path.maybe_quote().to_string()),
+        "error" => strip_errno(.1)
+    ))]
     CannotRead(Option<&'a OsStr>, std::io::Error),
+    #[error("{}", translate!("more-error-bad-usage"))]
     BadUsage,
 }
-
-impl std::fmt::Display for MoreError<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::IsDirectory(path) => {
-                write!(
-                    f,
-                    "{}",
-                    translate!(
-                        "more-error-is-directory",
-                        "path" => path.quote()
-                    )
-                )
-            }
-            Self::CannotOpen(path, error) => {
-                write!(
-                    f,
-                    "{}",
-                    translate!(
-                    "more-error-cannot-open",
-                    "path" => path.quote(),
-                    "error" => strip_errno(error)
-                    )
-                )
-            }
-            Self::CannotRead(path, error) => {
-                let error = strip_errno(error);
-                let message = if let Some(path) = path {
-                    translate!(
-                        "more-error-cannot-read",
-                        "path" => path.maybe_quote(),
-                        "error" => error
-                    )
-                } else {
-                    translate!(
-                        "more-error-cannot-read",
-                        "path" => "standard input",
-                        "error" => error
-                    )
-                };
-                write!(f, "{message}")
-            }
-            Self::BadUsage => {
-                write!(f, "{}", translate!("more-error-bad-usage"))
-            }
-        }
-    }
-}
-
-impl std::error::Error for MoreError<'_> {}
 
 const BELL: char = '\x07'; // Printing this character will ring the bell
 
