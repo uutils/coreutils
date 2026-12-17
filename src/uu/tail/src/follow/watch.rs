@@ -25,7 +25,9 @@ pub struct WatcherRx {
     watcher: Box<dyn Watcher>,
     receiver: Receiver<Result<notify::Event, notify::Error>>,
     /// Whether the watcher is the polling fallback rather than the
-    /// platform's event-driven backend.
+    /// platform's event-driven backend. Only read on Linux, where the
+    /// followed file itself is watched in addition to its parent.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     polling: bool,
 }
 
