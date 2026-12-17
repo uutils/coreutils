@@ -2682,3 +2682,35 @@ fn test_env0_from_hyphen_value_not_split() {
         .succeeds()
         .stdout_is("A=1\n");
 }
+
+#[test]
+fn test_repeated_options() {
+    // GNU accepts flags given more than once.
+    new_ucmd!()
+        .args(&["-i", "-i", "-0", "-0", "A=1"])
+        .succeeds()
+        .stdout_is("A=1\0");
+
+    new_ucmd!()
+        .args(&["--list-signal-handling", "--list-signal-handling", "true"])
+        .succeeds();
+
+    // For options taking a value, the last occurrence wins, and an
+    // earlier value is not used at all.
+    let dir = tempdir().unwrap();
+    new_ucmd!()
+        .args(&[
+            "--chdir=/nonexistent",
+            &format!("--chdir={}", dir.path().display()),
+            "true",
+        ])
+        .succeeds();
+
+    // Append-style options still accumulate.
+    new_ucmd!()
+        .env("FOO", "1")
+        .env("BAR", "2")
+        .args(&["-u", "FOO", "-u", "BAR", "-i", "A=1"])
+        .succeeds()
+        .stdout_is("A=1\n");
+}

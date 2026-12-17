@@ -500,6 +500,7 @@ pub fn uu_app() -> Command {
         .after_help(translate!("env-after-help"))
         .infer_long_args(true)
         .trailing_var_arg(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::IGNORE_ENVIRONMENT)
                 .short('i')
