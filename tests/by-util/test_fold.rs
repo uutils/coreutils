@@ -8,10 +8,8 @@
 use bytecount::count;
 use rstest::rstest;
 use unicode_width::UnicodeWidthChar;
-#[cfg(target_os = "linux")]
-use uutests::at_and_ucmd;
 use uutests::util::TestScenario;
-use uutests::{new_ucmd, util_name};
+use uutests::{at_and_ucmd, new_ucmd, util_name};
 
 #[test]
 fn test_invalid_arg() {
@@ -570,6 +568,39 @@ fn test_all_tabs_should_advance_to_next_tab_stops() {
         .args(&["-w16", "tab_stops.input"])
         .succeeds()
         .stdout_is_fixture("tab_stops_w16.expected");
+}
+
+#[rstest]
+// a backspace moves back over both columns of a wide character
+#[case::wide_overstrike(&["-w2"], "あ\x08あ\n", "あ\x08あ\n")]
+#[case::wide_then_narrow(&["-w3"], "aあ\x08あ\n", "aあ\x08あ\n")]
+#[case::wide_at_blank(&["-s", "-w4"], "a あ\x08あbb\n", "a \nあ\x08あbb\n")]
+#[case::wide_counted_as_character(&["-c", "-w1"], "あ\x08あ\n", "あ\x08あ\n")]
+// a backspace after a combining mark does not move
+#[case::combining_mark(&["-w2"], "か\u{3099}\x08か\u{3099}\n", "か\u{3099}\x08\nか\u{3099}\n")]
+// the line is folded if it is still too long after the backspace
+#[case::after_wide_tab(&["-w3"], "a\t\x08b\n", "a\n\t\n\x08b\n")]
+#[case::after_tab_that_fits(&["-w8"], "a\t\x08b\n", "a\t\x08b\n")]
+fn test_backspace_moves_over_last_character(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[test]
+fn test_backspace_after_tab_in_second_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.write("b", "\t\x08aaaaa\n");
+    ucmd.args(&["-w8", "a", "b"])
+        .succeeds()
+        .stdout_is("a\n\t\x08a\naaaa\n");
 }
 
 #[test]

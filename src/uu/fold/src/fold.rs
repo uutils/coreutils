@@ -48,6 +48,9 @@ struct FoldContext<'a, W: Write> {
     writer: &'a mut W,
     output: &'a mut Vec<u8>,
     col_count: &'a mut usize,
+    /// Columns taken by the last character other than a tab, backspace or
+    /// carriage return: how far a backspace moves back.
+    last_width: &'a mut usize,
     last_space: &'a mut Option<usize>,
 }
 
@@ -229,6 +232,7 @@ fn fold(
     width: usize,
 ) -> UResult<()> {
     let mut output = BufWriter::new(stdout());
+    let mut last_width = 0;
 
     for filename in filenames {
         let mut stdin_buf;
@@ -258,7 +262,7 @@ fn fold(
             } else {
                 WidthMode::Columns
             };
-            fold_file(buffer, spaces, width, mode, &mut output)?;
+            fold_file(buffer, spaces, width, mode, &mut last_width, &mut output)?;
         }
     }
 
@@ -352,16 +356,18 @@ fn next_tab_stop(col_count: usize) -> usize {
 fn compute_col_count(buffer: &[u8], mode: WidthMode) -> usize {
     if let Ok(s) = std::str::from_utf8(buffer) {
         let mut width = 0;
+        let mut last_width = 0;
         for ch in s.chars() {
             match ch {
                 '\r' => width = 0,
                 '\t' => width = next_tab_stop(width),
-                '\x08' => width = width.saturating_sub(1),
+                '\x08' => width = width.saturating_sub(last_width),
                 _ => {
-                    width += match mode {
+                    last_width = match mode {
                         WidthMode::Characters => 1,
                         WidthMode::Columns => UnicodeWidthChar::width(ch).unwrap_or(0),
-                    }
+                    };
+                    width += last_width;
                 }
             }
         }
@@ -466,6 +472,20 @@ fn advance_tab<W: Write>(ctx: &mut FoldContext<'_, W>) -> UResult<()> {
     }
 }
 
+/// Push a backspace, which moves back over the whole last character, so by two
+/// columns after a wide one. The line is folded first if it stays too long.
+fn push_backspace<W: Write>(ctx: &mut FoldContext<'_, W>, bytes: &[u8]) -> UResult<()> {
+    loop {
+        let col_count = ctx.col_count.saturating_sub(*ctx.last_width);
+        if col_count > ctx.width && !ctx.output.is_empty() {
+            emit_output(ctx)?;
+            continue;
+        }
+        *ctx.col_count = col_count;
+        return push_bytes(ctx, bytes);
+    }
+}
+
 fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UResult<()> {
     let mut idx = 0;
     let len = line.len();
@@ -483,8 +503,7 @@ fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UR
                 idx += 1;
             }
             0x08 => {
-                push_byte(ctx, 0x08)?;
-                *ctx.col_count = ctx.col_count.saturating_sub(1);
+                push_backspace(ctx, &[0x08])?;
                 idx += 1;
             }
             TAB => {
@@ -505,6 +524,7 @@ fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UR
                     *ctx.last_space = None;
                 }
 
+                *ctx.last_width = usize::from(ctx.mode == WidthMode::Characters);
                 if ctx.mode == WidthMode::Characters {
                     *ctx.col_count = ctx.col_count.saturating_add(1);
                     if *ctx.col_count >= ctx.width {
@@ -550,6 +570,7 @@ fn push_ascii_segment<W: Write>(segment: &[u8], ctx: &mut FoldContext<'_, W>) ->
 
         push_bytes(ctx, &remaining[..take])?;
         *ctx.col_count += take;
+        *ctx.last_width = 1;
 
         if ctx.spaces {
             if let Some(pos) = remaining[..take]
@@ -592,10 +613,12 @@ fn process_utf8_chars<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> URe
         // scalar value must advance the counter to match `chars().count()`
         // semantics (see `fold_characters_reference` in the tests), so we do
         // not coalesce zero-width scalars there.
+        let mut combined = false;
         if ctx.mode == WidthMode::Columns {
             while let Some(&(_, next_ch)) = iter.peek() {
                 if UnicodeWidthChar::width(next_ch).unwrap_or(1) == 0 {
                     iter.next();
+                    combined = true;
                 } else {
                     break;
                 }
@@ -611,8 +634,7 @@ fn process_utf8_chars<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> URe
         }
 
         if ch == '\x08' {
-            push_bytes(ctx, &line_bytes[byte_idx..next_idx])?;
-            *ctx.col_count = ctx.col_count.saturating_sub(1);
+            push_backspace(ctx, &line_bytes[byte_idx..next_idx])?;
             continue;
         }
 
@@ -650,6 +672,8 @@ fn process_utf8_chars<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> URe
 
         push_bytes(ctx, &line_bytes[byte_idx..next_idx])?;
         *ctx.col_count = ctx.col_count.saturating_add(added);
+        // a backspace only moves over the last character, here a zero-width one
+        *ctx.last_width = if combined { 0 } else { added };
     }
 
     Ok(())
@@ -679,12 +703,17 @@ fn process_non_utf8_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) ->
                 push_byte(ctx, byte)?;
                 continue;
             }
-            0x08 => *ctx.col_count = ctx.col_count.saturating_sub(1),
-            _ if ctx.spaces && byte.is_ascii_whitespace() => {
-                *ctx.last_space = Some(ctx.output.len());
-                *ctx.col_count = ctx.col_count.saturating_add(1);
+            0x08 => {
+                push_backspace(ctx, &[byte])?;
+                continue;
             }
-            _ => *ctx.col_count = ctx.col_count.saturating_add(1),
+            _ => {
+                if ctx.spaces && byte.is_ascii_whitespace() {
+                    *ctx.last_space = Some(ctx.output.len());
+                }
+                *ctx.col_count = ctx.col_count.saturating_add(1);
+                *ctx.last_width = 1;
+            }
         }
 
         push_byte(ctx, byte)?;
@@ -747,6 +776,7 @@ fn fold_file<T: Read, W: Write>(
     spaces: bool,
     width: usize,
     mode: WidthMode,
+    last_width: &mut usize,
     writer: &mut W,
 ) -> UResult<()> {
     let mut output = Vec::new();
@@ -762,6 +792,7 @@ fn fold_file<T: Read, W: Write>(
             writer,
             output: &mut output,
             col_count: &mut col_count,
+            last_width,
             last_space: &mut last_space,
         };
 
