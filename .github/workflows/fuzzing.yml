@@ -33,7 +33,7 @@ concurrency:
 jobs:
   detect:
     name: Detect changes on crates
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     outputs:
       targets: ${{ steps.detect.outputs.targets }}
       all: ${{ steps.detect.outputs.all }}
@@ -158,7 +158,7 @@ jobs:
     name: Build the fuzzers
     needs: detect
     if: needs.detect.outputs.all == 'true'
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -292,7 +292,7 @@ jobs:
   fuzz-summary:
     needs: [detect, fuzz-run]
     name: Fuzzing Summary
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     if: always() && needs.detect.outputs.targets != '[]'
     steps:
       - uses: actions/checkout@v7.0.1

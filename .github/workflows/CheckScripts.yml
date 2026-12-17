@@ -25,7 +25,7 @@ concurrency:
 jobs:
   shell_check:
     name: ShellScript/Check
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -45,7 +45,7 @@ jobs:
 
   shell_fmt:
     name: ShellScript/Format
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
