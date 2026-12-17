@@ -8,7 +8,9 @@
 use uutests::util::TestScenario;
 
 #[cfg(unix)]
-use std::os::unix::fs::symlink as symlink_file;
+fn symlink_file(src: impl AsRef<std::path::Path>, dest: impl AsRef<std::path::Path>) {
+    std::os::unix::fs::symlink(src, dest).expect("failed to symlink");
+}
 
 // Use the ctor attribute to run this function before any tests
 #[ctor::ctor(unsafe)]
@@ -164,7 +166,7 @@ fn util_name_single() {
 
     let scenario = TestScenario::new("sort");
 
-    symlink_file(&scenario.bin_path, scenario.fixtures.plus("uu-sort")).unwrap();
+    symlink_file(&scenario.bin_path, scenario.fixtures.plus("uu-sort"));
     let mut child = Command::new(scenario.fixtures.plus("uu-sort"))
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
@@ -185,7 +187,7 @@ fn util_invalid_name_help() {
     use std::process::Command;
 
     let scenario = TestScenario::new("invalid_name");
-    symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
+    symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name"));
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .arg("--help")
         .status()
@@ -199,7 +201,7 @@ fn non_utf_with(name: &[u8], arg: &str) -> std::process::Output {
     use std::os::unix::ffi::OsStrExt as _;
     let ts = TestScenario::new("invalid_name");
     let path = ts.fixtures.plus(std::ffi::OsStr::from_bytes(name));
-    symlink_file(&ts.bin_path, &path).unwrap();
+    symlink_file(&ts.bin_path, &path);
     std::process::Command::new(&path).arg(arg).output().unwrap()
 }
 
@@ -242,7 +244,7 @@ fn util_invalid_name_invalid_command() {
     use std::process::Command;
 
     let scenario = TestScenario::new("invalid_name");
-    symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
+    symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name"));
 
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .status()
@@ -339,14 +341,14 @@ fn test_utility_alias_symlink_chain(
                 .succeeds();
         }
     } else {
-        symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
+        symlink_file(&scene.bin_path, at.plus("bin/echo"));
     }
     let target = if absolute_target {
         at.plus("bin/echo")
     } else {
         std::path::PathBuf::from("bin/echo")
     };
-    symlink_file(target, at.plus("dummy")).unwrap();
+    symlink_file(target, at.plus("dummy"));
     let binary = if path_lookup {
         std::path::PathBuf::from("dummy")
     } else {
@@ -379,12 +381,12 @@ fn test_utility_alias_rejects_unknown_target(#[case] chain: bool) {
     let scene = TestScenario::new("alias");
     let at = &scene.fixtures;
     let target = if chain {
-        symlink_file(&scene.bin_path, at.plus("foo")).unwrap();
+        symlink_file(&scene.bin_path, at.plus("foo"));
         at.plus("foo")
     } else {
         scene.bin_path.clone()
     };
-    symlink_file(target, at.plus("dummy")).unwrap();
+    symlink_file(target, at.plus("dummy"));
     let output = std::process::Command::new(at.plus("dummy"))
         .output()
         .unwrap();
@@ -433,7 +435,7 @@ fn coreutils_prog_option() {
 fn recognized_name_takes_precedence_over_coreutils_prog() {
     let scene = TestScenario::new("dispatch");
     let true_path = scene.fixtures.plus("true");
-    symlink_file(&scene.bin_path, &true_path).unwrap();
+    symlink_file(&scene.bin_path, &true_path);
 
     scene
         .cmd(true_path)
@@ -449,7 +451,7 @@ fn recognized_name_takes_precedence_over_coreutils_prog() {
 fn coreutils_prog_option_under_unknown_name(#[case] extra_args: &[&str]) {
     let scene = TestScenario::new("dispatch");
     let alias = scene.fixtures.plus("invalid_name");
-    symlink_file(&scene.bin_path, &alias).unwrap();
+    symlink_file(&scene.bin_path, &alias);
     let output = std::process::Command::new(&alias)
         .arg("--coreutils-prog=true")
         .args(extra_args)
