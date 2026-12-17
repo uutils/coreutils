@@ -12,8 +12,8 @@ use uutests::new_ucmd;
 #[test]
 fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
-    new_ucmd!().arg("-g").arg("0").fails_with_code(1); // clap provided message
-    new_ucmd!().arg("-w").arg("0").fails_with_code(1); // clap provided message
+    new_ucmd!().arg("-g").arg("0").fails_with_code(1);
+    new_ucmd!().arg("-w").arg("0").fails_with_code(1);
 }
 #[test]
 fn test_reference_format_for_stdin() {
@@ -440,6 +440,58 @@ fn test_narrow_width_with_long_reference_no_panic() {
         .stdout_only(":1       content\n");
 }
 
+// -w and -g take C integers: octal and hexadecimal included.
+#[rstest]
+#[case::hex("-w", "0x10", "16")]
+#[case::hex_upper("-g", "0X5", "5")]
+#[case::octal("-w", "010", "8")]
+#[case::plus_and_blanks("-w", " +12", "12")]
+fn test_width_and_gap_accept_c_integers(
+    #[case] option: &str,
+    #[case] value: &str,
+    #[case] decimal: &str,
+) {
+    let input = "foo bar baz\n";
+    let expected = new_ucmd!()
+        .args(&[option, decimal])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_move_str();
+    new_ucmd!()
+        .args(&[option, value])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::zero("-w", "0", "width")]
+#[case::negative("-w", "-1", "width")]
+#[case::bad_octal("-w", "08", "width")]
+#[case::no_hex_digits("-w", "0x", "width")]
+#[case::trailing_blank("-w", "5 ", "width")]
+#[case::too_large("-w", "18446744073709551616", "width")]
+// Above isize::MAX: these used to make ptx panic or abort.
+#[case::above_isize_max("-w", "9223372036854775808", "width")]
+#[case::usize_max("-w", "18446744073709551615", "width")]
+#[case::hex_above_isize_max("-w", "0x8000000000000000", "width")]
+#[case::gap_above_isize_max("-g", "9223372036854775808", "gap-size")]
+#[case::two_signs("-w", "++5", "width")]
+#[case::sign_after_prefix("-w", "0x+5", "width")]
+#[case::exponent("-g", "1e1", "gap-size")]
+#[case::gap_zero("-g", "0", "gap-size")]
+fn test_width_and_gap_reject_invalid_numbers(
+    #[case] option: &str,
+    #[case] value: &str,
+    #[case] long: &str,
+) {
+    new_ucmd!()
+        .args(&[option, value])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(format!("invalid value '{value}' for '--{long} <NUMBER>'"));
+}
+
 #[test]
 fn test_typeset_mode_default_width_100() {
     new_ucmd!()
@@ -464,27 +516,6 @@ fn test_default_width_72() {
         .pipe_in("bar\n")
         .succeeds()
         .stdout_only(format!("{}bar\n", " ".repeat(39)));
-}
-
-// Above isize::MAX on both 64-bit and 32-bit targets. Such values used to make
-// ptx panic or abort while laying out the output.
-#[rstest]
-#[case::gap_short("-g", "9223372036854775808")]
-#[case::gap_long("--gap-size", "18446744073709551615")]
-#[case::width_short("-w", "9223372036854775808")]
-#[case::width_long("--width", "18446744073709551615")]
-fn test_size_above_isize_max(#[case] option: &str, #[case] value: &str) {
-    new_ucmd!()
-        .args(&[option, value])
-        .pipe_in("bar\n")
-        // ptx exits on the bad value before it reads any input.
-        .ignore_stdin_write_error()
-        .fails_with_code(1)
-        .no_stdout()
-        .stderr_contains(format!("invalid value '{value}'"))
-        // The upper bound depends on the binary's pointer width, which can
-        // differ from the test harness's (wasm32 under the WASI runner).
-        .stderr_contains("is not in 1..=");
 }
 
 #[test]

@@ -584,6 +584,7 @@ pub fn uu_app() -> Command {
                 .value_name(options::TARGET_DIRECTORY)
                 .value_hint(clap::ValueHint::DirPath)
                 .value_parser(ValueParser::path_buf())
+                .action(ArgAction::Append)
                 .help(translate!("cp-help-target-directory")),
         )
         .arg(
@@ -1134,6 +1135,14 @@ impl Options {
 
         // Parse target directory options
         let no_target_dir = matches.get_flag(options::NO_TARGET_DIRECTORY);
+        if matches
+            .get_many::<PathBuf>(options::TARGET_DIRECTORY)
+            .is_some_and(|dirs| dirs.len() > 1)
+        {
+            return Err(CpError::InvalidArgument(translate!(
+                "cp-error-multiple-target-directories"
+            )));
+        }
         let target_dir = matches
             .get_one::<PathBuf>(options::TARGET_DIRECTORY)
             .cloned();
@@ -2277,6 +2286,14 @@ fn handle_existing_dest(
     source_in_command_line: bool,
     copied_files: &HashMap<FileInformation, PathBuf>,
 ) -> CopyResult<Option<PathBuf>> {
+    // -n and --update=none never replace `dest`, so it may also be `source`.
+    if options.update == UpdateMode::None || options.overwrite == OverwriteMode::NoClobber {
+        if options.debug {
+            println!("{}", translate!("cp-debug-skipped", "path" => dest.quote()));
+        }
+        return Err(CpError::Skipped(false));
+    }
+
     // Disallow copying a file to itself, unless `--force` and
     // `--backup` are both specified.
     if is_forbidden_to_copy_to_same_file(source, dest, options, source_in_command_line) {
@@ -2284,13 +2301,6 @@ fn handle_existing_dest(
                        "source" => source.quote(),
                        "dest" => dest.quote())
         .into());
-    }
-
-    if options.update == UpdateMode::None {
-        if options.debug {
-            println!("skipped {}", dest.quote());
-        }
-        return Err(CpError::Skipped(false));
     }
 
     if options.update != UpdateMode::IfOlder {
