@@ -34,18 +34,12 @@ use uucore::translate;
 enum MoreError<'a> {
     #[error("{}", translate!("more-error-is-directory", "path" => .0.quote()))]
     IsDirectory(PathBuf),
-    #[error("{}", translate!(
-        "more-error-cannot-open",
-        "path" => .0.quote(),
-        "error" => strip_errno(.1)
-    ))]
+    #[error("{}", translate!("more-error-cannot-open", "path" => .0.quote(), "error" => strip_errno(.1)))]
     CannotOpen(PathBuf, std::io::Error),
-    #[error("{}", translate!(
-        "more-error-cannot-read",
-        "path" => .0.map_or_else(|| "standard input".to_string(), |path| path.maybe_quote().to_string()),
-        "error" => strip_errno(.1)
-    ))]
-    CannotRead(Option<&'a OsStr>, std::io::Error),
+    #[error("{}", translate!("more-error-cannot-read", "path" => .0.maybe_quote(), "error" => strip_errno(.1)))]
+    CannotRead(&'a OsStr, std::io::Error),
+    #[error("{}", translate!("more-error-cannot-read", "path" => "standard input", "error" => strip_errno(.0)))]
+    CannotReadStdin(std::io::Error),
     #[error("{}", translate!("more-error-bad-usage"))]
     BadUsage,
 }
@@ -202,7 +196,7 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
         if let Some(e) = copy_until_read_error(&mut stdin.lock(), &mut out)? {
             show!(USimpleError::new(
                 0,
-                MoreError::CannotRead(None, e).to_string()
+                MoreError::CannotReadStdin(e).to_string()
             ));
         }
         from_line = 0;
@@ -229,7 +223,7 @@ fn copy_to_stdout(files: &[&OsString], options: &Options) -> UResult<()> {
         if let Some(e) = read_error {
             show!(USimpleError::new(
                 0,
-                MoreError::CannotRead(Some(file_os), e).to_string()
+                MoreError::CannotRead(file_os, e).to_string()
             ));
         }
         from_line = 0;
