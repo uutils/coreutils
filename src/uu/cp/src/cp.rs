@@ -1572,7 +1572,7 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
                     non_fatal_errors = true;
                 }
             } else {
-                copied_destinations.insert(dest.clone());
+                copied_destinations.insert(dest);
             }
         }
     }

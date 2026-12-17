@@ -690,9 +690,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             Err((input, _err)) => {
                 let _ = stdout.flush();
 
-                show!(DateError::InvalidDate {
-                    date: input.clone()
-                });
+                show!(DateError::InvalidDate { date: input });
             }
         }
     }

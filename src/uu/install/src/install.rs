@@ -843,7 +843,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                         parent_fd.stat_at(filename.as_os_str(), SymlinkBehavior::Follow)
                     && FileInfo::from(&source_meta) == FileInfo::from_stat(&to_stat)
                 {
-                    return Err(InstallError::SameFile(source.clone(), target.clone()).into());
+                    return Err(InstallError::SameFile(source.clone(), target).into());
                 }
 
                 let backup_path = perform_backup(source, &target, b)?;
