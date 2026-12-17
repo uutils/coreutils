@@ -473,7 +473,7 @@ fn format_float_decimal(
         let mut s = if written > 0 {
             format!("{bd:.written$}")
         } else if let Some(s) = integer_digits(bd) {
-            s + "."
+            format!("{s}.")
         } else {
             // Past `MAX_FORMAT_WIDTH` zeros, print exponent form and skip the precision and `.`.
             return format!("{bd:.0}");

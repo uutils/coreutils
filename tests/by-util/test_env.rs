@@ -710,10 +710,10 @@ fn test_split_string_into_args_debug_output_whitespace_handling() {
 fn test_env_split_quoted_with_backslash_space() {
     let scene = TestScenario::new(util_name!());
 
-    let env_bin = String::from(uutests::util::get_tests_binary()) + " " + util_name!();
+    let env_bin = format!("{} {}", uutests::util::get_tests_binary(), util_name!());
     let input = [
         String::from("-i"),
-        String::from(r#"-SX="Y\_Z=W" "#) + env_bin.escape_default().to_string().as_str() + "",
+        format!(r#"-SX="Y\_Z=W" {}"#, env_bin.escape_default()),
     ];
 
     let mut output = "X=Y Z=W\n".to_string();

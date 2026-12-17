@@ -298,7 +298,7 @@ fn test_recursive_long_filepath() {
     let (at, mut ucmd) = at_and_ucmd!();
     let dir = "test_rm_recursive_directory";
     let mkdir = "test_rm_recursive_directory/".repeat(35);
-    let file_a = mkdir.clone() + "test_rm_recursive_file_a";
+    let file_a = format!("{mkdir}test_rm_recursive_file_a");
     assert!(file_a.len() > 1000);
 
     at.mkdir_all(&mkdir);

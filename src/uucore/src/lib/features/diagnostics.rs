@@ -693,7 +693,7 @@ impl Snapshot {
             return Cow::Borrowed(body);
         };
         lines[row] = Cow::Owned(lines[row].replacen("Help", &localized, 1));
-        Cow::Owned(lines.join("\n") + "\n")
+        Cow::Owned(format!("{}\n", lines.join("\n")))
     }
 
     /// Whether `row` is one of the two rows a single label occupies.
@@ -814,7 +814,7 @@ impl Snapshot {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            Some(body + "\n")
+            Some(format!("{body}\n"))
         }
     }
 }

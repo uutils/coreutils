@@ -633,7 +633,7 @@ mod tests {
 
     fn options(args: &str) -> Result<HeadOptions, String> {
         // The unit tests compare messages, not the rest of the failure.
-        let combined = "head ".to_owned() + args;
+        let combined = format!("head {args}");
         let args = combined.split_whitespace().map(OsString::from);
         let matches = uu_app()
             .get_matches_from(arg_iterate(args).map_err(|_| String::from("Arg iterate failed"))?);

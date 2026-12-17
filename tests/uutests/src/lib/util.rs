@@ -3359,7 +3359,7 @@ pub fn gnu_cmd_result(
         )
     } else {
         // `host_name_for` added prefix, strip 'g' prefix from results:
-        let from = util_name.to_string() + ":";
+        let from = format!("{util_name}:");
         let to = &from[1..];
         (
             result.stdout_str().replace(&from, to),

@@ -608,7 +608,7 @@ fn test_round() {
                 "-9099",
             ])
             .succeeds()
-            .stdout_only(exp.join("\n") + "\n");
+            .stdout_only(format!("{}\n", exp.join("\n")));
     }
 }
 
@@ -634,7 +634,7 @@ fn test_round_with_to_unit() {
                 "-6000.00",
             ])
             .succeeds()
-            .stdout_only(exp.join("\n") + "\n");
+            .stdout_only(format!("{}\n", exp.join("\n")));
     }
 }
 

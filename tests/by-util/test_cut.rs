@@ -1506,7 +1506,7 @@ fn test_locale_override_uses_last_value() {
 
 #[test]
 fn test_selection_across_input_chunks() {
-    let input = "a".repeat(8191) + "éZ\n" + &"b".repeat(9000);
+    let input = format!("{}éZ\n{}", "a".repeat(8191), "b".repeat(9000));
     new_ucmd!()
         .env("LC_ALL", "C.UTF-8")
         .args(&["-c", "8192-8193"])

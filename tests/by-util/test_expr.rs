@@ -525,7 +525,7 @@ fn test_regex_newline() {
 
 #[test]
 fn test_regex_catastrophic_backtracking() {
-    let input = "a".repeat(30) + "c";
+    let input = format!("{}c", "a".repeat(30));
     new_ucmd!()
         .args(&[input.as_str(), ":", "\\(a\\+a\\+\\)\\+b"])
         .fails_with_code(1)
@@ -604,12 +604,12 @@ fn test_invalid_substr() {
         .stdout_only("\n");
 
     new_ucmd!()
-        .args(&["substr", "abc", &(usize::MAX.to_string() + "0"), "1"])
+        .args(&["substr", "abc", &format!("{}0", usize::MAX), "1"])
         .fails_with_code(1)
         .stdout_only("\n");
 
     new_ucmd!()
-        .args(&["substr", "abc", "0", &(usize::MAX.to_string() + "0")])
+        .args(&["substr", "abc", "0", &format!("{}0", usize::MAX)])
         .fails_with_code(1)
         .stdout_only("\n");
 }
@@ -628,7 +628,7 @@ fn test_substr_large_length_capacity_overflow() {
 #[case::from_second("2", "bc\n")]
 #[case::from_last("3", "c\n")]
 fn test_substr_length_beyond_usize_takes_the_rest(#[case] pos: &str, #[case] expected: &str) {
-    let huge = usize::MAX.to_string() + "0";
+    let huge = format!("{}0", usize::MAX);
     new_ucmd!()
         .args(&["substr", "abc", pos, &huge])
         .succeeds()
@@ -639,7 +639,7 @@ fn test_substr_length_beyond_usize_takes_the_rest(#[case] pos: &str, #[case] exp
 #[case::position_past_the_end("4", "")]
 #[case::negative_length("1", "-")]
 fn test_substr_length_beyond_usize_is_empty(#[case] pos: &str, #[case] sign: &str) {
-    let huge = usize::MAX.to_string() + "0";
+    let huge = format!("{}0", usize::MAX);
     new_ucmd!()
         .args(&["substr", "abc", pos, &format!("{sign}{huge}")])
         .fails_with_code(1)

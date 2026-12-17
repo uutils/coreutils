@@ -1443,13 +1443,15 @@ fn test_ls_long_symlink_color() {
         match lines.next() {
             Some((c, s)) => {
                 // `name` is whatever comes between \x1b (inclusive) and the arrow.
-                let name = String::from("\x1b")
-                    + s.split(" -> ")
+                let name = format!(
+                    "\x1b{}",
+                    s.split(" -> ")
                         .next()
                         .unwrap()
                         .split(" \x1b")
                         .last()
-                        .unwrap();
+                        .unwrap()
+                );
                 // `target` is whatever comes after the arrow.
                 let target = s.split(" -> ").last().unwrap().to_string();
                 Some((c, name, target))

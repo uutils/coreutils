@@ -837,17 +837,17 @@ fn test_mkdir_maximum_path_length() {
     let at = &scene.fixtures;
 
     // Test moderate length path (should work on all systems)
-    let long_path = "a".repeat(50) + "/" + &"b".repeat(50) + "/" + &"c".repeat(50);
+    let long_path = format!("{}/{}/{}", "a".repeat(50), "b".repeat(50), "c".repeat(50));
     scene.ucmd().arg("-p").arg(&long_path).succeeds();
     assert!(at.dir_exists(&long_path));
 
     // Test longer but reasonable path
-    let longer_path = "x".repeat(100) + "/" + &"y".repeat(50) + "/" + &"z".repeat(30);
+    let longer_path = format!("{}/{}/{}", "x".repeat(100), "y".repeat(50), "z".repeat(30));
     scene.ucmd().arg("-p").arg(&longer_path).succeeds();
     assert!(at.dir_exists(&longer_path));
 
     // Test extremely long path (may fail on some systems)
-    let very_long_path = "very_long_directory_name_".repeat(20) + "/final";
+    let very_long_path = format!("{}/final", "very_long_directory_name_".repeat(20));
     let result = scene.ucmd().arg("-p").arg(&very_long_path).run();
     if result.succeeded() {
         assert!(at.dir_exists(&very_long_path));

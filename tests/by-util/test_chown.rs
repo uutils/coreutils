@@ -394,8 +394,8 @@ fn test_chown_failed_stdout() {
         .ucmd()
         .args(&["-R", "-v", "root", "dir"])
         .fails_with_code(1)
-        .stdout_is(failed("dir") + &failed("dir/file"))
-        .stderr_is(denied("dir") + &denied("dir/file"));
+        .stdout_is(format!("{}{}", failed("dir"), failed("dir/file")))
+        .stderr_is(format!("{}{}", denied("dir"), denied("dir/file")));
 }
 
 #[test]
