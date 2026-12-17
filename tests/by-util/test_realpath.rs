@@ -319,8 +319,12 @@ fn test_realpath_default_reports_a_final_component_too_long() {
     result
         .stdout_is(format!("{ok}\n{ok}\n"))
         .stderr_contains(&long);
-    #[cfg(unix)]
+    // musl spells strerror(ENAMETOOLONG) "Filename too long", unlike glibc's
+    // "File name too long".
+    #[cfg(all(unix, not(target_env = "musl")))]
     result.stderr_contains("File name too long");
+    #[cfg(target_env = "musl")]
+    result.stderr_contains("Filename too long");
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
