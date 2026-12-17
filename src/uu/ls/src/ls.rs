@@ -1624,7 +1624,9 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
     }
 
     if config.group_directories_first && config.sort != Sort::None {
-        entries.sort_by_key(|p| {
+        // The key can stat the file, so compute it once per entry instead of
+        // once per comparison. This stable sort also moves each entry once.
+        entries.sort_by_cached_key(|p| {
             let ft = {
                 // We will always try to deref symlinks to group directories, so PathData.md
                 // is not always useful.
