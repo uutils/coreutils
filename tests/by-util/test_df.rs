@@ -1047,11 +1047,17 @@ fn test_df_suffix_only_block_size_not_used_with_human_readable(#[case] flag: &st
     );
 }
 
-#[test]
-fn test_df_suffix_only_block_size_ignored_in_posix_portability_mode() {
-    // -P pins the block size, so no unit is echoed next to the values.
+// -P pins the block size, so no unit is echoed next to the values.
+#[rstest::rstest]
+#[case("DF_BLOCK_SIZE", "M")]
+#[case("BLOCK_SIZE", "K")]
+#[case("BLOCKSIZE", "K")]
+fn test_df_suffix_only_block_size_ignored_in_posix_portability_mode(
+    #[case] var: &str,
+    #[case] value: &str,
+) {
     let out = new_ucmd!()
-        .env("DF_BLOCK_SIZE", "M")
+        .env(var, value)
         .arg("-P")
         .succeeds()
         .stdout_move_str();
@@ -1062,7 +1068,7 @@ fn test_df_suffix_only_block_size_ignored_in_posix_portability_mode() {
         .split_whitespace()
         .nth(1)
         .unwrap();
-    assert_unit_suffix(size, None, "-P with DF_BLOCK_SIZE=M");
+    assert_unit_suffix(size, None, &format!("-P with {var}={value}"));
 }
 
 #[test]
