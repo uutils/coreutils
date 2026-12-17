@@ -19,7 +19,7 @@ concurrency:
 jobs:
   test_wasi:
     name: Tests
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
