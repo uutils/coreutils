@@ -52,29 +52,39 @@ struct Config {
 
 impl Config {
     fn from(options: &clap::ArgMatches) -> UResult<Self> {
-        let signal = match options.get_one::<String>(options::SIGNAL) {
-            Some(signal_) => {
-                let signal_result = signal_by_name_or_value(signal_);
-                match signal_result {
-                    None => {
-                        return Err(UUsageError::new(
-                            ExitStatus::TimeoutFailed.into(),
-                            translate!("timeout-error-invalid-signal", "signal" => signal_.quote()),
-                        ));
-                    }
-                    Some(signal_value) => signal_value,
-                }
+        // GNU accepts -s and -k more than once: every value is validated
+        // in the order given, and the last one wins.
+        let mut signal = signal_by_name_or_value("TERM").unwrap();
+        let mut kill_after = None;
+        let mut occurrences: Vec<(usize, bool, &String)> = Vec::new();
+        if let (Some(values), Some(indices)) = (
+            options.get_many::<String>(options::SIGNAL),
+            options.indices_of(options::SIGNAL),
+        ) {
+            occurrences.extend(indices.zip(values).map(|(i, v)| (i, true, v)));
+        }
+        if let (Some(values), Some(indices)) = (
+            options.get_many::<String>(options::KILL_AFTER),
+            options.indices_of(options::KILL_AFTER),
+        ) {
+            occurrences.extend(indices.zip(values).map(|(i, v)| (i, false, v)));
+        }
+        occurrences.sort_by_key(|(index, _, _)| *index);
+        for (_, is_signal, value) in occurrences {
+            if is_signal {
+                signal = signal_by_name_or_value(value).ok_or_else(|| {
+                    UUsageError::new(
+                        ExitStatus::TimeoutFailed.into(),
+                        translate!("timeout-error-invalid-signal", "signal" => value.quote()),
+                    )
+                })?;
+            } else {
+                kill_after = Some(
+                    parse_time::from_str(value, true)
+                        .map_err(|err| UUsageError::new(ExitStatus::TimeoutFailed.into(), err))?,
+                );
             }
-            _ => signal_by_name_or_value("TERM").unwrap(),
-        };
-
-        let kill_after = match options.get_one::<String>(options::KILL_AFTER) {
-            None => None,
-            Some(kill_after) => match parse_time::from_str(kill_after, true) {
-                Ok(k) => Some(k),
-                Err(err) => return Err(UUsageError::new(ExitStatus::TimeoutFailed.into(), err)),
-            },
-        };
+        }
 
         let duration =
             parse_time::from_str(options.get_one::<String>(options::DURATION).unwrap(), true)
@@ -125,6 +135,7 @@ pub fn uu_app() -> Command {
         .help_template(uucore::localized_help_template("timeout"))
         .about(translate!("timeout-about"))
         .override_usage(format_usage(&translate!("timeout-usage")))
+        .args_override_self(true)
         .arg(
             Arg::new(options::FOREGROUND)
                 .long(options::FOREGROUND)
@@ -136,7 +147,8 @@ pub fn uu_app() -> Command {
             Arg::new(options::KILL_AFTER)
                 .long(options::KILL_AFTER)
                 .short('k')
-                .help(translate!("timeout-help-kill-after")),
+                .help(translate!("timeout-help-kill-after"))
+                .action(ArgAction::Append),
         )
         .arg(
             Arg::new(options::PRESERVE_STATUS)
@@ -150,7 +162,8 @@ pub fn uu_app() -> Command {
                 .short('s')
                 .long(options::SIGNAL)
                 .help(translate!("timeout-help-signal"))
-                .value_name("SIGNAL"),
+                .value_name("SIGNAL")
+                .action(ArgAction::Append),
         )
         .arg(
             Arg::new(options::VERBOSE)
