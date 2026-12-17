@@ -267,6 +267,75 @@ fn test_stdbuf_invalid_mode_fails() {
     }
 }
 
+#[test]
+#[cfg(all(
+    unix,
+    not(target_os = "freebsd"),
+    not(target_os = "openbsd"),
+    not(all(target_arch = "x86_64", target_env = "musl"))
+))]
+fn test_stdbuf_repeated_options() {
+    // Options may be given more than once, and the last value for
+    // each stream wins (visible in the _STDBUF_* variables stdbuf
+    // passes to the command).
+    new_ucmd!()
+        .args(&[
+            "-i",
+            "1",
+            "--input=2",
+            "-oL",
+            "--output=0",
+            "-e",
+            "3",
+            "-e",
+            "4",
+            "sh",
+            "-c",
+            "printf '%s %s %s' \"$_STDBUF_I\" \"$_STDBUF_O\" \"$_STDBUF_E\"",
+        ])
+        .succeeds()
+        .stdout_is("2 0 4");
+    new_ucmd!()
+        .args(&["-o0", "-oL", "sh", "-c", "printf '%s' \"$_STDBUF_O\""])
+        .succeeds()
+        .stdout_is("L");
+
+    // Every value is validated, even one overridden later.
+    new_ucmd!()
+        .args(&["-o", "bogus", "-o", "L", "head"])
+        .fails_with_code(125)
+        .stderr_contains("invalid mode 'bogus'");
+    new_ucmd!()
+        .args(&["-o", "1024R", "-o", "L", "head"])
+        .fails_with_code(125)
+        .stderr_contains("invalid mode '1024R'");
+    new_ucmd!()
+        .args(&["-i", "L", "-i", "0", "head"])
+        .fails_with_code(125)
+        .usage_error("line buffering stdin is meaningless");
+
+    // Validation happens in the order the options were given,
+    // across different streams too.
+    new_ucmd!()
+        .args(&["-o", "bogus1", "-i", "bogus2", "head"])
+        .fails_with_code(125)
+        .stderr_contains("invalid mode 'bogus1'")
+        .stderr_does_not_contain("bogus2");
+    new_ucmd!()
+        .args(&["-i", "bogus2", "-o", "bogus1", "head"])
+        .fails_with_code(125)
+        .stderr_contains("invalid mode 'bogus2'")
+        .stderr_does_not_contain("bogus1");
+    new_ucmd!()
+        .args(&["-i", "L", "-o", "bogus", "head"])
+        .fails_with_code(125)
+        .usage_error("line buffering stdin is meaningless");
+    new_ucmd!()
+        .args(&["-o", "bogus", "-i", "L", "head"])
+        .fails_with_code(125)
+        .stderr_contains("invalid mode 'bogus'");
+}
+
 // macos uses DYLD_PRINT_LIBRARIES, not LD_DEBUG, so disable on macos at the moment.
 // On modern Android (Bionic, API 37+), LD_DEBUG is supported and behaves similarly to glibc.
 // On older Android versions (Bionic, API < 37), LD_DEBUG uses integer values instead of strings
