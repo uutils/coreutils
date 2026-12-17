@@ -326,17 +326,23 @@ impl Iterator for FileLines<'_> {
         // Lines containing only a prefix and whitespace.
         let prefix_end = poffset + self.opts.prefix.as_ref().map_or(0, String::len);
         if n[prefix_end..].iter().all(|&b| is_fmt_whitespace_byte(b)) {
-            let has_tab = n.contains(&b'\t');
-            n.truncate(prefix_end);
-            while n.last().is_some_and(|&b| is_fmt_whitespace_byte(b)) {
-                n.pop();
+            // Only blanks outside the literal prefix affect tab stops. A leading
+            // tab is consumed as indentation before GNU fmt looks for the prefix.
+            let leading_tab = n[poffset] == b'\t' && !self.opts.xprefix;
+            let has_tab =
+                leading_tab || n[..poffset].contains(&b'\t') || n[prefix_end..].contains(&b'\t');
+            if !leading_tab {
+                n.truncate(prefix_end);
+                while n.last() == Some(&b' ') {
+                    n.pop();
+                }
             }
             return Some(Ok(Line::NoFormatLine(NoFormatLine {
                 has_tab,
                 line: n,
                 indent_end: poffset,
                 blank: false,
-                newline: true,
+                newline: !leading_tab || has_newline,
             })));
         }
 
