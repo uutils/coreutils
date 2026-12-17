@@ -894,8 +894,10 @@ fn test_kill_with_rtmin_offset() {
 fn test_kill_repeated_options() {
     // Unlike -s, -l/-t may not be repeated or combined, as in GNU.
     new_ucmd!().args(&["-l", "-l"]).fails();
+    new_ucmd!().args(&["-ll"]).fails();
     new_ucmd!().args(&["-l", "-t"]).fails();
     new_ucmd!().args(&["-l", "-s", "1"]).fails();
+    new_ucmd!().args(&["-t", "-s", "1"]).fails();
 
     // For -s the last specification wins and earlier ones are not
     // validated: signal 0 only checks that the target exists, so the
