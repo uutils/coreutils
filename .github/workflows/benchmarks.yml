@@ -70,8 +70,8 @@ jobs:
     if: needs.detects-benchmarks.outputs.package != '[]'
     name: Run ${{ matrix.type }} benchmarks for ${{ matrix.package }} (CodSpeed)
     # Simulation runs valgrind, which needs personality(): the Incredibuild
-    # containers forbid it, so it stays on GitHub runners
-    runs-on: ubuntu-latest
+    # containers forbid it
+    runs-on: ${{ matrix.type == 'memory' && 'incredibuild-ubuntu-latest' || 'ubuntu-latest' }}
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: 0
@@ -80,8 +80,7 @@ jobs:
       # (rust-cache + sccache + CodSpeed) at once triggers HTTP 429s.
       max-parallel: 12
       matrix:
-        # memory benchmarks disabled for the Incredibuild evaluation
-        type: [simulation]
+        type: [simulation, memory]
         package: ${{ fromJson(needs.detects-benchmarks.outputs.package) }}
     steps:
       - uses: actions/checkout@v7.0.1
