@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   cancel:
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Cancel unfinished PR workflow runs
         uses: actions/github-script@v9.0.0

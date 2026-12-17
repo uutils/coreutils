@@ -56,7 +56,6 @@ EPEL
 FreeBSD
 genric
 Gmail
-Incredibuild
 Illumos
 Irix
 libfuzzer
