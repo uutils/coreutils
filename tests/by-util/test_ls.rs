@@ -7010,67 +7010,32 @@ fn test_ls_suffix_only_env_block_size(
     assert_eq!(long_size_column(&out), expected, "for {var}={value}");
 }
 
-#[test]
+#[rstest::rstest]
+#[case::blocksize_skips_file_size("BLOCKSIZE", &[], Some("K"), "1024")]
+#[case::kibibyte_keeps_file_size_unit("LS_BLOCK_SIZE", &["-k"], None, "1K")]
+#[case::kibibyte_strips_blocksize_unit("BLOCKSIZE", &["-k"], None, "1024")]
 #[cfg(not(target_os = "openbsd"))]
-fn test_ls_suffix_only_blocksize_env_does_not_reach_file_size() {
-    // BLOCKSIZE drives only the allocation column, not the file size.
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
+fn test_ls_suffix_only_env_block_size_allocation(
+    #[case] var: &str,
+    #[case] extra: &[&str],
+    #[case] alloc_suffix: Option<&str>,
+    #[case] size: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
     at.write_bytes("file", &[0u8; 1024]);
 
-    let out = scene
-        .ucmd()
-        .env("BLOCKSIZE", "K")
+    let out = ucmd
+        .env(var, "K")
         .args(&["-l", "-s", "-1"])
+        .args(extra)
         .succeeds()
         .stdout_move_str();
     let line = out.lines().nth(1).unwrap();
     let mut fields = line.split_whitespace();
     let alloc = fields.next().unwrap();
-    let size = fields.nth(4).unwrap();
-    assert_unit_suffix(alloc, Some("K"), "BLOCKSIZE=K");
-    assert_eq!(
-        size, "1024",
-        "BLOCKSIZE must not scale or annotate file sizes"
-    );
-}
-
-#[test]
-#[cfg(not(target_os = "openbsd"))]
-fn test_ls_suffix_only_block_size_with_kibibyte_flag() {
-    // -k resets the allocation block size and unit, not the file-size ones.
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-    at.write_bytes("file", &[0u8; 1024]);
-
-    let out = scene
-        .ucmd()
-        .env("LS_BLOCK_SIZE", "K")
-        .args(&["-l", "-s", "-1", "-k"])
-        .succeeds()
-        .stdout_move_str();
-    let line = out.lines().nth(1).unwrap();
-    let mut fields = line.split_whitespace();
-    let alloc = fields.next().unwrap();
-    let size = fields.nth(4).unwrap();
-    assert_unit_suffix(alloc, None, "-k with LS_BLOCK_SIZE=K");
-    assert_eq!(size, "1K");
-
-    // -k alone strips the unit BLOCKSIZE would otherwise have contributed.
-    let out = scene
-        .ucmd()
-        .env("BLOCKSIZE", "K")
-        .args(&["-s", "-1", "-k"])
-        .succeeds()
-        .stdout_move_str();
-    let alloc = out
-        .lines()
-        .nth(1)
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap();
-    assert_unit_suffix(alloc, None, "-k with BLOCKSIZE=K");
+    let context = format!("{var}=K {extra:?}");
+    assert_unit_suffix(alloc, alloc_suffix, &context);
+    assert_eq!(fields.nth(4).unwrap(), size, "for {context}");
 }
 
 // -h/--si print their own units, unaffected by the environment.
