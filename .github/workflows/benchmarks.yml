@@ -11,6 +11,8 @@ on:
       - 'src/uucore_procs/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '.cargo/config.toml'
+      - '.github/workflows/benchmarks.yml'
   push:
     branches:
       - main
@@ -48,7 +50,7 @@ jobs:
 
           changed=$(git diff --name-only "$base" "${{ github.sha }}")
 
-          if echo "$changed" | grep -qE '^(Cargo\.(toml|lock)|src/(uucore|uucore_procs)/)'; then
+          if echo "$changed" | grep -qE '^(Cargo\.(toml|lock)|\.cargo/config\.toml|\.github/workflows/benchmarks\.yml)$|^src/(uucore|uucore_procs)/'; then
             candidates=$(ls src/uu)
           else
             candidates=$(echo "$changed" | awk -F'/' '/^src\/uu\// {print $3}' | sort -u)
@@ -67,9 +69,7 @@ jobs:
     needs: detects-benchmarks
     if: needs.detects-benchmarks.outputs.package != '[]'
     name: Run ${{ matrix.type }} benchmarks for ${{ matrix.package }} (CodSpeed)
-    # CodSpeed's valgrind package depends on libc6-dbg, which is not
-    # installable on the ubuntu-26.04 runner image yet.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: 0

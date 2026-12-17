@@ -54,14 +54,6 @@ pub(crate) struct Row {
     /// If the filesystem has zero bytes, then this is `None`.
     bytes_usage: Option<f64>,
 
-    /// Percentage of bytes that are available, given as a float between 0 and 1.
-    ///
-    /// These are the bytes that are available to non-privileged processes.
-    ///
-    /// If the filesystem has zero bytes, then this is `None`.
-    #[cfg(target_vendor = "apple")]
-    bytes_capacity: Option<f64>,
-
     /// Total number of inodes in the filesystem.
     inodes: u128,
 
@@ -88,8 +80,6 @@ impl Row {
             bytes_used: 0,
             bytes_avail: 0,
             bytes_usage: None,
-            #[cfg(target_vendor = "apple")]
-            bytes_capacity: None,
             inodes: 0,
             inodes_used: 0,
             inodes_free: 0,
@@ -125,9 +115,6 @@ impl AddAssign for Row {
                 // https://www.gnu.org/software/coreutils/faq/coreutils-faq.html#df-Size-and-Used-and-Available-do-not-add-up
                 Some(bytes_used as f64 / (bytes_used + bytes_avail) as f64)
             },
-            // TODO Figure out how to compute this.
-            #[cfg(target_vendor = "apple")]
-            bytes_capacity: None,
             inodes,
             inodes_used,
             inodes_free: self.inodes_free + rhs.inodes_free,
@@ -176,12 +163,6 @@ impl Row {
                 // ext4) "blocks" also includes reserved blocks we ignore for the usage calculation.
                 // https://www.gnu.org/software/coreutils/faq/coreutils-faq.html#df-Size-and-Used-and-Available-do-not-add-up
                 Some(bused as f64 / (bused + bavail) as f64)
-            },
-            #[cfg(target_vendor = "apple")]
-            bytes_capacity: if bavail == 0 {
-                None
-            } else {
-                Some(bavail as f64 / ((bused + bavail) as f64))
             },
             inodes: files as u128,
             inodes_used: fused as u128,
@@ -334,8 +315,6 @@ impl<'a> RowFormatter<'a> {
                     .map_or(Cell::from_ascii_string("-"), Cell::from_os_string),
 
                 Column::Fstype => Cell::from_string(&self.row.fs_type),
-                #[cfg(target_vendor = "apple")]
-                Column::Capacity => Self::percentage(self.row.bytes_capacity),
             };
 
             cells.push(cell);
@@ -404,8 +383,6 @@ impl Header {
                 Column::Ipcent => translate!("df-header-iuse-percent"),
                 Column::File => translate!("df-header-file"),
                 Column::Fstype => translate!("df-header-type"),
-                #[cfg(target_vendor = "apple")]
-                Column::Capacity => translate!("df-header-capacity"),
             };
 
             headers.push(header);
@@ -567,9 +544,6 @@ mod tests {
                 bytes_used: 25,
                 bytes_avail: 75,
                 bytes_usage: Some(0.25),
-
-                #[cfg(target_vendor = "apple")]
-                bytes_capacity: Some(0.5),
 
                 inodes: 10,
                 inodes_used: 2,

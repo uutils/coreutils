@@ -382,13 +382,36 @@ fn test_final_stats_noxfer() {
         .stderr_only("0+0 records in\n0+0 records out\n");
 }
 
+#[rstest]
+#[case::none_last("progress,none", "")]
+#[case::noxfer_last("none,noxfer", "0+1 records in\n0+1 records out\n")]
+fn test_status_level_list_last_wins(#[case] level: &str, #[case] stderr: &str) {
+    new_ucmd!()
+        .arg(format!("status={level}"))
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_is("abc")
+        .stderr_is(stderr);
+}
+
+#[rstest]
+#[case::unknown("none,bogus", "bogus")]
+#[case::empty("none,", "")]
+fn test_status_level_list_invalid(#[case] level: &str, #[case] invalid: &str) {
+    new_ucmd!()
+        .arg(format!("status={level}"))
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(format!("dd: invalid status level: '{invalid}'\n"));
+}
+
 #[test]
 fn test_final_stats_unspec() {
     new_ucmd!()
         .succeeds()
         .stderr_contains("0+0 records in\n0+0 records out\n0 bytes copied, ")
         .stderr_matches(&Regex::new(r"\d(\.\d+)?(e-\d\d)? s, ").unwrap())
-        .stderr_contains("0.0 B/s");
+        .stderr_contains("0.0 kB/s");
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -501,7 +524,7 @@ fn test_null_stats() {
         .succeeds()
         .stderr_contains("0+0 records in\n0+0 records out\n0 bytes copied, ")
         .stderr_matches(&Regex::new(r"\d(\.\d+)?(e-\d\d)? s, ").unwrap())
-        .stderr_contains("0.0 B/s");
+        .stderr_contains("0.0 kB/s");
 }
 
 #[test]
@@ -2442,32 +2465,38 @@ fn test_nocache_eof_fadvise_zero_length() {
 }
 
 #[test]
-#[cfg(not(target_os = "openbsd"))]
+#[cfg(not(any(target_os = "openbsd", windows)))]
 #[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_iso8859_1_case_conversion() {
     use std::process::Command;
     // Test ISO-8859-1 case conversion for accented characters
     // Skip test if required locale is not available (common in CI environments)
-    let locale_test = Command::new("locale")
+    let locale = Command::new("locale")
         .arg("-a")
         .output()
         .ok()
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .is_some_and(|locales| locales.contains("fr_FR"));
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .and_then(|locales| {
+            locales
+                .lines()
+                .find(|name| {
+                    let name = name.to_lowercase().replace('-', "");
+                    name == "fr_fr.iso88591"
+                })
+                .map(str::to_owned)
+        });
 
-    if !locale_test {
-        eprintln!("Skipping ISO-8859-1 test: French locale not available");
+    let Some(locale) = locale else {
+        eprintln!("Skipping ISO-8859-1 test: ISO-8859-1 French locale not available");
         return;
-    }
-
-    let locale = "fr_FR";
+    };
 
     // É (0xC9) should convert to é (0xE9) with lcase
     let input = vec![0xC9, 0x0A]; // É\n in ISO-8859-1
     let expected = vec![0xE9, 0x0A]; // é\n in ISO-8859-1
     let result = new_ucmd!()
         .args(&["conv=lcase", "status=none"])
-        .env("LC_ALL", locale)
+        .env("LC_ALL", &locale)
         .pipe_in(input)
         .succeeds();
     assert_eq!(result.stdout(), expected);
@@ -2477,7 +2506,7 @@ fn test_iso8859_1_case_conversion() {
     let expected = vec![0xC9, 0x0A]; // É\n in ISO-8859-1
     let result = new_ucmd!()
         .args(&["conv=ucase", "status=none"])
-        .env("LC_ALL", locale)
+        .env("LC_ALL", &locale)
         .pipe_in(input)
         .succeeds();
     assert_eq!(result.stdout(), expected);

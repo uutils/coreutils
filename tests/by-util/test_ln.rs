@@ -275,6 +275,59 @@ fn test_symlink_overwrite_force_overrides_interactive() {
     assert_eq!(at.resolve_link(link), file_b);
 }
 
+#[rstest]
+#[case::force(&["-f", "-f"])]
+#[case::interactive(&["-i", "-i", "-f"])]
+#[case::no_dereference(&["-n", "-n", "-f"])]
+#[case::logical(&["-L", "-L", "-f"])]
+#[case::physical(&["-P", "-P", "-f"])]
+#[case::no_target_directory(&["-T", "-T", "-f"])]
+#[case::relative(&["-r", "-r", "-f"])]
+#[case::verbose(&["-v", "-v", "-f"])]
+#[case::symbolic(&["-s", "-f"])]
+fn test_symlink_repeated_option(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("a", "link");
+    ucmd.arg("-s")
+        .args(args)
+        .args(&["b", "link"])
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.resolve_link("link"), "b");
+}
+
+#[rstest]
+#[case::backup(&["-b", "-b"], "link~")]
+#[case::suffix(&["-b", "-S", "x", "-S", "y"], "linky")]
+fn test_symlink_repeated_backup_option(#[case] args: &[&str], #[case] backup: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("a", "link");
+    ucmd.arg("-s")
+        .args(args)
+        .args(&["b", "link"])
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.resolve_link("link"), "b");
+    assert_eq!(at.resolve_link(backup), "a");
+    assert!(!at.is_symlink("linkx"));
+}
+
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+fn test_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("a")
+        .fails_with_code(1)
+        .stderr_only("ln: multiple target directories specified\n");
+    assert!(!at.file_exists("d1/a"));
+    assert!(!at.file_exists("d2/a"));
+}
+
 #[test]
 fn test_symlink_interactive() {
     let scene = TestScenario::new(util_name!());
@@ -444,6 +497,19 @@ fn test_ln_backup_empty_suffix_defaults_to_tilde() {
 
     assert_eq!(at.read("b"), "a\n");
     assert_eq!(at.read("b~"), "b2\n");
+}
+
+#[test]
+fn test_symlink_repeated_backup_keeps_last_method() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("b", "b");
+
+    ucmd.args(&["-s", "--backup=numbered", "--backup", "a", "b"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.resolve_link("b"), "a");
+    assert_eq!(at.read("b.~1~"), "b");
 }
 
 #[test]

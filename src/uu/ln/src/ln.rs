@@ -74,6 +74,9 @@ pub enum LnError {
 
     #[error("{}", translate!("ln-error-cannot-overwrite-directory", "dest" => _0.maybe_quote()))]
     CannotOverwriteDirectory(PathBuf),
+
+    #[error("{}", translate!("ln-error-multiple-target-directories"))]
+    MultipleTargetDirectories,
 }
 
 impl UError for LnError {
@@ -108,6 +111,14 @@ static ARG_FILES: &str = "files";
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
+
+    // Other options may be repeated, the last one winning, but a second -t is refused.
+    if matches
+        .get_many::<OsString>(options::TARGET_DIRECTORY)
+        .is_some_and(|dirs| dirs.len() > 1)
+    {
+        return Err(LnError::MultipleTargetDirectories.into());
+    }
 
     /* the list of files */
 
@@ -166,6 +177,7 @@ pub fn uu_app() -> Command {
         .about(translate!("ln-about"))
         .override_usage(format_usage(&translate!("ln-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .after_help(after_help)
         .arg(backup_control::arguments::backup())
         .arg(backup_control::arguments::backup_no_args())
@@ -219,8 +231,6 @@ pub fn uu_app() -> Command {
                 .short('s')
                 .long(options::SYMBOLIC)
                 .help(translate!("ln-help-symbolic"))
-                // override added for https://github.com/uutils/coreutils/issues/2359
-                .overrides_with(options::SYMBOLIC)
                 .action(ArgAction::SetTrue),
         )
         .arg(backup_control::arguments::suffix())
@@ -232,6 +242,7 @@ pub fn uu_app() -> Command {
                 .value_name("DIRECTORY")
                 .value_hint(clap::ValueHint::DirPath)
                 .value_parser(clap::value_parser!(OsString))
+                .action(ArgAction::Append)
                 .conflicts_with(options::NO_TARGET_DIRECTORY),
         )
         .arg(
@@ -578,7 +589,7 @@ fn windows_link_target(src: &Path) -> PathBuf {
     PathBuf::from(OsString::from_wide(&wide))
 }
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 pub fn symlink<P1: AsRef<Path>, P2: AsRef<Path>>(src: P1, dst: P2) -> io::Result<()> {
     rustix::fs::symlink(src.as_ref(), dst.as_ref()).map_err(io::Error::from)
 }
