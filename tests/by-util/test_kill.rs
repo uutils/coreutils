@@ -892,11 +892,10 @@ fn test_kill_with_rtmin_offset() {
 
 #[test]
 fn test_kill_repeated_options() {
-    // Flags may be given more than once.
-    new_ucmd!().args(&["-l", "-l"]).succeeds();
-    new_ucmd!().args(&["--list", "--list"]).succeeds();
-    new_ucmd!().args(&["-t", "-t"]).succeeds();
-    new_ucmd!().args(&["-L", "--table"]).succeeds();
+    // Unlike -s, -l/-t may not be repeated or combined, as in GNU.
+    new_ucmd!().args(&["-l", "-l"]).fails();
+    new_ucmd!().args(&["-l", "-t"]).fails();
+    new_ucmd!().args(&["-l", "-s", "1"]).fails();
 
     // For -s the last specification wins and earlier ones are not
     // validated: signal 0 only checks that the target exists, so the

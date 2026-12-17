@@ -75,10 +75,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             // `kill -9 -s 0 <pid>` sending no signal.
             let sig = if let Some(signal) = matches.get_one::<String>(options::SIGNAL) {
                 parse_signal_value(signal)?
-            } else if let Some(signal) = obs_signal {
-                signal
             } else {
-                15_usize //SIGTERM
+                obs_signal.unwrap_or(15_usize) // SIGTERM
             };
 
             let pids = parse_pids(&pids_or_signals)?;
@@ -103,7 +101,6 @@ pub fn uu_app() -> Command {
         .override_usage(format_usage(&translate!("kill-usage")))
         .infer_long_args(true)
         .allow_negative_numbers(true)
-        .args_override_self(true)
         .arg(
             Arg::new(options::LIST)
                 .short('l')
@@ -127,6 +124,7 @@ pub fn uu_app() -> Command {
                 .long(options::SIGNAL)
                 .value_name("signal")
                 .help(translate!("kill-help-signal"))
+                .overrides_with(options::SIGNAL)
                 .conflicts_with_all([options::LIST, options::TABLE]),
         )
         .arg(
