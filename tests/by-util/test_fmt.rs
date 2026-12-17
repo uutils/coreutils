@@ -965,11 +965,15 @@ fn test_fmt_long_paragraph_has_no_short_line_inside() {
 
 #[test]
 fn test_fmt_long_paragraph_keeps_indent_and_prefix() {
-    let words = 100_000;
-    for (args, start) in [(&[][..], "    "), (&["-p", "#"][..], "# ")] {
+    for (args, input, start) in [
+        (&[][..], "    a\n", "    "),
+        (&["-p", "#"][..], "# a\n", "# "),
+        (&[][..], "        a\n\ta\n", "\t"),
+    ] {
+        let words = 100_000 * input.lines().count();
         let result = new_ucmd!()
             .args(args)
-            .pipe_in(format!("{start}a\n").repeat(words))
+            .pipe_in(input.repeat(100_000))
             .succeeds();
         let lines: Vec<&str> = result.stdout_str().lines().collect();
         let (last, rest) = lines.split_last().unwrap();
@@ -1014,4 +1018,33 @@ fn test_fmt_long_paragraph_with_limited_memory() {
         cmd.limit(Resource::AS, memory_limit, memory_limit);
     }
     cmd.succeeds().no_stderr();
+}
+
+#[rstest]
+#[case::ordinary(&[], "\talpha\n        beta\n", "\talpha beta\n")]
+#[case::crown(&["-c"], "alpha\n\tbeta\n        gamma\n", "alpha beta gamma\n")]
+#[case::tagged_equal(&["-t"], "\talpha\n        beta\n", "\talpha\n\tbeta\n")]
+#[case::tagged_body(&["-t"], "alpha\n\tbeta\n        gamma\n", "alpha beta gamma\n")]
+#[case::different_columns(&[], "\talpha\n       beta\n", "\talpha\n       beta\n")]
+#[case::spaces_first(&[], "        alpha\n\tb\n", "\talpha b\n")]
+#[case::mixed(&[], "  \talpha\n        beta\n", "\talpha beta\n")]
+#[case::prefix(&["-p", ">"], "\t> one\n        > two\n", "\t> one two\n")]
+#[case::after_prefix(&["-p", ">"], ">       a\n>\tb\n", ">\ta b\n")]
+#[case::split_only(&["-s"], "\talpha\n        beta\n", "\talpha\n\tbeta\n")]
+#[case::split_spaces_first(&["-s"], "        alpha\n\tbeta\n", "\talpha\n\tbeta\n")]
+#[case::wrap(&["-w15"], "        alpha\n\tbeta\n", "\talpha\n\tbeta\n")]
+#[case::spaces_only(&[], "        alpha\n        beta\n", "        alpha beta\n")]
+#[case::no_final_newline(&[], "        é\n\tz", "\té z\n")]
+#[case::later_paragraph(&[], "a\tb\n\n        c\n", "a\tb\n\n\tc\n")]
+#[case::tab_width(&["-T4"], "\talpha\n    beta\n", "\talpha beta\n")]
+fn test_fmt_paragraph_indentation_columns(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
 }

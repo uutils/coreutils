@@ -9,7 +9,7 @@ use std::io::Write;
 use std::mem;
 
 use crate::FmtOptions;
-use crate::parasplit::{ParaWords, Paragraph, WordInfo};
+use crate::parasplit::{ParaWords, Paragraph, WordInfo, tabbed_spacing};
 
 struct BreakArgs<'a> {
     opts: &'a FmtOptions,
@@ -50,15 +50,11 @@ impl BreakArgs<'_> {
         if !fresh {
             if winfo.space_has_tab {
                 let target = self.column + winfo.space_width;
-                let tabwidth = self.opts.tabwidth;
-                let tabs = target / tabwidth - self.column / tabwidth;
-                if tabs > 1 || (tabs == 1 && self.column % tabwidth != tabwidth - 1) {
-                    for _ in 0..tabs {
-                        self.ostream.write_all(b"\t")?;
-                    }
-                    self.column = target / tabwidth * tabwidth;
+                let (tabs, spaces) = tabbed_spacing(self.column, target, self.opts.tabwidth);
+                for _ in 0..tabs {
+                    self.ostream.write_all(b"\t")?;
                 }
-                for _ in self.column..target {
+                for _ in 0..spaces {
                     self.ostream.write_all(b" ")?;
                 }
                 self.column = target;
