@@ -1513,6 +1513,7 @@ pub fn uu_app() -> Command {
         .after_help(translate!("stat-after-help"))
         .override_usage(format_usage(&translate!("stat-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::DEREFERENCE)
                 .short('L')

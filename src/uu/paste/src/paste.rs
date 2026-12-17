@@ -7,7 +7,7 @@ use clap::{Arg, ArgAction, Command};
 use std::cell::{OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Stdin, StdoutLock, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Read, Stdin, StdoutLock, Write, stdin, stdout};
 use std::iter::Cycle;
 use std::path::Path;
 use std::rc::Rc;
@@ -194,6 +194,7 @@ fn paste_serial(
 ) -> UResult<()> {
     let mut delimiter_state = DelimiterState::new(unescaped_and_encoded_delimiters);
     let mut output = Vec::new();
+    let mut stdout = BufWriter::new(stdout);
 
     for filename in filenames {
         let mut input_source = match InputSource::open(filename, stdin_once_cell) {
@@ -211,6 +212,10 @@ fn paste_serial(
                 Ok(0) => break,
                 Ok(read) => {
                     remove_trailing_line_ending_byte(line_ending_byte, read, &mut output);
+                    stdout.write_all(&output)?;
+                    output.clear();
+                    // The next line is read in after this delimiter; after the last line,
+                    // the delimiter is never written.
                     delimiter_state.write_delimiter(&mut output);
                 }
                 Err(err) => {
@@ -220,9 +225,6 @@ fn paste_serial(
             }
         }
 
-        delimiter_state.remove_trailing_delimiter(&mut output);
-
-        stdout.write_all(&output)?;
         stdout.write_all(&[line_ending_byte])?;
 
         // In serial mode each input file is concatenated onto its own
@@ -230,6 +232,8 @@ fn paste_serial(
         // element for the next file rather than carrying the cycle over.
         delimiter_state.reset_to_first_delimiter();
     }
+
+    stdout.flush()?;
 
     Ok(())
 }

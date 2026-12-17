@@ -45,6 +45,18 @@ fn test_format_hyphen_leading_as_separate_arg() {
         .stdout_is("-/\n");
 }
 
+#[rstest]
+#[case::format(&["-c", "%n", "-c", "%s"], "12\n")]
+#[case::printf(&["--printf", "%n", "--printf", "%s"], "12")]
+#[case::dereference(&["-L", "-L", "-c", "%s"], "12\n")]
+#[case::terse(&["-t", "-t", "-c", "%s"], "12\n")]
+#[case::file_system(&["-f", "-f", "-c", "%n"], "f\n")]
+fn test_repeated_option(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(args).arg("f").succeeds().stdout_only(expected);
+}
+
 #[cfg(unix)]
 const NORMAL_FORMAT_STR: &str =
     "%a %A %b %B %d %D %f %F %g %G %h %i %m %n %o %s %u %U %x %X %y %Y %z %Z"; // avoid "%w %W" (birth/creation) due to `stat` limitations and linux kernel & rust version capability variations
