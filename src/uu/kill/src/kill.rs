@@ -70,10 +70,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     match mode {
         Mode::Kill => {
-            let sig = if let Some(signal) = obs_signal {
-                signal
-            } else if let Some(signal) = matches.get_one::<String>(options::SIGNAL) {
+            // The obsolete form can only be the first argument, so a -s
+            // given after it is the later specification and wins, as in
+            // `kill -9 -s 0 <pid>` sending no signal.
+            let sig = if let Some(signal) = matches.get_one::<String>(options::SIGNAL) {
                 parse_signal_value(signal)?
+            } else if let Some(signal) = obs_signal {
+                signal
             } else {
                 15_usize //SIGTERM
             };
@@ -100,6 +103,7 @@ pub fn uu_app() -> Command {
         .override_usage(format_usage(&translate!("kill-usage")))
         .infer_long_args(true)
         .allow_negative_numbers(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::LIST)
                 .short('l')
