@@ -118,6 +118,10 @@ pub struct Observer {
 
     pub watcher_rx: Option<WatcherRx>,
     pub orphans: Vec<PathBuf>,
+    /// Paths whose previous inode was replaced by a rename and whose file
+    /// watch is still expected to report that inode's removal. Such a
+    /// report is stale: the path already names the new file.
+    stale_removals: Vec<PathBuf>,
     pub files: FileHandling,
 
     pub pid: platform::Pid,
@@ -146,6 +150,7 @@ impl Observer {
             use_polling,
             watcher_rx: None,
             orphans: Vec::new(),
+            stale_removals: Vec::new(),
             files,
             pid,
             reported_polling: false,
@@ -428,6 +433,16 @@ impl Observer {
                                     translate!("tail-status-has-been-replaced-following-new-file", "file" => display_name.quote())
                                 );
                                 self.reopen(event_path)?;
+                                // The watch on the replaced inode still
+                                // reports its removal; that report is stale
+                                // once the new file is being followed.
+                                #[cfg(target_os = "linux")]
+                                if event.kind
+                                    == EventKind::Modify(ModifyKind::Name(RenameMode::To))
+                                    && !self.stale_removals.contains(event_path)
+                                {
+                                    self.stale_removals.push(event_path.clone());
+                                }
                             } else if old_md.got_truncated(&new_md)? {
                                 // A file that has lost content is read again
                                 // from offset zero, since shortening a log
@@ -498,16 +513,18 @@ impl Observer {
             EventKind::Remove(RemoveKind::File | RemoveKind::Any)
                 | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
                 // The watch on the file itself reports the removal of the
-                // previous inode when the file was replaced, possibly after
-                // the replacement was already handled through the parent
-                // directory watch. If the path still names the recorded
-                // file, that report is stale and the file is still there.
-                if let Some(old_md) = &self.files.get(event_path).metadata
-                    && event_path
-                        .metadata()
-                        .is_ok_and(|new_md| old_md.file_id_eq(&new_md))
-                {
-                    return Ok(paths);
+                // previous inode when the file was replaced by a rename,
+                // possibly after the replacement was already handled through
+                // the parent directory watch. Ignore that one report while
+                // the path still names a file. Any other removal is genuine
+                // even if the path exists again by the time it is handled:
+                // a recreated file may reuse the removed file's inode, so
+                // comparing inodes cannot tell the two apart.
+                if self.stale_removals.contains(event_path) {
+                    self.stale_removals.retain(|p| p != event_path);
+                    if event_path.metadata().is_ok() {
+                        return Ok(paths);
+                    }
                 }
                 if self.follow_name() {
                     if settings.retry {
