@@ -114,6 +114,7 @@ fn file_name(handle: std::os::windows::io::BorrowedHandle) -> Option<String> {
         FileNameLength: 0,
         FileName: [MaybeUninit::uninit(); MAX_PATH as usize],
     };
+    // SAFETY: `handle` is borrowed; `name` is a writable buffer whose real size we pass.
     unsafe {
         let result = GetFileInformationByHandleEx(
             handle.as_raw_handle(),

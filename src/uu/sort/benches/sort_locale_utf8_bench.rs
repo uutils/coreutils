@@ -327,6 +327,7 @@ fn main() {
     // Set UTF-8 locale BEFORE any benchmarks run.
     // This must happen before divan::main() because the locale is cached
     // on first access via OnceLock and cannot be changed afterwards.
+    // SAFETY: called at the start of `main`, before divan spawns any threads.
     unsafe {
         std::env::set_var("LC_ALL", "en_US.UTF-8");
     }

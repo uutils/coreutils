@@ -162,6 +162,7 @@ unsafe fn cstr2string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         None
     } else {
+        // SAFETY: `ptr` is non-null; the caller guarantees a valid NUL-terminated C string.
         Some(unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() })
     }
 }
@@ -172,6 +173,7 @@ impl Passwd {
     /// the function runs. That means `PW_LOCK` must be held.
     unsafe fn from_raw(raw: passwd) -> Self {
         assert!(!raw.pw_name.is_null(), "passwd without name");
+        // SAFETY: `pw_name` is non-null and kept stable by `PW_LOCK`, held by the caller.
         let raw_name = unsafe { CStr::from_ptr(raw.pw_name) }.to_owned();
         Self {
             name: raw_name.to_string_lossy().into_owned(),
@@ -182,13 +184,18 @@ impl Passwd {
                 target_os = "android",
                 any(target_arch = "x86", target_arch = "arm")
             )))]
+            // SAFETY: `pw_gecos` is null or a C string kept stable by the caller's `PW_LOCK`.
             user_info: unsafe { cstr2string(raw.pw_gecos) },
             #[cfg(all(target_os = "android", any(target_arch = "x86", target_arch = "arm")))]
             user_info: None,
+            // SAFETY: the fields are null or C strings kept stable by the caller's `PW_LOCK`.
             user_shell: unsafe { cstr2string(raw.pw_shell) },
+            // SAFETY: as above, `pw_dir` is null or a valid C string protected by `PW_LOCK`.
             user_dir: unsafe { cstr2string(raw.pw_dir) },
+            // SAFETY: as above, `pw_passwd` is null or a valid C string protected by `PW_LOCK`.
             user_passwd: unsafe { cstr2string(raw.pw_passwd) },
             #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
+            // SAFETY: as above, `pw_class` is null or a valid C string protected by `PW_LOCK`.
             user_access_class: unsafe { cstr2string(raw.pw_class) },
             #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
             passwd_change_time: raw.pw_change,
@@ -217,6 +224,7 @@ impl Passwd {
         let mut groups = vec![0; ngroups.try_into().unwrap()];
         loop {
             ngroups_old = ngroups;
+            // SAFETY: `raw_name` is a CString and `groups` has exactly `ngroups` elements.
             if unsafe {
                 getgrouplist(
                     self.raw_name.as_ptr(),
@@ -255,6 +263,7 @@ impl Group {
     /// the function runs. That means `PW_LOCK` must be held.
     unsafe fn from_raw(raw: group) -> Self {
         Self {
+            // SAFETY: `gr_name` is null or a C string kept stable by the caller's `PW_LOCK`.
             name: unsafe { cstr2string(raw.gr_name).expect("group without name") },
             gid: raw.gr_gid,
         }

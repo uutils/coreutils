@@ -2210,6 +2210,7 @@ impl UCommand {
 
         #[cfg(unix)]
         if let Some(umask) = self.umask {
+            // SAFETY: umask() is async-signal-safe and the closure only captures a `Copy` value.
             unsafe {
                 command.pre_exec(move || {
                     libc::umask(umask);
@@ -3560,6 +3561,7 @@ mod tests {
     #[cfg(test)]
     #[ctor::ctor(unsafe)]
     fn init() {
+        // SAFETY: this ctor runs before `main`, while the process is single-threaded.
         unsafe {
             env::set_var("UUTESTS_BINARY_PATH", "");
         }

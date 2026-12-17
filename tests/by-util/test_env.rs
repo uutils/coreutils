@@ -1356,6 +1356,7 @@ struct SigpipeGuard {
 #[cfg(unix)]
 impl SigpipeGuard {
     fn new() -> Self {
+        // SAFETY: installing SIG_IGN runs no user code; Drop restores the old disposition.
         let previous = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
         Self { previous }
     }
@@ -1364,6 +1365,7 @@ impl SigpipeGuard {
 #[cfg(unix)]
 impl Drop for SigpipeGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.previous` is the valid disposition saved by `new`.
         unsafe {
             libc::signal(libc::SIGPIPE, self.previous);
         }

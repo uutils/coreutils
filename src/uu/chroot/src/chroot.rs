@@ -316,6 +316,7 @@ fn set_supplemental_gids(gids: &[libc::gid_t]) -> std::io::Result<()> {
     let n = gids.len() as core::ffi::c_int;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let n = gids.len() as libc::size_t;
+    // SAFETY: `gids` holds `n` initialized gid_t values; setgroups only reads them.
     let err = unsafe { setgroups(n, gids.as_ptr()) };
     if err == 0 {
         Ok(())
@@ -326,6 +327,7 @@ fn set_supplemental_gids(gids: &[libc::gid_t]) -> std::io::Result<()> {
 
 /// Set the group ID of this process.
 fn set_gid(gid: libc::gid_t) -> std::io::Result<()> {
+    // SAFETY: setgid takes a plain integer; failure is checked via the return value.
     let err = unsafe { setgid(gid) };
     if err == 0 {
         Ok(())
@@ -336,6 +338,7 @@ fn set_gid(gid: libc::gid_t) -> std::io::Result<()> {
 
 /// Set the user ID of this process.
 fn set_uid(uid: libc::uid_t) -> std::io::Result<()> {
+    // SAFETY: setuid takes a plain integer; failure is checked via the return value.
     let err = unsafe { setuid(uid) };
     if err == 0 {
         Ok(())

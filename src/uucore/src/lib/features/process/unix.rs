@@ -57,10 +57,12 @@ impl ChildExt for Child {
             .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
 
         // Ignore the signal temporarily so we don't receive it ourselves.
+        // SAFETY: installing SIG_IGN runs no user code; the old disposition is restored below.
         let old_handler = unsafe { nix_signal::signal(signal, SigHandler::SigIgn) }
             .map_err(|e| io::Error::from_raw_os_error(e as i32))?;
         let result = nix_signal::kill(Pid::from_raw(0), Some(signal));
         // Restore the old handler
+        // SAFETY: `old_handler` is the previously installed, valid disposition.
         let _ = unsafe { nix_signal::signal(signal, old_handler) };
         result.map_err(|e| io::Error::from_raw_os_error(e as i32))
     }
@@ -158,6 +160,7 @@ mod timer {
             // We cannot use nix or rustix because they don't support it in Redox.
             let mut sev = MaybeUninit::<libc::sigevent>::zeroed();
 
+            // SAFETY: `sev` is a zero-initialized sigevent, so writing its fields is sound.
             unsafe {
                 (*sev.as_mut_ptr()).sigev_notify = libc::SIGEV_SIGNAL;
                 (*sev.as_mut_ptr()).sigev_signo = libc::SIGALRM;
@@ -203,6 +206,7 @@ mod timer {
 
     impl Drop for Timer {
         fn drop(&mut self) {
+            // SAFETY: `self.0` came from a successful timer_create and is deleted only here.
             unsafe { libc::timer_delete(self.0) };
         }
     }

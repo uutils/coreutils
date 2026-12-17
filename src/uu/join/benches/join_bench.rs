@@ -119,6 +119,7 @@ fn join_french_locale(bencher: Bencher) {
     let args = get_bench_args([&file1, &file2]);
 
     bencher
+        // SAFETY: divan runs this benchmark single-threaded (no `threads` option).
         .with_inputs(|| unsafe {
             std::env::set_var("LC_ALL", "fr_FR.UTF-8");
             args.clone().into_iter()
@@ -160,6 +161,7 @@ fn join_unicode_locale(bencher: Bencher) {
     let args = get_bench_args([&file1, &file2]);
 
     bencher
+        // SAFETY: divan runs this benchmark single-threaded (no `threads` option).
         .with_inputs(|| unsafe {
             std::env::set_var("LC_ALL", "fr_FR.UTF-8");
             args.clone().into_iter()

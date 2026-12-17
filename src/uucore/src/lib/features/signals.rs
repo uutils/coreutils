@@ -535,7 +535,9 @@ pub static ALL_SIGNALS: [&str; 32] = [
 #[cfg(unix)]
 pub unsafe fn disable_rust_signal_handlers() -> Result<(), Errno> {
     let default = &SigAction::new(SigDfl, SaFlags::empty(), SigSet::all());
+    // SAFETY: SIG_DFL runs no user code; the caller guarantees a single-threaded process.
     unsafe { sigaction(SIGSEGV, default) }?;
+    // SAFETY: same as above, restoring SIG_DFL for SIGBUS.
     unsafe { sigaction(SIGBUS, default) }?;
     Ok(())
 }
@@ -724,6 +726,7 @@ pub fn install_signal_handler(
         SaFlags::SA_RESTART,
         SigSet::empty(),
     );
+    // SAFETY: `handler` has the signature sigaction expects; the caller ensures signal safety.
     unsafe { sigaction(signal, &action) }?;
     Ok(())
 }
@@ -761,6 +764,7 @@ pub unsafe extern "C" fn capture_startup_state() {
     }
 
     // Capture stdio state
+    // SAFETY: fcntl(F_GETFD) only queries flags; it returns EBADF if `i` is not open.
     let is_closed = |i: libc::c_int| unsafe { libc::fcntl(i, libc::F_GETFD) == -1 };
     let stdin_was_closed = is_closed(libc::STDIN_FILENO);
     STDIN_WAS_CLOSED.store(stdin_was_closed, Ordering::Relaxed);
@@ -773,8 +777,10 @@ pub unsafe extern "C" fn capture_startup_state() {
     // SAFETY: `dev_null` is a valid NUL-terminated path.
     if (stdin_was_closed && unsafe { libc::open(dev_null, libc::O_WRONLY) } != libc::STDIN_FILENO)
         || (stdout_was_closed
+            // SAFETY: `dev_null` is a valid NUL-terminated path.
             && unsafe { libc::open(dev_null, libc::O_RDONLY) } != libc::STDOUT_FILENO)
         || (stderr_was_closed
+            // SAFETY: `dev_null` is a valid NUL-terminated path.
             && unsafe { libc::open(dev_null, libc::O_RDONLY) } != libc::STDERR_FILENO)
     {
         // `std` crashes when `/dev` is not mounted and stdio was closed.

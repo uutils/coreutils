@@ -50,6 +50,7 @@ mod login {
     pub fn get_sessions() -> Result<Vec<String>, Box<dyn std::error::Error>> {
         let mut sessions_ptr: *mut *mut c_char = ptr::null_mut();
 
+        // SAFETY: `sessions_ptr` is a valid out-pointer for sd_get_sessions(3).
         let result = unsafe { ffi::sd_get_sessions(&raw mut sessions_ptr) };
 
         if result < 0 {
@@ -60,18 +61,22 @@ mod login {
         if !sessions_ptr.is_null() {
             let mut i = 0;
             loop {
+                // SAFETY: the array is NULL-terminated and we stop at the terminator.
                 let session_ptr = unsafe { *sessions_ptr.add(i) };
                 if session_ptr.is_null() {
                     break;
                 }
 
+                // SAFETY: non-null entries are NUL-terminated strings, freed after this copy.
                 let session_cstr = unsafe { CStr::from_ptr(session_ptr) };
                 sessions.push(session_cstr.to_string_lossy().into_owned());
 
+                // SAFETY: each entry was malloc'd by libsystemd and is freed exactly once.
                 unsafe { libc::free(session_ptr.cast()) };
                 i += 1;
             }
 
+            // SAFETY: the array was malloc'd by libsystemd and is freed once, after its entries.
             unsafe { libc::free(sessions_ptr.cast()) };
         }
 
@@ -83,6 +88,7 @@ mod login {
         let session_cstring = CString::new(session_id)?;
         let mut uid: core::ffi::c_uint = 0;
 
+        // SAFETY: `session_cstring` is NUL-terminated and live; `uid` is a valid out-pointer.
         let result = unsafe { ffi::sd_session_get_uid(session_cstring.as_ptr(), &raw mut uid) };
 
         if result < 0 {
@@ -99,6 +105,7 @@ mod login {
         let session_cstring = CString::new(session_id)?;
         let mut usec: u64 = 0;
 
+        // SAFETY: `session_cstring` is NUL-terminated and live; `usec` is a valid out-pointer.
         let result =
             unsafe { ffi::sd_session_get_start_time(session_cstring.as_ptr(), &raw mut usec) };
 
@@ -136,6 +143,7 @@ mod login {
         let value = unsafe { CStr::from_ptr(value_ptr) }
             .to_string_lossy()
             .into_owned();
+        // SAFETY: `value_ptr` was malloc'd by libsystemd for us; freed once, after the copy.
         unsafe { libc::free(value_ptr.cast()) };
         value
     }
@@ -244,6 +252,7 @@ pub fn read_login_records() -> UResult<Vec<SystemdLoginRecord>> {
         };
 
         // Get username from UID
+        // SAFETY: valid pointers and `buf` length; `passwd` is read only if `result` is set.
         let user = unsafe {
             let mut passwd = MaybeUninit::<libc::passwd>::uninit();
 

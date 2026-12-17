@@ -1577,6 +1577,7 @@ pub(crate) fn current_open_fd_count() -> Option<usize> {
     for fd in 0..limit {
         let fd = fd as core::ffi::c_int;
         // Probe with libc::fcntl because the fd may be invalid.
+        // SAFETY: fcntl(F_GETFD) only queries flags; it returns EBADF for closed fds.
         if unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1 {
             count = count.saturating_add(1);
         }
@@ -1865,6 +1866,7 @@ fn locale_failed_to_set() -> bool {
 
 #[cfg(unix)]
 fn locale_failed_to_set() -> bool {
+    // SAFETY: NUL-terminated literal; called before rayon threads use the locale.
     unsafe { libc::setlocale(libc::LC_COLLATE, c"".as_ptr()).is_null() }
 }
 
