@@ -10,9 +10,8 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write, stdout};
 use std::num::{IntErrorKind, ParseIntError};
 use std::path::Path;
-use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
-use uucore::{format_usage, show, translate};
+use uucore::{format_usage, quoting_style::locale_aware_shell_escape, show, translate};
 
 mod helper;
 
@@ -278,7 +277,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         } else {
             match open_input(Path::new(file)) {
                 Ok(input) => nl(input, file, &mut stats, &settings)?,
-                Err(err) => show!(err.map_err_context(|| file.maybe_quote().to_string())),
+                Err(err) => show!(err.map_err_context(|| locale_aware_shell_escape(file))),
             }
         }
     }
@@ -492,7 +491,7 @@ fn nl(input: impl Read, name: &OsStr, stats: &mut Stats, settings: &Settings) ->
             Ok(0) => break,
             Ok(bytes_read) => bytes_read,
             Err(err) => {
-                show!(err.map_err_context(|| name.maybe_quote().to_string()));
+                show!(err.map_err_context(|| locale_aware_shell_escape(name)));
                 break;
             }
         };
