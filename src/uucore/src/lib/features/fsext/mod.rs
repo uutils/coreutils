@@ -404,7 +404,7 @@ pub fn read_fs_list() -> UResult<Vec<MountInfo>> {
     {
         let mut mount_buffer_ptr: *mut StatFs = ptr::null_mut();
         let len = unsafe { libc::getmntinfo(&raw mut mount_buffer_ptr, 1_i32) };
-        if len < 0 {
+        if len <= 0 {
             return Err(USimpleError::new(1, "getmntinfo() failed"));
         }
         let mounts = unsafe { slice::from_raw_parts(mount_buffer_ptr, len as usize) };

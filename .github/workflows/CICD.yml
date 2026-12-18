@@ -50,10 +50,8 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          # note: `cargo-udeps` panics when processing stdbuf/libstdbuf ("uu_stdbuf_libstdbuf"); either b/c of the 'cpp' crate or 'libstdbuf' itself
-          #   ... b/c of the panic, a more limited feature set is tested (though only excluding `stdbuf`)
-          - { os: ubuntu-latest  , features: "feat_Tier1,feat_require_unix,feat_require_unix_utmpx" }
-          - { os: macos-latest   , features: "feat_Tier1,feat_require_unix,feat_require_unix_utmpx" }
+          - { os: ubuntu-latest  , features: feat_os_unix }
+          - { os: macos-latest   , features: feat_os_unix }
           - { os: windows-latest , features: feat_os_windows }
     steps:
     - uses: actions/checkout@v7.0.1
@@ -485,7 +483,6 @@ jobs:
         # package name
         PKG_suffix=".tar.gz" ; case '${{ matrix.job.target }}' in *-pc-windows-*) PKG_suffix=".zip" ;; esac;
         # Some 3rd party utils need version at file names
-        # But we remove it from tag/latest-commit
         test ${REF_TAG} \
           && PKG_BASENAME=${PROJECT_NAME}-${REF_TAG}-${{ matrix.job.target }} \
           || PKG_BASENAME=${PROJECT_NAME}-${{ matrix.job.target }}
@@ -709,20 +706,6 @@ jobs:
       with:
         draft: true
         overwrite_files: true
-        files: |
-          ${{ steps.vars.outputs.STAGING }}/${{ steps.vars.outputs.PKG_NAME }}
-          docs.tar.zst
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    - name: Publish latest commit
-      uses: softprops/action-gh-release@v3
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.job.skip-publish != true
-      with:
-        tag_name: latest-commit
-        body: |
-          commit: ${{ github.sha }}
-        draft: false
-        prerelease: true
         files: |
           ${{ steps.vars.outputs.STAGING }}/${{ steps.vars.outputs.PKG_NAME }}
           docs.tar.zst

@@ -469,25 +469,17 @@ impl<'a> Input<'a> {
             )?
         };
 
+        // Only `skip=` treats a named pipe differently, so the type is
+        // checked on the open file, and only then, not by path beforehand.
+        #[cfg(unix)]
+        let mut src = if settings.skip > 0 && src.metadata().is_ok_and(|m| m.file_type().is_fifo())
+        {
+            Source::Fifo(src)
+        } else {
+            Source::File(src)
+        };
+        #[cfg(not(unix))]
         let mut src = Source::File(src);
-        if settings.skip > 0 {
-            src.skip(settings.skip, settings.ibs)?;
-        }
-        Ok(Self {
-            src,
-            settings,
-            previous_partial: None,
-        })
-    }
-
-    /// Instantiate this struct with the named pipe as a source.
-    #[cfg(unix)]
-    fn new_fifo(filename: &Path, settings: &'a Settings) -> UResult<Self> {
-        let mut opts = OpenOptions::new();
-        opts.read(true);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        opts.custom_flags(make_linux_iflags(&settings.iflags).unwrap_or(0));
-        let mut src = Source::Fifo(opts.open(filename)?);
         if settings.skip > 0 {
             src.skip(settings.skip, settings.ibs)?;
         }
@@ -1764,6 +1756,18 @@ fn try_get_len_of_block_device(file: &mut File) -> io::Result<Option<u64>> {
     Ok(Some(len))
 }
 
+/// Decide whether a named pipe given as `of=` must be handled as one.
+///
+/// Only `seek=`, `count=0` and `conv=sparse` treat a named pipe differently
+/// from a regular file.
+#[cfg(unix)]
+fn output_fifo_matters(settings: &Settings) -> bool {
+    !settings.oconv.excl
+        && (settings.seek > 0
+            || settings.oconv.sparse
+            || matches!(settings.count, Some(Num::Blocks(0) | Num::Bytes(0))))
+}
+
 /// Decide whether the named file is a named pipe, also known as a FIFO.
 #[cfg(unix)]
 fn is_fifo(filename: &str) -> bool {
@@ -1792,16 +1796,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     let i = match settings.infile {
-        #[cfg(unix)]
-        Some(ref infile) if is_fifo(infile) => Input::new_fifo(Path::new(&infile), &settings)?,
         Some(ref infile) => Input::new_file(Path::new(&infile), &settings)?,
         None => Input::new_stdin(&settings)?,
     };
     let o = match settings.outfile {
         #[cfg(unix)]
-        // `conv=excl` must fail on an existing FIFO, which the exclusive create
-        // in `new_file` does before anything is read from it.
-        Some(ref outfile) if is_fifo(outfile) && !settings.oconv.excl => {
+        Some(ref outfile) if output_fifo_matters(&settings) && is_fifo(outfile) => {
             Output::new_fifo(Path::new(&outfile), &settings)?
         }
         Some(ref outfile) => Output::new_file(Path::new(&outfile), &settings)?,

@@ -698,6 +698,24 @@ fn test_cp_target_directory_is_file() {
         .stderr_contains(format!("'{TEST_HOW_ARE_YOU_SOURCE}' is not a directory"));
 }
 
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+#[case::long(&["--target-directory=d1", "--target-dir", "d2"])]
+#[case::missing_first(&["-t", "missing", "-t", "d2"])]
+fn test_cp_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("a")
+        .fails_with_code(1)
+        .stderr_only("cp: multiple target directories specified\n");
+    assert!(!at.file_exists("d1/a"));
+    assert!(!at.file_exists("d2/a"));
+}
+
 #[test]
 fn test_cp_arg_update_interactive_error() {
     new_ucmd!()
@@ -2578,13 +2596,13 @@ fn test_cp_preserve_xattr() {
     let src_file = "a";
     let dst_file = "b";
 
-    // Prepare the source file
-    at.touch(src_file);
+    // Prepare the source file, with an old mtime rather than a sleep, so the
+    // copy cannot land in the same second on a slow or busy runner.
+    at.make_file(src_file)
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
     #[cfg(unix)]
     at.set_mode(src_file, 0o0500);
-
-    // Sleep so that the time stats are different
-    sleep(Duration::from_secs(1));
 
     // TODO: create a destination that does not allow copying of xattr and context
     // Copy
@@ -3161,7 +3179,7 @@ fn test_cp_archive_recursive() {
 }
 
 #[test]
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", wasi_runner))]
 fn test_cp_preserve_timestamps() {
     let (at, mut ucmd) = at_and_ucmd!();
     let previous = std::time::SystemTime::now() - Duration::from_secs(3600);
@@ -3171,11 +3189,12 @@ fn test_cp_preserve_timestamps() {
         .open(at.plus(TEST_HELLO_WORLD_SOURCE))
         .unwrap();
     file.set_times(
-        std_fs::FileTimes::new()
+        std::fs::FileTimes::new()
             .set_accessed(previous)
             .set_modified(previous),
     )
     .unwrap();
+
     ucmd.arg(TEST_HELLO_WORLD_SOURCE)
         .arg("--preserve=timestamps")
         .arg(TEST_HOW_ARE_YOU_SOURCE)
@@ -3183,17 +3202,15 @@ fn test_cp_preserve_timestamps() {
 
     assert_eq!(at.read(TEST_HOW_ARE_YOU_SOURCE), "Hello, World!\n");
 
-    let metadata = std_fs::metadata(at.subdir.join(TEST_HELLO_WORLD_SOURCE)).unwrap();
-    let creation = metadata.modified().unwrap();
-
-    let metadata2 = std_fs::metadata(at.subdir.join(TEST_HOW_ARE_YOU_SOURCE)).unwrap();
-    let creation2 = metadata2.modified().unwrap();
-
-    let scene2 = TestScenario::new("ls");
-    let result = scene2.cmd("ls").arg("-al").arg(at.subdir).run();
-
-    println!("ls dest {}", result.stdout_str());
-    assert_eq!(creation, creation2);
+    let src_mtime = std::fs::metadata(at.subdir.join(TEST_HELLO_WORLD_SOURCE))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let dst_mtime = std::fs::metadata(at.subdir.join(TEST_HOW_ARE_YOU_SOURCE))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(src_mtime, dst_mtime);
 }
 
 #[test]
@@ -3242,45 +3259,6 @@ fn test_cp_no_preserve_timestamps() {
     // Some margins with time check
     assert!(res.as_secs() > 3595);
     assert!(res.as_secs() < 3605);
-}
-
-// `filetime::FileTime::from_last_{access,modification}_time` panics on WASI
-// (the crate has no WASI-specific backend). `cp --preserve=timestamps` must
-// instead read timestamps via `Metadata::accessed`/`modified` there. See
-// `source_times` in src/uu/cp/src/cp.rs.
-#[test]
-#[cfg(wasi_runner)]
-fn test_cp_preserve_timestamps_wasi() {
-    let (at, mut ucmd) = at_and_ucmd!();
-    let previous = std::time::SystemTime::now() - Duration::from_secs(3600);
-    // set the file creation/modification an hour ago
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(at.plus(TEST_HELLO_WORLD_SOURCE))
-        .unwrap();
-    file.set_times(
-        std::fs::FileTimes::new()
-            .set_accessed(previous)
-            .set_modified(previous),
-    )
-    .unwrap();
-
-    ucmd.arg(TEST_HELLO_WORLD_SOURCE)
-        .arg("--preserve=timestamps")
-        .arg(TEST_HOW_ARE_YOU_SOURCE)
-        .succeeds();
-
-    assert_eq!(at.read(TEST_HOW_ARE_YOU_SOURCE), "Hello, World!\n");
-
-    let src_mtime = std::fs::metadata(at.subdir.join(TEST_HELLO_WORLD_SOURCE))
-        .unwrap()
-        .modified()
-        .unwrap();
-    let dst_mtime = std::fs::metadata(at.subdir.join(TEST_HOW_ARE_YOU_SOURCE))
-        .unwrap()
-        .modified()
-        .unwrap();
-    assert_eq!(src_mtime, dst_mtime);
 }
 
 // WASI has no chmod syscall at all, so `fs::set_permissions` always fails

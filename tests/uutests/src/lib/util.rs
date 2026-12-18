@@ -186,6 +186,32 @@ pub fn is_ci() -> bool {
     env::var("CI").is_ok_and(|s| s.eq_ignore_ascii_case("true"))
 }
 
+/// Test if the program is running under WSL version 1
+pub fn is_wsl_1() -> bool {
+    #[cfg(target_os = "linux")]
+    return !is_wsl_2()
+        && std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|s| {
+            let a = s.to_ascii_lowercase();
+            a.contains("microsoft") || a.contains("wsl")
+        });
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Test if the program is running under WSL version 2
+pub fn is_wsl_2() -> bool {
+    #[cfg(target_os = "linux")]
+    return std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .is_ok_and(|s| s.to_ascii_lowercase().contains("wsl2"));
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Test if the program is running under WSL
+pub fn is_wsl() -> bool {
+    is_wsl_1() || is_wsl_2()
+}
+
 /// Check if a locale is available on the system by verifying that
 /// `locale charmap` returns `"UTF-8"` when `LC_ALL` is set to the given locale.
 #[cfg(unix)]

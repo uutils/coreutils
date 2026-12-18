@@ -259,6 +259,7 @@ time = ["jiff"]
 uptime = [
   "jiff",
   "libc",
+  "rustix/system",
   "rustix/time",
   "utmp-classic",
   "utmpx",

@@ -526,6 +526,43 @@ fn test_dev_zero_closed_pipe() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn test_serial_with_limited_memory() {
+    use rlimit::Resource;
+    use std::io::Write;
+    use std::process::Stdio;
+    use uutests::util::TestScenario;
+
+    let ts = TestScenario::new(uutests::util_name!());
+    // Serial mode joins every line of a file into one output line; the input is
+    // larger than the child's memory limit, so that line must not be held whole.
+    let path = ts.fixtures.plus("many-lines");
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let chunk = b"a\n".repeat(512 * 1024);
+    for _ in 0..128 {
+        file.write_all(&chunk).unwrap();
+    }
+    file.flush().unwrap();
+    drop(file);
+    let mut cmd = ts.ucmd();
+    cmd.args(&["-s", "many-lines"]).set_stdout(Stdio::null());
+    if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
+        cmd.env(
+            "WASMTIME_WASM_MAX_MEMORY_SIZE",
+            (64 * 1024 * 1024).to_string(),
+        );
+    } else {
+        let memory_limit = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            128 * 1024 * 1024
+        } else {
+            64 * 1024 * 1024
+        };
+        cmd.limit(Resource::AS, memory_limit, memory_limit);
+    }
+    cmd.succeeds().no_stderr();
+}
+
+#[test]
 fn test_repeated_delimiter_takes_the_last() {
     // GNU lets a later -d override an earlier one rather than erroring.
     new_ucmd!()

@@ -145,6 +145,9 @@ enum InstallError {
 
     #[error("{}", translate!("install-error-will-not-overwrite-just-created", "dest" => .0.quote(), "source" => .1.quote()))]
     WillNotOverwriteJustCreated(PathBuf, PathBuf),
+
+    #[error("{}", translate!("install-error-multiple-target-directories"))]
+    MultipleTargetDirectories,
 }
 
 impl UError for InstallError {
@@ -288,6 +291,7 @@ pub fn uu_app() -> Command {
                 .short('s')
                 .long(OPT_STRIP)
                 .help(translate!("install-help-strip"))
+                .conflicts_with(OPT_DIRECTORY)
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -306,6 +310,7 @@ pub fn uu_app() -> Command {
                 .value_name("DIRECTORY")
                 .value_hint(clap::ValueHint::DirPath)
                 .value_parser(clap::value_parser!(OsString))
+                .action(ArgAction::Append)
                 .conflicts_with(OPT_DIRECTORY),
         )
         .arg(
@@ -378,6 +383,13 @@ fn resolve_id(value: &str, lookup: impl Fn(&str) -> std::io::Result<u32>) -> Opt
 /// In event of failure, returns an integer intended as a program return code.
 ///
 fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Behavior> {
+    if matches
+        .get_many::<OsString>(OPT_TARGET_DIRECTORY)
+        .is_some_and(|dirs| dirs.len() > 1)
+    {
+        return Err(InstallError::MultipleTargetDirectories.into());
+    }
+
     let main_function = if matches.get_flag(OPT_DIRECTORY) {
         MainFunction::Directory
     } else {

@@ -40,7 +40,7 @@ pub use uucore_procs::*;
 
 // * cross-platform modules
 pub use crate::mods::io;
-pub use crate::mods::{clap_localization, display, error, line_ending, locale, os, panic, posix};
+pub use crate::mods::{clap_localization, display, error, line_ending, locale, panic, posix};
 
 // * feature-gated modules
 #[cfg(feature = "backup-control")]
@@ -117,7 +117,7 @@ pub use crate::features::process;
 pub use crate::features::safe_copy;
 #[cfg(all(feature = "safe-traversal", unix, not(target_os = "redox")))]
 pub use crate::features::safe_traversal;
-#[cfg(has_signals)]
+#[cfg(all(feature = "signals", has_signals))]
 pub use crate::features::signals;
 #[cfg(all(
     feature = "utmpx",

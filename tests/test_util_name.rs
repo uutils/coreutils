@@ -10,6 +10,23 @@ use uutests::util::TestScenario;
 #[cfg(unix)]
 use std::os::unix::fs::symlink as symlink_file;
 
+fn hard_link_or_copy(src: &std::path::Path, dest: &std::path::Path) {
+    if std::fs::hard_link(src, dest).is_err() {
+        // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
+        #[cfg(unix)]
+        {
+            let res = std::process::Command::new("cp")
+                .arg(src)
+                .arg(dest)
+                .status()
+                .unwrap();
+            assert!(res.success(), "{res:?}");
+        }
+        #[cfg(not(unix))]
+        std::fs::copy(src, dest).unwrap();
+    }
+}
+
 // Use the ctor attribute to run this function before any tests
 #[ctor::ctor(unsafe)]
 fn init() {
@@ -19,6 +36,26 @@ fn init() {
         "UUTESTS_BINARY_PATH={}",
         uutests::util::try_get_tests_binary().unwrap_or("<not found>")
     );
+}
+
+#[rstest::rstest]
+#[case("true.false", 1)]
+#[case("false.true", 0)]
+#[cfg(all(
+    any(unix, windows),
+    not(wasi_runner),
+    feature = "true",
+    feature = "false"
+))]
+fn test_util_name_with_dot(#[case] name: &str, #[case] exit_code: i32) {
+    let ts = TestScenario::new(name);
+    #[cfg(unix)]
+    let name = ts.fixtures.plus(name);
+    #[cfg(windows)]
+    let name = ts.fixtures.plus(format!("{name}.exe"));
+    hard_link_or_copy(&ts.bin_path, &name);
+
+    ts.cmd(&name).run().code_is(exit_code).no_output();
 }
 
 // The multicall `coreutils` binary already has the strongest AppArmor
@@ -117,10 +154,6 @@ fn execution_phrase_double() {
     use std::process::Command;
 
     let scenario = TestScenario::new("ls");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     let output = Command::new(&scenario.bin_path)
         .arg("ls")
         .arg("--some-invalid-arg")
@@ -144,10 +177,6 @@ fn util_name_double() {
     };
 
     let scenario = TestScenario::new("sort");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     let mut child = Command::new(&scenario.bin_path)
         .arg("sort")
         .stdin(Stdio::piped())
@@ -171,10 +200,6 @@ fn util_name_single() {
     };
 
     let scenario = TestScenario::new("sort");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
 
     symlink_file(&scenario.bin_path, scenario.fixtures.plus("uu-sort")).unwrap();
     let mut child = Command::new(scenario.fixtures.plus("uu-sort"))
@@ -197,10 +222,6 @@ fn util_invalid_name_help() {
     use std::process::Command;
 
     let scenario = TestScenario::new("invalid_name");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .arg("--help")
@@ -259,10 +280,6 @@ fn util_invalid_name_invalid_command() {
 
     let scenario = TestScenario::new("invalid_name");
     symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
 
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .status()
@@ -276,10 +293,6 @@ fn util_version() {
     use std::process::{Command, Stdio};
 
     let scenario = TestScenario::new("--version");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     for arg in ["-V", "--version"] {
         let child = Command::new(&scenario.bin_path)
             .arg(arg)
@@ -303,10 +316,6 @@ fn test_musl_no_dynamic_deps() {
     use std::process::Command;
 
     let scenario = TestScenario::new("test_musl_no_dynamic_deps");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
 
     let output = Command::new("readelf")
         .arg("-d")
@@ -358,14 +367,7 @@ fn test_utility_alias_symlink_chain(
     let at = &scene.fixtures;
     at.mkdir("bin");
     if real_binary_target {
-        if std::fs::hard_link(&scene.bin_path, at.plus("bin/echo")).is_err() {
-            // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
-            scene
-                .cmd("cp")
-                .arg(&scene.bin_path)
-                .arg(at.plus("bin/echo"))
-                .succeeds();
-        }
+        hard_link_or_copy(&scene.bin_path, &at.plus("bin/echo"));
     } else {
         symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
     }
