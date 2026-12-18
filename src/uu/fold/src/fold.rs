@@ -290,11 +290,14 @@ fn fold_file_bytewise<T: Read, W: Write>(
         // or we reach EOF. Reading at most `width` bytes ahead keeps memory
         // bounded even on endless streams like /dev/zero, where the old
         // read_until(NL, ..) would buffer forever waiting for a newline.
-        while line.len() <= width {
+        // A few extra bytes let us see the end of a character straddling `width`.
+        let mut at_eof = false;
+        while line.len() < width + UTF8_MAX_LEN {
             let buf = file
                 .fill_buf()
                 .map_err_context(|| translate!("fold-error-readline"))?;
             if buf.is_empty() {
+                at_eof = true;
                 break;
             }
             let len = buf.len();
@@ -331,18 +334,63 @@ fn fold_file_bytewise<T: Read, W: Write>(
             chunk
                 .iter()
                 .rposition(|c| c.is_ascii_whitespace() && *c != CR)
-                .map_or(width, |i| i + 1)
+                .map_or_else(|| utf8_safe_end(&line, width), |i| i + 1)
         } else {
-            width
+            utf8_safe_end(&line, width)
         };
 
-        // Width/space-driven fold: `end <= width` and the check above ruled out
-        // a newline there, so the break always needs one.
+        // A character wider than `width` ends past it: a newline right after
+        // it ends the line, so no extra break is needed.
+        if line.get(end) == Some(&NL) {
+            output.write_all(&line[..=end])?;
+            line.drain(..=end);
+            continue;
+        }
+        // Same at EOF: the last line keeps its missing newline.
+        if at_eof && end == line.len() {
+            output.write_all(&line)?;
+            break;
+        }
+
+        // Width/space-driven fold: the checks above ruled out a newline at
+        // `end`, so the break always needs one.
         output.write_all(&line[..end])?;
         output.write_all(&[NL])?;
         line.drain(..end);
     }
     Ok(())
+}
+
+const UTF8_MAX_LEN: usize = 4;
+
+/// Return where to cut `line` for at most `width` bytes without splitting a
+/// valid UTF-8 character. A character longer than `width` is kept whole.
+fn utf8_safe_end(line: &[u8], width: usize) -> usize {
+    let is_continuation = |b: u8| b & 0xC0 == 0x80;
+    if line.get(width).is_none_or(|b| !is_continuation(*b)) {
+        return width;
+    }
+    for start in (width.saturating_sub(UTF8_MAX_LEN - 1)..width).rev() {
+        if is_continuation(line[start]) {
+            continue;
+        }
+        let tail = &line[start..line.len().min(start + UTF8_MAX_LEN)];
+        let valid = match std::str::from_utf8(tail) {
+            Ok(s) => s,
+            Err(e) => std::str::from_utf8(&tail[..e.valid_up_to()]).unwrap_or(""),
+        };
+        return match valid.chars().next() {
+            Some(c) if start + c.len_utf8() > width => {
+                if start == 0 {
+                    c.len_utf8()
+                } else {
+                    start
+                }
+            }
+            _ => width,
+        };
+    }
+    width
 }
 
 fn next_tab_stop(col_count: usize) -> usize {
