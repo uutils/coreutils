@@ -385,6 +385,36 @@ fn test_blanks_ext2() {
 }
 
 #[test]
+fn test_tab_specifier_apart_from_its_number() {
+    let test_cases = [
+        // A specifier without a number sets no tab size
+        ("+", "        ", "\t"),
+        ("/", "        ", "\t"),
+        ("+0", "        ", "\t"),
+        ("4,+", "        ", "\t\t"),
+        ("4,/", "        ", "\t\t"),
+        // A specifier applies to the next number, even in a later item
+        ("+,4", "        ", "\t\t"),
+        ("+0,4", "        ", "\t\t"),
+        ("+/4", "        ", "\t\t"),
+        // Tab stops at 2, 6, 10
+        ("2,+,4", "          ", "\t\t\t"),
+        ("2 + 4", "          ", "\t\t\t"),
+        ("2,+0,4", "          ", "\t\t\t"),
+        // Tab stops at 2, 4, 8
+        ("2,+,/4", "        ", "\t\t\t"),
+    ];
+
+    for (tabs, input, expected) in test_cases {
+        new_ucmd!()
+            .args(&["-t", tabs])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
 fn test_extended_tabstop_syntax() {
     let test_cases = [
         // Standalone /N: tabs at multiples of N
