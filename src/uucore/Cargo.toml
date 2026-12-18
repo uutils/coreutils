@@ -203,7 +203,7 @@ i18n-datetime = [
   "jiff",
   "libc",
 ]
-mode = ["libc", "quoting-style", "rustix/process"]
+mode = ["libc", "quoting-style", "rustix/fs", "rustix/process"]
 numeric-str-cmp = ["i18n-decimal"]
 perms = ["entries", "safe-traversal", "walkdir"]
 buf-copy = ["pipes"]
