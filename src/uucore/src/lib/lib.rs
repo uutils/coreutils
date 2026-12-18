@@ -92,7 +92,7 @@ pub use crate::features::systemd_logind;
 pub use crate::features::time;
 #[cfg(feature = "update-control")]
 pub use crate::features::update_control;
-#[cfg(feature = "uptime")]
+#[cfg(all(feature = "uptime", any(all(unix, not(target_os = "redox")), windows)))]
 pub use crate::features::uptime;
 #[cfg(feature = "version-cmp")]
 pub use crate::features::version_cmp;
