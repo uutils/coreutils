@@ -2706,6 +2706,14 @@ fn test_repeated_options() {
         ])
         .succeeds();
 
+    // --argv0 and --env0-from also keep only the last value.
+    new_ucmd!()
+        .args(&[
+            "--argv0", "first", "--argv0", "renamed", "sh", "-c", "echo $0",
+        ])
+        .succeeds()
+        .stdout_is("renamed\n");
+
     // Append-style options still accumulate.
     new_ucmd!()
         .env("FOO", "1")
