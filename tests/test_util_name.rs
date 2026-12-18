@@ -10,6 +10,7 @@ use uutests::util::TestScenario;
 #[cfg(unix)]
 use std::os::unix::fs::symlink as symlink_file;
 
+#[allow(dead_code)]
 fn hard_link_or_copy(src: &std::path::Path, dest: &std::path::Path) {
     if std::fs::hard_link(src, dest).is_err() {
         // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
