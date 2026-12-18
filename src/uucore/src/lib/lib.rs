@@ -92,7 +92,19 @@ pub use crate::features::systemd_logind;
 pub use crate::features::time;
 #[cfg(feature = "update-control")]
 pub use crate::features::update_control;
-#[cfg(feature = "uptime")]
+#[cfg(all(
+    feature = "uptime",
+    any(
+        windows,
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "cygwin",
+        target_os = "freebsd",
+        target_os = "linux",
+        target_os = "netbsd",
+        target_os = "openbsd",
+    )
+))]
 pub use crate::features::uptime;
 #[cfg(feature = "version-cmp")]
 pub use crate::features::version_cmp;
