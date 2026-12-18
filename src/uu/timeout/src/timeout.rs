@@ -53,37 +53,29 @@ struct Config {
 impl Config {
     fn from(options: &clap::ArgMatches) -> UResult<Self> {
         // GNU accepts -s and -k more than once: every value is validated
-        // in the order given, and the last one wins.
+        // and the last one wins.
         let mut signal = signal_by_name_or_value("TERM").unwrap();
+        for value in options
+            .get_many::<String>(options::SIGNAL)
+            .unwrap_or_default()
+        {
+            signal = signal_by_name_or_value(value).ok_or_else(|| {
+                UUsageError::new(
+                    ExitStatus::TimeoutFailed.into(),
+                    translate!("timeout-error-invalid-signal", "signal" => value.quote()),
+                )
+            })?;
+        }
+
         let mut kill_after = None;
-        let mut occurrences: Vec<(usize, bool, &String)> = Vec::new();
-        if let (Some(values), Some(indices)) = (
-            options.get_many::<String>(options::SIGNAL),
-            options.indices_of(options::SIGNAL),
-        ) {
-            occurrences.extend(indices.zip(values).map(|(i, v)| (i, true, v)));
-        }
-        if let (Some(values), Some(indices)) = (
-            options.get_many::<String>(options::KILL_AFTER),
-            options.indices_of(options::KILL_AFTER),
-        ) {
-            occurrences.extend(indices.zip(values).map(|(i, v)| (i, false, v)));
-        }
-        occurrences.sort_by_key(|(index, _, _)| *index);
-        for (_, is_signal, value) in occurrences {
-            if is_signal {
-                signal = signal_by_name_or_value(value).ok_or_else(|| {
-                    UUsageError::new(
-                        ExitStatus::TimeoutFailed.into(),
-                        translate!("timeout-error-invalid-signal", "signal" => value.quote()),
-                    )
-                })?;
-            } else {
-                kill_after = Some(
-                    parse_time::from_str(value, true)
-                        .map_err(|err| UUsageError::new(ExitStatus::TimeoutFailed.into(), err))?,
-                );
-            }
+        for value in options
+            .get_many::<String>(options::KILL_AFTER)
+            .unwrap_or_default()
+        {
+            kill_after = Some(
+                parse_time::from_str(value, true)
+                    .map_err(|err| UUsageError::new(ExitStatus::TimeoutFailed.into(), err))?,
+            );
         }
 
         let duration =

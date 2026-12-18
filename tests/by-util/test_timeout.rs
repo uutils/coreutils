@@ -640,10 +640,12 @@ fn test_repeated_options() {
     // Every -s/-k value is validated, even one overridden later.
     ts.ucmd()
         .args(&["-k", "bogus", "-k", "1", "1", &bin, "true"])
-        .fails_with_code(125);
+        .fails_with_code(125)
+        .stderr_contains("invalid time interval 'bogus'");
     ts.ucmd()
         .args(&["-s", "BOGUS", "-s", "TERM", "1", &bin, "true"])
-        .fails_with_code(125);
+        .fails_with_code(125)
+        .stderr_contains("'BOGUS': invalid signal");
 
     // The last -s wins.
     #[cfg(unix)]
