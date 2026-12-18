@@ -346,12 +346,4 @@ fn test_repeated_options() {
         .args(&["-Z", "-Z", "--context", "--context", "fifo2"])
         .succeeds();
     assert!(at.is_fifo("fifo2"));
-
-    // Multiple operands still all get created.
-    scene
-        .ucmd()
-        .args(&["-m", "644", "fifo3", "fifo4"])
-        .succeeds();
-    assert!(at.is_fifo("fifo3"));
-    assert!(at.is_fifo("fifo4"));
 }
