@@ -2691,28 +2691,19 @@ fn test_repeated_options() {
         .succeeds()
         .stdout_is("A=1\0");
 
-    new_ucmd!()
-        .args(&["--list-signal-handling", "--list-signal-handling", "true"])
-        .succeeds();
-
     // For options taking a value, the last occurrence wins, and an
     // earlier value is not used at all.
     let dir = tempdir().unwrap();
-    new_ucmd!()
+    let ts = TestScenario::new(util_name!());
+    ts.ucmd()
         .args(&[
             "--chdir=/nonexistent",
             &format!("--chdir={}", dir.path().display()),
-            "true",
         ])
-        .succeeds();
-
-    // --argv0 and --env0-from also keep only the last value.
-    new_ucmd!()
-        .args(&[
-            "--argv0", "first", "--argv0", "renamed", "sh", "-c", "echo $0",
-        ])
+        .arg(&ts.bin_path)
+        .args(&["env", "-i", "A=1"])
         .succeeds()
-        .stdout_is("renamed\n");
+        .stdout_is("A=1\n");
 
     // Append-style options still accumulate.
     new_ucmd!()
@@ -2721,4 +2712,21 @@ fn test_repeated_options() {
         .args(&["-u", "FOO", "-u", "BAR", "-i", "A=1"])
         .succeeds()
         .stdout_is("A=1\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_repeated_options_unix() {
+    new_ucmd!()
+        .env("PATH", path())
+        .args(&["--list-signal-handling", "--list-signal-handling", "true"])
+        .succeeds();
+
+    // --argv0 also keeps only the last value.
+    new_ucmd!()
+        .args(&[
+            "--argv0", "first", "--argv0", "renamed", "sh", "-c", "echo $0",
+        ])
+        .succeeds()
+        .stdout_is("renamed\n");
 }
