@@ -968,8 +968,8 @@ fn month_sort_input_expected(months: &[String]) -> (String, String) {
 #[cfg(unix)]
 #[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_french_locale() {
-    let locale = "fr_FR.UTF-8";
-    uutests::skip_if_locale_unavailable!(FR_LOCALE);
+    let locale = FR_LOCALE;
+    uutests::skip_if_locale_unavailable!(locale);
     // spell-checker:disable
     // On BSD-like, abbreviated month names vary across OS versions (different CLDR data),
     // so we query the system dynamically. On other platforms, glibc values are stable.
@@ -1011,7 +1011,7 @@ fn test_month_sort_french_locale() {
 #[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_hungarian_locale() {
     let locale = "hu_HU.UTF-8";
-    uutests::skip_if_locale_unavailable!("hu_HU.UTF-8");
+    uutests::skip_if_locale_unavailable!(locale);
     // spell-checker:disable
     #[cfg(any(
         target_vendor = "apple",
@@ -1052,8 +1052,8 @@ fn test_month_sort_hungarian_locale() {
 #[cfg(unix)]
 #[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_french_embedded_blanks() {
-    let locale = "fr_FR.UTF-8";
-    uutests::skip_if_locale_unavailable!(FR_LOCALE);
+    let locale = FR_LOCALE;
+    uutests::skip_if_locale_unavailable!(locale);
     // spell-checker:disable
     // Pick three locale months (indices 2=March, 3=April, 5=June) and verify
     // that inserting blanks into April's name causes a non-match.
@@ -1116,7 +1116,7 @@ fn test_month_sort_french_embedded_blanks() {
 #[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_japanese_locale() {
     let locale = "ja_JP.UTF-8";
-    uutests::skip_if_locale_unavailable!("ja_JP.UTF-8");
+    uutests::skip_if_locale_unavailable!(locale);
     // On BSD-like, abbreviated month names may differ, so query dynamically.
     #[cfg(any(
         target_vendor = "apple",
