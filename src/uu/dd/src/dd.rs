@@ -13,6 +13,8 @@ mod diagnostics;
 mod numbers;
 mod parseargs;
 mod progress;
+#[cfg(windows)]
+mod windows_disk;
 
 use crate::bufferedoutput::BufferedOutput;
 use blocks::Converter;
@@ -218,6 +220,10 @@ enum Source {
     /// Input from a file.
     File(File),
 
+    /// Input from a Windows disk or volume.
+    #[cfg(windows)]
+    Disk(windows_disk::Disk),
+
     /// Input from stdin, opened from its file descriptor.
     #[cfg(unix)]
     StdinFile(File),
@@ -305,6 +311,8 @@ impl Source {
                 }
             }
             Self::File(f) => f.seek(SeekFrom::Current(n.try_into().unwrap())),
+            #[cfg(windows)]
+            Self::Disk(d) => d.seek(SeekFrom::Current(n.try_into().unwrap())),
             #[cfg(unix)]
             Self::Fifo(f) => uucore::io::read_and_discard(f, n, ibs),
         }
@@ -345,6 +353,8 @@ impl Read for Source {
             #[cfg(not(unix))]
             Self::Stdin(stdin) => stdin.read(buf),
             Self::File(f) => f.read(buf),
+            #[cfg(windows)]
+            Self::Disk(d) => d.read(buf),
             #[cfg(unix)]
             Self::StdinFile(f) => f.read(buf),
             #[cfg(unix)]
@@ -420,6 +430,13 @@ impl<'a> Input<'a> {
             )?
         };
 
+        #[cfg(windows)]
+        let mut src = if is_windows_device_path(filename) {
+            windows_disk::Disk::new(src).map_or_else(Source::File, Source::Disk)
+        } else {
+            Source::File(src)
+        };
+        #[cfg(not(windows))]
         let mut src = Source::File(src);
         if settings.skip > 0 {
             src.skip(settings.skip, settings.ibs)?;
@@ -605,6 +622,10 @@ enum Dest {
     /// write a sparse file when all-zero blocks are encountered.
     File(File, Density),
 
+    /// Output to a Windows disk or volume.
+    #[cfg(windows)]
+    Disk(windows_disk::Disk, Density),
+
     /// Output to a named pipe, also known as a FIFO.
     #[cfg(unix)]
     Fifo(File),
@@ -622,6 +643,8 @@ impl Dest {
                 f.flush()?;
                 f.sync_all()
             }
+            #[cfg(windows)]
+            Self::Disk(d, _) => d.sync_all(),
             #[cfg(unix)]
             Self::Fifo(f) => {
                 f.flush()?;
@@ -639,6 +662,9 @@ impl Dest {
                 f.flush()?;
                 f.sync_data()
             }
+            // Windows has no separate data-only flush.
+            #[cfg(windows)]
+            Self::Disk(d, _) => d.sync_all(),
             #[cfg(unix)]
             Self::Fifo(f) => {
                 f.flush()?;
@@ -671,6 +697,8 @@ impl Dest {
                 }
                 f.seek(SeekFrom::Current(n.try_into().unwrap()))
             }
+            #[cfg(windows)]
+            Self::Disk(d, _) => d.seek(SeekFrom::Current(n.try_into().unwrap())),
             #[cfg(unix)]
             Self::Fifo(f) => {
                 // Seeking in a named pipe means *reading* from the pipe.
@@ -803,6 +831,15 @@ impl Write for Dest {
                     Err(e) => Err(e),
                 }
             }
+            #[cfg(windows)]
+            Self::Disk(d, Density::Sparse) if is_sparse(buf) => {
+                d.seek(SeekFrom::Current(buf.len().try_into().unwrap()))?;
+                Ok(buf.len())
+            }
+            // As GNU does after a short write, write the rest: at the end of
+            // the disk that fails, so a truncated copy is not a success.
+            #[cfg(windows)]
+            Self::Disk(d, _) => d.write_all(buf).map(|()| buf.len()),
             Self::Stdout(stdout) => stdout.write(buf),
             #[cfg(unix)]
             Self::Fifo(f) => f.write(buf),
@@ -815,6 +852,8 @@ impl Write for Dest {
         match self {
             Self::Stdout(stdout) => stdout.flush(),
             Self::File(f, _) => f.flush(),
+            #[cfg(windows)]
+            Self::Disk(d, _) => d.flush(),
             #[cfg(unix)]
             Self::Fifo(f) => f.flush(),
             #[cfg(unix)]
@@ -850,11 +889,23 @@ impl<'a> Output<'a> {
     /// Instantiate this struct with the named file as a destination.
     fn new_file(filename: &Path, settings: &'a Settings) -> UResult<Self> {
         fn open_dst(path: &Path, cflags: &OConvFlags, oflags: &OFlags) -> Result<File, io::Error> {
+            // Windows rejects `OPEN_ALWAYS` for devices such as disks, which
+            // always exist anyway.
+            #[cfg(windows)]
+            let create = !cflags.nocreat && !is_windows_device_path(path);
+            #[cfg(not(windows))]
+            let create = !cflags.nocreat;
+
             let mut opts = OpenOptions::new();
             opts.write(true)
-                .create(!cflags.nocreat)
+                .create(create)
                 .create_new(cflags.excl)
                 .append(oflags.append);
+
+            // A disk is written in whole sectors, so writing part of one
+            // means reading it first.
+            #[cfg(windows)]
+            opts.read(is_windows_device_path(path));
 
             #[cfg(any(target_os = "linux", target_os = "android"))]
             if let Some(libc_flags) = make_linux_oflags(oflags) {
@@ -884,16 +935,27 @@ impl<'a> Output<'a> {
             set_exit_code(1);
         }
 
+        #[cfg(windows)]
+        if is_windows_device_path(filename) {
+            return match windows_disk::Disk::new(dst) {
+                Ok(disk) => Self::prepare_dest(|density| Dest::Disk(disk, density), settings),
+                Err(dst) => Self::prepare_file(dst, settings),
+            };
+        }
         Self::prepare_file(dst, settings)
     }
 
     fn prepare_file(dst: File, settings: &'a Settings) -> UResult<Self> {
+        Self::prepare_dest(|density| Dest::File(dst, density), settings)
+    }
+
+    fn prepare_dest(dst: impl FnOnce(Density) -> Dest, settings: &'a Settings) -> UResult<Self> {
         let density = if settings.oconv.sparse {
             Density::Sparse
         } else {
             Density::Dense
         };
-        let mut dst = Dest::File(dst, density);
+        let mut dst = dst(density);
         if settings.seek > 0 {
             dst.seek(settings.seek, settings.obs)
                 .map_err_context(|| translate!("dd-error-failed-to-seek"))?;
@@ -1598,6 +1660,22 @@ fn try_get_len_of_block_device(file: &mut File) -> io::Result<Option<u64>> {
     Ok(Some(len))
 }
 
+/// Decide whether `path` names a Windows device, such as `\\.\PhysicalDrive1`,
+/// `\\.\E:` or `\\?\Volume{...}`, rather than a file.
+#[cfg(windows)]
+fn is_windows_device_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    // Anything after the prefix, even a trailing separator, makes it a path on
+    // that device. `components()` reports an implicit root after these
+    // prefixes, so compare lengths instead.
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(p))
+            if matches!(p.kind(), Prefix::DeviceNS(_) | Prefix::Verbatim(_) | Prefix::VerbatimDisk(_))
+                && p.as_os_str().len() == path.as_os_str().len()
+    )
+}
+
 /// Decide whether the named file is a named pipe, also known as a FIFO.
 #[cfg(unix)]
 fn is_fifo(filename: &str) -> bool {
@@ -1631,6 +1709,22 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         Some(ref infile) => Input::new_file(Path::new(&infile), &settings)?,
         None => Input::new_stdin(&settings)?,
     };
+    // Windows refuses writes to a mounted volume's sectors, so the volumes on
+    // an output disk stay locked and dismounted until the copy ends.
+    #[cfg(windows)]
+    let _volume_locks = match settings.outfile {
+        Some(ref outfile) if is_windows_device_path(Path::new(outfile)) => {
+            match windows_disk::lock_volumes(Path::new(outfile)) {
+                Ok(locks) => locks,
+                Err(e) => {
+                    return Err(e.error).map_err_context(|| {
+                        translate!("dd-error-failed-to-lock-volume", "volume" => e.volume.quote())
+                    });
+                }
+            }
+        }
+        _ => Vec::new(),
+    };
     let o = match settings.outfile {
         #[cfg(unix)]
         // `conv=excl` must fail on an existing FIFO, which the exclusive create
@@ -1663,6 +1757,33 @@ mod tests {
     use crate::{Output, Parser, calc_bsize};
 
     use std::path::Path;
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_device_paths() {
+        use crate::is_windows_device_path;
+
+        for device in [
+            r"\\.\PhysicalDrive1",
+            r"\\.\E:",
+            r"\\?\E:",
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}",
+            "//./PhysicalDrive1",
+        ] {
+            assert!(is_windows_device_path(Path::new(device)), "{device}");
+        }
+        for file in [
+            "image.img",
+            r"C:\image.img",
+            r"\\.\C:\image.img",
+            r"\\?\C:\image.img",
+            r"\\?\C:\",
+            r"\\.\pipe\name",
+            r"\\server\share\image.img",
+        ] {
+            assert!(!is_windows_device_path(Path::new(file)), "{file}");
+        }
+    }
 
     #[test]
     #[cfg(unix)]
