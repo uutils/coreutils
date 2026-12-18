@@ -25,7 +25,6 @@ use fluent_syntax::{
 };
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use regex::Regex;
-use textwrap::{fill, indent, termwidth};
 use zip::ZipArchive;
 
 use coreutils::validation;
@@ -107,8 +106,8 @@ fn usage<T: Args>(utils: &UtilityMap<T>) {
     println!("Available utilities:");
     let all_utilities = validation::get_all_utilities(utils);
     let display_list = all_utilities.join(", ");
-    let width = std::cmp::min(termwidth(), 100) - 4 * 2;
-    println!("{}", indent(&fill(&display_list, width), "    "));
+    let list = coreutils::common::format_utility_list(&display_list, textwrap::termwidth());
+    println!("{list}");
 }
 
 /// Generates the coreutils app for the utility map
