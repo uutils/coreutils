@@ -54,54 +54,53 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
     let mut increment_size: Option<usize> = None;
     let mut extend_size: Option<usize> = None;
 
+    // The last `+` or `/` seen; it applies to the next number, which may be
+    // in a later item.
+    let mut specifier = None;
+    // The specifier of the `+N` or `/N` given; no other number may follow it.
+    let mut used = None;
+
     for word in words {
-        if word.is_empty() {
+        let digits = word.trim_start_matches(['+', '/']);
+        let prefix = &word[..word.len() - digits.len()];
+        if let Some(c) = prefix.chars().last() {
+            specifier = Some(c);
+        }
+        if digits.is_empty() {
             continue;
         }
+        if used.is_some() {
+            // Only a zero under the other specifier may follow.
+            if specifier != used && parse_tab_num(digits, true)? == 0 {
+                continue;
+            }
+            let invalid = prefix.chars().last().map_or(word.to_string(), String::from);
+            return Err(ParseError::InvalidCharacter(invalid));
+        }
+        let Some(c) = specifier else {
+            nums.push(parse_tab_num(digits, false)?);
+            continue;
+        };
 
-        // Handle extended syntax: +N (increment) and /N (repeat)
-        if let Some(word) = word.strip_prefix('+') {
-            // +N means N positions after the last tab stop (only allowed at end)
-            if increment_size.is_some() || extend_size.is_some() {
-                return Err(ParseError::InvalidCharacter("+".to_string()));
+        let value = parse_tab_num(digits, true)?;
+        if nums.is_empty() {
+            // Standalone +N or /N: tab stops at multiples of N. A zero sets
+            // no tab size yet.
+            if value > 0 {
+                nums.push(value);
+                used = specifier;
             }
-            let value = parse_tab_num(word, true)?;
-            if nums.is_empty() {
-                // Standalone +N: treat as tab stops at multiples of N
-                if value == 0 {
-                    return Err(ParseError::TabSizeCannotBeZero);
-                }
-                return Ok(TabConfig {
-                    tabstops: vec![value],
-                    increment_size: None,
-                    extend_size: None,
-                });
-            }
-            increment_size = Some(value);
-        } else if let Some(word) = word.strip_prefix('/') {
-            // /N means repeat every N positions after the last tab stop
-            if increment_size.is_some() || extend_size.is_some() {
-                return Err(ParseError::InvalidCharacter("/".to_string()));
-            }
-            let value = parse_tab_num(word, true)?;
-            if nums.is_empty() {
-                // Standalone /N: treat as tab stops at multiples of N
-                if value == 0 {
-                    return Err(ParseError::TabSizeCannotBeZero);
-                }
-                return Ok(TabConfig {
-                    tabstops: vec![value],
-                    increment_size: None,
-                    extend_size: None,
-                });
-            }
-            extend_size = Some(value);
+            continue;
+        }
+        // +N: N positions after the last tab stop, repeated.
+        // /N: multiples of N after the last tab stop.
+        (increment_size, extend_size) = if c == '+' {
+            (Some(value), None)
         } else {
-            // Regular number
-            if increment_size.is_some() || extend_size.is_some() {
-                return Err(ParseError::InvalidCharacter(word.to_string()));
-            }
-            nums.push(parse_tab_num(word, false)?);
+            (None, Some(value))
+        };
+        if value > 0 {
+            used = specifier;
         }
     }
 
@@ -828,15 +827,28 @@ mod tests {
         assert_eq!(config.increment_size, None);
         assert_eq!(config.extend_size, None);
 
-        // +0 and /0 are not allowed as standalone
-        assert!(matches!(
-            parse_tabstops("+0"),
-            Err(ParseError::TabSizeCannotBeZero)
-        ));
-        assert!(matches!(
-            parse_tabstops("/0"),
-            Err(ParseError::TabSizeCannotBeZero)
-        ));
+        // A standalone +0 or /0, or a specifier without a number, sets no
+        // tab size
+        for list in ["+0", "/0", "+", "/", "++", "+/"] {
+            let config = parse_tabstops(list).unwrap();
+            assert_eq!(config.tabstops, vec![8], "{list}");
+        }
+
+        // A specifier applies to the next number, even in a later item
+        for list in ["+,4", "/ 4", "+0,4", "+/4", "//4"] {
+            let config = parse_tabstops(list).unwrap();
+            assert_eq!(config.tabstops, vec![4], "{list}");
+        }
+        for list in ["2,+,4", "2,+0,4", "2,/,+4"] {
+            let config = parse_tabstops(list).unwrap();
+            assert_eq!(config.tabstops, vec![2, 6], "{list}");
+            assert_eq!(config.increment_size, Some(4), "{list}");
+        }
+        let config = parse_tabstops("2,+,/4").unwrap();
+        assert_eq!(config.tabstops, vec![2]);
+        assert_eq!(config.extend_size, Some(4));
+        let config = parse_tabstops("4,+").unwrap();
+        assert_eq!(config.tabstops, vec![4]);
 
         // Valid +N with previous tab stop
         let config = parse_tabstops("3,+6").unwrap();
