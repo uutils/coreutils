@@ -6,7 +6,6 @@
 use clap::Command;
 use coreutils::validation::{self, exit};
 use itertools::Itertools as _;
-use std::cmp;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -40,8 +39,7 @@ fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
 fn usage<T>(utils: &UtilityMap<T>, name: &[u8]) {
     let name = String::from_utf8_lossy(name);
     let display_list = utils.keys().copied().join(", ");
-    let width = cmp::min(textwrap::termwidth(), 100) - 8; // (opinion/heuristic) max 100 chars wide with 4 character side indentions
-    let indent_list = textwrap::indent(&textwrap::fill(&display_list, width), "    ");
+    let indent_list = coreutils::common::format_utility_list(&display_list, textwrap::termwidth());
     let s = format!(
         "{name} {VERSION} (multi-call binary)
 
