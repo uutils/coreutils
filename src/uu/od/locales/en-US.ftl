@@ -48,6 +48,7 @@ od-error-radix-invalid = invalid output address radix '{$radix}'; it must be one
 od-error-no-type-with-strings = no type may be specified when dumping strings
 od-error-radix-empty = Radix cannot be empty, and must be one of [o, d, x, n]
 od-error-invalid-width = invalid width {$width}; using {$min} instead
+od-error-width-too-large = {$width} is too large
 od-error-missing-format-spec = missing format specification after '--format' / '-t'
 od-error-invalid-char = invalid character '{$char}' in type string {$spec}
 od-error-invalid-type-string = invalid type string {$spec}
