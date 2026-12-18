@@ -466,6 +466,7 @@ pub fn uu_app() -> Command {
                 .short('p')
                 .long("prefix")
                 .help(translate!("fmt-prefix-help"))
+                .allow_hyphen_values(true)
                 .value_name("PREFIX"),
         )
         .arg(

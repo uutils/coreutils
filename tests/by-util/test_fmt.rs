@@ -752,6 +752,22 @@ fn test_fmt_prefix_copies_unprefixed_last_line_without_adding_newline() {
 }
 
 #[test]
+fn test_fmt_prefix_starting_with_hyphen() {
+    for (prefix, input, expected) in [
+        ("--", "-- a\n-- b\n", "-- a b\n"),
+        ("-x", "-x a\n-x b\n", "-x a b\n"),
+        ("---", "--- a\n--- b\n", "--- a b\n"),
+        ("-x", "-- a\n-- b\n", "-- a\n-- b\n"),
+    ] {
+        new_ucmd!()
+            .args(&["-p", prefix])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
 fn test_fmt_prefix_unprefixed_last_line_runs_into_next_file() {
     use uutests::at_and_ucmd;
 
