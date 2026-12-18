@@ -36,11 +36,7 @@ const DEFAULT_LOCALE: Locale = locale!("und");
 ///
 /// Or fallback on Posix locale, with ASCII encoding.
 pub fn get_locale_from_env(locale_name: &str) -> (Locale, UEncoding) {
-    let locale_var = ["LC_ALL", locale_name, "LANG"]
-        .iter()
-        .find_map(|&key| std::env::var(key).ok().filter(|l| !l.is_empty()));
-
-    if let Some(locale_var_str) = locale_var {
+    if let Some(locale_var_str) = crate::locale::get_locale_env_var(locale_name) {
         let mut split = locale_var_str.split(&['.', '@']);
 
         if let Some(simple) = split.next() {
