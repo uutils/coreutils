@@ -892,43 +892,50 @@ fn test_kill_with_rtmin_offset() {
 
 #[test]
 fn test_kill_repeated_options() {
-    // Unlike -s, -l/-t may not be repeated or combined, as in GNU.
-    new_ucmd!().args(&["-l", "-l"]).fails();
-    new_ucmd!().args(&["-ll"]).fails();
-    new_ucmd!().args(&["-l", "-t"]).fails();
+    // Repeated or mixed -l/-t (including the -L alias for -t) are
+    // rejected with the GNU message and exit code 1.
+    for args in [
+        vec!["-l", "-l"],
+        vec!["-ll"],
+        vec!["-l", "-t"],
+        vec!["-t", "-t"],
+        vec!["-t", "-L"],
+        vec!["-L", "-L"],
+        vec!["-l", "-L"],
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .fails_with_code(1)
+            .stderr_contains("multiple -l or -t options specified");
+    }
+
+    // -l/-t combined with -s are still rejected.
     new_ucmd!().args(&["-l", "-s", "1"]).fails();
     new_ucmd!().args(&["-t", "-s", "1"]).fails();
 
-    // For -s the last specification wins and earlier ones are not
-    // validated: signal 0 only checks that the target exists, so the
-    // target must survive `-s KILL -s 0` and `-s IAMNOTASIGNAL -s 0`,
-    // and also `-9 -s 0` (the obsolete form comes first, so -s is later).
+    // A signal may only be specified once, whether through the
+    // obsolete form (-9), -s or -n. The repeated specification is
+    // named in the GNU message, and nothing is sent.
     let mut target = Target::new();
     let pid = format!("{}", target.pid());
     for args in [
         vec!["-s", "KILL", "-s", "0"],
-        vec!["-s", "IAMNOTASIGNAL", "--signal=0"],
         vec!["-n", "9", "-s", "0"],
         vec!["-9", "-s", "0"],
+        vec!["--signal=KILL", "--signal=0"],
     ] {
-        new_ucmd!().args(&args).arg(&pid).succeeds();
+        new_ucmd!()
+            .args(&args)
+            .arg(&pid)
+            .fails_with_code(1)
+            .stderr_contains("'0': multiple signals specified");
         assert!(
             target.child.try_wait().unwrap().is_none(),
             "target died after {args:?}"
         );
     }
 
-    // A bad signal given last is still rejected.
-    new_ucmd!()
-        .args(&["-s", "0", "-s", "IAMNOTASIGNAL"])
-        .arg(&pid)
-        .fails()
-        .stderr_contains("'IAMNOTASIGNAL': invalid signal");
-
-    // And the last valid specification is the one sent.
-    new_ucmd!()
-        .args(&["-s", "0", "-s", "KILL"])
-        .arg(&pid)
-        .succeeds();
+    // A single specification still works.
+    new_ucmd!().args(&["-s", "KILL"]).arg(&pid).succeeds();
     target.assert_signaled(9);
 }
