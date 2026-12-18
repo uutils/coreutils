@@ -11,7 +11,7 @@ use std::io;
 #[cfg(unix)]
 use std::io::{Seek, SeekFrom};
 
-use uucore::{display::Quotable, error::strip_errno, show_error, translate};
+use uucore::{error::strip_errno, quoting_style::locale_aware_shell_escape, show_error, translate};
 
 /// Buffer size used when skipping bytes by reading and discarding them.
 const SKIP_BUFFER_SIZE: usize = 16 * 1024;
@@ -124,7 +124,7 @@ impl MultifileReader<'_> {
                                 io::ErrorKind::NotFound => "No such file or directory",
                                 _ => &strip_errno(&e),
                             };
-                            show_error!("{}: {error_msg}", fname.maybe_quote().external(true),);
+                            show_error!("{}: {error_msg}", locale_aware_shell_escape(fname));
                             self.any_err = true;
                         }
                     }
@@ -238,10 +238,9 @@ impl io::Read for MultifileReader<'_> {
                             Err(e) => {
                                 show_error!(
                                     "{}: {}",
-                                    self.file_name
-                                        .unwrap_or(OsStr::new("I/O"))
-                                        .maybe_quote()
-                                        .external(true),
+                                    locale_aware_shell_escape(
+                                        self.file_name.unwrap_or(OsStr::new("I/O"))
+                                    ),
                                     strip_errno(&e)
                                 );
                                 self.any_err = true;
