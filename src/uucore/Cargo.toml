@@ -116,8 +116,8 @@ rustix = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 nix = { workspace = true, optional = true }
-# utmpx is unix-only, so its dependencies must not be pulled into other targets
-# (the uptime feature enables utmpx and now builds on windows too).
+
+[target.'cfg(all(unix, not(target_os = "redox")))'.dependencies]
 time = { workspace = true, optional = true, features = [
   "formatting",
   "local-offset",
@@ -184,7 +184,6 @@ lines = []
 format = [
   "bigdecimal",
   "extendedbigdecimal",
-  "itertools",
   "parser-num",
   "num-traits",
   "quoting-style",
@@ -248,10 +247,6 @@ sum = [
   "zeroed-alloc",
 ]
 systemd_logind = ["utmpx", "libc"]
-# Use OpenSSL (libcrypto) for md5/sha1/sha2-family digests instead of the
-# pure-Rust crates. This dramatically speeds up checksum utilities on CPUs
-# without SHA-NI by using OpenSSL's optimized assembly implementations.
-openssl = ["dep:openssl"]
 update-control = ["parser"]
 utf8 = []
 utmpx = ["time", "time/macros", "libc", "dns-lookup"]
@@ -269,7 +264,7 @@ uptime = [
   "windows-sys/Win32_System_RemoteDesktop",
   "windows-sys/Win32_System_SystemInformation",
 ]
-benchmark = ["itertools", "tempfile"]
+benchmark = ["tempfile"]
 
 [lints]
 workspace = true
