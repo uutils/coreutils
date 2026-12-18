@@ -2610,8 +2610,27 @@ fn test_io_error() {
     new_ucmd!()
         .arg("/proc/self/mem")
         .fails_with_code(1)
-        //todo: add file path with proper distinction of input/output
-        .stderr_contains("Input/output error\n");
+        .stderr_is("split: /proc/self/mem: Input/output error\n");
+}
+
+#[test]
+#[cfg(all(unix, not(wasi_runner)))]
+fn test_read_error_names_input() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.mkdir("dir");
+    scene
+        .ucmd()
+        .arg("dir")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("split: dir: Is a directory\n");
+    scene
+        .ucmd()
+        .arg("-")
+        .set_stdin(File::open(scene.fixtures.plus("dir")).unwrap())
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("split: -: Is a directory\n");
 }
 
 /// Writing a chunk to a full device must be reported and must stop the split.
