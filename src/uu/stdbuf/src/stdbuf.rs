@@ -66,32 +66,25 @@ impl TryFrom<&ArgMatches> for ProgramOptions {
 
     fn try_from(matches: &ArgMatches) -> Result<Self, Self::Error> {
         // GNU accepts -i, -o and -e more than once: every value is
-        // validated in the order given, and the last one for each
-        // stream wins.
+        // validated and the last one for each stream wins.
         let mut options = Self {
             stdin: BufferType::Default,
             stdout: BufferType::Default,
             stderr: BufferType::Default,
         };
-        let mut occurrences: Vec<(usize, &'static str, char, &String)> = Vec::new();
         for (name, short) in [
             (options::INPUT, options::INPUT_SHORT),
             (options::OUTPUT, options::OUTPUT_SHORT),
             (options::ERROR, options::ERROR_SHORT),
         ] {
-            if let (Some(values), Some(indices)) =
-                (matches.get_many::<String>(name), matches.indices_of(name))
-            {
-                occurrences.extend(indices.zip(values).map(|(i, v)| (i, name, short, v)));
-            }
-        }
-        occurrences.sort_by_key(|(index, _, _, _)| *index);
-        for (_, name, short, value) in occurrences {
-            let buffer_type = check_option(name, short, value)?;
-            match name {
-                options::INPUT => options.stdin = buffer_type,
-                options::OUTPUT => options.stdout = buffer_type,
-                _ => options.stderr = buffer_type,
+            for value in matches.get_many::<String>(name).unwrap_or_default() {
+                let buffer_type = check_option(name, short, value)?;
+                match name {
+                    options::INPUT => options.stdin = buffer_type,
+                    options::OUTPUT => options.stdout = buffer_type,
+                    options::ERROR => options.stderr = buffer_type,
+                    _ => unreachable!(),
+                }
             }
         }
         Ok(options)

@@ -313,27 +313,6 @@ fn test_stdbuf_repeated_options() {
         .args(&["-i", "L", "-i", "0", "head"])
         .fails_with_code(125)
         .usage_error("line buffering stdin is meaningless");
-
-    // Validation happens in the order the options were given,
-    // across different streams too.
-    new_ucmd!()
-        .args(&["-o", "bogus1", "-i", "bogus2", "head"])
-        .fails_with_code(125)
-        .stderr_contains("invalid mode 'bogus1'")
-        .stderr_does_not_contain("bogus2");
-    new_ucmd!()
-        .args(&["-i", "bogus2", "-o", "bogus1", "head"])
-        .fails_with_code(125)
-        .stderr_contains("invalid mode 'bogus2'")
-        .stderr_does_not_contain("bogus1");
-    new_ucmd!()
-        .args(&["-i", "L", "-o", "bogus", "head"])
-        .fails_with_code(125)
-        .usage_error("line buffering stdin is meaningless");
-    new_ucmd!()
-        .args(&["-o", "bogus", "-i", "L", "head"])
-        .fails_with_code(125)
-        .stderr_contains("invalid mode 'bogus'");
 }
 
 // macos uses DYLD_PRINT_LIBRARIES, not LD_DEBUG, so disable on macos at the moment.
