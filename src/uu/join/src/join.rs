@@ -950,12 +950,15 @@ fn coalesce_o_fields(args: Vec<OsString>) -> Vec<OsString> {
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
-    // The command line is kept for the caret in `-o` diagnostics, which needs
-    // the list as typed. Coalesce separate `-o` field operands first so clap
-    // does not eat them as FILE1/FILE2.
+    // GNU `join` supports `-t=` to use `=` as the field separator, which clap
+    // does not parse as a value, so split the two apart first. The caret
+    // diagnostics keep echoing the arguments as typed.
+    // See https://github.com/uutils/coreutils/issues/2424#issuecomment-863825242
+    let raw: Vec<OsString> = args.collect();
+    let parsed_args = uucore::args::split_attached_short_value(raw, "-t");
     let (matches, diag_args) = uucore::clap_localization::handle_clap_result_with_diagnostics(
         uu_app(),
-        coalesce_o_fields(args.collect()),
+        coalesce_o_fields(parsed_args),
         1,
     )?;
 

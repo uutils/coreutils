@@ -40,7 +40,9 @@ pub use uucore_procs::*;
 
 // * cross-platform modules
 pub use crate::mods::io;
-pub use crate::mods::{clap_localization, display, error, line_ending, locale, os, panic, posix};
+pub use crate::mods::{
+    args, clap_localization, display, error, line_ending, locale, os, panic, posix,
+};
 
 // * feature-gated modules
 #[cfg(feature = "backup-control")]
