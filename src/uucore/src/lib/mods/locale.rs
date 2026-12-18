@@ -143,23 +143,20 @@ fn errors_message(
 /// For example, `hu-HU` yields `["hu-HU", "hu"]` and `zh-Hans-CN` yields
 /// `["zh-Hans-CN", "zh-Hans", "zh"]`.
 fn locale_candidates(locale: &LanguageIdentifier) -> Vec<String> {
-    let mut candidates = Vec::with_capacity(4);
     let mut current = locale.clone();
+    let mut candidates = Vec::with_capacity(4);
     candidates.push(current.to_string());
 
-    if current.variants().len() > 0 {
-        current.clear_variants();
-        candidates.push(current.to_string());
-    }
-    if current.region.is_some() {
-        current.region = None;
-        candidates.push(current.to_string());
-    }
-    if current.script.is_some() {
-        current.script = None;
-        candidates.push(current.to_string());
-    }
+    current.clear_variants();
+    candidates.push(current.to_string());
 
+    current.region = None;
+    candidates.push(current.to_string());
+
+    current.script = None;
+    candidates.push(current.to_string());
+
+    candidates.dedup();
     candidates
 }
 
@@ -2067,6 +2064,23 @@ invalid-syntax = This is { $missing
         .unwrap();
     }
 
+    fn format_message_from_dir(dir: &Path, locale: &str, message_id: &str) -> String {
+        let lang_id = LanguageIdentifier::from_str(locale).unwrap();
+        let resource = load_locale_resource_from_dir(dir, &lang_id)
+            .unwrap_or_else(|| panic!("expected locale resource for {locale}"));
+        let mut bundle: FluentBundle<&'static FluentResource> = FluentBundle::new(vec![lang_id]);
+        bundle.set_use_isolating(false);
+        bundle.add_resource_overriding(resource);
+        let msg = bundle
+            .get_message(message_id)
+            .and_then(|m| m.value())
+            .unwrap_or_else(|| panic!("expected message {message_id} for {locale}"));
+        let mut errs = Vec::new();
+        let formatted = bundle.format_pattern(msg, None, &mut errs).into_owned();
+        assert!(errs.is_empty(), "unexpected formatting errors: {errs:?}");
+        formatted
+    }
+
     #[test]
     fn test_locale_candidates_specificity_order() {
         let hu_hu = LanguageIdentifier::from_str("hu-HU").unwrap();
@@ -2074,6 +2088,9 @@ invalid-syntax = This is { $missing
 
         let hu = LanguageIdentifier::from_str("hu").unwrap();
         assert_eq!(locale_candidates(&hu), vec!["hu"]);
+
+        let zh_hans = LanguageIdentifier::from_str("zh-Hans").unwrap();
+        assert_eq!(locale_candidates(&zh_hans), vec!["zh-Hans", "zh"]);
 
         let zh_hans_cn = LanguageIdentifier::from_str("zh-Hans-CN").unwrap();
         assert_eq!(
@@ -2086,6 +2103,12 @@ invalid-syntax = This is { $missing
             locale_candidates(&de_var),
             vec!["de-DE-1996", "de-DE", "de"]
         );
+
+        let sr_full = LanguageIdentifier::from_str("sr-Latn-RS-ekavsk").unwrap();
+        assert_eq!(
+            locale_candidates(&sr_full),
+            vec!["sr-Latn-RS-ekavsk", "sr-Latn-RS", "sr-Latn", "sr"]
+        );
     }
 
     #[test]
@@ -2097,21 +2120,8 @@ invalid-syntax = This is { $missing
         )
         .unwrap();
 
-        let hu_hu = LanguageIdentifier::from_str("hu-HU").unwrap();
-        let resource = load_locale_resource_from_dir(temp_dir.path(), &hu_hu)
-            .expect("hu-HU should fall back to hu.ftl");
-
-        let mut bundle: FluentBundle<&'static FluentResource> = FluentBundle::new(vec![hu_hu]);
-        bundle.set_use_isolating(false);
-        bundle.add_resource_overriding(resource);
-
-        let msg = bundle
-            .get_message("users-about")
-            .and_then(|m| m.value())
-            .expect("users-about message should be loaded from hu.ftl");
-        let mut errs = Vec::new();
         assert_eq!(
-            bundle.format_pattern(msg, None, &mut errs),
+            format_message_from_dir(temp_dir.path(), "hu-HU", "users-about"),
             "Bejelentkezett felhasználók"
         );
     }
@@ -2126,35 +2136,12 @@ invalid-syntax = This is { $missing
         )
         .unwrap();
 
-        let pt_br = LanguageIdentifier::from_str("pt-BR").unwrap();
-        let resource = load_locale_resource_from_dir(temp_dir.path(), &pt_br)
-            .expect("pt-BR should match pt-BR.ftl");
-
-        let mut bundle: FluentBundle<&'static FluentResource> = FluentBundle::new(vec![pt_br]);
-        bundle.set_use_isolating(false);
-        bundle.add_resource_overriding(resource);
-
-        let msg = bundle.get_message("greeting").unwrap().value().unwrap();
-        let mut errs = Vec::new();
-        assert_eq!(bundle.format_pattern(msg, None, &mut errs), "Olá (pt-BR)");
-
-        let pt_pt = LanguageIdentifier::from_str("pt-PT").unwrap();
-        let fallback_resource = load_locale_resource_from_dir(temp_dir.path(), &pt_pt)
-            .expect("pt-PT should fall back to pt.ftl");
-
-        let mut fallback_bundle: FluentBundle<&'static FluentResource> =
-            FluentBundle::new(vec![pt_pt]);
-        fallback_bundle.set_use_isolating(false);
-        fallback_bundle.add_resource_overriding(fallback_resource);
-
-        let fallback_msg = fallback_bundle
-            .get_message("greeting")
-            .unwrap()
-            .value()
-            .unwrap();
-        let mut errs = Vec::new();
         assert_eq!(
-            fallback_bundle.format_pattern(fallback_msg, None, &mut errs),
+            format_message_from_dir(temp_dir.path(), "pt-BR", "greeting"),
+            "Olá (pt-BR)"
+        );
+        assert_eq!(
+            format_message_from_dir(temp_dir.path(), "pt-PT", "greeting"),
             "Olá (pt)"
         );
     }
@@ -2163,11 +2150,27 @@ invalid-syntax = This is { $missing
     fn test_errors_resource_falls_back_to_language_code() {
         let temp_dir = TempDir::new().unwrap();
         fs::write(temp_dir.path().join("hu.ftl"), "error-io = I/O hiba\n").unwrap();
+        fs::write(temp_dir.path().join("pt.ftl"), "error-io = Erro (pt)\n").unwrap();
+        fs::write(
+            temp_dir.path().join("pt-BR.ftl"),
+            "error-io = Erro (pt-BR)\n",
+        )
+        .unwrap();
 
         let hu_hu = LanguageIdentifier::from_str("hu-HU").unwrap();
         let content = errors_resource_in_dir(Some(temp_dir.path()), &hu_hu)
             .expect("hu-HU should fall back to hu.ftl for error strings");
         assert!(content.contains("I/O hiba"));
+
+        let pt_br = LanguageIdentifier::from_str("pt-BR").unwrap();
+        let pt_br_content = errors_resource_in_dir(Some(temp_dir.path()), &pt_br)
+            .expect("pt-BR should match pt-BR.ftl for error strings");
+        assert!(pt_br_content.contains("Erro (pt-BR)"));
+
+        let pt_pt = LanguageIdentifier::from_str("pt-PT").unwrap();
+        let pt_pt_content = errors_resource_in_dir(Some(temp_dir.path()), &pt_pt)
+            .expect("pt-PT should fall back to pt.ftl for error strings");
+        assert!(pt_pt_content.contains("Erro (pt)"));
     }
 }
 
