@@ -28,6 +28,8 @@ kill-help-signal = Sends given signal instead of SIGTERM
 kill-error-no-process-id = no process ID specified
   Try --help for more information.
 kill-error-invalid-signal = { $signal }: invalid signal
+kill-error-multiple-signals = { $signal }: multiple signals specified
+kill-error-multiple-list-table-options = multiple -l or -t options specified
 kill-error-parse-argument = failed to parse argument { $argument }: { $error }
 kill-error-sending-signal = sending signal to { $pid } failed
 kill-error-write = write error: { $error }
