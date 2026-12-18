@@ -2002,9 +2002,12 @@ fn test_traditional_label_out_of_range() {
     let wasm = std::env::var("UUTESTS_WASM_RUNNER").is_ok();
     let erange = erange_message();
     for label in ["0xffffffffffffffff", "0x8000000000000000"] {
+        // od exits before reading its input, so writing it may fail with a
+        // broken pipe.
         let cmd = new_ucmd!()
             .args(&["--traditional", "-", "0", label])
             .pipe_in("0123456789ABCDEF0123")
+            .ignore_stdin_write_error()
             .fails_with_code(1);
         if wasm {
             cmd.stderr_contains(format!("od: {label}:"));
@@ -2029,8 +2032,10 @@ fn test_out_of_range_operand_is_a_file_name_without_plus() {
 fn test_traditional_out_of_range_operand_is_not_a_file_name() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("0x8000000000000000", "wxyz");
+    // od exits before reading its input, so writing it may fail with a broken pipe.
     ucmd.args(&["--traditional", "0x8000000000000000"])
         .pipe_in("0123")
+        .ignore_stdin_write_error()
         .fails_with_code(1)
         .stderr_contains("od: 0x8000000000000000: ")
         .no_stdout();
