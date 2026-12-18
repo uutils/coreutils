@@ -2221,7 +2221,9 @@ fn test_iflag_direct_read_uses_aligned_buffer() {
 }
 
 // `dd` has to accept a `bs=` far larger than the data it will copy, the way
-// GNU dd does, so the copy buffer must not fault in its pages.
+// GNU dd does, so the copy buffer must not fault in its pages. 512 MiB is
+// large enough that faulting it in would exceed the RSS threshold below,
+// while still fitting in the address space of memory-constrained CI hosts.
 #[test]
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn test_large_bs_does_not_fault_in_copy_buffer() {
@@ -2247,10 +2249,10 @@ fn test_large_bs_does_not_fault_in_copy_buffer() {
         usage.ru_maxrss
     }
 
-    let growth = peak_rss_kib("bs=4G") - peak_rss_kib("bs=4K");
+    let growth = peak_rss_kib("bs=512M") - peak_rss_kib("bs=4K");
     assert!(
         growth < 64 << 10,
-        "a 4 GiB copy buffer raised peak RSS by {growth} KiB"
+        "a 512 MiB copy buffer raised peak RSS by {growth} KiB"
     );
 }
 
