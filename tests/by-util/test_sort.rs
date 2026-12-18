@@ -3380,8 +3380,8 @@ fn test_clap_localization_help_message() {
     // Test help message in French (needs the locale installed on the system)
     if uutests::util::is_locale_available(FR_LOCALE) {
         let result_fr = new_ucmd!()
-            .env("LANG", "fr_FR.UTF-8")
-            .env("LC_ALL", "fr_FR.UTF-8")
+            .env("LANG", FR_LOCALE)
+            .env("LC_ALL", FR_LOCALE)
             .arg("--help")
             .succeeds();
 
