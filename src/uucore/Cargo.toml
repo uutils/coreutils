@@ -205,7 +205,7 @@ i18n-datetime = [
   "libc",
 ]
 json = []
-mode = ["libc", "quoting-style", "rustix/process"]
+mode = ["libc", "quoting-style", "rustix/fs", "rustix/process"]
 numeric-str-cmp = ["i18n-decimal"]
 perms = ["entries", "fs", "safe-traversal", "walkdir"]
 buf-copy = ["pipes"]
