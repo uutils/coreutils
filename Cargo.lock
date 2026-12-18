@@ -388,9 +388,9 @@ dependencies = [
 
 [[package]]
 name = "codspeed"
-version = "6.1.0"
+version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4a421b41e765c0882236030e4431c948bb77f95e7b1c3252a95e03ac996f94e"
+checksum = "c44157ce389b5ec3087c621694694139b3e4b481f7afda05ef8ca4bb00dd3d09"
 dependencies = [
  "anyhow",
  "cc",
@@ -405,9 +405,9 @@ dependencies = [
 
 [[package]]
 name = "codspeed-divan-compat"
-version = "6.1.0"
+version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b0e00145ddda5104c5fd05e7616decaf37d0cc20a95ed35807425a1527b0e0c"
+checksum = "acce60706ea96de9916d04df7dba4779d6b6ed377454446f6bd9e71ebd01c59d"
 dependencies = [
  "clap",
  "codspeed",
@@ -418,9 +418,9 @@ dependencies = [
 
 [[package]]
 name = "codspeed-divan-compat-macros"
-version = "6.1.0"
+version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "104efbfd20145b66daa4b47308e3fc6ee65bfbcb9ce1295cf80e150903190067"
+checksum = "a9612a6f6977c2177824af2c775b2d50c357dd89d181843fd49c9a71074e9b99"
 dependencies = [
  "divan-macros",
  "itertools 0.14.0",
@@ -432,9 +432,9 @@ dependencies = [
 
 [[package]]
 name = "codspeed-divan-compat-walltime"
-version = "6.1.0"
+version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c56485a01ff5540bf409b6d42650df8facb9b19653a9fd424f9be7be55fb3dd"
+checksum = "8eed1e8673b93f46adc782cb8f493007b572af0922bb216129a90327c8f7f74d"
 dependencies = [
  "cfg-if",
  "clap",
