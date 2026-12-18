@@ -1812,7 +1812,6 @@ dependencies = [
  "icu_decimal",
  "icu_locale",
  "icu_provider",
- "itertools",
  "jiff",
  "jiff-icu",
  "libc",
