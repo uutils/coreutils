@@ -770,25 +770,32 @@ fn parse_print_settings(matches: &clap::ArgMatches) -> UResult<(bool, bool, bool
 }
 
 fn get_and_parse_field_number(matches: &clap::ArgMatches, key: &str) -> UResult<Option<usize>> {
-    // GNU join lets the field options repeat, but only with the same value.
+    // GNU join lets the field options repeat, but only with the same value;
+    // `get_field_number` reports a mismatch.
     let mut field: Option<usize> = None;
     for value in matches.get_many::<String>(key).unwrap_or_default() {
-        let parsed = parse_field_number_option(Some(value))?;
-        match (field, parsed) {
-            (Some(first), Some(next)) if first != next => {
-                return Err(USimpleError::new(
-                    1,
-                    translate!(
-                        "join-error-incompatible-fields",
-                        "field1" => first.saturating_add(1),
-                        "field2" => next.saturating_add(1)
-                    ),
-                ));
-            }
-            _ => field = parsed,
-        }
+        field = Some(get_field_number(
+            field,
+            parse_field_number_option(Some(value))?,
+        )?);
     }
     Ok(field)
+}
+
+/// The first of a repeated option's values, if every value is the same.
+///
+/// GNU join lets `-t` and `-e` repeat, but only with the same value.
+/// Returns `None` when the option was not given, and `Some(Err(()))` when
+/// two values differ; the caller picks the error message.
+fn first_of_repeated<'a, T: PartialEq>(
+    mut values: impl Iterator<Item = &'a T>,
+) -> Option<Result<&'a T, ()>> {
+    let first = values.next()?;
+    if values.any(|value| value != first) {
+        Some(Err(()))
+    } else {
+        Some(Ok(first))
+    }
 }
 
 /// What separates the fields of a `-o` list.
@@ -816,15 +823,9 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
     settings.numeric = matches.get_flag("n");
     settings.key1 = get_field_number(keys, key1)?;
     settings.key2 = get_field_number(keys, key2)?;
-    if let Some(mut tabs) = matches.get_many::<OsString>("t") {
-        // GNU join lets `-t` repeat, but only with the same separator.
-        let tab = tabs.next().unwrap();
-        if tabs.any(|t| t != tab) {
-            return Err(USimpleError::new(
-                1,
-                translate!("join-error-incompatible-tabs"),
-            ));
-        }
+    if let Some(tab) = first_of_repeated(matches.get_many::<OsString>("t").into_iter().flatten()) {
+        let tab =
+            tab.map_err(|()| USimpleError::new(1, translate!("join-error-incompatible-tabs")))?;
         settings.separator = parse_separator(tab)?;
     }
     if let Some(formats) = matches.get_many::<String>("o") {
@@ -867,15 +868,9 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
         }
     }
 
-    if let Some(mut empties) = matches.get_many::<String>("e") {
-        // Like GNU join, -e may be repeated, but only with the same string.
-        let empty = empties.next().unwrap();
-        if empties.any(|e| e != empty) {
-            return Err(USimpleError::new(
-                1,
-                translate!("join-error-conflicting-empty-field"),
-            ));
-        }
+    if let Some(empty) = first_of_repeated(matches.get_many::<String>("e").into_iter().flatten()) {
+        let empty = empty
+            .map_err(|()| USimpleError::new(1, translate!("join-error-conflicting-empty-field")))?;
         settings.empty = empty.as_bytes().to_vec();
     }
 
