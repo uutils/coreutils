@@ -15,7 +15,7 @@ use clap::{Arg, ArgAction, Command};
 use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Write};
 use std::process::{self, Child, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uucore::display::Quotable;
 use uucore::error::{UResult, USimpleError, UUsageError, strip_errno};
 use uucore::parser::parse_time;
@@ -215,6 +215,7 @@ fn report_if_verbose(signal: usize, cmd: &OsStr, verbose: bool) {
 ///
 /// If there is a problem sending the `SIGKILL` signal or waiting for
 /// the process after that signal is sent.
+#[allow(clippy::too_many_arguments)]
 fn wait_or_kill_process(
     process: &mut Child,
     cmd: &OsStr,
@@ -223,22 +224,43 @@ fn wait_or_kill_process(
     foreground: bool,
     verbose: bool,
     spawn_state: &platform::SpawnState,
+    sent_signal: usize,
 ) -> std::io::Result<i32> {
     // A zero kill-after delay disables escalation, even on further signals.
     let result = if duration.is_zero() {
         process.wait().map(TimeoutRet::Exited)
     } else {
-        process.wait_or_timeout(duration, true)
+        // Sending `sent_signal` also signals timeout's own process group
+        // (unless `--foreground` is given), so timeout receives its own
+        // signal. The next wait would surface that echo as `Interrupted`
+        // and escalate to SIGKILL immediately, instead of after the grace
+        // period -- or at all, if the signal already ended the command.
+        // (`wait_or_timeout` already swallows this echo for SIGTERM, the
+        // default signal.) Consume our own echo and keep waiting out the
+        // remainder of the grace period; a SIGCHLD queued behind it then
+        // reports the child's exit on the next iteration.
+        let start = Instant::now();
+        loop {
+            match duration.checked_sub(start.elapsed()) {
+                Some(remaining) if !remaining.is_zero() => {
+                    let result = process.wait_or_timeout(remaining, true);
+                    // Anything other than our own echo ends the wait.
+                    if !matches!(result, Ok(TimeoutRet::Interrupted(sig)) if sig == sent_signal) {
+                        break result;
+                    }
+                }
+                _ => break Ok(TimeoutRet::TimedOut),
+            }
+        }
     };
     match result {
         Ok(TimeoutRet::Exited(status)) => {
             if preserve_status {
                 let exit_code = status.code().unwrap_or_else(|| {
-                    platform::status_signal(status).unwrap_or_else(|| {
-                        // Extremely rare: process exited but we have neither exit code nor signal.
-                        // This can happen on some platforms or in unusual termination scenarios.
-                        ExitStatus::TimeoutFailed.into()
-                    })
+                    platform::status_signal(status).map_or_else(
+                        || ExitStatus::TimeoutFailed.into(),
+                        |s| ExitStatus::SignalSent(s as usize).into(),
+                    )
                 });
                 Ok(exit_code)
             } else {
@@ -335,6 +357,7 @@ fn timeout(
                     foreground,
                     verbose,
                     &spawn_state,
+                    signal,
                 ) {
                     Ok(status) => Err(status.into()),
                     Err(e) => Err(USimpleError::new(
@@ -379,6 +402,7 @@ fn timeout(
                     foreground,
                     verbose,
                     &spawn_state,
+                    signal_to_send,
                 ) {
                     Ok(status) => Err(status.into()),
                     Err(e) => Err(USimpleError::new(
