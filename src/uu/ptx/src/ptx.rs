@@ -5,9 +5,9 @@
 
 // spell-checker:ignore (ToDOs) corasick memchr Roff trunc oset iset CHARCLASS rescanning
 
+use std::borrow::Cow;
 use std::cmp;
 use std::cmp::PartialEq;
-use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as FmtWrite;
 use std::fs::File;
@@ -202,8 +202,8 @@ impl WordFilter {
 }
 
 #[derive(Debug, PartialOrd, PartialEq, Eq, Ord)]
-struct WordRef {
-    word: String,
+struct WordRef<'a> {
+    word: Cow<'a, str>,
     file_index: usize,
     local_line_nr: usize,
     position: usize,
@@ -353,15 +353,19 @@ fn read_lines(
 }
 
 /// Go through every lines in the input files and record each match occurrence as a `WordRef`.
-fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> BTreeSet<WordRef> {
+fn create_word_set<'a>(
+    config: &Config,
+    filter: &WordFilter,
+    file_map: &'a FileMap,
+) -> Vec<WordRef<'a>> {
     let Some(reg) = Regex::new(&filter.word_regex).ok() else {
-        return BTreeSet::new();
+        return Vec::new();
     };
     let Some(ref_reg) = Regex::new(&config.context_regex).ok() else {
-        return BTreeSet::new();
+        return Vec::new();
     };
 
-    let mut word_set: BTreeSet<WordRef> = BTreeSet::new();
+    let mut word_set = Vec::new();
     for (file_index, (_, lines)) in file_map.iter().enumerate() {
         let mut count: usize = 0;
         for line in &lines.lines {
@@ -393,21 +397,21 @@ fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> 
                 if config.input_ref && ((beg, end) == (ref_beg, ref_end)) {
                     continue;
                 }
-                let mut word = line[beg..end].to_owned();
-                if filter.only_specified && !filter.only_set.contains(&word) {
+                let mut word = Cow::Borrowed(&line[beg..end]);
+                if filter.only_specified && !filter.only_set.contains(&*word) {
                     continue;
                 }
-                if filter.ignore_specified && filter.ignore_set.contains(&word) {
+                if filter.ignore_specified && filter.ignore_set.contains(&*word) {
                     continue;
                 }
                 if config.ignore_case {
-                    word = word.to_uppercase();
+                    word = Cow::Owned(word.to_uppercase());
                 }
 
                 // Count from the previous match to avoid rescanning the line prefix.
                 char_start += line[last_counted_byte..beg].chars().count();
                 last_counted_byte = beg;
-                word_set.insert(WordRef {
+                word_set.push(WordRef {
                     word,
                     file_index,
                     local_line_nr: count,
@@ -419,6 +423,7 @@ fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> 
             count += 1;
         }
     }
+    word_set.sort_unstable();
     word_set
 }
 
@@ -851,7 +856,7 @@ fn prepare_line_chunks(
 fn write_traditional_output(
     config: &mut Config,
     file_map: &FileMap,
-    words: &BTreeSet<WordRef>,
+    words: &[WordRef],
     output_filename: &OsStr,
 ) -> UResult<()> {
     let mut writer: BufWriter<Box<dyn Write>> =
@@ -920,7 +925,7 @@ fn write_traditional_output(
     Ok(())
 }
 
-fn get_auto_max_reference_len(words: &BTreeSet<WordRef>, file_map: &FileMap) -> usize {
+fn get_auto_max_reference_len(words: &[WordRef], file_map: &FileMap) -> usize {
     //Get the maximum length of the reference field
     let line_num = words
         .iter()
