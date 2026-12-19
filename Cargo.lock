@@ -515,7 +515,7 @@ dependencies = [
  "fluent-syntax",
  "glob",
  "hex-literal",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "jiff",
  "libc",
  "nix",
@@ -1575,9 +1575,9 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
 dependencies = [
  "either",
 ]
@@ -3801,7 +3801,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "memchr",
  "regex",
  "thiserror 2.0.21",
@@ -4011,7 +4011,7 @@ dependencies = [
  "ctrlc",
  "fluent",
  "foldhash",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "libc",
  "memchr",
  "rand 0.10.5",
@@ -4365,7 +4365,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "rustix",
  "uucore",
 ]
@@ -4398,7 +4398,7 @@ dependencies = [
  "icu_decimal",
  "icu_locale",
  "icu_provider",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "jiff",
  "jiff-icu",
  "libc",
