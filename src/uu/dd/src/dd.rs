@@ -1629,7 +1629,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     )?;
 
     #[cfg(all(unix, not(target_os = "fuchsia")))]
-    if uucore::signals::stderr_was_closed() && settings.status != Some(StatusLevel::None) {
+    if uucore::stdio::stderr_was_closed() && settings.status != Some(StatusLevel::None) {
         return Err(USimpleError::new(1, "write error"));
     }
 

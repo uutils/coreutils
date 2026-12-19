@@ -320,7 +320,7 @@ pub fn stdin_is_regular() -> bool {
 #[inline]
 #[cfg(all(unix, not(target_os = "fuchsia")))]
 pub fn stdin_is_bad_fd() -> bool {
-    uucore::signals::stdin_was_closed()
+    uucore::stdio::stdin_was_closed()
 }
 
 #[inline]
