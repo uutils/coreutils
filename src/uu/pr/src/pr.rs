@@ -1310,10 +1310,12 @@ fn get_pages(
             continue;
         }
 
-        // A form feed on its own ends a page without adding a numbered
-        // blank line in headerless output.
-        let blank_body = options.display_header_and_trailer && (i == 0 || buf[i - 1] == FF);
-        if !form_feed || !content.is_empty() || blank_body {
+        // A form feed alone ends a page without consuming a line number.
+        // Merging groups pages by their lines, so keep its empty-page marker.
+        let empty_merge_line = options.merge_files_print.is_some()
+            && options.display_header_and_trailer
+            && (i == 0 || buf[i - 1] == FF);
+        if !form_feed || !content.is_empty() || empty_merge_line {
             // TODO Count lines on skipped pages without storing their contents.
             let mut line = FileLine::from_buf(file_id, page_num, line_num, content, options)?;
             line.unterminated = form_feed;
@@ -1324,9 +1326,8 @@ fn get_pages(
             if page.len() < lines_needed_per_page {
                 continue;
             }
-            if !options.display_header_and_trailer {
-                next_column = 0;
-            }
+            // A form feed after the last newline belongs to the full page.
+            next_column = 0;
         } else if options.keep_input_form_feeds {
             if let Some(last) = page.last_mut() {
                 last.followed_by_form_feed = true;
@@ -1488,7 +1489,10 @@ fn write_page(
             )
         })
     };
-    if print_columns {
+    if lines.is_empty() && options.display_header_and_trailer && options.form_feed_used {
+        // An empty page has one blank body row without a line number or margin.
+        writer.write_all(options.content_line_separator.as_bytes())?;
+    } else if print_columns {
         write_columns(writer, lines, options)?;
     }
 
