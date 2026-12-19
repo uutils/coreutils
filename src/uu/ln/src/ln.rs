@@ -12,6 +12,7 @@ use uucore::error::{UError, UIoError, UResult};
 
 use uucore::fs::replace_link;
 use uucore::fs::{make_path_relative_to, paths_refer_to_same_file};
+use uucore::quoting_style::{QuotingStyle, locale_aware_escape_name, locale_aware_shell_escape};
 use uucore::translate;
 use uucore::{format_usage, prompt_yes, show_error};
 
@@ -48,7 +49,7 @@ pub enum OverwriteMode {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LnError {
-    #[error("{}", translate!("ln-error-target-is-not-directory", "target" => _0.quote()))]
+    #[error("{}", translate!("ln-error-target-is-not-directory", "target" => quote_name(_0)))]
     TargetIsNotADirectory(PathBuf),
 
     #[error("{0}")]
@@ -60,19 +61,19 @@ pub enum LnError {
     #[error("")]
     SomeLinksFailed,
 
-    #[error("{}", translate!("ln-error-same-file", "file1" => _0.quote(), "file2" => _1.quote()))]
+    #[error("{}", translate!("ln-error-same-file", "file1" => quote_name(_0), "file2" => quote_name(_1)))]
     SameFile(PathBuf, PathBuf),
 
-    #[error("{}", translate!("ln-error-missing-destination", "operand" => _0.quote()))]
+    #[error("{}", translate!("ln-error-missing-destination", "operand" => quote_name(_0)))]
     MissingDestination(PathBuf),
 
-    #[error("{}", translate!("ln-error-extra-operand", "operand" => _0.quote(), "program" => _1))]
+    #[error("{}", translate!("ln-error-extra-operand", "operand" => quote_name(_0), "program" => _1))]
     ExtraOperand(OsString, String),
 
     #[error("{}", translate!("ln-failed-to-create-hard-link-dir", "source" => _0.to_string_lossy()))]
     FailedToCreateHardLinkDir(PathBuf),
 
-    #[error("{}", translate!("ln-error-cannot-overwrite-directory", "dest" => _0.maybe_quote()))]
+    #[error("{}", translate!("ln-error-cannot-overwrite-directory", "dest" => locale_aware_shell_escape(_0)))]
     CannotOverwriteDirectory(PathBuf),
 
     #[error("{}", translate!("ln-error-multiple-target-directories"))]
@@ -322,7 +323,7 @@ fn link_files_in_dir(files: &[PathBuf], target_dir: &Path, settings: &Settings) 
                 if let Err(e) = fs::remove_dir(target_dir) {
                     show_error!(
                         "{}",
-                        translate!("ln-error-could-not-update", "target" => target_dir.quote(), "error" => e)
+                        translate!("ln-error-could-not-update", "target" => quote_name(target_dir), "error" => e)
                     );
                 }
             };
@@ -356,7 +357,7 @@ fn link_files_in_dir(files: &[PathBuf], target_dir: &Path, settings: &Settings) 
             // If the target file was already created in this ln call, do not overwrite
             show_error!(
                 "{}",
-                translate!("ln-error-will-not-overwrite", "target" => targetpath.quote(), "source" => srcpath.quote())
+                translate!("ln-error-will-not-overwrite", "target" => quote_name(&targetpath), "source" => quote_name(srcpath))
             );
             all_successful = false;
         } else if let Err(e) = link(srcpath, &targetpath, settings) {
@@ -425,10 +426,17 @@ fn is_same_hard_link_entry(src: &Path, dst: &Path) -> bool {
         }
 }
 
+/// Quote a file name for an error message, always quoting it like GNU ln.
+fn quote_name(name: impl AsRef<Path>) -> String {
+    locale_aware_escape_name(name.as_ref().as_os_str(), QuotingStyle::SHELL_ESCAPE_ALWAYS)
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn failed_to_access(source: &Path, err: io::Error) -> LnError {
     LnError::IoContext(
         UIoError::from(err),
-        translate!("ln-failed-to-access", "file" => source.quote()),
+        translate!("ln-failed-to-access", "file" => quote_name(source)),
     )
 }
 
@@ -516,7 +524,7 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             fs::rename(dst, p).map_err(|e| {
                 LnError::IoContext(
                     UIoError::from(e),
-                    translate!("ln-cannot-backup", "file" => dst.quote()),
+                    translate!("ln-cannot-backup", "file" => quote_name(dst)),
                 )
             })?;
         }
@@ -539,7 +547,7 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
                 UIoError::from(e),
                 translate!(
                     "ln-failed-to-create-symbolic-link",
-                    "dest" => dst.quote()
+                    "dest" => quote_name(dst)
                 ),
             )
         } else if hard_link_src.as_ref().is_some_and(|p| p.is_dir()) {
@@ -552,8 +560,8 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
                 UIoError::from(e),
                 translate!(
                     "ln-failed-to-create-hard-link",
-                    "source" => source.quote(),
-                    "dest" => dst.quote()
+                    "source" => quote_name(&source),
+                    "dest" => quote_name(dst)
                 ),
             )
         }
@@ -564,7 +572,7 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             fs::rename(p, dst).map_err(|e| {
                 LnError::IoContext(
                     UIoError::from(e),
-                    translate!("ln-cannot-backup", "file" => dst.quote()),
+                    translate!("ln-cannot-backup", "file" => quote_name(dst)),
                 )
             })?;
         }
