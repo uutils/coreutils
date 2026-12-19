@@ -75,6 +75,8 @@ jobs:
             sudo update-locale
           ;;
         esac
+    - uses: ./.github/actions/enable-userns
+      if: runner.os == 'Linux'
     - name: Test l10n functionality
       shell: bash
       run: |
