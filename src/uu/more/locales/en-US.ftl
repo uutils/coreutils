@@ -27,3 +27,5 @@ more-help-files = Path to the files to be read
 # Other messages
 more-help-message = [Press space to continue, 'q' to quit.]
 more-press-return = press RETURN
+more-skipping = ...Skipping
+more-skipping-to-file = ...Skipping to file {$file}
