@@ -348,7 +348,11 @@ impl Chmoder {
                 let clause_start = offset;
                 offset += mode.len() + 1; // past the clause and its comma
 
-                let result = if mode.chars().any(|c| c.is_ascii_digit()) {
+                let result = if let Some(error) =
+                    mode::numeric_clause_in_list_error(&cmode_unwrapped, mode)
+                {
+                    Err(error)
+                } else if mode.chars().any(|c| c.is_ascii_digit()) {
                     mode::parse_numeric(new_mode, mode, is_dir).map(|v| (v, v))
                 } else {
                     mode::parse_symbolic(new_mode, mode, mode::get_umask(), is_dir).map(|m| {
