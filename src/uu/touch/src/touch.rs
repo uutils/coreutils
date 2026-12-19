@@ -133,6 +133,8 @@ mod format {
     pub(crate) const YYYYMMDDHHMMSS: &str = "%Y-%m-%d %H:%M:%S.%f";
     // "%Y-%m-%d %H:%M:%S" 12 chars
     pub(crate) const YYYYMMDDHHMMS: &str = "%Y-%m-%d %H:%M:%S";
+    // "%Y-%m-%d %H:%M", the same wall time without seconds
+    pub(crate) const YYYYMMDDHHMM_WALL: &str = "%Y-%m-%d %H:%M";
     // "%Y%m%d%H%M" 12 chars
     pub(crate) const YYYYMMDDHHMM: &str = "%Y%m%d%H%M";
     // "%Y-%m-%d %H:%M +offset"
@@ -813,40 +815,45 @@ fn parse_date(ref_zoned: ZonedDateTime, s: &str) -> Result<FileTime, TouchError>
     // Tue Dec  3 ...
     // ("%c", POSIX_LOCALE_FORMAT),
     //
-    if let Ok(parsed) = strtime::parse(format::POSIX_LOCALE, s)
-        .and_then(|tm| tm.to_datetime())
-        .and_then(|dt| TimeZone::UTC.to_zoned_datetime(dt))
-    {
-        return Ok(timestamp_to_filetime(parsed.timestamp()));
-    }
-
     // Also support other formats found in the GNU tests like
     // in tests/misc/stat-nanoseconds.sh
     // or tests/touch/no-rights.sh
+    let zone = TimeZone::system();
+
     for fmt in [
+        format::POSIX_LOCALE,
         format::YYYYMMDDHHMMS,
         format::YYYYMMDDHHMMSS,
-        format::YYYYMMDDHHMM_OFFSET,
+        format::YYYYMMDDHHMM_WALL,
     ] {
-        if let Ok(parsed) = strtime::parse(fmt, s)
-            .and_then(|tm| tm.to_datetime())
-            .and_then(|dt| TimeZone::UTC.to_zoned_datetime(dt))
-        {
-            return Ok(timestamp_to_filetime(parsed.timestamp()));
-        }
+        let Ok(parsed) = strtime::parse(fmt, s) else {
+            continue;
+        };
+        let Ok(dt) = parsed.to_datetime() else {
+            continue;
+        };
+        let parsed = zone
+            .to_ambiguous_zoned_datetime(dt)
+            .unambiguous()
+            .map_err(|_| TouchError::InvalidDateFormat(s.to_owned()))?;
+        return Ok(timestamp_to_filetime(parsed.timestamp()));
+    }
+
+    // Preserve the parsed offset, which converting through a wall time would discard.
+    if let Ok(parsed) = strtime::parse(format::YYYYMMDDHHMM_OFFSET, s)
+        .and_then(|tm| tm.to_timestamp())
+    {
+        return Ok(timestamp_to_filetime(parsed));
     }
 
     // "Equivalent to %Y-%m-%d (the ISO 8601 date format). (C99)"
     // ("%F", ISO_8601_FORMAT),
-    if let Ok(zoned) = strtime::parse(format::ISO_8601, s)
-        .and_then(|tm| tm.to_date())
-        .and_then(|date| {
-            TimeZone::system()
-                .to_ambiguous_zoned_datetime(date.to_datetime(Time::midnight()))
-                .unambiguous()
-        })
-    {
-        return Ok(timestamp_to_filetime(zoned.timestamp()));
+    if let Ok(date) = strtime::parse(format::ISO_8601, s).and_then(|tm| tm.to_date()) {
+        let parsed = zone
+            .to_ambiguous_zoned_datetime(date.to_datetime(Time::midnight()))
+            .unambiguous()
+            .map_err(|_| TouchError::InvalidDateFormat(s.to_owned()))?;
+        return Ok(timestamp_to_filetime(parsed.timestamp()));
     }
 
     // "@%s" is "The number of seconds since the Epoch, 1970-01-01 00:00:00 +0000 (UTC). (TZ) (Calculated from mktime(tm).)"
