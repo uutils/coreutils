@@ -132,13 +132,21 @@ fn tail_file(
     }
 
     // Stdin is read through a duplicate of fd 0 rather than reopened by
-    // path, so the read moves the offset that the caller shares.
+    // path, so the read moves the offset that the caller shares. A terminal
+    // or FIFO has no offset: when inputs are read without blocking, it is
+    // opened again by path, so the shared descriptor keeps its flags.
     #[cfg(unix)]
-    let open_result = if input.is_stdin() {
+    let (open_result, stdin_reopened) = if input.is_stdin() {
         use std::os::fd::AsFd;
-        stdin().as_fd().try_clone_to_owned().map(File::from)
+        let reopened = (observer.reads_nonblocking() && !path.is_file())
+            .then(|| reopen_blocking(path).ok())
+            .flatten();
+        match reopened {
+            Some(file) => (Ok(file), true),
+            None => (stdin().as_fd().try_clone_to_owned().map(File::from), false),
+        }
     } else {
-        open_file(path, settings.use_nonblocking())
+        (open_file(path, settings.use_nonblocking()), false)
     };
     #[cfg(not(unix))]
     let open_result = open_file(path, settings.use_nonblocking());
@@ -203,6 +211,10 @@ fn tail_file(
         // Dropping this reader loses nothing: unbounded_tail reads to EOF or not at all.
         unbounded_tail(&mut BufReader::new((&file).take(remaining)), settings)?;
     }
+    #[cfg(unix)]
+    if observer.reads_nonblocking() && !st.is_file() && (!input.is_stdin() || stdin_reopened) {
+        set_nonblocking(&file, true)?;
+    }
     let reader = BufReader::new(file);
     if input.is_tailable() {
         observer.add_path(
@@ -263,6 +275,29 @@ fn open_file(path: &Path, nonblocking: bool) -> io::Result<File> {
 #[cfg(not(unix))]
 fn open_file(path: &Path, _nonblocking: bool) -> io::Result<File> {
     File::open(path)
+}
+
+/// Set whether reads of `file` return at once when no data is available.
+#[cfg(unix)]
+fn set_nonblocking(file: &File, nonblocking: bool) -> io::Result<()> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+
+    let flags = fcntl_getfl(file)?;
+    let flags = if nonblocking {
+        flags | OFlags::NONBLOCK
+    } else {
+        flags & !OFlags::NONBLOCK
+    };
+    fcntl_setfl(file, flags)?;
+    Ok(())
+}
+
+/// Open `path` for blocking reads. A FIFO without a writer must not block the open.
+#[cfg(unix)]
+fn reopen_blocking(path: &Path) -> io::Result<File> {
+    let file = open_file(path, true)?;
+    set_nonblocking(&file, false)?;
+    Ok(file)
 }
 
 /// Whether `file` is the file that standard output writes to.
