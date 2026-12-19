@@ -21,6 +21,7 @@ use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit
 use uucore::i18n::collator::{
     AlternateHandling, CollatorOptions, locale_cmp, should_use_locale_collation, try_init_collator,
 };
+use uucore::i18n::{UEncoding, get_ctype_encoding};
 use uucore::line_ending::LineEnding;
 use uucore::numeric_str_cmp::{NumInfo, NumInfoParseSettings, numeric_str_cmp};
 use uucore::quoting_style::locale_aware_shell_escape;
@@ -750,7 +751,9 @@ fn parse_separator(value_os: &OsString) -> UResult<SepSetting> {
     let mut chars = value.chars();
     let c = chars.next().expect("valid string with at least one byte");
     match chars.next() {
-        None => Ok(SepSetting::Char(value.into())),
+        None if value.len() == 1 || get_ctype_encoding() == UEncoding::Utf8 => {
+            Ok(SepSetting::Char(value.into()))
+        }
         Some('0') if c == '\\' => Ok(SepSetting::Byte(0)),
         _ => Err(USimpleError::new(
             1,
