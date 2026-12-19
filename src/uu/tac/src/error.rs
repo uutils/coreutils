@@ -7,7 +7,7 @@
 
 use std::ffi::OsString;
 use uucore::error::{UError, strip_errno};
-use uucore::quoting_style::{QuotingStyle, locale_aware_escape_name, locale_aware_shell_escape};
+use uucore::quoting_style::{locale_aware_shell_escape, locale_aware_shell_escape_always};
 use uucore::{translate, translate_text};
 
 #[derive(Debug, thiserror::Error)]
@@ -22,7 +22,7 @@ pub enum TacError {
     ///
     /// The parameters are the name of the file and the underlying
     /// [`std::io::Error`] that caused this error.
-    #[error("{}", translate_text!("tac-error-open-error", "filename" => locale_aware_escape_name(.0, QuotingStyle::SHELL_ESCAPE_ALWAYS).to_string_lossy(), "error" => strip_errno(.1)))]
+    #[error("{}", translate_text!("tac-error-open-error", "filename" => locale_aware_shell_escape_always(.0), "error" => strip_errno(.1)))]
     OpenError(OsString, std::io::Error),
     /// An error reading the contents of a file or stdin.
     ///
