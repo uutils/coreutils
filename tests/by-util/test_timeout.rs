@@ -79,6 +79,11 @@ fn test_option_like_command_after_duration() {
 }
 
 #[test]
+fn test_duration_without_command() {
+    new_ucmd!().arg("1").fails_with_code(125);
+}
+
+#[test]
 #[cfg(unix)]
 fn test_command_with_non_utf8_args() {
     use std::ffi::OsStr;
