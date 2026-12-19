@@ -963,6 +963,13 @@ fn test_fmt_default_width_sentence_end_mid_paragraph() {
 #[case::spaces_only(&[], "        alpha\n        beta\n", "        alpha beta\n")]
 #[case::no_final_newline(&[], "        é\n\tz", "\té z\n")]
 #[case::later_paragraph(&[], "a\tb\n\n        c\n", "a\tb\n\n\tc\n")]
+#[case::blank_tab(&[], "        a\n\t\n", "\ta\n\n")]
+#[case::unprefixed_tab_width(&["-T4", "-p", ">"], "    > a\n \tplain\n", "\t> a\n\tplain\n")]
+#[case::literal_tab_in_prefix(&["-p", ">\t"], "\t >\t\n", "\t >\t\n")]
+#[case::tab_within_prefix(&["-p", "X\tY"], "X\tY\n        plain\n", "X\tY\n        plain\n")]
+#[case::leading_tab_prefix(&["-p", "\t>"], "\t>  \n", "\t>  \n")]
+#[case::exact_prefix(&["-x", "-p", ">"], " \t> a\n", " \t> a\n")]
+#[case::skip_prefix(&["-P", "#"], " \t# note\n", " \t# note\n")]
 #[case::tab_width(&["-T4"], "\talpha\n    beta\n", "\talpha beta\n")]
 fn test_fmt_paragraph_indentation_columns(
     #[case] args: &[&str],
@@ -971,6 +978,27 @@ fn test_fmt_paragraph_indentation_columns(
 ) {
     new_ucmd!()
         .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::before("        > quote\n\tplain\n", "\t> quote\n\tplain\n")]
+#[case::after("\tplain\n        > quote\n", "\tplain\n\t> quote\n")]
+#[case::mixed(" \tplain  text  ", "\tplain  text  ")]
+#[case::body_tab("        > a\nplain\ttext\n", "        > a\nplain\ttext\n")]
+#[case::blank_between("        > a\n\n\tplain\n", "        > a\n\n\tplain\n")]
+#[case::whitespace_only("        > a\n\t\n        > b\n", "\t> a\n\n\t> b\n")]
+#[case::prefix_only("        > a\n \t>\n        > b\n", "\t> a\n\t>\n\t> b\n")]
+#[case::after_prefix("        > a\n>\t\n", "\t> a\n>\n")]
+#[case::no_final_newline("        > a\n\tplain", "\t> a\n\tplain")]
+#[case::later_line("\tplain\n        next\n", "\tplain\n\tnext\n")]
+#[case::spaces_only("        > a\n        plain\n", "        > a\n        plain\n")]
+#[case::last_indent("        > a\n\t", "\t> a\n")]
+fn test_fmt_unprefixed_indent(#[case] input: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-p", ">"])
         .pipe_in(input)
         .succeeds()
         .stdout_only(expected);
