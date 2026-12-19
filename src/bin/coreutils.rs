@@ -141,10 +141,12 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--version" | "-V" => {
-                if let Err(e) = writeln!(io::stdout(), "coreutils {VERSION} (multi-call binary)")
-                    && e.kind() != io::ErrorKind::BrokenPipe
+                if let Err(e) = writeln!(
+                    uucore::io::stdout_line(),
+                    "coreutils {VERSION} (multi-call binary)"
+                ) && e.kind() != io::ErrorKind::BrokenPipe
                 {
-                    let _ = writeln!(io::stderr(), "coreutils: {}", strip_errno(&e));
+                    let _ = writeln!(io::stderr(), "coreutils: write error: {}", strip_errno(&e));
                     return ExitCode::FAILURE;
                 }
                 return ExitCode::SUCCESS;

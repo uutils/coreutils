@@ -44,7 +44,9 @@ use std::os::unix::ffi::OsStrExt;
 #[cfg(not(unix))]
 use uucore::display::print_all_env_vars;
 use uucore::display::{Quotable, print_all_env_vars_quoted};
-use uucore::error::{ExitCode, UError, UResult, USimpleError, UUsageError, strip_errno};
+use uucore::error::{
+    ExitCode, UClapError, UError, UResult, USimpleError, UUsageError, strip_errno,
+};
 use uucore::i18n::get_ctype_encoding;
 use uucore::line_ending::LineEnding;
 use uucore::quoting_style::{QuotingStyle, parser as qs_parser, quoting_style_or_tty_env};
@@ -988,7 +990,9 @@ impl EnvAppData {
             Err(e) => {
                 match e.kind() {
                     clap::error::ErrorKind::DisplayHelp
-                    | clap::error::ErrorKind::DisplayVersion => return Err(e.into()),
+                    | clap::error::ErrorKind::DisplayVersion => {
+                        return Err(Box::new(e.with_exit_code(125)));
+                    }
                     _ => {
                         // Use ErrorFormatter directly to handle error with shebang message callback
                         let formatter = uucore::clap_localization::ErrorFormatter::new("env");

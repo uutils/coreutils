@@ -309,6 +309,40 @@ fn util_version() {
 }
 
 #[test]
+#[cfg(unix)]
+fn version_with_read_only_stdout() {
+    let ts = TestScenario::new("dispatch");
+    for (name, code) in [
+        ("coreutils", 1),
+        #[cfg(feature = "cat")]
+        ("cat", 1),
+        #[cfg(feature = "ls")]
+        ("ls", 2),
+        #[cfg(feature = "timeout")]
+        ("timeout", 125),
+        #[cfg(feature = "env")]
+        ("env", 125),
+        #[cfg(feature = "test")]
+        ("[", 2),
+        #[cfg(feature = "tty")]
+        ("tty", 3),
+        #[cfg(feature = "echo")]
+        ("echo", 1),
+        #[cfg(feature = "expr")]
+        ("expr", 3),
+    ] {
+        let mut cmd = ts.cmd(&ts.bin_path);
+        if name != "coreutils" {
+            cmd.arg(name);
+        }
+        cmd.arg("--version")
+            .set_stdout(std::fs::File::open("/dev/null").unwrap())
+            .fails_with_code(code)
+            .stderr_is(format!("{name}: write error: Bad file descriptor\n"));
+    }
+}
+
+#[test]
 #[cfg(target_env = "musl")]
 fn test_musl_no_dynamic_deps() {
     use std::process::Command;
