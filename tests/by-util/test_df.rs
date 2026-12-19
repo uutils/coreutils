@@ -14,6 +14,8 @@
 
 use std::collections::HashSet;
 
+#[cfg(target_os = "linux")]
+use rstest::rstest;
 #[cfg(not(any(target_os = "freebsd", windows)))]
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
@@ -358,6 +360,20 @@ fn test_type_option_with_file() {
             .fails()
             .stderr_contains("no file systems processed");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::proc(&["/proc"], "Type\nproc\n")]
+#[case::local(&["-l", "/proc"], "Type\nproc\n")]
+#[case::type_selected(&["-t", "proc", "/proc"], "Type\nproc\n")]
+#[case::total(&["--total", "/proc"], "Type\nproc\n-\n")]
+fn test_file_on_pseudo_filesystem(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .arg("--output=fstype")
+        .args(args)
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
