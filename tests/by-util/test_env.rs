@@ -1004,88 +1004,57 @@ fn test_env_overwrite_arg0() {
 }
 
 // Do not assume that coreutils uses argv0
-#[test]
 #[cfg(unix)]
-fn test_env_arg_argv0_overwrite() {
+#[rstest]
+#[case::overwrite_argv0_by_argv0(&["--argv0", "dirname", "--argv0"])]
+#[case::overwrite_a_by_a(&["-a", "dirname", "-a"])]
+#[case::overwrite_argv0_by_a(&["--argv0", "dirname", "-a"])]
+#[case::overwrite_a_by_argv0(&["-a", "dirname", "--argv0"])]
+fn test_env_arg_argv0_overwrite(#[case] args: &[&str]) {
     let ts = TestScenario::new(util_name!());
 
-    // overwrite --argv0 by --argv0
     ts.ucmd()
-        .args(&[
-            "--argv0",
-            "dirname",
-            "--argv0",
-            "hijacked",
-            get_tests_binary(),
-        ])
-        .fails()
-        .stderr_contains("unknown program 'hijacked'");
-
-    // overwrite -a by -a
-    ts.ucmd()
-        .args(&["-a", "dirname", "-a", "hijacked", get_tests_binary()])
-        .fails()
-        .stderr_contains("unknown program 'hijacked'");
-
-    // overwrite --argv0 by -a
-    ts.ucmd()
-        .args(&["--argv0", "dirname", "-a", "hijacked", get_tests_binary()])
-        .fails()
-        .stderr_contains("unknown program 'hijacked'");
-
-    // overwrite -a by --argv0
-    ts.ucmd()
-        .args(&["-a", "dirname", "--argv0", "hijacked", get_tests_binary()])
+        .args(args)
+        .args(&["hijacked", get_tests_binary()])
         .fails()
         .stderr_contains("unknown program 'hijacked'");
 }
 
 // Do not assume that coreutils uses argv0
-#[test]
 #[cfg(unix)]
-fn test_env_arg_argv0_overwrite_mixed_with_string_args() {
+#[rstest]
+#[case::string_arg_following_normal(vec![
+    "-S--argv0 dirname".to_string(),
+    "--argv0".to_string(),
+    "hijacked".to_string(),
+    get_tests_binary().to_string(),
+])]
+#[case::normal_following_string_arg(vec![
+    "-a".to_string(),
+    "dirname".to_string(),
+    format!("-S-a hijacked '{}'", get_tests_binary()),
+])]
+#[case::single_string_arg(vec![format!(
+    "-S--argv0 dirname -a hijacked '{}'",
+    get_tests_binary()
+)])]
+#[case::two_string_args(vec![
+    "-S-a dirname".to_string(),
+    format!("-S--argv0 hijacked '{}'", get_tests_binary()),
+])]
+#[case::normal_string_normal(vec![
+    "-a".to_string(),
+    "sleep".to_string(),
+    "-S-a dirname".to_string(),
+    "-a".to_string(),
+    "hijacked".to_string(),
+    get_tests_binary().to_string(),
+])]
+fn test_env_arg_argv0_overwrite_mixed_with_string_args(#[case] args: Vec<String>) {
     let ts = TestScenario::new(util_name!());
 
-    // string arg following normal
     ts.ucmd()
-        .args(&["-S--argv0 dirname"])
-        .args(&["--argv0", "hijacked", get_tests_binary()])
-        .fails()
-        .stderr_contains("unknown program 'hijacked'");
-
-    // normal following string arg
-    ts.ucmd()
-        .args(&["-a", "dirname"])
-        .args(&[format!("-S-a hijacked '{}'", get_tests_binary())])
-        .fails()
-        .stderr_contains("unknown program 'hijacked'");
-
-    // one large string arg
-    ts.ucmd()
-        .args(&[format!(
-            "-S--argv0 dirname -a hijacked '{}'",
-            get_tests_binary()
-        )])
-        .fails()
-        .stderr_contains("unknown program 'hijacked'");
-
-    // two string args
-    ts.ucmd()
-        .args(&["-S-a dirname"])
-        .args(&[format!("-S--argv0 hijacked '{}'", get_tests_binary())])
-        .fails()
-        .stderr_contains("unknown program 'hijacked'");
-
-    // three args: normal, string, normal
-    ts.ucmd()
-        .args(&[
-            "-a",
-            "sleep",
-            "-S-a dirname",
-            "-a",
-            "hijacked",
-            get_tests_binary(),
-        ])
+        .args(&args)
         .fails()
         .stderr_contains("unknown program 'hijacked'");
 }
