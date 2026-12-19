@@ -1184,7 +1184,7 @@ fn test_empty_value_may_look_like_an_option() {
         .stdout_only("1 a -a1\n2 b x\n");
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(wasi_runner)))]
 #[test]
 fn test_empty_filler_non_utf8() {
     let scene = TestScenario::new(util_name!());
