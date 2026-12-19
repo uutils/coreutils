@@ -165,8 +165,10 @@ pub fn show_dir_name(
     out: &mut BufWriter<Stdout>,
     config: &Config,
 ) -> std::io::Result<usize> {
-    let escaped_name =
-        locale_aware_escape_dir_name(path_data.path().as_os_str(), config.quoting_style);
+    let escaped_name = hide_newline(
+        locale_aware_escape_dir_name(path_data.path().as_os_str(), config.quoting_style),
+        config,
+    );
 
     let name = if config.hyperlink && !config.dired {
         create_hyperlink(&escaped_name, path_data)
@@ -198,10 +200,21 @@ fn escape_name_with_locale(name: &OsStr, config: &Config) -> OsString {
         escaped
     };
 
-    if config.format == Format::Commas
-        && config.line_ending == LineEnding::Newline
+    hide_newline(escaped, config)
+}
+
+/// Show a newline in a name as `?` so that each entry stays on its own line,
+/// unless the names are NUL terminated, for dired, or printed on a single line.
+fn hide_newline(escaped: OsString, config: &Config) -> OsString {
+    let single_line = config.width == 0
+        && matches!(
+            config.format,
+            Format::Columns | Format::Across | Format::Commas
+        );
+    if config.line_ending == LineEnding::Newline
         && !config.show_control_chars
-        && config.width != 0
+        && !config.dired
+        && !single_line
     {
         let bytes = os_str_as_bytes_lossy(&escaped);
         if bytes.contains(&b'\n') {
