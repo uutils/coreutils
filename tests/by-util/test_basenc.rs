@@ -96,6 +96,24 @@ fn test_base64url_decode_rejects_standard_alphabet() {
 }
 
 #[test]
+fn test_decode_rejects_carriage_return() {
+    new_ucmd!()
+        .args(&["--base64", "-d"])
+        .pipe_in("aGVsbG8=\r")
+        .fails_with_code(1)
+        .stderr_is("basenc: invalid input\n");
+}
+
+#[test]
+fn test_decode_ignore_garbage_allows_carriage_return() {
+    new_ucmd!()
+        .args(&["--base64", "-d", "-i"])
+        .pipe_in("aGV\rsbG8=\r")
+        .succeeds()
+        .stdout_only("hello");
+}
+
+#[test]
 fn test_base32() {
     new_ucmd!()
         .arg("--base32")
