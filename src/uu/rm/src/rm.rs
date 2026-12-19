@@ -120,6 +120,13 @@ fn show_permission_denied_error(path: &Path) -> bool {
     true
 }
 
+/// Whether `-f` hides an error from removing a directory: through a trailing
+/// slash, a link to a directory is followed and its target emptied, but the
+/// link itself cannot be removed as a directory.
+fn is_ignored_dir_removal_error(error: &io::Error, options: &Options) -> bool {
+    options.force && error.kind() == io::ErrorKind::NotADirectory
+}
+
 /// Helper function to remove a directory and handle results
 fn remove_dir_with_feedback(path: &Path, options: &Options) -> bool {
     match fs::remove_dir(path) {
@@ -127,6 +134,7 @@ fn remove_dir_with_feedback(path: &Path, options: &Options) -> bool {
             report_verbose_write_error(verbose_removed_directory(path, options));
             false
         }
+        Err(e) if is_ignored_dir_removal_error(&e, options) => false,
         Err(e) => show_removal_error(e, path),
     }
 }

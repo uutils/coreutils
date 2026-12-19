@@ -22,9 +22,9 @@ use uucore::show_error;
 use uucore::translate;
 
 use super::super::{
-    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend, remove_file,
-    report_verbose_write_error, show_permission_denied_error, show_removal_error,
-    verbose_removed_directory, verbose_removed_file,
+    InteractiveMode, Options, is_dir_empty, is_ignored_dir_removal_error, is_readable_metadata,
+    prompt_descend, remove_file, report_verbose_write_error, show_permission_denied_error,
+    show_removal_error, verbose_removed_directory, verbose_removed_file,
 };
 
 #[inline]
@@ -163,6 +163,7 @@ pub fn safe_remove_empty_dir(
             report_verbose_write_error(verbose_removed_directory(path, options));
             Some(false)
         }
+        Err(e) if is_ignored_dir_removal_error(&e, options) => Some(false),
         Err(e) => {
             let e =
                 e.map_err_context(|| translate!("rm-error-cannot-remove", "file" => path.quote()));
@@ -237,6 +238,7 @@ fn handle_unlink(
 /// Helper function to remove directory handling special cases
 pub fn remove_dir_with_special_cases(path: &Path, options: &Options, error_occurred: bool) -> bool {
     match fs::remove_dir(path) {
+        Err(e) if is_ignored_dir_removal_error(&e, options) => error_occurred,
         Err(_) if !error_occurred && !is_readable(path) => {
             // For compatibility with GNU test case
             // `tests/rm/unread2.sh`, show "Permission denied" in this
