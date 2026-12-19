@@ -5,13 +5,13 @@
 
 // spell-checker:ignore (ToDO) bigdecimal extendedbigdecimal numberparse hexadecimalfloat biguint
 
+use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufWriter, Write, stdout};
 
 use clap::{Arg, ArgAction, Command};
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
-use num_traits::Zero;
 
 use uucore::error::{FromIo, UResult};
 use uucore::extendedbigdecimal::ExtendedBigDecimal;
@@ -421,14 +421,6 @@ fn fast_print_seq(
     Ok(())
 }
 
-fn done_printing<T: Zero + PartialOrd>(next: &T, increment: &T, last: &T) -> bool {
-    if increment >= &T::zero() {
-        next > last
-    } else {
-        next < last
-    }
-}
-
 /// Arbitrary precision decimal number code path ("slow" path)
 fn print_seq(
     range: RangeFloat,
@@ -466,17 +458,31 @@ fn print_seq(
         }
     }
 
+    // The range direction and decimal separator are constant for the run.
+    let past_end = if increment >= ExtendedBigDecimal::zero() {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    let localize = decimal_separator != ".";
     let mut value = first;
-
     let mut is_first_iteration = true;
     let mut number = Vec::new();
-    while !done_printing(&value, &increment, &last) {
+    while value.partial_cmp(&last) != Some(past_end) {
         if !is_first_iteration {
             stdout.write_all(separator.as_encoded_bytes())?;
         }
-        format.fmt_with_decimal_separator(&mut stdout, &value, decimal_separator, &mut number)?;
-        // TODO Implement augmenting addition.
-        value = value + increment.clone();
+        if localize {
+            format.fmt_with_decimal_separator(
+                &mut stdout,
+                &value,
+                decimal_separator,
+                &mut number,
+            )?;
+        } else {
+            format.fmt(&mut stdout, &value)?;
+        }
+        value += &increment;
         is_first_iteration = false;
     }
     if !is_first_iteration {
