@@ -116,16 +116,14 @@ impl UError for LsError {
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // The arguments are kept for the caret in SIZE diagnostics, which echoes
-    // the command line.
-    let (matches, diag_args) = uucore::clap_localization::handle_clap_result_with_diagnostics(
-        uu_app(),
-        args.collect(),
-        2,
-    )?;
+    // the command line, and for the tab size, whose short form clap rewrites.
+    let args: Vec<OsString> = args.collect();
+    let (matches, diag_args) =
+        uucore::clap_localization::handle_clap_result_with_diagnostics(uu_app(), args.clone(), 2)?;
 
     uucore::i18n::collator::init_locale_collation();
 
-    let config = Config::from(&matches, diag_args.as_deref())?;
+    let config = Config::from(&matches, &args, diag_args.as_deref())?;
 
     let locs = matches
         .get_many::<OsString>(options::PATHS)
@@ -1164,7 +1162,7 @@ impl LsOutput for TextOutput<'_> {
 /// use uu_ls::{Config, list_with_output, StreamingOutput};
 /// use std::path::Path;
 ///
-/// let config = Config::from(&matches, None)?;
+/// let config = Config::from(&matches, &args, None)?;
 /// let mut output = StreamingOutput::new();
 /// list_with_output(vec![Path::new(".")], &config, &mut output)?;
 ///

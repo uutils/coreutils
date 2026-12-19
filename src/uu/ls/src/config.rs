@@ -625,6 +625,89 @@ fn parse_width(width_match: Option<&String>) -> Result<u16, LsError> {
     Ok(ret)
 }
 
+/// GNU takes the rest of a short option's token as its value, so `-T=5` and
+/// `-lT=5` give the tab size `=5`, while clap drops that `=`. Walk `args`
+/// with the definitions of `cmd` and return the value of the last tab size
+/// option if it was written like that.
+fn short_tab_size_with_equals(mut cmd: clap::Command, args: &[OsString]) -> Option<String> {
+    /// The long name and aliases of `arg`.
+    fn longs(arg: &clap::Arg) -> Vec<&str> {
+        arg.get_long()
+            .into_iter()
+            .chain(arg.get_all_aliases().unwrap_or_default())
+            .collect()
+    }
+
+    cmd.build();
+    // An option that requires a value takes the next argument when its
+    // own token does not hold one.
+    let needs_value = |arg: &clap::Arg| {
+        arg.get_action().takes_values()
+            && arg
+                .get_num_args()
+                .is_some_and(|range| range.min_values() > 0)
+    };
+    let is_tab_size = |arg: &clap::Arg| arg.get_id() == options::format::TAB_SIZE;
+
+    let mut value = None;
+    let mut args = args.iter().skip(1);
+    while let Some(arg) = args.next() {
+        // A non-UTF-8 argument is an operand or a value; neither changes the
+        // tab size nor takes the next argument.
+        let Some(arg) = arg.to_str() else {
+            continue;
+        };
+        if arg == "--" {
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, inline_value) = match long.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (long, false),
+            };
+            // Long options may be abbreviated, and have aliases.
+            let found = cmd
+                .get_arguments()
+                .find(|a| longs(a).contains(&name))
+                .or_else(|| {
+                    let mut prefixed = cmd
+                        .get_arguments()
+                        .filter(|a| longs(a).iter().any(|l| l.starts_with(name)));
+                    let first = prefixed.next();
+                    first.filter(|_| prefixed.next().is_none())
+                });
+            if let Some(found) = found {
+                if is_tab_size(found) {
+                    value = None;
+                }
+                if !inline_value && needs_value(found) {
+                    args.next();
+                }
+            }
+        } else if let Some(shorts) = arg.strip_prefix('-') {
+            for (i, c) in shorts.char_indices() {
+                let Some(found) = cmd.get_arguments().find(|a| {
+                    a.get_short() == Some(c)
+                        || a.get_all_short_aliases().is_some_and(|s| s.contains(&c))
+                }) else {
+                    break;
+                };
+                if found.get_action().takes_values() {
+                    let rest = &shorts[i + c.len_utf8()..];
+                    if is_tab_size(found) {
+                        value = rest.starts_with('=').then(|| rest.to_owned());
+                    }
+                    if rest.is_empty() && needs_value(found) {
+                        args.next();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    value
+}
+
 /// Parses the tab size value from the command line
 fn parse_tab_size(size_str: &str) -> Result<usize, LsError> {
     size_str
@@ -640,23 +723,36 @@ fn parse_tab_size(size_str: &str) -> Result<usize, LsError> {
 }
 
 impl Config {
-    pub fn from(options: &clap::ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Self> {
-        Self::from_with_program_mode(options, diag_args, ProgramMode::Ls)
+    pub fn from(
+        options: &clap::ArgMatches,
+        args: &[OsString],
+        diag_args: Option<&[OsString]>,
+    ) -> UResult<Self> {
+        Self::from_with_program_mode(options, args, diag_args, ProgramMode::Ls)
     }
 
     /// Construct a configuration with dir's default column format and escape quoting.
-    pub fn from_dir(options: &clap::ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Self> {
-        Self::from_with_program_mode(options, diag_args, ProgramMode::Dir)
+    pub fn from_dir(
+        options: &clap::ArgMatches,
+        args: &[OsString],
+        diag_args: Option<&[OsString]>,
+    ) -> UResult<Self> {
+        Self::from_with_program_mode(options, args, diag_args, ProgramMode::Dir)
     }
 
     /// Construct a configuration with vdir's default long format and escape quoting.
-    pub fn from_vdir(options: &clap::ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Self> {
-        Self::from_with_program_mode(options, diag_args, ProgramMode::Vdir)
+    pub fn from_vdir(
+        options: &clap::ArgMatches,
+        args: &[OsString],
+        diag_args: Option<&[OsString]>,
+    ) -> UResult<Self> {
+        Self::from_with_program_mode(options, args, diag_args, ProgramMode::Vdir)
     }
 
     #[allow(clippy::cognitive_complexity)]
     fn from_with_program_mode(
         options: &clap::ArgMatches,
+        args: &[OsString],
         diag_args: Option<&[OsString]>,
         mode: ProgramMode,
     ) -> UResult<Self> {
@@ -948,7 +1044,13 @@ impl Config {
         let tab_size = if needs_color {
             Some(0)
         } else if let Some(size_str) = options.get_one::<String>(options::format::TAB_SIZE) {
-            Some(parse_tab_size(size_str)?)
+            let from_command_line = options.value_source(options::format::TAB_SIZE)
+                == Some(clap::parser::ValueSource::CommandLine);
+            let size_str = from_command_line
+                .then(|| short_tab_size_with_equals(crate::uu_app(), args))
+                .flatten()
+                .unwrap_or_else(|| size_str.clone());
+            Some(parse_tab_size(&size_str)?)
         } else {
             None
         };
@@ -1084,5 +1186,40 @@ fn parse_time_style(options: &clap::ArgMatches) -> Result<(String, Option<String
         ok((format::FULL_ISO, None))
     } else {
         ok(LOCALE_FORMAT)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_tab_size_with_equals;
+    use std::ffi::OsString;
+
+    fn tab_size(args: &[&str]) -> Option<String> {
+        let args: Vec<OsString> = std::iter::once("ls")
+            .chain(args.iter().copied())
+            .map(OsString::from)
+            .collect();
+        short_tab_size_with_equals(crate::uu_app(), &args)
+    }
+
+    #[test]
+    fn test_short_tab_size_keeps_equals() {
+        assert_eq!(tab_size(&["-T=5"]), Some("=5".to_owned()));
+        assert_eq!(tab_size(&["-lT=5"]), Some("=5".to_owned()));
+        assert_eq!(tab_size(&["-T", "=5"]), None);
+        assert_eq!(tab_size(&["-T5"]), None);
+        assert_eq!(tab_size(&["--tabsize=5"]), None);
+        assert_eq!(tab_size(&["-T=5", "--tabsize=8"]), None);
+        assert_eq!(tab_size(&["--tabsize=8", "-T=5"]), Some("=5".to_owned()));
+    }
+
+    #[test]
+    fn test_short_tab_size_skips_option_values() {
+        // `-T=5` is the pattern of `-I`, not a tab size.
+        assert_eq!(tab_size(&["-I", "-T=5"]), None);
+        assert_eq!(tab_size(&["--ignore", "-T=5"]), None);
+        assert_eq!(tab_size(&["-IT=5"]), None);
+        assert_eq!(tab_size(&["--", "-T=5"]), None);
+        assert_eq!(tab_size(&["--color", "-T=5"]), Some("=5".to_owned()));
     }
 }
