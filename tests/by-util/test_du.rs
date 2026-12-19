@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (paths) atim sublink subwords azerty azeaze xcwww azeaz amaz azea qzerty tazerty tsublink testfile1 testfile2 filelist fpath testdir testfile
-// spell-checker:ignore selfref ELOOP smallfile xstrtoumax
+// spell-checker:ignore selfref ELOOP smallfile xstrtoumax newfstatat statx ENOENT EACCES
 
 #[cfg(not(windows))]
 use regex::Regex;
@@ -2822,6 +2822,106 @@ fn test_du_inaccessible_directory() {
 
     let result = ts.ucmd().arg("d").fails();
     result.stderr_contains("du: cannot access 'd/no-x/y': Permission denied");
+}
+
+/// Runs `du` while `strace` makes the stat of `gone.txt` fail with `error`, as if that
+/// entry had just vanished (or become inaccessible) during the walk.
+/// Returns `None` (after saying so) if `strace` cannot inject errors on this machine.
+#[cfg(target_os = "linux")]
+fn run_du_with_injected_error(du_args: &[&str], error: &str) -> Option<std::process::Output> {
+    use std::process::Command;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let bin = ts.bin_path.to_string_lossy().into_owned();
+
+    at.mkdir("tree");
+    for name in ["a.txt", "b.txt", "gone.txt"] {
+        at.touch(format!("tree/{name}"));
+    }
+
+    // strace's -P compares the given path with the one the syscall receives, as is:
+    // the safe walker passes the bare name `gone.txt`, the -L walker `./gone.txt`.
+    // One expression: separate `-e inject=` options for the same syscalls override
+    // each other instead of combining.
+    let inject = format!("inject=newfstatat,statx:error={error}");
+    let Ok(output) = Command::new("strace")
+        .current_dir(at.plus("tree"))
+        .args([
+            "-f",
+            "-qq",
+            "-o",
+            "/dev/null",
+            "-P",
+            "gone.txt",
+            "-P",
+            "./gone.txt",
+            "-e",
+            &inject,
+        ])
+        .arg(&bin)
+        .arg("du")
+        .args(du_args)
+        .arg(".")
+        .output()
+    else {
+        eprintln!("TEST SKIPPED: strace is not available");
+        return None;
+    };
+
+    // `gone.txt` is listed only when its stat succeeded, i.e. the injection did not fire.
+    if String::from_utf8_lossy(&output.stdout).contains("gone.txt") {
+        eprintln!("TEST SKIPPED: strace syscall injection is not available");
+        return None;
+    }
+    Some(output)
+}
+
+/// An entry that disappears while `du` walks a directory is skipped silently,
+/// as GNU du does (issue #16644). Covers both walkers: the safe, fd-based one
+/// (plain `-a`) and the path-based one used with `-L`.
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::safe_walker(&["-a"])]
+#[case::dereference_walker(&["-L", "-a"])]
+fn test_du_skips_entry_removed_during_walk(#[case] args: &[&str]) {
+    let Some(output) = run_du_with_injected_error(args, "ENOENT") else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("cannot access"), "{stderr}");
+}
+
+/// Only a vanished entry is skipped: other errors during the walk are still reported.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_du_dereference_still_reports_other_errors_during_walk() {
+    let Some(output) = run_du_with_injected_error(&["-L", "-a"], "EACCES") else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("cannot access"), "{stderr}");
+    assert!(stderr.contains("Permission denied"), "{stderr}");
+}
+
+/// With `-L`, a dangling symlink found during the walk is still reported:
+/// `NotFound` alone does not mean the entry vanished.
+#[cfg(unix)]
+#[test]
+fn test_du_dereference_still_reports_dangling_symlink_during_walk() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.mkdir("dir");
+    at.touch("dir/file");
+    at.symlink_file("missing", "dir/dangling");
+
+    ts.ucmd()
+        .args(&["-L", "-a", "dir"])
+        .fails_with_code(1)
+        .stderr_contains("cannot access 'dir/dangling': No such file or directory");
 }
 
 #[test]
