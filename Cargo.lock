@@ -3762,7 +3762,6 @@ dependencies = [
  "fluent",
  "half",
  "libc",
- "rustix",
  "tempfile",
  "uucore",
 ]

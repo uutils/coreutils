@@ -22,7 +22,7 @@ clap = { workspace = true }
 fluent = { workspace = true }
 memchr = { workspace = true }
 nom = { workspace = true }
-uucore = { workspace = true, features = ["fs", "signals"] }
+uucore = { workspace = true, features = ["fs", "signals", "stdio"] }
 
 [dev-dependencies]
 divan = { workspace = true }

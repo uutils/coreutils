@@ -19,7 +19,7 @@ doctest = false
 [dependencies]
 clap = { workspace = true }
 fluent = { workspace = true }
-uucore = { workspace = true, features = ["fs", "parser", "signals"] }
+uucore = { workspace = true, features = ["fs", "parser", "signals", "stdio"] }
 
 [dev-dependencies]
 divan = { workspace = true }

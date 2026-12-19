@@ -16,8 +16,6 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-#[cfg(all(feature = "rustix", not(windows)))]
-use std::os::fd::BorrowedFd;
 #[cfg(not(windows))]
 use std::os::fd::{AsFd, OwnedFd};
 #[cfg(windows)]
@@ -97,35 +95,6 @@ pub struct RawReader<T: AsFd>(pub T);
 impl<T: AsFd> io::Read for RawReader<T> {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
         rustix::io::read(&self.0, b).map_err(Into::into)
-    }
-}
-
-/// Stdin without buffering. Unlike [`io::Stdin`], a read error such as EBADF
-/// is returned instead of being read as end of file.
-#[cfg(all(feature = "rustix", not(windows)))]
-pub struct StdinRaw(io::Stdin);
-#[cfg(all(feature = "rustix", not(windows)))]
-impl StdinRaw {
-    pub fn new() -> Self {
-        Self(io::stdin())
-    }
-}
-#[cfg(all(feature = "rustix", not(windows)))]
-impl Default for StdinRaw {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-#[cfg(all(feature = "rustix", not(windows)))]
-impl io::Read for StdinRaw {
-    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        rustix::io::read(&self.0, b).map_err(Into::into)
-    }
-}
-#[cfg(all(feature = "rustix", not(windows)))]
-impl AsFd for StdinRaw {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
     }
 }
 

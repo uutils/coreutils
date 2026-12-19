@@ -28,6 +28,7 @@ uucore = { workspace = true, features = [
   "parser-size",
   "quoting-style",
   "signals",
+  "stdio",
 ] }
 
 [target.'cfg(not(target_os = "wasi"))'.dependencies]
