@@ -22,9 +22,6 @@ We support a third way:
 $ ls -w=80
 ```
 
-With GNU coreutils, `--help` usually prints the help message and `--version` prints the version.
-We also commonly provide short options: `-h` for help and `-V` for version.
-
 ## `coreutils`
 
 Our `coreutils` calls utility by `coreutils utility-name` and has `--list` to run against busybox test suite.
