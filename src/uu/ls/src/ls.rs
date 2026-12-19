@@ -1512,11 +1512,7 @@ fn enter_directory<O: LsOutput>(
                     Ok(info) => info,
                     Err(err) => {
                         output.flush()?;
-                        show!(LsError::IOErrorContext(
-                            child_path.clone(),
-                            err,
-                            child_command_line,
-                        ));
+                        show!(LsError::IOErrorContext(child_path, err, child_command_line,));
                         continue;
                     }
                 };

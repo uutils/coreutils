@@ -85,6 +85,7 @@ fn bench_hostname_ip(bencher: Bencher, entries: usize) {
     let has_nss_wrapper = nss_wrapper_env.contains("nss_wrapper");
 
     if has_nss_wrapper {
+        // SAFETY: divan runs this benchmark single-threaded (no `threads` option).
         unsafe {
             std::env::set_var("NSS_WRAPPER_HOSTS", &hosts_file);
         }
@@ -99,6 +100,7 @@ fn bench_hostname_ip(bencher: Bencher, entries: usize) {
         });
 
     if has_nss_wrapper {
+        // SAFETY: benchmark finished and single-threaded; no concurrent env access.
         unsafe {
             std::env::remove_var("NSS_WRAPPER_HOSTS");
         }

@@ -28,14 +28,10 @@ pub(crate) fn copy_on_write(
     nofollow: bool,
 ) -> CopyResult<CopyDebug> {
     if reflink_mode != ReflinkMode::Never {
-        return Err(translate!("cp-error-reflink-not-supported")
-            .to_string()
-            .into());
+        return Err(translate!("cp-error-reflink-not-supported").into());
     }
     if sparse_mode != SparseMode::Auto {
-        return Err(translate!("cp-error-sparse-not-supported")
-            .to_string()
-            .into());
+        return Err(translate!("cp-error-sparse-not-supported").into());
     }
     let copy_debug = CopyDebug {
         offload: OffloadReflinkDebug::Unsupported,

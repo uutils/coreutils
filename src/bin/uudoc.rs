@@ -228,7 +228,10 @@ fn gen_completions<T: Args>(args: impl Iterator<Item = OsString>, util_map: &Uti
         validation::setup_localization_or_exit(utility);
         util_map.get(utility).unwrap().1()
     };
-    let bin_name = std::env::var("PROG_PREFIX").unwrap_or_default() + utility;
+    let bin_name = format!(
+        "{}{utility}",
+        std::env::var("PROG_PREFIX").unwrap_or_default()
+    );
 
     clap_complete::generate(shell, &mut command, bin_name, &mut io::stdout());
     io::stdout().flush().unwrap();

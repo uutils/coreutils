@@ -25,6 +25,7 @@ fn file_localized_names(bencher: Bencher) {
 }
 
 fn main() {
+    // SAFETY: called at the start of `main`, before divan spawns any threads.
     unsafe {
         std::env::set_var("LC_ALL", "fr_FR.UTF-8");
     }

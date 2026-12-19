@@ -97,10 +97,10 @@ pub fn main() {
             // It can also be invoked by name '[' for the '[ expr ] syntax'.
             "uu_test" => {
                 entries.push(("test", map_value.clone()));
-                entries.push(("[", map_value.clone()));
+                entries.push(("[", map_value));
             }
             k if k.starts_with(OVERRIDE_PREFIX) => {
-                entries.push((&k[OVERRIDE_PREFIX.len()..], map_value.clone()));
+                entries.push((&k[OVERRIDE_PREFIX.len()..], map_value));
             }
             "false" | "true" => {
                 entries.push((
@@ -109,7 +109,7 @@ pub fn main() {
                 ));
             }
             _ => {
-                entries.push((krate.as_str(), map_value.clone()));
+                entries.push((krate.as_str(), map_value));
             }
         }
     }

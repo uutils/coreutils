@@ -33,6 +33,7 @@ use uucore::{format_usage, show_error};
 
 macro_rules! cstr2cow {
     ($v:expr) => {
+        // SAFETY: null is checked; static buffer is not overwritten (id is single-threaded).
         unsafe {
             let ptr = $v;
             // Must be not null to call cstr2cow
@@ -600,6 +601,7 @@ fn auditid() -> io::Result<()> {
 
     let mut auditinfo: MaybeUninit<audit::c_auditinfo_addr_t> = MaybeUninit::uninit();
     let address = auditinfo.as_mut_ptr();
+    // SAFETY: `address` outlives the call and is larger than the auditinfo_t getaudit writes.
     if unsafe { audit::getaudit(address) } < 0 {
         writeln!(lock, "{}", translate!("id-error-audit-retrieve"))?;
         return Ok(());

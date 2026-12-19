@@ -665,10 +665,16 @@ fn handle_extract_obs_skip_chars(
 #[inline(never)]
 fn map_clap_errors(clap_error: Error) -> Box<dyn UError> {
     let footer = translate!("uniq-error-try-help");
-    let override_arg_conflict = translate!("uniq-error-group-mutually-exclusive") + "\n" + &footer;
-    let override_group_badoption = translate!("uniq-error-group-badoption") + "\n" + &footer;
-    let override_all_repeated_badoption =
-        translate!("uniq-error-all-repeated-badoption") + "\n" + &footer;
+    let override_arg_conflict = format!(
+        "{}\n{footer}",
+        translate!("uniq-error-group-mutually-exclusive")
+    );
+    let override_group_badoption =
+        format!("{}\n{footer}", translate!("uniq-error-group-badoption"));
+    let override_all_repeated_badoption = format!(
+        "{}\n{footer}",
+        translate!("uniq-error-all-repeated-badoption")
+    );
 
     let error_message = match clap_error.kind() {
         ErrorKind::ArgumentConflict => override_arg_conflict,

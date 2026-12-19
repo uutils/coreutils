@@ -99,6 +99,7 @@ fn num_cpus_all() -> usize {
     // sysconf returns (hardcoded?) 2 if /proc and /sys are masked, and sched_getaffinity syscall was blocked by strace.
     // So fallback to available_parallelism at here is not useful
     #[cfg(unix)]
+    // SAFETY: sysconf only takes an integer name and has no memory-safety preconditions.
     return unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) } as usize;
     // not sure what we can do for non-unix...
     #[cfg(not(unix))]

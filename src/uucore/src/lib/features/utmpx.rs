@@ -311,6 +311,7 @@ impl Utmpx {
         #[cfg(not(all(feature = "systemd_logind", target_os = "linux")))]
         {
             let iter = UtmpxIter::new();
+            // SAFETY: the utmpx state is protected by `LOCK`, held by `iter`.
             unsafe {
                 // This can technically fail, and it would be nice to detect that,
                 // but it doesn't return anything so we'd have to do nasty things
@@ -344,6 +345,7 @@ impl Utmpx {
 
         let iter = UtmpxIter::new();
         let path = CString::new(path.as_ref().as_os_str().as_bytes()).unwrap();
+        // SAFETY: `path` is a live CString; utmpx state is protected by `LOCK`, held by `iter`.
         unsafe {
             #[cfg(target_os = "freebsd")]
             setutxdb(libc::UTXDB_ACTIVE, path.as_ptr());
@@ -536,6 +538,7 @@ impl Iterator for UtmpxIter {
         }
 
         // Traditional utmp path
+        // SAFETY: `self` holds `LOCK`; a non-null entry is copied before the next call.
         unsafe {
             #[cfg_attr(any(target_env = "musl", target_env = "ohos"), allow(deprecated))]
             let res = getutxent();
@@ -556,6 +559,7 @@ impl Iterator for UtmpxIter {
 
 impl Drop for UtmpxIter {
     fn drop(&mut self) {
+        // SAFETY: `self` still holds `LOCK`, so no other thread uses the utmpx state.
         unsafe {
             #[cfg_attr(any(target_env = "musl", target_env = "ohos"), allow(deprecated))]
             endutxent();

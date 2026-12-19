@@ -247,6 +247,7 @@ fn get_blocks(path: &Path, _metadata: &Metadata) -> u64 {
         return size_on_disk;
     };
 
+    // SAFETY: all-zero POD is valid; `file` stays open; buffer is FileStandardInfo-sized.
     unsafe {
         let mut file_info: FILE_STANDARD_INFO = core::mem::zeroed();
         let file_info_ptr: *mut FILE_STANDARD_INFO = &raw mut file_info;
@@ -286,6 +287,7 @@ fn get_file_info(path: &Path, _metadata: &Metadata) -> Option<FileInfo> {
         return result;
     };
 
+    // SAFETY: zeroed POD; `file` stays open; buffer fits FileIdInfo; FILE_ID_128 is 16 bytes.
     unsafe {
         let mut file_info: FILE_ID_INFO = core::mem::zeroed();
         let file_info_ptr: *mut FILE_ID_INFO = &raw mut file_info;

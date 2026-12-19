@@ -20,7 +20,8 @@ fn test_invalid_arg() {
 #[test]
 fn test_default() {
     let (at, mut ucmd) = at_and_ucmd!();
-    ucmd.succeeds().stdout_is(at.root_dir_resolved() + "\n");
+    ucmd.succeeds()
+        .stdout_is(format!("{}\n", at.root_dir_resolved()));
 }
 
 #[test]
@@ -29,7 +30,7 @@ fn test_ignores_non_option_arguments() {
     let (at, mut ucmd) = at_and_ucmd!();
     ucmd.arg("will-fail")
         .succeeds()
-        .stdout_is(at.root_dir_resolved() + "\n")
+        .stdout_is(format!("{}\n", at.root_dir_resolved()))
         .stderr_is("pwd: ignoring non-option arguments\n");
 }
 
@@ -97,14 +98,20 @@ fn symlinked_env() -> Env {
 #[test]
 fn test_symlinked_logical() {
     let mut env = symlinked_env();
-    env.ucmd.arg("-L").succeeds().stdout_is(env.symdir + "\n");
+    env.ucmd
+        .arg("-L")
+        .succeeds()
+        .stdout_is(format!("{}\n", env.symdir));
 }
 
 #[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_symlinked_physical() {
     let mut env = symlinked_env();
-    env.ucmd.arg("-P").succeeds().stdout_is(env.subdir + "\n");
+    env.ucmd
+        .arg("-P")
+        .succeeds()
+        .stdout_is(format!("{}\n", env.subdir));
 }
 
 #[uutests::wasi_ignore(GuestRootPathResolution)]
@@ -116,14 +123,17 @@ fn test_symlinked_physical() {
 fn test_symlinked_repeated_option(#[case] args: &[&str], #[case] logical: bool) {
     let mut env = symlinked_env();
     let expected = if logical { env.symdir } else { env.subdir };
-    env.ucmd.args(args).succeeds().stdout_is(expected + "\n");
+    env.ucmd
+        .args(args)
+        .succeeds()
+        .stdout_is(format!("{expected}\n"));
 }
 
 #[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_symlinked_default() {
     let mut env = symlinked_env();
-    env.ucmd.succeeds().stdout_is(env.subdir + "\n");
+    env.ucmd.succeeds().stdout_is(format!("{}\n", env.subdir));
 }
 
 #[uutests::wasi_ignore(GuestRootPathResolution)]
@@ -133,7 +143,7 @@ fn test_symlinked_default_posix() {
     env.ucmd
         .env("POSIXLY_CORRECT", "1")
         .succeeds()
-        .stdout_is(env.symdir.clone() + "\n");
+        .stdout_is(format!("{}\n", env.symdir));
 }
 
 #[uutests::wasi_ignore(GuestRootPathResolution)]
@@ -144,7 +154,7 @@ fn test_symlinked_default_posix_l() {
         .env("POSIXLY_CORRECT", "1")
         .arg("-L")
         .succeeds()
-        .stdout_is(env.symdir + "\n");
+        .stdout_is(format!("{}\n", env.symdir));
 }
 
 #[uutests::wasi_ignore(GuestRootPathResolution)]
@@ -155,7 +165,7 @@ fn test_symlinked_default_posix_p() {
         .env("POSIXLY_CORRECT", "1")
         .arg("-P")
         .succeeds()
-        .stdout_is(env.subdir + "\n");
+        .stdout_is(format!("{}\n", env.subdir));
 }
 
 #[cfg(not(windows))]
@@ -171,7 +181,7 @@ pub mod untrustworthy_pwd_var {
         ucmd.arg("-L")
             .env("PWD", "/somefakedir")
             .succeeds()
-            .stdout_is(at.root_dir_resolved() + "\n");
+            .stdout_is(format!("{}\n", at.root_dir_resolved()));
     }
 
     #[uutests::wasi_ignore(GuestRootPathResolution)]
@@ -182,7 +192,7 @@ pub mod untrustworthy_pwd_var {
             .arg("-L")
             .env("PWD", env.root)
             .succeeds()
-            .stdout_is(env.subdir + "\n");
+            .stdout_is(format!("{}\n", env.subdir));
     }
 
     #[uutests::wasi_ignore(GuestRootPathResolution)]
@@ -193,7 +203,7 @@ pub mod untrustworthy_pwd_var {
             .arg("-L")
             .env("PWD", Path::new(&env.symdir).join("."))
             .succeeds()
-            .stdout_is(env.subdir + "\n");
+            .stdout_is(format!("{}\n", env.subdir));
     }
 
     #[uutests::wasi_ignore(GuestRootPathResolution)]
@@ -204,6 +214,6 @@ pub mod untrustworthy_pwd_var {
             .arg("-L")
             .env("PWD", ".")
             .succeeds()
-            .stdout_is(env.subdir + "\n");
+            .stdout_is(format!("{}\n", env.subdir));
     }
 }

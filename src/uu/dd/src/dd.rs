@@ -238,6 +238,7 @@ impl Source {
     #[cfg(unix)]
     fn stdin_as_file() -> Self {
         let fd = io::stdin().as_raw_fd();
+        // SAFETY: fd 0 is open; the File closes it on drop (assumes Stdin is unused after).
         let f = unsafe { File::from_raw_fd(fd) };
         Self::StdinFile(f)
     }

@@ -739,7 +739,7 @@ fn test_random_unique_keys_of_different_lengths() {
     ts.fixtures.write_bytes("source", &[0; 16]);
     let keys = ["a", "aa", "aaa", "aaaa", "ab", "abb", "XZ", "XZZ"];
     for (option, noise) in [("-Rfu", ""), ("-Rdu", "."), ("-Riu", "\x01")] {
-        let input = keys.join(&format!("{noise}\n")) + noise + "\n";
+        let input = format!("{}{noise}\n", keys.join(&format!("{noise}\n")));
         ts.ucmd()
             .args(&[option, "--random-source=source"])
             .pipe_in(input)
@@ -954,13 +954,13 @@ fn get_system_abmon(locale: &str) -> Option<Vec<String>> {
 fn month_sort_input_expected(months: &[String]) -> (String, String) {
     // Shuffled order: May, Dec, Jan, Jun, Feb, Mar, Apr, Jul, Aug, Sep, Oct, Nov
     let shuffle_order = [4, 11, 0, 5, 1, 2, 3, 6, 7, 8, 9, 10];
-    let input = shuffle_order
+    let mut input = shuffle_order
         .iter()
         .map(|&i| months[i].as_str())
         .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    let expected = months.join("\n") + "\n";
+        .join("\n");
+    input.push('\n');
+    let expected = format!("{}\n", months.join("\n"));
     (input, expected)
 }
 
@@ -2650,8 +2650,10 @@ fn test_tmp_files_deleted_on_sigint() {
             let lines = SmallRng::seed_from_u64(123)
                 .sample_iter(rand::distr::uniform::Uniform::new(0, 10000).unwrap())
                 .take(100_000)
-                .map(|x| x.to_string() + "\n")
-                .collect::<String>();
+                .fold(String::new(), |mut lines, x| {
+                    writeln!(lines, "{x}").unwrap();
+                    lines
+                });
             file.write_all(lines.as_bytes()).unwrap();
         }
     }
@@ -3245,7 +3247,7 @@ fn test_g_arbitrary() {
         "0.010000000000000001e3",
     ]
     .join("\n");
-    let output = [
+    let mut output = [
         "3",
         "0.003000000000000000000000000000000000000000000000000000000000000000001e3",
         "0.3000000000000000000000000000000000000000000000000000000000000000002e1",
@@ -3257,8 +3259,8 @@ fn test_g_arbitrary() {
         "0.10000000000000003e2",
         "10.000000000000004",
     ]
-    .join("\n")
-        + "\n";
+    .join("\n");
+    output.push('\n');
     new_ucmd!()
         .args(&["-g"])
         .pipe_in(input)
@@ -3665,7 +3667,7 @@ fn test_debug_key_annotations_locale() {
                     .stdout_move_str(),
             );
 
-            let normalized = locale_output
+            let mut normalized = locale_output
                 .lines()
                 .map(|line| {
                     if line.starts_with("^^ ") {
@@ -3675,8 +3677,8 @@ fn test_debug_key_annotations_locale() {
                     }
                 })
                 .collect::<Vec<_>>()
-                .join("\n")
-                + "\n";
+                .join("\n");
+            normalized.push('\n');
 
             assert_eq!(normalized, EXPECTED_DEBUG_KEY_ANNOTATION_LOCALE);
         }

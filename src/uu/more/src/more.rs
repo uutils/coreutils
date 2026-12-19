@@ -896,6 +896,16 @@ mod tests {
     use super::*;
     use tempfile::tempfile;
 
+    /// Build `"0\n1\n..."` with `n` numbered lines.
+    fn numbered_lines(n: usize) -> String {
+        let mut content = String::new();
+        for i in 0..n {
+            content.push_str(&i.to_string());
+            content.push('\n');
+        }
+        content
+    }
+
     impl Deref for OutputType {
         type Target = Vec<u8>;
         fn deref(&self) -> &Vec<u8> {
@@ -1030,7 +1040,7 @@ mod tests {
     #[test]
     fn test_navigate_page() {
         // create 10 lines "0\n".."9\n"
-        let content = (0..10).map(|i| i.to_string() + "\n").collect::<String>();
+        let content = numbered_lines(10);
 
         // content_rows = rows - 1 = 10 - 1 = 9
         let mut pager = TestPagerBuilder::new(&content).build();
@@ -1061,7 +1071,7 @@ mod tests {
 
     #[test]
     fn test_silent_mode() {
-        let content = (0..5).map(|i| i.to_string() + "\n").collect::<String>();
+        let content = numbered_lines(5);
         let mut pager = TestPagerBuilder::new(&content)
             .from_line(3)
             .silent()
@@ -1099,7 +1109,7 @@ mod tests {
 
     #[test]
     fn test_lines_option() {
-        let content = (0..5).map(|i| i.to_string() + "\n").collect::<String>();
+        let content = numbered_lines(5);
 
         // Output zero lines succeeds
         let mut pager = TestPagerBuilder::new(&content).lines(0).build();
@@ -1127,7 +1137,7 @@ mod tests {
 
     #[test]
     fn test_from_line_option() {
-        let content = (0..5).map(|i| i.to_string() + "\n").collect::<String>();
+        let content = numbered_lines(5);
 
         // Output from first line
         let mut pager = TestPagerBuilder::new(&content).from_line(0).build();

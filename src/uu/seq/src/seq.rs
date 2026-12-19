@@ -70,6 +70,7 @@ fn split_short_args_with_value(args: impl uucore::Args) -> impl uucore::Args {
             // SAFETY:
             // Both `short_arg` and `value` only contain content that originated from `OsStr::as_encoded_bytes`
             v.push(unsafe { OsString::from_encoded_bytes_unchecked(short_arg.to_vec()) });
+            // SAFETY: `value` is an encoded-bytes slice split right after an ASCII prefix.
             v.push(unsafe { OsString::from_encoded_bytes_unchecked(value.to_vec()) });
         } else {
             v.push(arg);

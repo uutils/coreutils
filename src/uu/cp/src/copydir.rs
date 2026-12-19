@@ -531,7 +531,7 @@ pub(crate) fn copy_directory(
                         // Add this directory to our list for permission fixing later
                         dirs_needing_permissions.push(DirNeedingPermissions {
                             source: entry.source_absolute.clone(),
-                            dest: entry.local_to_target.clone(),
+                            dest: entry.local_to_target,
                             was_created: created,
                         });
 

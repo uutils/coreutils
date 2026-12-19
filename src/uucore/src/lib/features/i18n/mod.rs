@@ -83,6 +83,7 @@ pub fn get_locale_from_os() -> (Locale, UEncoding) {
     /// Same as the official [`slice::assume_init_ref`](https://doc.rust-lang.org/1.93.0/std/primitive.slice.html#method.assume_init_ref).
     #[allow(clippy::ref_as_ptr)]
     unsafe fn assume_init_ref<T>(s: &[MaybeUninit<T>]) -> &[T] {
+        // SAFETY: `MaybeUninit<T>` has `T`'s layout; the caller guarantees all are initialized.
         unsafe { &*(s as *const [MaybeUninit<T>] as *const [T]) }
     }
 
@@ -100,6 +101,7 @@ pub fn get_locale_from_os() -> (Locale, UEncoding) {
     // MUI_MERGE_USER_FALLBACK combines thread -> process -> user preferences. This is preferable
     // over GetUserPreferredUILanguages, since the coreutils may be embedded into a larger app.
     // (It also permits a limited form of unit testing.)
+    // SAFETY: valid out-pointers; `utf16` is a writable buffer of `len` UTF-16 units.
     let ok = unsafe {
         GetThreadPreferredUILanguages(
             MUI_LANGUAGE_NAME | MUI_MERGE_USER_FALLBACK,
@@ -113,6 +115,7 @@ pub fn get_locale_from_os() -> (Locale, UEncoding) {
     }
 
     let utf16_len = utf16.len().min(len as usize);
+    // SAFETY: `utf16_len` units were written; `utf8` is writable for `utf8.len()` bytes.
     let utf8_len = unsafe {
         WideCharToMultiByte(
             CP_UTF8,
@@ -130,7 +133,9 @@ pub fn get_locale_from_os() -> (Locale, UEncoding) {
     }
 
     let utf8 = &utf8[..utf8_len as usize];
+    // SAFETY: WideCharToMultiByte wrote these `utf8_len` bytes.
     let utf8 = unsafe { assume_init_ref(utf8) };
+    // SAFETY: CP_UTF8 output is valid UTF-8 and was not truncated (that returns 0).
     let utf8 = unsafe { str::from_utf8_unchecked(utf8) };
     let locale = utf8
         .split_terminator('\0')
@@ -186,6 +191,7 @@ mod tests {
         // Unfortunately it's not possible to test if multiple languages parse properly.
         // `Locale::try_from_str` succeeds on the first valid tag and
         // `SetThreadPreferredUILanguages` does not allow setting invalid tags.
+        // SAFETY: `LANGS` is a static double-NUL-terminated UTF-16 list; `num` is valid.
         unsafe {
             const LANGS: *const u16 = w!("fr-FR\0");
             let mut num = 0;
@@ -197,6 +203,7 @@ mod tests {
         assert_eq!(encoding, super::UEncoding::Utf8);
         assert_eq!(locale, locale!("fr-FR"));
 
+        // SAFETY: a NULL list resets the preferred UI languages; `num` is a valid out-pointer.
         unsafe {
             let mut num = 0;
             SetThreadPreferredUILanguages(MUI_LANGUAGE_NAME, null(), &raw mut num);

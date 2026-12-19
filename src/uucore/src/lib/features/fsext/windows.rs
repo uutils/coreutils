@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn test_read_fs_list_has_system_drive() {
-        let system_drive = OsString::from(std::env::var("SystemDrive").unwrap() + "\\");
+        let system_drive = OsString::from(format!("{}\\", std::env::var("SystemDrive").unwrap()));
         let mounts = read_fs_list().unwrap();
         assert!(
             mounts

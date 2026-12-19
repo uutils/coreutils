@@ -84,18 +84,15 @@ impl Chunk {
             contents.line_data.collation_key_buffer.clear();
             contents.line_data.collation_key_ends.clear();
             contents.token_buffer.clear();
+            // Transmuting enables recycling; see https://github.com/rust-lang/rfcs/pull/2802.
+            // SAFETY: the vector is empty, so (temporarily) extending its lifetime is sound.
             let lines = unsafe {
-                // SAFETY: It is safe to (temporarily) transmute to a vector of lines with a longer lifetime,
-                // because the vector is empty.
-                // Transmuting is necessary to make recycling possible. See https://github.com/rust-lang/rfcs/pull/2802
-                // for a rfc to make this unnecessary. Its example is similar to the code here.
                 std::mem::transmute::<Vec<Line<'_>>, Vec<Line<'static>>>(std::mem::take(
                     &mut contents.lines,
                 ))
             };
+            // SAFETY: (same as above) the vector is empty, so extending its lifetime is sound.
             let selections = unsafe {
-                // SAFETY: (same as above) It is safe to (temporarily) transmute to a vector of &str with a longer lifetime,
-                // because the vector is empty.
                 std::mem::transmute::<Vec<&'_ [u8]>, Vec<&'static [u8]>>(std::mem::take(
                     &mut contents.line_data.selections,
                 ))
@@ -219,16 +216,12 @@ pub fn read<T: Read>(
 
     if read != 0 {
         let payload: UResult<Chunk> = Chunk::try_new(buffer, |buffer| {
-            let selections = unsafe {
-                // SAFETY: It is safe to transmute to an empty vector of selections with shorter lifetime.
-                // It was only temporarily transmuted to a Vec<Line<'static>> to make recycling possible.
-                std::mem::transmute::<Vec<&'static [u8]>, Vec<&'_ [u8]>>(selections)
-            };
-            let mut lines = unsafe {
-                // SAFETY: (same as above) It is safe to transmute to a vector of lines with shorter lifetime,
-                // because it was only temporarily transmuted to a Vec<Line<'static>> to make recycling possible.
-                std::mem::transmute::<Vec<Line<'static>>, Vec<Line<'_>>>(lines)
-            };
+            // SAFETY: shortening the lifetime of the (empty) recycled vector is sound.
+            let selections =
+                unsafe { std::mem::transmute::<Vec<&'static [u8]>, Vec<&'_ [u8]>>(selections) };
+            // SAFETY: (same as above) shortening the lifetime of the recycled vector is sound.
+            let mut lines =
+                unsafe { std::mem::transmute::<Vec<Line<'static>>, Vec<Line<'_>>>(lines) };
             let read = &buffer[..read];
             let mut line_data = LineData {
                 selections,

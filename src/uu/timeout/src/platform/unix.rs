@@ -34,6 +34,7 @@ fn signal_from_raw(sig: i32) -> Option<Signal> {
         let rtmin = libc::SIGRTMIN();
         let rtmax = libc::SIGRTMAX();
         if sig >= rtmin && sig <= rtmax {
+            // SAFETY: `sig` was checked to lie in SIGRTMIN..=SIGRTMAX, so it is valid.
             return Some(unsafe { Signal::from_raw_unchecked(sig) });
         }
     }
@@ -59,6 +60,7 @@ pub(crate) fn prepare(
         let sigpipe_was_ignored = uucore::signals::sigpipe_was_ignored();
         let stdin_was_closed = uucore::signals::stdin_was_closed();
 
+        // SAFETY: the closure only calls async-signal-safe functions and does not allocate.
         unsafe {
             cmd_builder.pre_exec(move || {
                 // Reset terminal signals to default

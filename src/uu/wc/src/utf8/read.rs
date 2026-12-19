@@ -112,6 +112,7 @@ impl<B: BufRead> BufReadDecoder<B> {
             BytesSource::Incomplete => self.incomplete.take_buffer(),
         };
         match result {
+            // SAFETY: `bytes` was validated as UTF-8 (assumes `fill_buf` returns the same data).
             Ok(()) => Some(Ok(unsafe { str::from_utf8_unchecked(bytes) })),
             Err(()) => Some(Err(BufReadDecoderError::InvalidByteSequence(bytes))),
         }

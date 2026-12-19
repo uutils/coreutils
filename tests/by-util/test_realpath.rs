@@ -21,7 +21,7 @@ static GIBBERISH: &str = "supercalifragilisticexpialidocious";
 #[test]
 fn test_realpath_current_directory() {
     let (at, mut ucmd) = at_and_ucmd!();
-    let expect = at.root_dir_resolved() + "\n";
+    let expect = format!("{}\n", at.root_dir_resolved());
     ucmd.arg(".").succeeds().stdout_is(expect);
 }
 
@@ -31,7 +31,7 @@ fn test_realpath_long_redirection_to_current_dir() {
     let (at, mut ucmd) = at_and_ucmd!();
     // Create a 256-character path to current directory
     let dir = path_concat!(".", ..128);
-    let expect = at.root_dir_resolved() + "\n";
+    let expect = format!("{}\n", at.root_dir_resolved());
     ucmd.arg(dir).succeeds().stdout_is(expect);
 }
 
@@ -39,7 +39,7 @@ fn test_realpath_long_redirection_to_current_dir() {
 fn test_realpath_long_redirection_to_root() {
     // Create a 255-character path to root
     let dir = path_concat!("..", ..85);
-    let expect = get_root_path().to_owned() + "\n";
+    let expect = format!("{}\n", get_root_path());
     new_ucmd!().arg(dir).succeeds().stdout_is(expect);
 }
 
@@ -239,7 +239,7 @@ fn test_realpath_symlink_follow_limit() {
     for i in 2..=41 {
         at.relative_symlink_file(format!("link{}", i - 1), format!("link{i}"));
     }
-    let expect = path_concat!(at.root_dir_resolved(), "target") + "\n";
+    let expect = format!("{}\n", path_concat!(at.root_dir_resolved(), "target"));
     scene.ucmd().arg("link40").succeeds().stdout_only(expect);
     scene
         .ucmd()
@@ -253,7 +253,10 @@ fn test_realpath_symlink_follow_limit() {
 fn test_realpath_default_allows_final_non_existent() {
     let p = Path::new("").join(GIBBERISH);
     let (at, mut ucmd) = at_and_ucmd!();
-    let expect = path_concat!(at.root_dir_resolved(), p.to_str().unwrap()) + "\n";
+    let expect = format!(
+        "{}\n",
+        path_concat!(at.root_dir_resolved(), p.to_str().unwrap())
+    );
     ucmd.arg(p.as_os_str()).succeeds().stdout_only(expect);
 }
 
@@ -333,7 +336,10 @@ fn test_realpath_existing_error_quiet() {
 fn test_realpath_missing() {
     let p = Path::new("").join(GIBBERISH).join(GIBBERISH);
     let (at, mut ucmd) = at_and_ucmd!();
-    let expect = path_concat!(at.root_dir_resolved(), p.to_str().unwrap()) + "\n";
+    let expect = format!(
+        "{}\n",
+        path_concat!(at.root_dir_resolved(), p.to_str().unwrap())
+    );
     ucmd.arg("-m")
         .arg(p.as_os_str())
         .succeeds()
@@ -391,8 +397,8 @@ fn test_realpath_when_symlink_part_is_missing() {
 
     ucmd.args(&["dir1/foo1", "dir1/foo2", "dir1/foo3", "dir1/foo4"])
         .fails()
-        .stdout_contains(expect1 + "\n")
-        .stdout_contains(expect2 + "\n")
+        .stdout_contains(format!("{expect1}\n"))
+        .stdout_contains(format!("{expect2}\n"))
         .stderr_contains("realpath: dir1/foo2: No such file or directory\n")
         .stderr_contains("realpath: dir1/foo4: No such file or directory\n");
 }
@@ -441,7 +447,7 @@ fn test_repeated_relative_option_keeps_last(#[case] args: &[&str]) {
     ucmd.args(args)
         .arg("dir1/f")
         .succeeds()
-        .stdout_is(path_concat!("..", "dir1", "f") + "\n");
+        .stdout_is(format!("{}\n", path_concat!("..", "dir1", "f")));
 }
 
 #[test]
