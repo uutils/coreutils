@@ -991,7 +991,6 @@ fn test_env_with_empty_executable_double_quotes() {
         .stderr_is("env: '': No such file or directory\n");
 }
 
-// Do not assume that coreutils uses argv0
 #[test]
 #[cfg(unix)]
 fn test_env_overwrite_arg0() {
@@ -1003,7 +1002,6 @@ fn test_env_overwrite_arg0() {
         .stderr_contains("unknown program 'hijacked'");
 }
 
-// Do not assume that coreutils uses argv0
 #[cfg(unix)]
 #[rstest]
 #[case::overwrite_argv0_by_argv0(&["--argv0", "dirname", "--argv0"])]
@@ -1020,7 +1018,6 @@ fn test_env_arg_argv0_overwrite(#[case] args: &[&str]) {
         .stderr_contains("unknown program 'hijacked'");
 }
 
-// Do not assume that coreutils uses argv0
 #[cfg(unix)]
 #[rstest]
 #[case::string_arg_following_normal(vec![
