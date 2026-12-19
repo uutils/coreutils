@@ -24,14 +24,24 @@ use uucore::show_error;
 pub struct WatcherRx {
     watcher: Box<dyn Watcher>,
     receiver: Receiver<Result<notify::Event, notify::Error>>,
+    /// Whether the watcher is the polling fallback rather than the
+    /// platform's event-driven backend. Only read on Linux, where the
+    /// followed file itself is watched in addition to its parent.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    polling: bool,
 }
 
 impl WatcherRx {
     fn new(
         watcher: Box<dyn Watcher>,
         receiver: Receiver<Result<notify::Event, notify::Error>>,
+        polling: bool,
     ) -> Self {
-        Self { watcher, receiver }
+        Self {
+            watcher,
+            receiver,
+            polling,
+        }
     }
 
     /// Wrapper for `notify::Watcher::watch` to also add the parent directory of `path` if necessary.
@@ -39,10 +49,17 @@ impl WatcherRx {
         let mut path = path.to_owned();
         #[cfg(target_os = "linux")]
         if path.is_file() {
-            // The directory watch reports a write to a symlink's target under
-            // the target's name, not the link's, so also watch the link: it is
-            // another inode than the directory and nothing is reported twice.
-            if path.is_symlink() {
+            // Also watch the file itself, not only its parent directory: the
+            // directory watch reports a write under the name it was made
+            // through, so a write through another hard link to the file (or
+            // to a symlink's target) would be reported under that other name
+            // and missed. The file watch follows the inode and reports it
+            // under `path`. Events for writes through `path` itself arrive
+            // twice, once per watch; handling them again is harmless because
+            // the reader is already at the end of the file and the recorded
+            // metadata is up to date. The polling watcher needs no file
+            // watch: every followed file is checked on each poll anyway.
+            if !self.polling {
                 self.watch(&path, RecursiveMode::NonRecursive)?;
             }
             /*
@@ -51,8 +68,6 @@ impl WatcherRx {
             > On some platforms, if the `path` is renamed or removed while being watched, behavior may
             > be unexpected. See discussions in [#165] and [#166]. If less surprising behavior is wanted
             > one may non-recursively watch the _parent_ directory as well and manage related events.
-            NOTE: Adding both: file and parent results in duplicate/wrong events.
-            Tested for notify::InotifyWatcher and for notify::PollWatcher.
             */
             if let Some(parent) = path.parent() {
                 if parent.is_dir() {
@@ -103,6 +118,10 @@ pub struct Observer {
 
     pub watcher_rx: Option<WatcherRx>,
     pub orphans: Vec<PathBuf>,
+    /// Paths whose previous inode was replaced by a rename and whose file
+    /// watch is still expected to report that inode's removal. Such a
+    /// report is stale: the path already names the new file.
+    stale_removals: Vec<PathBuf>,
     pub files: FileHandling,
 
     pub pid: platform::Pid,
@@ -131,6 +150,7 @@ impl Observer {
             use_polling,
             watcher_rx: None,
             orphans: Vec::new(),
+            stale_removals: Vec::new(),
             files,
             pid,
             reported_polling: false,
@@ -243,7 +263,7 @@ impl Observer {
             }
         }
 
-        self.watcher_rx = Some(WatcherRx::new(watcher, rx));
+        self.watcher_rx = Some(WatcherRx::new(watcher, rx, self.use_polling));
         self.init_files(&settings.inputs)?;
 
         Ok(())
@@ -301,14 +321,16 @@ impl Observer {
         Ok(())
     }
 
-    /// Open `path` again and, on Linux, watch the file it names now: a
-    /// watch on a symlink follows the link when it is added, so one added
-    /// before the link was changed still reports the old target.
+    /// Open `path` again and, on Linux, watch the file it names now: the
+    /// file watch added earlier still reports the previous inode, e.g. the
+    /// old target of a symlink that was changed or the file a rotated log
+    /// was replaced with.
     fn reopen(&mut self, path: &Path) -> UResult<()> {
         self.files.update_reader(path)?;
         #[cfg(target_os = "linux")]
-        if path.is_symlink()
+        if path.is_file()
             && let Some(watcher_rx) = &mut self.watcher_rx
+            && !watcher_rx.polling
         {
             let _ = watcher_rx.unwatch(path);
             watcher_rx.watch(path, RecursiveMode::NonRecursive)?;
@@ -411,6 +433,16 @@ impl Observer {
                                     translate!("tail-status-has-been-replaced-following-new-file", "file" => display_name.quote())
                                 );
                                 self.reopen(event_path)?;
+                                // The watch on the replaced inode still
+                                // reports its removal; that report is stale
+                                // once the new file is being followed.
+                                #[cfg(target_os = "linux")]
+                                if event.kind
+                                    == EventKind::Modify(ModifyKind::Name(RenameMode::To))
+                                    && !self.stale_removals.contains(event_path)
+                                {
+                                    self.stale_removals.push(event_path.clone());
+                                }
                             } else if old_md.got_truncated(&new_md)? {
                                 // A file that has lost content is read again
                                 // from offset zero, since shortening a log
@@ -480,6 +512,20 @@ impl Observer {
             }
             EventKind::Remove(RemoveKind::File | RemoveKind::Any)
                 | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+                // The watch on the file itself reports the removal of the
+                // previous inode when the file was replaced by a rename,
+                // possibly after the replacement was already handled through
+                // the parent directory watch. Ignore that one report while
+                // the path still names a file. Any other removal is genuine
+                // even if the path exists again by the time it is handled:
+                // a recreated file may reuse the removed file's inode, so
+                // comparing inodes cannot tell the two apart.
+                if self.stale_removals.contains(event_path) {
+                    self.stale_removals.retain(|p| p != event_path);
+                    if event_path.metadata().is_ok() {
+                        return Ok(paths);
+                    }
+                }
                 if self.follow_name() {
                     if settings.retry {
                         if self.files.get_mut_metadata(event_path).is_some_and(MetadataExtTail::is_tailable)
@@ -494,7 +540,9 @@ impl Observer {
                             // the link until it resolves again.
                             self.orphans.push(event_path.clone());
                         }
-                    } else {
+                    } else if self.files.get(event_path).reader.is_some() {
+                        // The file and parent directory watches both report
+                        // the removal; only the first report is news.
                         show_error!(
                             "{}: {}",
                             display_name,
