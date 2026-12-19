@@ -636,3 +636,13 @@ fn test_multibyte_char_split_across_reads() {
         .succeeds()
         .stdout_only("\u{e9}\tz\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("unexpand: {name}: No such file or directory\n"));
+}
