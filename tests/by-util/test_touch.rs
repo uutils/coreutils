@@ -84,6 +84,44 @@ fn test_touch_no_create_file_exists() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_touch_open_no_race_condition() {
+    let (at, _ucmd) = at_and_ucmd!();
+    if !std::process::Command::new("strace")
+        .args([
+            "-e",
+            "trace=open,openat",
+            "-P",
+            "touched",
+            "-o",
+            "strace.out",
+            uutests::util::get_tests_binary(),
+            "touch",
+            "touched",
+        ])
+        .current_dir(at.as_string())
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!("TEST SKIPPED: strace failed");
+        return;
+    }
+    let mut count = 0;
+    for line in at.read("strace.out").lines() {
+        let trimmed = line.trim();
+        if trimmed.contains("touched")
+            && (trimmed.starts_with("open(") || trimmed.starts_with("openat("))
+        {
+            count += 1;
+            assert!(line.contains("O_CREAT"));
+            // symlink planted in the metadata-check/open race window should not be truncated.
+            assert!(!line.contains("O_TRUNC"));
+        }
+    }
+    assert!(count >= 1);
+}
+
+#[test]
 fn test_touch_set_mdhm_time() {
     let (at, mut ucmd) = at_and_ucmd!();
     let file = "test_touch_set_mdhm_time";
