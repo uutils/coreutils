@@ -563,7 +563,7 @@ fn test_serial_with_limited_memory() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 fn test_long_line_with_limited_memory() {
     use rlimit::Resource;
     use std::io::Write;
