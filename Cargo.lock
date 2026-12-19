@@ -3672,6 +3672,7 @@ dependencies = [
  "crossterm",
  "fluent",
  "tempfile",
+ "thiserror 2.0.21",
  "uucore",
 ]
 
