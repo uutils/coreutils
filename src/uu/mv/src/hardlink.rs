@@ -11,6 +11,7 @@
 //! when moving files across different filesystems/partitions.
 
 use rustc_hash::FxHashMap;
+use std::collections::hash_map::Entry;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -78,56 +79,16 @@ impl HardlinkTracker {
         Self::default()
     }
 
-    /// Check if a file is a hardlink we've seen before, and return the target path if so
-    pub fn check_hardlink(
+    /// Look up the completed copy for a hardlink group. Fill a vacant entry
+    /// only after its first copy succeeds.
+    pub fn destination_entry(
         &mut self,
         source: &Path,
-        dest: &Path,
         scanner: &HardlinkGroupScanner,
-        options: &HardlinkOptions,
-    ) -> Option<PathBuf> {
-        let metadata = match source.symlink_metadata() {
-            Ok(meta) => meta,
-            Err(e) => {
-                // Gracefully handle metadata errors by logging and continuing without hardlink tracking
-                if options.verbose {
-                    let _ = writeln!(
-                        io::stderr(),
-                        "warning: cannot get metadata for {}: {e}",
-                        source.quote()
-                    );
-                }
-                return None;
-            }
-        };
-
-        let key = FileInfo::from(&metadata);
-
-        // Check if we've already processed a file with this inode
-        if let Some(existing_path) = self.inode_map.get(&key) {
-            // Check if this file is part of a hardlink group from the scanner
-            let has_hardlinks = scanner
-                .hardlink_groups
-                .get(&key)
-                .is_some_and(|group| group.len() > 1);
-
-            if has_hardlinks {
-                if options.verbose {
-                    let _ = writeln!(
-                        io::stderr(),
-                        "preserving hardlink {} -> {} (hardlinked)",
-                        source.quote(),
-                        existing_path.quote()
-                    );
-                }
-                return Some(existing_path.clone());
-            }
-        }
-
-        // This is the first time we see this file, record its destination
-        self.inode_map.insert(key, dest.to_path_buf());
-
-        None
+    ) -> Option<Entry<'_, FileInfo, PathBuf>> {
+        let key = FileInfo::from(&source.symlink_metadata().ok()?);
+        let group = scanner.hardlink_groups.get(&key)?;
+        (group.len() > 1).then(|| self.inode_map.entry(key))
     }
 }
 
