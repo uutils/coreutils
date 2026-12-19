@@ -543,20 +543,18 @@ fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
     use std::process::Command;
     // Don't care about intentionally hijacked /proc/self/exe, but care about the case VM accidentally saw host's /proc
     let template = "mount -t tmpfs tmpfs /proc && mkdir -p /proc/self && ln -s /dev/null /proc/self/exe && strace -e trace=prctl -e fault=prctl {cmd} --version";
-    if !Command::new("unshare")
-        .args(["-rm", "sh", "-c"])
-        .arg("true")
-        .status()
-        .is_ok_and(|s| s.success())
-    {
+    if !uutests::util::unshare_mountable() {
         eprintln!("TEST SKIPPED: unshare -rm failed");
         // Ubuntu >= 24.04 denies unprivileged user namespaces by default
         // (kernel.apparmor_restrict_unprivileged_userns=1), and containers deny
-        // them via seccomp. CICD.yml enables them on the native Linux jobs, so a
-        // failure there means the test silently runs nowhere again.
+        // them via seccomp. CI jobs that use .github/actions/enable-userns set
+        // USERNS_ENABLED=1: there the test must run, not silently skip. Jobs
+        // without it (the release pipeline, cross containers) and hardened
+        // local setups skip.
         assert!(
-            std::env::var_os("CI").is_none() || std::path::Path::new("/.dockerenv").exists(),
-            "unshare -rm failed on CI; enable unprivileged user namespaces (see CICD.yml)"
+            std::env::var_os("USERNS_ENABLED").is_none(),
+            "unshare -rm failed although USERNS_ENABLED is set; \
+             enable unprivileged user namespaces (see .github/actions/enable-userns)"
         );
         return;
     }
@@ -567,6 +565,11 @@ fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
         .is_ok_and(|s| s.success())
     {
         eprintln!("TEST SKIPPED: strace did not work under unshare");
+        assert!(
+            std::env::var_os("USERNS_ENABLED").is_none(),
+            "strace did not work under unshare although USERNS_ENABLED is set; \
+             install strace (see .github/actions/enable-userns)"
+        );
         return;
     }
     let coreutils = uutests::util::get_tests_binary();
