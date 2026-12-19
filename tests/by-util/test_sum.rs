@@ -164,3 +164,13 @@ fn test_last_of_r_s_wins() {
         .succeeds()
         .stdout_only("1126 1\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("sum: {name}: No such file or directory\n"));
+}

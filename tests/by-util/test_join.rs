@@ -1199,3 +1199,28 @@ fn test_empty_filler_non_utf8() {
         .succeeds()
         .stdout_only_bytes(b"a 1 3\nb 2 \xff\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .arg("b")
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("join: {name}: No such file or directory\n"));
+}
+
+#[test]
+fn test_bidi_filename_not_sorted() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "\u{2066}";
+    at.write(name, "b\na\n");
+    at.write("b", "a\n");
+    ucmd.arg("--check-order")
+        .arg(name)
+        .arg("b")
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("join: {name}:2: is not sorted: a\n"));
+}
