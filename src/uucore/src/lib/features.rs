@@ -65,7 +65,7 @@ pub mod sum;
 pub mod time;
 #[cfg(feature = "update-control")]
 pub mod update_control;
-#[cfg(feature = "uptime")]
+#[cfg(all(feature = "uptime", any(all(unix, not(target_os = "redox")), windows)))]
 pub mod uptime;
 #[cfg(feature = "version-cmp")]
 pub mod version_cmp;
