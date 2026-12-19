@@ -13,7 +13,6 @@ sort-after-help = The key format is FIELD[.CHAR][OPTIONS][,FIELD[.CHAR]][OPTIONS
 # Error messages
 sort-open-failed = open failed: {$path}: {$error}
 sort-truncate-failed = failed to truncate: {$path}: {$error}
-sort-parse-key-error = failed to parse key {$key}: {$msg}
 sort-cannot-read = cannot read: {$path}: {$error}
 sort-read-failed = read failed: {$error}
 sort-open-tmp-file-failed = failed to open temporary file: {$error}
@@ -32,9 +31,7 @@ sort-random-source-end-of-file = {$path}: end of file
 sort-invalid-zero-length-filename = {$file}:{$line_num}: invalid zero-length file name
 sort-options-incompatible = options '-{$opt1}{$opt2}' are incompatible
 sort-invalid-key = invalid key {$key}
-sort-failed-parse-field-index = failed to parse field index {$field} {$error}
 sort-field-index-cannot-be-zero = field index can not be 0
-sort-failed-parse-char-index = failed to parse character index {$char}: {$error}
 sort-invalid-option = invalid option: '{$option}'
 sort-invalid-field-spec = {$msg}: invalid field specification {$spec}
 sort-invalid-count-at-start-of = invalid count at start of {$string}
@@ -65,6 +62,7 @@ sort-error-disorder = {$file}:{$line_number}: disorder: {$line}
 sort-error-buffer-size-too-big = Buffer size {$size} does not fit in address space
 sort-error-no-match-for-key = ^ no match for key
 sort-error-write-failed = write failed: {$output}
+sort-standard-output = standard output
 sort-failed-to-delete-temporary-directory = failed to delete temporary directory: {$error}
 sort-failed-to-set-up-signal-handler = failed to set up signal handler: {$error}
 
