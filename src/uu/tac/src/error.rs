@@ -6,8 +6,8 @@
 //! Errors returned by tac during processing of a file.
 
 use std::ffi::OsString;
-use uucore::display::Quotable;
 use uucore::error::{UError, strip_errno};
+use uucore::quoting_style::{QuotingStyle, locale_aware_escape_name, locale_aware_shell_escape};
 use uucore::{translate, translate_text};
 
 #[derive(Debug, thiserror::Error)]
@@ -22,13 +22,13 @@ pub enum TacError {
     ///
     /// The parameters are the name of the file and the underlying
     /// [`std::io::Error`] that caused this error.
-    #[error("{}", translate_text!("tac-error-open-error", "filename" => .0.quote(), "error" => strip_errno(.1)))]
+    #[error("{}", translate_text!("tac-error-open-error", "filename" => locale_aware_escape_name(.0, QuotingStyle::SHELL_ESCAPE_ALWAYS).to_string_lossy(), "error" => strip_errno(.1)))]
     OpenError(OsString, std::io::Error),
     /// An error reading the contents of a file or stdin.
     ///
     /// The parameters are the name of the file and the underlying
     /// [`std::io::Error`] that caused this error.
-    #[error("{}", translate_text!("tac-error-read-error", "filename" => .0.maybe_quote(), "error" => strip_errno(.1)))]
+    #[error("{}", translate_text!("tac-error-read-error", "filename" => locale_aware_shell_escape(.0), "error" => strip_errno(.1)))]
     ReadError(OsString, std::io::Error),
     /// An error writing the (reversed) contents of a file or stdin.
     ///

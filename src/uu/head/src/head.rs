@@ -7,7 +7,7 @@
 
 use clap::ArgMatches;
 use memchr::memrchr_iter;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufWriter, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::num::TryFromIntError;
@@ -22,7 +22,7 @@ use uucore::error::{FromIo, UError, UResult, USimpleError, strip_errno};
 use uucore::line_ending::LineEnding;
 use uucore::parser::parse_signed_num::number_offset;
 use uucore::parser::parse_size::ParseSizeError;
-use uucore::quoting_style::locale_aware_shell_escape;
+use uucore::quoting_style::{QuotingStyle, locale_aware_escape_name, locale_aware_shell_escape};
 use uucore::show;
 use uucore::translate;
 
@@ -38,10 +38,17 @@ use take::copy_all_but_n_bytes;
 use take::copy_all_but_n_lines;
 use take::take_lines;
 
+/// Always quote a file name for an error message, like GNU.
+fn quote_name(name: impl AsRef<OsStr>) -> String {
+    locale_aware_escape_name(name.as_ref(), QuotingStyle::SHELL_ESCAPE_ALWAYS)
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[derive(Debug, thiserror::Error)]
 enum HeadError {
     /// Wrapper around `io::Error`
-    #[error("{}", translate!("head-error-reading-file", "name" => name.quote(), "err" => err))]
+    #[error("{}", translate!("head-error-reading-file", "name" => quote_name(name), "err" => err))]
     Io { name: PathBuf, err: io::Error },
 
     #[error("{}", translate!("head-error-parse-error", "err" => .0))]
@@ -544,7 +551,7 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                                 &mut out,
                                 USimpleError::new(
                                     1,
-                                    translate!("head-error-reading-file", "name" => file.quote(), "err" => "Is a directory"),
+                                    translate!("head-error-reading-file", "name" => quote_name(file), "err" => "Is a directory"),
                                 ),
                             )?;
                         }
@@ -554,7 +561,7 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                     flush_and_show(
                         &mut out,
                         err.map_err_context(
-                            || translate!("head-error-cannot-open", "name" => file.quote()),
+                            || translate!("head-error-cannot-open", "name" => quote_name(file)),
                         ),
                     )?;
                     continue;
@@ -567,7 +574,7 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                     flush_and_show(
                         &mut out,
                         err.map_err_context(
-                            || translate!("head-error-cannot-open", "name" => file.quote()),
+                            || translate!("head-error-cannot-open", "name" => quote_name(file)),
                         ),
                     )?;
                     continue;
@@ -581,7 +588,7 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                         &mut out,
                         USimpleError::new(
                             1,
-                            translate!("head-error-reading-file", "name" => file.quote(), "err" => "Is a directory"),
+                            translate!("head-error-reading-file", "name" => quote_name(file), "err" => "Is a directory"),
                         ),
                     )?;
                 }
