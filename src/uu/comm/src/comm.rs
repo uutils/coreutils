@@ -9,13 +9,13 @@ use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Stdin, Write, stderr, stdin};
-use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
 use uucore::i18n::collator::{
     AlternateHandling, CollatorOptions, locale_cmp, should_use_locale_collation, try_init_collator,
 };
 use uucore::line_ending::LineEnding;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -204,11 +204,11 @@ fn comm(
     let ra = &mut Vec::new();
     let mut na = a
         .read_line(ra)
-        .map_err_context(|| filename1.maybe_quote().to_string())?;
+        .map_err_context(|| locale_aware_shell_escape(filename1))?;
     let rb = &mut Vec::new();
     let mut nb = b
         .read_line(rb)
-        .map_err_context(|| filename2.maybe_quote().to_string())?;
+        .map_err_context(|| locale_aware_shell_escape(filename2))?;
 
     let mut total_col_1: u64 = 0;
     let mut total_col_2: u64 = 0;
@@ -253,7 +253,7 @@ fn comm(
                 ra.clear();
                 na = a
                     .read_line(ra)
-                    .map_err_context(|| filename1.maybe_quote().to_string())?;
+                    .map_err_context(|| locale_aware_shell_escape(filename1))?;
                 total_col_1 += 1;
             }
             Ordering::Greater => {
@@ -266,7 +266,7 @@ fn comm(
                 rb.clear();
                 nb = b
                     .read_line(rb)
-                    .map_err_context(|| filename2.maybe_quote().to_string())?;
+                    .map_err_context(|| locale_aware_shell_escape(filename2))?;
                 total_col_2 += 1;
             }
             Ordering::Equal => {
@@ -283,10 +283,10 @@ fn comm(
                 rb.clear();
                 na = a
                     .read_line(ra)
-                    .map_err_context(|| filename1.maybe_quote().to_string())?;
+                    .map_err_context(|| locale_aware_shell_escape(filename1))?;
                 nb = b
                     .read_line(rb)
-                    .map_err_context(|| filename2.maybe_quote().to_string())?;
+                    .map_err_context(|| locale_aware_shell_escape(filename2))?;
                 total_col_3 += 1;
 
                 // Both files moved on. With --check-order, look at file 1
@@ -365,9 +365,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let filename1 = matches.get_one::<OsString>(options::FILE_1).unwrap();
     let filename2 = matches.get_one::<OsString>(options::FILE_2).unwrap();
     let mut f1 = open_file(filename1, line_ending)
-        .map_err_context(|| filename1.maybe_quote().to_string())?;
+        .map_err_context(|| locale_aware_shell_escape(filename1))?;
     let mut f2 = open_file(filename2, line_ending)
-        .map_err_context(|| filename2.maybe_quote().to_string())?;
+        .map_err_context(|| locale_aware_shell_escape(filename2))?;
 
     // Due to default_value(), there must be at least one value here, thus unwrap() must not panic.
     let all_delimiters = matches
