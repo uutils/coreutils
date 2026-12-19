@@ -38,8 +38,6 @@ enum RmError {
     MissingOperand,
     #[error("{}", translate!("rm-error-cannot-remove-no-such-file", "file" => _0.quote()))]
     CannotRemoveNoSuchFile(OsString),
-    #[error("{}", translate!("rm-error-cannot-remove-permission-denied", "file" => _0.quote()))]
-    CannotRemovePermissionDenied(OsString),
     #[error("{}", translate!("rm-error-cannot-remove-is-directory", "file" => _0.quote()))]
     CannotRemoveIsDirectory(OsString),
     #[error("{}", translate!("rm-error-dangerous-recursive-operation"))]
@@ -896,18 +894,7 @@ fn remove_file(path: &Path, options: &Options, progress_bar: Option<&ProgressBar
             Ok(_) => {
                 report_verbose_write_error(verbose_removed_file(path, options));
             }
-            Err(e) => {
-                if e.kind() == io::ErrorKind::PermissionDenied {
-                    // GNU compatibility (rm/fail-eacces.sh)
-                    show_error!(
-                        "{}",
-                        RmError::CannotRemovePermissionDenied(path.as_os_str().to_os_string())
-                    );
-                } else {
-                    return show_removal_error(e, path);
-                }
-                return true;
-            }
+            Err(e) => return show_removal_error(e, path),
         }
     }
 
