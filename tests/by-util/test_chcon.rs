@@ -15,6 +15,16 @@ use std::{io, iter, str};
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
+/// Return early from a test that needs a kernel with SELinux enabled.
+macro_rules! skip_without_selinux {
+    () => {
+        if !uucore::selinux::is_selinux_enabled() {
+            println!("test skipped: Kernel has no support for SElinux context");
+            return;
+        }
+    };
+}
+
 #[test]
 fn version() {
     new_ucmd!().arg("--version").succeeds();
@@ -77,6 +87,7 @@ fn verbose_write_error() {
 
 #[test]
 fn valid_context() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.touch("a.tmp");
     dir.symlink_file("a.tmp", "la.tmp");
@@ -96,6 +107,7 @@ fn valid_context() {
 
 #[test]
 fn valid_context_on_valid_symlink() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.touch("a.tmp");
     dir.symlink_file("a.tmp", "la.tmp");
@@ -115,6 +127,7 @@ fn valid_context_on_valid_symlink() {
 
 #[test]
 fn valid_context_on_valid_symlink_override_dereference() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.touch("a.tmp");
     dir.symlink_file("a.tmp", "la.tmp");
@@ -142,6 +155,7 @@ fn valid_context_on_valid_symlink_override_dereference() {
 
 #[test]
 fn valid_context_on_broken_symlink() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.symlink_file("a.tmp", "la.tmp");
 
@@ -158,6 +172,7 @@ fn valid_context_on_broken_symlink() {
 
 #[test]
 fn valid_context_on_broken_symlink_after_deref() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.symlink_file("a.tmp", "la.tmp");
 
@@ -181,6 +196,7 @@ fn valid_context_on_broken_symlink_after_deref() {
 
 #[test]
 fn valid_context_with_prior_xattributes() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.touch("a.tmp");
 
@@ -201,6 +217,7 @@ fn valid_context_with_prior_xattributes() {
 
 #[test]
 fn valid_context_directory() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.mkdir("a");
     dir.symlink_dir("a", "la");
@@ -229,6 +246,7 @@ fn valid_context_directory() {
 
 #[test]
 fn valid_context_directory_recursive() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.mkdir("a");
     dir.symlink_dir("a", "la");
@@ -258,6 +276,7 @@ fn valid_context_directory_recursive() {
 
 #[test]
 fn valid_context_directory_recursive_follow_args_dir_symlinks() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.mkdir("a");
     dir.symlink_dir("a", "la");
@@ -304,6 +323,7 @@ fn valid_context_directory_recursive_follow_args_dir_symlinks() {
 
 #[test]
 fn valid_context_directory_recursive_follow_all_symlinks() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.mkdir("a");
     dir.symlink_dir("a", "la");
@@ -351,6 +371,7 @@ fn valid_context_directory_recursive_follow_all_symlinks() {
 
 #[test]
 fn recursive_follow_all_symlinks_to_ancestor() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.mkdir("a");
     dir.touch("a/b.txt");
@@ -372,6 +393,7 @@ fn recursive_follow_all_symlinks_to_ancestor() {
 
 #[test]
 fn recursive_follow_args_dir_symlinks_not_nested() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
     dir.mkdir("a");
     dir.mkdir("b");
@@ -448,6 +470,7 @@ fn unchanged_fields_are_not_written() {
 
 #[test]
 fn user_role_range_type() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
 
     dir.touch("a.tmp");
@@ -474,6 +497,7 @@ fn user_role_range_type() {
 
 #[test]
 fn user_change() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
 
     dir.touch("a.tmp");
@@ -498,6 +522,7 @@ fn user_change() {
 
 #[test]
 fn user_change_repeated() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
 
     dir.touch("a.tmp");
@@ -522,6 +547,7 @@ fn user_change_repeated() {
 
 #[test]
 fn role_change() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
 
     dir.touch("a.tmp");
@@ -546,6 +572,7 @@ fn role_change() {
 
 #[test]
 fn type_change() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
 
     dir.touch("a.tmp");
@@ -570,6 +597,7 @@ fn type_change() {
 
 #[test]
 fn range_change() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
 
     dir.touch("a.tmp");
@@ -597,6 +625,7 @@ fn range_change() {
 
 #[test]
 fn valid_reference() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
 
     dir.touch("a.tmp");
@@ -619,6 +648,7 @@ fn valid_reference() {
 
 #[test]
 fn valid_reference_repeat_flags() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
 
     dir.touch("a.tmp");
@@ -682,6 +712,7 @@ fn valid_reference_repeated_reference() {
 
 #[test]
 fn valid_reference_multi() {
+    skip_without_selinux!();
     let (dir, mut cmd) = at_and_ucmd!();
 
     dir.touch("a.tmp");
