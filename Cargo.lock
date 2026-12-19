@@ -3681,6 +3681,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "codspeed-divan-compat",
+ "filetime",
  "fluent",
  "indicatif",
  "nix",
