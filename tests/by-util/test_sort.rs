@@ -20,8 +20,9 @@ use rlimit::Resource;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::util::TestScenario;
-#[cfg(unix)]
-use uutests::util::is_locale_available;
+
+// Locale used by the French translation/color tests
+const FR_LOCALE: &str = "fr_FR.UTF-8";
 
 fn test_helper(file_name: &str, possible_args: &[&str]) {
     for args in possible_args {
@@ -967,10 +968,8 @@ fn month_sort_input_expected(months: &[String]) -> (String, String) {
 #[cfg(unix)]
 #[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_french_locale() {
-    let locale = "fr_FR.UTF-8";
-    if !is_locale_available(locale) {
-        return;
-    }
+    let locale = FR_LOCALE;
+    uutests::skip_if_locale_unavailable!(locale);
     // spell-checker:disable
     // On BSD-like, abbreviated month names vary across OS versions (different CLDR data),
     // so we query the system dynamically. On other platforms, glibc values are stable.
@@ -1012,9 +1011,7 @@ fn test_month_sort_french_locale() {
 #[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_hungarian_locale() {
     let locale = "hu_HU.UTF-8";
-    if !is_locale_available(locale) {
-        return;
-    }
+    uutests::skip_if_locale_unavailable!(locale);
     // spell-checker:disable
     #[cfg(any(
         target_vendor = "apple",
@@ -1055,10 +1052,8 @@ fn test_month_sort_hungarian_locale() {
 #[cfg(unix)]
 #[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_french_embedded_blanks() {
-    let locale = "fr_FR.UTF-8";
-    if !is_locale_available(locale) {
-        return;
-    }
+    let locale = FR_LOCALE;
+    uutests::skip_if_locale_unavailable!(locale);
     // spell-checker:disable
     // Pick three locale months (indices 2=March, 3=April, 5=June) and verify
     // that inserting blanks into April's name causes a non-match.
@@ -1121,9 +1116,7 @@ fn test_month_sort_french_embedded_blanks() {
 #[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_japanese_locale() {
     let locale = "ja_JP.UTF-8";
-    if !is_locale_available(locale) {
-        return;
-    }
+    uutests::skip_if_locale_unavailable!(locale);
     // On BSD-like, abbreviated month names may differ, so query dynamically.
     #[cfg(any(
         target_vendor = "apple",
@@ -3288,6 +3281,8 @@ fn test_g_float_hex() {
 // spell-checker:disable
 #[test]
 fn test_french_translations() {
+    uutests::skip_if_locale_unavailable!(FR_LOCALE);
+
     // Test that French translations work for clap error messages
     // Set LANG to French and test with an invalid argument
     let result = new_ucmd!()
@@ -3310,6 +3305,11 @@ fn test_argument_suggestion() {
     ];
 
     for (locale, expected_strings) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3345,6 +3345,11 @@ fn test_clap_localization_unknown_argument() {
     ];
 
     for (locale, expected_strings) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3372,16 +3377,20 @@ fn test_clap_localization_help_message() {
     assert!(stdout_en.contains("Usage:"));
     assert!(stdout_en.contains("Options:"));
 
-    // Test help message in French
-    let result_fr = new_ucmd!()
-        .env("LANG", "fr_FR.UTF-8")
-        .env("LC_ALL", "fr_FR.UTF-8")
-        .arg("--help")
-        .succeeds();
+    // Test help message in French (needs the locale installed on the system)
+    if uutests::util::is_locale_available(FR_LOCALE) {
+        let result_fr = new_ucmd!()
+            .env("LANG", FR_LOCALE)
+            .env("LC_ALL", FR_LOCALE)
+            .arg("--help")
+            .succeeds();
 
-    let stdout_fr = result_fr.stdout_str();
-    assert!(stdout_fr.contains("Utilisation:"));
-    assert!(stdout_fr.contains("Options:"));
+        let stdout_fr = result_fr.stdout_str();
+        assert!(stdout_fr.contains("Utilisation:"));
+        assert!(stdout_fr.contains("Options:"));
+    } else {
+        println!("Skipping French case: locale {FR_LOCALE} is not available");
+    }
 }
 
 #[test]
@@ -3411,6 +3420,11 @@ fn test_clap_localization_invalid_value() {
     ];
 
     for (locale, expected_message) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3429,6 +3443,11 @@ fn test_help_colors_enabled() {
     let test_cases = vec![("en_US.UTF-8", "Usage"), ("fr_FR.UTF-8", "Utilisation")];
 
     for (locale, usage_word) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3454,6 +3473,11 @@ fn test_help_colors_disabled() {
     let test_cases = vec![("en_US.UTF-8", "Usage"), ("fr_FR.UTF-8", "Utilisation")];
 
     for (locale, usage_word) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3481,6 +3505,11 @@ fn test_error_colors_enabled() {
     ];
 
     for (locale, error_word, tip_word) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3517,6 +3546,11 @@ fn test_error_colors_disabled() {
     ];
 
     for (locale, error_word, tip_word) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3545,6 +3579,11 @@ fn test_argument_suggestion_colors_enabled() {
     ];
 
     for (locale, _tip_word, suggestion) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -4267,9 +4306,6 @@ fn test_unique_key_keeps_keys_the_collator_cannot_tell_apart() {
     // The collator gives U+200B no weight, so these keys compare `Equal`
     // there, but they are different strings and `-u` must keep both.
     let locale = "en_US.UTF-8";
-    if !is_locale_available(locale) {
-        return;
-    }
     let out = new_ucmd!()
         .env("LC_ALL", locale)
         .args(&["-u", "-k1,1"])
@@ -4287,9 +4323,6 @@ fn test_merge_breaks_collator_ties_like_a_full_sort() {
     // full sort orders such a tie by reversed bytes, and `-m` must do the same
     // rather than fall back to the file order or to forward bytes.
     let locale = "en_US.UTF-8";
-    if !is_locale_available(locale) {
-        return;
-    }
     for (first, second, expected) in [
         ("ab", "a\u{200b}b", "a\u{200b}b\nab\n"),
         ("01", "0_1", "0_1\n01\n"),
