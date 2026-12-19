@@ -59,23 +59,24 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
     // in a later item.
     let mut specifier = None;
     // The specifier of the `+N` or `/N` given; no other number may follow it.
-    let mut used = None;
+    let mut final_specifier = None;
 
     for word in words {
         let digits = word.trim_start_matches(['+', '/']);
         let prefix = &word[..word.len() - digits.len()];
-        if let Some(c) = prefix.chars().last() {
-            specifier = Some(c);
+        let last_prefix = prefix.chars().last();
+        if last_prefix.is_some() {
+            specifier = last_prefix;
         }
         if digits.is_empty() {
             continue;
         }
-        if used.is_some() {
+        if final_specifier.is_some() {
             // Only a zero under the other specifier may follow.
-            if specifier != used && parse_tab_num(digits, true)? == 0 {
+            if specifier != final_specifier && parse_tab_num(digits, true)? == 0 {
                 continue;
             }
-            let invalid = prefix.chars().last().map_or(word.to_string(), String::from);
+            let invalid = last_prefix.map_or(word.to_string(), String::from);
             return Err(ParseError::InvalidCharacter(invalid));
         }
         let Some(c) = specifier else {
@@ -89,7 +90,7 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
             // no tab size yet.
             if value > 0 {
                 nums.push(value);
-                used = specifier;
+                final_specifier = specifier;
             }
             continue;
         }
@@ -101,7 +102,7 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
             (None, Some(value))
         };
         if value > 0 {
-            used = specifier;
+            final_specifier = specifier;
         }
     }
 
