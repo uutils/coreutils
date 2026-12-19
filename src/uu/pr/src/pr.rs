@@ -8,6 +8,7 @@
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use itertools::Itertools;
 use regex::Regex;
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, metadata};
 use std::io::{self, Read, Write, stderr, stdin, stdout};
@@ -90,11 +91,10 @@ struct OutputOptions {
     expand_tabs: Option<ExpandTabsOptions>,
 }
 
-/// One line of an input file, annotated with file, page, and line number.
+/// One line of an input file, annotated with file and line number.
 #[derive(Default, Clone)]
 struct FileLine {
     file_id: usize,
-    page_number: usize,
     /// `None` for a filler cell or an empty page with a form feed.
     line_number: Option<usize>,
     line_content: Vec<u8>,
@@ -107,14 +107,12 @@ struct FileLine {
 impl FileLine {
     fn from_buf(
         file_id: usize,
-        page_number: usize,
         line_number: usize,
         buf: &[u8],
         options: &OutputOptions,
     ) -> Result<Self, PrError> {
         Ok(Self {
             file_id,
-            page_number,
             line_number: Some(line_number),
             line_content: prepare_line(buf, options.expand_tabs.as_ref())?,
             unterminated: false,
@@ -1206,21 +1204,21 @@ fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
     let buf = read_to_end(name)?;
 
     let mut writer = stdout().lock();
-    let (pages, page_count) = get_pages(options, 0, &buf)?;
-    if options.start_page > page_count {
+    let input = get_pages(options, 0, &buf)?;
+    if options.start_page > input.page_count {
         show_error!(
             "{}",
             translate!(
                 "pr-error-starting-page-exceeds-page-count",
                 "start" => options.start_page,
-                "count" => page_count
+                "count" => input.page_count
             )
         );
         return Ok(0);
     }
 
     // Split the text into pages, and then print each line in each page.
-    for page_with_page_number in pages {
+    for page_with_page_number in input.pages {
         let page_number = page_with_page_number.0 + 1;
         let page = page_with_page_number.1;
         write_page(&mut writer, &page, options, page_number).map_err(PrError::Write)?;
@@ -1231,6 +1229,13 @@ fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
 
 /// A page of lines, along with its page number.
 type NumberedPage = (usize, Vec<FileLine>);
+
+struct PaginatedFile {
+    pages: Vec<NumberedPage>,
+    page_count: usize,
+    /// First line number to print when this file supplies the leftmost column.
+    first_line_number: usize,
+}
 
 /// After a full page, each column can start with one redundant form feed.
 /// Consume the column start even if the first line has no form feed.
@@ -1253,13 +1258,11 @@ fn take_column_start(options: &OutputOptions, next_column: &mut usize, line: usi
 }
 
 /// Group lines of a file into pages.
-///
-/// Returns a list of the form `(page_num, lines)` and the total page count.
 fn get_pages(
     options: &OutputOptions,
     file_id: usize,
     buf: &[u8],
-) -> Result<(Vec<NumberedPage>, usize), PrError> {
+) -> Result<PaginatedFile, PrError> {
     let start_page = options.start_page;
     let end_page = options.end_page;
     let lines_needed_per_page = lines_to_read_for_page(options);
@@ -1267,6 +1270,7 @@ fn get_pages(
     // Keep a running total of the number of lines read, starting with
     // 0 or another specified number.
     let mut line_num = get_start_line_number(options);
+    let mut first_line_number = line_num;
     // An explicit `-N` numbers from the first printed page, so lines on
     // skipped pages must not count towards it.
     let explicit_first_number = options.number.as_ref().and_then(|n| n.first_number);
@@ -1282,13 +1286,13 @@ fn get_pages(
     let mut page_num = 0;
 
     // Keep a finished page if it is printed and start the next one. With an
-    // explicit `-N`, a skipped page restarts the line numbering (pages past
-    // `end_page` are never printed, so resetting there is harmless).
+    // explicit `-N`, a skipped page restarts the line numbering.
     let mut finish_page = |page_num: &mut usize, page: &mut Vec<FileLine>, line_num: &mut usize| {
         if start_page <= *page_num + 1 && end_page.is_none_or(|e| *page_num < e) {
             pages.push((*page_num, std::mem::take(page)));
-        } else if let Some(n) = explicit_first_number {
-            *line_num = n;
+        } else if *page_num + 1 < start_page {
+            *line_num = explicit_first_number.unwrap_or(*line_num);
+            first_line_number = *line_num;
         }
         *page_num += 1;
         page.clear();
@@ -1311,11 +1315,13 @@ fn get_pages(
         }
 
         // A form feed on its own ends a page without adding a numbered
-        // blank line in headerless output.
-        let blank_body = options.display_header_and_trailer && (i == 0 || buf[i - 1] == FF);
+        // blank line in headerless or merged output.
+        let blank_body = options.display_header_and_trailer
+            && options.merge_files_print.is_none()
+            && (i == 0 || buf[i - 1] == FF);
         if !form_feed || !content.is_empty() || blank_body {
             // TODO Count lines on skipped pages without storing their contents.
-            let mut line = FileLine::from_buf(file_id, page_num, line_num, content, options)?;
+            let mut line = FileLine::from_buf(file_id, line_num, content, options)?;
             line.unterminated = form_feed;
             page.push(line);
             line_num += 1;
@@ -1335,7 +1341,6 @@ fn get_pages(
                 // mode, but it must not print a row or use a line number.
                 page.push(FileLine {
                     file_id,
-                    page_number: page_num,
                     followed_by_form_feed: true,
                     ..FileLine::default()
                 });
@@ -1346,7 +1351,7 @@ fn get_pages(
 
     // Consider all trailing bytes as the last line.
     if prev < buf.len() {
-        let mut file_line = FileLine::from_buf(file_id, page_num, line_num, &buf[prev..], options)?;
+        let mut file_line = FileLine::from_buf(file_id, line_num, &buf[prev..], options)?;
         file_line.unterminated = true;
         page.push(file_line);
     }
@@ -1356,99 +1361,64 @@ fn get_pages(
         pages.push((page_num, std::mem::take(&mut page)));
     }
 
-    Ok((pages, page_num + 1))
-}
-
-/// Key used to group lines together according to their file and page number.
-fn group_key(num_files: usize, line: &FileLine) -> usize {
-    (line.page_number + 1) * num_files + line.file_id
-}
-
-/// Group each line by its file and page number.
-///
-/// The input list of `lines` must be already sorted according to the
-/// `group_key`.
-fn group_lines(num_files: usize, lines: Vec<FileLine>) -> Vec<(usize, Vec<FileLine>)> {
-    let mut result: Vec<(usize, Vec<FileLine>)> = vec![];
-    let mut current_key: Option<usize> = None;
-    let mut current_group: Vec<FileLine> = vec![];
-
-    for file_line in lines {
-        match current_key {
-            None => {
-                current_key = Some(group_key(num_files, &file_line));
-                current_group.push(file_line);
-            }
-            Some(key) if group_key(num_files, &file_line) == key => {
-                current_group.push(file_line);
-            }
-            Some(key) => {
-                result.push((key, std::mem::take(&mut current_group)));
-                current_key = Some(group_key(num_files, &file_line));
-                current_group.push(file_line);
-            }
-        }
+    let page_count = page_num + 1;
+    if page_count < start_page && explicit_first_number.is_none() {
+        // When skipping past this file, GNU counts its trailing line even if
+        // it is empty. For example, "a\n" starts at 3 and "a" starts at 2.
+        first_line_number = line_num + 1;
     }
-    if let Some(k) = current_key {
-        result.push((k, current_group));
-    }
-    result
+
+    Ok(PaginatedFile {
+        pages,
+        page_count,
+        first_line_number,
+    })
 }
 
-/// Group each line by its file and page number.
-///
-/// Each group can then be merged into columns of a single page.
-fn get_file_line_groups(
-    options: &OutputOptions,
-    paths: &[&OsStr],
-) -> Result<Vec<(usize, Vec<FileLine>)>, PrError> {
-    let num_files = paths.len();
-    let mut all_lines = vec![];
+fn mpr(paths: &[&OsStr], options: &OutputOptions) -> Result<i32, PrError> {
+    let mut pages = BTreeMap::new();
+    let mut line_number = get_start_line_number(options);
     for (file_id, path) in paths.iter().enumerate() {
         // Read the entire contents of the file into a buffer.
         //
         // TODO Read incrementally.
         let buf = read_to_end(path)?;
-
-        // Split the text into pages and collect each line for
-        // subsequent grouping.
-        let (pages, _) = get_pages(options, file_id, &buf)?;
-        for (_, mut page) in pages {
-            all_lines.append(&mut page);
+        let input = get_pages(options, file_id, &buf)?;
+        if file_id == 0 {
+            line_number = input.first_line_number;
         }
-    }
-    // Sort each line by group number and then by line number.
-    all_lines.sort_by_key(|l| (group_key(num_files, l), l.line_number));
 
-    Ok(group_lines(num_files, all_lines))
-}
-
-fn mpr(paths: &[&OsStr], options: &OutputOptions) -> Result<i32, PrError> {
-    let file_line_groups = get_file_line_groups(options, paths)?;
-
-    if file_line_groups.is_empty() {
-        return Ok(0);
+        for (page, lines) in input.pages {
+            let columns = pages.entry(page).or_insert_with(Vec::new);
+            if columns.is_empty() && file_id != 0 {
+                // Reserve the numbering column when the first file has ended.
+                columns.push(Vec::new());
+            }
+            columns.push(lines);
+        }
     }
 
     let mut writer = stdout().lock();
-    let start_page = options.start_page;
-    let mut lines = Vec::new();
-    let mut page_counter = start_page;
-
-    for (_key, file_line_group) in file_line_groups {
-        for file_line in file_line_group {
-            let new_page_number = file_line.page_number + 1;
-            if page_counter != new_page_number {
-                write_page(&mut writer, &lines, options, page_counter).map_err(PrError::Write)?;
-                lines = Vec::new();
-                page_counter = new_page_number;
+    for (page, mut columns) in pages {
+        // A page containing only form-feed markers has no rows to number.
+        if options.number.is_some()
+            && columns
+                .iter()
+                .flatten()
+                .any(|line| line.line_number.is_some())
+        {
+            // Row numbers go in the first column, including rows where only
+            // the other files have text.
+            let rows = columns.iter().map(Vec::len).max().unwrap_or(0);
+            columns[0].resize_with(rows, FileLine::default);
+            for line in &mut columns[0] {
+                line.line_number = Some(line_number);
+                line_number += 1;
             }
-            lines.push(file_line);
         }
+        let lines: Vec<_> = columns.into_iter().flatten().collect();
+        write_page(&mut writer, &lines, options, page + 1).map_err(PrError::Write)?;
     }
-
-    write_page(&mut writer, &lines, options, page_counter).map_err(PrError::Write)?;
-
     Ok(0)
 }
 
@@ -1488,7 +1458,14 @@ fn write_page(
             )
         })
     };
-    if print_columns {
+    if options.merge_files_print.is_some()
+        && lines.is_empty()
+        && options.display_header_and_trailer
+        && options.form_feed_used
+    {
+        // An empty page has one blank body row, without a line number or margin.
+        writer.write_all(options.content_line_separator.as_bytes())?;
+    } else if print_columns {
         write_columns(writer, lines, options)?;
     }
 
