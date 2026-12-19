@@ -940,6 +940,32 @@ fn test_locale_collation_does_not_pair_punctuation_variants() {
         .no_stdout();
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
+#[cfg(unix)]
+#[test]
+fn test_locale_collation_keeps_punctuation_apart() {
+    // Like GNU in a UTF-8 locale, "a-b" and "ab" are different keys,
+    // and "a-b" sorts first.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.write("f1", "a-b 1\nab 3\n");
+    at.write("f2", "a-b 2\nab 4\n");
+    at.write("dash", "a-b 1\n");
+    at.write("nodash", "ab 2\n");
+
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["--check-order", "f1", "f2"])
+        .succeeds()
+        .stdout_only("a-b 1 2\nab 3 4\n");
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["dash", "nodash"])
+        .succeeds()
+        .no_output();
+}
+
 #[uutests::wasi_ignore(Usize32BitOverflow)]
 #[test]
 fn test_incompatible_fields_reports_exact_field_number() {
