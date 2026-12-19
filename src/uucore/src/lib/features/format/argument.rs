@@ -221,16 +221,17 @@ fn extract_value<T: Default>(
     match p {
         Ok(v) => v,
         Err(e) => {
-            let input = locale_aware_escape_name(OsStr::new(input), QuotingStyle::Escape);
+            let input = locale_aware_escape_name(OsStr::new(input), QuotingStyle::C_SINGLE);
+            let input = input.to_string_lossy();
             match e {
                 ExtendedParserError::Overflow(v) | ExtendedParserError::Underflow(v) => {
                     set_exit_code(1);
-                    show_error!("{}: Numerical result out of range", input.quote());
+                    show_error!("{input}: Numerical result out of range");
                     v
                 }
                 ExtendedParserError::NotNumeric => {
                     set_exit_code(1);
-                    show_error!("{}: expected a numeric value", input.quote());
+                    show_error!("{input}: expected a numeric value");
                     Default::default()
                 }
                 ExtendedParserError::PartialMatch(v, rest) => {
@@ -248,7 +249,7 @@ fn extract_value<T: Default>(
                         }
                     } else {
                         set_exit_code(1);
-                        show_error!("{}: value not completely converted", input.quote());
+                        show_error!("{input}: value not completely converted");
                     }
 
                     v
