@@ -124,16 +124,7 @@ impl FileHandling {
         As a workaround, we always reopen the file even though this might not always
         be necessary.
         */
-        // A FIFO without a writer must not block the thread serving all files.
-        let file = open_file(path, true)?;
-        #[cfg(unix)]
-        if !self.nonblocking {
-            use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-
-            // Without --pid, preserve blocking reads after the nonblocking open.
-            let flags = fcntl_getfl(&file).map_err(std::io::Error::from)?;
-            fcntl_setfl(&file, flags & !OFlags::NONBLOCK).map_err(std::io::Error::from)?;
-        }
+        let file = open_follow_file(path, self.nonblocking)?;
         let data = self.get_mut(path);
         data.reader.replace(Box::new(BufReader::new(file)));
         data.symlink = path.is_symlink();
@@ -220,7 +211,7 @@ impl PathData {
         let reader = if old_reader.is_some() {
             // Use old reader with the same file descriptor if there is one
             old_reader
-        } else if let Ok(file) = open_file(path, nonblocking) {
+        } else if let Ok(file) = open_follow_file(path, nonblocking) {
             // Open new file tail from start
             Some(Box::new(BufReader::new(file)) as Box<dyn BufRead>)
         } else {
@@ -235,4 +226,23 @@ impl PathData {
             path.is_symlink(),
         )
     }
+}
+
+/// Open a file for the follow loop, which serves every followed file from one
+/// thread. A FIFO without a writer must not block the `open`, and a FIFO whose
+/// writer is connected but silent must not block the `read`, so FIFOs stay
+/// nonblocking ([`ReadAvailable`] treats `WouldBlock` as "no new data"). Other
+/// files keep blocking reads unless `--pid` asked for nonblocking mode.
+fn open_follow_file(path: &Path, nonblocking: bool) -> std::io::Result<std::fs::File> {
+    let file = open_file(path, true)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+
+        let is_fifo = file.metadata()?.file_type().is_fifo();
+        if !nonblocking && !is_fifo {
+            crate::set_nonblocking(&file, false)?;
+        }
+    }
+    Ok(file)
 }
