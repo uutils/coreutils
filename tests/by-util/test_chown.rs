@@ -255,6 +255,29 @@ fn test_chown_invalid_spec() {
         .stderr_contains("chown: invalid spec: '12345:'");
 }
 
+/// 4294967295 is -1 for chown(2), which leaves the ID unchanged.
+#[test]
+fn test_chown_max_id_is_invalid() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("f");
+
+    for (args, err) in [
+        (&["4294967295", "f"][..], "invalid user: '4294967295'"),
+        (&[":4294967295", "f"], "invalid group: ':4294967295'"),
+        (&["0:4294967295", "f"], "invalid group: '0:4294967295'"),
+        (
+            &["--from=4294967295", "0", "f"],
+            "invalid user: '4294967295'",
+        ),
+    ] {
+        scene
+            .ucmd()
+            .args(args)
+            .fails_with_code(1)
+            .stderr_only(format!("chown: {err}\n"));
+    }
+}
+
 #[test]
 fn test_chown_dot_separator_warning() {
     // test that using '.' as separator emits a warning

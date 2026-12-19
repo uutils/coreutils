@@ -13,7 +13,7 @@ use uucore::{format_usage, show_warning, translate};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -151,26 +151,31 @@ pub fn uu_app() -> Command {
         .args(uucore::perms::common_args())
 }
 
+/// Looks up an entry by name only, without reading `name` as a numeric ID.
+fn locate_by_name<T: for<'a> Locate<&'a CStr>>(name: &OsStr) -> Option<T> {
+    let name = CString::new(name.as_bytes()).ok()?;
+    T::locate(name.as_c_str()).ok()
+}
+
 /// Parses the user string to extract the UID.
 fn parse_uid(user: &OsStr, spec: &OsStr) -> UResult<Option<u32>> {
     if user.is_empty() {
         return Ok(None);
     }
 
-    if let Ok(u) = Passwd::locate(user) {
+    if let Some(u) = locate_by_name::<Passwd>(user) {
         return Ok(Some(u.uid));
     }
 
-    // Fallback: `user` string contains a numeric user ID
-    user.to_str()
-        .and_then(|s| s.parse().ok())
-        .map(Some)
-        .ok_or_else(|| {
-            USimpleError::new(
-                1,
-                translate!("chown-error-invalid-user", "user" => spec.quote()),
-            )
-        })
+    // Fallback: `user` string contains a numeric user ID.
+    // u32::MAX is -1, which chown(2) takes as "leave unchanged".
+    match user.to_str().and_then(|s| s.parse().ok()) {
+        Some(uid) if uid != u32::MAX => Ok(Some(uid)),
+        _ => Err(USimpleError::new(
+            1,
+            translate!("chown-error-invalid-user", "user" => spec.quote()),
+        )),
+    }
 }
 
 /// Parses the group string to extract the GID.
@@ -178,11 +183,11 @@ fn parse_gid(group: &OsStr, spec: &OsStr) -> UResult<Option<u32>> {
     if group.is_empty() {
         return Ok(None);
     }
-    match Group::locate(group) {
-        Ok(g) => Ok(Some(g.gid)),
-        Err(_) => match group.to_str().and_then(|s| s.parse().ok()) {
-            Some(gid) => Ok(Some(gid)),
-            None => Err(USimpleError::new(
+    match locate_by_name::<Group>(group) {
+        Some(g) => Ok(Some(g.gid)),
+        None => match group.to_str().and_then(|s| s.parse().ok()) {
+            Some(gid) if gid != u32::MAX => Ok(Some(gid)),
+            _ => Err(USimpleError::new(
                 1,
                 translate!("chown-error-invalid-group", "group" => spec.quote()),
             )),
@@ -228,10 +233,7 @@ fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>)> {
         // A separator was given but the group was not ("owner:"), so the
         // group is set to the owner's login group.
         // Resolve by name only: a numeric fallback must not supply a login group.
-        let passwd = CString::new(user.as_bytes())
-            .ok()
-            .and_then(|name| Passwd::locate(name.as_c_str()).ok());
-        return match passwd {
+        return match locate_by_name::<Passwd>(user) {
             Some(passwd) => Ok((Some(passwd.uid), Some(passwd.gid))),
             _ => Err(USimpleError::new(
                 1,
