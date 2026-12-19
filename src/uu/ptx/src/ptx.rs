@@ -225,7 +225,9 @@ fn parse_positive_size(s: &str) -> Result<usize, ParseIntError> {
         Some(rest) if !rest.is_empty() && !rest.starts_with('+') => (rest, 8),
         _ => (s, 10),
     };
-    match NonZeroUsize::new(usize::from_str_radix(digits, radix)?) {
+    let size = usize::from_str_radix(digits, radix)?;
+    isize::from_str_radix(digits, radix)?;
+    match NonZeroUsize::new(size) {
         Some(n) => Ok(n.get()),
         // A `ParseIntError` of kind `IntErrorKind::Zero` cannot be built directly.
         None => "0".parse::<NonZeroUsize>().map(NonZeroUsize::get),
