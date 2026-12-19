@@ -2401,3 +2401,65 @@ fn test_exit_with_3_write_error() {
         .fails_with_code(3)
         .stderr_is("expr: No space left on device\n");
 }
+
+#[test]
+fn test_reversed_range_in_bracket_is_an_empty_set() {
+    // A range whose end sorts before its start matches nothing.
+    new_ucmd!()
+        .args(&["abc", ":", "[b-a]"])
+        .fails_with_code(1)
+        .stdout_only("0\n");
+    new_ucmd!()
+        .args(&["abc", ":", "[z-a]b"])
+        .fails_with_code(1)
+        .stdout_only("0\n");
+    new_ucmd!()
+        .args(&["abc", ":", "[c-a]*"])
+        .fails_with_code(1)
+        .stdout_only("0\n");
+    // Negated, it matches every character.
+    new_ucmd!()
+        .args(&["abc", ":", "[^z-a]"])
+        .succeeds()
+        .stdout_only("1\n");
+    new_ucmd!()
+        .args(&["abc", ":", "[^z-a]*"])
+        .succeeds()
+        .stdout_only("3\n");
+}
+
+#[test]
+fn test_reversed_range_keeps_other_bracket_members() {
+    new_ucmd!()
+        .args(&["abc", ":", "[b-ac]"])
+        .fails_with_code(1)
+        .stdout_only("0\n");
+    new_ucmd!()
+        .args(&["cab", ":", "[b-ac]*"])
+        .succeeds()
+        .stdout_only("1\n");
+    new_ucmd!()
+        .args(&["abc", ":", "[[:alpha:]b-a]*"])
+        .succeeds()
+        .stdout_only("3\n");
+    new_ucmd!()
+        .args(&["abc", ":", "[z-a[:alpha:]]*"])
+        .succeeds()
+        .stdout_only("3\n");
+}
+
+#[test]
+fn test_reversed_range_does_not_turn_caret_into_negation() {
+    new_ucmd!()
+        .args(&["^", ":", "[z-a^]"])
+        .succeeds()
+        .stdout_only("1\n");
+    new_ucmd!()
+        .args(&["x", ":", "[z-a^b]"])
+        .fails_with_code(1)
+        .stdout_only("0\n");
+    new_ucmd!()
+        .args(&["b", ":", "[z-a^b]"])
+        .succeeds()
+        .stdout_only("1\n");
+}
