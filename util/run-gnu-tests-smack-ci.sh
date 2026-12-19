@@ -21,7 +21,10 @@ sudo apt-get install -y --no-install-recommends linux-image-generic
 sudo install -Dvm644 "$(ls -1 /boot/vmlinuz-*-generic | head -n 1)" "$QEMU_DIR/kernel/vmlinuz"
 
 # Setup busybox
-curl -fsSL -o busybox.tar.zst https://github.com/uutils/thirdparty-artifacts/releases/download/busybox-arch-1.36.1-4/busybox-1.36.1-4-x86_64.pkg.tar.zst
+gh release download busybox-arch-1.36.1-4 \
+    --repo uutils/thirdparty-artifacts \
+    --pattern busybox-1.36.1-4-x86_64.pkg.tar.zst \
+    --output busybox.tar.zst
 echo "14b14151bbc901c6e0c7cbb21fa73db2540df91cdea2a0ff1caf20be2cd8c333  busybox.tar.zst" | sha256sum -c
 tar --zstd -xf busybox.tar.zst usr/bin/busybox
 install -Dvm755 usr/bin/busybox "$QEMU_DIR/rootfs/bin/busybox"
