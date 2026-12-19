@@ -2007,3 +2007,90 @@ fn test_match_offset_overflow() {
         .fails_with_code(1)
         .stderr_is("csplit: '/9$/-2147483649': line number out of range\n");
 }
+
+#[test]
+fn test_line_number_after_match_at_last_line_out_of_range() {
+    // Repro for #17428: a numeric operand that refers to a line the preceding
+    // regex split already covered must fail like GNU when the match is the
+    // last line of the input, and no split files may remain on disk.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^end$/", "2"])
+        .pipe_in("one\ntwo\nend\n")
+        .fails_with_code(1)
+        .stderr_is("csplit: '2': line number out of range\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("the test directory should be usable")
+        .count();
+    assert_eq!(count, 0, "no split files must remain after the error");
+}
+
+#[test]
+fn test_line_number_equal_to_matched_line_out_of_range() {
+    // Repro for #17428: even an operand equal to the matched line's number
+    // fails when no input follows the match; GNU reports the same error.
+    new_ucmd!()
+        .args(&["-", "/^end$/", "3"])
+        .pipe_in("one\ntwo\nend\n")
+        .fails_with_code(1)
+        .stderr_is("csplit: '3': line number out of range\n");
+}
+
+#[test]
+fn test_line_number_after_match_with_input_left() {
+    // The operand refers to an already-consumed line, but input follows the
+    // match: GNU accepts it and yields an empty split in the middle.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^end$/", "2"])
+        .pipe_in("one\ntwo\nend\nlast\n")
+        .succeeds()
+        .stdout_only("8\n0\n9\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 3);
+    assert_eq!(at.read("xx00"), "one\ntwo\n");
+    assert_eq!(at.read("xx01"), "");
+    assert_eq!(at.read("xx02"), "end\nlast\n");
+}
+
+#[test]
+fn test_equal_numeric_operands_with_last_line_pending() {
+    // A numeric operand equal to the pending line stays valid when the
+    // previous pattern was numeric too: the split in the middle is empty and
+    // the remainder goes to the final file.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "2", "2"])
+        .pipe_in("a\nb\n")
+        .succeeds()
+        .stdout_is("2\n0\n2\n")
+        // GNU prints the same-parse-value warning and still exits 0.
+        .stderr_is("csplit: warning: line number '2' is the same as preceding line number\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 3);
+    assert_eq!(at.read("xx00"), "a\n");
+    assert_eq!(at.read("xx01"), "");
+    assert_eq!(at.read("xx02"), "b\n");
+}
+
+#[test]
+fn test_first_operand_one_on_single_line() {
+    // An operand equal to the first line is valid even at EOF: GNU yields an
+    // empty first split and the remainder in the second file.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "1"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_only("0\n2\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 2);
+    assert_eq!(at.read("xx00"), "");
+    assert_eq!(at.read("xx01"), "a\n");
+}
