@@ -3294,6 +3294,12 @@ fn test_fifo_with_pid_reads_while_writer_stays_open() {
 
 #[cfg(target_os = "linux")]
 fn tail_input_flags(pid: u32, target: &Path) -> std::io::Result<Option<u32>> {
+    // /proc/<pid>/fd/<n> resolves symlinks, so compare against the
+    // canonical path: the target may sit behind one (a symlinked TMPDIR,
+    // or /tmp -> /var/volatile/tmp on volatile-tmp systems).
+    let target = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
     let read_flags = || -> std::io::Result<Option<u32>> {
         for descriptor in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
             let descriptor = descriptor?;
