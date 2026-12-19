@@ -96,7 +96,11 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn embed_uucore_message_ids(embedded_file: &mut File) -> Result<(), Box<dyn std::error::Error>> {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let mut ids = std::collections::BTreeSet::new();
-    for relative_path in ["locales/en-US.ftl", "locales/errors/en-US.ftl"] {
+    for relative_path in [
+        "locales/en-US.ftl",
+        "locales/errors/en-US.ftl",
+        "locales/parser/en-US.ftl",
+    ] {
         let path = manifest_dir.join(relative_path);
         println!("cargo:rerun-if-changed={}", path.display());
         let content = std::fs::read_to_string(&path)?;
@@ -238,7 +242,11 @@ fn embed_single_utility_locale(
         project_root.join(format!("src/uucore/locales/{locale}.ftl"))
     })?;
 
-    embed_error_locales(embedded_file, project_root, locales_to_embed)?;
+    embed_error_locales(
+        embedded_file,
+        &project_root.join("src/uucore/locales"),
+        locales_to_embed,
+    )?;
 
     Ok(())
 }
@@ -254,12 +262,18 @@ fn embed_single_utility_locale(
 /// Returns an error if writing to the `embedded_file` fails.
 fn embed_error_locales(
     embedded_file: &mut File,
-    project_root: &Path,
+    locales_dir: &Path,
     locales_to_embed: &(String, Option<String>),
 ) -> Result<(), Box<dyn std::error::Error>> {
-    embed_component_locales(embedded_file, locales_to_embed, "uucore-errors", |locale| {
-        project_root.join(format!("src/uucore/locales/errors/{locale}.ftl"))
-    })
+    for component in ["errors", "parser"] {
+        embed_component_locales(
+            embedded_file,
+            locales_to_embed,
+            &format!("uucore-{component}"),
+            |locale| locales_dir.join(component).join(format!("{locale}.ftl")),
+        )?;
+    }
+    Ok(())
 }
 
 /// Embed locale files for all utilities (multicall binary).
@@ -309,7 +323,11 @@ fn embed_all_utility_locales(
         project_root.join(format!("src/uucore/locales/{locale}.ftl"))
     })?;
 
-    embed_error_locales(embedded_file, project_root, locales_to_embed)?;
+    embed_error_locales(
+        embedded_file,
+        &project_root.join("src/uucore/locales"),
+        locales_to_embed,
+    )?;
 
     embedded_file.flush()?;
     Ok(())
@@ -351,9 +369,11 @@ fn embed_static_utility_locales(
         Path::new(&manifest_dir).join(format!("locales/{locale}.ftl"))
     })?;
 
-    embed_component_locales(embedded_file, locales_to_embed, "uucore-errors", |locale| {
-        Path::new(&manifest_dir).join(format!("locales/errors/{locale}.ftl"))
-    })?;
+    embed_error_locales(
+        embedded_file,
+        &Path::new(&manifest_dir).join("locales"),
+        locales_to_embed,
+    )?;
 
     // Collect and sort for deterministic builds
     let mut entries: Vec<_> = std::fs::read_dir(registry_dir)?
