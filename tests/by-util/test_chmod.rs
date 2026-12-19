@@ -1816,6 +1816,42 @@ fn test_chmod_dangling_symlink_recursive_combos() {
     }
 }
 
+/// A symlink operand that is not dereferenced is reported and left alone, even
+/// when it dangles, and -R still descends into the directory it points to.
+#[rstest::rstest]
+#[case::no_dereference(&["-h"], false)]
+#[case::recursive_physical(&["-R", "-P"], false)]
+#[case::recursive(&["-R", "-h"], true)]
+#[case::recursive_follow_operands(&["-R", "-H", "-h"], true)]
+#[case::recursive_follow_all(&["-R", "-L", "-h"], true)]
+fn test_chmod_verbose_no_dereference_symlink_operands(
+    #[case] flags: &[&str],
+    #[case] descends: bool,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("s");
+    at.touch("s/f");
+    at.set_mode("s/f", 0o644);
+    at.symlink_file("missing", "dang");
+    at.symlink_dir("s", "ls");
+
+    let mut expected = String::from(
+        "neither symbolic link 'dang' nor referent has been changed\n\
+         neither symbolic link 'ls' nor referent has been changed\n",
+    );
+    if descends {
+        expected.push_str("mode of 'ls/f' changed from 0644 (rw-r--r--) to 0664 (rw-rw-r--)\n");
+    }
+    ucmd.args(flags)
+        .args(&["-v", "g+w", "dang", "ls"])
+        .succeeds()
+        .stdout_only(expected);
+    assert_eq!(
+        at.metadata("s/f").permissions().mode() & 0o7777,
+        if descends { 0o664 } else { 0o644 }
+    );
+}
+
 #[test]
 fn test_chmod_recursive_dereference_dangling_symlink_below_operand() {
     let (at, mut ucmd) = at_and_ucmd!();
