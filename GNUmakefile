@@ -99,7 +99,7 @@ ifeq ($(SELINUX_ENABLED),1)
 endif
 
 # SELinux support is enabled with CARGOFLAGS="--features selinux".
-# Ignore feat_selinux, which is not a feature of the uu_* packages.
+# Ignore other names ending in _selinux, e.g. feat_require_selinux.
 ifneq (,$(findstring selinux,$(subst _selinux,,$(CARGOFLAGS))))
 	PROGS += $(SELINUX_PROGS)
 endif

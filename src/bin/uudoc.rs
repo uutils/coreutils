@@ -310,7 +310,7 @@ fn main() -> io::Result<()> {
             ("unix", "feat_os_unix"),
             ("windows", "feat_os_windows"),
             ("unix_android", "feat_os_unix_android"),
-            ("linux", "feat_os_unix,feat_selinux"),
+            ("linux", "feat_os_unix,selinux,feat_require_selinux"),
         ] {
             let output = process::Command::new("cargo")
                 .args([

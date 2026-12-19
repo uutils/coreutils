@@ -447,7 +447,10 @@ uudoc = [
   "dep:regex",
   "dep:zip",
 ]
-# * `selinux` also enables SELinux support in each utility being built
+# "selinux" == enable support for SELinux Security Context (by using `--features selinux`)
+# NOTE:
+# * The selinux(-sys) crate requires `libselinux` headers and shared library to be accessible in the C toolchain at compile time.
+# * Running a uutils compiled with `selinux` requires an SELinux enabled Kernel at run time.
 selinux = [
   "dep:selinux",
   "cp?/selinux",
@@ -481,23 +484,6 @@ feat_systemd_logind = [
   "users/systemd_logind",
   "uucore/systemd_logind",
   "who/systemd_logind",
-]
-# "feat_selinux" == enable support for SELinux Security Context (by using `--features feat_selinux`)
-# NOTE:
-# * The selinux(-sys) crate requires `libselinux` headers and shared library to be accessible in the C toolchain at compile time.
-# * Running a uutils compiled with `feat_selinux` requires an SELinux enabled Kernel at run time.
-feat_selinux = [
-  "cp",
-  "feat_require_selinux",
-  "id",
-  "install",
-  "ls",
-  "mkdir",
-  "mkfifo",
-  "mknod",
-  "mv",
-  "selinux",
-  "stat",
 ]
 # "smack" == enable support for SMACK Security Context (by using `--features smack`)
 # NOTE:

@@ -27,7 +27,7 @@ export CARGOFLAGS # tell to make; build with SELinux using CARGOFLAGS="--feature
 # Deprecated alias, like in GNUmakefile
 [ "${SELINUX_ENABLED}" = 1 ] && CARGOFLAGS="--features selinux ${CARGOFLAGS}"
 unset SELINUX_ENABLED
-# Match the selinux feature, but not e.g. feat_selinux
+# Match the selinux feature, but not e.g. feat_require_selinux
 case "${CARGOFLAGS//_selinux/}" in *selinux*) WITH_SELINUX=1 ;; *) WITH_SELINUX= ;; esac
 
 ### * config (from environment with fallback defaults); note: GNU is expected to be a sibling repo directory
