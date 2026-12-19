@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore bindgen testtest casetest CASETEST
+// spell-checker:ignore bindgen testtest casetest CASETEST pseudo LOCALSTATEDIR
 
 #![allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
 
@@ -121,6 +121,32 @@ fn test_mkdir_dup_dir() {
 #[test]
 fn test_mkdir_mode() {
     new_ucmd!().arg("-m").arg("755").arg("test_dir").succeeds();
+}
+
+/// Interposers such as pseudo keep track of the umask by wrapping the
+/// libc umask() call, so `mkdir -m` must not read the umask through a
+/// raw syscall that bypasses them: under pseudo with umask 002,
+/// `mkdir -m 1777` used to produce a directory with mode 1775.
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn test_mkdir_mode_umask_pseudo() {
+    let Some((prefix, state)) = uutests::util::pseudo_test_env() else {
+        // pseudo is not available
+        return;
+    };
+    let scene = TestScenario::new(util_name!());
+    let coreutils = uutests::util::get_tests_binary();
+    scene
+        .cmd("pseudo")
+        .env("PSEUDO_PREFIX", prefix)
+        .env("PSEUDO_LOCALSTATEDIR", state)
+        .args(&[
+            "sh",
+            "-c",
+            &format!("umask 002; {coreutils} mkdir -m 1777 d && {coreutils} stat -c %a d"),
+        ])
+        .succeeds()
+        .stdout_only("1777\n");
 }
 
 #[test]
