@@ -509,10 +509,10 @@ fn coreutils_prog_diagnostics_use_selected_name() {
 // keep this test even if we dropped support of legacy kernel to avoid unnecessary syscall
 #[test]
 #[cfg(all(target_os = "linux", not(wasi_runner)))]
-fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
+fn coreutils_kernel_6_3_lacks_prctl_no_proc() {
     use std::process::Command;
-    // Don't care about intentionally hijacked /proc/self/exe, but care about the case VM accidentally saw host's /proc
-    let template = "mount -t tmpfs tmpfs /proc && mkdir -p /proc/self && ln -s /dev/null /proc/self/exe && strace -e trace=prctl -e fault=prctl {cmd} --version";
+    let template =
+        "mount -t tmpfs tmpfs /proc && strace -e trace=prctl -e fault=prctl {cmd} --version";
     if !Command::new("unshare")
         .args(["-rm", "sh", "-c"])
         .arg(template.replace("{cmd}", "strace"))
@@ -523,10 +523,31 @@ fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
         return;
     }
     let coreutils = uutests::util::get_tests_binary();
-    let output = Command::new("unshare")
-        .args(["-rm", "sh", "-c"])
+    TestScenario::new("coreutils")
+        .cmd("unshare")
+        .args(&["-rm", "sh", "-c"])
         .arg(template.replace("{cmd}", coreutils))
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
+        .succeeds()
+        .stdout_contains("(multi-call binary)");
+    // keep strace's stderr
+}
+
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner), feature = "true"))]
+fn coreutils_host_proc() {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    // Don't care about intentionally hijacked /proc/self/exe, but care about the case VM accidentally saw host's /proc
+    let ts = TestScenario::new("coreutils");
+    let cmd = format!(
+        "mount -t tmpfs tmpfs /proc && mkdir -p /proc/self && ln -s /dev/null /proc/self/exe && {} true",
+        ts.bin_path.display()
+    );
+    ts.cmd("unshare")
+        .args(&["-rm", "sh", "-c"])
+        .arg(cmd)
+        .succeeds()
+        .no_output();
 }
