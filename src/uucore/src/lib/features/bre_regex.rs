@@ -103,11 +103,11 @@ where
 
     match quantifier.split_once(',') {
         Some(("", "")) => Ok(()),
-        Some((lower, upper)) if lower.is_empty() => {
+        Some(("", upper)) => {
             parse_bound(upper)?;
             Ok(())
         }
-        Some((lower, upper)) if upper.is_empty() => {
+        Some((lower, "")) => {
             parse_bound(lower)?;
             Ok(())
         }

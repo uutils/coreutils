@@ -20,7 +20,12 @@ clap = { workspace = true }
 fancy-regex = { workspace = true, default-features = false }
 fluent = { workspace = true }
 itoa = { workspace = true }
-uucore = { workspace = true, features = ["bre-regex", "fs", "i18n-common", "quoting-style"] }
+uucore = { workspace = true, features = [
+  "bre-regex",
+  "fs",
+  "i18n-common",
+  "quoting-style",
+] }
 
 [dev-dependencies]
 divan = { workspace = true }

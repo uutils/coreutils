@@ -100,7 +100,7 @@ impl TryFrom<&str> for NumberingStyle {
             "n" => Ok(Self::None),
             _ if s.starts_with('p') => {
                 let encoding = get_locale_encoding();
-                let pattern = uucore::bre_regex::pattern_to_str(s[1..].as_bytes(), encoding);
+                let pattern = uucore::bre_regex::pattern_to_str(&s.as_bytes()[1..], encoding);
                 let pattern = uucore::bre_regex::transpile(&pattern)
                     .map_err(|_| translate!("nl-error-invalid-regex"))?;
                 let regex = RegexBuilder::new(&pattern)
