@@ -22,6 +22,7 @@ use rand::{
 use uucore::display::{OsWrite, Quotable};
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::format_usage;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 
 mod compat_random_source;
@@ -293,7 +294,7 @@ fn read_input_file(filename: &Path) -> UResult<Vec<u8>> {
             .map_err_context(|| translate!("shuf-error-read-error"))?;
         Ok(data)
     } else {
-        std::fs::read(filename).map_err_context(|| filename.maybe_quote().to_string())
+        std::fs::read(filename).map_err_context(|| locale_aware_shell_escape(filename))
     }
 }
 

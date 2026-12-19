@@ -11,8 +11,8 @@ use std::ffi::OsString;
 use std::fs::{read_dir, remove_dir};
 use std::io::{self, Write};
 use std::path::Path;
-use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, set_exit_code, strip_errno};
+use uucore::quoting_style::{QuotingStyle, locale_aware_escape_name};
 use uucore::translate;
 
 use uucore::{format_usage, show_error};
@@ -22,6 +22,13 @@ static OPT_PARENTS: &str = "parents";
 static OPT_VERBOSE: &str = "verbose";
 
 static ARG_DIRS: &str = "dirs";
+
+/// Always quote a path for a message, like GNU.
+fn quote_name(path: &Path) -> String {
+    locale_aware_escape_name(path.as_os_str(), QuotingStyle::SHELL_ESCAPE_ALWAYS)
+        .to_string_lossy()
+        .into_owned()
+}
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
@@ -76,7 +83,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     if no_slash.is_symlink() && points_to_directory(no_slash).unwrap_or(true) {
                         show_error!(
                             "{}",
-                            translate!("rmdir-error-symbolic-link-not-followed", "path" => path.quote())
+                            translate!("rmdir-error-symbolic-link-not-followed", "path" => quote_name(path))
                         );
                         continue;
                     }
@@ -87,12 +94,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             if ancestor && error.kind() != io::ErrorKind::NotADirectory {
                 show_error!(
                     "{}",
-                    translate!("rmdir-error-failed-to-remove-directory", "path" => path.quote(), "err" => strip_errno(&error))
+                    translate!("rmdir-error-failed-to-remove-directory", "path" => quote_name(path), "err" => strip_errno(&error))
                 );
             } else {
                 show_error!(
                     "{}",
-                    translate!("rmdir-error-failed-to-remove", "path" => path.quote(), "err" => strip_errno(&error))
+                    translate!("rmdir-error-failed-to-remove", "path" => quote_name(path), "err" => strip_errno(&error))
                 );
             }
         }
@@ -134,7 +141,7 @@ fn remove_single<'a>(
         *verbose_result = writeln!(
             io::stdout(),
             "{}",
-            translate!("rmdir-verbose-removing-directory", "util_name" => "rmdir", "path" => path.quote())
+            translate!("rmdir-verbose-removing-directory", "util_name" => "rmdir", "path" => quote_name(path))
         );
     }
     remove_dir(path).map_err(|error| Error { error, path })

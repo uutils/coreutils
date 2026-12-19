@@ -20,6 +20,7 @@ use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError};
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::{format_usage, show, translate};
 
 use crate::error::{Error, ReadError};
@@ -78,7 +79,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         let file = options
             .read(true)
             .open(input)
-            .map_err_context(|| input.maybe_quote().to_string())?;
+            .map_err_context(|| locale_aware_shell_escape(input))?;
 
         // advise the OS we will access the data sequentially
         #[cfg(not(any(

@@ -331,3 +331,15 @@ fn test_rmdir_remove_symlink_dir_with_trailing_slashes() {
         .fails()
         .stderr_is("rmdir: failed to remove 'dl////': Symbolic link not followed\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "rmdir: failed to remove '{name}': No such file or directory\n"
+        ));
+}
