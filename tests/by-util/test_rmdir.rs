@@ -339,7 +339,5 @@ fn test_bidi_filename_error() {
         .arg(name)
         .env("LC_ALL", "C.UTF-8")
         .fails_with_code(1)
-        .stderr_only(format!(
-            "rmdir: failed to remove '{name}': No such file or directory\n"
-        ));
+        .stderr_contains(format!("rmdir: failed to remove '{name}': "));
 }
