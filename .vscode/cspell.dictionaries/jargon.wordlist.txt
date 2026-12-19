@@ -264,3 +264,4 @@ charmap
 hijri
 ctype
 clocale
+ptest
