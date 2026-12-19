@@ -6,17 +6,19 @@
 #![cfg(all(unix, not(target_os = "redox")))]
 
 #[cfg(unix)]
+use rustix::process::{Pid, Signal, kill_process};
+#[cfg(unix)]
 use std::fs::File;
 #[cfg(unix)]
 use std::fs::{Permissions, set_permissions};
 #[cfg(unix)]
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
-use uutests::util::pty_path;
+use uutests::util::{pty_path, read_until};
 #[cfg(unix)]
 use uutests::{at_and_ucmd, new_ucmd};
 
@@ -30,27 +32,27 @@ fn run_more_with_pty(
     let (at, mut ucmd) = at_and_ucmd!();
     at.write(file, content);
 
-    let mut child = ucmd
+    let child = ucmd
         .set_stdin(File::open(&path).unwrap())
         .set_stdout(File::create(&path).unwrap())
+        .controlling_terminal()
         .args(args)
         .arg(file)
         .run_no_wait();
 
-    child.delay(200);
-    let mut output = vec![0u8; 1024];
-    let n = controller.read(&mut output).unwrap();
-    let output_str = String::from_utf8_lossy(&output[..n]).to_string();
-
-    (child, controller, output_str)
+    // The file name is in the prompt, drawn after the page
+    let output = read_until(&mut controller, file);
+    (child, controller, output)
 }
 
 #[cfg(unix)]
-fn quit_more(controller: &mut File, mut child: uutests::util::UChild) {
+fn quit_more(mut controller: File, mut child: uutests::util::UChild) {
     controller.write_all(b"q").unwrap();
     child.delay(50);
-    // Not all options quit on `q` here, and a `more` left behind spins once
-    // its terminal hangs up.
+    // Closing the controller hangs up the terminal and discards the output
+    // nobody read, so `more` doesn't wait for it to drain when it exits
+    drop(controller);
+    // Not all options quit on `q` here
     child.kill();
 }
 
@@ -97,7 +99,7 @@ fn test_valid_arg() {
 #[cfg(unix)]
 fn test_alive(args: &[&str]) {
     let (at, mut ucmd) = at_and_ucmd!();
-    let (path, mut controller, _replica) = pty_path();
+    let (path, controller, _replica) = pty_path();
 
     let content = "test content";
     let file = "test_file";
@@ -106,6 +108,7 @@ fn test_alive(args: &[&str]) {
     let mut child = ucmd
         .set_stdin(File::open(&path).unwrap())
         .set_stdout(File::create(&path).unwrap())
+        .controlling_terminal()
         .args(args)
         .arg(file)
         .run_no_wait();
@@ -115,7 +118,7 @@ fn test_alive(args: &[&str]) {
 
     assert!(child.is_alive(), "Command should still be alive");
 
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
@@ -224,42 +227,41 @@ fn test_more_non_utf8_paths() {
 #[test]
 #[cfg(unix)]
 fn test_basic_display() {
-    let (child, mut controller, output) =
-        run_more_with_pty(&[], "test.txt", "line1\nline2\nline3\n");
+    let (child, controller, output) = run_more_with_pty(&[], "test.txt", "line1\nline2\nline3\n");
     assert!(output.contains("line1"));
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
 #[cfg(unix)]
 fn test_squeeze_blank_lines() {
-    let (child, mut controller, output) =
+    let (child, controller, output) =
         run_more_with_pty(&["-s"], "test.txt", "line1\n\n\n\nline2\n");
     assert!(output.contains("line1"));
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
 #[cfg(unix)]
 fn test_pattern_search() {
-    let (child, mut controller, output) = run_more_with_pty(
+    let (child, controller, output) = run_more_with_pty(
         &["-P", "target"],
         "test.txt",
         "foo\nbar\nbaz\ntarget\nend\n",
     );
     assert!(output.contains("target"));
     assert!(!output.contains("foo"));
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
 #[cfg(unix)]
 fn test_from_line_option() {
-    let (child, mut controller, output) =
+    let (child, controller, output) =
         run_more_with_pty(&["-F", "2"], "test.txt", "line1\nline2\nline3\nline4\n");
     assert!(output.contains("line2"));
     assert!(!output.contains("line1"));
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
 }
 
 #[test]
@@ -268,10 +270,108 @@ fn test_lines_option_max_u16_no_overflow() {
     // Regression test for https://github.com/uutils/coreutils/pull/12970
     // When -n is u16::MAX (65535), adding 1 for the banner line used to
     // overflow. Verify that more starts and displays content without crashing.
-    let (child, mut controller, output) =
+    let (child, controller, output) =
         run_more_with_pty(&["-n", "65535"], "test.txt", "line1\nline2\nline3\n");
     assert!(output.contains("line1"));
-    quit_more(&mut controller, child);
+    quit_more(controller, child);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_exits_when_terminal_closes() {
+    let (child, controller, output) = run_more_with_pty(&[], "test.txt", "line1\n");
+    assert!(output.contains("line1"));
+    // Closing the controller hangs up the terminal
+    drop(controller);
+    let pid = Pid::from_raw(child.id().try_into().unwrap()).unwrap();
+    let Ok(result) = child.wait() else {
+        // Timed out: the waiting thread still owns the child, so kill it by pid
+        kill_process(pid, Signal::KILL).ok();
+        panic!("more did not exit when its terminal closed");
+    };
+    result.signal_name_is("HUP");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_empty_file() {
+    let (child, controller, output) = run_more_with_pty(&[], "empty.txt", "");
+    assert!(!output.contains("Cannot seek"), "{output:?}");
+    quit_more(controller, child);
+}
+
+/// Run `more` on `a.txt` with `stdin` piped in and stdout on a PTY.
+///
+/// Returns the child and the PTY controller.
+#[cfg(unix)]
+fn run_more_with_piped_stdin(
+    args: &[&str],
+    stdin: &str,
+    a_txt: &str,
+) -> (uutests::util::UChild, File) {
+    let (_path, controller, replica) = pty_path();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a.txt", a_txt);
+
+    // With stdin piped, keys are read from the terminal on stdout
+    let child = ucmd
+        .pipe_in(stdin)
+        .set_stdout(replica)
+        .controlling_terminal()
+        .args(&["-n", "10"])
+        .args(args)
+        .arg("a.txt")
+        .run_no_wait();
+    (child, controller)
+}
+
+#[test]
+#[cfg(unix)]
+fn test_piped_stdin_shown_before_files() {
+    let (child, mut controller) = run_more_with_piped_stdin(&[], "piped\n", "a1\n");
+
+    let first = read_until(&mut controller, "(Next file: a.txt)");
+    assert!(first.contains("\rpiped\n"), "{first:?}");
+    assert!(first.contains("(Next file: a.txt)"), "{first:?}");
+    assert!(!first.contains("a1"), "{first:?}");
+
+    controller.write_all(b" ").unwrap();
+    let second = read_until(&mut controller, "a1");
+    assert!(second.contains("\ra.txt\n"), "{second:?}");
+    assert!(second.contains("\ra1\n"), "{second:?}");
+    quit_more(controller, child);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_piped_stdin_empty() {
+    let (child, mut controller) = run_more_with_piped_stdin(&[], "", "a1\n");
+
+    let first = read_until(&mut controller, "(Next file: a.txt)");
+    assert!(first.contains("(Next file: a.txt)"), "{first:?}");
+    assert!(!first.contains("Cannot seek"), "{first:?}");
+
+    controller.write_all(b" ").unwrap();
+    let second = read_until(&mut controller, "a1");
+    assert!(second.contains("\ra1\n"), "{second:?}");
+    quit_more(controller, child);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_piped_stdin_from_line() {
+    let (child, mut controller) = run_more_with_piped_stdin(&["-F", "2"], "s1\ns2\n", "a1\na2\n");
+
+    // The start line applies to stdin only
+    let first = read_until(&mut controller, "(Next file: a.txt)");
+    assert!(first.contains("\rs2\n"), "{first:?}");
+    assert!(!first.contains("s1"), "{first:?}");
+
+    controller.write_all(b" ").unwrap();
+    let second = read_until(&mut controller, "a2");
+    assert!(second.contains("\ra1\n"), "{second:?}");
+    assert!(second.contains("\ra2\n"), "{second:?}");
+    quit_more(controller, child);
 }
 
 #[test]
