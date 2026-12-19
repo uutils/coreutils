@@ -39,6 +39,7 @@ du-help-si = comme -h, mais utiliser les puissances de 1000 et non 1024
 du-help-one-file-system = ignorer les répertoires sur des systèmes de fichiers différents
 du-help-threshold = exclure les entrées plus petites que TAILLE si positive, ou les entrées plus grandes que TAILLE si négative
 du-help-verbose = mode verbeux (option non présente dans GNU/Coreutils)
+du-help-dedupe-reflinks = compter le stockage partagé via des reflinks (copies CoW) une seule fois (Linux uniquement ; nécessite FIEMAP). Ajoute un surcoût important.
 du-help-exclude = exclure les fichiers qui correspondent au MOTIF
 du-help-exclude-from = exclure les fichiers qui correspondent à n'importe quel motif dans FICHIER
 du-help-files0-from = résumer l'utilisation du périphérique des noms de fichiers terminés par NUL spécifiés dans le fichier F ; si F est -, alors lire les noms depuis l'entrée standard
@@ -70,6 +71,11 @@ du-error-invalid-suffix = suffixe invalide dans l'argument --{ $option } { $valu
 du-error-invalid-argument = argument --{ $option } invalide { $value }
 du-error-argument-too-large = argument --{ $option } { $value } trop grand
 du-error-hyphen-file-name-not-allowed = le nom de fichier '-' n'est pas autorisé lors de la lecture de l'entrée standard
+du-error-dedupe-reflinks-not-supported = --dedupe-reflinks n'est pris en charge que sous Linux
+du-error-unknown-file-identity = impossible de déterminer l'identité du fichier
+du-error-file-changed-during-reflink-scan = le fichier a changé pendant la collecte des extents reflink
+du-error-fiemap-no-progress = la pagination FIEMAP n'a pas progressé
+du-error-fiemap-too-many-extents = FIEMAP a renvoyé trop d'extents
 
 # Messages verbeux/de statut
 du-verbose-ignored = { $path } ignoré
