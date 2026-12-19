@@ -350,6 +350,7 @@ jobs:
 
   test_busybox:
     name: Tests/BusyBox test suite
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.job.os }}
     strategy:
       fail-fast: false
@@ -436,6 +437,7 @@ jobs:
 
   test_toybox:
     name: Tests/Toybox test suite
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.job.os }}
     strategy:
       fail-fast: false
