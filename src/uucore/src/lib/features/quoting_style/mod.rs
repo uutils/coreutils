@@ -370,6 +370,17 @@ pub fn locale_aware_shell_escape(name: impl AsRef<OsStr>) -> String {
         .unwrap() // SAFETY: string was just escaped
 }
 
+/// Shorthand function for [`locale_aware_escape_name`] with
+/// [`QuotingStyle::SHELL_ESCAPE_ALWAYS`]: like [`locale_aware_shell_escape`],
+/// but the name is quoted even if it does not need it.
+/// Useful for quoting filenames in error messages that always quote them.
+#[inline(always)]
+pub fn locale_aware_shell_escape_always(name: impl AsRef<OsStr>) -> String {
+    locale_aware_escape_name(name.as_ref(), QuotingStyle::SHELL_ESCAPE_ALWAYS)
+        .into_string()
+        .unwrap() // SAFETY: string was just escaped
+}
+
 /// Shorthand function for [`locale_aware_escape_name`]
 /// Useful for quoting in error messages.
 #[inline(always)]
@@ -425,7 +436,10 @@ pub mod parser {
 #[cfg(test)]
 mod tests {
     use crate::i18n::UEncoding;
-    use crate::quoting_style::{QuotingStyle, escape_control_chars, escape_name_inner};
+    use crate::quoting_style::{
+        QuotingStyle, escape_control_chars, escape_name_inner, locale_aware_shell_escape,
+        locale_aware_shell_escape_always,
+    };
 
     // spell-checker:ignore (tests/words) one\'two one'two
 
@@ -1394,6 +1408,17 @@ mod tests {
             b"'\\357'",
             b"\"\\357\"",
         );
+    }
+
+    #[test]
+    fn test_locale_aware_shell_escape_always() {
+        // The result does not depend on the encoding for ASCII names.
+        assert_eq!(locale_aware_shell_escape("one_two"), "one_two");
+        assert_eq!(locale_aware_shell_escape_always("one_two"), "'one_two'");
+        assert_eq!(locale_aware_shell_escape_always("one two"), "'one two'");
+        assert_eq!(locale_aware_shell_escape_always("can'!t"), "'can'\\''!t'");
+        assert_eq!(locale_aware_shell_escape_always("a\tb"), "'a'$'\\t''b'");
+        assert_eq!(locale_aware_shell_escape_always(""), "''");
     }
 
     #[test]
