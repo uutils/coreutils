@@ -138,14 +138,48 @@ fn errors_message(
     })
 }
 
+/// Return locale file stems to try, ordered from most specific to least specific.
+///
+/// For example, `hu-HU` yields `["hu-HU", "hu"]` and `zh-Hans-CN` yields
+/// `["zh-Hans-CN", "zh-Hans", "zh"]`.
+fn locale_candidates(locale: &LanguageIdentifier) -> Vec<String> {
+    let mut current = locale.clone();
+    let mut candidates = Vec::with_capacity(4);
+    candidates.push(current.to_string());
+
+    current.clear_variants();
+    candidates.push(current.to_string());
+
+    current.region = None;
+    candidates.push(current.to_string());
+
+    current.script = None;
+    candidates.push(current.to_string());
+
+    candidates.dedup();
+    candidates
+}
+
+/// The error strings for `locale`, from `errors_dir` when present and from
+/// the embedded copy otherwise, trying progressively broader locale tags.
+fn errors_resource_in_dir(
+    errors_dir: Option<&Path>,
+    locale: &LanguageIdentifier,
+) -> Option<String> {
+    locale_candidates(locale).into_iter().find_map(|candidate| {
+        errors_dir
+            .and_then(|dir| fs::read_to_string(dir.join(format!("{candidate}.ftl"))).ok())
+            .or_else(|| {
+                get_embedded_locale(&format!("uucore-errors/{candidate}.ftl")).map(str::to_owned)
+            })
+    })
+}
+
 /// The error strings for `locale`, from the locales directory when there is
 /// one to read and from the embedded copy otherwise.
 fn errors_resource(locale: &LanguageIdentifier) -> Option<String> {
-    let from_disk = get_locales_dir("uucore")
-        .ok()
-        .and_then(|dir| fs::read_to_string(dir.join("errors").join(format!("{locale}.ftl"))).ok());
-    from_disk
-        .or_else(|| get_embedded_locale(&format!("uucore-errors/{locale}.ftl")).map(str::to_owned))
+    let errors_dir = get_locales_dir("uucore").ok().map(|dir| dir.join("errors"));
+    errors_resource_in_dir(errors_dir.as_deref(), locale)
 }
 
 /// Build the bundle behind [`errors_message`]: English underneath, so a locale
@@ -228,6 +262,26 @@ fn find_uucore_locales_dir(utility_locales_dir: &Path) -> Option<PathBuf> {
         .find(|dir| dir.exists())
 }
 
+/// Load and cache the most specific matching `.ftl` resource for `locale` in `dir`.
+fn load_locale_resource_from_dir(
+    dir: &Path,
+    locale: &LanguageIdentifier,
+) -> Option<&'static FluentResource> {
+    locale_candidates(locale).into_iter().find_map(|candidate| {
+        let locale_path = dir.join(format!("{candidate}.ftl"));
+        cached_resource(
+            locale_path.to_string_lossy().into_owned(),
+            || -> Result<_, ()> {
+                let ftl = fs::read_to_string(&locale_path).map_err(|_| ())?;
+                // On parse errors, use the partial resource which contains all
+                // successfully parsed messages
+                Ok(FluentResource::try_new(ftl).unwrap_or_else(|(partial, _)| partial))
+            },
+        )
+        .ok()
+    })
+}
+
 /// Create a bundle that combines common and utility-specific strings
 fn create_bundle(
     locale: &LanguageIdentifier,
@@ -240,19 +294,8 @@ fn create_bundle(
     bundle.set_use_isolating(false);
 
     let mut try_add_resource_from = |dir_opt: Option<PathBuf>| -> bool {
-        let Some(locale_path) = dir_opt.map(|dir| dir.join(format!("{locale}.ftl"))) else {
-            return false;
-        };
-        let resource = cached_resource(
-            locale_path.to_string_lossy().into_owned(),
-            || -> Result<_, ()> {
-                let ftl = fs::read_to_string(&locale_path).map_err(|_| ())?;
-                // On parse errors, use the partial resource which contains all
-                // successfully parsed messages
-                Ok(FluentResource::try_new(ftl).unwrap_or_else(|(partial, _)| partial))
-            },
-        );
-        if let Ok(resource) = resource {
+        if let Some(resource) = dir_opt.and_then(|dir| load_locale_resource_from_dir(&dir, locale))
+        {
             bundle.add_resource_overriding(resource);
             true
         } else {
@@ -445,31 +488,35 @@ fn create_wasi_bundle_from_embedded(
     locale: &LanguageIdentifier,
     util_name: &str,
 ) -> Result<FluentBundle<&'static FluentResource>, LocalizationError> {
-    let locale_str = locale.to_string();
+    let candidates = locale_candidates(locale);
     let mut bundle: FluentBundle<&'static FluentResource> = FluentBundle::new(vec![locale.clone()]);
     bundle.set_use_isolating(false);
 
-    let mut try_add = |key: &str| {
-        if let Some(content) = get_embedded_locale(key)
-            && let Ok(resource) = cached_resource(format!("embedded:{key}"), || {
-                FluentResource::try_new(content.to_string()).map_err(|_| ())
-            })
-        {
-            bundle.add_resource_overriding(resource);
+    let mut try_add = |prefix: &str| {
+        for candidate in &candidates {
+            let key = format!("{prefix}/{candidate}.ftl");
+            if let Some(content) = get_embedded_locale(&key)
+                && let Ok(resource) = cached_resource(format!("embedded:{key}"), || {
+                    FluentResource::try_new(content.to_string()).map_err(|_| ())
+                })
+            {
+                bundle.add_resource_overriding(resource);
+                break;
+            }
         }
     };
 
-    try_add(&format!("uucore/{locale_str}.ftl"));
+    try_add("uucore");
     if util_name.ends_with("sum") {
-        try_add(&format!("checksum_common/{locale_str}.ftl"));
+        try_add("checksum_common");
     }
-    try_add(&format!("{util_name}/{locale_str}.ftl"));
+    try_add(util_name);
 
     if bundle.has_message("common-error") || bundle.has_message(&format!("{util_name}-about")) {
         Ok(bundle)
     } else {
         Err(LocalizationError::LocalesDirNotFound(format!(
-            "No embedded locale found for {util_name}/{locale_str}"
+            "No embedded locale found for {util_name}/{locale}"
         )))
     }
 }
@@ -2015,6 +2062,115 @@ invalid-syntax = This is { $missing
         })
         .join()
         .unwrap();
+    }
+
+    fn format_message_from_dir(dir: &Path, locale: &str, message_id: &str) -> String {
+        let lang_id = LanguageIdentifier::from_str(locale).unwrap();
+        let resource = load_locale_resource_from_dir(dir, &lang_id)
+            .unwrap_or_else(|| panic!("expected locale resource for {locale}"));
+        let mut bundle: FluentBundle<&'static FluentResource> = FluentBundle::new(vec![lang_id]);
+        bundle.set_use_isolating(false);
+        bundle.add_resource_overriding(resource);
+        let msg = bundle
+            .get_message(message_id)
+            .and_then(|m| m.value())
+            .unwrap_or_else(|| panic!("expected message {message_id} for {locale}"));
+        let mut errs = Vec::new();
+        let formatted = bundle.format_pattern(msg, None, &mut errs).into_owned();
+        assert!(errs.is_empty(), "unexpected formatting errors: {errs:?}");
+        formatted
+    }
+
+    #[test]
+    fn test_locale_candidates_specificity_order() {
+        let hu_hu = LanguageIdentifier::from_str("hu-HU").unwrap();
+        assert_eq!(locale_candidates(&hu_hu), vec!["hu-HU", "hu"]);
+
+        let hu = LanguageIdentifier::from_str("hu").unwrap();
+        assert_eq!(locale_candidates(&hu), vec!["hu"]);
+
+        let zh_hans = LanguageIdentifier::from_str("zh-Hans").unwrap();
+        assert_eq!(locale_candidates(&zh_hans), vec!["zh-Hans", "zh"]);
+
+        let zh_hans_cn = LanguageIdentifier::from_str("zh-Hans-CN").unwrap();
+        assert_eq!(
+            locale_candidates(&zh_hans_cn),
+            vec!["zh-Hans-CN", "zh-Hans", "zh"]
+        );
+
+        let de_var = LanguageIdentifier::from_str("de-DE-1996").unwrap();
+        assert_eq!(
+            locale_candidates(&de_var),
+            vec!["de-DE-1996", "de-DE", "de"]
+        );
+
+        let sr_full = LanguageIdentifier::from_str("sr-Latn-RS-ekavsk").unwrap();
+        assert_eq!(
+            locale_candidates(&sr_full),
+            vec!["sr-Latn-RS-ekavsk", "sr-Latn-RS", "sr-Latn", "sr"]
+        );
+    }
+
+    #[test]
+    fn test_load_locale_resource_falls_back_to_language_code() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(
+            temp_dir.path().join("hu.ftl"),
+            "users-about = Bejelentkezett felhasználók\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            format_message_from_dir(temp_dir.path(), "hu-HU", "users-about"),
+            "Bejelentkezett felhasználók"
+        );
+    }
+
+    #[test]
+    fn test_load_locale_resource_prefers_exact_region_over_language() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("pt.ftl"), "greeting = Olá (pt)\n").unwrap();
+        fs::write(
+            temp_dir.path().join("pt-BR.ftl"),
+            "greeting = Olá (pt-BR)\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            format_message_from_dir(temp_dir.path(), "pt-BR", "greeting"),
+            "Olá (pt-BR)"
+        );
+        assert_eq!(
+            format_message_from_dir(temp_dir.path(), "pt-PT", "greeting"),
+            "Olá (pt)"
+        );
+    }
+
+    #[test]
+    fn test_errors_resource_falls_back_to_language_code() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("hu.ftl"), "error-io = I/O hiba\n").unwrap();
+        fs::write(temp_dir.path().join("pt.ftl"), "error-io = Erro (pt)\n").unwrap();
+        fs::write(
+            temp_dir.path().join("pt-BR.ftl"),
+            "error-io = Erro (pt-BR)\n",
+        )
+        .unwrap();
+
+        let hu_hu = LanguageIdentifier::from_str("hu-HU").unwrap();
+        let content = errors_resource_in_dir(Some(temp_dir.path()), &hu_hu)
+            .expect("hu-HU should fall back to hu.ftl for error strings");
+        assert!(content.contains("I/O hiba"));
+
+        let pt_br = LanguageIdentifier::from_str("pt-BR").unwrap();
+        let pt_br_content = errors_resource_in_dir(Some(temp_dir.path()), &pt_br)
+            .expect("pt-BR should match pt-BR.ftl for error strings");
+        assert!(pt_br_content.contains("Erro (pt-BR)"));
+
+        let pt_pt = LanguageIdentifier::from_str("pt-PT").unwrap();
+        let pt_pt_content = errors_resource_in_dir(Some(temp_dir.path()), &pt_pt)
+            .expect("pt-PT should fall back to pt.ftl for error strings");
+        assert!(pt_pt_content.contains("Erro (pt)"));
     }
 }
 
