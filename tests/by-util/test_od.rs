@@ -341,6 +341,23 @@ fn test_tf_explicit_float_still_uses_4_bytes() {
 }
 
 #[test]
+#[cfg(all(target_arch = "x86_64", not(target_env = "msvc")))]
+fn test_long_double_x86_extended() {
+    // 1.0 and -2.5 as x87 80-bit values, each padded to 16 bytes
+    let input: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    new_ucmd!()
+        .arg("-An")
+        .arg("-tfL")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(format!(" {:>39.21e}\n {:>39.21e}\n", 1.0_f64, -2.5_f64));
+}
+
+#[test]
 fn test_f16() {
     let input: [u8; 14] = [
         0x00, 0x3c, // 0x3C00 1.0
