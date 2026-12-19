@@ -9,6 +9,7 @@ format-error-invalid-spec = %{ $spec }: invalid conversion specification
 format-error-too-many-specs = format '{ $format }' has too many % directives
 format-error-no-spec = format '{ $format }' has no % directive
 format-error-ends-with-percent = format { $format } ends in %
+format-error-unknown-directive = format { $format } has unknown %{ $directive } directive
 format-error-invalid-precision = invalid precision: '{ $precision }'
 format-error-wrong-spec-type = wrong % directive type was given
 format-error-write = write error: { $error }

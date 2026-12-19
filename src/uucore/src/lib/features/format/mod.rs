@@ -78,6 +78,12 @@ pub enum FormatError {
     /// The format specifier ends with a %, as in `%f%`.
     #[error("{}", translate_text!("format-error-ends-with-percent", "format" => String::from_utf8_lossy(.0).quote()))]
     EndsWithPercent(Vec<u8>),
+    /// A directive of a single-directive format, such as `seq -f`, stops at
+    /// a character that is not a conversion it takes, as `%d` or `%2$g` do.
+    /// Carries the format, that character and the byte range of the directive
+    /// up to and including it.
+    #[error("{}", translate_text!("format-error-unknown-directive", "format" => String::from_utf8_lossy(.0).quote(), "directive" => .1.to_string()))]
+    UnknownDirective(Vec<u8>, char, Range<usize>),
     /// The escape sequence `\x` appears without a literal hexadecimal value.
     /// Carries its byte range in the format string, when it came from one.
     #[error("{}", translate!("format-error-missing-hex"))]

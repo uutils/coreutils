@@ -16,7 +16,7 @@ use num_traits::Zero;
 use uucore::error::{FromIo, UResult};
 use uucore::extendedbigdecimal::ExtendedBigDecimal;
 use uucore::format::num_format::FloatVariant;
-use uucore::format::{Format, num_format};
+use uucore::format::{Format, FormatError, num_format};
 use uucore::{fast_inc::fast_inc, format_usage};
 
 mod diagnostics;
@@ -215,8 +215,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // If a format was passed on the command line, use that.
     // If not, use some default format based on parameters precision.
     let (format, padding, fast_allowed) = if let Some(str) = options.format {
-        let format =
-            Format::<num_format::Float, &ExtendedBigDecimal>::parse(str).map_err(|error| {
+        let format = check_format(str)
+            .and_then(|()| Format::<num_format::Float, &ExtendedBigDecimal>::parse(str))
+            .map_err(|error| {
                 uucore::diagnostics::error_after_report(
                     diag_args.as_deref(),
                     error,
@@ -292,6 +293,64 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             Ok(())
         }
         Err(err) => Err(err.map_err_context(|| "write error".into())),
+    }
+}
+
+/// Check `format` the way GNU seq does, so that a bad one gets GNU's message.
+///
+/// The format holds exactly one directive: flags, a width, a precision, an
+/// optional `L` and one of `aAeEfFgG`. A `%%` is a literal `%`. Anything else
+/// where a directive goes is an unknown directive, named by the character it
+/// stops at, so `%d` and `%2$g` are rejected even though printf takes them.
+fn check_format(format: &str) -> Result<(), FormatError> {
+    let bytes = format.as_bytes();
+    let skip = |i: &mut usize, accept: fn(u8) -> bool| {
+        while bytes.get(*i).copied().is_some_and(accept) {
+            *i += 1;
+        }
+    };
+    let mut seen_directive = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        if bytes.get(i + 1) == Some(&b'%') {
+            i += 2;
+            continue;
+        }
+        if seen_directive {
+            return Err(FormatError::TooManySpecs(bytes.to_vec()));
+        }
+        let start = i;
+        i += 1;
+        skip(&mut i, |b| b"-+ #0'".contains(&b));
+        skip(&mut i, |b| b.is_ascii_digit());
+        if bytes.get(i) == Some(&b'.') {
+            i += 1;
+            skip(&mut i, |b| b.is_ascii_digit());
+        }
+        if bytes.get(i) == Some(&b'L') {
+            i += 1;
+        }
+        // `i` is on a char boundary: everything skipped so far is ASCII.
+        match format[i..].chars().next() {
+            None => return Err(FormatError::EndsWithPercent(bytes.to_vec())),
+            Some('a' | 'A' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G') => {
+                seen_directive = true;
+                i += 1;
+            }
+            Some(c) => {
+                let end = i + c.len_utf8();
+                return Err(FormatError::UnknownDirective(bytes.to_vec(), c, start..end));
+            }
+        }
+    }
+    if seen_directive {
+        Ok(())
+    } else {
+        Err(FormatError::NeedAtLeastOneSpec(bytes.to_vec()))
     }
 }
 

@@ -25,7 +25,8 @@ pub fn render(args: &[OsString], format: &str, error: &FormatError) -> bool {
     let span: Range<usize> = match error {
         FormatError::SpecError(_, span)
         | FormatError::MissingHex(Some(span))
-        | FormatError::InvalidCharacter(_, _, Some(span)) => span.clone(),
+        | FormatError::InvalidCharacter(_, _, Some(span))
+        | FormatError::UnknownDirective(_, _, span) => span.clone(),
         // These are about the format as a whole — it holds no directive, or
         // more than one, or one seq cannot print a number with — so the caret
         // takes all of it.
