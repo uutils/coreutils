@@ -500,6 +500,7 @@ pub fn uu_app() -> Command {
         .after_help(translate!("env-after-help"))
         .infer_long_args(true)
         .trailing_var_arg(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::IGNORE_ENVIRONMENT)
                 .short('i')
@@ -528,7 +529,6 @@ pub fn uu_app() -> Command {
         .arg(qs_parser::clap_quoting_argument())
         .arg(
             Arg::new(options::ENV0_FROM)
-                .overrides_with(options::ENV0_FROM)
                 .long(options::ENV0_FROM)
                 .value_name("FILE")
                 .value_hint(clap::ValueHint::FilePath)
@@ -568,7 +568,6 @@ pub fn uu_app() -> Command {
         )
         .arg(
             Arg::new(options::ARGV0)
-                .overrides_with(options::ARGV0)
                 .short('a')
                 .long(options::ARGV0)
                 .value_name("a")
