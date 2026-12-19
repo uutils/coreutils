@@ -23,6 +23,7 @@ join-help-z = le délimiteur de ligne est NUL, pas de nouvelle ligne
 
 # Messages d'erreur de join
 join-error-io = erreur d'E/S : { $error }
+join-error-read = erreur de lecture : { $error }
 join-error-non-utf8-tab = tabulation multi-octets non-UTF-8
 join-error-unprintable-separators = les séparateurs de champs non imprimables ne sont pris en charge que sur les plateformes de type unix
 join-error-multi-character-tab = tabulation multi-caractères '{ $value }'
