@@ -2004,3 +2004,26 @@ fn test_dash_hint_is_shell_escaped() {
         .fails_with_code(1)
         .stderr_contains("./'-a'$'\\t''b'\\''c'' to remove the file '-a'$'\\t''b'\\''c'.");
 }
+
+#[cfg(unix)]
+#[test]
+fn test_rm_rf_ignores_concurrently_deleted_entries() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    for run in 0..5 {
+        let dir_name = format!("concurrent_{run}");
+        at.mkdir(&dir_name);
+        for idx in 0..1_000 {
+            at.touch(format!("{dir_name}/f{idx}"));
+        }
+
+        let mut first = ts.ucmd();
+        let mut second = ts.ucmd();
+        let child1 = first.args(&["-rf", &dir_name]).run_no_wait();
+        let child2 = second.args(&["-rf", &dir_name]).run_no_wait();
+        child1.wait().unwrap().success().no_stderr();
+        child2.wait().unwrap().success().no_stderr();
+        assert!(!at.dir_exists(&dir_name));
+    }
+}
