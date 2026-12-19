@@ -72,7 +72,7 @@ jobs:
       with:
         usesh: true
         sync: rsync
-        copyback: false
+        copyback: true
         prepare: pkg install -y gmake nextest rust sudo
         run: |
           ## Prepare, build, and test
@@ -123,11 +123,39 @@ jobs:
           export PATH=~/.cargo/bin:${PATH}
           export RUST_BACKTRACE=1
           export CARGO_TERM_COLOR=always
-          if (test -z "\$FAULT"); then cargo nextest run --hide-progress-bar --profile ci --features feat_os_unix || FAULT=1 ; fi
-          if (test -z "\$FAULT"); then cargo nextest run --hide-progress-bar --profile ci --all-features -p uucore || FAULT=1 ; fi
+          if (test -z "\$FAULT"); then
+            cargo nextest run --hide-progress-bar --profile ci --features feat_os_unix || FAULT=1
+            cp target/nextest/ci/junit.xml junit-unix.xml || FAULT=1
+          fi
+          if (test -z "\$FAULT"); then
+            cargo nextest run --hide-progress-bar --profile ci --all-features -p uucore || FAULT=1
+            cp target/nextest/ci/junit.xml junit-uucore.xml || FAULT=1
+          fi
           # Test building with make
           if (test -z "\$FAULT"); then make || FAULT=1 ; fi
           # Clean to avoid to rsync back the files
           cargo clean
-          if (test -n "\$FAULT"); then exit 1 ; fi
+          # Let the host steps report results before failing the job
+          if (test -n "\$FAULT"); then echo failed > tests-fault ; fi
           EOF
+    - name: Test summary
+      if: always()
+      shell: bash
+      run: |
+        python3 util/nextest_junit_summary.py \
+          --output "$GITHUB_STEP_SUMMARY" \
+          "Unix tests=junit-unix.xml" "uucore tests=junit-uucore.xml"
+    - name: Check test results
+      if: always()
+      shell: bash
+      run: |
+        if test -f tests-fault; then
+          echo "FreeBSD tests failed; see the job summary for details" >&2
+          exit 1
+        fi
+        for report in junit-unix.xml junit-uucore.xml; do
+          if ! test -s "$report"; then
+            echo "Missing or empty JUnit report: $report" >&2
+            exit 1
+          fi
+        done
