@@ -250,7 +250,7 @@ fn format_with_modifiers(
                     // timezone conversions need sign-aware width handling.
                     let modified = if is_composite_specifier(parsed.spec) {
                         apply_composite_modifiers(&formatted, &parsed)?
-                    } else if parsed.spec.ends_with('z') && !parsed.flags.is_empty() {
+                    } else if parsed.spec.ends_with('z') {
                         apply_timezone_modifiers(&formatted, &parsed)?
                     } else {
                         apply_modifiers(&formatted, &parsed)?
@@ -361,38 +361,25 @@ fn strip_timezone_hour_padding(value: &str) -> String {
     format!("{sign}{hour}{rest}")
 }
 
-/// Return the natural width of each timezone spelling before modifiers apply.
-fn timezone_default_width(specifier: &str) -> usize {
-    match specifier {
-        "z" => 5,
-        ":z" => 6,
-        "::z" => 9,
-        ":::z" => 3,
-        _ => 0,
-    }
-}
-
 /// Apply modifiers to timezone offsets without separating a sign from its
 /// numeric field or losing the variable-width colon forms.
+///
+/// The hour is first stripped of its zero padding. It is then padded
+/// again to the width (by default, the width of the unmodified offset): with
+/// zeros after the sign, or with spaces before it under `_`. `-` disables the
+/// padding, and the other flags (`^`, `#`, `+`) keep the zeros.
 fn apply_timezone_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<String, FormatError> {
     let mode = parsed
         .flags
         .chars()
         .rfind(|&flag| matches!(flag, '-' | '_' | '0' | '+'));
 
-    let result = if matches!(mode, Some('-' | '_')) {
-        strip_timezone_hour_padding(value)
-    } else {
-        value.to_string()
-    };
-
+    let result = strip_timezone_hour_padding(value);
     if mode == Some('-') {
         return Ok(result);
     }
 
-    let width = parsed
-        .width
-        .unwrap_or_else(|| timezone_default_width(parsed.spec));
+    let width = parsed.width.unwrap_or(value.len());
     if width > MAX_FORMAT_WIDTH {
         return Err(field_width_too_large(width, parsed.spec));
     }
@@ -402,7 +389,7 @@ fn apply_timezone_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<Stri
 
     let padding = width - result.len();
     let mut padded = try_alloc_padded(result.len(), padding, width, parsed.spec)?;
-    if mode == Some('0') && result.starts_with(['+', '-']) {
+    if mode != Some('_') && result.starts_with(['+', '-']) {
         padded.push_str(&result[..1]);
         padded.extend(std::iter::repeat_n('0', padding));
         padded.push_str(&result[1..]);
