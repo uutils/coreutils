@@ -2,9 +2,8 @@ name: Enable unprivileged user namespaces
 description: >-
   Ubuntu >= 24.04 denies unprivileged user namespaces by default, and
   containers deny them via seccomp. Many tests use `unshare` and silently
-  skip when it fails. This action enables user namespaces, installs
-  `strace` (needed by tests tracing syscalls under `unshare`) and exports
-  USERNS_ENABLED=1 so tests can require them instead of skipping.
+  skip when it fails. This action enables user namespaces and installs
+  `strace` (needed by tests tracing syscalls under `unshare`).
 runs:
   using: composite
   steps:
@@ -15,4 +14,3 @@ runs:
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         sudo apt-get -y update
         sudo apt-get -y install strace
-        echo "USERNS_ENABLED=1" >> "$GITHUB_ENV"
