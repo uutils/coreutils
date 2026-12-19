@@ -563,6 +563,45 @@ fn test_serial_with_limited_memory() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_long_line_with_limited_memory() {
+    use rlimit::Resource;
+    use std::io::Write;
+    use std::process::Stdio;
+    use uutests::util::TestScenario;
+
+    for args in [&["-s", "one-line"][..], &["one-line", "/dev/null"]] {
+        let ts = TestScenario::new(uutests::util_name!());
+        // The line is larger than the child's memory limit, so it must be
+        // written as it is read and not held whole.
+        let path = ts.fixtures.plus("one-line");
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        let chunk = b"a".repeat(1024 * 1024);
+        for _ in 0..128 {
+            file.write_all(&chunk).unwrap();
+        }
+        file.flush().unwrap();
+        drop(file);
+        let mut cmd = ts.ucmd();
+        cmd.args(args).set_stdout(Stdio::null());
+        if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
+            cmd.env(
+                "WASMTIME_WASM_MAX_MEMORY_SIZE",
+                (64 * 1024 * 1024).to_string(),
+            );
+        } else {
+            let memory_limit = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+                128 * 1024 * 1024
+            } else {
+                64 * 1024 * 1024
+            };
+            cmd.limit(Resource::AS, memory_limit, memory_limit);
+        }
+        cmd.succeeds().no_stderr();
+    }
+}
+
+#[test]
 fn test_repeated_delimiter_takes_the_last() {
     // GNU lets a later -d override an earlier one rather than erroring.
     new_ucmd!()
