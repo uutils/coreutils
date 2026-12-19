@@ -173,6 +173,46 @@ fn test_env_permissions() {
         .stderr_is("env: './empty': Permission denied\n");
 }
 
+// Android's dynamic linker can reopen the standard descriptors before env starts.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "fuchsia"))))]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::all_closed("0<&- 1>&- 2>&-", "! (exec 3<&0) && ! (exec 3>&1) && ! (exec 3>&2)")]
+// Even a read-only stdout belongs to the caller and must stay open.
+#[case::caller_opened_dev_null(
+    "0<&- 1</dev/null 2>/dev/null",
+    "! (exec 3<&0) && (exec 3<&1) && (exec 3>&2)"
+)]
+fn test_command_inherits_standard_descriptors(#[case] redirects: &str, #[case] check: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .arg("-c")
+        .arg(format!(r#"exec "$0" env sh -c "$1" {redirects}"#))
+        .arg(&ts.bin_path)
+        .arg(check)
+        .succeeds();
+}
+
+#[cfg(all(
+    feature = "cat",
+    unix,
+    not(any(target_os = "android", target_os = "fuchsia"))
+))]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::no_write("", 0, "")]
+#[case::write("x", 1, "cat: write error: Bad file descriptor\n")]
+fn test_command_with_closed_stdout(#[case] input: &str, #[case] code: i32, #[case] stderr: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" env "$0" cat >&-"#])
+        .arg(&ts.bin_path)
+        .pipe_in(input)
+        .run()
+        .code_is(code)
+        .stderr_only(stderr);
+}
+
 #[test]
 fn test_echo() {
     #[cfg(windows)]

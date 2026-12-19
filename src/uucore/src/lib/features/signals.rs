@@ -769,13 +769,17 @@ pub unsafe extern "C" fn capture_startup_state() {
     STDERR_WAS_CLOSED.store(stderr_was_closed, Ordering::Relaxed);
     // open read-only stdout and stderr, and write-only stdin. Then `rustix::io` reports `EBADF`.
     // TODO(MSRV>=1.102): remove all of STD*_WAS_CLOSED <https://github.com/rust-lang/rust/pull/166117>
-    let dev_null = c"/dev/null".as_ptr();
-    // SAFETY: `dev_null` is a valid NUL-terminated path.
-    if (stdin_was_closed && unsafe { libc::open(dev_null, libc::O_WRONLY) } != libc::STDIN_FILENO)
-        || (stdout_was_closed
-            && unsafe { libc::open(dev_null, libc::O_RDONLY) } != libc::STDOUT_FILENO)
-        || (stderr_was_closed
-            && unsafe { libc::open(dev_null, libc::O_RDONLY) } != libc::STDERR_FILENO)
+    let open_dev_null = |mode| {
+        // O_CLOEXEC closes them on a successful exec. The new program can
+        // reuse those numbers.
+        // SAFETY: the path is NUL-terminated and the flags do not require a mode
+        // argument. These replacements keep the fd numbers occupied while Rust
+        // is running, including after a failed exec.
+        unsafe { libc::open(c"/dev/null".as_ptr(), mode | libc::O_CLOEXEC) }
+    };
+    if (stdin_was_closed && open_dev_null(libc::O_WRONLY) != libc::STDIN_FILENO)
+        || (stdout_was_closed && open_dev_null(libc::O_RDONLY) != libc::STDOUT_FILENO)
+        || (stderr_was_closed && open_dev_null(libc::O_RDONLY) != libc::STDERR_FILENO)
     {
         // `std` crashes when `/dev` is not mounted and stdio was closed.
         // SAFETY: no preconditions.
