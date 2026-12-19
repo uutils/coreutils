@@ -87,6 +87,18 @@ fn test_mknod_fifo_mnemonic_usage() {
 }
 
 #[test]
+fn test_mknod_fifo_existing_file() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("test_file", "keep this content");
+    ts.ucmd()
+        .args(&["test_file", "p"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("mknod: test_file: File exists\n");
+    assert_eq!(ts.fixtures.read("test_file"), "keep this content");
+}
+
+#[test]
 fn test_mknod_fifo_read_only() {
     let ts = TestScenario::new(util_name!());
     ts.ucmd()
