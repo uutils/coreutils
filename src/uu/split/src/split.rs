@@ -27,7 +27,7 @@ use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError, set_exit_code, strip_errno};
 use uucore::parser::parse_size::parse_size_u64;
-use uucore::quoting_style::{QuotingStyle, locale_aware_escape_name, locale_aware_shell_escape};
+use uucore::quoting_style::{locale_aware_shell_escape, locale_aware_shell_escape_always};
 use uucore::translate;
 
 #[uucore::main]
@@ -414,7 +414,7 @@ impl Settings {
     fn instantiate_current_writer(&self, filename: &OsStr, is_new: bool) -> io::Result<Writer> {
         if platform::paths_refer_to_same_file(&self.input, filename) {
             return Err(io::Error::other(
-                translate!("split-error-would-overwrite-input", "file" => locale_aware_escape_name(filename, QuotingStyle::SHELL_ESCAPE_ALWAYS).to_string_lossy()),
+                translate!("split-error-would-overwrite-input", "file" => locale_aware_shell_escape_always(filename)),
             ));
         }
 
@@ -1507,7 +1507,7 @@ fn split(settings: &Settings) -> UResult<()> {
         Box::new(stdin()) as Box<dyn Read>
     } else {
         let r = File::open(Path::new(&settings.input)).map_err_context(
-            || translate!("split-error-cannot-open-for-reading", "file" => locale_aware_escape_name(&settings.input, QuotingStyle::SHELL_ESCAPE_ALWAYS).to_string_lossy()),
+            || translate!("split-error-cannot-open-for-reading", "file" => locale_aware_shell_escape_always(&settings.input)),
         )?;
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
         let _ = rustix::fs::fadvise(&r, 0, None, rustix::fs::Advice::Sequential);

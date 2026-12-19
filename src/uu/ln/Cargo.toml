@@ -21,7 +21,11 @@ clap = { workspace = true }
 fluent = { workspace = true }
 rustix = { workspace = true, features = ["fs"] }
 thiserror = { workspace = true }
-uucore = { workspace = true, features = ["backup-control", "fs", "quoting-style"] }
+uucore = { workspace = true, features = [
+  "backup-control",
+  "fs",
+  "quoting-style",
+] }
 
 [lints]
 workspace = true
