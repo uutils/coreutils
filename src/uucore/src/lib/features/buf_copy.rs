@@ -8,27 +8,33 @@
 //! This module is also used as work around for the limitations of Rust's `fs::copy` which
 //! does not handle copying special files (e.g pipes, character/block devices).
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 use std::os::fd::AsFd;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+// TODO(MSRV>=1.102): restrict cfg to Linux kernel and remove `RawReader`.
+// <https://github.com/rust-lang/rust/pull/166117>
+// We reopened closed stdin as write-only at `.init_array` to catch `EBADF`.
+#[cfg(unix)]
 pub fn copy_fast(
     src: &mut (impl std::io::Read + AsFd),
     dest: &mut impl AsFd,
 ) -> std::io::Result<()> {
-    if crate::pipes::splice_unbounded_auto(src, dest)?.is_err() {
-        // fall back on writing "without buffering", or order of output would be wrong
-        // unrelated for cp /dev/stdin since cp does not have multiple input? <https://github.com/uutils/coreutils/issues/5186>
-        // RawWriter also removes io::copy's specialization e.g. copy_file_range which might use reflink
-        std::io::copy(src, &mut crate::io::RawWriter(dest))?;
+    use crate::io::{RawReader, RawWriter};
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if crate::pipes::splice_unbounded_auto(src, dest)?.is_ok() {
+        return Ok(());
     }
+    // fall back on writing "without buffering", or order of output would be wrong
+    // unrelated for cp /dev/stdin since cp does not have multiple input? <https://github.com/uutils/coreutils/issues/5186>
+    // RawWriter also removes io::copy's specialization e.g. copy_file_range which might use reflink
+    std::io::copy(&mut RawReader(src), &mut RawWriter(dest))?;
     Ok(())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(unix))]
 pub use std::io::copy as copy_fast;
 
 #[cfg(test)]
-#[cfg(any(target_os = "linux", target_os = "android"))] // copy_fast is io::copy on other platforms. nothing to test.
+#[cfg(unix)] // copy_fast is io::copy on other platforms. nothing to test.
 mod tests {
     use super::*;
     use std::fs::File;
