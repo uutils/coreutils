@@ -1785,3 +1785,15 @@ fn test_backup_dangling_symlink_source_physical_vs_logical() {
     assert_eq!(at.resolve_link("report"), "no_such_target");
     assert_eq!(at.read("report~"), "current\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let dest = "missing/\u{2066}";
+    new_ucmd!()
+        .args(&["-s", "target", dest])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "ln: failed to create symbolic link '{dest}': No such file or directory\n"
+        ));
+}

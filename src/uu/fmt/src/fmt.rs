@@ -12,6 +12,7 @@ use std::io::{BufReader, BufWriter, Read, Stdout, Write, stdin, stdout};
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
+use uucore::quoting_style::{QuotingStyle, locale_aware_escape_name};
 use uucore::show;
 use uucore::translate;
 
@@ -198,6 +199,13 @@ impl FmtOptions {
 /// # Returns
 ///
 /// A `UResult<()>` indicating success or failure.
+/// Quote a file name for an error message, always quoting it like GNU fmt.
+fn quote_file_name(path: &Path) -> String {
+    locale_aware_escape_name(path.as_os_str(), QuotingStyle::SHELL_ESCAPE_ALWAYS)
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn process_file(
     file_name: &OsString,
     fmt_opts: &FmtOptions,
@@ -212,7 +220,7 @@ fn process_file(
             Ok(f) => f,
             Err(e) => {
                 show!(e.map_err_context(
-                    || translate!("fmt-error-cannot-open-for-reading", "file" => path.quote())
+                    || translate!("fmt-error-cannot-open-for-reading", "file" => quote_file_name(path))
                 ));
                 return Ok(());
             }
@@ -231,7 +239,7 @@ fn process_file(
         if f.metadata().is_ok_and(|m| m.is_dir()) {
             show!(USimpleError::new(
                 1,
-                translate!("fmt-error-reading-is-directory", "file" => path.quote())
+                translate!("fmt-error-reading-is-directory", "file" => quote_file_name(path))
             ));
             return Ok(());
         }
@@ -243,7 +251,7 @@ fn process_file(
         match para_result {
             Err(parasplit::ParagraphStreamError::IoError(e)) => {
                 show!(e.map_err_context(
-                    || translate!("fmt-error-read", "file" => Path::new(file_name).quote())
+                    || translate!("fmt-error-read", "file" => quote_file_name(Path::new(file_name)))
                 ));
                 break;
             }
