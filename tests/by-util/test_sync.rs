@@ -351,3 +351,55 @@ fn test_sync_data_fifo_fails_immediately() {
         .stderr_contains("test-fifo")
         .stderr_contains("Invalid input");
 }
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_sync_continues_after_open_error() {
+    new_ucmd!()
+        .arg("nonexistent")
+        .arg("/dev/null")
+        .fails_with_code(1)
+        .stderr_contains("error opening")
+        .stderr_contains("nonexistent")
+        .stderr_contains("error syncing")
+        .stderr_contains("/dev/null");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_sync_continues_after_sync_error() {
+    new_ucmd!()
+        .arg("/dev/null")
+        .arg("nonexistent")
+        .fails_with_code(1)
+        .stderr_contains("error syncing")
+        .stderr_contains("/dev/null")
+        .stderr_contains("error opening")
+        .stderr_contains("nonexistent");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_sync_data_continues_after_open_error() {
+    new_ucmd!()
+        .arg("--data")
+        .arg("nonexistent")
+        .arg("/dev/null")
+        .fails_with_code(1)
+        .stderr_contains("error opening")
+        .stderr_contains("nonexistent")
+        .stderr_contains("error syncing")
+        .stderr_contains("/dev/null");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_sync_fs_continues_after_open_error() {
+    new_ucmd!()
+        .arg("--file-system")
+        .arg("nonexistent1")
+        .arg("nonexistent2")
+        .fails_with_code(1)
+        .stderr_contains("nonexistent1")
+        .stderr_contains("nonexistent2");
+}
