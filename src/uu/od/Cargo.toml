@@ -19,6 +19,7 @@ clap = { workspace = true }
 fluent = { workspace = true }
 half = { workspace = true }
 libc.workspace = true
+thiserror = { workspace = true }
 uucore = { workspace = true, features = [
   "fs",
   "parser-size",

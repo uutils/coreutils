@@ -661,6 +661,7 @@ where
                         memory_decoder.clone_buffer(&mut previous_bytes);
                     }
 
+                    input_offset.check_label(writer)?;
                     write_bytes(
                         writer,
                         &input_offset.format_byte_offset(),
