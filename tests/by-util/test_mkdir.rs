@@ -1380,3 +1380,25 @@ fn test_mkdir_concurrent_non_recursive() {
         );
     }
 }
+
+#[test]
+fn test_context_without_value_does_not_consume_operand() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    scene
+        .ucmd()
+        .args(&["--context", "newdir"])
+        .succeeds()
+        .no_stdout()
+        .no_stderr();
+    assert!(at.dir_exists("newdir"));
+
+    scene
+        .ucmd()
+        .args(&["--context=ctx", "ctxdir"])
+        .succeeds()
+        .no_stdout()
+        .no_stderr();
+    assert!(at.dir_exists("ctxdir"));
+}
