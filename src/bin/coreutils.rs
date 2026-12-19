@@ -19,11 +19,11 @@ include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
 
 /// strip executable's suffix e.g. `.exe`, `.EXE`, `.wasm` only on required platforms.
 /// Using the executable without suffix on those platforms are not supported.
-fn util_name_from_path(path: &Path) -> Option<&std::ffi::OsStr> {
+fn util_name_from_path(path: &Path) -> &std::ffi::OsStr {
     if std::env::consts::EXE_SUFFIX.is_empty() {
-        path.file_name()
+        path.file_name().unwrap_or_default()
     } else {
-        path.file_stem()
+        path.file_stem().unwrap_or_default()
     }
 }
 
@@ -44,7 +44,7 @@ fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
     // Depending on /proc/self/exe is fine since this is an extension.
     // GNUmakefile installs hardlinks by default.
     let target = std::env::current_exe().ok()?;
-    let name = util_name_from_path(&target)?;
+    let name = util_name_from_path(&target);
     matched_utility(name.as_encoded_bytes(), utils)
 }
 
@@ -79,11 +79,8 @@ fn main() -> ExitCode {
     let utils = util_map();
     let mut args = uucore::args_os().peekable();
 
-    let binary = validation::binary_path(args.next().unwrap());
-    let Some(binary) = util_name_from_path(&binary) else {
-        usage(&utils, b"<unknown binary name>");
-        return ExitCode::SUCCESS;
-    };
+    let binary = validation::binary_path(args.next().unwrap_or_default());
+    let binary = util_name_from_path(&binary);
     let binary_as_util = binary.as_encoded_bytes();
 
     // binary name ends with util name?
