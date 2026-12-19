@@ -21,7 +21,7 @@ use std::io::{Error, ErrorKind, Read, stdout};
 use uucore::display::Quotable;
 use uucore::error::{UError, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::translate;
-use uucore::{format_usage, os_str_as_bytes, show};
+use uucore::{format_usage, os_str_as_bytes};
 
 mod options {
     pub const ASCII: &str = "ascii";
@@ -83,18 +83,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             let op = sets[2].quote();
             let msg = translate!("tr-error-extra-operand-simple", "operand" => op);
             return Err(UUsageError::new(1, msg));
-        }
-    }
-
-    if let Some(first) = sets.first() {
-        let slice = os_str_as_bytes(first)?;
-        let trailing_backslashes = slice.iter().rev().take_while(|&&c| c == b'\\').count();
-        if trailing_backslashes % 2 == 1 {
-            // The trailing backslash has a non-backslash character before it.
-            show!(USimpleError::new(
-                0,
-                translate!("tr-warning-unescaped-backslash")
-            ));
         }
     }
 
