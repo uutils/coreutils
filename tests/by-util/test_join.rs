@@ -659,6 +659,57 @@ fn repeated_empty_filler() {
 }
 
 #[test]
+fn repeated_options() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.write("a", "1 a\n2 b\n");
+    at.write("b", "1 c\n2 d\n");
+
+    // Flags may be repeated, as with GNU join.
+    for flag in [
+        "-i",
+        "--ignore-case",
+        "-n",
+        "--numeric-sort",
+        "--header",
+        "--check-order",
+        "--nocheck-order",
+        "-z",
+        "--zero-terminated",
+    ] {
+        ts.ucmd()
+            .args(&[flag, flag, "a", "b"])
+            .succeeds()
+            .stdout_contains("1 a");
+    }
+
+    // Value options may repeat with the same value.
+    ts.ucmd()
+        .args(&["-t", " ", "-t", " ", "a", "b"])
+        .succeeds()
+        .stdout_only("1 a c\n2 b d\n");
+    for option in ["-j", "-1", "-2"] {
+        ts.ucmd()
+            .args(&[option, "1", option, "1", "a", "b"])
+            .succeeds()
+            .stdout_only("1 a c\n2 b d\n");
+    }
+
+    // Different values conflict.
+    ts.ucmd()
+        .args(&["-t", " ", "-t", ",", "a", "b"])
+        .fails_with_code(1)
+        .stderr_only("join: incompatible tabs\n");
+    for option in ["-j", "-1", "-2"] {
+        ts.ucmd()
+            .args(&[option, "1", option, "2", "a", "b"])
+            .fails_with_code(1)
+            .stderr_only("join: incompatible join fields 1, 2\n");
+    }
+}
+
+#[test]
 fn nocheck_order() {
     new_ucmd!()
         .arg("fields_1.txt")
