@@ -10,7 +10,8 @@
 use crate::numberparse::ParseNumberError;
 use uucore::display::Quotable;
 use uucore::error::UError;
-use uucore::translate;
+use uucore::format::FormatError;
+use uucore::{translate, translate_text};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SeqError {
@@ -38,6 +39,58 @@ pub enum SeqError {
         translate!("seq-error-format-and-equal-width")
     )]
     FormatAndEqualWidth,
+
+    /// The `-f` format cannot be used. `error` is kept for the diagnostic.
+    #[error("{message}")]
+    InvalidFormat { message: String, error: FormatError },
+}
+
+impl SeqError {
+    pub(crate) fn invalid_format(format: &str, error: FormatError) -> Self {
+        let message = match error {
+            FormatError::WrongSpecType | FormatError::SpecError(..) => directive_message(format),
+            _ => None,
+        }
+        .unwrap_or_else(|| error.to_string());
+        Self::InvalidFormat { message, error }
+    }
+}
+
+/// Explain why the first directive in `format` cannot print a number.
+///
+/// seq only takes `%[flags][width][.precision][L]` followed by one of
+/// `aAeEfFgG`. Name the first character that breaks that shape, or say the
+/// format ends in `%` if nothing follows. Returns `None` if the directive is
+/// well formed, so the caller keeps the parser's message.
+fn directive_message(format: &str) -> Option<String> {
+    fn digits(s: &str) -> &str {
+        s.trim_start_matches(|c: char| c.is_ascii_digit())
+    }
+
+    let mut rest = format;
+    let directive = loop {
+        let (_, after) = rest.split_once('%')?;
+        match after.strip_prefix('%') {
+            Some(after) => rest = after,
+            None => break after,
+        }
+    };
+    let rest = digits(directive.trim_start_matches(['-', '+', ' ', '#', '0', '\'']));
+    let rest = rest.strip_prefix('.').map_or(rest, digits);
+    let rest = rest.strip_prefix('L').unwrap_or(rest);
+
+    match rest.chars().next() {
+        None => Some(translate_text!(
+            "seq-error-format-ends-in-percent",
+            "format" => format.quote()
+        )),
+        Some('a' | 'A' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G') => None,
+        Some(c) => Some(translate_text!(
+            "seq-error-format-unknown-directive",
+            "format" => format.quote(),
+            "directive" => c
+        )),
+    }
 }
 
 fn parse_error_type(e: &ParseNumberError) -> String {
@@ -54,6 +107,6 @@ impl UError for SeqError {
     }
 
     fn usage(&self) -> bool {
-        true
+        !matches!(self, Self::InvalidFormat { .. })
     }
 }
