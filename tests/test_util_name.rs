@@ -103,6 +103,22 @@ fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
     );
 }
 
+#[test]
+#[cfg(feature = "env")]
+#[cfg(target_os = "openbsd")] // other platforms might avoid argv0 in the future
+fn binary_name_argv0_slash() {
+    let ts = TestScenario::new("slash");
+    ts.ucmd()
+        .arg("env")
+        .arg("-a")
+        .arg("/")
+        .arg(&ts.bin_path)
+        .arg("env")
+        .fails()
+        .no_stdout()
+        .stderr_contains("coreutils: unknown program ");
+}
+
 #[rstest::rstest]
 fn test_coreutils_help_ignore_args(#[values("--h", "--he", "--hel", "--help", "-h")] flag: &str) {
     let scenario = TestScenario::new("help_ignoring_args");
