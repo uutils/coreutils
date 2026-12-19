@@ -992,7 +992,7 @@ fn test_merge_prefix_lines(
     cmd.args(&files).succeeds().stdout_only(expected);
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(wasi_runner)))]
 #[test]
 fn test_output_delimiter_non_utf8() {
     use std::ffi::OsStr;
