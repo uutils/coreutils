@@ -1939,7 +1939,7 @@ fn test_width_invalid_numbers() {
     }
 }
 
-#[cfg(target_pointer_width = "64")]
+#[cfg(all(target_pointer_width = "64", not(wasi_runner)))]
 #[test]
 fn test_width_too_large_for_the_line_buffer() {
     for width in ["9223372036854775807", "18446744073709551615"] {
