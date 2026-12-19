@@ -353,7 +353,7 @@ fn read_lines(
 }
 
 /// Go through every lines in the input files and record each match occurrence as a `WordRef`.
-fn create_word_set<'a>(
+fn create_word_refs<'a>(
     config: &Config,
     filter: &WordFilter,
     file_map: &'a FileMap,
@@ -365,7 +365,7 @@ fn create_word_set<'a>(
         return Vec::new();
     };
 
-    let mut word_set = Vec::new();
+    let mut word_refs = Vec::new();
     for (file_index, (_, lines)) in file_map.iter().enumerate() {
         let mut count: usize = 0;
         for line in &lines.lines {
@@ -411,7 +411,7 @@ fn create_word_set<'a>(
                 // Count from the previous match to avoid rescanning the line prefix.
                 char_start += line[last_counted_byte..beg].chars().count();
                 last_counted_byte = beg;
-                word_set.push(WordRef {
+                word_refs.push(WordRef {
                     word,
                     file_index,
                     local_line_nr: count,
@@ -423,8 +423,8 @@ fn create_word_set<'a>(
             count += 1;
         }
     }
-    word_set.sort_unstable();
-    word_set
+    word_refs.sort_unstable();
+    word_refs
 }
 
 fn get_reference(
@@ -1012,8 +1012,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let word_filter = WordFilter::new(&matches, &config)?;
     let file_map = read_input(&input_files, &config)?;
-    let word_set = create_word_set(&config, &word_filter, &file_map);
-    write_traditional_output(&mut config, &file_map, &word_set, &output_file)
+    let word_refs = create_word_refs(&config, &word_filter, &file_map);
+    write_traditional_output(&mut config, &file_map, &word_refs, &output_file)
 }
 
 pub fn uu_app() -> Command {
