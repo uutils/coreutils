@@ -1297,9 +1297,20 @@ fn get_field_number(keys: Option<usize>, key: Option<usize>) -> UResult<usize> {
 /// Parse the specified field string as a natural number and return
 /// the zero-based field number.
 fn parse_field_number(value: &str) -> UResult<usize> {
-    match value.parse::<usize>() {
+    // Like strtoul, skip leading blanks.
+    let digits = value.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+    match digits.parse::<usize>() {
         Ok(result) if result > 0 => Ok(result - 1),
-        Err(e) if e.kind() == &IntErrorKind::PosOverflow => Ok(usize::MAX),
+        // Rust reports an overflow before it sees any trailing garbage.
+        Err(e)
+            if e.kind() == &IntErrorKind::PosOverflow
+                && digits
+                    .trim_start_matches('+')
+                    .bytes()
+                    .all(|b| b.is_ascii_digit()) =>
+        {
+            Ok(usize::MAX)
+        }
         _ => Err(USimpleError::new(
             1,
             translate!("join-error-invalid-field-number", "value" => value.quote()),

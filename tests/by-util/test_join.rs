@@ -1054,6 +1054,36 @@ fn test_hyphen_leading_field_number_is_reported_as_invalid() {
 }
 
 #[test]
+fn test_field_numbers_take_leading_blanks() {
+    // GNU skips blanks before a field number, as strtoul does.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("f1", "x a b\n");
+    ts.fixtures.write("f2", "y a z\n");
+    for (args, expected) in [
+        (&["-1", " 2", "-2", "\t+2"][..], "a x b y z\n"),
+        (&["-j", "\x0B2"][..], "a x b y z\n"),
+        (&["-j", "2", "-o", "1.\x0B3,2.\x0C1"][..], "b y\n"),
+    ] {
+        ts.ucmd()
+            .args(args)
+            .args(&["f1", "f2"])
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_overflowing_field_number_with_garbage_is_invalid() {
+    let field = "99999999999999999999x";
+    for (opt, value) in [("-1", field), ("-j", field), ("-o", &format!("1.{field}"))] {
+        new_ucmd!()
+            .args(&[opt, value, "empty.txt", "empty.txt"])
+            .fails_with_code(1)
+            .stderr_is(format!("join: invalid field number: '{field}'\n"));
+    }
+}
+
+#[test]
 fn test_invalid_file_number() {
     for (option, value) in [("-a", "3"), ("-a", "x"), ("-v", "0")] {
         new_ucmd!()
