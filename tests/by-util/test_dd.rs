@@ -3010,3 +3010,35 @@ fn test_ascii_ebcdic_without_cbs_still_convert() {
             .stdout_only_bytes(expected);
     }
 }
+
+// An interrupt stops the copy where it is and still reports the statistics,
+// then the process dies from the signal. The input stays open and quiet, so
+// dd is blocked in read() when the signal arrives.
+#[test]
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn test_sigint_reports_statistics() {
+    use nix::sys::signal::Signal;
+    use std::time::{Duration, Instant};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    let mut child = ucmd.arg("of=out").set_stdin(Stdio::piped()).run_no_wait();
+    child.write_in("x".repeat(512));
+
+    // Once a full block reached the output, dd is past its setup and waits for more input.
+    let start = Instant::now();
+    while !at.file_exists("out") || at.read("out").len() != 512 {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "dd did not copy the first block"
+        );
+        child.delay(10);
+    }
+
+    child.kill_with_custom_signal(Signal::SIGINT);
+    child
+        .make_assertion()
+        .is_not_alive()
+        .with_current_output()
+        .signal_is(Signal::SIGINT as i32)
+        .stderr_contains("1+0 records in\n1+0 records out\n512 bytes");
+}

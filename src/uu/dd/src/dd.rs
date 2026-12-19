@@ -22,6 +22,8 @@ use progress::ProgUpdateType;
 use progress::{ProgUpdate, ReadStat, StatusLevel, WriteStat, gen_prog_updater};
 #[cfg(target_os = "linux")]
 use progress::{check_and_reset_sigusr1, install_sigusr1_handler};
+#[cfg(unix)]
+use progress::{install_sigint_handler, reraise_sigint, sigint_received};
 use uucore::io::OwnedFileDescriptorOrHandle;
 use uucore::translate;
 
@@ -485,7 +487,13 @@ impl Read for Input<'_> {
                     }
                 }
                 Ok(len) => return Ok(len),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    // An interrupt ends the input, so the copy can report its statistics.
+                    #[cfg(unix)]
+                    if sigint_received() {
+                        return Ok(base_idx);
+                    }
+                }
                 Err(_) if self.settings.iconv.noerror => return Ok(base_idx),
                 Err(e) => return Err(e),
             }
@@ -1215,6 +1223,11 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
         );
     }
 
+    // An interrupt stops the copy after the current block and reports the
+    // statistics, as it does for GNU dd.
+    #[cfg(unix)]
+    let _ = install_sigint_handler();
+
     // Index in the input file where we are reading bytes and in
     // the output file where we are writing bytes.
     //
@@ -1319,6 +1332,10 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
         // error.
         rstat += rstat_update;
         wstat += wstat_update;
+        #[cfg(unix)]
+        if sigint_received() {
+            break;
+        }
         #[cfg(target_os = "linux")]
         if check_and_reset_sigusr1() {
             alarm.manual_trigger();
@@ -1353,7 +1370,12 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
         return Err(e);
     }
 
-    finalize(o, rstat, wstat, start, &prog_tx, output_thread)
+    let result = finalize(o, rstat, wstat, start, &prog_tx, output_thread);
+    #[cfg(unix)]
+    if result.is_ok() && sigint_received() {
+        reraise_sigint();
+    }
+    result
 }
 
 /// Write `data` through `converter`, which may count truncated records in `rstat`.
