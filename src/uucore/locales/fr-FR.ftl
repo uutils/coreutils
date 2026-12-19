@@ -25,6 +25,10 @@ common-help-suggestion = Pour plus d'informations, essayez '--help'.
 help-flag-help = Afficher les informations d'aide
 help-flag-version = Afficher les informations de version
 
+# Titres de section d'aide clap (clap fixe « Arguments » / « Options » en anglais)
+common-arguments = Arguments
+common-options = Options
+
 help-set-quoting-style = Définir le style de citation
 
 # Contextes d'erreur communs

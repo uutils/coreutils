@@ -26,6 +26,10 @@ common-help-suggestion = For more information, try '--help'.
 help-flag-help = Print help information
 help-flag-version = Print version information
 
+# Clap help section headings (clap hardcodes English "Arguments"/"Options")
+common-arguments = Arguments
+common-options = Options
+
 help-set-quoting-style = Set quoting style
 
 # Common error contexts
