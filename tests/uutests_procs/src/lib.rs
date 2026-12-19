@@ -91,6 +91,7 @@ fn wasi_reason(key: &str) -> Option<&'static str> {
         "NonUtf8ArgsUnsupported" => {
             "WASI: argv, env values, and paths must be valid UTF-8; wasmtime cannot pass non-UTF-8 data through the sandboxed binary or the spawned test harness"
         }
+        "OneFileSystemUnsupported" => "WASI: cp does not support --one-file-system",
         "PermissionErrorsSurfaceAsEnoent" => {
             "WASI: filesystem permission errors surface as ENOENT rather than EACCES"
         }
