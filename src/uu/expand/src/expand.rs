@@ -400,6 +400,35 @@ fn classify_char(buf: &[u8], byte: usize, utf8: bool) -> (CharType, usize, usize
     (Other, 1, 1) // implicit assumption: non-UTF-8 char is 1 col wide
 }
 
+/// Length of a trailing incomplete UTF-8 sequence in buf, or 0 if the
+/// buffer does not end part-way through a character.
+///
+/// A lead byte at the very end of a read must not be counted yet: its
+/// remaining bytes may arrive in the next read, and counting the partial
+/// sequence (and then its continuation bytes) as separate one-column
+/// characters would push the column count too far. Callers hold these
+/// bytes back and prepend them to the next chunk. A trailing sequence
+/// that is already invalid (for example a lead byte followed by a
+/// non-continuation byte) is complete for this purpose and returns 0, so
+/// it is handled by the usual one-byte resync.
+fn incomplete_utf8_suffix_len(buf: &[u8]) -> usize {
+    let len = buf.len();
+    // A lead byte expecting up to three more bytes can start at most
+    // three bytes before the end of the buffer.
+    for start in (len.saturating_sub(3)..len).rev() {
+        let expected = match buf[start] {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => continue,
+        };
+        if start + expected > len && buf[start + 1..].iter().all(|&b| matches!(b, 0x80..=0xBF)) {
+            return len - start;
+        }
+    }
+    0
+}
+
 /// Whether `b` is an ASCII byte that takes one column and needs no special
 /// handling: not a tab, backspace, newline or NUL.
 #[inline]
@@ -525,6 +554,7 @@ fn expand_file(
     output: &mut BufWriter<std::io::Stdout>,
     options: &Options,
     line: &mut LineState,
+    pending: &mut Vec<u8>,
 ) -> UResult<()> {
     let mut input = open(file)?;
     let ts = options.tabstops.as_ref();
@@ -532,9 +562,37 @@ fn expand_file(
         match input.fill_buf() {
             Ok([]) => break,
             Ok(buf) => {
-                expand_buf(buf, output, ts, options, line)
-                    .map_err_context(|| translate!("expand-error-failed-to-write-output"))?;
                 let len = buf.len();
+                // A multi-byte character may be split across reads (a slow
+                // pipe or terminal, or a buffer boundary). Hold back a
+                // trailing incomplete sequence in pending instead of
+                // counting its bytes as separate columns, and prepend it
+                // to the next chunk so the character is counted once.
+                // The pending bytes are flushed at the end of the whole
+                // input in expand(), so a genuinely truncated sequence
+                // at EOF is still written out as before.
+                if pending.is_empty() {
+                    let hold = if options.utf8 {
+                        incomplete_utf8_suffix_len(buf)
+                    } else {
+                        0
+                    };
+                    pending.extend_from_slice(&buf[len - hold..]);
+                    expand_buf(&buf[..len - hold], output, ts, options, line)
+                        .map_err_context(|| translate!("expand-error-failed-to-write-output"))?;
+                } else {
+                    let mut combined = std::mem::take(pending);
+                    combined.extend_from_slice(buf);
+                    let hold = if options.utf8 {
+                        incomplete_utf8_suffix_len(&combined)
+                    } else {
+                        0
+                    };
+                    let safe_len = combined.len() - hold;
+                    *pending = combined[safe_len..].to_vec();
+                    expand_buf(&combined[..safe_len], output, ts, options, line)
+                        .map_err_context(|| translate!("expand-error-failed-to-write-output"))?;
+                }
                 input.consume(len);
             }
             Err(e) => return Err(e.map_err_context(|| file.maybe_quote().to_string())),
@@ -548,12 +606,28 @@ fn expand(options: &Options) -> UResult<()> {
     // The files are one stream: a line without a newline at the end of a file
     // goes on in the next one.
     let mut line = LineState { col: 0, init: true };
+    // Bytes of a multi-byte character split across reads, held back by
+    // expand_file until the rest of the character arrives.
+    let mut pending: Vec<u8> = Vec::new();
 
     for file in &options.files {
-        if let Err(e) = expand_file(file, &mut output, options, &mut line) {
+        if let Err(e) = expand_file(file, &mut output, options, &mut line, &mut pending) {
             show!(e);
             set_exit_code(1);
         }
+    }
+    // Flush a sequence that is still incomplete at the end of the input:
+    // it is truncated, so expand_buf counts and writes it byte by byte as
+    // before.
+    if !pending.is_empty() {
+        expand_buf(
+            &pending,
+            &mut output,
+            options.tabstops.as_ref(),
+            options,
+            &mut line,
+        )
+        .map_err_context(|| translate!("expand-error-failed-to-write-output"))?;
     }
     // Flush once at the end
     output
@@ -603,5 +677,28 @@ mod tests {
         assert!(is_digit_or_comma('1'));
         assert!(is_digit_or_comma(','));
         assert!(!is_digit_or_comma('a'));
+    }
+
+    #[test]
+    fn test_incomplete_utf8_suffix_len() {
+        use super::incomplete_utf8_suffix_len;
+
+        assert_eq!(incomplete_utf8_suffix_len(b""), 0);
+        assert_eq!(incomplete_utf8_suffix_len(b"a"), 0);
+        assert_eq!(incomplete_utf8_suffix_len("\u{e9}".as_bytes()), 0);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xC3]), 1);
+        assert_eq!(incomplete_utf8_suffix_len(&[b'a', 0xC3]), 1);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xE3, 0x81]), 2);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xF0, 0x9F, 0x98]), 3);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xF0, 0x9F, 0x98, 0x80]), 0);
+        // A complete character before the split one does not extend the hold-back.
+        let mut buf = "a\u{e9}".as_bytes().to_vec();
+        buf.push(0xC3);
+        assert_eq!(incomplete_utf8_suffix_len(&buf), 1);
+        // Already-invalid and stray sequences are not incomplete: they are
+        // handled by the usual resync instead of being held back.
+        assert_eq!(incomplete_utf8_suffix_len(&[0xC3, b'(']), 0);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xA9]), 0);
+        assert_eq!(incomplete_utf8_suffix_len(&[0xFF, 0xC3]), 1);
     }
 }
