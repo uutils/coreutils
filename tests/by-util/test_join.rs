@@ -813,11 +813,22 @@ fn non_unicode() {
 #[test]
 fn multibyte_sep() {
     new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
         .arg("-t§")
         .arg("multibyte_sep_1.txt")
         .arg("multibyte_sep_2.txt")
         .succeeds()
         .stdout_only_fixture("multibyte_sep.expected");
+}
+
+#[test]
+fn multibyte_sep_in_c_locale() {
+    new_ucmd!()
+        .arg("-t§")
+        .arg("multibyte_sep_1.txt")
+        .arg("multibyte_sep_2.txt")
+        .fails_with_code(1)
+        .stderr_is("join: multi-character tab '§'\n");
 }
 
 #[test]
@@ -897,6 +908,7 @@ fn join_emoji_delim_inner_key() {
     at.write("file2", "u🗿b\n");
 
     ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
         .args(&["-t🗿", "-1", "2", "-2", "2", "file1", "file2"])
         .succeeds()
         .stdout_only("b🗿a🗿u\n");
