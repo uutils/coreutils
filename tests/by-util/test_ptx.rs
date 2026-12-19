@@ -471,7 +471,7 @@ fn test_width_and_gap_accept_c_integers(
 #[case::no_hex_digits("-w", "0x", "width")]
 #[case::trailing_blank("-w", "5 ", "width")]
 #[case::too_large("-w", "18446744073709551616", "width")]
-// Above isize::MAX: these used to make ptx panic or abort.
+// Above isize::MAX, which GNU rejects too.
 #[case::above_isize_max("-w", "9223372036854775808", "width")]
 #[case::usize_max("-w", "18446744073709551615", "width")]
 #[case::hex_above_isize_max("-w", "0x8000000000000000", "width")]

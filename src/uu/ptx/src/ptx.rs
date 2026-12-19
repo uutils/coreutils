@@ -226,9 +226,6 @@ fn parse_positive_size(s: &str) -> Result<usize, ParseIntError> {
         _ => (s, 10),
     };
     let size = usize::from_str_radix(digits, radix)?;
-    // Like GNU, reject sizes above `isize::MAX`, which made ptx panic or abort
-    // while laying out the output. The digits already parsed as a `usize`, so
-    // parsing them as an `isize` can only fail with the same "too large" error.
     isize::from_str_radix(digits, radix)?;
     match NonZeroUsize::new(size) {
         Some(n) => Ok(n.get()),
