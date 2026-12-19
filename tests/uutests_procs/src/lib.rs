@@ -73,6 +73,9 @@ fn wasi_reason(key: &str) -> Option<&'static str> {
         "NoLocaleData" => {
             "WASI: no locale data; every locale (even one requested via LC_ALL or other locale env vars) behaves as C"
         }
+        "NoPathMaxFallback" => {
+            "WASI: no directory descriptors to create a path longer than PATH_MAX one level at a time"
+        }
         "NoPermissionBits" => {
             "WASI: no permission bits/chmod syscall and no mkdir mode parameter, so file and directory modes cannot be restricted or observed, and explicit mode/ownership preservation always fails"
         }

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore bindgen testtest casetest CASETEST
+// spell-checker:ignore bindgen testtest casetest CASETEST ENAMETOOLONG RDONLY CLOEXEC fgetxattr
 
 #![allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
 
@@ -697,6 +697,101 @@ fn test_mkdir_deep_nesting() {
     scene.ucmd().arg("-p").arg(&path).succeeds();
 
     assert!(at.dir_exists(&path));
+}
+
+/// Component of the nested paths below. At about 100 bytes, it stays far below
+/// `NAME_MAX`, while 50 levels of it are longer than `PATH_MAX` (4096 on Linux).
+#[cfg(unix)]
+const NESTED_NAME: &str = "a_directory_name_of_about_one_hundred_bytes_so_that_fifty_levels_of_it_exceed_path_max_on_any_system";
+#[cfg(unix)]
+const NESTED_DEPTH: usize = 50;
+
+#[cfg(unix)]
+fn nested_path() -> String {
+    [NESTED_NAME; NESTED_DEPTH].join("/")
+}
+
+/// Open the deepest directory of [`nested_path`] below `dir`, one level at a
+/// time, as its full path is too long to open at once.
+#[cfg(unix)]
+fn open_nested(dir: &std::path::Path) -> rustix::io::Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{CWD, Mode, OFlags, openat};
+
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut fd = openat(CWD, dir, flags, Mode::empty())?;
+    for _ in 0..NESTED_DEPTH {
+        fd = openat(&fd, NESTED_NAME, flags, Mode::empty())?;
+    }
+    Ok(fd)
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoPathMaxFallback)]
+#[test]
+fn test_mkdir_parents_beyond_path_max() {
+    // `mkdir(2)` rejects a path longer than PATH_MAX. `-p` still has to create
+    // each short component, as GNU does.
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let path = nested_path();
+    assert!(path.len() > 4096);
+
+    // Some levels exist already, then all of them do.
+    scene
+        .ucmd()
+        .arg("-p")
+        .arg([NESTED_NAME; 3].join("/"))
+        .succeeds();
+    scene.ucmd().arg("-p").arg(&path).succeeds().no_output();
+    scene.ucmd().arg("-p").arg(&path).succeeds().no_output();
+
+    open_nested(&at.subdir).expect("every level was created");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+fn test_mkdir_parents_name_too_long() {
+    // A single component longer than NAME_MAX still fails.
+    let long_name = "b".repeat(256);
+    let too_long = std::io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    new_ucmd!()
+        .args(&["-p", &long_name])
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "mkdir: cannot create directory '{long_name}': {}\n",
+            uucore::error::strip_errno(&too_long)
+        ));
+}
+
+/// With `--context`, the levels past `PATH_MAX` are labelled as well.
+#[test]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_parents_beyond_path_max() {
+    use uucore::selinux::is_selinux_enabled;
+
+    if !is_selinux_enabled() {
+        println!("test skipped: Kernel has no support for SElinux context");
+        return;
+    }
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    scene
+        .ucmd()
+        .args(&["-p", "--context=unconfined_u:object_r:user_tmp_t:s0"])
+        .arg(nested_path())
+        .succeeds();
+
+    let deepest = open_nested(&at.subdir).expect("every level was created");
+    let mut value = [0u8; 256];
+    let len = rustix::fs::fgetxattr(&deepest, "security.selinux", &mut value[..])
+        .expect("the deepest directory has a context");
+    let context = String::from_utf8_lossy(&value[..len]);
+    assert!(
+        context.contains("user_tmp_t"),
+        "unexpected context on the deepest directory: {context}"
+    );
 }
 
 #[test]
