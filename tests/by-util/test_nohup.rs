@@ -411,3 +411,98 @@ fn test_nohup_help_and_version() {
         .succeeds()
         .stdout_matches(&Regex::new(r"^nohup \(uutils coreutils\) (\d+\.\d+\.\d+)\n$").unwrap());
 }
+
+/// A command that exists but is not executable must exit 126 (EXIT_CANNOT_INVOKE),
+/// not 127: the file is found, it just cannot be invoked.
+#[test]
+#[cfg(unix)]
+fn test_nohup_non_executable_command_exits_126() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.write("not-executable", "#!/bin/sh\nexit 0\n");
+
+    let result = ts.ucmd().arg("./not-executable").run();
+    assert_eq!(
+        result.code(),
+        126,
+        "a file that exists but cannot be executed must exit 126, stderr: {}",
+        String::from_utf8_lossy(result.stderr())
+    );
+    result.stderr_contains("failed to run command");
+}
+
+/// When neither `nohup.out` in the working directory nor `$HOME/nohup.out`
+/// can be opened, nohup must fail with the failure code and name both paths.
+#[test]
+#[cfg(unix)]
+fn test_nohup_both_output_files_unwritable() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        println!("Skipping test when running as root (file permissions bypassed)");
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.mkdir("readonly");
+    let readonly = at.plus("readonly");
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let result = ts
+        .ucmd()
+        .env("HOME", at.plus("missing-home"))
+        .current_dir(&readonly)
+        .terminal_simulation(true)
+        .args(&["echo", "x"])
+        .run();
+
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(
+        result.code(),
+        125,
+        "stderr: {}",
+        String::from_utf8_lossy(result.stderr())
+    );
+    let stderr = String::from_utf8_lossy(result.stderr());
+    assert!(
+        stderr.contains("nohup.out") && stderr.contains("missing-home"),
+        "error must name both candidate paths, got: {stderr}"
+    );
+}
+
+/// With `POSIXLY_CORRECT` set, the same failure exits 127.
+#[test]
+#[cfg(unix)]
+fn test_nohup_both_output_files_unwritable_posixly_correct() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        println!("Skipping test when running as root (file permissions bypassed)");
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.mkdir("readonly");
+    let readonly = at.plus("readonly");
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let result = ts
+        .ucmd()
+        .env("HOME", at.plus("missing-home"))
+        .env("POSIXLY_CORRECT", "1")
+        .current_dir(&readonly)
+        .terminal_simulation(true)
+        .args(&["echo", "x"])
+        .run();
+
+    fs::set_permissions(&readonly, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(result.code(), 127);
+}
