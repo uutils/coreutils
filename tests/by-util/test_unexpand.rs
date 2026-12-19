@@ -413,6 +413,53 @@ fn test_extended_tabstop_syntax() {
 }
 
 #[test]
+fn test_zero_increment_sets_no_tab_size() {
+    // As in GNU, `+0`, `/0` or a bare `+` or `/` set no size: a later number
+    // still gives one, and if none does the list is used without them.
+    for (list, expected) in [
+        ("+0", "a\tb\tc\n"),
+        ("/0", "a\tb\tc\n"),
+        ("+", "a\tb\tc\n"),
+        ("+0,/0", "a\tb\tc\n"),
+        ("/0,4", "a\t\tb\t\tc\n"),
+        ("+0,/4", "a\t\tb\t\tc\n"),
+        ("/,4", "a\t\tb\t\tc\n"),
+        ("/0,03", "a\t\t  b\t\t c\n"),
+        ("4,+0,6", "a\t    b\t\tc\n"),
+        ("4,/6,+0", "a\t\t  b\t    c\n"),
+    ] {
+        new_ucmd!()
+            .args(&["-t", list])
+            .pipe_in("a       b       c\n")
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_specifier_only_allowed_with_last_value() {
+    for list in ["+4,6", "/0,2,5", "+4,+0", "4,+6,0"] {
+        let specifier = if list.contains('/') { '/' } else { '+' };
+        new_ucmd!()
+            .args(&["-t", list])
+            .fails_with_code(1)
+            .stderr_only(format!(
+                "unexpand: '{specifier}' specifier only allowed with the last value\n"
+            ));
+    }
+}
+
+#[test]
+fn test_specifiers_mutually_exclusive() {
+    for list in ["+4,/2", "/4,+2", "4,+6,/2"] {
+        new_ucmd!()
+            .args(&["-t", list])
+            .fails_with_code(1)
+            .stderr_only("unexpand: '/' specifier is mutually exclusive with '+'\n");
+    }
+}
+
+#[test]
 fn test_buffered_read_edgecase_behaviour() {
     // reads are done in 4096 chunks. Tests edgecase spaces around chunk bounds
     let test_cases = [

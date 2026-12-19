@@ -23,6 +23,10 @@ const DEFAULT_TABSTOP: usize = 8;
 enum ParseError {
     #[error("{}", translate!("unexpand-error-invalid-character", "char" => _0.quote()))]
     InvalidCharacter(String),
+    #[error("{}", translate!("unexpand-error-specifier-only-allowed-with-last", "specifier" => _0.quote()))]
+    SpecifierOnlyAllowedWithLastValue(String),
+    #[error("{}", translate!("unexpand-error-specifiers-mutually-exclusive"))]
+    SpecifiersMutuallyExclusive,
     #[error("{}", translate!("unexpand-error-tab-size-cannot-be-zero"))]
     TabSizeCannotBeZero,
     #[error("{}", translate!("unexpand-error-tab-size-too-large"))]
@@ -53,59 +57,62 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
     let mut nums = Vec::new();
     let mut increment_size: Option<usize> = None;
     let mut extend_size: Option<usize> = None;
+    // The last `+` (increment) or `/` (repeat) seen. As in GNU, it applies to
+    // the numbers after it until one of them is nonzero: `+0`, `/0` or a bare
+    // `+`/`/` set no size yet, so `+0,4` is `+4`.
+    let mut specifier: Option<char> = None;
+    // Whether `+` or `/` took a nonzero size. Only the last value may have one.
+    let mut plus_used = false;
+    let mut slash_used = false;
 
     for word in words {
-        if word.is_empty() {
+        let digits = match word.strip_prefix(['+', '/']) {
+            Some(digits) => {
+                specifier = word.chars().next();
+                digits
+            }
+            None => word,
+        };
+        if digits.is_empty() {
             continue;
         }
 
-        // Handle extended syntax: +N (increment) and /N (repeat)
-        if let Some(word) = word.strip_prefix('+') {
-            // +N means N positions after the last tab stop (only allowed at end)
-            if increment_size.is_some() || extend_size.is_some() {
-                return Err(ParseError::InvalidCharacter("+".to_string()));
-            }
-            let value = parse_tab_num(word, true)?;
-            if nums.is_empty() {
-                // Standalone +N: treat as tab stops at multiples of N
-                if value == 0 {
-                    return Err(ParseError::TabSizeCannotBeZero);
-                }
-                return Ok(TabConfig {
-                    tabstops: vec![value],
-                    increment_size: None,
-                    extend_size: None,
-                });
-            }
-            increment_size = Some(value);
-        } else if let Some(word) = word.strip_prefix('/') {
-            // /N means repeat every N positions after the last tab stop
-            if increment_size.is_some() || extend_size.is_some() {
-                return Err(ParseError::InvalidCharacter("/".to_string()));
-            }
-            let value = parse_tab_num(word, true)?;
-            if nums.is_empty() {
-                // Standalone /N: treat as tab stops at multiples of N
-                if value == 0 {
-                    return Err(ParseError::TabSizeCannotBeZero);
-                }
-                return Ok(TabConfig {
-                    tabstops: vec![value],
-                    increment_size: None,
-                    extend_size: None,
-                });
-            }
-            extend_size = Some(value);
+        let Some(spec) = specifier else {
+            nums.push(parse_tab_num(digits, false)?);
+            continue;
+        };
+        let value = parse_tab_num(digits, true)?;
+        let used = if spec == '+' {
+            &mut plus_used
         } else {
-            // Regular number
-            if increment_size.is_some() || extend_size.is_some() {
-                return Err(ParseError::InvalidCharacter(word.to_string()));
-            }
-            nums.push(parse_tab_num(word, false)?);
+            &mut slash_used
+        };
+        if *used {
+            return Err(ParseError::SpecifierOnlyAllowedWithLastValue(
+                spec.to_string(),
+            ));
+        }
+        if value == 0 {
+            continue;
+        }
+        *used = true;
+        if nums.is_empty() {
+            // Standalone +N or /N: tab stops at multiples of N
+            nums.push(value);
+        } else if spec == '+' {
+            // +N means N positions after the last tab stop
+            increment_size = Some(value);
+        } else {
+            // /N means repeat every N positions after the last tab stop
+            extend_size = Some(value);
         }
     }
 
-    if nums.is_empty() && increment_size.is_none() && extend_size.is_none() {
+    if plus_used && slash_used {
+        return Err(ParseError::SpecifiersMutuallyExclusive);
+    }
+
+    if nums.is_empty() {
         return Ok(TabConfig {
             tabstops: vec![DEFAULT_TABSTOP],
             increment_size: None,
@@ -114,8 +121,7 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
     }
 
     // Handle the increment if specified
-    // Only add an extra tab stop if increment is non-zero
-    if let Some(inc) = increment_size.filter(|&i| i > 0) {
+    if let Some(inc) = increment_size {
         let last = *nums.last().unwrap();
         // Reject a last stop + increment that overflows usize instead of panicking/wrapping (matches GNU).
         let next = last.checked_add(inc).ok_or(ParseError::TabSizeTooLarge)?;
@@ -828,15 +834,9 @@ mod tests {
         assert_eq!(config.increment_size, None);
         assert_eq!(config.extend_size, None);
 
-        // +0 and /0 are not allowed as standalone
-        assert!(matches!(
-            parse_tabstops("+0"),
-            Err(ParseError::TabSizeCannotBeZero)
-        ));
-        assert!(matches!(
-            parse_tabstops("/0"),
-            Err(ParseError::TabSizeCannotBeZero)
-        ));
+        // Standalone +0 and /0 set no size, so the default applies
+        assert_eq!(parse_tabstops("+0").unwrap().tabstops, vec![8]);
+        assert_eq!(parse_tabstops("/0").unwrap().tabstops, vec![8]);
 
         // Valid +N with previous tab stop
         let config = parse_tabstops("3,+6").unwrap();
@@ -851,12 +851,12 @@ mod tests {
         // +0 with previous tab stop should be allowed
         let config = parse_tabstops("3,+0").unwrap();
         assert_eq!(config.tabstops, vec![3]);
-        assert_eq!(config.increment_size, Some(0));
+        assert_eq!(config.increment_size, None);
 
         // /0 with previous tab stop should be allowed
         let config = parse_tabstops("3,/0").unwrap();
         assert_eq!(config.tabstops, vec![3]);
-        assert_eq!(config.extend_size, Some(0));
+        assert_eq!(config.extend_size, None);
     }
 
     #[test]
