@@ -915,10 +915,12 @@ mod tests {
         }
     }
 
+    /// Terminal rows used when the test doesn't set `lines`
+    const DEFAULT_ROWS: u16 = 10;
+
     struct TestPagerBuilder {
         content: String,
         options: Options,
-        rows: u16,
         next_file: Option<&'static str>,
     }
 
@@ -938,13 +940,11 @@ mod tests {
                     from_line: 0,
                     pattern: None,
                 },
-                rows: 10,
                 next_file: None,
             }
         }
     }
 
-    #[allow(dead_code)]
     impl TestPagerBuilder {
         fn new(content: &str) -> Self {
             Self {
@@ -953,17 +953,15 @@ mod tests {
             }
         }
 
-        fn build(mut self) -> Pager<'static> {
+        fn build(self) -> Pager<'static> {
             let mut tmpfile = tempfile().unwrap();
             tmpfile.write_all(self.content.as_bytes()).unwrap();
             tmpfile.rewind().unwrap();
             let out = OutputType::Test(Vec::new());
-            if let Some(rows) = self.options.lines {
-                self.rows = rows;
-            }
+            let rows = self.options.lines.unwrap_or(DEFAULT_ROWS);
             Pager::new(
                 Input::from_file(tmpfile).unwrap(),
-                self.rows,
+                rows,
                 None,
                 self.next_file,
                 &self.options,
@@ -973,16 +971,6 @@ mod tests {
 
         fn silent(mut self) -> Self {
             self.options.silent = true;
-            self
-        }
-
-        fn print_over(mut self) -> Self {
-            self.options.print_over = true;
-            self
-        }
-
-        fn clean_print(mut self) -> Self {
-            self.options.clean_print = true;
             self
         }
 
@@ -1007,11 +995,6 @@ mod tests {
             self
         }
 
-        fn rows(mut self, rows: u16) -> Self {
-            self.rows = rows;
-            self
-        }
-
         fn next_file(mut self, next_file: &'static str) -> Self {
             self.next_file = Some(next_file);
             self
@@ -1032,8 +1015,8 @@ mod tests {
         // create 10 lines "0\n".."9\n"
         let content = (0..10).map(|i| i.to_string() + "\n").collect::<String>();
 
-        // content_rows = rows - 1 = 10 - 1 = 9
-        let mut pager = TestPagerBuilder::new(&content).build();
+        // content_rows = 10 - 1 = 9
+        let mut pager = TestPagerBuilder::new(&content).lines(10).build();
         assert_eq!(pager.upper_mark, 0);
 
         pager.page_down();
@@ -1176,6 +1159,27 @@ mod tests {
         assert!(stdout.contains(&translate!("more-error-pattern-not-found")));
         assert_eq!(pager.pattern, None);
         assert_eq!(pager.upper_mark, 0);
+    }
+
+    #[test]
+    fn test_next_file_at_eof() {
+        let mut pager = TestPagerBuilder::new("a\nb\n")
+            .next_file("next.txt")
+            .build();
+        pager.draw(None).unwrap();
+        assert!(pager.eof_reached);
+        let stdout = String::from_utf8_lossy(&pager.stdout);
+        assert!(stdout.contains(" (Next file: next.txt)"), "{stdout:?}");
+
+        // Before EOF the status shows the progress instead
+        let content = (0..20).map(|i| i.to_string() + "\n").collect::<String>();
+        let mut pager = TestPagerBuilder::new(&content)
+            .next_file("next.txt")
+            .build();
+        pager.draw(None).unwrap();
+        assert!(!pager.eof_reached);
+        let stdout = String::from_utf8_lossy(&pager.stdout);
+        assert!(!stdout.contains("Next file"), "{stdout:?}");
     }
 
     #[test]
