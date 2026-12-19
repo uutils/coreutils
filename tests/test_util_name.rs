@@ -345,7 +345,8 @@ fn test_sorted_utils() {
     assert!(out.lines().filter(|s| !s.is_empty()).is_sorted());
 }
 
-#[cfg(all(target_os = "linux", feature = "echo"))]
+#[cfg(any(target_os = "android", target_os = "freebsd", target_os = "linux",))]
+#[cfg(feature = "echo")]
 #[rstest::rstest]
 #[case::relative_target_absolute_alias(false, false, false, true)]
 #[case::relative_target_path_lookup(false, true, false, true)]
