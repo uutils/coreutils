@@ -13,6 +13,7 @@ use memchr::memchr2;
 use std::ffi::OsString;
 use std::fs::{File, metadata};
 use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
+use std::mem::MaybeUninit;
 #[cfg(not(windows))]
 use std::os::fd::AsFd;
 #[cfg(unix)]
@@ -511,16 +512,18 @@ fn print_unbuffered<R: FdReadable>(
     handle: &mut InputHandle<R>,
     stdout: io::Stdout,
 ) -> CatResult<()> {
+    use uucore::io::ReadUninit as _;
+
     #[cfg(not(windows))]
     let mut stdout = uucore::io::RawWriter(stdout); // use raw syscall to remove buffering
     #[cfg(windows)]
     let mut stdout = stdout.lock();
-    let mut buf = [0; 1024 * 64];
+    let mut buf = [MaybeUninit::<u8>::uninit(); 1024 * 64];
     loop {
-        match handle.reader.read(&mut buf) {
-            Ok(0) => return Ok(()),
-            Ok(n) => {
-                stdout.write_all(&buf[..n]).map_err(CatError::Write)?;
+        match handle.reader.read_uninit(&mut buf) {
+            Ok([]) => return Ok(()),
+            Ok(filled) => {
+                stdout.write_all(filled).map_err(CatError::Write)?;
                 #[cfg(windows)]
                 // stdout is buffered on Windows.
                 stdout.flush().map_err(CatError::Write)?;
@@ -538,22 +541,23 @@ fn print_lines<R: FdReadable>(
     options: &OutputOptions,
     state: &mut OutputState,
 ) -> CatResult<()> {
-    let mut in_buf = [0; 1024 * 31];
+    use uucore::io::ReadUninit as _;
+
+    let mut in_buf = [MaybeUninit::<u8>::uninit(); 31 * 1024];
     let stdout = io::stdout();
     let stdout = stdout.lock();
     // Add a 32K buffer for stdout - this greatly improves performance.
     let mut writer = BufWriter::with_capacity(32 * 1024, stdout);
 
     loop {
-        let n = match handle.reader.read(&mut in_buf) {
-            Ok(0) => break,
-            Ok(n) => n,
+        let filled = match handle.reader.read_uninit(&mut in_buf) {
+            Ok([]) => break,
+            Ok(filled) => filled,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         };
-        let in_buf = &in_buf[..n];
         let mut pos = 0;
-        while let Some(in_buf_pos) = in_buf.get(pos) {
+        while let Some(in_buf_pos) = filled.get(pos) {
             // skip empty line_number enumerating them if needed
             if in_buf_pos == &b'\n' {
                 write_new_line(&mut writer, options, state, handle.is_interactive)
@@ -578,9 +582,9 @@ fn print_lines<R: FdReadable>(
 
             // print to end of line or end of buffer
             let offset =
-                write_end(&mut writer, &in_buf[pos..], options).map_err(CatError::Write)?;
+                write_end(&mut writer, &filled[pos..], options).map_err(CatError::Write)?;
 
-            let Some(in_buf_pos_off) = in_buf.get(offset + pos) else {
+            let Some(in_buf_pos_off) = filled.get(offset + pos) else {
                 // end of buffer
                 state.at_line_start = false;
                 break;
