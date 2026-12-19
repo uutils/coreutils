@@ -12,11 +12,11 @@ use std::iter::Cycle;
 use std::path::Path;
 use std::rc::Rc;
 use std::slice::Iter;
-use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
 use uucore::i18n::charmap::mb_char_len;
 use uucore::line_ending::LineEnding;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 
 mod options {
@@ -108,7 +108,7 @@ fn paste(
             )
         } else {
             let path = Path::new(&filename);
-            let file = File::open(path).map_err_context(|| path.maybe_quote().to_string())?;
+            let file = File::open(path).map_err_context(|| locale_aware_shell_escape(path))?;
             InputSource::File(BufReader::new(file), filename)
         };
 
@@ -390,7 +390,7 @@ impl InputSource {
         let us = match self {
             Self::File(bu, name) => bu
                 .read(buf)
-                .map_err_context(|| name.maybe_quote().to_string())?,
+                .map_err_context(|| locale_aware_shell_escape(name))?,
             Self::StandardInput(rc) => rc
                 .try_borrow()
                 .map_err(|bo| {
@@ -407,7 +407,7 @@ impl InputSource {
         let us = match self {
             Self::File(bu, name) => bu
                 .read_until(byte, buf)
-                .map_err_context(|| name.maybe_quote().to_string())?,
+                .map_err_context(|| locale_aware_shell_escape(name))?,
             Self::StandardInput(rc) => rc
                 .try_borrow()
                 .map_err(|bo| {
