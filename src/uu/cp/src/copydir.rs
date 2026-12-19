@@ -313,13 +313,15 @@ fn copy_direntry(
             }
             return Ok(false);
         }
-        if preserve_hard_links {
+        if source_is_symlink && !options.dereference {
+            crate::show_error_if_needed(&err);
+            set_exit_code(crate::EXIT_ERR);
+        } else if preserve_hard_links {
+            // With -aL a symlink entry may be a second name for a file
+            // already copied. Keep the existing handling for that case.
             if !source_is_symlink {
                 return Err(err);
             }
-            // silent the error with a symlink
-            // In case we do --archive, we might copy the symlink
-            // before the file itself
         } else {
             // At this point, `path` is just a plain old file.
             // Terminate this function immediately if there is any
