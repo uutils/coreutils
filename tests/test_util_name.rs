@@ -103,6 +103,20 @@ fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
     );
 }
 
+#[test]
+#[cfg(all(unix, feature = "env"))]
+fn binary_name_argv0_slash() {
+    let ts = TestScenario::new("env");
+    ts.ucmd()
+        .arg("-a")
+        .arg("/")
+        .arg(&ts.bin_path)
+        .arg("env")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("coreutils: unknown program ''''\n");
+}
+
 #[rstest::rstest]
 fn test_coreutils_help_ignore_args(#[values("--h", "--he", "--hel", "--help", "-h")] flag: &str) {
     let scenario = TestScenario::new("help_ignoring_args");
