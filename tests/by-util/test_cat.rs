@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore NOFILE nonewline cmdline setrlimit ELOOP bcde acde
+// spell-checker:ignore NOFILE nonewline cmdline setrlimit ELOOP bcde acde newfstatat fstatat statx lstat ptrace
 
 #[cfg(target_os = "linux")]
 use rlimit::Resource;
@@ -1067,4 +1067,160 @@ fn test_write_only_stdin() {
             .stdout_is(stdout)
             .stderr_is("cat: -: Bad file descriptor\n");
     }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_no_path_stat_before_open() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("input.txt", "hello\n");
+    let Ok(output) = std::process::Command::new("strace")
+        .args(["-qq", "-o", "strace.log", "-e", "trace=%%stat"])
+        .arg(&scene.bin_path)
+        .args(["cat", "input.txt"])
+        .current_dir(scene.fixtures.as_string())
+        .output()
+    else {
+        eprintln!("TEST SKIPPED: strace is unavailable");
+        return;
+    };
+
+    if !output.status.success() {
+        eprintln!(
+            "TEST SKIPPED: strace failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let trace = read_to_string(scene.fixtures.plus("strace.log")).unwrap_or_default();
+    if !trace.contains('(') {
+        eprintln!("TEST SKIPPED: strace produced no syscall trace");
+        return;
+    }
+
+    assert_eq!(output.stdout, b"hello\n");
+    let path_stats: Vec<&str> = trace
+        .lines()
+        .filter(|line| line.contains("\"input.txt\""))
+        .collect();
+    assert!(
+        path_stats.is_empty(),
+        "cat should not stat input path before opening: {path_stats:?}"
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_stdout_stat_cached_across_files() {
+    let scene = TestScenario::new(util_name!());
+    let file_names: Vec<String> = (0..8).map(|i| format!("f{i}.txt")).collect();
+    let mut expected = String::new();
+    for (i, name) in file_names.iter().enumerate() {
+        let content = format!("file {i}\n");
+        scene.fixtures.write(name, &content);
+        expected.push_str(&content);
+    }
+
+    let out_path = scene.fixtures.plus("out.txt");
+    let out_file = File::create(&out_path).unwrap();
+    let Ok(output) = std::process::Command::new("strace")
+        .args(["-qq", "-o", "strace.log", "-e", "trace=%%stat"])
+        .arg(&scene.bin_path)
+        .arg("cat")
+        .args(&file_names)
+        .current_dir(scene.fixtures.as_string())
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(std::process::Child::wait_with_output)
+    else {
+        eprintln!("TEST SKIPPED: strace is unavailable");
+        return;
+    };
+
+    if !output.status.success() {
+        eprintln!(
+            "TEST SKIPPED: strace failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let trace = read_to_string(scene.fixtures.plus("strace.log")).unwrap_or_default();
+    if !trace.contains('(') {
+        eprintln!("TEST SKIPPED: strace produced no syscall trace");
+        return;
+    }
+
+    assert_eq!(read_to_string(&out_path).unwrap(), expected);
+    let stdout_stats: Vec<&str> = trace.lines().filter(|line| line.contains("(1,")).collect();
+    assert!(
+        !stdout_stats.is_empty() && stdout_stats.len() <= 2,
+        "cat should cache stdout identity instead of querying fd 1 metadata per file: {stdout_stats:?}"
+    );
+}
+
+#[uutests::wasi_ignore(CannotDetectUnsafeOverwrite)]
+#[test]
+fn test_cat_empty_output_becomes_nonempty_overwrite_fails() {
+    for append in [false, true] {
+        let scene = TestScenario::new(util_name!());
+        scene.fixtures.write("source", "hello");
+        scene.fixtures.write("dest", "");
+
+        let dest_path = scene.fixtures.plus("dest");
+        let mut opts = OpenOptions::new();
+        if append {
+            opts.append(true);
+        } else {
+            opts.write(true);
+        }
+        let dest_file = opts.open(&dest_path).unwrap();
+
+        scene
+            .ucmd()
+            .args(&["source", "dest"])
+            .set_stdout(dest_file)
+            .fails_with_code(1)
+            .stderr_only("cat: dest: input file is output file\n");
+
+        assert_eq!(read_to_string(&dest_path).unwrap(), "hello");
+    }
+}
+
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(unix)]
+fn test_unreadable_directory_reports_permission_denied() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("unreadable_dir");
+    let dir_path = at.plus("unreadable_dir");
+    std::fs::set_permissions(&dir_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    // Running as root bypasses permission checks, so open() would succeed.
+    let can_open = File::open(&dir_path).is_ok();
+    let result = (!can_open).then(|| ucmd.arg("unreadable_dir").run());
+
+    std::fs::set_permissions(&dir_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    if let Some(result) = result {
+        result
+            .failure()
+            .code_is(1)
+            .stderr_is("cat: unreadable_dir: Permission denied\n");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn test_directory_through_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("real_dir");
+    at.relative_symlink_dir("real_dir", "link_to_dir");
+    ucmd.arg("link_to_dir")
+        .fails_with_code(1)
+        .stderr_is("cat: link_to_dir: Is a directory\n");
 }
