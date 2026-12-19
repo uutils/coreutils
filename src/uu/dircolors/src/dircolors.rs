@@ -407,11 +407,14 @@ where
                     // cancelling the input
                     state = ParseState::Continue;
                 }
-                if state != ParseState::Pass {
-                    append_entry(&mut result, fmt, key, &lower, val)
-                        .map_err(|()| {
-                            translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key)
-                        })?;
+                // unknown keywords are only an error inside a matched TERM block
+                if state != ParseState::Pass
+                    && append_entry(&mut result, fmt, key, &lower, val).is_err()
+                    && state != ParseState::Global
+                {
+                    return Err(
+                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key),
+                    );
                 }
             }
         }
