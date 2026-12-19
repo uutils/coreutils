@@ -20,6 +20,8 @@ use std::io;
 use std::os::fd::BorrowedFd;
 #[cfg(not(windows))]
 use std::os::fd::{AsFd, OwnedFd};
+#[cfg(target_os = "wasi")]
+use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::Path;
@@ -210,6 +212,19 @@ impl From<OwnedFileDescriptorOrHandle> for Stdio {
     }
 }
 
+/// WASI cannot duplicate descriptors, so this takes ownership of the stdout
+/// descriptor directly instead of cloning it.
+#[cfg(target_os = "wasi")]
+impl TryFrom<io::Stdout> for OwnedFileDescriptorOrHandle {
+    type Error = io::Error;
+
+    fn try_from(stdout: io::Stdout) -> io::Result<Self> {
+        // SAFETY: `io::Stdout` does not own descriptor 1, so only this handle closes it.
+        let fd = unsafe { OwnedFd::from_raw_fd(stdout.as_raw_fd()) };
+        Ok(Self::new(fd))
+    }
+}
+
 #[cfg(windows)]
 macro_rules! impl_try_from_as_handle {
     ($($ty:ty),* $(,)?) => {
@@ -250,7 +265,12 @@ macro_rules! impl_try_from_as_fd {
 }
 
 #[cfg(not(windows))]
-impl_try_from_as_fd!(File, io::Stdout);
+impl_try_from_as_fd!(File);
+
+// WASI has its own `TryFrom<io::Stdout>` impl above, since it cannot
+// duplicate descriptors.
+#[cfg(all(not(windows), not(target_os = "wasi")))]
+impl_try_from_as_fd!(io::Stdout);
 
 /// Read and discard up to `n` bytes from `reader`, using a `buf_size` buffer.
 ///
