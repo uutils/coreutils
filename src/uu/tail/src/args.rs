@@ -89,32 +89,50 @@ impl FilterMode {
         };
 
         let zero_term = matches.get_flag(options::ZERO_TERM);
-        let mode = if let Some(arg) = matches.get_one::<String>(options::BYTES) {
-            match parse_num(arg) {
-                Ok(signum) => Self::Bytes(signum),
-                Err(e) => {
-                    let message =
-                        translate!("tail-error-invalid-number-of-bytes", "arg" => e.to_string());
-                    return Err(raise(message, arg, 'c', "bytes", &e));
-                }
+        // Every -c/-n occurrence is validated, even when a later one
+        // overrides it; the last occurrence decides the mode, matching GNU.
+        let mut counts = Vec::new();
+        for (id, is_bytes) in [(options::BYTES, true), (options::LINES, false)] {
+            if let (Some(indices), Some(values)) =
+                (matches.indices_of(id), matches.get_many::<String>(id))
+            {
+                counts.extend(
+                    indices
+                        .zip(values)
+                        .map(|(index, value)| (index, is_bytes, value)),
+                );
             }
-        } else if let Some(arg) = matches.get_one::<String>(options::LINES) {
-            match parse_num(arg) {
-                Ok(signum) => {
-                    let delimiter = if zero_term { 0 } else { b'\n' };
-                    Self::Lines(signum, delimiter)
-                }
-                Err(e) => {
-                    let message =
-                        translate!("tail-error-invalid-number-of-lines", "arg" => arg.quote());
-                    return Err(raise(message, arg, 'n', "lines", &e));
-                }
-            }
-        } else if zero_term {
+        }
+        counts.sort_by_key(|(index, ..)| *index);
+
+        let mut mode = if zero_term {
             Self::default_zero()
         } else {
             Self::default()
         };
+        for (_, is_bytes, arg) in counts {
+            if is_bytes {
+                match parse_num(arg) {
+                    Ok(signum) => mode = Self::Bytes(signum),
+                    Err(e) => {
+                        let message = translate!("tail-error-invalid-number-of-bytes", "arg" => e.to_string());
+                        return Err(raise(message, arg, 'c', "bytes", &e));
+                    }
+                }
+            } else {
+                match parse_num(arg) {
+                    Ok(signum) => {
+                        let delimiter = if zero_term { 0 } else { b'\n' };
+                        mode = Self::Lines(signum, delimiter);
+                    }
+                    Err(e) => {
+                        let message =
+                            translate!("tail-error-invalid-number-of-lines", "arg" => arg.quote());
+                        return Err(raise(message, arg, 'n', "lines", &e));
+                    }
+                }
+            }
+        }
 
         Ok(mode)
     }
@@ -519,7 +537,7 @@ pub fn uu_app() -> Command {
                 .long(options::BYTES)
                 .value_name("[+]NUM")
                 .allow_hyphen_values(true)
-                .overrides_with_all([options::BYTES, options::LINES])
+                .action(ArgAction::Append)
                 .help(translate!("tail-help-bytes")),
         )
         .arg(
@@ -539,7 +557,7 @@ pub fn uu_app() -> Command {
                 .long(options::LINES)
                 .value_name("[+]NUM")
                 .allow_hyphen_values(true)
-                .overrides_with_all([options::BYTES, options::LINES])
+                .action(ArgAction::Append)
                 .help(translate!("tail-help-lines")),
         )
         .arg(
