@@ -115,12 +115,8 @@ fn main() -> ExitCode {
 
     // 0th argument equals util name?
     if let Some(util_os) = util_name {
-        let Some(util) = util_os.to_str() else {
-            return validation::not_found(&util_os);
-        };
-
-        match util {
-            "--list" => {
+        match util_os.as_encoded_bytes() {
+            b"--list" => {
                 // we should fail with additional args https://github.com/uutils/coreutils/issues/11383#issuecomment-4082564058
                 if args.next().is_some() {
                     let _ = writeln!(io::stderr(), "coreutils: invalid argument");
@@ -137,7 +133,7 @@ fn main() -> ExitCode {
                 }
                 return ExitCode::SUCCESS;
             }
-            "--version" | "-V" => {
+            b"--version" | b"-V" => {
                 if let Err(e) = writeln!(io::stdout(), "coreutils {VERSION} (multi-call binary)")
                     && e.kind() != io::ErrorKind::BrokenPipe
                 {
@@ -146,39 +142,42 @@ fn main() -> ExitCode {
                 }
                 return ExitCode::SUCCESS;
             }
+            b if b == b"-h" || (b.starts_with(b"--h") && b"--help".starts_with(b)) => {
+                usage(&utils, binary_as_util);
+                return ExitCode::SUCCESS;
+            }
+            b if b.starts_with(b"-") => {
+                // Argument looks like an option but wasn't recognized
+                return validation::unrecognized_option(
+                    &String::from_utf8_lossy(binary_as_util),
+                    &util_os,
+                );
+            }
             // Not a special command: fallthrough to calling a util
             _ => {}
         }
 
-        if let Some(&(uumain, _)) = utils.get(util) {
-            // TODO: plug the deactivation of the translation
-            // and load the English strings directly at compilation time in the
-            // binary to avoid the load of the flt
-            // Could be something like:
-            // #[cfg(not(feature = "only_english"))]
-            validation::setup_localization_or_exit(util);
-            let code = uumain(vec![util_os].into_iter().chain(args));
-            // `exit` remaps the code for WASI's `proc_exit`; preview 2 also maps
-            // every nonzero `ExitCode` returned from main to 1, so WASI always
-            // has to go through `exit` rather than return.
-            #[cfg(target_os = "wasi")]
-            exit(code);
-            // ExitCode only holds a u8; larger codes (Windows) go through exit.
-            #[cfg(not(target_os = "wasi"))]
-            return u8::try_from(code).map_or_else(|_| exit(code), ExitCode::from);
-        }
-        // GNU coreutils --help string shows help for coreutils
-        if util == "-h" || (util.starts_with("--h") && "--help".starts_with(util)) {
-            usage(&utils, binary_as_util);
-            return ExitCode::SUCCESS;
-        } else if util.starts_with('-') {
-            // Argument looks like an option but wasn't recognized
-            return validation::unrecognized_option(
-                &String::from_utf8_lossy(binary_as_util),
-                &util_os,
-            );
-        }
-        return validation::not_found(&util_os);
+        let Some(util) = util_os.to_str() else {
+            return validation::not_found(&util_os);
+        };
+        let Some(&(uumain, _)) = utils.get(util) else {
+            return validation::not_found(&util_os);
+        };
+        // TODO: plug the deactivation of the translation
+        // and load the English strings directly at compilation time in the
+        // binary to avoid the load of the flt
+        // Could be something like:
+        // #[cfg(not(feature = "only_english"))]
+        validation::setup_localization_or_exit(util);
+        let code = uumain(vec![util_os].into_iter().chain(args));
+        // `exit` remaps the code for WASI's `proc_exit`; preview 2 also maps
+        // every nonzero `ExitCode` returned from main to 1, so WASI always
+        // has to go through `exit` rather than return.
+        #[cfg(target_os = "wasi")]
+        exit(code);
+        // ExitCode only holds a u8; larger codes (Windows) go through exit.
+        #[cfg(not(target_os = "wasi"))]
+        return u8::try_from(code).map_or_else(|_| exit(code), ExitCode::from);
     }
     // GNU just fails, but busybox tests needs usage
     // todo: patch the test suite instead

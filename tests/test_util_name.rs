@@ -245,18 +245,34 @@ fn util_invalid_name_help() {
 }
 
 #[cfg(target_os = "linux")]
-fn non_utf_with(name: &[u8], arg: &str) -> std::process::Output {
+fn non_utf_with(name: &[u8], arg: &[u8]) -> std::process::Output {
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
     let ts = TestScenario::new("invalid_name");
-    let path = ts.fixtures.plus(std::ffi::OsStr::from_bytes(name));
+    let path = ts.fixtures.plus(OsStr::from_bytes(name));
     symlink_file(&ts.bin_path, &path).unwrap();
-    std::process::Command::new(&path).arg(arg).output().unwrap()
+    std::process::Command::new(&path)
+        .arg(OsStr::from_bytes(arg))
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn util_non_utf8_option() {
+    let output = non_utf_with(b"coreutils", b"--\xFFflag");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        "coreutils: unrecognized option '--\u{FFFD}flag'\n".as_bytes()
+    );
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn util_non_utf8_not_found() {
-    let output = non_utf_with(b"\xff", "--help");
+    let output = non_utf_with(b"\xff", b"--help");
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(output.stderr, b"coreutils: unknown program '$'\\xFF''\n");
@@ -265,7 +281,7 @@ fn util_non_utf8_not_found() {
 #[test]
 #[cfg(target_os = "linux")]
 fn util_non_utf8_prefix_help() {
-    let output = non_utf_with(b"\xffcoreutils", "--help");
+    let output = non_utf_with(b"\xffcoreutils", b"--help");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stderr, b"");
     let output_str = String::from_utf8(output.stdout).unwrap();
@@ -279,7 +295,7 @@ fn util_non_utf8_prefix_help() {
 #[test]
 #[cfg(all(target_os = "linux", feature = "echo"))]
 fn util_non_utf8_dispatch() {
-    let output = non_utf_with(b"\xffecho", "hello");
+    let output = non_utf_with(b"\xffecho", b"hello");
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
     let stdout = String::from_utf8(output.stdout).unwrap();
