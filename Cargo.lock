@@ -3657,7 +3657,9 @@ dependencies = [
  "clap",
  "crossterm",
  "fluent",
+ "memchr",
  "tempfile",
+ "unicode-width",
  "uucore",
 ]
 
