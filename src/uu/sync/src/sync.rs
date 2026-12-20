@@ -71,19 +71,17 @@ mod platform {
         Ok(f)
     }
 
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "consistent with platform sync API"
-    )]
     pub fn do_sync_with<F>(files: &[String], op: F) -> UResult<()>
     where
         F: Fn(File) -> std::io::Result<()>,
     {
+        let mut failed = false;
         for path in files {
             let f = match open_and_reset_nonblock(path) {
                 Ok(f) => f,
                 Err(e) => {
                     show!(e);
+                    failed = true;
                     continue;
                 }
             };
@@ -91,9 +89,14 @@ mod platform {
                 .map_err_context(|| translate!("sync-error-syncing-file", "file" => path.quote()))
             {
                 show!(e);
+                failed = true;
             }
         }
-        Ok(())
+        if failed {
+            Err(USimpleError::new(1, ""))
+        } else {
+            Ok(())
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -101,6 +104,11 @@ mod platform {
         do_sync_with(files, |f| {
             rustix::fs::syncfs(f).map_err(std::io::Error::from)
         })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    pub fn do_syncfs(files: &[String]) -> UResult<()> {
+        do_sync_with(files, |_| Ok(()))
     }
 
     pub fn do_fdatasync(files: &[String]) -> UResult<()> {
@@ -117,7 +125,7 @@ mod platform {
     use std::fs::OpenOptions;
     use std::path::Path;
     use uucore::display::Quotable;
-    use uucore::error::{FromIo, UResult, USimpleError, set_exit_code};
+    use uucore::error::{FromIo, UResult, USimpleError};
     use uucore::wide::{FromWide, ToWide};
     use uucore::{show, show_error, translate};
     use windows_sys::Win32::Foundation::{
@@ -204,74 +212,57 @@ mod platform {
         Ok(())
     }
 
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "fn sig must match on all platforms"
-    )]
-    pub fn do_syncfs(files: &[String]) -> UResult<()> {
+    fn for_each_existing_file<F>(files: &[String], op: F) -> UResult<()>
+    where
+        F: Fn(&str) -> UResult<()>,
+    {
+        let mut failed = false;
         for path in files {
             if !Path::new(path).exists() {
                 show_error!(
                     "{}",
                     translate!("sync-error-no-such-file", "file" => path.quote())
                 );
-                set_exit_code(1);
+                failed = true;
                 continue;
             }
-            let Some(vol_name) = Path::new(path)
-                .components()
-                .next()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            else {
-                show_error!(
-                    "{}",
-                    translate!("sync-error-no-such-file", "file" => path.quote())
-                );
-                set_exit_code(1);
-                continue;
-            };
-            if let Err(e) = flush_volume(&vol_name) {
+            if let Err(e) = op(path) {
                 show!(e);
+                failed = true;
             }
         }
-        Ok(())
+        if failed {
+            Err(USimpleError::new(1, ""))
+        } else {
+            Ok(())
+        }
     }
 
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "fn sig must match on all platforms"
-    )]
+    pub fn do_syncfs(files: &[String]) -> UResult<()> {
+        for_each_existing_file(files, |path| {
+            if let Some(component) = Path::new(path).components().next() {
+                let vol_name = component.as_os_str().to_string_lossy().into_owned();
+                flush_volume(&vol_name)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn do_fdatasync(files: &[String]) -> UResult<()> {
+        for_each_existing_file(files, |_| Ok(()))
+    }
+
     pub fn do_fsync(files: &[String]) -> UResult<()> {
         // Flush just each file (FlushFileBuffers via sync_all), matching GNU.
         // It needs a write handle, so open each file for write.
-        for path in files {
-            if !Path::new(path).exists() {
-                show_error!(
-                    "{}",
-                    translate!("sync-error-no-such-file", "file" => path.quote())
-                );
-                set_exit_code(1);
-                continue;
-            }
-            let file = match OpenOptions::new()
+        for_each_existing_file(files, |path| {
+            let file = OpenOptions::new()
                 .write(true)
                 .open(path)
-                .map_err_context(|| path.clone())
-            {
-                Ok(f) => f,
-                Err(e) => {
-                    show!(e);
-                    continue;
-                }
-            };
-            if let Err(e) = file
-                .sync_all()
+                .map_err_context(|| path.to_owned())?;
+            file.sync_all()
                 .map_err_context(|| translate!("sync-error-syncing-file", "file" => path.quote()))
-            {
-                show!(e);
-            }
-        }
-        Ok(())
+        })
     }
 }
 
@@ -295,11 +286,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         if files.is_empty() {
             sync()?;
         } else {
-            #[cfg(any(target_os = "linux", target_os = "android", windows))]
             syncfs(&files)?;
         }
     } else if matches.get_flag(options::DATA) {
-        #[cfg(unix)]
         fdatasync(&files)?;
     } else if !files.is_empty() {
         fsync(&files)?;
@@ -343,12 +332,10 @@ fn sync() -> UResult<()> {
     platform::do_sync()
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", windows))]
 fn syncfs(files: &[String]) -> UResult<()> {
     platform::do_syncfs(files)
 }
 
-#[cfg(unix)]
 fn fdatasync(files: &[String]) -> UResult<()> {
     platform::do_fdatasync(files)
 }
