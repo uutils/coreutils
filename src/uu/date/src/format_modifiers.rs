@@ -423,12 +423,13 @@ fn is_text_specifier(specifier: &str) -> bool {
 }
 
 /// Returns true if the specifier defaults to space padding.
-/// This includes text specifiers and numeric specifiers like %e and %k
-/// that use blank-padding by default in GNU date.
+/// This includes text specifiers, the `%n` and `%t` whitespace specifiers,
+/// and numeric specifiers like %e and %k that use blank-padding by default
+/// in GNU date.
 fn is_space_padded_specifier(specifier: &str) -> bool {
     matches!(
         specifier.chars().last(),
-        Some('A' | 'a' | 'B' | 'b' | 'h' | 'Z' | 'p' | 'P' | 'e' | 'k' | 'l')
+        Some('A' | 'a' | 'B' | 'b' | 'h' | 'Z' | 'p' | 'P' | 'e' | 'k' | 'l' | 'n' | 't')
     )
 }
 

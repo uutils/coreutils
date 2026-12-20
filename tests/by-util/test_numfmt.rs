@@ -117,6 +117,38 @@ fn test_numfmt_stdin(#[case] args: &[&str], #[case] input: &str, #[case] expecte
         .stdout_only(expected);
 }
 
+// A carriage return, vertical tab, form feed or no-break space does not
+// separate fields: it belongs to the number, which is then invalid.
+#[rstest]
+#[case::carriage_return("1000\r\n")]
+#[case::vertical_tab("1000\x0b\n")]
+#[case::form_feed("1000\x0c\n")]
+#[case::no_break_space("1000\u{a0}\n")]
+fn test_only_space_and_tab_are_blanks(#[case] input: &str) {
+    new_ucmd!()
+        .arg("--to=si")
+        .pipe_in(input)
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("invalid suffix in input");
+}
+
+#[rstest]
+#[case::vertical_tab(&["--to=si", "--field=2"], "1000\x0b2000\n", "1000\x0b2000\n")]
+#[case::carriage_return(&["--to=si", "--field=2"], "1000\r2000\n", "1000\r2000\n")]
+#[case::ignored(&["--to=si", "--invalid=ignore"], "1000\r\n", "1000\r\n")]
+fn test_other_whitespace_stays_in_the_field(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_from_iec_i_requires_suffix() {
     new_ucmd!()
@@ -522,6 +554,11 @@ fn test_format_selected_fields() {
 
     new_ucmd!()
         .args(&["--from=auto", "--field", "1,4 3", "1K 2K 3K 4K 5K 6K"])
+        .succeeds()
+        .stdout_only("1000 2K 3000 4000 5K 6K\n");
+
+    new_ucmd!()
+        .args(&["--from=auto", "--field", "1,4\t3", "1K 2K 3K 4K 5K 6K"])
         .succeeds()
         .stdout_only("1000 2K 3000 4000 5K 6K\n");
 }
@@ -2211,4 +2248,34 @@ fn test_repeated_field_is_an_error() {
         .args(&["--field=1", "--field=1", "1000"])
         .fails_with_code(1)
         .stderr_only("numfmt: multiple field specifications\n");
+}
+
+#[rstest]
+#[case::leading_zero(&["01K"], "01K")]
+#[case::trailing_zero(&["1.50K"], "1.50K")]
+#[case::leading_dot(&[".5K"], ".5K")]
+#[case::from_unit(&["--from-unit=512", "1K"], "1K")]
+#[case::from_unit_negative(&["--from-unit=3", "--", "-0.5K"], "-0.5K")]
+#[case::unit_separator(&["--unit-separator=:", "--from-unit=2", "1:K"], "1:K")]
+#[case::with_i(&["1.0Ki"], "1.0Ki")]
+#[case::unit_separator_no_separator(&["--unit-separator=:", "01K"], "01K")]
+fn test_rejecting_suffix_shows_input_as_given(#[case] args: &[&str], #[case] input: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(2)
+        .stderr_only(format!(
+            "numfmt: rejecting suffix in input: '{input}' (consider using --from)\n"
+        ));
+}
+
+#[rstest]
+#[case::trailing_zero(&["--from=iec-i", "1.50K"], "1.50K")]
+#[case::from_unit(&["--from=iec-i", "--from-unit=2", "1K"], "1K")]
+fn test_missing_i_suffix_shows_input_as_given(#[case] args: &[&str], #[case] input: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(2)
+        .stderr_only(format!(
+            "numfmt: missing 'i' suffix in input: '{input}' (e.g Ki/Mi/Gi)\n"
+        ));
 }

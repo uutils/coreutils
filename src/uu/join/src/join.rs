@@ -842,7 +842,7 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
         }
     }
 
-    if let Some(mut empties) = matches.get_many::<String>("e") {
+    if let Some(mut empties) = matches.get_many::<OsString>("e") {
         // Like GNU join, -e may be repeated, but only with the same string.
         let empty = empties.next().unwrap();
         if empties.any(|e| e != empty) {
@@ -851,7 +851,7 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
                 translate!("join-error-conflicting-empty-field"),
             ));
         }
-        settings.empty = empty.as_bytes().to_vec();
+        settings.empty = empty.as_encoded_bytes().to_vec();
     }
 
     if matches.get_flag("nocheck-order") {
@@ -1041,6 +1041,8 @@ pub fn uu_app() -> Command {
                 .short('e')
                 .action(ArgAction::Append)
                 .num_args(1)
+                .allow_hyphen_values(true)
+                .value_parser(ValueParser::os_string())
                 .value_name("EMPTY")
                 .help(translate!("join-help-e")),
         )

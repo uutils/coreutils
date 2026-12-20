@@ -2253,15 +2253,20 @@ fn test_chmod_colored_output() {
         .stderr_contains("\x1b[31merror\x1b[0m") // Red "error"
         .stderr_contains("\x1b[33m--invalid-option\x1b[0m"); // Yellow invalid option
 
-    // Test French localized colored error message
-    new_ucmd!()
-        .arg("--invalid-option")
-        .env("CLICOLOR_FORCE", "1")
-        .env("LANG", "fr_FR.UTF-8")
-        .fails()
-        .code_is(1)
-        .stderr_contains("\x1b[31merreur\x1b[0m") // Red "erreur" in French
-        .stderr_contains("\x1b[33m--invalid-option\x1b[0m"); // Yellow invalid option
+    // Test French localized colored error message (needs the locale installed
+    // on the system)
+    if uutests::util::is_locale_available("fr_FR.UTF-8") {
+        new_ucmd!()
+            .arg("--invalid-option")
+            .env("CLICOLOR_FORCE", "1")
+            .env("LANG", "fr_FR.UTF-8")
+            .fails()
+            .code_is(1)
+            .stderr_contains("\x1b[31merreur\x1b[0m") // Red "erreur" in French
+            .stderr_contains("\x1b[33m--invalid-option\x1b[0m"); // Yellow invalid option
+    } else {
+        println!("Skipping French case: locale fr_FR.UTF-8 is not available");
+    }
 }
 
 #[test]

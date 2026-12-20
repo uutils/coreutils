@@ -9,6 +9,7 @@
 
 use std::process::Stdio;
 
+use rstest::rstest;
 use uutests::{at_and_ucmd, new_ucmd, util::TestScenario, util_name};
 
 #[test]
@@ -1648,22 +1649,15 @@ fn test_preserve_root_symlink_removal_without_trailing_slash() {
 /// even with the guard gone: `-i` reads stdin at EOF and so answers "no" to the
 /// first "descend into directory?" prompt, before any unlink. **Never make this
 /// `-rf`.** The mount itself lives in a throwaway user + mount namespace.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 #[test]
 fn test_preserve_root_bind_mount_of_root() {
     use std::process::Command;
-
-    let ts = TestScenario::new(util_name!());
-
-    // Unprivileged user namespaces are disabled in some kernels and sandboxes.
-    let can_unshare = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--mount", "true"])
-        .status()
-        .is_ok_and(|status| status.success());
-    if !can_unshare {
+    if !uutests::util::unshare_mountable() {
         println!("TEST SKIPPED: no unprivileged mount namespace available");
         return;
     }
+    let ts = TestScenario::new(util_name!());
 
     // Mount point lives in this test's own temp dir, so parallel runs cannot
     // collide and it goes away with the scenario.
@@ -1719,6 +1713,22 @@ fn test_preserve_root_literal_root() {
         .fails()
         .stderr_contains("it is dangerous to operate recursively on '/'")
         .stderr_contains("use --no-preserve-root to override this failsafe");
+}
+
+/// The last of `--no-preserve-root` and `--preserve-root` wins. With `-i`, a
+/// failure to protect '/' shows up as a prompt answered "n", not a removal.
+#[rstest]
+#[case::preserve(&["--no-preserve-root", "--preserve-root"])]
+#[case::preserve_all(&["--no-preserve-root", "--preserve-root=all"])]
+#[case::preserve_again(&["--preserve-root", "--no-preserve-root", "--preserve-root"])]
+fn test_preserve_root_after_no_preserve_root(#[case] args: &[&str]) {
+    new_ucmd!()
+        .arg("-ri")
+        .args(args)
+        .arg("/")
+        .pipe_in("n\n")
+        .fails()
+        .stderr_contains("it is dangerous to operate recursively on '/'");
 }
 
 /// `rm -rf / --no-preserve-root` must get past the failsafe. `strace` fakes the

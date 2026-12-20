@@ -110,6 +110,17 @@ fn test_invalid_flag() {
         .no_stdout();
 }
 
+#[rstest::rstest]
+#[case::missing_value("-w", 2)]
+#[case::empty_choice("--sort=", 1)]
+fn test_missing_option_value(#[case] arg: &str, #[case] code: i32) {
+    new_ucmd!()
+        .arg(arg)
+        .fails_with_code(code)
+        .no_stdout()
+        .stderr_contains("a value is required for '--");
+}
+
 #[test]
 fn test_invalid_value_returns_1() {
     // Invalid values to flags *sometimes* result in error code 1:
@@ -151,6 +162,11 @@ fn test_localized_possible_values() {
     ];
 
     for (locale, expected_strings) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -5365,6 +5381,24 @@ fn test_ls_dereference_dangling_entry_type(#[case] args: &[&str], #[case] stdout
 }
 
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest::rstest]
+#[case::no_operand(&[], "dangle")]
+#[case::dot(&["."], "dangle")]
+#[case::dot_slash(&["./"], "./dangle")]
+fn test_ls_dereference_dangling_in_dot(#[case] operands: &[&str], #[case] name: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("does_not_exist", "dangle");
+
+    ucmd.arg("-LF")
+        .args(operands)
+        .fails_with_code(1)
+        .stdout_is("dangle@\n")
+        .stderr_is(format!(
+            "ls: cannot access '{name}': No such file or directory\n"
+        ));
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_long_self_referential_dir_lists_contents() {
     // `ls -l` for a directory referenced via `.` (e.g. run from inside a symlinked
@@ -8835,8 +8869,8 @@ fn test_ls_dereference_sibling_alias_not_already_listed() {
 }
 
 #[rstest::rstest]
-#[case(&["-lL", "."], "./entry")]
-#[case(&["-lLZ", "."], "./entry")]
+#[case(&["-lL", "."], "entry")]
+#[case(&["-lLZ", "."], "entry")]
 #[case(&["-lLd", "entry"], "entry")]
 #[case(&["--dereference-command-line-symlink-to-dir", "-d", "--color=always", "entry"], "entry")]
 #[cfg(any(target_os = "linux", target_os = "android"))]

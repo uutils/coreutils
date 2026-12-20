@@ -8,7 +8,12 @@
 
 use rstest::rstest;
 use std::io::Write;
-#[cfg(not(windows))]
+#[cfg(not(any(
+    windows,
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_vendor = "apple"
+)))]
 use std::path::Path;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 use uucore::selinux::get_getfattr_output;
@@ -143,6 +148,20 @@ fn test_mv_move_multiple_files_into_file() {
 
     assert!(at.file_exists(file1));
     assert!(at.file_exists(file2));
+}
+
+#[rstest]
+#[case::target(&["f", "g", "missing"], "mv: target 'missing': No such file or directory\n")]
+#[case::target_slash(&["f", "g", "missing/"], "mv: target 'missing/': No such file or directory\n")]
+#[case::target_dir(&["-t", "missing", "f"], "mv: target directory 'missing': No such file or directory\n")]
+#[case::target_dir_slash(&["-t", "missing/", "f"], "mv: target directory 'missing/': No such file or directory\n")]
+fn test_mv_missing_target_directory(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.touch("g");
+    ucmd.args(args).fails_with_code(1).stderr_only(expected);
+    assert!(at.file_exists("f"));
+    assert!(!at.file_exists("missing"));
 }
 
 #[test]
@@ -579,6 +598,56 @@ fn test_mv_update_dir_onto_newer_symlink_fails() {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_mv_update_dir_onto_newer_empty_dir() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    // -u only skips a non-directory source, so an older directory is still moved
+    at.mkdir("release");
+    at.write("release/manifest", "package\n");
+    std::fs::File::open(at.plus("release"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    at.mkdir_all("stage/release");
+
+    ucmd.arg("-u")
+        .arg("release")
+        .arg("stage")
+        .succeeds()
+        .no_output();
+
+    assert!(!at.dir_exists("release"));
+    assert_eq!(at.read("stage/release/manifest"), "package\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_mv_update_dir_onto_newer_non_empty_dir_fails() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    // An older directory isn't skipped either: replacing a non-empty one fails
+    at.mkdir("release");
+    at.write("release/manifest", "package\n");
+    std::fs::File::open(at.plus("release"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    at.mkdir_all("stage/release");
+    at.write("stage/release/old", "old\n");
+
+    ucmd.arg("-u")
+        .arg("release")
+        .arg("stage")
+        .fails()
+        .stderr_contains("Directory not empty");
+
+    assert_eq!(at.read("release/manifest"), "package\n");
+    assert_eq!(at.read("stage/release/old"), "old\n");
+    assert!(!at.file_exists("stage/release/manifest"));
+}
+
+#[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_file_backs_up_broken_symlink() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -770,6 +839,74 @@ fn test_mv_same_symlink() {
         .arg(file_a)
         .fails()
         .stderr_only(format!("mv: '{file_c}' and '{file_a}' are the same file\n"));
+}
+
+/// A symlink and another hard link of its referent are different files.
+/// Replacing that link leaves the data reachable through the remaining link.
+/// Replacing the name the symlink points at still destroys the data.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_symlink_onto_other_hard_link_of_referent() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("f", "s");
+
+    ucmd.arg("s").arg("h").succeeds().no_output();
+    assert!(!at.symlink_exists("s"));
+    assert!(at.symlink_exists("h"));
+    assert_eq!(at.read_symlink("h"), "f");
+    assert_eq!(at.read("f"), "payload");
+
+    // The destination is the name the symlink points at, and another link
+    // still exists. The move must be refused and the file left unchanged.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("f", "s");
+    ucmd.arg("s")
+        .arg("f")
+        .fails()
+        .stderr_only("mv: 's' and 'f' are the same file\n");
+    assert!(at.symlink_exists("s"));
+    assert!(!at.symlink_exists("f"));
+    assert_eq!(at.read("f"), "payload");
+    assert_eq!(at.read("h"), "payload");
+
+    // The file's only name is the one the symlink points at.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.relative_symlink_file("f", "s");
+    ucmd.arg("s")
+        .arg("f")
+        .fails()
+        .stderr_only("mv: 's' and 'f' are the same file\n");
+    assert!(at.symlink_exists("s"));
+    assert_eq!(at.read("f"), "payload");
+
+    // The symlink names the other link. Replacing `f` leaves `h`.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("h", "s");
+    ucmd.arg("s").arg("f").succeeds().no_output();
+    assert!(!at.symlink_exists("s"));
+    assert!(at.symlink_exists("f"));
+    assert_eq!(at.read_symlink("f"), "h");
+    assert_eq!(at.read("h"), "payload");
+
+    // A relative symlink in another directory.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.mkdir("sub");
+    at.relative_symlink_file("../f", "sub/s");
+    ucmd.arg("sub/s").arg("h").succeeds().no_output();
+    assert!(!at.symlink_exists("sub/s"));
+    assert!(at.symlink_exists("h"));
+    assert_eq!(at.read_symlink("h"), "../f");
+    assert_eq!(at.read("f"), "payload");
 }
 
 #[test]
@@ -1362,6 +1499,27 @@ fn test_mv_arg_update_short_no_overwrite() {
 }
 
 #[rstest]
+#[case::short(&["-u"])]
+#[case::older(&["--update=older"])]
+#[case::verbose(&["-u", "-v"])]
+fn test_mv_debug_update_skipped(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.make_file("src")
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    at.write("dest", "dest\n");
+
+    ucmd.arg("--debug")
+        .args(args)
+        .args(&["src", "dest"])
+        .succeeds()
+        .stdout_only("skipped 'dest'\n");
+
+    assert!(at.file_exists("src"));
+    assert_eq!(at.read("dest"), "dest\n");
+}
+
+#[rstest]
 #[case::none(&["--update=none", "-u"])]
 #[case::none_fail(&["--update=none-fail", "-u"])]
 #[case::none_with_backup(&["--update=none", "-u", "-b"])]
@@ -1404,6 +1562,49 @@ fn test_mv_target_dir() {
     assert!(!at.file_exists(file_b));
     assert!(at.file_exists(format!("{dir}/{file_a}")));
     assert!(at.file_exists(format!("{dir}/{file_b}")));
+}
+
+#[rstest]
+#[case::force("-f")]
+#[case::interactive("-i")]
+#[case::no_clobber("-n")]
+#[case::verbose("-v")]
+#[case::backup("-b")]
+#[case::no_target_directory("-T")]
+#[case::strip_trailing_slashes("--strip-trailing-slashes")]
+fn test_mv_repeated_flag(#[case] flag: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    ucmd.args(&[flag, flag, "a", "b"]).succeeds();
+    assert!(!at.file_exists("a"));
+    assert!(at.file_exists("b"));
+}
+
+#[test]
+fn test_mv_repeated_suffix_keeps_last() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a");
+    at.write("b", "b");
+    ucmd.args(&["-b", "-S", ".x", "-S", ".y", "a", "b"])
+        .succeeds();
+    assert_eq!(at.read("b"), "a");
+    assert_eq!(at.read("b.y"), "b");
+    assert!(!at.file_exists("b.x"));
+}
+
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+fn test_mv_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("a")
+        .fails_with_code(1)
+        .stderr_only("mv: multiple target directories specified\n");
+    assert!(at.file_exists("a"));
 }
 
 #[test]
@@ -1723,6 +1924,25 @@ fn test_mv_directory_self(
         .args(&args)
         .fails()
         .stderr_contains(expected_error);
+}
+
+// A trailing slash names the link's directory, which rename refuses with ENOTDIR.
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::into_target(&["l/", "d"], "'l/' to 'd/l'")]
+#[case::double_slash(&["l//", "d"], "'l//' to 'd/l'")]
+#[case::target_dir(&["-t", "d", "l/"], "'l/' to 'd/l'")]
+#[case::subdir(&["l/", "d/sub"], "'l/' to 'd/sub/l'")]
+#[case::itself(&["l/", "l"], "'l/' to 'l/l'")]
+fn test_mv_symlink_with_trailing_slash_into_its_target(#[case] args: &[&str], #[case] names: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("d/sub");
+    at.relative_symlink_dir("d", "l");
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_only(format!("mv: cannot move {names}: Not a directory\n"));
+    assert!(at.is_symlink("l"));
+    assert!(at.dir_exists("d/sub"));
 }
 
 #[test]
@@ -2904,19 +3124,32 @@ fn test_mv_mixed_hardlinks_and_regular_files() {
     assert_ne!(r1_meta.ino(), r2_meta.ino());
 }
 
-#[cfg(not(windows))]
-#[ignore = "requires access to a different filesystem"]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 #[test]
 fn test_special_file_different_filesystem() {
-    let (at, mut ucmd) = at_and_ucmd!();
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
     at.mkfifo("f");
-    // TODO Use `TestScenario::mount_temp_fs()` for this purpose and
-    // un-ignore this test.
-    std::fs::create_dir("/dev/shm/tmp").unwrap();
-    ucmd.args(&["f", "/dev/shm/tmp"]).succeeds().no_output();
+    at.mkdir("dest");
+    let fifo = at.plus_as_string("f");
+    let dest = at.plus_as_string("dest");
+    let coreutils = uutests::util::get_tests_binary();
+    ts.cmd("unshare")
+        .args(&[
+            "-rm",
+            "sh",
+            "-c",
+            &format!(
+                "mount -t tmpfs tmpfs {dest} && {coreutils} mv {fifo} {dest} && test -p {dest}/f"
+            ),
+        ])
+        .succeeds()
+        .no_output();
     assert!(!at.file_exists("f"));
-    assert!(Path::new("/dev/shm/tmp/f").exists());
-    std::fs::remove_dir_all("/dev/shm/tmp").unwrap();
 }
 
 /// Test cross-device move with permission denied error
@@ -3046,58 +3279,93 @@ fn test_mv_cross_device_dir_refuses_symlink_at_recreated_dest() {
     assert_eq!(at.read("victim/guard"), "PROTECTED_DATA");
 }
 
+// `--context` without a context, or with an empty one, is like -Z
+#[rstest]
+#[case::z("-Z")]
+#[case::context("--context")]
+#[case::empty_context("--context=")]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_mv_selinux_sets_default_context(#[case] arg: &str) {
+    use std::fs::File;
+    use uucore::selinux::{
+        get_selinux_security_context, is_selinux_enabled, set_selinux_security_context,
+    };
+
+    if !is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
+    }
+    let selinux_type = |path: &Path| {
+        let ctx = get_selinux_security_context(path, false).unwrap();
+        ctx.split(':').nth(2).unwrap().to_owned()
+    };
+
+    // Unlike /tmp, target/tmp has a policy default
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let reference = dir.path().join("reference");
+    File::create(&reference).unwrap();
+    if set_selinux_security_context(&reference, None).is_err() {
+        println!("Skipping SELinux test: cannot set the default context on the fixture");
+        return;
+    }
+    let expected = selinux_type(&reference);
+
+    let src = dir.path().join("src");
+    let dst = dir.path().join("dst");
+    File::create(&src).unwrap();
+    let ctx = String::from("root:object_r:etc_t:s0");
+    if expected == "etc_t" || set_selinux_security_context(&src, Some(&ctx)).is_err() {
+        println!("Skipping SELinux test: cannot give the source a non-default context");
+        return;
+    }
+
+    new_ucmd!().arg(arg).arg(&src).arg(&dst).succeeds();
+    assert!(!src.exists());
+    assert_eq!(selinux_type(&dst), expected);
+}
+
 #[test]
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-fn test_mv_selinux_context() {
-    let test_cases = [
-        ("-Z", None),
-        (
-            "--context=unconfined_u:object_r:user_tmp_t:s0",
-            Some("unconfined_u"),
-        ),
-    ];
-
-    for (arg, expected_context) in test_cases {
-        let scene = TestScenario::new(util_name!());
-        let at = &scene.fixtures;
-        let src = "source.txt";
-        let dest = "dest.txt";
-
-        at.touch(src);
-
-        let mut cmd = scene.ucmd();
-        cmd.arg(arg);
-
-        let result = cmd.arg(at.plus(src)).arg(at.plus(dest)).run();
-
-        // Skip test if SELinux is not enabled
-        if result
-            .stderr_str()
-            .contains("SELinux is not enabled on this system")
-        {
-            println!("Skipping SELinux test: SELinux is not enabled");
-            return;
-        }
-
-        result.success();
-        assert!(at.file_exists(dest));
-        assert!(!at.file_exists(src));
-
-        // Verify SELinux context was set using getfattr
-        let context_value = get_getfattr_output(&at.plus_as_string(dest));
-        if !context_value.is_empty()
-            && let Some(expected) = expected_context
-        {
-            assert!(
-                context_value.contains(expected),
-                "Expected context to contain '{expected}', got: {context_value}"
-            );
-        }
-
-        // Clean up files
-        let _ = std::fs::remove_file(at.plus(dest));
-        let _ = std::fs::remove_file(at.plus(src));
+fn test_mv_selinux_context_is_applied() {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
     }
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("src");
+
+    // Request a context whose type differs from the one the file already
+    // has, so that the test fails if mv keeps the original context instead
+    // of applying the requested one.
+    let src_context = get_getfattr_output(&at.plus_as_string("src"));
+    let mut fields: Vec<&str> = src_context.splitn(4, ':').collect();
+    assert_eq!(
+        fields.len(),
+        4,
+        "unexpected SELinux context {src_context:?}"
+    );
+    let new_type = if fields[2] == "user_home_t" {
+        "user_tmp_t"
+    } else {
+        "user_home_t"
+    };
+    fields[2] = new_type;
+    let context = fields.join(":");
+
+    scene
+        .ucmd()
+        .arg(format!("--context={context}"))
+        .arg(at.plus("src"))
+        .arg(at.plus("dst"))
+        .succeeds();
+
+    assert!(!at.file_exists("src"));
+    let dst_context = get_getfattr_output(&at.plus_as_string("dst"));
+    assert_eq!(
+        dst_context, context,
+        "mv --context didn't apply the requested context (source was {src_context})"
+    );
 }
 
 #[test]
@@ -3193,8 +3461,6 @@ fn test_mv_prompt_unwriteable_file_when_using_tty() {
         .arg("target")
         .terminal_sim_stdio(TerminalSimulation {
             stdin: true,
-            stdout: false,
-            stderr: false,
             ..Default::default()
         })
         .pipe_in("n\n")
@@ -3218,8 +3484,6 @@ fn test_mv_force_no_prompt_unwriteable_file() {
         .arg("target_f")
         .terminal_sim_stdio(TerminalSimulation {
             stdin: true,
-            stdout: false,
-            stderr: false,
             ..Default::default()
         })
         .succeeds()

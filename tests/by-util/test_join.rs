@@ -1172,3 +1172,30 @@ fn test_o_separate_fields_only_before_a_file() {
         .succeeds()
         .stdout_only("1 a\n2 b\n3 c\n5 e\n8 h\n");
 }
+
+#[test]
+fn test_empty_value_may_look_like_an_option() {
+    // GNU takes the next argument as the value of -e, even if it is "-a1".
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "1 a\n2 b\n");
+    at.write("b", "2 x\n3 y\n");
+    ucmd.args(&["-e", "-a1", "-a1", "-o", "0,1.2,2.2", "a", "b"])
+        .succeeds()
+        .stdout_only("1 a -a1\n2 b x\n");
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_empty_filler_non_utf8() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a", "a 1\nb 2\n");
+    at.write("b", "a 3\n");
+    scene
+        .ucmd()
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"\xff"))
+        .args(&["-a", "1", "-o", "0,1.2,2.2", "a", "b"])
+        .succeeds()
+        .stdout_only_bytes(b"a 1 3\nb 2 \xff\n");
+}

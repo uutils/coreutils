@@ -230,7 +230,9 @@ fn test_verbose_nested_failure() {
             "rmdir: removing directory, 'dir/ect/ory'\n\
              rmdir: removing directory, 'dir/ect'\n",
         )
-        .stderr_is(format!("rmdir: failed to remove 'dir/ect': {NOT_EMPTY}\n"));
+        .stderr_is(format!(
+            "rmdir: failed to remove directory 'dir/ect': {NOT_EMPTY}\n"
+        ));
 }
 
 #[cfg(unix)]
@@ -267,6 +269,23 @@ fn test_rmdir_remove_symlink_file() {
     ucmd.arg("fl/").fails().stderr_is(format!(
         "rmdir: failed to remove 'fl/': {NOT_A_DIRECTORY}\n"
     ));
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+fn test_rmdir_parents_symlink_ancestor() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.mkdir_all("dir/sub");
+    at.symlink_dir("dir", "dl");
+
+    ucmd.arg("-p")
+        .arg("dl/sub")
+        .fails()
+        .stderr_is(format!("rmdir: failed to remove 'dl': {NOT_A_DIRECTORY}\n"));
+
+    assert!(!at.dir_exists("dir/sub"));
 }
 
 // This behavior is known to happen on Linux but not all Unixes

@@ -77,6 +77,7 @@ cp-error-failed-get-current-dir = failed to get current directory { $error }
 cp-error-failed-set-permissions = cannot set permissions { $path }
 cp-error-failed-to-preserve-ownership = failed to preserve ownership for { $path }
 cp-error-backup-mutually-exclusive = options --backup and --no-clobber are mutually exclusive
+cp-error-cannot-make-both-links = cannot make both hard and symbolic links
 cp-error-invalid-argument = invalid argument { $arg } for '{ $option }'
 cp-error-option-not-implemented = Option '{ $option }' not yet implemented.
 cp-error-not-all-files-copied = Not all files were copied
@@ -86,6 +87,7 @@ cp-error-invalid-backup-argument = --backup is mutually exclusive with -n or --u
 cp-error-reflink-not-supported = --reflink is only supported on linux and macOS
 cp-error-sparse-not-supported = --sparse is only supported on linux
 cp-error-not-a-directory = { $path } is not a directory
+cp-error-multiple-target-directories = multiple target directories specified
 cp-error-selinux-not-enabled = SELinux was not enabled during the compile time!
 cp-error-selinux-set-context = failed to set the security context of { $path }
 cp-error-selinux-get-context = failed to get security context of { $path }
@@ -120,6 +122,7 @@ cp-warning-source-specified-more-than-once = source { $file_type } { $source } s
 # Verbose and debug messages
 cp-debug-skipped = skipped { $path }
 cp-verbose-removed = removed { $path }
+cp-verbose-backup = (backup: { $backup })
 cp-debug-copy-offload = copy offload: { $offload }, reflink: { $reflink }, sparse detection: { $sparse }
 
 # Prompts
