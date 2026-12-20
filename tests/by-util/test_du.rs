@@ -3648,15 +3648,11 @@ fn test_dereference_args_after_dereference_wins() {
 #[test]
 #[cfg(unix)]
 fn test_du_bytes_total_saturates() {
-    use std::path::Path;
     use tempfile::TempDir;
 
     let ts = TestScenario::new(util_name!());
     // Keep the directory alive until the end of the test.
-    let shm = Path::new("/dev/shm")
-        .is_dir()
-        .then(|| TempDir::new_in("/dev/shm").ok())
-        .flatten();
+    let shm = TempDir::new_in("/dev/shm").ok();
     let dir = shm
         .as_ref()
         .map_or_else(|| ts.fixtures.plus(""), |d| d.path().to_path_buf());
