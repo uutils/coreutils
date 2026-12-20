@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore AEDT AEST EEST CET EET NZDT NZST Kolkata Iseconds Shanghai Taipei Dublin Havana févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros Wednes Ihours uppercases xffx
+// spell-checker:ignore AEDT AEST EEST CET EET NZDT NZST Kolkata Iseconds Shanghai Taipei Dublin Havana févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros Wednes Ihours uppercases xffx isdst tzdb
 
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
@@ -3778,136 +3778,183 @@ fn test_date_format_modifier_edge_cases() {
     }
 }
 
-// Tests for --debug flag
 #[test]
 fn test_date_debug_basic() {
-    // Test that --debug outputs to stderr, not stdout
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["--debug", "-u", "-d", "@-0.25", "+%T"])
+        .succeeds()
+        .stdout_is("23:59:59\n")
+        .stderr_is(concat!(
+            "date: parsed number of seconds part: number of seconds: -1\n",
+            "date: input timezone: '@timespec' - always UTC\n",
+            "date: timezone: Universal Time\n",
+            "date: final: -1.750000000 (epoch-seconds)\n",
+            "date: final: (Y-M-D) 1969-12-31 23:59:59 (UTC)\n",
+            "date: final: (Y-M-D) 1969-12-31 23:59:59 (UTC+00)\n",
+            "date: output format: '%T'\n",
+        ));
+}
+
+#[uutests::wasi_ignore(NoTzdb)]
+#[test]
+fn test_date_debug_input_and_output_zones() {
+    new_ucmd!()
+        .env("TZ", "UTC0")
+        .args(&[
+            "--debug",
+            "-d",
+            r#"TZ="Asia/Kolkata" Thu, 98-03-05 + 2 days - 45 minutes"#,
+            "+%F %T",
+        ])
+        .succeeds()
+        .stdout_is("1998-03-06 17:45:00\n")
+        .stderr_contains("date: input timezone: TZ=\"Asia/Kolkata\" in date string")
+        .stderr_contains("date: final: 889206300.000000000 (epoch-seconds)")
+        .stderr_contains("date: final: (Y-M-D) 1998-03-06 23:15:00 (UTC+05:30)")
+        .stderr_does_not_contain("parsed date part: (Y-M-D) 1998-03-06");
+}
+
+#[test]
+fn test_date_debug_relative_dates_keep_input_and_result_distinct() {
+    for (input, result) in [
+        ("2024-01-31 +1 month", "2024-03-02"),
+        ("2024-01-31 +1 fortnight", "2024-02-14"),
+        ("2024-04-01 2 days hence", "2024-04-03"),
+    ] {
+        new_ucmd!()
+            .args(&["--debug", "-u", "-d", input, "+%F"])
+            .succeeds()
+            .stdout_is(format!("{result}\n"))
+            .stderr_contains(format!("date: input string: {input}\n"))
+            .stderr_contains(format!("date: final: (Y-M-D) {result} 00:00:00 (UTC)"))
+            .stderr_does_not_contain(format!("parsed date part: (Y-M-D) {result}"))
+            .stderr_does_not_contain(format!("starting date/time: '(Y-M-D) {result}"));
+    }
+}
+
+#[uutests::wasi_ignore(NoTzdb)]
+#[test]
+fn test_date_debug_local_zone() {
+    // One invocation spans both sides of the DST change. The abbreviation
+    // is local only when it matches the zone at the parsed instant.
     let result = new_ucmd!()
-        .env("TZ", "UTC")
-        .args(&["--debug", "-d", "2005-01-01", "+%Y"])
+        .env("TZ", "America/New_York")
+        .args(&["--debug", "-f", "-", "+%F %T %z"])
+        .pipe_in("2021-06-18 EDT\n2021-12-18 EST\n2021-06-18 PDT\n")
         .succeeds();
+    result.stdout_is(concat!(
+        "2021-06-18 00:00:00 -0400\n",
+        "2021-12-18 00:00:00 -0500\n",
+        "2021-06-18 03:00:00 -0400\n",
+    ));
+    result.stderr_contains(concat!(
+        "date: parsed local_zone part: isdst=1\n",
+        "date: input timezone: TZ=\"America/New_York\" environment value, dst\n",
+    ));
+    result.stderr_contains(concat!(
+        "date: parsed local_zone part: isdst=0\n",
+        "date: input timezone: TZ=\"America/New_York\" environment value\n",
+    ));
+    result.stderr_contains("date: parsed zone part: UTC-07\n");
+    assert_eq!(
+        result
+            .stderr_str()
+            .matches("parsed local_zone part:")
+            .count(),
+        2
+    );
+}
 
-    // Stdout should contain only the formatted date
-    assert_eq!(result.stdout_str().trim(), "2005");
+#[uutests::wasi_ignore(NoTzdb)]
+#[test]
+fn test_date_debug_dst_uses_zone_rules() {
+    // Reverse the usual names. The zone rules decide which offset is DST.
+    for (input, dst) in [("2024-07-01 EST", 1), ("2024-01-01 EDT", 0)] {
+        new_ucmd!()
+            .env("TZ", "EDT5EST,M3.2.0,M11.1.0")
+            .args(&["--debug", "-d", input, "+%Z"])
+            .succeeds()
+            .stderr_contains(format!("date: parsed local_zone part: isdst={dst}\n"));
+    }
+}
 
-    // Stderr should contain debug information
-    let stderr = result.stderr_str();
-    assert!(stderr.contains("date: input string:"));
-    assert!(stderr.contains("date: parsed date part:"));
-    assert!(stderr.contains("date: parsed time part:"));
-    assert!(stderr.contains("date: input timezone:"));
+#[uutests::wasi_ignore(NoTzdb)]
+#[test]
+fn test_date_debug_relative_zone() {
+    new_ucmd!()
+        .env("TZ", "America/New_York")
+        .args(&["--debug", "-d", "2021-06-18 EDT + 6 months", "+%F %T"])
+        .succeeds()
+        .stdout_is("2021-12-17 23:00:00\n")
+        .stderr_contains("date: final: (Y-M-D) 2021-12-17 23:00:00 (UTC-05)")
+        .stderr_does_not_contain("parsed date part: (Y-M-D) 2021-12-17");
+}
+
+#[uutests::wasi_ignore(NoTzdb)]
+#[test]
+fn test_date_debug_nonexistent_time() {
+    new_ucmd!()
+        .env("TZ", "America/New_York")
+        .args(&["--debug", "-d", "2024-03-10 02:15:00", "+%s"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("date:     user provided time: '(Y-M-D) 2024-03-10 02:15:00'")
+        .stderr_contains("date:        normalized time: '(Y-M-D) 2024-03-10 03:15:00'")
+        .stderr_contains("nonexistent due to daylight-saving time")
+        .stderr_contains("date: invalid date '2024-03-10 02:15:00'");
+}
+
+#[test]
+fn test_date_debug_last_date() {
+    new_ucmd!()
+        .args(&[
+            "--debug",
+            "-u",
+            "-d",
+            "ignored",
+            "-d",
+            "Sep 23 19:16:48 2020",
+            "+%F",
+        ])
+        .succeeds()
+        .stdout_is("2020-09-23\n")
+        .stderr_contains("date: only using last of multiple -d options\n")
+        .stderr_contains("date: final: (Y-M-D) 2020-09-23 19:16:48 (UTC)")
+        .stderr_does_not_contain("ignored");
 }
 
 #[test]
 fn test_date_debug_various_formats() {
-    // Test debug mode with various date formats and expected output
-    let test_cases = [
-        // (input, format, expected_stdout_contains, expected_stderr_contains, stderr_not_contains, check_input_string)
+    for (input, expected) in [
         (
             "2005-01-01 +345 day",
-            "+%Y-%m-%d",
-            "2005-12-12",
-            "date: parsed date part: (Y-M-D) 2005-12-12",
-            "",
-            true,
+            "date: final: (Y-M-D) 2005-12-12 00:00:00 (UTC)",
         ),
-        (
-            "@0",
-            "+%Y-%m-%d",
-            "1970-01-01",
-            "date: parsed date part: (Y-M-D) 1970-01-01",
-            "warning: using midnight",
-            true,
-        ),
-        (
-            "@-22",
-            "+%s",
-            "-22",
-            "date: parsed date part: (Y-M-D) 1969-12-31",
-            "",
-            true,
-        ),
-        (
-            "2021-03-20 14:53:01 EST",
-            "+%Y-%m-%d",
-            "2021-03-20",
-            "date: parsed date part: (Y-M-D) 2021-03-20",
-            "",
-            true,
-        ),
+        ("@0", "date: final: 0.000000000 (epoch-seconds)"),
+        ("@-22", "date: final: -22.000000000 (epoch-seconds)"),
+        ("2021-03-20 14:53:01 EST", "date: parsed zone part: UTC-05"),
+        ("1 day ago", "date: input string: 1 day ago"),
         (
             "m9",
-            "+%T",
-            "21:00:00",
-            "date: parsed time part:",
-            "",
-            false,
-        ), // Military TZ is composed before parsing
-        (
-            " ",
-            "+%T",
-            "00:00:00",
-            "date: warning: using midnight",
-            "",
-            false,
-        ), // Whitespace is composed
-        (
-            "1 day ago",
-            "+%Y-%m-%d",
-            "",
-            "date: parsed date part: (Y-M-D)",
-            "",
-            true,
+            "date: parsed zone part: UTC+12\ndate: parsed number part: 09:00:00",
         ),
-    ];
-
-    for (
-        input,
-        format,
-        stdout_contains,
-        stderr_contains,
-        stderr_not_contains,
-        check_input_string,
-    ) in test_cases
-    {
-        let result = new_ucmd!()
+        (" ", "date: parsed number part: 00:00:00"),
+        (
+            "2024-03-17 4:55 PM",
+            "date: final: (Y-M-D) 2024-03-17 16:55:00 (UTC)",
+        ),
+        ("20210209", "date: parsed number part: (Y-M-D) 2021-02-09"),
+        (
+            "2020-12-24 12:00:00 UTC -3 days",
+            "date: final: (Y-M-D) 2020-12-21 12:00:00 (UTC)",
+        ),
+    ] {
+        new_ucmd!()
             .env("TZ", "UTC")
-            .args(&["--debug", "-d", input, format])
-            .succeeds();
-
-        if !stdout_contains.is_empty() {
-            assert!(
-                result.stdout_str().contains(stdout_contains),
-                "For input '{input}': stdout should contain '{stdout_contains}', got: {}",
-                result.stdout_str()
-            );
-        }
-
-        let stderr = result.stderr_str();
-        assert!(
-            stderr.contains(stderr_contains),
-            "For input '{input}': stderr should contain '{stderr_contains}'"
-        );
-
-        if check_input_string {
-            assert!(
-                stderr.contains(&format!("date: input string: {input}")),
-                "For input '{input}': stderr should contain input string"
-            );
-        } else {
-            // Just check that there is some input string
-            assert!(
-                stderr.contains("date: input string:"),
-                "For input '{input}': stderr should contain some input string"
-            );
-        }
-
-        if !stderr_not_contains.is_empty() {
-            assert!(
-                !stderr.contains(stderr_not_contains),
-                "For input '{input}': stderr should not contain '{stderr_not_contains}'"
-            );
-        }
+            .args(&["--debug", "-d", input, "+%F"])
+            .succeeds()
+            .stderr_contains(expected);
     }
 }
 
@@ -3919,7 +3966,7 @@ fn test_date_debug_midnight_warnings() {
         ("2005-01-01", "+%Y", true), // No time specified
         ("1997-01-19 08:17:48 +0", "+%Y-%m-%d", false), // Time specified
         ("@0", "+%Y-%m-%d", false),  // Epoch format
-        (" ", "+%T", true),          // Whitespace (defaults to midnight)
+        (" ", "+%T", false),         // Whitespace is parsed as a numeric midnight
     ];
 
     for (input, format, should_warn) in test_cases {
@@ -3945,15 +3992,12 @@ fn test_date_debug_midnight_warnings() {
 
 #[test]
 fn test_date_debug_without_flag() {
-    // Test that without --debug, no debug output appears
-    let result = new_ucmd!()
+    new_ucmd!()
         .env("TZ", "UTC")
-        .args(&["-d", "2005-01-01", "+%Y"])
-        .succeeds();
-
-    let stderr = result.stderr_str();
-    assert!(!stderr.contains("date: input string:"));
-    assert!(!stderr.contains("date: parsed date part:"));
+        .args(&["-d", "@0", "-d", "2005-01-01", "+%Y"])
+        .succeeds()
+        .stdout_is("2005\n")
+        .no_stderr();
 }
 
 #[test]
@@ -3972,22 +4016,28 @@ fn test_date_debug_with_multiple_inputs() {
 
     let stderr = result.stderr_str();
     // Should show debug output for both lines
-    assert!(stderr.contains("date: input string: 2005-01-01"));
-    assert!(stderr.contains("date: input string: 2006-02-02"));
+    assert_eq!(stderr.matches("date: output format:").count(), 2);
     assert!(stderr.contains("date: parsed date part: (Y-M-D) 2005-01-01"));
     assert!(stderr.contains("date: parsed date part: (Y-M-D) 2006-02-02"));
+}
 
-    // Test with stdin
+#[test]
+fn test_date_debug_continues_after_invalid_input() {
     let result = new_ucmd!()
-        .env("TZ", "UTC")
-        .args(&["--debug", "-f", "-", "+%Y"])
-        .pipe_in("2005-01-01\n2006-02-02\n")
-        .succeeds();
-
-    assert_eq!(result.stdout_str(), "2005\n2006\n");
+        .env("LC_ALL", "C")
+        .args(&["--debug", "-u", "-f", "-", "+%Y"])
+        .pipe_in("2005-01-01\ninvalid\n@0\n")
+        .fails_with_code(1);
+    assert_eq!(result.stdout_str(), "2005\n1970\n");
     let stderr = result.stderr_str();
-    assert!(stderr.contains("date: input string: 2005-01-01"));
-    assert!(stderr.contains("date: input string: 2006-02-02"));
+    assert_eq!(stderr.matches("date: output format: '%Y'").count(), 2);
+    assert_eq!(stderr.matches("date: parsed date part:").count(), 1);
+    assert!(stderr.contains(concat!(
+        "date: output format: '%Y'\n",
+        "date: error: parsing failed\n",
+        "date: invalid date 'invalid'\n",
+        "date: parsed number of seconds part: number of seconds: 0\n",
+    )));
 }
 
 #[test]
@@ -3999,7 +4049,7 @@ fn test_date_debug_with_flags() {
             vec!["--debug", "-d", "2005-01-01", "+%Y"],
             true,
             "2005",
-            "date: input string:",
+            "date: output format:",
         ),
         (
             vec!["--debug", "-u", "-d", "2005-01-01", "+%Y-%m-%d %Z"],
@@ -4011,7 +4061,7 @@ fn test_date_debug_with_flags() {
             vec!["--debug", "-R", "-d", "2005-01-01"],
             true,
             "Sat, 01 Jan 2005",
-            "date: input string:",
+            "date: output format:",
         ),
         (
             vec!["--debug", "-d", "invalid", "+%Y"],
@@ -4047,15 +4097,12 @@ fn test_date_debug_with_flags() {
 
 #[test]
 fn test_date_debug_current_time() {
-    // Test that debug mode without -d doesn't produce debug output (no parsing)
-    let result = new_ucmd!()
-        .env("TZ", "UTC")
+    // No parsing happens for "now".
+    new_ucmd!()
+        .env("LC_ALL", "C")
         .args(&["--debug", "+%Y"])
-        .succeeds();
-
-    let stderr = result.stderr_str();
-    // No parsing happens for "now", so no debug output
-    assert_eq!(stderr, "");
+        .succeeds()
+        .stderr_is("date: output format: '%Y'\n");
 }
 
 #[test]
