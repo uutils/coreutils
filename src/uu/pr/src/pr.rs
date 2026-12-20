@@ -124,7 +124,6 @@ impl FileLine {
 }
 
 struct ColumnModeOptions {
-    width: usize,
     columns: usize,
     column_separator: String,
     across_mode: bool,
@@ -1052,7 +1051,6 @@ fn build_options(
 
     let column_mode_options = column_option_value.map(|columns| ColumnModeOptions {
         columns,
-        width: column_width,
         column_separator: column_separator.clone(),
         across_mode,
     });
@@ -1101,12 +1099,8 @@ fn build_options(
     let line_width = if join_lines || merge_with_char_separator {
         None
     } else if columns_to_print > 1 {
-        Some(
-            column_mode_options
-                .as_ref()
-                // -W sets the merged line width and takes precedence over -w.
-                .map_or(page_width.unwrap_or(column_width), |i| i.width),
-        )
+        // -W takes precedence over -w for both columns and merged files.
+        Some(page_width.unwrap_or(column_width))
     } else {
         page_width
     };

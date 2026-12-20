@@ -367,6 +367,20 @@ fn test_with_columns() {
     }
 }
 
+#[rstest]
+#[case::short(&["-2", "-W9"])]
+#[case::long(&["--columns=2", "--page-width=9"])]
+#[case::page_width_first(&["-2", "-W9", "-w15"])]
+#[case::page_width_last(&["-2", "-w15", "-W9"])]
+fn test_page_width_with_columns(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(&["-t", "-S,"])
+        .args(args)
+        .pipe_in("abcdefgh\nx\nABCDEFGH\nY\n")
+        .succeeds()
+        .stdout_only("abcd,ABCD\nx   ,Y\n");
+}
+
 #[test]
 fn test_with_columns_and_across_option() {
     let test_file_path = "column.log";
