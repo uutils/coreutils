@@ -9,6 +9,7 @@
 
 use std::process::Stdio;
 
+use rstest::rstest;
 use uutests::{at_and_ucmd, new_ucmd, util::TestScenario, util_name};
 
 #[test]
@@ -1712,6 +1713,22 @@ fn test_preserve_root_literal_root() {
         .fails()
         .stderr_contains("it is dangerous to operate recursively on '/'")
         .stderr_contains("use --no-preserve-root to override this failsafe");
+}
+
+/// The last of `--no-preserve-root` and `--preserve-root` wins. With `-i`, a
+/// failure to protect '/' shows up as a prompt answered "n", not a removal.
+#[rstest]
+#[case::preserve(&["--no-preserve-root", "--preserve-root"])]
+#[case::preserve_all(&["--no-preserve-root", "--preserve-root=all"])]
+#[case::preserve_again(&["--preserve-root", "--no-preserve-root", "--preserve-root"])]
+fn test_preserve_root_after_no_preserve_root(#[case] args: &[&str]) {
+    new_ucmd!()
+        .arg("-ri")
+        .args(args)
+        .arg("/")
+        .pipe_in("n\n")
+        .fails()
+        .stderr_contains("it is dangerous to operate recursively on '/'");
 }
 
 /// `rm -rf / --no-preserve-root` must get past the failsafe. `strace` fakes the

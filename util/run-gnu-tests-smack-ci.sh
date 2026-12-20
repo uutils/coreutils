@@ -94,7 +94,7 @@ chmod +x "$QEMU_DIR/rootfs/init"
 
 # Build utilities for SMACK/ROOTFS tests
 echo "Building utilities for SMACK/ROOTFS tests..."
-cargo build --profile="${PROFILE}" --features=feat_smack,id,ls,mkdir,mkfifo,mknod,df --no-default-features
+cargo build --profile="${PROFILE}" --features=smack,id,ls,mkdir,mkfifo,mknod,df --no-default-features
 
 # Ship the multicall binary inside the VM; a link to the host path would dangle
 install -m755 "$REPO_DIR/target/${PROFILE}/coreutils" "$QEMU_DIR/rootfs/bin/coreutils"

@@ -213,7 +213,7 @@ fn test_reference() {
     // skip for root or MS-WSL
     // * MS-WSL is bugged (as of 2019-12-25), allowing non-root accounts su-level privileges for `chgrp`
     // * for MS-WSL, succeeds and stdout == 'group of /etc retained as root'
-    if !(getegid().is_root() || uucore::os::is_wsl_1()) {
+    if !(getegid().is_root() || uutests::util::is_wsl_1()) {
         new_ucmd!()
             .arg("-v")
             .arg("--reference=/etc/passwd")
@@ -779,4 +779,24 @@ fn test_chgrp_recursive_verbose_reports_failed_entry() {
             "chgrp: changing group of 'dir': Operation not permitted\n\
              chgrp: changing group of 'dir/file': Operation not permitted\n",
         );
+}
+
+#[test]
+fn test_unknown_non_utf8_group_reports_lookup_error() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    new_ucmd!()
+        .args(&[OsStr::from_bytes(b"unknown_\xff"), OsStr::new("file")])
+        .fails_with_code(1)
+        .stderr_contains("invalid group:");
+    new_ucmd!()
+        .args(&[
+            OsStr::new("--from"),
+            OsStr::from_bytes(b"unknown_\xff"),
+            OsStr::new(&getegid().to_string()),
+            OsStr::new("file"),
+        ])
+        .fails_with_code(1)
+        .stderr_contains("invalid user:");
 }

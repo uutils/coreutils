@@ -6284,6 +6284,18 @@ fn test_invalid_count_keeps_its_leading_zeros() {
         .stderr_is("tail: invalid number of bytes: '0fb'\n");
 }
 
+#[rstest]
+#[case::empty("", "''")]
+#[case::minus_only("-", "''")]
+#[case::plus_only("+", "'+'")]
+#[case::blank(" ", "' '")]
+fn test_invalid_empty_count_is_quoted(#[case] count: &str, #[case] reported: &str) {
+    new_ucmd!()
+        .args(&["-c", count, "/dev/null"])
+        .fails_with_code(1)
+        .stderr_is(format!("tail: invalid number of bytes: {reported}\n"));
+}
+
 #[test]
 fn test_header_quotes_names_needing_it() {
     // Same quoting rules as head: only names that need it are quoted.

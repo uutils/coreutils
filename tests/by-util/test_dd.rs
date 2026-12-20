@@ -411,7 +411,7 @@ fn test_final_stats_unspec() {
         .succeeds()
         .stderr_contains("0+0 records in\n0+0 records out\n0 bytes copied, ")
         .stderr_matches(&Regex::new(r"\d(\.\d+)?(e-\d\d)? s, ").unwrap())
-        .stderr_contains("0.0 B/s");
+        .stderr_contains("0.0 kB/s");
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -524,7 +524,7 @@ fn test_null_stats() {
         .succeeds()
         .stderr_contains("0+0 records in\n0+0 records out\n0 bytes copied, ")
         .stderr_matches(&Regex::new(r"\d(\.\d+)?(e-\d\d)? s, ").unwrap())
-        .stderr_contains("0.0 B/s");
+        .stderr_contains("0.0 kB/s");
 }
 
 #[test]
@@ -1882,6 +1882,61 @@ fn test_skip_input_fifo() {
         .stderr_only("0+0 records in\n0+0 records out\n");
 }
 
+/// A plain write to an output FIFO, which `dd` opens without looking up
+/// its type first.
+#[test]
+#[cfg(unix)]
+fn test_write_output_fifo() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkfifo("fifo");
+
+    let mut ucmd = ts.ucmd();
+    let child = ucmd
+        .args(&["of=fifo", "status=noxfer"])
+        .pipe_in("hello")
+        .run_no_wait();
+
+    assert_eq!(std::fs::read(at.plus("fifo")).unwrap(), b"hello");
+
+    child
+        .wait()
+        .unwrap()
+        .success()
+        .stderr_only("0+1 records in\n0+1 records out\n");
+}
+
+/// `dd` must not stat `if=` or `of=` when no option needs the file type.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::new_output(false)]
+#[case::existing_output(true)]
+fn test_no_stat_of_operands(#[case] existing: bool) {
+    let (at, ts) = uutests::at_and_ts!();
+    at.write("infile", "hello");
+    if existing {
+        at.write("outfile", "old contents");
+    }
+    if !Command::new("strace")
+        .args(["-o", "/dev/null", "true"])
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("skipping: strace is unavailable");
+        return;
+    }
+    ts.cmd("strace")
+        .args(&["-y", "-o", "trace", "-e", "trace=%%stat"])
+        .arg(&ts.bin_path)
+        .args(&["dd", "if=infile", "of=outfile", "status=none"])
+        .succeeds();
+    assert_eq!(at.read("outfile"), "hello");
+    let trace = at.read("trace");
+    assert!(!trace.contains("infile"), "{trace}");
+    assert!(!trace.contains("outfile"), "{trace}");
+}
+
 /// Test for reading part of stdin from each of two child processes.
 #[cfg(not(windows))]
 #[test]
@@ -2166,7 +2221,9 @@ fn test_iflag_direct_read_uses_aligned_buffer() {
 }
 
 // `dd` has to accept a `bs=` far larger than the data it will copy, the way
-// GNU dd does, so the copy buffer must not fault in its pages.
+// GNU dd does, so the copy buffer must not fault in its pages. 512 MiB is
+// large enough that faulting it in would exceed the RSS threshold below,
+// while still fitting in the address space of memory-constrained CI hosts.
 #[test]
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn test_large_bs_does_not_fault_in_copy_buffer() {
@@ -2192,10 +2249,10 @@ fn test_large_bs_does_not_fault_in_copy_buffer() {
         usage.ru_maxrss
     }
 
-    let growth = peak_rss_kib("bs=4G") - peak_rss_kib("bs=4K");
+    let growth = peak_rss_kib("bs=512M") - peak_rss_kib("bs=4K");
     assert!(
         growth < 64 << 10,
-        "a 4 GiB copy buffer raised peak RSS by {growth} KiB"
+        "a 512 MiB copy buffer raised peak RSS by {growth} KiB"
     );
 }
 

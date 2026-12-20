@@ -9,12 +9,23 @@ use itertools::Itertools as _;
 use std::cmp;
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use uucore::{Args, error::strip_errno};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
+
+/// strip executable's suffix e.g. `.exe`, `.EXE`, `.wasm` only on required platforms.
+/// Using the executable without suffix on those platforms are not supported.
+fn util_name_from_path(path: &Path) -> &std::ffi::OsStr {
+    if std::env::consts::EXE_SUFFIX.is_empty() {
+        path.file_name().unwrap_or_default()
+    } else {
+        path.file_stem().unwrap_or_default()
+    }
+}
 
 fn matched_utility<T>(name: &[u8], utils: &UtilityMap<T>) -> Option<&'static str> {
     if name.ends_with(b"utils") {
@@ -33,7 +44,7 @@ fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
     // Depending on /proc/self/exe is fine since this is an extension.
     // GNUmakefile installs hardlinks by default.
     let target = std::env::current_exe().ok()?;
-    let name = target.file_stem()?;
+    let name = util_name_from_path(&target);
     matched_utility(name.as_encoded_bytes(), utils)
 }
 
@@ -68,12 +79,9 @@ fn main() -> ExitCode {
     let utils = util_map();
     let mut args = uucore::args_os().peekable();
 
-    let binary = validation::binary_path(args.next().unwrap());
-    let Some(file_stem) = binary.file_stem() else {
-        usage(&utils, b"<unknown binary name>");
-        return ExitCode::SUCCESS;
-    };
-    let binary_as_util = file_stem.as_encoded_bytes();
+    let binary = validation::binary_path(args.next().unwrap_or_default());
+    let binary = util_name_from_path(&binary);
+    let binary_as_util = binary.as_encoded_bytes();
 
     // binary name ends with util name?
     let is_coreutils = binary_as_util.ends_with(b"utils");
@@ -102,7 +110,7 @@ fn main() -> ExitCode {
     {
         Some(OsString::from(util))
     } else {
-        return validation::not_found(file_stem);
+        return validation::not_found(binary);
     };
 
     // 0th argument equals util name?

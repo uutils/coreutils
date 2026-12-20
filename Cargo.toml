@@ -482,18 +482,19 @@ feat_selinux = [
   "mkdir/selinux",
   "mkfifo/selinux",
   "mknod/selinux",
+  "mv/selinux",
   "selinux",
   "stat/selinux",
 ]
-# "feat_smack" == enable support for SMACK Security Context (by using `--features feat_smack`)
+# "smack" == enable support for SMACK Security Context (by using `--features smack`)
 # NOTE:
-# * Running a uutils compiled with `feat_smack` requires a SMACK enabled Kernel at run time.
-feat_smack = [
-  "id/smack",
-  "ls/smack",
-  "mkdir/smack",
-  "mkfifo/smack",
-  "mknod/smack",
+# * Running a uutils compiled with `smack` requires a SMACK enabled Kernel at run time.
+smack = [
+  "id?/smack",
+  "ls?/smack",
+  "mkdir?/smack",
+  "mkfifo?/smack",
+  "mknod?/smack",
 ]
 ##
 ## feature sets

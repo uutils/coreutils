@@ -105,7 +105,17 @@ fn test_non_utf8_filename_errors(
         .args(&files)
         .fails_with_code(1)
         .stdout_is(" 61 62\n")
-        .stderr_is(format!("od: $'invalid-\\xFF': {error}\n"));
+        .stderr_is(format!("od: 'invalid-'$'\\377': {error}\n"));
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("od: {name}: No such file or directory\n"));
 }
 
 // Test that od can read one file and dump with default format
@@ -1149,6 +1159,27 @@ fn test_strings_skip_bytes_within_input() {
         .stdout_only("abcd\n");
 }
 
+// Like -j or -N, -S turns off the old `od FILE OFFSET` form, so `+4` is a file.
+#[test]
+fn test_strings_operand_is_not_an_offset() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("f", "hello\n");
+    at.write("+4", "wxyz\0");
+    scene
+        .ucmd()
+        .args(&["-S", "4", "f", "+4"])
+        .succeeds()
+        .stdout_only("0000006 wxyz\n");
+
+    at.remove("+4");
+    scene
+        .ucmd()
+        .args(&["-S", "4", "f", "+4"])
+        .fails_with_code(1)
+        .stderr_only("od: +4: No such file or directory\n");
+}
+
 // A seekable special file such as /dev/null can be skipped past its (empty)
 // end without error, matching GNU od.
 #[cfg(unix)]
@@ -1217,6 +1248,37 @@ fn test_read_bytes_large_suffix_with_radix_prefix() {
         .pipe_in("ab")
         .succeeds()
         .stdout_only(" 61 62\n");
+}
+
+// GNU's -j/-N number parser accepts a leading '+' and leading blanks; a blank
+// between the sign and the number, a doubled sign, or a '-' stays an error.
+#[test]
+fn test_skip_and_read_bytes_leading_plus() {
+    let input = "abcdefghijklmnopq";
+
+    for skip in ["+5", " +5", "  5"] {
+        new_ucmd!()
+            .args(&["-An", "-c", "-j", skip])
+            .run_piped_stdin(input.as_bytes())
+            .success()
+            .stdout_only("   f   g   h   i   j   k   l   m   n   o   p   q\n");
+    }
+
+    new_ucmd!()
+        .args(&["-An", "-tx1", "-N", "+4"])
+        .run_piped_stdin(input.as_bytes())
+        .success()
+        .stdout_only(" 61 62 63 64\n");
+}
+
+#[test]
+fn test_skip_bytes_sign_errors() {
+    for skip in ["+ 5", "++5", "+-5"] {
+        new_ucmd!()
+            .args(&["-c", "-j", skip])
+            .fails_with_code(1)
+            .stderr_only(format!("od: invalid -j argument '{skip}'\n"));
+    }
 }
 
 #[test]
