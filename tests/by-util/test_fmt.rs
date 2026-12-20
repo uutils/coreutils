@@ -991,3 +991,17 @@ fn test_fmt_paragraph_indentation_columns(
         .succeeds()
         .stdout_only(expected);
 }
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_fmt_prefix_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    new_ucmd!()
+        .arg("-p")
+        .arg(OsStr::from_bytes(b"\xff"))
+        .pipe_in(b"\xff a\n\xff b\n".as_slice())
+        .succeeds()
+        .stdout_only_bytes(b"\xff a b\n");
+}
