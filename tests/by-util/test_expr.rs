@@ -2402,64 +2402,58 @@ fn test_exit_with_3_write_error() {
         .stderr_is("expr: No space left on device\n");
 }
 
-#[test]
-fn test_reversed_range_in_bracket_is_an_empty_set() {
-    // A range whose end sorts before its start matches nothing.
-    new_ucmd!()
-        .args(&["abc", ":", "[b-a]"])
-        .fails_with_code(1)
-        .stdout_only("0\n");
-    new_ucmd!()
-        .args(&["abc", ":", "[z-a]b"])
-        .fails_with_code(1)
-        .stdout_only("0\n");
-    new_ucmd!()
-        .args(&["abc", ":", "[c-a]*"])
-        .fails_with_code(1)
-        .stdout_only("0\n");
-    // Negated, it matches every character.
-    new_ucmd!()
-        .args(&["abc", ":", "[^z-a]"])
-        .succeeds()
-        .stdout_only("1\n");
-    new_ucmd!()
-        .args(&["abc", ":", "[^z-a]*"])
-        .succeeds()
-        .stdout_only("3\n");
+// A range whose end sorts before its start matches nothing, and the other
+// members of the bracket expression keep working.
+#[rstest]
+#[case("abc", "[b-a]", "0")]
+#[case("abc", "[z-a]b", "0")]
+#[case("abc", "[c-a]*", "0")]
+#[case("abc", "[^z-a]", "1")]
+#[case("abc", "[^z-a]*", "3")]
+#[case("abc", "[b-ac]", "0")]
+#[case("cab", "[b-ac]*", "1")]
+#[case("abc", "[[:alpha:]b-a]*", "3")]
+#[case("abc", "[z-a[:alpha:]]*", "3")]
+#[case("^", "[z-a^]", "1")]
+#[case("x", "[z-a^b]", "0")]
+#[case("b", "[z-a^b]", "1")]
+fn test_reversed_range_in_bracket(#[case] subject: &str, #[case] pattern: &str, #[case] out: &str) {
+    let result = new_ucmd!().args(&[subject, ":", pattern]).run();
+    if out == "0" {
+        result.code_is(1);
+    } else {
+        result.success();
+    }
+    result.stdout_only(format!("{out}\n"));
 }
 
-#[test]
-fn test_reversed_range_keeps_other_bracket_members() {
-    new_ucmd!()
-        .args(&["abc", ":", "[b-ac]"])
-        .fails_with_code(1)
-        .stdout_only("0\n");
-    new_ucmd!()
-        .args(&["cab", ":", "[b-ac]*"])
-        .succeeds()
-        .stdout_only("1\n");
-    new_ucmd!()
-        .args(&["abc", ":", "[[:alpha:]b-a]*"])
-        .succeeds()
-        .stdout_only("3\n");
-    new_ucmd!()
-        .args(&["abc", ":", "[z-a[:alpha:]]*"])
-        .succeeds()
-        .stdout_only("3\n");
-}
-
-#[test]
-fn test_reversed_range_does_not_turn_caret_into_negation() {
-    new_ucmd!()
-        .args(&["^", ":", "[z-a^]"])
-        .succeeds()
-        .stdout_only("1\n");
-    new_ucmd!()
-        .args(&["x", ":", "[z-a^b]"])
-        .fails_with_code(1)
-        .stdout_only("0\n");
-    new_ucmd!()
-        .args(&["b", ":", "[z-a^b]"])
-        .succeeds()
-        .stdout_only("1\n");
+// A `[` that does not open a class is an ordinary member, and `[.].]` is a
+// collating symbol whose `]` does not close the bracket expression.
+#[rstest]
+#[case("[", "[[z-a]", "1")]
+#[case("a", "[[z-a]", "0")]
+#[case("[", "[z-a[]", "1")]
+#[case("a", "[z-a[]", "0")]
+#[case("[", "[a[]", "1")]
+#[case("b", "[[a-c]", "1")]
+#[case("[", "[a-[]", "0")]
+#[case("]", "[[.].]]", "1")]
+#[case("]", "[z-a[.].]]", "1")]
+#[case("a", "[[.a.]]", "1")]
+#[case("b", "[[=a=]]", "0")]
+#[case("<", "[[.<.]]", "1")]
+#[case("-", "[a[.-.]z]", "1")]
+#[case("b", "[a[.-.]z]", "0")]
+fn test_bracket_with_literal_open_bracket(
+    #[case] subject: &str,
+    #[case] pattern: &str,
+    #[case] out: &str,
+) {
+    let result = new_ucmd!().args(&[subject, ":", pattern]).run();
+    if out == "0" {
+        result.code_is(1);
+    } else {
+        result.success();
+    }
+    result.stdout_only(format!("{out}\n"));
 }

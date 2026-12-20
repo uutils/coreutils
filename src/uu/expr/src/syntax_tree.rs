@@ -264,14 +264,11 @@ fn check_posix_regex_errors(pattern: &str) -> ExprResult<()> {
     }
 }
 
-/// Remove the ranges of a bracket expression whose end sorts before its start.
-///
-/// POSIX leaves such a range undefined and GNU expr accepts it as an empty
-/// set of characters, while fancy-regex rejects it. `bracket` is the whole
-/// expression, from `[` to the closing `]`. Anything unusual (classes,
-/// collating symbols or non-ASCII characters next to a range, chained ranges)
-/// is returned unchanged.
-fn drop_reversed_ranges(bracket: &str) -> String {
+/// Rewrite a bracket expression for fancy-regex: drop the ranges whose end
+/// sorts before their start (GNU accepts them as empty) and escape a literal
+/// `[`. `bracket` runs from `[` to the closing `]`; unusual input is
+/// returned unchanged.
+fn rewrite_bracket(bracket: &str) -> String {
     let chars: Vec<char> = bracket.chars().collect();
     let last = chars.len() - 1;
     let negated = chars.get(1) == Some(&'^');
@@ -279,19 +276,23 @@ fn drop_reversed_ranges(bracket: &str) -> String {
     let mut members = String::new();
     let mut kept = 0;
     let mut dropped = false;
+    let mut escaped = false;
+    // A `[` that does not open a class is a member, but fancy-regex would
+    // read it as a nested set.
+    let push = |members: &mut String, c: char| {
+        if c == '[' {
+            members.push('\\');
+        }
+        members.push(c);
+    };
     while i < last {
         let c = chars[i];
         if c == '\\' {
             return bracket.to_string();
         }
-        if c == '[' {
-            let Some(kind) = chars
-                .get(i + 1)
-                .copied()
-                .filter(|k| matches!(k, ':' | '.' | '='))
-            else {
-                return bracket.to_string();
-            };
+        let opens_class = c == '[' && matches!(chars.get(i + 1), Some(':' | '.' | '='));
+        if opens_class {
+            let kind = chars[i + 1];
             // Copy `[:name:]`, `[.x.]` or `[=x=]` whole. As a range endpoint
             // it is an error for GNU, so leave the expression alone then.
             let Some(len) = (i + 3..last).find(|&j| chars[j] == kind && chars[j + 1] == ']') else {
@@ -301,14 +302,24 @@ fn drop_reversed_ranges(bracket: &str) -> String {
             if chars.get(end) == Some(&'-') && end + 1 < last {
                 return bracket.to_string();
             }
-            members.extend(&chars[i..end]);
+            if kind != ':' && len == i + 3 {
+                // `[.x.]` or `[=x=]` stands for the character itself.
+                if matches!(chars[i + 2], '[' | ']' | '\\' | '^' | '-' | '&' | '~') {
+                    members.push('\\');
+                }
+                members.push(chars[i + 2]);
+                escaped = true;
+            } else {
+                members.extend(&chars[i..end]);
+            }
             kept += 1;
             i = end;
             continue;
         }
         if chars.get(i + 1) == Some(&'-') && i + 2 < last {
             let end = chars[i + 2];
-            if end == '[' || end == '\\' || !c.is_ascii() || !end.is_ascii() {
+            let end_opens_class = end == '[' && matches!(chars.get(i + 3), Some(':' | '.' | '='));
+            if end == '\\' || end_opens_class || !c.is_ascii() || !end.is_ascii() {
                 return bracket.to_string();
             }
             if chars.get(i + 3) == Some(&'-') && i + 4 < last {
@@ -318,7 +329,9 @@ fn drop_reversed_ranges(bracket: &str) -> String {
             if end < c {
                 dropped = true;
             } else {
-                members.extend(&chars[i..i + 3]);
+                push(&mut members, c);
+                members.push('-');
+                push(&mut members, end);
                 kept += 1;
             }
             i += 3;
@@ -327,12 +340,12 @@ fn drop_reversed_ranges(bracket: &str) -> String {
             if c == '^' && members.is_empty() && !negated {
                 members.push('\\');
             }
-            members.push(c);
+            push(&mut members, c);
             kept += 1;
             i += 1;
         }
     }
-    if !dropped {
+    if !(dropped || escaped || members.contains("\\[")) {
         return bracket.to_string();
     }
     if kept == 0 {
@@ -378,7 +391,7 @@ fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
             } else if curr == ']' && !curr_is_escaped && !is_first {
                 in_bracket = false;
                 let bracket = re_string.split_off(bracket_start_idx);
-                re_string.push_str(&drop_reversed_ranges(&bracket));
+                re_string.push_str(&rewrite_bracket(&bracket));
             }
         } else {
             match curr {
