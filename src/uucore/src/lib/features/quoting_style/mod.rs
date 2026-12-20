@@ -425,9 +425,7 @@ pub mod parser {
 #[cfg(test)]
 mod tests {
     use crate::i18n::UEncoding;
-    use crate::quoting_style::{
-        QuotingStyle, escape_control_chars, escape_name_inner, locale_aware_shell_escape,
-    };
+    use crate::quoting_style::{QuotingStyle, escape_control_chars, escape_name_inner};
 
     // spell-checker:ignore (tests/words) one\'two one'two
 
