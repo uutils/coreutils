@@ -1203,3 +1203,44 @@ fn test_seed_long_range_no_repeat() {
 fn test_empty_range_no_repeat() {
     new_ucmd!().arg("-i4-3").succeeds().no_output();
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("shuf: {name}: "));
+}
+
+#[test]
+fn test_bidi_output_filename_error() {
+    let name = "missing/\u{2066}";
+    new_ucmd!()
+        .args(&["-e", "a", "-o", name])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("shuf: failed to open '{name}' for writing: "));
+}
+
+#[test]
+fn test_bidi_random_source_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .args(&["-e", "a"])
+        .arg(format!("--random-source={name}"))
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("shuf: failed to open random source '{name}': "));
+}
+
+#[test]
+fn test_bidi_unexpected_argument() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .args(&["a", name])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("unexpected argument '{name}' found"));
+}

@@ -22,6 +22,7 @@ use rand::{
 use uucore::display::{OsWrite, Quotable};
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::format_usage;
+use uucore::quoting_style::{locale_aware_shell_escape, locale_aware_shell_escape_always};
 use uucore::translate;
 
 mod compat_random_source;
@@ -88,7 +89,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         if let Some(second_file) = operands.next() {
             return Err(UUsageError::new(
                 1,
-                translate!("shuf-error-unexpected-argument", "arg" => second_file.quote()),
+                translate!("shuf-error-unexpected-argument", "arg" => locale_aware_shell_escape_always(second_file)),
             ));
         }
         Mode::Default(file.into())
@@ -128,7 +129,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         // without reading the input or the random source.
         if let Some(ref s) = options.output {
             File::create(s).map_err_context(
-                || translate!("shuf-error-failed-to-open-for-writing", "file" => s.quote()),
+                || translate!("shuf-error-failed-to-open-for-writing", "file" => locale_aware_shell_escape_always(s)),
             )?;
         }
         return Ok(());
@@ -148,7 +149,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         RandomSource::Seed(ref seed) => WrappedRng::Seed(SeededRng::new(seed)),
         RandomSource::File(ref r) => {
             let file = File::open(r).map_err_context(
-                || translate!("shuf-error-failed-to-open-random-source", "file" => r.quote()),
+                || translate!("shuf-error-failed-to-open-random-source", "file" => locale_aware_shell_escape_always(r)),
             )?;
             let file = BufReader::new(file);
             WrappedRng::File(RandomSourceAdapter::new(file))
@@ -277,7 +278,7 @@ fn open_output(output: Option<&Path>) -> UResult<BufWriter<Box<dyn OsWrite>>> {
         None => Box::new(stdout()),
         Some(s) => {
             let file = File::create(s).map_err_context(
-                || translate!("shuf-error-failed-to-open-for-writing", "file" => s.quote()),
+                || translate!("shuf-error-failed-to-open-for-writing", "file" => locale_aware_shell_escape_always(s)),
             )?;
             Box::new(file)
         }
@@ -293,7 +294,7 @@ fn read_input_file(filename: &Path) -> UResult<Vec<u8>> {
             .map_err_context(|| translate!("shuf-error-read-error"))?;
         Ok(data)
     } else {
-        std::fs::read(filename).map_err_context(|| filename.maybe_quote().to_string())
+        std::fs::read(filename).map_err_context(|| locale_aware_shell_escape(filename))
     }
 }
 
