@@ -74,14 +74,13 @@ fn test_stdbuf_search_order_exe_dir_first() {
     let lib_name = format!("libstdbuf.{lib_extension}");
 
     // Look for libstdbuf in the build directory deps folder
-    // During build, libstdbuf.so is in target/debug/deps/ or target/release/deps/
+    // During build, libstdbuf.so is in target/debug/ or target/release/
     // This allows running tests without requiring installation to a root-owned path
     // ts.bin_path is the path to the binary file, so we get its parent directory first
     let source_lib = ts
         .bin_path
         .parent()
         .expect("Binary should have a parent directory")
-        .join("deps")
         .join(&lib_name);
 
     // Fail test if the library doesn't exist - it should have been built
@@ -266,6 +265,54 @@ fn test_stdbuf_invalid_mode_fails() {
                 );
         }
     }
+}
+
+#[test]
+#[cfg(all(
+    unix,
+    not(target_os = "freebsd"),
+    not(target_os = "openbsd"),
+    not(all(target_arch = "x86_64", target_env = "musl"))
+))]
+fn test_stdbuf_repeated_options() {
+    // Options may be given more than once, and the last value for
+    // each stream wins (visible in the _STDBUF_* variables stdbuf
+    // passes to the command).
+    new_ucmd!()
+        .args(&[
+            "-i",
+            "1",
+            "--input=2",
+            "-oL",
+            "--output=0",
+            "-e",
+            "3",
+            "-e",
+            "4",
+            "sh",
+            "-c",
+            "printf '%s %s %s' \"$_STDBUF_I\" \"$_STDBUF_O\" \"$_STDBUF_E\"",
+        ])
+        .succeeds()
+        .stdout_is("2 0 4");
+    new_ucmd!()
+        .args(&["-o0", "-oL", "sh", "-c", "printf '%s' \"$_STDBUF_O\""])
+        .succeeds()
+        .stdout_is("L");
+
+    // Every value is validated, even one overridden later.
+    new_ucmd!()
+        .args(&["-o", "bogus", "-o", "L", "head"])
+        .fails_with_code(125)
+        .stderr_contains("invalid mode 'bogus'");
+    new_ucmd!()
+        .args(&["-o", "1024R", "-o", "L", "head"])
+        .fails_with_code(125)
+        .stderr_contains("invalid mode '1024R'");
+    new_ucmd!()
+        .args(&["-i", "L", "-i", "0", "head"])
+        .fails_with_code(125)
+        .usage_error("line buffering stdin is meaningless");
 }
 
 // macos uses DYLD_PRINT_LIBRARIES, not LD_DEBUG, so disable on macos at the moment.

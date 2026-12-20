@@ -23,7 +23,6 @@ touch-error-no-such-file-or-directory = Aucun fichier ou répertoire de ce type
 touch-error-failed-to-get-attributes = échec d'obtention des attributs de { $path }
 touch-error-setting-times-of-path = définition des temps de { $path }
 touch-error-invalid-date-format = format de date invalide { $date }
-touch-error-unable-to-parse-date = Impossible d'analyser la date : { $date }
 touch-error-windows-stdout-path-failed = GetFinalPathNameByHandleW a échoué avec le code { $code }
 touch-error-invalid-filetime = La source a un temps d'accès ou de modification invalide : { $time }
 touch-error-reference-file-inaccessible = échec d'obtention des attributs de { $path } : { $error }

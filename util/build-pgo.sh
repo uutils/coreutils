@@ -216,7 +216,7 @@ run sha256sum "$BLOB"
 
 # file management: cp/mv/rm/ls are as hot in practice as anything above
 run cp "$WORDS" "${WORK}/copy.txt"
-run cp -r "${REPO_ROOT}/src/uu/sort" "${WORK}/tree"
+run cp -R "${REPO_ROOT}/src/uu/sort" "${WORK}/tree"
 run mv "${WORK}/copy.txt" "${WORK}/moved.txt"
 run mv "${WORK}/tree" "${WORK}/tree2"
 run ls -la "${REPO_ROOT}/src/uu"

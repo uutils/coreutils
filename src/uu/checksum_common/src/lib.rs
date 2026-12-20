@@ -183,6 +183,9 @@ pub fn checksum_main(
         if algo.is_some_and(AlgoKind::is_legacy) {
             return Err(ChecksumError::AlgorithmNotSupportedWithCheck.into());
         }
+        if matches.get_flag(options::ZERO) {
+            return Err(ChecksumError::ZeroCheck.into());
+        }
         // Maybe, we should just use clap
         if tag {
             return Err(ChecksumError::TagCheck.into());

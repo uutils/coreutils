@@ -337,45 +337,40 @@ fn parse_options(args: &ArgMatches) -> std::result::Result<NumfmtOptions, ParseE
         to_unit,
     };
 
-    let padding = match args.get_one::<String>(PADDING) {
-        Some(s) => s
+    let padding = if let Some(value) = args.get_one::<String>(PADDING) {
+        value
             .parse::<isize>()
-            .map_err(|_| s)
-            .and_then(|n| match n {
-                0 => Err(s),
-                _ => Ok(n),
-            })
-            .map_err(|s| OptionValueError {
-                message: translate!("numfmt-error-invalid-padding", "value" => s.quote()),
+            .ok()
+            .filter(|&n| n != 0)
+            .ok_or_else(|| OptionValueError {
+                message: translate!("numfmt-error-invalid-padding", "value" => value.quote()),
                 option: PADDING,
-                value: s.clone(),
+                value: value.clone(),
                 // A zero parses fine and only fails on meaning.
-                label: (s == "0").then_some("numfmt-diag-label-zero-padding"),
+                label: (value == "0").then_some("numfmt-diag-label-zero-padding"),
                 help: "numfmt-diag-help-padding",
-            }),
-        None => Ok(0),
-    }?;
+            })?
+    } else {
+        0
+    };
 
-    let header = if args.value_source(HEADER) == Some(ValueSource::CommandLine) {
-        let value = args.get_one::<String>(HEADER).unwrap();
-
+    let header = if args.value_source(HEADER) == Some(ValueSource::CommandLine)
+        && let Some(value) = args.get_one::<String>(HEADER)
+    {
         value
             .parse::<usize>()
-            .map_err(|_| value)
-            .and_then(|n| match n {
-                0 => Err(value),
-                _ => Ok(n),
-            })
-            .map_err(|value| OptionValueError {
+            .ok()
+            .filter(|&n| n != 0)
+            .ok_or_else(|| OptionValueError {
                 message: translate!("numfmt-error-invalid-header", "value" => value.quote()),
                 option: HEADER,
                 value: value.clone(),
                 label: (value == "0").then_some("numfmt-diag-label-zero-header"),
                 help: "numfmt-diag-help-header",
-            })
+            })?
     } else {
-        Ok(0)
-    }?;
+        0
+    };
 
     // --field still conflicts with itself, like in GNU numfmt.
     if args

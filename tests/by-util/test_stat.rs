@@ -45,6 +45,18 @@ fn test_format_hyphen_leading_as_separate_arg() {
         .stdout_is("-/\n");
 }
 
+#[rstest]
+#[case::format(&["-c", "%n", "-c", "%s"], "12\n")]
+#[case::printf(&["--printf", "%n", "--printf", "%s"], "12")]
+#[case::dereference(&["-L", "-L", "-c", "%s"], "12\n")]
+#[case::terse(&["-t", "-t", "-c", "%s"], "12\n")]
+#[case::file_system(&["-f", "-f", "-c", "%n"], "f\n")]
+fn test_repeated_option(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(args).arg("f").succeeds().stdout_only(expected);
+}
+
 #[cfg(unix)]
 const NORMAL_FORMAT_STR: &str =
     "%a %A %b %B %d %D %f %F %g %G %h %i %m %n %o %s %u %U %x %X %y %Y %z %Z"; // avoid "%w %W" (birth/creation) due to `stat` limitations and linux kernel & rust version capability variations
@@ -769,6 +781,27 @@ fn test_quoting_style_invalid_env() {
         .no_stderr();
 }
 
+// Like printf, an integer conversion with a precision ignores the 0 flag.
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest]
+#[case::size("%08.4s", "    0012")]
+#[case::size_no_precision("%08s", "00000012")]
+#[case::size_precision_zero("%08.0s", "      12")]
+#[case::size_precision_dot("%08.s", "      12")]
+#[case::octal_mode("%08.4a", "    0644")]
+#[case::hex_mode("%08.4f", "    81a4")]
+#[case::links("%08.4h", "    0001")]
+fn test_printf_zero_flag_with_precision(#[case] format: &str, #[case] expected: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    std::fs::set_permissions(at.plus("f"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    ucmd.args(&["--printf", format, "f"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_printf_octal_1() {
     let ts = TestScenario::new(util_name!());
@@ -1236,4 +1269,14 @@ fn test_alternate_octal_adds_a_single_zero(#[case] format: &str, #[case] expecte
     ucmd.args(&["-c", format, "f", "z"])
         .succeeds()
         .stdout_is(expected);
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_default_format_device_type_label() {
+    new_ucmd!()
+        .arg("/dev/null")
+        .succeeds()
+        .stdout_contains(" Device type: ");
 }

@@ -47,6 +47,7 @@ jobs:
       - name: Install prerequisites
         shell: bash
         run: |
+          sudo rm -vf /etc/apt/sources.list.d/*.list
           sudo apt-get update
           sudo apt-get install -y mandoc locales-all
           sudo apt-get install -y libselinux1-dev libsystemd-dev libacl1-dev libattr1-dev libcap-dev

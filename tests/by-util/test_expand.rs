@@ -613,7 +613,6 @@ fn test_zero_increment_without_a_tab_list() {
     }
     new_ucmd!()
         .args(&["-t", "/0,2,5"])
-        .pipe_in("a\tb\n")
         .fails_with_code(1)
         .stderr_only("expand: '/' specifier only allowed with the last value\n");
 }

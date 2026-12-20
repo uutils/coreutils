@@ -21,7 +21,7 @@ fn test_normal() {
     for (key, value) in env::vars() {
         println!("{key}: {value}");
     }
-    if (is_ci() || uucore::os::is_wsl()) && result.stderr_str().contains("no login name") {
+    if (is_ci() || uutests::util::is_wsl()) && result.stderr_str().contains("no login name") {
         // ToDO: investigate WSL failure
         // In the CI, some server are failing to return logname.
         // As seems to be a configuration issue, ignoring it
@@ -43,7 +43,7 @@ fn test_help() {
 #[test]
 fn test_output_format() {
     let result = new_ucmd!().run();
-    if (is_ci() || uucore::os::is_wsl()) && result.stderr_str().contains("no login name") {
+    if (is_ci() || uutests::util::is_wsl()) && result.stderr_str().contains("no login name") {
         return;
     }
     result.success();

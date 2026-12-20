@@ -305,10 +305,53 @@ fn test_split_additional_suffix_hyphen_value() {
     assert_eq!(glob.collate(), at.read_bytes(name));
 }
 
+#[rstest]
+#[case::elide_empty_files("-e")]
+#[case::unbuffered("-u")]
+#[case::verbose("--verbose")]
+fn test_split_repeated_flag(#[case] flag: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n2\n");
+    ucmd.args(&[flag, flag, "in"]).succeeds();
+    assert_eq!(at.read("xaa"), "1\n2\n");
+}
+
+#[rstest]
+#[case::suffix_length(&["-a", "3", "-a", "1"], "xa")]
+#[case::additional_suffix(&["--additional-suffix=.a", "--additional-suffix=.b"], "xaa.b")]
+fn test_split_repeated_option_keeps_last(#[case] args: &[&str], #[case] file: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n");
+    ucmd.args(args).arg("in").succeeds();
+    assert_eq!(at.read(file), "1\n");
+}
+
+#[rstest]
+#[case::bytes(&["-b", "2", "-b", "3"])]
+#[case::line_bytes(&["-C", "2", "-C", "3"])]
+#[case::lines(&["-l", "2", "-l", "3"])]
+#[case::number(&["-n", "2", "-n", "3"])]
+fn test_split_repeated_strategy_fails(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n");
+    ucmd.args(args).arg("in").fails_with_code(1);
+}
+
 // note: the test_filter* tests below are unix-only
 // windows support has been waived for now because of the difficulty of getting
 // the `cmd` call right
 // see https://github.com/rust-lang/rust/issues/29494
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+#[cfg(unix)]
+fn test_filter_repeated_keeps_last() {
+    new_ucmd!()
+        .args(&["--filter=echo first", "--filter=cat"])
+        .pipe_in("1\n")
+        .succeeds()
+        .stdout_is("1\n");
+}
 
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
@@ -2023,6 +2066,32 @@ fn test_round_robin_limited_file_descriptors() {
         .args(&["-n", "r/40", "onehundredlines.txt"])
         .limit(Resource::NOFILE, 9, 9)
         .succeeds();
+}
+
+#[test]
+// TODO(#7542): Re-enable on Android once we figure out why rlimit is broken.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_number_bytes_chunk_larger_than_memory_limit() {
+    let scene = TestScenario::new(util_name!());
+    File::create(scene.fixtures.plus("large"))
+        .unwrap()
+        .set_len(256 * 1024 * 1024)
+        .unwrap();
+    // Coverage instrumentation and profile merging need additional address space.
+    let memory_limit = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+        128 * 1024 * 1024
+    } else {
+        64 * 1024 * 1024
+    };
+    for n in ["1/2", "2/2"] {
+        scene
+            .ucmd()
+            .args(&["-n", n, "large"])
+            .limit(Resource::AS, memory_limit, memory_limit)
+            .set_stdout(std::process::Stdio::null())
+            .succeeds()
+            .no_stderr();
+    }
 }
 
 // Chunks deferred because of the open files limit must still be created or

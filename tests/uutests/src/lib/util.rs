@@ -186,8 +186,37 @@ pub fn is_ci() -> bool {
     env::var("CI").is_ok_and(|s| s.eq_ignore_ascii_case("true"))
 }
 
+/// Test if the program is running under WSL version 1
+pub fn is_wsl_1() -> bool {
+    #[cfg(target_os = "linux")]
+    return !is_wsl_2()
+        && fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|s| {
+            let a = s.to_ascii_lowercase();
+            a.contains("microsoft") || a.contains("wsl")
+        });
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Test if the program is running under WSL version 2
+pub fn is_wsl_2() -> bool {
+    #[cfg(target_os = "linux")]
+    return fs::read_to_string("/proc/sys/kernel/osrelease")
+        .is_ok_and(|s| s.to_ascii_lowercase().contains("wsl2"));
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Test if the program is running under WSL
+pub fn is_wsl() -> bool {
+    is_wsl_1() || is_wsl_2()
+}
+
 /// Check if a locale is available on the system by verifying that
 /// `locale charmap` returns `"UTF-8"` when `LC_ALL` is set to the given locale.
+///
+/// On non-Unix targets there is no `locale` command, so this always returns
+/// `true` (locale-dependent behavior is Unix-specific anyway).
 #[cfg(unix)]
 pub fn is_locale_available(locale: &str) -> bool {
     use std::process::Command;
@@ -196,6 +225,12 @@ pub fn is_locale_available(locale: &str) -> bool {
         .arg("charmap")
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "UTF-8")
+}
+
+/// Non-Unix stub: see the Unix version above.
+#[cfg(not(unix))]
+pub fn is_locale_available(_locale: &str) -> bool {
+    true
 }
 
 /// Read a test scenario fixture, returning its bytes
@@ -1084,8 +1119,20 @@ pub fn recursive_copy(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Root of the filesystem the test fixtures live on. On Windows this is the
+/// drive of the temporary directory, which is not always `C:`.
 pub fn get_root_path() -> &'static str {
-    if cfg!(windows) { "C:\\" } else { "/" }
+    if cfg!(windows) {
+        static ROOT: OnceLock<String> = OnceLock::new();
+        ROOT.get_or_init(|| match env::temp_dir().components().next() {
+            Some(std::path::Component::Prefix(prefix)) => {
+                format!("{}\\", prefix.as_os_str().to_string_lossy())
+            }
+            _ => "C:\\".to_owned(),
+        })
+    } else {
+        "/"
+    }
 }
 
 /// Compares the extended attributes (xattrs) of two files or directories.
@@ -3467,6 +3514,14 @@ pub fn run_ucmd_as_root_with_stdin_stdout(
             Err(e) => Err(format!("{UUTILS_WARNING}: {e}")),
         }
     }
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+pub fn unshare_mountable() -> bool {
+    Command::new("unshare")
+        .args(["-rm", "mount", "-t", "tmpfs", "tmpfs", "/etc"])
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Sanity checks for test utils

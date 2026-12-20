@@ -167,6 +167,7 @@ impl DirectiveError {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Padding {
     Zero,
     Space,
@@ -398,17 +399,25 @@ fn print_it(output: &OutputType, flags: Flags, width: usize, precision: Precisio
     // By default, a sign  is  used only for negative numbers.
     // A + overrides a space if both are used.
     let padding_char = determine_padding_char(flags);
+    // With a precision, an integer conversion ignores the 0 flag.
+    let integer_padding = if precision == Precision::NotSpecified {
+        padding_char
+    } else {
+        Padding::Space
+    };
 
     match output {
         OutputType::Str(s) => print_str(s, flags, width, precision),
         OutputType::OsStr(s) => print_os_str(s, flags, width, precision),
-        OutputType::Integer(num) => print_integer(*num, flags, width, precision, padding_char),
-        OutputType::Unsigned(num) => print_unsigned(*num, flags, width, precision, padding_char),
+        OutputType::Integer(num) => print_integer(*num, flags, width, precision, integer_padding),
+        OutputType::Unsigned(num) => {
+            print_unsigned(*num, flags, width, precision, integer_padding);
+        }
         OutputType::UnsignedOct(num) => {
-            print_unsigned_oct(*num, flags, width, precision, padding_char);
+            print_unsigned_oct(*num, flags, width, precision, integer_padding);
         }
         OutputType::UnsignedHex(num) => {
-            print_unsigned_hex(*num, flags, width, precision, padding_char);
+            print_unsigned_hex(*num, flags, width, precision, integer_padding);
         }
         OutputType::Timestamp(seconds, nanoseconds) => {
             print_timestamp(
@@ -1451,12 +1460,11 @@ impl Stater {
         } else {
             let device_line = if show_dev_type {
                 format!(
-                    "{}: %Hd,%Ld\t{}: %-10i  {}: %-5h {} {}: %t,%T\n",
+                    "{}: %Hd,%Ld\t{}: %-10i  {}: %-5h {}: %t,%T\n",
                     translate!("stat-word-device"),
                     translate!("stat-word-inode"),
                     translate!("stat-word-links"),
-                    translate!("stat-word-device"),
-                    translate!("stat-word-type")
+                    translate!("stat-word-device-type")
                 )
             } else {
                 format!(
@@ -1513,6 +1521,7 @@ pub fn uu_app() -> Command {
         .after_help(translate!("stat-after-help"))
         .override_usage(format_usage(&translate!("stat-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::DEREFERENCE)
                 .short('L')
