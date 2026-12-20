@@ -3,7 +3,10 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore memmem xfffoo
+
 use std::{
+    borrow::Cow,
     ffi::OsString,
     fs::File,
     io::{BufRead, BufReader, IsTerminal as _, Stdin, Stdout, Write, stdin, stdout},
@@ -21,6 +24,7 @@ use crossterm::{
     style::Attribute,
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use memchr::memmem;
 
 use uucore::error::{UResult, USimpleError, UUsageError, strip_errno};
 use uucore::format_usage;
@@ -171,8 +175,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 length > 1,
                 Some(&file.to_string_lossy()),
                 next_file_str.as_deref(),
-                &mut options,
+                &options,
             )?;
+            // The start line only applies to the first file
+            options.from_line = 0;
         }
     } else {
         let stdin = stdin();
@@ -180,7 +186,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             // stdin is not a pipe
             return Err(UUsageError::new(1, MoreError::BadUsage.to_string()));
         }
-        more(Input::from_stdin(stdin), false, None, None, &mut options)?;
+        more(Input::from_stdin(stdin), false, None, None, &options)?;
     }
 
     Ok(())
@@ -316,8 +322,10 @@ impl Input {
         }
     }
 
-    fn read_line(&mut self, buf: &mut String) -> std::io::Result<usize> {
-        self.reader.read_line(buf)
+    /// Append one line to `buf` as raw bytes, so any file can be shown.
+    /// Returns the number of bytes read from the input.
+    fn read_line(&mut self, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+        self.reader.read_until(b'\n', buf)
     }
 
     fn len(&self) -> Option<u64> {
@@ -335,6 +343,16 @@ enum OutputType {
 impl OutputType {
     fn is_tty(&self) -> bool {
         matches!(self, Self::Tty(_))
+    }
+
+    /// Write bytes from the input as they are. The Windows console only
+    /// accepts UTF-8, so invalid bytes are replaced there.
+    fn write_text(&mut self, text: &[u8]) -> std::io::Result<()> {
+        #[cfg(windows)]
+        if self.is_tty() {
+            return self.write_all(String::from_utf8_lossy(text).as_bytes());
+        }
+        self.write_all(text)
     }
 }
 
@@ -409,7 +427,7 @@ fn more(
     multiple_file: bool,
     file_name: Option<&str>,
     next_file: Option<&str>,
-    options: &mut Options,
+    options: &Options,
 ) -> UResult<()> {
     // Initialize output
     let out = setup_term()?;
@@ -434,18 +452,28 @@ fn more(
     // Reset multi-file settings after initial display
     if multiple_file {
         pager.reset_multi_file_header();
-        options.from_line = 0;
     }
     // Main event loop
     pager.process_events(options)
 }
 
+/// The line at `index` in `text` without trailing whitespace, given where
+/// each line ends.
+fn line_at<'t>(text: &'t [u8], line_ends: &[u64], index: usize) -> Option<&'t [u8]> {
+    let end = *line_ends.get(index)? as usize;
+    let start = index
+        .checked_sub(1)
+        .map_or(0, |prev| line_ends[prev] as usize);
+    Some(text[start..end].trim_ascii_end())
+}
+
 struct Pager<'a> {
     /// Source of the content (file, stdin); also holds the cached file size.
     input: Input,
-    /// Storage for the lines read from the input
-    lines: Vec<String>,
-    /// Running total of byte sizes for each line, used for positioning
+    /// Bytes of the lines read from the input, as they were read
+    text: Vec<u8>,
+    /// Running total of byte sizes for each line: where each line ends in
+    /// `text`, also used for positioning
     cumulative_line_sizes: Vec<u64>,
     /// Index of the line currently displayed at the top of the screen
     upper_mark: usize,
@@ -453,7 +481,7 @@ struct Pager<'a> {
     content_rows: usize,
     /// Count of blank lines that have been condensed in the current view
     lines_squeezed: usize,
-    pattern: Option<String>,
+    pattern: Option<&'a str>,
     file_name: Option<&'a str>,
     next_file: Option<&'a str>,
     eof_reached: bool,
@@ -468,19 +496,19 @@ impl<'a> Pager<'a> {
         rows: u16,
         file_name: Option<&'a str>,
         next_file: Option<&'a str>,
-        options: &Options,
+        options: &'a Options,
         stdout: OutputType,
     ) -> Self {
         // Reserve one line for the status bar, ensuring at least one content row
         let content_rows = rows.saturating_sub(1).max(1) as usize;
         Self {
             input,
-            lines: Vec::with_capacity(content_rows),
-            cumulative_line_sizes: Vec::new(),
+            text: Vec::new(),
+            cumulative_line_sizes: Vec::with_capacity(content_rows),
             upper_mark: options.from_line,
             content_rows,
             lines_squeezed: 0,
-            pattern: options.pattern.clone(),
+            pattern: options.pattern.as_deref(),
             file_name,
             next_file,
             eof_reached: false,
@@ -501,11 +529,11 @@ impl<'a> Pager<'a> {
 
     /// Wrap `text` in the reverse-video attribute when stdout is a tty; return
     /// the plain text otherwise.
-    fn highlight_text(&self, text: &str) -> String {
+    fn highlight_text<'t>(&self, text: &'t str) -> Cow<'t, str> {
         if self.stdout.is_tty() {
-            format!("{}{text}{}", Attribute::Reverse, Attribute::Reset)
+            format!("{}{text}{}", Attribute::Reverse, Attribute::Reset).into()
         } else {
-            text.to_string()
+            text.into()
         }
     }
 
@@ -528,11 +556,15 @@ impl<'a> Pager<'a> {
         Ok(())
     }
 
+    /// The line at `index` without trailing whitespace, if it has been read.
+    fn line(&self, index: usize) -> Option<&[u8]> {
+        line_at(&self.text, &self.cumulative_line_sizes, index)
+    }
+
     fn read_until_line(&mut self, target_line: usize) -> UResult<bool> {
         // Read lines until we reach the target line or EOF
-        let mut line = String::new();
-        while self.lines.len() <= target_line {
-            let bytes_read = self.input.read_line(&mut line)?;
+        while self.cumulative_line_sizes.len() <= target_line {
+            let bytes_read = self.input.read_line(&mut self.text)?;
             if bytes_read == 0 {
                 return Ok(false); // EOF
             }
@@ -540,10 +572,6 @@ impl<'a> Pager<'a> {
             let last_pos = self.cumulative_line_sizes.last().copied().unwrap_or(0);
             self.cumulative_line_sizes
                 .push(last_pos + bytes_read as u64);
-            // Remove trailing whitespace
-            line = line.trim_end().to_string();
-            // Store the line (using mem::take to avoid clone)
-            self.lines.push(std::mem::take(&mut line));
         }
         Ok(true)
     }
@@ -587,19 +615,19 @@ impl<'a> Pager<'a> {
     }
 
     fn search_pattern_in_file(&mut self) -> Option<usize> {
-        let pattern = self.pattern.clone().expect("pattern should be set");
+        let pattern = self.pattern.expect("pattern should be set");
         let mut line_num = self.upper_mark;
         loop {
             match self.get_line(line_num)? {
-                line if line.contains(&pattern) => return Some(line_num),
+                line if memmem::find(line, pattern.as_bytes()).is_some() => return Some(line_num),
                 _ => line_num += 1,
             }
         }
     }
 
-    fn get_line(&mut self, index: usize) -> Option<&String> {
+    fn get_line(&mut self, index: usize) -> Option<&[u8]> {
         match self.read_until_line(index) {
-            Ok(true) => self.lines.get(index),
+            Ok(true) => self.line(index),
             _ => None,
         }
     }
@@ -748,8 +776,8 @@ impl<'a> Pager<'a> {
         if self.squeeze {
             // Move upper mark to the first non-empty line
             while self.upper_mark > 0 {
-                let line = self.lines.get(self.upper_mark).expect("line should exist");
-                if !line.trim().is_empty() {
+                let line = self.line(self.upper_mark).expect("line should exist");
+                if !line.trim_ascii().is_empty() {
                     break;
                 }
                 self.upper_mark = self.upper_mark.saturating_sub(1);
@@ -783,6 +811,8 @@ impl<'a> Pager<'a> {
         // Reset squeezed lines counter
         self.lines_squeezed = 0;
         // Display lines until we've filled the screen
+        let pattern = self.pattern.filter(|p| !p.is_empty());
+        let highlighted = pattern.map(|p| self.highlight_text(p));
         let mut lines_printed = 0;
         let mut index = self.upper_mark;
         while lines_printed < self.content_rows {
@@ -798,13 +828,19 @@ impl<'a> Pager<'a> {
                 index += 1;
                 continue;
             }
-            // Display the line
-            let mut line = self.lines[index].clone();
-            if let Some(pattern) = &self.pattern {
-                let highlighted = self.highlight_text(pattern);
-                line = line.replace(pattern, &highlighted);
+            // Display the line, with the pattern highlighted
+            let mut line = line_at(&self.text, &self.cumulative_line_sizes, index)
+                .expect("line should be read");
+            self.stdout.write_all(b"\r")?;
+            if let (Some(pattern), Some(highlighted)) = (pattern, &highlighted) {
+                while let Some(at) = memmem::find(line, pattern.as_bytes()) {
+                    self.stdout.write_text(&line[..at])?;
+                    self.stdout.write_all(highlighted.as_bytes())?;
+                    line = &line[at + pattern.len()..];
+                }
             }
-            self.stdout.write_all(format!("\r{line}\n").as_bytes())?;
+            self.stdout.write_text(line)?;
+            self.stdout.write_all(b"\n")?;
             lines_printed += 1;
             index += 1;
         }
@@ -822,7 +858,7 @@ impl<'a> Pager<'a> {
             return false;
         }
         // Squeeze only if both current and previous lines are empty
-        match (self.lines.get(index), self.lines.get(index - 1)) {
+        match (self.line(index), self.line(index - 1)) {
             (Some(current), Some(previous)) => current.is_empty() && previous.is_empty(),
             _ => false,
         }
@@ -830,15 +866,15 @@ impl<'a> Pager<'a> {
 
     fn draw_status_bar(&mut self, wrong_key: Option<char>) -> std::io::Result<()> {
         // Calculate the index of the last visible line
-        let lower_mark =
-            (self.upper_mark + self.content_rows).min(self.lines.len().saturating_sub(1));
+        let lower_mark = (self.upper_mark + self.content_rows)
+            .min(self.cumulative_line_sizes.len().saturating_sub(1));
         // Determine progress information to display
         // - Show next file name when at EOF and there is a next file
         // - Otherwise show percentage of the file read (if available)
         let progress_info = if self.eof_reached {
             self.next_file
                 .as_ref()
-                .map(|next_file| format!(" (Next file: {next_file})"))
+                .map(|next_file| format!(" (Next file: {next_file})").into())
                 .unwrap_or_default()
         } else if let Some(file_size) = self.input.len() {
             // For files, show percentage or END
@@ -848,18 +884,18 @@ impl<'a> Pager<'a> {
                 .copied()
                 .unwrap_or_default();
             if file_size == 0 {
-                " (END)".to_string()
+                " (END)".into()
             } else {
                 let percentage = (position as f64 / file_size as f64 * 100.0).round() as u16;
                 if percentage >= 100 {
-                    " (END)".to_string()
+                    " (END)".into()
                 } else {
-                    format!(" ({percentage}%)")
+                    format!(" ({percentage}%)").into()
                 }
             }
         } else {
             // For stdin, don't show percentage
-            String::new()
+            Cow::Borrowed("")
         };
         // Base status message with progress info
         let file_name = self.file_name.unwrap_or(":");
@@ -916,7 +952,7 @@ mod tests {
     }
 
     struct TestPagerBuilder {
-        content: String,
+        content: Vec<u8>,
         options: Options,
         rows: u16,
         next_file: Option<&'static str>,
@@ -925,7 +961,7 @@ mod tests {
     impl Default for TestPagerBuilder {
         fn default() -> Self {
             Self {
-                content: String::new(),
+                content: Vec::new(),
                 options: Options {
                     silent: false,
                     _logical: false,
@@ -946,27 +982,29 @@ mod tests {
 
     #[allow(dead_code)]
     impl TestPagerBuilder {
-        fn new(content: &str) -> Self {
+        fn new(content: impl AsRef<[u8]>) -> Self {
             Self {
-                content: content.to_string(),
+                content: content.as_ref().to_vec(),
                 ..Default::default()
             }
         }
 
         fn build(mut self) -> Pager<'static> {
             let mut tmpfile = tempfile().unwrap();
-            tmpfile.write_all(self.content.as_bytes()).unwrap();
+            tmpfile.write_all(&self.content).unwrap();
             tmpfile.rewind().unwrap();
             let out = OutputType::Test(Vec::new());
             if let Some(rows) = self.options.lines {
                 self.rows = rows;
             }
+            // Leaked so the pager can borrow the options for as long as the test runs
+            let options = Box::leak(Box::new(self.options));
             Pager::new(
                 Input::from_file(tmpfile).unwrap(),
                 self.rows,
                 None,
                 self.next_file,
-                &self.options,
+                options,
                 out,
             )
         }
@@ -1022,7 +1060,7 @@ mod tests {
     fn test_get_line_and_len() {
         let content = "a\n\tb\nc\n";
         let mut pager = TestPagerBuilder::new(content).build();
-        assert_eq!(pager.get_line(1).unwrap(), "\tb");
+        assert_eq!(pager.get_line(1).unwrap(), b"\tb");
         assert_eq!(pager.cumulative_line_sizes.len(), 2);
         assert_eq!(pager.cumulative_line_sizes[1], 5);
     }
@@ -1069,6 +1107,20 @@ mod tests {
         pager.draw_status_bar(None).unwrap();
         let stdout = String::from_utf8_lossy(&pager.stdout);
         assert!(stdout.contains(&translate!("more-help-message")));
+    }
+
+    #[test]
+    fn test_non_utf8_content() {
+        let mut tmpfile = tempfile().unwrap();
+        tmpfile.write_all(b"abc\xff\nok\n").unwrap();
+        tmpfile.rewind().unwrap();
+        let mut input = Input::from_file(tmpfile).unwrap();
+        let mut line = Vec::new();
+        assert_eq!(input.read_line(&mut line).unwrap(), 5);
+        assert_eq!(line, b"abc\xff\n");
+        line.clear();
+        assert_eq!(input.read_line(&mut line).unwrap(), 3);
+        assert_eq!(line, b"ok\n");
     }
 
     #[test]
@@ -1165,6 +1217,19 @@ mod tests {
         let stdout = String::from_utf8_lossy(&pager.stdout);
         assert!(stdout.contains("bar"));
         assert!(!stdout.contains("foo"));
+    }
+
+    #[test]
+    fn test_draw_lines_with_pattern() {
+        let content = b"foo bar foo\n\xfffoo\xff\nbaz\n";
+        let mut pager = TestPagerBuilder::new(content).pattern("foo").build();
+        pager.draw_lines().unwrap();
+        // Each match is written once and the bytes around it are kept
+        assert!(
+            pager
+                .stdout
+                .starts_with(b"\rfoo bar foo\n\r\xfffoo\xff\n\rbaz\n")
+        );
     }
 
     #[test]
