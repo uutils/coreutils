@@ -691,6 +691,30 @@ impl<'a> IntoCharByteIterator<'a> for &'a [u8] {
     }
 }
 
+// setup clap with `--help/--version` without short `-h/-V` aliases.
+pub trait HelpVersion {
+    fn help_version(self) -> Self;
+}
+
+impl HelpVersion for clap::Command {
+    fn help_version(self) -> Self {
+        self.disable_help_flag(true)
+            .disable_version_flag(true)
+            .arg(
+                clap::Arg::new("help")
+                    .long("help")
+                    .help(translate!("help-flag-help"))
+                    .action(clap::ArgAction::Help),
+            )
+            .arg(
+                clap::Arg::new("version")
+                    .long("version")
+                    .help(translate!("help-flag-version"))
+                    .action(clap::ArgAction::Version),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
