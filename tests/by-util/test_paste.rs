@@ -591,8 +591,8 @@ fn test_long_line_with_limited_memory() {
 
 #[test]
 fn test_long_line_output() {
-    // The first line of the first file is longer than the 64 KiB that paste
-    // reads at a time.
+    // The first line of the first file is longer than what paste reads at a
+    // time.
     let long = "a".repeat(100 * 1024);
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("long", &format!("{long}\nb\n"));
@@ -600,6 +600,20 @@ fn test_long_line_output() {
     ucmd.args(&["-d", ":,", "long", "short", "long"])
         .succeeds()
         .stdout_only(format!("{long}:1,{long}\nb:2,b\n:3,\n"));
+}
+
+#[test]
+fn test_carriage_return_at_read_boundary() {
+    // Each line's `\r` is the last byte paste reads at a time, so it is held
+    // back until the next byte shows whether it is part of the line ending.
+    let line = "a".repeat(uucore::io::DEFAULT_BUF_SIZE - 1);
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("long", &format!("{line}\r\n{line}\rx\n"));
+    at.write("short", "1\n2\n");
+    let cr = if cfg!(windows) { "" } else { "\r" };
+    ucmd.args(&["-d", ":", "long", "short"])
+        .succeeds()
+        .stdout_only(format!("{line}{cr}:1\n{line}\rx:2\n"));
 }
 
 #[test]

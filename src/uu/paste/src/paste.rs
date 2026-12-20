@@ -413,7 +413,7 @@ impl InputSource {
         buf: &mut Vec<u8>,
         writer: &mut impl Write,
     ) -> UResult<usize> {
-        const LIMIT: usize = 64 * 1024;
+        const LIMIT: usize = uucore::io::DEFAULT_BUF_SIZE;
 
         let mut read = 0;
         loop {
