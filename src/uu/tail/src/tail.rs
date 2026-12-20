@@ -267,7 +267,7 @@ fn open_file(path: &Path, _nonblocking: bool) -> io::Result<File> {
 
 /// Whether `file` is the file that standard output writes to.
 fn is_stdout<
-    #[cfg(any(unix, target_os = "wasi"))] F: std::os::fd::AsFd,
+    #[cfg(not(windows))] F: std::os::fd::AsFd,
     #[cfg(windows)] F: std::os::windows::io::AsRawHandle,
 >(
     file: &F,

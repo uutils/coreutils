@@ -1319,6 +1319,10 @@ fn collect_directory_entries<O: LsOutput>(
         ));
     }
 
+    let dir = path_data.path();
+    // Entries of "." get no "./" prefix, so error messages name them as given by `read_dir`.
+    let dir_is_dot = dir.as_os_str() == ".";
+
     for raw_entry in read_dir.by_ref() {
         let dir_entry = match raw_entry {
             Ok(path) => path,
@@ -1333,9 +1337,10 @@ fn collect_directory_entries<O: LsOutput>(
         if should_display(&dir_entry, &file_name, config) {
             // What `dir_entry.path()` returns, as `read_dir` was opened on `path_data.path()`,
             // but allocated at its final size instead of grown to it.
-            let dir = path_data.path();
             let mut path = PathBuf::with_capacity(dir.as_os_str().len() + 1 + file_name.len());
-            path.push(dir);
+            if !dir_is_dot {
+                path.push(dir);
+            }
             path.push(&file_name);
             entries.push(PathData::new(
                 path.into(),
@@ -1388,7 +1393,7 @@ struct DirId(u64, u64);
 
 impl DirId {
     fn new(info: &FileInformation) -> Self {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         return Self(info.dev(), info.inode());
         #[cfg(windows)]
         return Self(info.dev(), info.file_index());
@@ -1488,12 +1493,18 @@ fn enter_directory<O: LsOutput>(
         write_directory_entries(entries, config, output)?;
 
         if config.recursive {
+            let in_dot = entry.path.as_os_str() == ".";
             for child in entries
                 .iter()
                 .filter(|p| p.file_type().is_some_and(FileType::is_dir) && !p.is_dot_dir)
                 .rev()
             {
-                let child_path = child.path().to_path_buf();
+                // Entries of "." have bare names; put the "./" back for the header.
+                let child_path = if in_dot {
+                    entry.path.join(child.file_name())
+                } else {
+                    child.path().to_path_buf()
+                };
                 let child_must_dereference = child.must_dereference;
                 let child_command_line = child.command_line;
 

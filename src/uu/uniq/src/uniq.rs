@@ -211,9 +211,9 @@ impl Uniq {
 
     fn is_c_locale() -> bool {
         ["LC_ALL", "LC_CTYPE", "LANG"]
-            .iter()
-            .find_map(|&key| std::env::var_os(key))
-            .filter(|v| !v.is_empty())
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .find(|v| !v.is_empty())
             .is_none_or(|v| v == "C" || v == "POSIX")
     }
 
@@ -402,11 +402,13 @@ fn handle_obsolete(args: impl uucore::Args) -> (Vec<OsString>, Option<usize>, Op
         })
         .collect();
 
-    // exacted String values (if any) for skip_fields_old and skip_chars_old
-    // are guaranteed to consist of ascii digit chars only at this point
-    // so, it is safe to parse into usize and collapse Result into Option
-    let skip_fields_old: Option<usize> = skip_fields_old.and_then(|v| v.parse::<usize>().ok());
-    let skip_chars_old: Option<usize> = skip_chars_old.and_then(|v| v.parse::<usize>().ok());
+    let saturating_parse = |v: String| match v.parse::<usize>() {
+        Ok(n) => Some(n),
+        Err(e) if *e.kind() == IntErrorKind::PosOverflow => Some(usize::MAX),
+        Err(_) => None,
+    };
+    let skip_fields_old = skip_fields_old.and_then(saturating_parse);
+    let skip_chars_old = skip_chars_old.and_then(saturating_parse);
 
     (filtered_args, skip_fields_old, skip_chars_old)
 }

@@ -2068,6 +2068,32 @@ fn test_round_robin_limited_file_descriptors() {
         .succeeds();
 }
 
+#[test]
+// TODO(#7542): Re-enable on Android once we figure out why rlimit is broken.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_number_bytes_chunk_larger_than_memory_limit() {
+    let scene = TestScenario::new(util_name!());
+    File::create(scene.fixtures.plus("large"))
+        .unwrap()
+        .set_len(256 * 1024 * 1024)
+        .unwrap();
+    // Coverage instrumentation and profile merging need additional address space.
+    let memory_limit = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+        128 * 1024 * 1024
+    } else {
+        64 * 1024 * 1024
+    };
+    for n in ["1/2", "2/2"] {
+        scene
+            .ucmd()
+            .args(&["-n", n, "large"])
+            .limit(Resource::AS, memory_limit, memory_limit)
+            .set_stdout(std::process::Stdio::null())
+            .succeeds()
+            .no_stderr();
+    }
+}
+
 // Chunks deferred because of the open files limit must still be created or
 // truncated when they receive no data, so a reused prefix keeps no stale bytes.
 #[rstest]

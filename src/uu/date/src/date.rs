@@ -89,6 +89,9 @@ const OPT_REFERENCE: &str = "reference";
 const OPT_UNIVERSAL: &str = "universal";
 const OPT_UNIVERSAL_2: &str = "utc";
 
+// The last of these output format options wins.
+const OUTPUT_FORMAT_OPTIONS: [&str; 3] = [OPT_ISO_8601, OPT_RFC_EMAIL, OPT_RFC_3339];
+
 // GNU treats `-I` followed by a space as a flag and the next word as a format operand. Clap would
 // consume that word as the optional value, so translate attached `-I<fmt>` forms, including short
 // option groups such as `-uIhours`, to `--iso-8601=<fmt>` and let Clap handle bare `-I`. A preceding
@@ -360,6 +363,9 @@ fn parse_military_timezone_with_offset(s: &str) -> Option<(i32, DayDelta)> {
     } else {
         0
     };
+    if additional_hours > 23 {
+        return None;
+    }
 
     // Map military timezone letter to UTC offset
     let tz_offset = match letter {
@@ -735,7 +741,7 @@ pub fn uu_app() -> Command {
                 .num_args(0..=1)
                 .require_equals(true)
                 .default_missing_value(OPT_DATE)
-                .overrides_with(OPT_ISO_8601)
+                .overrides_with_all(OUTPUT_FORMAT_OPTIONS)
                 .help(translate!("date-help-iso-8601")),
         )
         .arg(
@@ -752,7 +758,7 @@ pub fn uu_app() -> Command {
                 .long(OPT_RFC_EMAIL)
                 .alias(OPT_RFC_2822)
                 .alias(OPT_RFC_822)
-                .overrides_with(OPT_RFC_EMAIL)
+                .overrides_with_all(OUTPUT_FORMAT_OPTIONS)
                 .help(translate!("date-help-rfc-email"))
                 .action(ArgAction::SetTrue),
         )
@@ -761,6 +767,7 @@ pub fn uu_app() -> Command {
                 .long(OPT_RFC_3339)
                 .value_name("FMT")
                 .value_parser(ShortcutValueParser::new([DATE, SECONDS, NS]))
+                .overrides_with_all(OUTPUT_FORMAT_OPTIONS)
                 .help(translate!("date-help-rfc-3339")),
         )
         .arg(
@@ -2449,6 +2456,7 @@ mod tests {
         assert_eq!(parse_military_timezone_with_offset("j"), None); // Reserved for local time
         assert_eq!(parse_military_timezone_with_offset(""), None); // Empty
         assert_eq!(parse_military_timezone_with_offset("m999"), None); // Too long
+        assert_eq!(parse_military_timezone_with_offset("z24"), None); // Not an hour
         assert_eq!(parse_military_timezone_with_offset("9m"), None); // Starts with digit
     }
 

@@ -1604,6 +1604,21 @@ fn test_install_dir_req_verbose() {
         .stdout_contains("install: creating directory 'sub5/a'\ninstall: creating directory 'sub5/a/b'\ninstall: creating directory 'sub5/a/b/c'\n'source_file1' -> 'sub5/a/b/c/file'");
 }
 
+#[rstest]
+#[case::nested(&["a/b"], "install: creating directory 'a'\ninstall: creating directory 'a/b'\n")]
+#[case::existing_parent(&["dir/b/c"], "install: creating directory 'dir/b'\ninstall: creating directory 'dir/b/c'\n")]
+#[case::several(&["x", "y/z"], "install: creating directory 'x'\ninstall: creating directory 'y'\ninstall: creating directory 'y/z'\n")]
+#[case::dot_and_slashes(&["p/./q", "r//s"], "install: creating directory 'p'\ninstall: creating directory 'p/./q'\ninstall: creating directory 'r'\ninstall: creating directory 'r//s'\n")]
+#[case::existing(&["dir"], "")]
+fn test_install_dir_verbose(#[case] dirs: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(&["-d", "-v"])
+        .args(dirs)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_install_chown_file_invalid() {
     let scene = TestScenario::new(util_name!());
@@ -1737,6 +1752,18 @@ fn test_install_compare_option() {
         .args(&["-C", "--strip", "--strip-program=echo", first, second])
         .fails_with_code(1)
         .stderr_contains("Options --compare and --strip are mutually exclusive");
+}
+
+#[test]
+fn test_install_strip_with_directory() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    scene
+        .ucmd()
+        .args(&["-d", "-s", "newdir"])
+        .fails_with_code(1); // clap's error message
+    assert!(!at.dir_exists("newdir"));
 }
 
 #[test]
@@ -2370,6 +2397,25 @@ fn test_install_no_target_directory_failing_combine_with_target_directory() {
         .stderr_contains(
             "Options --target-directory and --no-target-directory are mutually exclusive",
         );
+}
+
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+#[case::long(&["--target-directory=d1", "-t", "d2"])]
+#[case::missing_first(&["-t", "missing", "-t", "d2"])]
+#[case::no_target_directory(&["-T", "-t", "d1", "-t", "d2"])]
+fn test_install_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("f")
+        .fails_with_code(1)
+        .stderr_only("install: multiple target directories specified\n");
+    assert!(!at.file_exists("d1/f"));
+    assert!(!at.file_exists("d2/f"));
 }
 
 #[test]

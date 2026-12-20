@@ -236,6 +236,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     if let Some(ref maybe_dir) = target_dir
         && !Path::new(&maybe_dir).is_dir()
     {
+        // A target that cannot be accessed at all is reported with the reason.
+        fs::metadata(maybe_dir).map_err_context(
+            || translate!("mv-error-target-directory", "path" => maybe_dir.quote()),
+        )?;
         return Err(MvError::TargetNotADirectory(maybe_dir.quote().to_string()).into());
     }
 
@@ -568,10 +572,18 @@ fn assert_not_same_file(
         }
     };
 
+    // Allow moving a symlink onto another hard link of its referent; replacing
+    // the symlink's target name or the file's only link is still refused below.
+    let symlink_onto_other_link = source.is_symlink()
+        && canonicalized_source != canonicalized_target
+        && uucore::fs::FileInformation::from_path(target, false)
+            .is_ok_and(|info| info.number_of_links() > 1);
+
     let same_file = opts.backup == BackupMode::None
         && (canonicalized_source.eq(&canonicalized_target)
             || are_hardlinks_to_same_file(source, target)
-            || are_hardlinks_or_one_way_symlink_to_same_file(source, target));
+            || (!symlink_onto_other_link
+                && are_hardlinks_or_one_way_symlink_to_same_file(source, target)));
 
     // get the expected target path to show in errors
     // this is based on the argument and not canonicalized
@@ -773,6 +785,9 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
     };
 
     if !target_dir.is_dir() {
+        // A target that cannot be accessed at all is reported with the reason.
+        fs::metadata(target_dir)
+            .map_err_context(|| translate!("mv-error-target", "path" => target_dir.quote()))?;
         return Err(MvError::NotADirectory(target_dir.quote().to_string()).into());
     }
 
@@ -987,8 +1002,9 @@ fn rename(
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     if let Some(ref context) = opts.context {
-        set_selinux_security_context(to, Some(context))
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        // -Z gives an empty context, which means the default context for `to`
+        let context = Some(context).filter(|c| !c.is_empty());
+        set_selinux_security_context(to, context).map_err(|e| io::Error::other(e.to_string()))?;
     }
 
     if opts.verbose {

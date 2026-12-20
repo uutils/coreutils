@@ -150,6 +150,20 @@ fn test_mv_move_multiple_files_into_file() {
     assert!(at.file_exists(file2));
 }
 
+#[rstest]
+#[case::target(&["f", "g", "missing"], "mv: target 'missing': No such file or directory\n")]
+#[case::target_slash(&["f", "g", "missing/"], "mv: target 'missing/': No such file or directory\n")]
+#[case::target_dir(&["-t", "missing", "f"], "mv: target directory 'missing': No such file or directory\n")]
+#[case::target_dir_slash(&["-t", "missing/", "f"], "mv: target directory 'missing/': No such file or directory\n")]
+fn test_mv_missing_target_directory(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.touch("g");
+    ucmd.args(args).fails_with_code(1).stderr_only(expected);
+    assert!(at.file_exists("f"));
+    assert!(!at.file_exists("missing"));
+}
+
 #[test]
 fn test_mv_move_file_between_dirs() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -825,6 +839,74 @@ fn test_mv_same_symlink() {
         .arg(file_a)
         .fails()
         .stderr_only(format!("mv: '{file_c}' and '{file_a}' are the same file\n"));
+}
+
+/// A symlink and another hard link of its referent are different files.
+/// Replacing that link leaves the data reachable through the remaining link.
+/// Replacing the name the symlink points at still destroys the data.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_symlink_onto_other_hard_link_of_referent() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("f", "s");
+
+    ucmd.arg("s").arg("h").succeeds().no_output();
+    assert!(!at.symlink_exists("s"));
+    assert!(at.symlink_exists("h"));
+    assert_eq!(at.read_symlink("h"), "f");
+    assert_eq!(at.read("f"), "payload");
+
+    // The destination is the name the symlink points at, and another link
+    // still exists. The move must be refused and the file left unchanged.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("f", "s");
+    ucmd.arg("s")
+        .arg("f")
+        .fails()
+        .stderr_only("mv: 's' and 'f' are the same file\n");
+    assert!(at.symlink_exists("s"));
+    assert!(!at.symlink_exists("f"));
+    assert_eq!(at.read("f"), "payload");
+    assert_eq!(at.read("h"), "payload");
+
+    // The file's only name is the one the symlink points at.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.relative_symlink_file("f", "s");
+    ucmd.arg("s")
+        .arg("f")
+        .fails()
+        .stderr_only("mv: 's' and 'f' are the same file\n");
+    assert!(at.symlink_exists("s"));
+    assert_eq!(at.read("f"), "payload");
+
+    // The symlink names the other link. Replacing `f` leaves `h`.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.relative_symlink_file("h", "s");
+    ucmd.arg("s").arg("f").succeeds().no_output();
+    assert!(!at.symlink_exists("s"));
+    assert!(at.symlink_exists("f"));
+    assert_eq!(at.read_symlink("f"), "h");
+    assert_eq!(at.read("h"), "payload");
+
+    // A relative symlink in another directory.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "payload");
+    at.hard_link("f", "h");
+    at.mkdir("sub");
+    at.relative_symlink_file("../f", "sub/s");
+    ucmd.arg("sub/s").arg("h").succeeds().no_output();
+    assert!(!at.symlink_exists("sub/s"));
+    assert!(at.symlink_exists("h"));
+    assert_eq!(at.read_symlink("h"), "../f");
+    assert_eq!(at.read("f"), "payload");
 }
 
 #[test]
@@ -3197,58 +3279,93 @@ fn test_mv_cross_device_dir_refuses_symlink_at_recreated_dest() {
     assert_eq!(at.read("victim/guard"), "PROTECTED_DATA");
 }
 
+// `--context` without a context, or with an empty one, is like -Z
+#[rstest]
+#[case::z("-Z")]
+#[case::context("--context")]
+#[case::empty_context("--context=")]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_mv_selinux_sets_default_context(#[case] arg: &str) {
+    use std::fs::File;
+    use uucore::selinux::{
+        get_selinux_security_context, is_selinux_enabled, set_selinux_security_context,
+    };
+
+    if !is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
+    }
+    let selinux_type = |path: &Path| {
+        let ctx = get_selinux_security_context(path, false).unwrap();
+        ctx.split(':').nth(2).unwrap().to_owned()
+    };
+
+    // Unlike /tmp, target/tmp has a policy default
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let reference = dir.path().join("reference");
+    File::create(&reference).unwrap();
+    if set_selinux_security_context(&reference, None).is_err() {
+        println!("Skipping SELinux test: cannot set the default context on the fixture");
+        return;
+    }
+    let expected = selinux_type(&reference);
+
+    let src = dir.path().join("src");
+    let dst = dir.path().join("dst");
+    File::create(&src).unwrap();
+    let ctx = String::from("root:object_r:etc_t:s0");
+    if expected == "etc_t" || set_selinux_security_context(&src, Some(&ctx)).is_err() {
+        println!("Skipping SELinux test: cannot give the source a non-default context");
+        return;
+    }
+
+    new_ucmd!().arg(arg).arg(&src).arg(&dst).succeeds();
+    assert!(!src.exists());
+    assert_eq!(selinux_type(&dst), expected);
+}
+
 #[test]
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-fn test_mv_selinux_context() {
-    let test_cases = [
-        ("-Z", None),
-        (
-            "--context=unconfined_u:object_r:user_tmp_t:s0",
-            Some("unconfined_u"),
-        ),
-    ];
-
-    for (arg, expected_context) in test_cases {
-        let scene = TestScenario::new(util_name!());
-        let at = &scene.fixtures;
-        let src = "source.txt";
-        let dest = "dest.txt";
-
-        at.touch(src);
-
-        let mut cmd = scene.ucmd();
-        cmd.arg(arg);
-
-        let result = cmd.arg(at.plus(src)).arg(at.plus(dest)).run();
-
-        // Skip test if SELinux is not enabled
-        if result
-            .stderr_str()
-            .contains("SELinux is not enabled on this system")
-        {
-            println!("Skipping SELinux test: SELinux is not enabled");
-            return;
-        }
-
-        result.success();
-        assert!(at.file_exists(dest));
-        assert!(!at.file_exists(src));
-
-        // Verify SELinux context was set using getfattr
-        let context_value = get_getfattr_output(&at.plus_as_string(dest));
-        if !context_value.is_empty()
-            && let Some(expected) = expected_context
-        {
-            assert!(
-                context_value.contains(expected),
-                "Expected context to contain '{expected}', got: {context_value}"
-            );
-        }
-
-        // Clean up files
-        let _ = std::fs::remove_file(at.plus(dest));
-        let _ = std::fs::remove_file(at.plus(src));
+fn test_mv_selinux_context_is_applied() {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
     }
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("src");
+
+    // Request a context whose type differs from the one the file already
+    // has, so that the test fails if mv keeps the original context instead
+    // of applying the requested one.
+    let src_context = get_getfattr_output(&at.plus_as_string("src"));
+    let mut fields: Vec<&str> = src_context.splitn(4, ':').collect();
+    assert_eq!(
+        fields.len(),
+        4,
+        "unexpected SELinux context {src_context:?}"
+    );
+    let new_type = if fields[2] == "user_home_t" {
+        "user_tmp_t"
+    } else {
+        "user_home_t"
+    };
+    fields[2] = new_type;
+    let context = fields.join(":");
+
+    scene
+        .ucmd()
+        .arg(format!("--context={context}"))
+        .arg(at.plus("src"))
+        .arg(at.plus("dst"))
+        .succeeds();
+
+    assert!(!at.file_exists("src"));
+    let dst_context = get_getfattr_output(&at.plus_as_string("dst"));
+    assert_eq!(
+        dst_context, context,
+        "mv --context didn't apply the requested context (source was {src_context})"
+    );
 }
 
 #[test]

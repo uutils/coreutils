@@ -54,14 +54,6 @@ pub(crate) struct Row {
     /// If the filesystem has zero bytes, then this is `None`.
     bytes_usage: Option<f64>,
 
-    /// Percentage of bytes that are available, given as a float between 0 and 1.
-    ///
-    /// These are the bytes that are available to non-privileged processes.
-    ///
-    /// If the filesystem has zero bytes, then this is `None`.
-    #[cfg(target_vendor = "apple")]
-    bytes_capacity: Option<f64>,
-
     /// Total number of inodes in the filesystem.
     inodes: u128,
 
@@ -88,8 +80,6 @@ impl Row {
             bytes_used: 0,
             bytes_avail: 0,
             bytes_usage: None,
-            #[cfg(target_vendor = "apple")]
-            bytes_capacity: None,
             inodes: 0,
             inodes_used: 0,
             inodes_free: 0,
@@ -125,9 +115,6 @@ impl AddAssign for Row {
                 // https://www.gnu.org/software/coreutils/faq/coreutils-faq.html#df-Size-and-Used-and-Available-do-not-add-up
                 Some(bytes_used as f64 / (bytes_used + bytes_avail) as f64)
             },
-            // TODO Figure out how to compute this.
-            #[cfg(target_vendor = "apple")]
-            bytes_capacity: None,
             inodes,
             inodes_used,
             inodes_free: self.inodes_free + rhs.inodes_free,
@@ -177,12 +164,6 @@ impl Row {
                 // https://www.gnu.org/software/coreutils/faq/coreutils-faq.html#df-Size-and-Used-and-Available-do-not-add-up
                 Some(bused as f64 / (bused + bavail) as f64)
             },
-            #[cfg(target_vendor = "apple")]
-            bytes_capacity: if bavail == 0 {
-                None
-            } else {
-                Some(bavail as f64 / ((bused + bavail) as f64))
-            },
             inodes: files as u128,
             inodes_used: fused as u128,
             inodes_free: ffree as u128,
@@ -228,6 +209,19 @@ impl Cell {
         Self {
             bytes: uucore::os_str_as_bytes(os).unwrap().to_vec(),
             width: UnicodeWidthStr::width(os.to_string_lossy().as_ref()),
+        }
+    }
+
+    /// Create a cell from a mount point, replacing ASCII control characters
+    /// with `?` like GNU df, so that a newline in the name can't split the row.
+    fn from_mount_point(os: &OsString) -> Self {
+        let bytes: Vec<u8> = uucore::os_str_as_bytes_lossy(os)
+            .iter()
+            .map(|&b| if b.is_ascii_control() { b'?' } else { b })
+            .collect();
+        Self {
+            width: UnicodeWidthStr::width(String::from_utf8_lossy(&bytes).as_ref()),
+            bytes,
         }
     }
 }
@@ -320,7 +314,7 @@ impl<'a> RowFormatter<'a> {
                     if self.is_total_row && !self.options.columns.contains(&Column::Source) {
                         Cell::from_string(translate!("df-total"))
                     } else {
-                        Cell::from_os_string(&self.row.fs_mount)
+                        Cell::from_mount_point(&self.row.fs_mount)
                     }
                 }
                 Column::Itotal => self.scaled_inodes(self.row.inodes),
@@ -334,8 +328,6 @@ impl<'a> RowFormatter<'a> {
                     .map_or(Cell::from_ascii_string("-"), Cell::from_os_string),
 
                 Column::Fstype => Cell::from_string(&self.row.fs_type),
-                #[cfg(target_vendor = "apple")]
-                Column::Capacity => Self::percentage(self.row.bytes_capacity),
             };
 
             cells.push(cell);
@@ -404,8 +396,6 @@ impl Header {
                 Column::Ipcent => translate!("df-header-iuse-percent"),
                 Column::File => translate!("df-header-file"),
                 Column::Fstype => translate!("df-header-type"),
-                #[cfg(target_vendor = "apple")]
-                Column::Capacity => translate!("df-header-capacity"),
             };
 
             headers.push(header);
@@ -436,19 +426,14 @@ impl Table {
         let mut total = Row::new(&translate!("df-total"));
 
         for filesystem in filesystems {
-            // If the filesystem is not empty, or if the options require
-            // showing all filesystems, then print the data as a row in
-            // the output table.
-            if options.show_all_fs || filesystem.usage.blocks > 0 {
-                let row = Row::from_filesystem(filesystem);
-                let fmt = RowFormatter::new(&row, options, false);
-                let values = fmt.get_cells();
-                if options.show_total {
-                    total += row;
-                }
-
-                rows.push(values);
+            let row = Row::from_filesystem(filesystem);
+            let fmt = RowFormatter::new(&row, options, false);
+            let values = fmt.get_cells();
+            if options.show_total {
+                total += row;
             }
+
+            rows.push(values);
         }
 
         if options.show_total {
@@ -537,6 +522,24 @@ mod tests {
         });
     }
 
+    #[test]
+    fn test_mount_point_control_chars_are_replaced() {
+        let cell = Cell::from_mount_point(&"/mnt/usb\nstick\tx".into());
+        assert_eq!(cell.bytes, b"/mnt/usb?stick?x");
+        assert_eq!(cell.width, 16);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_mount_point_preserves_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let mount_point = std::ffi::OsString::from_vec(b"/mnt/\xff\nx".to_vec());
+        let cell = Cell::from_mount_point(&mount_point);
+        assert_eq!(cell.bytes, b"/mnt/\xff?x");
+        assert_eq!(cell.width, 8);
+    }
+
     const COLUMNS_WITH_FS_TYPE: [Column; 7] = [
         Column::Source,
         Column::Fstype,
@@ -567,9 +570,6 @@ mod tests {
                 bytes_used: 25,
                 bytes_avail: 75,
                 bytes_usage: Some(0.25),
-
-                #[cfg(target_vendor = "apple")]
-                bytes_capacity: Some(0.5),
 
                 inodes: 10,
                 inodes_used: 2,

@@ -57,6 +57,7 @@ jobs:
         case '${{ matrix.job.os }}' in
           ubuntu-*)
             # selinux headers needed for testing
+            sudo rm -vf /etc/apt/sources.list.d/*.list
             sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
             # Locales required by tests/by-util/test_date.rs and
             # tests/by-util/test_dd.rs (fr_FR is the ISO-8859-1 variant
@@ -149,7 +150,9 @@ jobs:
     - name: Install/setup prerequisites
       shell: bash
       run: |
-        sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
         sudo locale-gen --keep-existing fr_FR.UTF-8
         locale -a | grep -i fr || exit 1
     - name: Test English clap error localization
@@ -313,7 +316,9 @@ jobs:
       shell: bash
       run: |
         ## Install/setup prerequisites
-        sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
     - name: Generate French locale
       shell: bash
       run: |
@@ -426,7 +431,9 @@ jobs:
         ## Install/setup prerequisites
         case '${{ matrix.job.os }}' in
           ubuntu-*)
-            sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
+            sudo rm -vf /etc/apt/sources.list.d/*.list
+            sudo apt-get -y update
+            sudo apt-get -y install libselinux1-dev
           ;;
         esac
     - name: Install via make and test multi-call binary
@@ -580,7 +587,9 @@ jobs:
         ## Install/setup prerequisites
         case '${{ matrix.job.os }}' in
           ubuntu-*)
-            sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev
+            sudo rm -vf /etc/apt/sources.list.d/*.list
+            sudo apt-get -y update
+            sudo apt-get -y install libselinux1-dev
             # Generate French locale for testing
             sudo locale-gen --keep-existing fr_FR.UTF-8
             locale -a | grep -i fr || echo "French locale generation may have failed"
@@ -909,6 +918,7 @@ jobs:
       shell: bash
       run: |
         ## Install/setup prerequisites including locale support
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get -y update
         sudo apt-get -y install libselinux1-dev
 
@@ -1140,7 +1150,9 @@ jobs:
     - name: Install/setup prerequisites
       shell: bash
       run: |
-        sudo apt-get -y update && sudo apt-get -y install libselinux1-dev
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
     - name: Test embedded locale functionality for individual utilities
       shell: bash
       run: |
@@ -1158,7 +1170,10 @@ jobs:
         # Use different cache key for each build to avoid conflicts
         key: cat-locale-embedding
     - name: Install prerequisites
-      run: sudo apt-get -y update && sudo apt-get -y install libselinux1-dev
+      run: |
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
     - name: Build cat with targeted locale embedding
       run: UUCORE_TARGET_UTIL=cat cargo build -p uu_cat --release
     - name: Verify cat locale count
@@ -1189,7 +1204,10 @@ jobs:
         # Use different cache key for each build to avoid conflicts
         key: ls-locale-embedding
     - name: Install prerequisites
-      run: sudo apt-get -y update && sudo apt-get -y install libselinux1-dev
+      run: |
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
     - name: Build ls with targeted locale embedding
       run: UUCORE_TARGET_UTIL=ls cargo build -p uu_ls --release
     - name: Verify ls locale count
@@ -1220,7 +1238,10 @@ jobs:
         # Use different cache key for each build to avoid conflicts
         key: multicall-locale-embedding
     - name: Install prerequisites
-      run: sudo apt-get -y update && sudo apt-get -y install libselinux1-dev
+      run: |
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get -y update
+        sudo apt-get -y install libselinux1-dev
     - name: Build multicall binary with all locales
       run: cargo build --release
     - name: Verify multicall locale count
@@ -1262,6 +1283,7 @@ jobs:
         echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
     - name: Install prerequisites
       run: |
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get -y update
         sudo apt-get -y install libselinux1-dev
         # Generate French locale for testing

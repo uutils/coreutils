@@ -112,6 +112,16 @@ fn test_decode() {
 }
 
 #[test]
+fn test_decode_alias_hidden_from_help() {
+    // `-D` is kept for macOS compatibility, but should not be advertised.
+    new_ucmd!()
+        .arg("--help")
+        .succeeds()
+        .stdout_contains("--decode")
+        .stdout_does_not_contain("-D");
+}
+
+#[test]
 fn test_decode_repeat_flags() {
     let input = "aGVsbG8sIHdvcmxkIQ==\n"; // spell-checker:disable-line
     new_ucmd!()

@@ -40,7 +40,7 @@ pub use uucore_procs::*;
 
 // * cross-platform modules
 pub use crate::mods::io;
-pub use crate::mods::{clap_localization, display, error, line_ending, locale, os, panic, posix};
+pub use crate::mods::{clap_localization, display, error, line_ending, locale, panic, posix};
 
 // * feature-gated modules
 #[cfg(feature = "backup-control")]
@@ -117,7 +117,7 @@ pub use crate::features::process;
 pub use crate::features::safe_copy;
 #[cfg(all(feature = "safe-traversal", unix, not(target_os = "redox")))]
 pub use crate::features::safe_traversal;
-#[cfg(has_signals)]
+#[cfg(all(feature = "signals", has_signals))]
 pub use crate::features::signals;
 #[cfg(all(
     feature = "utmpx",
@@ -449,14 +449,14 @@ impl error::UError for NonUtf8OsStrError {}
 
 /// Converts an `OsStr` to a UTF-8 `&[u8]`.
 ///
-/// This always succeeds on unix platforms,
-/// and fails on other platforms if the string can't be coerced to UTF-8.
-#[cfg_attr(any(unix, target_os = "wasi"), expect(clippy::unnecessary_wraps))]
+/// This conversion is infallible on non-Windows platforms.
+/// On Windows, it fails if the string cannot be represented as UTF-8.
+#[cfg_attr(not(windows), expect(clippy::unnecessary_wraps))]
 pub fn os_str_as_bytes(os_string: &OsStr) -> Result<&[u8], NonUtf8OsStrError> {
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     return Ok(os_string.as_encoded_bytes());
 
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     os_string
         .to_str()
         .ok_or_else(|| NonUtf8OsStrError {
@@ -467,13 +467,13 @@ pub fn os_str_as_bytes(os_string: &OsStr) -> Result<&[u8], NonUtf8OsStrError> {
 
 /// Performs a potentially lossy conversion from `OsStr` to UTF-8 bytes.
 ///
-/// This is always lossless on unix platforms,
-/// and wraps [`OsStr::to_string_lossy`] on non-unix platforms.
+/// This conversion is lossless on non-Windows platforms.
+/// On Windows, it uses [`OsStr::to_string_lossy`] to handle non-UTF-8 strings.
 pub fn os_str_as_bytes_lossy(os_string: &OsStr) -> Cow<'_, [u8]> {
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     return Cow::from(os_string.as_encoded_bytes());
 
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     match os_string.to_string_lossy() {
         Cow::Borrowed(slice) => Cow::from(slice.as_bytes()),
         Cow::Owned(owned) => Cow::from(owned.into_bytes()),

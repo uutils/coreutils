@@ -20,7 +20,6 @@ use std::fs::{self, metadata};
 use std::fs::{File, OpenOptions};
 use std::io::{Write, stdout};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::os::unix::prelude::OsStrExt;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process;
 use uucore::backup_control::{self, BackupMode, backup_would_destroy_source};
@@ -146,6 +145,9 @@ enum InstallError {
 
     #[error("{}", translate!("install-error-will-not-overwrite-just-created", "dest" => .0.quote(), "source" => .1.quote()))]
     WillNotOverwriteJustCreated(PathBuf, PathBuf),
+
+    #[error("{}", translate!("install-error-multiple-target-directories"))]
+    MultipleTargetDirectories,
 }
 
 impl UError for InstallError {
@@ -289,6 +291,7 @@ pub fn uu_app() -> Command {
                 .short('s')
                 .long(OPT_STRIP)
                 .help(translate!("install-help-strip"))
+                .conflicts_with(OPT_DIRECTORY)
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -307,6 +310,7 @@ pub fn uu_app() -> Command {
                 .value_name("DIRECTORY")
                 .value_hint(clap::ValueHint::DirPath)
                 .value_parser(clap::value_parser!(OsString))
+                .action(ArgAction::Append)
                 .conflicts_with(OPT_DIRECTORY),
         )
         .arg(
@@ -379,6 +383,13 @@ fn resolve_id(value: &str, lookup: impl Fn(&str) -> std::io::Result<u32>) -> Opt
 /// In event of failure, returns an integer intended as a program return code.
 ///
 fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Behavior> {
+    if matches
+        .get_many::<OsString>(OPT_TARGET_DIRECTORY)
+        .is_some_and(|dirs| dirs.len() > 1)
+    {
+        return Err(InstallError::MultipleTargetDirectories.into());
+    }
+
     let main_function = if matches.get_flag(OPT_DIRECTORY) {
         MainFunction::Directory
     } else {
@@ -542,20 +553,26 @@ fn directory(paths: &[OsString], b: &Behavior) -> UResult<()> {
             //
             // Only the target gets the requested mode; newly created ancestors
             // use DEFAULT_MODE.
-            let created = create_dir_all_with(&path_to_create, &mut label_new_directories(b));
+            let mut new_dirs = Vec::new();
+            let created = create_dir_all_with(
+                &path_to_create,
+                &mut label_new_directories(b),
+                &mut new_dirs,
+            );
+            if b.verbose {
+                for dir in &new_dirs {
+                    writeln!(
+                        stdout(),
+                        "{}",
+                        translate!("install-verbose-creating-directory-step", "path" => dir.quote())
+                    )?;
+                }
+            }
             if let Err(e) = created.map_err_context(
                 || translate!("install-error-create-dir-failed", "path" => path_to_create.quote()),
             ) {
                 show!(e);
                 continue;
-            }
-
-            if b.verbose {
-                writeln!(
-                    stdout(),
-                    "{}",
-                    translate!("install-verbose-creating-directory", "path" => path_to_create.quote())
-                )?;
             }
         }
 
@@ -604,6 +621,8 @@ fn is_valid_target(path: &Path) -> bool {
 /// Returns true, if one of the conditions above is met; else false.
 ///
 fn is_potential_directory_path(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
     let separator = MAIN_SEPARATOR as u8;
     path.as_os_str().as_bytes().last() == Some(&separator) || path.is_dir()
 }
@@ -614,6 +633,8 @@ fn is_potential_directory_path(path: &Path) -> bool {
 ///
 #[allow(clippy::cognitive_complexity)]
 fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
+    use std::os::unix::ffi::OsStrExt;
+
     // first check that paths contains at least one element
     if paths.is_empty() {
         return Err(UUsageError::new(
@@ -1566,32 +1587,39 @@ fn label_new_directories(_b: &Behavior) -> impl FnMut(&Path) -> std::io::Result<
 
 /// Like [`fs::create_dir_all`], and in the same steps so errors match, but calls
 /// `before_create` before each `mkdir` and keeps what it returns until it is done.
+/// Each directory it creates is pushed to `created`.
 fn create_dir_all_with<G>(
     path: &Path,
     before_create: &mut impl FnMut(&Path) -> std::io::Result<G>,
+    created: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     if path.as_os_str().is_empty() {
         return Ok(());
     }
-    match create_dir_with(path, before_create) {
+    match create_dir_with(path, before_create, created) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         res => return res,
     }
     if let Some(parent) = path.parent() {
-        create_dir_all_with(parent, before_create)?;
+        create_dir_all_with(parent, before_create, created)?;
     }
-    create_dir_with(path, before_create)
+    create_dir_with(path, before_create, created)
 }
 
 /// One `mkdir` of [`create_dir_all_with`], accepting a directory already there.
 fn create_dir_with<G>(
     dir: &Path,
     before_create: &mut impl FnMut(&Path) -> std::io::Result<G>,
+    created: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     let _created_with = before_create(dir)?;
     match fs::DirBuilder::new().mode(DEFAULT_MODE).create(dir) {
+        Ok(()) => {
+            created.push(dir.to_path_buf());
+            Ok(())
+        }
         Err(_) if dir.is_dir() => Ok(()),
-        res => res,
+        Err(e) => Err(e),
     }
 }
 

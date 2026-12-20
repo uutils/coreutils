@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore rsplit hexdigit bitlen invalidchecksum inva idchecksum xffname
+// spell-checker:ignore rsplit hexdigit bitlen inva idchecksum xffname
 
 use crate::util_name;
 
@@ -327,10 +327,16 @@ impl LineFormat {
         let mut algo_parts = algo_substring.splitn(2, |&b| b == b'-');
         let algo = algo_parts.next()?;
 
-        // Parse algo_bits if present
-        let algo_bits = algo_parts
-            .next()
-            .and_then(|s| std::str::from_utf8(s).ok()?.parse::<usize>().ok());
+        // Parse algo_bits if present: a positive decimal number, with no sign
+        // and no leading zero. `identify_algo_name_and_length` rejects a bad
+        // suffix, after it records the algorithm name for the warning.
+        let algo_bits = algo_parts.next().map(|s| {
+            std::str::from_utf8(s)
+                .ok()
+                .filter(|s| !s.starts_with(['0', '+']))
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or(())
+        });
 
         // Check algo format: uppercase ASCII or digits or "BLAKE2b"
         let is_valid_algo = algo == b"BLAKE2b"
@@ -422,12 +428,8 @@ impl LineFormat {
         let (line, escaped) = Self::strip_escape_marker(line);
         let blank_idx = line.iter().position(|&b| b == b' ' || b == b'\t')?;
         let checksum = &line[..blank_idx];
-        if !checksum.iter().all(|&b| b.is_ascii_hexdigit()) || checksum.is_empty() {
-            return None;
-        }
-        // SAFETY: we just validated the contents of checksum, we can unsafely make a
-        // String from it
-        let checksum_utf8 = unsafe { String::from_utf8_unchecked(checksum.to_vec()) };
+
+        let checksum_utf8 = Self::validate_checksum_format(checksum)?;
 
         let filename = line.get(blank_idx + 1..)?;
 
@@ -526,7 +528,9 @@ impl ByteSliceExt for [u8] {
 /// Hold the data extracted from a checksum line.
 struct LineInfo {
     algo_name: Option<String>,
-    algo_bit_len: Option<usize>,
+    /// The length suffix of the algorithm name, as in `SHA3-256`.
+    /// `None` if there is no suffix, `Err` if the suffix is malformed.
+    algo_bit_len: Option<Result<usize, ()>>,
     checksum: String,
     filename: Vec<u8>,
     /// The line started with a backslash: the file name must be unescaped.
@@ -740,6 +744,7 @@ fn identify_algo_name_and_length(
     }
 
     let hash_len = if let Some(bitlen) = line_info.algo_bit_len {
+        let bitlen = bitlen.map_err(|()| LineCheckError::ImproperlyFormatted)?;
         match line_algo {
             algo @ (ak::Blake2b | ak::Blake3) => {
                 let len = parse_blake_length(algo, BlakeLength::Int(bitlen))
@@ -1214,9 +1219,11 @@ mod tests {
                         String::from_utf8_lossy(filename)
                     );
                     assert_eq!(
-                        line_info
-                            .algo_bit_len
-                            .map(|m| m.to_string().as_bytes().to_owned()),
+                        line_info.algo_bit_len.map(|m| m
+                            .unwrap()
+                            .to_string()
+                            .as_bytes()
+                            .to_owned()),
                         bits.map(ToOwned::to_owned),
                         "failed for {}",
                         String::from_utf8_lossy(filename)
@@ -1344,7 +1351,8 @@ mod tests {
                 b"60b725f10c9c85c70d97880dfe8191b3\t",
                 Some((b"60b725f10c9c85c70d97880dfe8191b3", b"")),
             ),
-            (b"invalidchecksum test", None),
+            // Invalid checksums fail
+            (b"inva|idchecksum test", None),
         ];
 
         for (input, expected) in test_cases {
@@ -1403,7 +1411,7 @@ mod tests {
         cached_line_format = None;
 
         // Test invalid checksum line
-        let line_invalid = OsString::from("invalid checksum line");
+        let line_invalid = OsString::from("inva|id checksum line");
         assert!(LineInfo::parse(&line_invalid, &mut cached_line_format, true).is_none());
         assert!(cached_line_format.is_none());
 
@@ -1430,15 +1438,13 @@ mod tests {
 
         cached_line_format = None;
 
-        // Test trailing space after checksum line (should fail)
-        let line_algo_based_leading_space =
-            OsString::from("MD5 (example.txt) = d41d8cd98f00b204e9800998ecf8427e ");
-        let res = LineInfo::parse(
-            &line_algo_based_leading_space,
+        // Test trailing space after checksum line (should fail): it is not a
+        // tagged line, and "MD5" is not a digest
+        let res = check_md5_line(
+            "MD5 (example.txt) = d41d8cd98f00b204e9800998ecf8427e ",
             &mut cached_line_format,
-            true,
         );
-        assert!(res.is_none());
+        assert!(matches!(res, Err(LineCheckError::ImproperlyFormatted)));
         assert!(cached_line_format.is_none());
     }
 

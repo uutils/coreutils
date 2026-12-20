@@ -495,6 +495,20 @@ fn test_date_utc_output_formats() {
     }
 }
 
+#[rstest]
+#[case::iso_then_email(&["-I", "-R"], "Thu, 01 Jan 1970 00:00:01 +0000\n")]
+#[case::iso_then_rfc_3339(&["-Iseconds", "--rfc-3339=ns"], "1970-01-01 00:00:01.000000000+00:00\n")]
+#[case::email_then_rfc_3339(&["-R", "--rfc-3339=seconds"], "1970-01-01 00:00:01+00:00\n")]
+#[case::rfc_3339_twice(&["--rfc-3339=ns", "--rfc-3339=date"], "1970-01-01\n")]
+fn test_date_last_output_format_wins(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .env("TZ", "UTC")
+        .args(&["-d", "@1"])
+        .args(args)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_date_rejects_multiple_output_formats() {
     new_ucmd!()
@@ -749,7 +763,7 @@ fn test_date_error_echoes_input_verbatim() {
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_date_set_permissions_error() {
-    if !(geteuid().is_root() || uucore::os::is_wsl_1()) {
+    if !(geteuid().is_root() || uutests::util::is_wsl_1()) {
         let result = new_ucmd!()
             .arg("--set")
             .arg("2020-03-11 21:45:00+08:00")
@@ -767,7 +781,7 @@ fn test_date_set_permissions_error() {
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_date_set_hyphen_prefixed_values() {
     // test -s flag accepts hyphen-prefixed values like "-3 days"
-    if !(geteuid().is_root() || uucore::os::is_wsl_1()) {
+    if !(geteuid().is_root() || uutests::util::is_wsl_1()) {
         let test_cases = vec!["-1 hour", "-2 days", "-3 weeks", "-1 month"];
         // The echoed date is relative to "now", so match its shape only.
         let re = Regex::new(r"^\w{3} \w{3} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} UTC \d{4}\n$").unwrap();
@@ -820,7 +834,7 @@ fn test_date_set_valid_2() {
 fn test_date_set_echo_honors_format_and_utc() {
     // The echo is printed even when the set fails (GNU does the same), so
     // the format and `-u` handling can be checked without privileges.
-    if !(geteuid().is_root() || uucore::os::is_wsl_1()) {
+    if !(geteuid().is_root() || uutests::util::is_wsl_1()) {
         // The echo goes through the user's format string.
         new_ucmd!()
             .args(&["--set", "2020-03-12 13:30:00+08:00", "+%F %T %Z"])
@@ -1983,6 +1997,23 @@ fn test_date_military_timezone_with_offset_variations() {
             .arg("+%T")
             .succeeds()
             .stdout_is(format!("{expected}\n"));
+    }
+}
+
+#[test]
+fn test_date_military_timezone_hour_out_of_range() {
+    new_ucmd!()
+        .env("TZ", "UTC")
+        .args(&["-d", "z23", "+%T"])
+        .succeeds()
+        .stdout_is("23:00:00\n");
+
+    for input in ["z24", "m24", "A25", "z99"] {
+        new_ucmd!()
+            .env("TZ", "UTC")
+            .args(&["-d", input])
+            .fails_with_code(1)
+            .stderr_is(format!("date: invalid date '{input}'\n"));
     }
 }
 

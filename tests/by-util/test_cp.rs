@@ -399,6 +399,23 @@ fn test_cp_same_file() {
         .stderr_contains(format!("'{file}' and '{file}' are the same file"));
 }
 
+#[rstest]
+#[case::no_clobber(&["-n", "a", "a"], "")]
+#[case::update_none(&["--update=none", "a", "a"], "")]
+#[case::into_directory(&["-n", "a", "."], "")]
+#[case::recursive(&["-rn", "d", "."], "")]
+#[case::debug(&["-n", "--debug", "a", "a"], "skipped 'a'\n")]
+fn test_cp_same_file_not_replaced(#[case] args: &[&str], #[case] stdout: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.mkdir("d");
+    at.write("d/f", "f\n");
+
+    ucmd.args(args).succeeds().stdout_only(stdout);
+    assert_eq!(at.read("a"), "a\n");
+    assert_eq!(at.read("d/f"), "f\n");
+}
+
 #[test]
 fn test_cp_multiple_files_target_is_file() {
     new_ucmd!()
@@ -681,6 +698,24 @@ fn test_cp_target_directory_is_file() {
         .stderr_contains(format!("'{TEST_HOW_ARE_YOU_SOURCE}' is not a directory"));
 }
 
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+#[case::long(&["--target-directory=d1", "--target-dir", "d2"])]
+#[case::missing_first(&["-t", "missing", "-t", "d2"])]
+fn test_cp_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("a")
+        .fails_with_code(1)
+        .stderr_only("cp: multiple target directories specified\n");
+    assert!(!at.file_exists("d1/a"));
+    assert!(!at.file_exists("d2/a"));
+}
+
 #[test]
 fn test_cp_arg_update_interactive_error() {
     new_ucmd!()
@@ -948,6 +983,32 @@ fn test_cp_arg_update_long_after_short(#[case] args: &[&str]) {
 
     assert_eq!(at.read("dest"), "src\n");
     assert_eq!(at.file_exists("dest~"), args.contains(&"-b"));
+}
+
+#[rstest]
+#[case::update(&["-u", "src", "dest"], "dest", 0)]
+#[case::update_older(&["--update=older", "src", "dest"], "dest", 0)]
+#[case::update_into_dir(&["-u", "src", "dir/"], "dir/src", 0)]
+#[case::interactive_no(&["-i", "src", "dest"], "dest", 1)]
+fn test_cp_debug_skipped(#[case] args: &[&str], #[case] skipped: &str, #[case] code: i32) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.make_file("src")
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    at.write("dest", "dest\n");
+    at.mkdir("dir");
+    at.write("dir/src", "dest\n");
+
+    // Only -i reads the answer; the others may exit before it is written.
+    ucmd.arg("--debug")
+        .args(args)
+        .pipe_in("n\n")
+        .ignore_stdin_write_error()
+        .run()
+        .code_is(code)
+        .stdout_is(format!("skipped '{skipped}'\n"));
+
+    assert_eq!(at.read(skipped), "dest\n");
 }
 
 #[test]
@@ -1646,6 +1707,8 @@ fn test_cp_verbose_remove_destination_link(#[case] symlink: bool, #[case] target
 #[case::never(&["--backup=never"], Some("~"))]
 #[case::none(&["--backup=none"], None)]
 #[case::off(&["--backup=off"], None)]
+#[case::bare_keeps_numbered(&["--backup=numbered", "--backup"], Some(".~1~"))]
+#[case::bare_keeps_none(&["--backup=none", "--backup"], None)]
 fn test_cp_backup_control(#[case] args: &[&str], #[case] backup_suffix: Option<&str>) {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -1721,6 +1784,24 @@ fn test_cp_arg_backup_with_dest_a_symlink_to_source() {
     assert_eq!(source_content, at.read(symlink));
     assert!(at.symlink_exists(backup));
     assert_eq!(source, at.resolve_link(backup));
+}
+
+#[test]
+fn test_cp_backup_empty_version_control() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    ucmd.arg("-b")
+        .env("VERSION_CONTROL", "")
+        .arg(TEST_HELLO_WORLD_SOURCE)
+        .arg(TEST_HOW_ARE_YOU_SOURCE)
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read(TEST_HOW_ARE_YOU_SOURCE), "Hello, World!\n");
+    assert_eq!(
+        at.read(format!("{TEST_HOW_ARE_YOU_SOURCE}~")),
+        "How are you?\n"
+    );
 }
 
 #[test]
@@ -2515,13 +2596,13 @@ fn test_cp_preserve_xattr() {
     let src_file = "a";
     let dst_file = "b";
 
-    // Prepare the source file
-    at.touch(src_file);
+    // Prepare the source file, with an old mtime rather than a sleep, so the
+    // copy cannot land in the same second on a slow or busy runner.
+    at.make_file(src_file)
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
     #[cfg(unix)]
     at.set_mode(src_file, 0o0500);
-
-    // Sleep so that the time stats are different
-    sleep(Duration::from_secs(1));
 
     // TODO: create a destination that does not allow copying of xattr and context
     // Copy
@@ -3098,7 +3179,7 @@ fn test_cp_archive_recursive() {
 }
 
 #[test]
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", wasi_runner))]
 fn test_cp_preserve_timestamps() {
     let (at, mut ucmd) = at_and_ucmd!();
     let previous = std::time::SystemTime::now() - Duration::from_secs(3600);
@@ -3108,11 +3189,12 @@ fn test_cp_preserve_timestamps() {
         .open(at.plus(TEST_HELLO_WORLD_SOURCE))
         .unwrap();
     file.set_times(
-        std_fs::FileTimes::new()
+        std::fs::FileTimes::new()
             .set_accessed(previous)
             .set_modified(previous),
     )
     .unwrap();
+
     ucmd.arg(TEST_HELLO_WORLD_SOURCE)
         .arg("--preserve=timestamps")
         .arg(TEST_HOW_ARE_YOU_SOURCE)
@@ -3120,17 +3202,15 @@ fn test_cp_preserve_timestamps() {
 
     assert_eq!(at.read(TEST_HOW_ARE_YOU_SOURCE), "Hello, World!\n");
 
-    let metadata = std_fs::metadata(at.subdir.join(TEST_HELLO_WORLD_SOURCE)).unwrap();
-    let creation = metadata.modified().unwrap();
-
-    let metadata2 = std_fs::metadata(at.subdir.join(TEST_HOW_ARE_YOU_SOURCE)).unwrap();
-    let creation2 = metadata2.modified().unwrap();
-
-    let scene2 = TestScenario::new("ls");
-    let result = scene2.cmd("ls").arg("-al").arg(at.subdir).run();
-
-    println!("ls dest {}", result.stdout_str());
-    assert_eq!(creation, creation2);
+    let src_mtime = std::fs::metadata(at.subdir.join(TEST_HELLO_WORLD_SOURCE))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let dst_mtime = std::fs::metadata(at.subdir.join(TEST_HOW_ARE_YOU_SOURCE))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(src_mtime, dst_mtime);
 }
 
 #[test]
@@ -3179,45 +3259,6 @@ fn test_cp_no_preserve_timestamps() {
     // Some margins with time check
     assert!(res.as_secs() > 3595);
     assert!(res.as_secs() < 3605);
-}
-
-// `filetime::FileTime::from_last_{access,modification}_time` panics on WASI
-// (the crate has no WASI-specific backend). `cp --preserve=timestamps` must
-// instead read timestamps via `Metadata::accessed`/`modified` there. See
-// `source_times` in src/uu/cp/src/cp.rs.
-#[test]
-#[cfg(wasi_runner)]
-fn test_cp_preserve_timestamps_wasi() {
-    let (at, mut ucmd) = at_and_ucmd!();
-    let previous = std::time::SystemTime::now() - Duration::from_secs(3600);
-    // set the file creation/modification an hour ago
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(at.plus(TEST_HELLO_WORLD_SOURCE))
-        .unwrap();
-    file.set_times(
-        std::fs::FileTimes::new()
-            .set_accessed(previous)
-            .set_modified(previous),
-    )
-    .unwrap();
-
-    ucmd.arg(TEST_HELLO_WORLD_SOURCE)
-        .arg("--preserve=timestamps")
-        .arg(TEST_HOW_ARE_YOU_SOURCE)
-        .succeeds();
-
-    assert_eq!(at.read(TEST_HOW_ARE_YOU_SOURCE), "Hello, World!\n");
-
-    let src_mtime = std::fs::metadata(at.subdir.join(TEST_HELLO_WORLD_SOURCE))
-        .unwrap()
-        .modified()
-        .unwrap();
-    let dst_mtime = std::fs::metadata(at.subdir.join(TEST_HOW_ARE_YOU_SOURCE))
-        .unwrap()
-        .modified()
-        .unwrap();
-    assert_eq!(src_mtime, dst_mtime);
 }
 
 // WASI has no chmod syscall at all, so `fs::set_permissions` always fails
@@ -3934,8 +3975,6 @@ fn test_copy_symlink_force() {
 #[cfg(unix)]
 #[cfg(not(target_os = "openbsd"))]
 fn test_no_preserve_mode() {
-    use std::os::unix::prelude::MetadataExt;
-
     const PERMS_ALL: u32 = if cfg!(target_os = "freebsd") {
         // Only the superuser can set the sticky bit on a file.
         0o6777
@@ -3965,8 +4004,6 @@ fn test_no_preserve_mode() {
 #[cfg(unix)]
 #[cfg(not(target_os = "openbsd"))]
 fn test_preserve_mode() {
-    use std::os::unix::prelude::MetadataExt;
-
     const PERMS_ALL: u32 = if cfg!(target_os = "freebsd") {
         // Only the superuser can set the sticky bit on a file.
         0o6777
@@ -4799,6 +4836,45 @@ fn test_cp_parents_2_deep_dir() {
         .succeeds()
         .stdout_only(expected_stdout);
     assert!(at.dir_exists("d/e/a/b/c"));
+}
+
+#[test]
+fn test_cp_parents_recursive_source_ending_in_dot() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("reports");
+    at.mkdir_all("backup/reports");
+    at.write("reports/ledger.csv", "current");
+    at.write("backup/reports/ledger.csv", "stale");
+    at.write("backup/ledger.csv", "summary");
+
+    ucmd.args(&["-R", "--parents", "reports/.", "backup"])
+        .succeeds();
+
+    assert_eq!(at.read("backup/ledger.csv"), "summary");
+    assert_eq!(at.read("backup/reports/ledger.csv"), "current");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest]
+#[case::directory("")]
+#[case::contents("/.")]
+fn test_cp_parents_recursive_absolute_source(#[case] suffix: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let reports = format!("{}/reports", at.root_dir_resolved());
+    let dest = format!("backup{reports}");
+    let ledger = format!("{dest}/ledger.csv");
+    at.mkdir("reports");
+    at.write("reports/ledger.csv", "current");
+    at.mkdir_all(&dest);
+    at.write(&ledger, "stale");
+    at.write("backup/ledger.csv", "summary");
+
+    ucmd.args(&["-R", "--parents", &format!("{reports}{suffix}"), "backup"])
+        .succeeds();
+
+    assert_eq!(at.read("backup/ledger.csv"), "summary");
+    assert_eq!(at.read(ledger), "current");
 }
 
 #[cfg(not(windows))]
@@ -6062,7 +6138,6 @@ fn test_cp_default_virtual_file() {
     // This file has existed at least since 2008, so we assume that it is present on "all" Linux kernels.
     // https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-profiling
 
-    use std::os::unix::prelude::MetadataExt;
     let ts = TestScenario::new(util_name!());
 
     // in case the kernel was not built with profiling support, e.g. WSL
@@ -8699,8 +8774,6 @@ fn test_cp_current_directory_verbose() {
 #[test]
 #[cfg(all(not(windows), not(target_os = "freebsd"), not(target_os = "openbsd")))]
 fn test_cp_current_directory_preserve_attributes() {
-    use std::os::unix::prelude::MetadataExt;
-
     let (at, mut ucmd) = at_and_ucmd!();
 
     // Create source directory with files
@@ -9927,4 +10000,51 @@ fn test_cp_source_in_unsearchable_dir() {
         .stderr_only("cp: cannot stat 'd/f': Permission denied\n");
     at.set_mode("d", 0o755);
     assert!(!at.file_exists("dest"));
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::no_clobber_skip("--no-clobber", Some(200), false)]
+#[case::no_clobber_copy("--no-clobber", None, true)]
+#[case::update_none_skip("--update=none", Some(200), false)]
+#[case::update_none_copy("--update=none", None, true)]
+#[case::update_older_skip("--update=older", Some(200), false)]
+#[case::update_equal_skip("--update=older", Some(100), false)]
+#[case::update_older_copy("--update=older", Some(50), true)]
+#[case::update_missing_copy("--update=older", None, true)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+fn test_progressbar_copy_or_skip(
+    #[case] flag: &str,
+    #[case] dest_mtime: Option<i64>,
+    #[case] copied: bool,
+    #[values("", "new contents")] content: &str,
+    #[values(false, true)] terminal: bool,
+) {
+    use filetime::FileTime;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", content);
+    filetime::set_file_mtime(at.plus("source"), FileTime::from_unix_time(100, 0)).unwrap();
+    if let Some(time) = dest_mtime {
+        at.write("dest", "keep me");
+        filetime::set_file_mtime(at.plus("dest"), FileTime::from_unix_time(time, 0)).unwrap();
+    }
+    if terminal {
+        ucmd.terminal_sim_stderr();
+    }
+    let result = ucmd
+        .env("TERM", "xterm")
+        .args(&[flag, "--progress", "--verbose", "-T", "source", "dest"])
+        .succeeds();
+    if copied {
+        result.stdout_is("'source' -> 'dest'\n");
+        if terminal {
+            result.stderr_contains("cp: [");
+        } else {
+            result.no_stderr();
+        }
+    } else {
+        result.no_output();
+    }
+    assert_eq!(at.read("dest"), if copied { content } else { "keep me" });
 }

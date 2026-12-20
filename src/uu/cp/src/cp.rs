@@ -29,7 +29,7 @@ use uucore::translate;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, builder::ValueParser, value_parser};
 use filetime::FileTime;
-use indicatif::{ProgressBar, ProgressStyle};
+use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 #[cfg(unix)]
 use nix::sys::stat::{Mode, SFlag, dev_t, mknod as nix_mknod, mode_t};
 
@@ -411,6 +411,21 @@ impl Default for Options {
     }
 }
 
+/// Progress display activated once a file has passed all skip checks.
+pub(crate) struct CopyProgress {
+    bar: ProgressBar,
+    started: std::cell::Cell<bool>,
+}
+
+impl CopyProgress {
+    fn start(&self) {
+        if !self.started.replace(true) {
+            self.bar.set_draw_target(ProgressDrawTarget::stderr());
+            self.bar.tick();
+        }
+    }
+}
+
 /// Enum representing if a file has been skipped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PerformedAction {
@@ -584,6 +599,7 @@ pub fn uu_app() -> Command {
                 .value_name(options::TARGET_DIRECTORY)
                 .value_hint(clap::ValueHint::DirPath)
                 .value_parser(ValueParser::path_buf())
+                .action(ArgAction::Append)
                 .help(translate!("cp-help-target-directory")),
         )
         .arg(
@@ -1134,6 +1150,14 @@ impl Options {
 
         // Parse target directory options
         let no_target_dir = matches.get_flag(options::NO_TARGET_DIRECTORY);
+        if matches
+            .get_many::<PathBuf>(options::TARGET_DIRECTORY)
+            .is_some_and(|dirs| dirs.len() > 1)
+        {
+            return Err(CpError::InvalidArgument(translate!(
+                "cp-error-multiple-target-directories"
+            )));
+        }
         let target_dir = matches
             .get_one::<PathBuf>(options::TARGET_DIRECTORY)
             .cloned();
@@ -1502,8 +1526,11 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
                 .unwrap(),
             )
             .with_message("cp");
-        pb.tick();
-        Some(pb)
+        pb.set_draw_target(ProgressDrawTarget::hidden());
+        Some(CopyProgress {
+            bar: pb,
+            started: std::cell::Cell::new(false),
+        })
     } else {
         None
     };
@@ -1569,7 +1596,7 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
     }
 
     if let Some(pb) = progress_bar {
-        pb.finish();
+        pb.bar.finish();
     }
 
     if non_fatal_errors {
@@ -1577,6 +1604,14 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
     } else {
         Ok(())
     }
+}
+
+/// Map a full source operand underneath the target for `--parents`.
+fn parents_destination(source: &Path, target: &Path) -> CopyResult<PathBuf> {
+    // Strip the filesystem root, including any Windows drive or UNC prefix,
+    // before joining. For a relative path the prefix is empty.
+    let root = source.ancestors().last().unwrap_or(source);
+    localize_to_target(root, source, target)
 }
 
 fn construct_dest_path(
@@ -1594,23 +1629,13 @@ fn construct_dest_path(
     }
 
     Ok(match target_type {
+        TargetType::Directory if options.parents => parents_destination(source_path, target)?,
         TargetType::Directory => {
-            let root = if options.parents {
-                if source_path.has_root() && cfg!(unix) {
-                    Path::new("/")
-                } else {
-                    Path::new("")
-                }
-            } else {
-                if source_path == Path::new(".") && target.is_dir() {
-                    // Special case: when copying current directory (.) to an existing directory,
-                    // return the target path directly instead of trying to construct a path
-                    // relative to the source's parent. This ensures we copy the contents of
-                    // the current directory into the target directory, not create a subdirectory.
-                    return Ok(target.to_path_buf());
-                }
-                source_path.parent().unwrap_or(source_path)
-            };
+            if source_path == Path::new(".") && target.is_dir() {
+                // Copy the contents of the current directory into the target.
+                return Ok(target.to_path_buf());
+            }
+            let root = source_path.parent().unwrap_or(source_path);
             localize_to_target(root, source_path, target)?
         }
         TargetType::File => target.to_path_buf(),
@@ -1618,7 +1643,7 @@ fn construct_dest_path(
 }
 #[allow(clippy::too_many_arguments)]
 fn copy_source(
-    progress_bar: Option<&ProgressBar>,
+    progress_bar: Option<&CopyProgress>,
     source: &Path,
     target: &Path,
     target_type: TargetType,
@@ -1691,7 +1716,6 @@ fn copy_source(
 #[cfg(unix)]
 fn file_mode_for_interactive_overwrite(path: &Path) -> Option<(String, String)> {
     use libc::{S_IWUSR, mode_t};
-    use std::os::unix::prelude::MetadataExt;
 
     match path.metadata() {
         Ok(me) => {
@@ -1746,6 +1770,9 @@ impl OverwriteMode {
                 if prompt_yes_result {
                     Ok(())
                 } else {
+                    if debug {
+                        println!("{}", translate!("cp-debug-skipped", "path" => path.quote()));
+                    }
                     Err(CpError::Skipped(true))
                 }
             }
@@ -1958,7 +1985,6 @@ pub(crate) fn copy_attributes(
     #[cfg(unix)]
     let ownership_result = handle_preserve(attributes.ownership, || -> CopyResult<()> {
         use std::os::unix::fs::lchown;
-        use std::os::unix::prelude::MetadataExt;
 
         let dest_uid = source_metadata.uid();
         let dest_gid = source_metadata.gid();
@@ -2278,6 +2304,14 @@ fn handle_existing_dest(
     source_in_command_line: bool,
     copied_files: &HashMap<FileInformation, PathBuf>,
 ) -> CopyResult<Option<PathBuf>> {
+    // -n and --update=none never replace `dest`, so it may also be `source`.
+    if options.update == UpdateMode::None || options.overwrite == OverwriteMode::NoClobber {
+        if options.debug {
+            println!("{}", translate!("cp-debug-skipped", "path" => dest.quote()));
+        }
+        return Err(CpError::Skipped(false));
+    }
+
     // Disallow copying a file to itself, unless `--force` and
     // `--backup` are both specified.
     if is_forbidden_to_copy_to_same_file(source, dest, options, source_in_command_line) {
@@ -2285,13 +2319,6 @@ fn handle_existing_dest(
                        "source" => source.quote(),
                        "dest" => dest.quote())
         .into());
-    }
-
-    if options.update == UpdateMode::None {
-        if options.debug {
-            println!("skipped {}", dest.quote());
-        }
-        return Err(CpError::Skipped(false));
     }
 
     if options.update != UpdateMode::IfOlder {
@@ -2516,14 +2543,15 @@ pub(crate) fn set_parent_dirs_attributes(
 
 pub(crate) fn print_verbose_output(
     parents: bool,
-    progress_bar: Option<&ProgressBar>,
+    progress_bar: Option<&CopyProgress>,
     source: &Path,
     dest: &Path,
     backup: Option<&Path>,
 ) -> CopyResult<()> {
     if let Some(pb) = progress_bar {
         // Suspend (hide) the progress bar so the println won't overlap with the progress bar.
-        pb.suspend(|| print_paths(parents, source, dest, backup))
+        pb.bar
+            .suspend(|| print_paths(parents, source, dest, backup))
     } else {
         print_paths(parents, source, dest, backup)
     }
@@ -2574,6 +2602,7 @@ fn print_paths(parents: bool, source: &Path, dest: &Path, backup: Option<&Path>)
 /// * `Err(CopyError)` - An error occurred while copying the file.
 #[allow(clippy::too_many_arguments)]
 fn handle_copy_mode(
+    progress_bar: Option<&CopyProgress>,
     source: &Path,
     dest: &Path,
     options: &Options,
@@ -2583,6 +2612,37 @@ fn handle_copy_mode(
     source_in_command_line: bool,
     created_parent_dirs: &mut HashSet<PathBuf>,
 ) -> CopyResult<PerformedAction> {
+    if options.copy_mode == CopyMode::Update && dest.exists() {
+        match options.update {
+            UpdateMode::All => {}
+            UpdateMode::None => {
+                if options.debug {
+                    println!("skipped {}", dest.quote());
+                }
+                return Ok(PerformedAction::Skipped);
+            }
+            UpdateMode::NoneFail => {
+                return Err(CpError::Error(
+                    translate!("cp-error-not-replacing", "file" => dest.quote()),
+                ));
+            }
+            UpdateMode::IfOlder => {
+                let dest_metadata = fs::symlink_metadata(dest)?;
+                if source_metadata.modified()? <= dest_metadata.modified()? {
+                    if options.debug {
+                        println!("{}", translate!("cp-debug-skipped", "path" => dest.quote()));
+                    }
+                    return Ok(PerformedAction::Skipped);
+                }
+                options.overwrite.verify(dest, options.debug)?;
+            }
+        }
+    }
+
+    if let Some(progress) = progress_bar {
+        progress.start();
+    }
+
     match options.copy_mode {
         CopyMode::Link => {
             let mut force = false;
@@ -2614,7 +2674,7 @@ fn handle_copy_mode(
                 )
             })?;
         }
-        CopyMode::Copy => {
+        CopyMode::Copy | CopyMode::Update => {
             copy_helper(
                 source,
                 dest,
@@ -2633,69 +2693,6 @@ fn handle_copy_mode(
                 symlinked_files.insert(FileInformation::from_path(dest, false)?);
             } else {
                 symlink_file(source, dest, symlinked_files)?;
-            }
-        }
-        CopyMode::Update => {
-            if dest.exists() {
-                match options.update {
-                    UpdateMode::All => {
-                        copy_helper(
-                            source,
-                            dest,
-                            options,
-                            context,
-                            source_metadata,
-                            symlinked_files,
-                            source_in_command_line,
-                            created_parent_dirs,
-                        )?;
-                    }
-                    UpdateMode::None => {
-                        if options.debug {
-                            println!("skipped {}", dest.quote());
-                        }
-
-                        return Ok(PerformedAction::Skipped);
-                    }
-                    UpdateMode::NoneFail => {
-                        return Err(CpError::Error(
-                            translate!("cp-error-not-replacing", "file" => dest.quote()),
-                        ));
-                    }
-                    UpdateMode::IfOlder => {
-                        let dest_metadata = fs::symlink_metadata(dest)?;
-
-                        let src_time = source_metadata.modified()?;
-                        let dest_time = dest_metadata.modified()?;
-                        if src_time <= dest_time {
-                            return Ok(PerformedAction::Skipped);
-                        }
-
-                        options.overwrite.verify(dest, options.debug)?;
-
-                        copy_helper(
-                            source,
-                            dest,
-                            options,
-                            context,
-                            source_metadata,
-                            symlinked_files,
-                            source_in_command_line,
-                            created_parent_dirs,
-                        )?;
-                    }
-                }
-            } else {
-                copy_helper(
-                    source,
-                    dest,
-                    options,
-                    context,
-                    source_metadata,
-                    symlinked_files,
-                    source_in_command_line,
-                    created_parent_dirs,
-                )?;
             }
         }
         CopyMode::AttrOnly => {
@@ -2792,7 +2789,7 @@ fn calculate_dest_permissions(
 /// after a successful copy.
 #[allow(clippy::cognitive_complexity, clippy::too_many_arguments)]
 fn copy_file(
-    progress_bar: Option<&ProgressBar>,
+    progress_bar: Option<&CopyProgress>,
     source: &Path,
     dest: &Path,
     options: &Options,
@@ -2992,6 +2989,7 @@ fn copy_file(
     let source_is_stream = is_stream(&source_metadata);
 
     let performed_action = handle_copy_mode(
+        progress_bar,
         source,
         dest,
         options,
@@ -3099,8 +3097,10 @@ fn copy_file(
         );
     }
 
-    if let Some(progress_bar) = progress_bar {
-        progress_bar.inc(source_metadata.len());
+    if let Some(progress_bar) = progress_bar
+        && performed_action != PerformedAction::Skipped
+    {
+        progress_bar.bar.inc(source_metadata.len());
     }
 
     Ok(())
@@ -3381,6 +3381,18 @@ mod tests {
         let actual = localize_to_target(root, source, target).unwrap();
         let expected = Path::new("target/c.txt");
         assert_eq!(actual, expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_parents_destination_strips_windows_roots() {
+        let target = Path::new(r"D:\backup");
+        for source in [r"C:\dir\file", r"\\server\share\dir\file", r"\dir\file"] {
+            assert_eq!(
+                super::parents_destination(Path::new(source), target).unwrap(),
+                target.join(r"dir\file")
+            );
+        }
     }
 
     #[test]
