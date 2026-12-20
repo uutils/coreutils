@@ -3013,34 +3013,119 @@ fn test_ascii_ebcdic_without_cbs_still_convert() {
     }
 }
 
+/// Send SIGINT to a dd blocked in a system call and check that it reports its
+/// statistics, then dies from the signal. dd is killed if it does not die, so
+/// that a failure leaves no process behind.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn interrupt_dd(child: &mut uutests::util::UChild, stats: &str) -> String {
+    use nix::sys::signal::Signal;
+
+    if let Err(e) = child.try_kill_with_custom_signal(Signal::SIGINT) {
+        let _ = child.try_kill();
+        panic!("dd did not die from SIGINT: {e}");
+    }
+    let result = child.make_assertion().is_not_alive().with_current_output();
+    result
+        .signal_is(Signal::SIGINT as i32)
+        .stderr_contains(stats);
+    result.stderr_move_str()
+}
+
+/// Wait until `ready` holds, killing `child` if it takes too long.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn wait_for(child: &mut uutests::util::UChild, what: &str, mut ready: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !ready() {
+        if start.elapsed() > Duration::from_secs(30) {
+            let _ = child.try_kill();
+            panic!("{what}");
+        }
+        child.delay(10);
+    }
+}
+
 // An interrupt stops the copy where it is and still reports the statistics,
 // then the process dies from the signal. The input stays open and quiet, so
 // dd is blocked in read() when the signal arrives.
 #[test]
 #[cfg(all(unix, not(target_vendor = "apple")))]
 fn test_sigint_reports_statistics() {
-    use nix::sys::signal::Signal;
-    use std::time::{Duration, Instant};
-
     let (at, mut ucmd) = at_and_ucmd!();
-    let mut child = ucmd.arg("of=out").set_stdin(Stdio::piped()).run_no_wait();
+    let mut child = ucmd
+        .arg("of=out")
+        .set_stdin(Stdio::piped())
+        .timeout(Duration::from_secs(10))
+        .run_no_wait();
     child.write_in("x".repeat(512));
 
     // Once a full block reached the output, dd is past its setup and waits for more input.
-    let start = Instant::now();
-    while !at.file_exists("out") || at.read("out").len() != 512 {
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "dd did not copy the first block"
-        );
-        child.delay(10);
-    }
+    wait_for(&mut child, "dd did not copy the first block", || {
+        at.file_exists("out") && at.read("out").len() == 512
+    });
+    interrupt_dd(&mut child, "1+0 records in\n1+0 records out\n512 bytes");
+}
 
-    child.kill_with_custom_signal(Signal::SIGINT);
-    child
-        .make_assertion()
-        .is_not_alive()
-        .with_current_output()
-        .signal_is(Signal::SIGINT as i32)
-        .stderr_contains("1+0 records in\n1+0 records out\n512 bytes");
+// The same while dd is blocked in write() on a full pipe nobody reads: the
+// block being written is not counted as written.
+#[test]
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn test_sigint_during_blocked_write() {
+    use std::os::fd::AsFd;
+
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut child = new_ucmd!()
+        .args(&["if=/dev/zero", "bs=512"])
+        .set_stdout(writer)
+        .timeout(Duration::from_secs(10))
+        .run_no_wait();
+
+    nix::fcntl::fcntl(
+        reader.as_fd(),
+        nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
+    )
+    .unwrap();
+    wait_for(&mut child, "dd did not write", || {
+        reader.read(&mut [0; 1]).is_ok_and(|n| n == 1)
+    });
+    // Leave dd the time to fill the pipe.
+    child.delay(200);
+    let stderr = interrupt_dd(&mut child, " records out\n");
+    let records = |what: &str| -> u64 {
+        let re = Regex::new(&format!(r"(\d+)\+0 records {what}\n")).unwrap();
+        re.captures(&stderr).unwrap()[1].parse().unwrap()
+    };
+    assert!(records("out") > 0, "{stderr}");
+    assert_eq!(records("in"), records("out") + 1, "{stderr}");
+    drop(reader);
+}
+
+// The same while dd is blocked reading the input for `skip=`, before the copy started.
+#[test]
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn test_sigint_during_skip() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkfifo("fifo");
+    let mut child = ucmd
+        .args(&["if=fifo", "skip=5"])
+        .timeout(Duration::from_secs(10))
+        .run_no_wait();
+
+    // dd opened the input once a writer can open the FIFO without blocking.
+    let mut writer = None;
+    wait_for(&mut child, "dd did not open the input", || {
+        writer = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(at.plus("fifo"))
+            .ok();
+        writer.is_some()
+    });
+    child.delay(100);
+    interrupt_dd(
+        &mut child,
+        "0+0 records in\n0+0 records out\n0 bytes copied",
+    );
+    drop(writer);
 }
