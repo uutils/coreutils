@@ -4083,6 +4083,17 @@ fn test_write_error() {
         .stderr_is("date: write error: No space left on device\n");
 }
 
+#[cfg(all(unix, not(wasi_runner), not(target_os = "android")))]
+#[test]
+fn test_date_closed_stdout() {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", r#""$0" date >&-"#])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_is("date: write error: Bad file descriptor\n");
+}
+
 #[test]
 fn test_date_allow_missing_year() {
     new_ucmd!().arg("-d").arg("01.01. 03:00 p.m.").succeeds();
