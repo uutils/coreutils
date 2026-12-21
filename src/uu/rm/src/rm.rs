@@ -646,10 +646,10 @@ pub fn remove(files: &[&OsStr], options: &Options) -> bool {
 
 /// Whether the given directory is empty.
 ///
-/// `path` must be a directory. If there is an error reading the
-/// contents of the directory, this returns `false`.
-fn is_dir_empty(path: &Path) -> bool {
-    fs::read_dir(path).is_ok_and(|mut iter| iter.next().is_none())
+/// `path` must be a directory. If the directory cannot be opened for
+/// reading, this returns the error.
+fn is_dir_empty(path: &Path) -> io::Result<bool> {
+    fs::read_dir(path).map(|mut iter| iter.next().is_none())
 }
 
 #[cfg(unix)]
@@ -709,13 +709,27 @@ fn remove_dir_recursive(
         return remove_file(path, options, progress_bar);
     }
 
-    // Base case 2: this is a non-empty directory, but the user
-    // doesn't want to descend into it.
-    if options.interactive == InteractiveMode::Always
-        && !is_dir_empty(path)
-        && !prompt_descend(path)
-    {
-        return false;
+    if options.interactive == InteractiveMode::Always {
+        match is_dir_empty(path) {
+            Ok(true) => {}
+            // Base case 2: there is no way to descend into this directory, so
+            // do not offer to. Only -d allows removing it unseen, if empty.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                if !options.dir {
+                    return show_permission_denied_error(path);
+                }
+                if !prompt_dir(path, options) {
+                    return false;
+                }
+            }
+            // Base case 3: this is a non-empty directory, but the user
+            // doesn't want to descend into it.
+            _ => {
+                if !prompt_descend(path) {
+                    return false;
+                }
+            }
+        }
     }
 
     // Use secure traversal on Unix (except Redox) for all recursive directory removals

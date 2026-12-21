@@ -2039,3 +2039,83 @@ fn test_dash_hint_is_shell_escaped() {
         .fails_with_code(1)
         .stderr_contains("./'-a'$'\\t''b'\\''c'' to remove the file '-a'$'\\t''b'\\''c'.");
 }
+
+// `rm -ri` cannot look inside an unreadable directory, so it must report that
+// instead of asking to descend, and must not remove it even if it is empty.
+#[cfg(unix)]
+#[rstest]
+#[case::no_permissions(0o000)]
+#[case::not_readable(0o333)]
+fn test_interactive_recursive_unreadable_dir(#[case] mode: u32) {
+    if rustix::process::geteuid().is_root() {
+        println!("test skipped: root can read any directory");
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.set_mode("dir", mode);
+
+    ucmd.args(&["-r", "-i", "dir"])
+        .pipe_in("y\ny\n")
+        .fails_with_code(1)
+        .stderr_only("rm: cannot remove 'dir': Permission denied\n");
+    assert!(at.dir_exists("dir"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_interactive_recursive_unreadable_subdir() {
+    if rustix::process::geteuid().is_root() {
+        println!("test skipped: root can read any directory");
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("a/unreadable");
+    at.touch("a/file");
+    at.set_mode("a/unreadable", 0o000);
+
+    // The error does not stop the rest of the directory from being removed.
+    ucmd.args(&["-r", "-i", "a"])
+        .pipe_in("y\ny\ny\n")
+        .fails_with_code(1)
+        .stderr_contains("rm: cannot remove 'a/unreadable': Permission denied\n")
+        .stderr_does_not_contain("descend into directory 'a/unreadable'");
+    assert!(at.dir_exists("a/unreadable"));
+    assert!(!at.file_exists("a/file"));
+}
+
+// With -d, an empty directory may be removed without looking inside it.
+#[cfg(unix)]
+#[rstest]
+#[case::top_level("dir", "dir", "")]
+#[case::subdir("a", "a/dir", "rm: descend into directory 'a'? ")]
+fn test_interactive_recursive_dir_unreadable_dir(
+    #[case] operand: &str,
+    #[case] dir: &str,
+    #[case] first_prompt: &str,
+    #[values("y", "n")] reply: &str,
+) {
+    if rustix::process::geteuid().is_root() {
+        println!("test skipped: root can read any directory");
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all(dir);
+    at.set_mode(dir, 0o000);
+
+    let replies = if first_prompt.is_empty() {
+        format!("{reply}\n")
+    } else {
+        format!("y\n{reply}\n")
+    };
+    ucmd.args(&["-r", "-d", "-i", operand])
+        .pipe_in(replies)
+        .succeeds()
+        .stderr_contains(format!(
+            "{first_prompt}rm: attempt removal of inaccessible directory '{dir}'? "
+        ));
+    assert_eq!(at.dir_exists(dir), reply == "n");
+}
