@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io::{Write, stdout};
 use std::ops::ControlFlow;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UError, UResult, UUsageError};
+use uucore::error::{FromIo, UError, UResult, UUsageError, set_exit_code};
 use uucore::format::{
     FormatArgument, FormatArguments, FormatError, FormatItem, parse_spec_and_escape,
 };
@@ -92,7 +92,10 @@ fn print_formatted(args: impl uucore::Args) -> UResult<()> {
         }
         match item.map_err(raise)?.write(stdout(), &mut args)? {
             ControlFlow::Continue(()) => {}
-            ControlFlow::Break(()) => return Ok(()),
+            ControlFlow::Break(()) => {
+                set_exit_code(0);
+                return Ok(());
+            }
         }
     }
     args.start_next_batch();
@@ -119,7 +122,10 @@ fn print_formatted(args: impl uucore::Args) -> UResult<()> {
         for item in parse_spec_and_escape(format) {
             match item.map_err(raise)?.write(stdout(), &mut args)? {
                 ControlFlow::Continue(()) => {}
-                ControlFlow::Break(()) => return Ok(()),
+                ControlFlow::Break(()) => {
+                    set_exit_code(0);
+                    return Ok(());
+                }
             }
         }
         args.start_next_batch();

@@ -394,6 +394,15 @@ fn stop_after_additional_escape_in_b_string() {
 }
 
 #[test]
+fn stop_after_escape_exits_zero_after_error() {
+    new_ucmd!()
+        .args(&["%d\\c", "abc"])
+        .succeeds()
+        .stdout_is("0")
+        .stderr_is("printf: 'abc': expected a numeric value\n");
+}
+
+#[test]
 fn partial_float() {
     new_ucmd!()
         .args(&["%.2f is %s", "42.03x", "a lot"])
