@@ -1,0 +1,161 @@
+// This file is part of the uutils coreutils package.
+//
+// For the full copyright and license information, please view the LICENSE
+// file that was distributed with this source code.
+
+// spell-checker:ignore CTYPE wcstombs isprint KOI
+
+//! Counting in single-byte locales such as ISO-8859-1 or KOI8-R.
+//!
+//! In these locales every byte is one character, but which bytes are spaces or
+//! printable depends on the character set, so it is looked up in the C library.
+
+use std::cmp::max;
+use std::io::{self, BufRead, ErrorKind};
+use std::sync::OnceLock;
+
+use unicode_width::UnicodeWidthChar;
+use uucore::i18n::charmap::{Encoding, locale_encoding};
+
+use crate::countable::WordCountable;
+use crate::word_count::WordCount;
+
+/// What the current single-byte locale says about each byte.
+pub struct ByteTable {
+    /// The byte separates words, ignoring `POSIXLY_CORRECT`.
+    separator: [bool; 256],
+    /// Display width of the byte, for `-L`.
+    width: [u8; 256],
+}
+
+/// The table for the current locale, or `None` if it is not a single-byte
+/// locale with its own character set. The `C` and `POSIX` locales are left to
+/// the default handling.
+pub fn byte_table() -> Option<&'static ByteTable> {
+    static TABLE: OnceLock<Option<ByteTable>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            if locale_encoding() == Encoding::SingleByte {
+                build_table()
+            } else {
+                None
+            }
+        })
+        .as_ref()
+}
+
+fn build_table() -> Option<ByteTable> {
+    use std::ffi::CStr;
+
+    // SAFETY: setlocale is called with a valid C string. The name it returns
+    // is copied before any other locale call.
+    let name = unsafe {
+        let ptr = libc::setlocale(libc::LC_CTYPE, c"".as_ptr());
+        if ptr.is_null() {
+            // The locale is not installed.
+            return None;
+        }
+        CStr::from_ptr(ptr).to_bytes().to_vec()
+    };
+    if name == b"C" || name == b"POSIX" {
+        return None;
+    }
+
+    let mut table = ByteTable {
+        separator: [false; 256],
+        width: [0; 256],
+    };
+    for b in 0..=255u8 {
+        table.width[b as usize] = if b.is_ascii() {
+            // Same as in a UTF-8 locale.
+            (b as char).width().unwrap_or(0) as u8
+        } else {
+            // SAFETY: isprint is called with a value in the range of unsigned char.
+            u8::from(unsafe { libc::isprint(b.into()) } != 0)
+        };
+    }
+    for b in [b'\t', b'\n', 0x0b, 0x0c, b'\r', b' '] {
+        table.separator[b as usize] = true;
+    }
+    // The non-ASCII characters that separate words in a UTF-8 locale, apart
+    // from U+0085, which GNU wc does not treat as a separator in these
+    // locales. Mark the byte that encodes each one in this locale, if any.
+    for c in
+        ('\u{80}'..='\u{3000}').filter(|&c| c != '\u{85}' && (c.is_whitespace() || c == '\u{2060}'))
+    {
+        if let Some(b) = encode_char(c) {
+            table.separator[b as usize] = true;
+        }
+    }
+    Some(table)
+}
+
+/// The byte that encodes `c` in the current locale, if it is a single byte.
+fn encode_char(c: char) -> Option<u8> {
+    let wide: [libc::wchar_t; 2] = [c as libc::wchar_t, 0];
+    let mut out = [0 as libc::c_char; 8];
+    // SAFETY: `wide` is NUL-terminated, and at most `out.len()` bytes are written.
+    let len = unsafe { libc::wcstombs(out.as_mut_ptr(), wide.as_ptr(), out.len()) };
+    (len == 1).then_some(out[0] as u8)
+}
+
+/// Count `reader` with one character per byte, using `table`.
+pub fn word_count_single_byte<
+    T: WordCountable,
+    const SHOW_CHARS: bool,
+    const SHOW_LINES: bool,
+    const SHOW_MAX_LINE_LENGTH: bool,
+    const SHOW_WORDS: bool,
+>(
+    reader: T,
+    table: &ByteTable,
+    is_posixly_correct: bool,
+) -> (WordCount, Option<io::Error>) {
+    let mut total = WordCount::default();
+    let mut reader = reader.buffered();
+    let mut in_word = false;
+    let mut current_len = 0;
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(buf) => buf,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return (total, Some(e)),
+        };
+        for &b in buf {
+            if SHOW_WORDS {
+                let is_space = table.separator[b as usize] && (b.is_ascii() || !is_posixly_correct);
+                if is_space {
+                    in_word = false;
+                } else if !in_word {
+                    in_word = true;
+                    total.words += 1;
+                }
+            }
+            if SHOW_MAX_LINE_LENGTH {
+                match b {
+                    b'\n' | b'\r' | 0x0c => {
+                        total.max_line_length = max(current_len, total.max_line_length);
+                        current_len = 0;
+                    }
+                    b'\t' => {
+                        current_len -= current_len % 8;
+                        current_len += 8;
+                    }
+                    _ => current_len += table.width[b as usize] as usize,
+                }
+            }
+            if SHOW_LINES && b == b'\n' {
+                total.lines += 1;
+            }
+        }
+        let len = buf.len();
+        total.bytes += len;
+        if SHOW_CHARS {
+            total.chars += len;
+        }
+        reader.consume(len);
+    }
+    total.max_line_length = max(current_len, total.max_line_length);
+    (total, None)
+}

@@ -7,6 +7,8 @@
 
 mod count_fast;
 mod countable;
+#[cfg(unix)]
+mod single_byte;
 mod utf8;
 mod word_count;
 
@@ -753,11 +755,21 @@ fn word_count_from_reader_specialized<
     count_chars_as_bytes: bool,
     is_utf8: bool,
 ) -> (WordCount, Option<io::Error>) {
+    let is_posixly_correct = *IS_POSIXLY_CORRECT;
+    #[cfg(unix)]
+    if let Some(table) = single_byte::byte_table() {
+        return single_byte::word_count_single_byte::<
+            _,
+            SHOW_CHARS,
+            SHOW_LINES,
+            SHOW_MAX_LINE_LENGTH,
+            SHOW_WORDS,
+        >(reader, table, is_posixly_correct);
+    }
     let mut total = WordCount::default();
     let mut reader = BufReadDecoder::new(reader.buffered());
     let mut in_word = false;
     let mut current_len = 0;
-    let is_posixly_correct = *IS_POSIXLY_CORRECT;
     while let Some(chunk) = reader.next_strict() {
         match chunk {
             Ok(text) => {
