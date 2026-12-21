@@ -702,6 +702,23 @@ fn process_non_utf8_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) ->
     Ok(())
 }
 
+fn process_single_byte_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UResult<()> {
+    let mut start = 0;
+    while start < line.len() {
+        let end = line[start..]
+            .iter()
+            .position(|&b| matches!(b, NL | CR | TAB | 0x08))
+            .map_or(line.len(), |pos| start + pos);
+        push_ascii_segment(&line[start..end], ctx)?;
+        if end < line.len() {
+            process_non_utf8_line(&line[end..=end], ctx)?;
+        }
+        start = end + 1;
+    }
+
+    Ok(())
+}
+
 /// Process buffered bytes, emitting output for valid UTF-8 prefixes and
 /// deferring incomplete sequences until more input arrives.
 ///
@@ -712,7 +729,7 @@ fn process_pending_chunk<W: Write>(
     ctx: &mut FoldContext<'_, W>,
 ) -> UResult<()> {
     if locale_encoding() == Encoding::SingleByte {
-        process_non_utf8_line(pending, ctx)?;
+        process_single_byte_line(pending, ctx)?;
         pending.clear();
         return Ok(());
     }

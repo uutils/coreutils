@@ -895,6 +895,16 @@ fn test_single_byte_locale_counts_bytes(#[case] locale: &str) {
 }
 
 #[test]
+fn test_single_byte_locale_refolds_after_space_break() {
+    new_ucmd!()
+        .args(&["-w1", "-s"])
+        .env("LC_ALL", "C")
+        .pipe_in(" \raa")
+        .succeeds()
+        .stdout_is(" \n\ra\na");
+}
+
+#[test]
 fn test_character_mode_special_chars() {
     for (args, input, expected) in [
         // backspace decreases column
