@@ -1,4 +1,4 @@
-# spell-checker:ignore (features) extendedbigdecimal tzdb zoneinfo logind libcrypto xxhash
+# spell-checker:ignore (features) extendedbigdecimal zoneinfo logind libcrypto xxhash
 
 [package]
 name = "uucore"
