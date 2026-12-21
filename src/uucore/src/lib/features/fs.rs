@@ -890,7 +890,7 @@ pub fn are_hardlinks_to_same_file(_source: &Path, _target: &Path) -> bool {
 /// * `bool` - Returns `true` if the paths are hard links to the same file, and `false` otherwise.
 #[cfg(not(windows))]
 pub fn are_hardlinks_to_same_file(source: &Path, target: &Path) -> bool {
-    // TODO(feature(wasi_ext)): use OS-specific extensions to `std::fs::Metadata` once stabilised.
+    // TODO(feature(wasi_ext)): use OS-specific extensions to `std::fs::Metadata` once stabilized.
 
     // The target is usually the one that does not exist, so look it up first
     // and return early instead of also querying the source for nothing.
