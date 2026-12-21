@@ -165,7 +165,8 @@ pub fn format_with_modifiers_if_present(
     format_string: &str,
     config: &Config<PosixCustom>,
 ) -> Option<Result<String, FormatError>> {
-    if !has_gnu_modifiers(format_string) {
+    // `%Z` is handled here as well, since jiff would print it in uppercase.
+    if !has_gnu_modifiers(format_string) && !format_string.contains("%Z") {
         return None;
     }
 
@@ -243,7 +244,11 @@ fn format_with_modifiers(
                 base_format.clear();
                 base_format.push('%');
                 base_format.push_str(parsed.spec);
-                let formatted = broken_down.to_string_with_config(config, &base_format)?;
+                let formatted = if parsed.spec == "Z" {
+                    zone_abbreviation(date)
+                } else {
+                    broken_down.to_string_with_config(config, &base_format)?
+                };
 
                 if !parsed.flags.is_empty() || parsed.width.is_some() {
                     // Composite conversions are already expanded as a whole;
@@ -272,6 +277,18 @@ fn format_with_modifiers(
     }
 
     Ok(result)
+}
+
+/// The time zone abbreviation of `date`, spelled as the zone defines it.
+///
+/// jiff's `%Z` always uppercases the abbreviation, so `Pacific/Guam` would
+/// print `CHST`. GNU prints it unchanged (`ChST`) and only changes its case
+/// for the `^` and `#` flags.
+fn zone_abbreviation(date: &ZonedDateTime) -> String {
+    date.time_zone()
+        .to_offset_info(date.timestamp())
+        .abbreviation()
+        .to_string()
 }
 
 /// Composite strftime conversions are expanded atomically by GNU date. In
