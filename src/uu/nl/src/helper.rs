@@ -9,8 +9,10 @@ use std::ffi::OsString;
 
 use crate::{NumberingStyle, options};
 
-// parse_options loads the options into the settings.
-pub fn parse_options(settings: &mut crate::Settings, opts: &clap::ArgMatches) {
+// loads the options into the settings.
+pub fn parse_options(opts: &clap::ArgMatches) -> crate::Settings {
+    let mut settings = crate::Settings::default();
+
     settings.renumber = opts.get_flag(options::NO_RENUMBER);
 
     if let Some(mut delimiter) = opts
@@ -57,4 +59,5 @@ pub fn parse_options(settings: &mut crate::Settings, opts: &clap::ArgMatches) {
     if let Some(num) = opts.get_one::<i64>(options::STARTING_LINE_NUMBER) {
         settings.starting_line_number = *num;
     }
+    settings
 }
