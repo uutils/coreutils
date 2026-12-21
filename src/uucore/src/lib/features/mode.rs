@@ -415,9 +415,7 @@ pub fn get_umask() -> u32 {
         }
         let _lock = lock_umask();
 
-        // Go through the libc `umask()` symbol, which LD_PRELOAD
-        // interposers such as pseudo wrap: a raw syscall would bypass
-        // them and leave pseudo applying a stale umask to later calls.
+        // Go through the `libc::umask()` for some `LD_PRELOAD` tools e.g. `pseudo`.
         // SAFETY: umask always succeeds and operates on no memory. It
         // is process-wide, so other threads can race on its value, but
         // that cannot violate Rust's guarantees.
