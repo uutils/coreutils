@@ -300,25 +300,30 @@ fn test_fold_preserves_incomplete_utf8_at_eof() {
         .stdout_is_bytes(trailing_byte);
 }
 
-#[test]
-fn test_zero_width_bytes_in_column_mode() {
+#[rstest]
+#[case::c("C")]
+#[case::utf8("C.UTF-8")]
+fn test_zero_width_bytes_in_column_mode(#[case] locale: &str) {
     let len = io_buf_size_times_two();
     let input = vec![0u8; len];
 
     new_ucmd!()
-        .env("LC_ALL", "C.UTF-8")
+        .env("LC_ALL", locale)
         .pipe_in(input.clone())
         .succeeds()
         .stdout_is_bytes(input);
 }
 
-#[test]
-fn test_zero_width_bytes_in_character_mode() {
+#[rstest]
+#[case::c("C")]
+#[case::utf8("C.UTF-8")]
+fn test_zero_width_bytes_in_character_mode(#[case] locale: &str) {
     let len = io_buf_size_times_two();
     let input = vec![0u8; len];
     let expected = fold_characters_reference_bytes(&input, 80);
 
     new_ucmd!()
+        .env("LC_ALL", locale)
         .args(&["--characters"])
         .pipe_in(input)
         .succeeds()
@@ -373,11 +378,7 @@ fn test_zero_width_bytes_from_file() {
     let path = "zeros.bin";
     ts.fixtures.write_bytes(path, &input);
 
-    ts.ucmd()
-        .env("LC_ALL", "C.UTF-8")
-        .arg(path)
-        .succeeds()
-        .stdout_is_bytes(&input);
+    ts.ucmd().arg(path).succeeds().stdout_is_bytes(&input);
 
     ts.ucmd()
         .args(&["--characters", path])
@@ -413,10 +414,7 @@ fn test_zero_width_data_line_counts() {
     let len = io_buf_size_times_two();
 
     let zero_bytes = vec![0u8; len];
-    let column_bytes = new_ucmd!()
-        .env("LC_ALL", "C.UTF-8")
-        .pipe_in(zero_bytes.clone())
-        .succeeds();
+    let column_bytes = new_ucmd!().pipe_in(zero_bytes.clone()).succeeds();
     assert_eq!(
         newline_count(column_bytes.stdout()),
         0,
@@ -883,13 +881,17 @@ fn test_fullwidth_characters() {
 }
 
 #[rstest]
-#[case::c("C")]
-#[case::posix("POSIX")]
-fn test_single_byte_locale_counts_bytes(#[case] locale: &str) {
-    new_ucmd!()
-        .arg("-w1")
-        .env("LC_ALL", locale)
-        .pipe_in("\u{00E9}")
+#[case::c("C", None)]
+#[case::posix("POSIX", None)]
+#[case::c_characters("C", Some("-c"))]
+#[case::posix_characters("POSIX", Some("-c"))]
+fn test_single_byte_locale_counts_bytes(#[case] locale: &str, #[case] extra: Option<&str>) {
+    let mut cmd = new_ucmd!();
+    cmd.arg("-w1").env("LC_ALL", locale);
+    if let Some(option) = extra {
+        cmd.arg(option);
+    }
+    cmd.pipe_in("\u{00E9}")
         .succeeds()
         .stdout_is_bytes(b"\xc3\n\xa9");
 }

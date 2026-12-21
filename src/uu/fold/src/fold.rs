@@ -357,9 +357,8 @@ fn next_tab_stop(col_count: usize) -> usize {
 }
 
 fn compute_col_count(buffer: &[u8], mode: WidthMode) -> usize {
-    if let Ok(s) = std::str::from_utf8(buffer)
-        && locale_encoding() != Encoding::SingleByte
-    {
+    let single_byte = locale_encoding() == Encoding::SingleByte;
+    if !single_byte && let Ok(s) = std::str::from_utf8(buffer) {
         let mut width = 0;
         for ch in s.chars() {
             match ch {
@@ -382,6 +381,9 @@ fn compute_col_count(buffer: &[u8], mode: WidthMode) -> usize {
                 CR => width = 0,
                 TAB => width = next_tab_stop(width),
                 0x08 => width = width.saturating_sub(1),
+                _ if single_byte && byte.is_ascii() && mode == WidthMode::Columns => {
+                    width += UnicodeWidthChar::width(char::from(byte)).unwrap_or(0);
+                }
                 _ => width += 1,
             }
         }
@@ -702,23 +704,6 @@ fn process_non_utf8_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) ->
     Ok(())
 }
 
-fn process_single_byte_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UResult<()> {
-    let mut start = 0;
-    while start < line.len() {
-        let end = line[start..]
-            .iter()
-            .position(|&b| matches!(b, NL | CR | TAB | 0x08))
-            .map_or(line.len(), |pos| start + pos);
-        push_ascii_segment(&line[start..end], ctx)?;
-        if end < line.len() {
-            process_non_utf8_line(&line[end..=end], ctx)?;
-        }
-        start = end + 1;
-    }
-
-    Ok(())
-}
-
 /// Process buffered bytes, emitting output for valid UTF-8 prefixes and
 /// deferring incomplete sequences until more input arrives.
 ///
@@ -729,7 +714,7 @@ fn process_pending_chunk<W: Write>(
     ctx: &mut FoldContext<'_, W>,
 ) -> UResult<()> {
     if locale_encoding() == Encoding::SingleByte {
-        process_single_byte_line(pending, ctx)?;
+        process_ascii_line(pending, ctx)?;
         pending.clear();
         return Ok(());
     }
