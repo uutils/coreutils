@@ -548,8 +548,8 @@ fn empty_fields_use_empty_filler() {
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
-    // A blank line splits into a single empty field, so the join field is
-    // present but zero length rather than missing.
+    // A blank line has zero fields, so the join field is missing and
+    // compares as empty.
     at.write("blank", "hello\n\n\n");
 
     ts.ucmd()
@@ -586,6 +586,30 @@ fn empty_fields_use_empty_filler() {
         .args(&["-t", ",", "-e", "EMPTY", "gap", "gap"])
         .succeeds()
         .stdout_only("a,EMPTY,b,EMPTY,b\n");
+
+    // Joining on a later field of blank lines prints only the join
+    // field: the blank records have no other fields to fill with -e.
+    at.write("one_blank", "\n");
+
+    ts.ucmd()
+        .args(&["-j", "2", "-e", "X", "one_blank", "one_blank"])
+        .succeeds()
+        .stdout_only("X\n");
+
+    // The same holds with an explicit separator: a blank line still
+    // has zero fields.
+    ts.ucmd()
+        .args(&["-t", ",", "-j", "2", "-e", "X", "one_blank", "one_blank"])
+        .succeeds()
+        .stdout_only("X\n");
+
+    // A line containing only the separator has two empty fields.
+    at.write("comma", ",\n");
+
+    ts.ucmd()
+        .args(&["-t", ",", "-j", "2", "-e", "X", "comma", "comma"])
+        .succeeds()
+        .stdout_only("X,X,X\n");
 }
 
 #[test]
