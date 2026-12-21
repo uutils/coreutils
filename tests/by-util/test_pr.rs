@@ -84,6 +84,24 @@ fn test_number_lines_empty_value_is_rejected() {
 }
 
 #[test]
+fn test_number_lines_short_option_keeps_separator_before_equals() {
+    // GNU reads `-n=5` as separator '=' with width 5, and `-n=` as separator '='
+    // with the default width; `=` stays the separator rather than being eaten.
+    for (arg, expected) in [("-n=5", "    1=abc\n"), ("-n=", "    1=abc\n")] {
+        new_ucmd!()
+            .args(&["-t", arg])
+            .pipe_in("abc\n")
+            .succeeds()
+            .stdout_is(expected);
+    }
+    new_ucmd!()
+        .args(&["-t", "-n==5"])
+        .pipe_in("abc\n")
+        .fails_with_code(1)
+        .stderr_contains("pr: '-n' extra characters or invalid number in the argument: '=5'");
+}
+
+#[test]
 fn test_number_lines_without_value_numbers_lines() {
     // A bare -n/--number-lines numbers lines with the default 5-wide, tab format.
     for arg in ["-n", "--number-lines"] {
