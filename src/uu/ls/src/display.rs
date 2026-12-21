@@ -268,8 +268,8 @@ fn display_dir_entry_size(
         let nlink_len = display_symlink_count(md).len();
         (
             nlink_len,
-            ansi_width(display_uname(md, config, &mut state.uid_cache)),
-            ansi_width(display_group(md, config, &mut state.gid_cache)),
+            text_width(display_uname(md, config, &mut state.uid_cache)),
+            text_width(display_group(md, config, &mut state.gid_cache)),
             size_len,
             major_len,
             minor_len,
@@ -277,6 +277,10 @@ fn display_dir_entry_size(
     } else {
         (0, 0, 0, 0, 0, 0)
     }
+}
+
+fn text_width(s: &str) -> usize {
+    if s.is_ascii() { s.len() } else { ansi_width(s) }
 }
 
 #[cfg(unix)]
@@ -293,7 +297,7 @@ pub trait ExtendPad {
 
 impl ExtendPad for Vec<u8> {
     fn extend_pad_left(&mut self, string: &str, count: usize) {
-        let width = ansi_width(string);
+        let width = text_width(string);
         if width < count {
             self.extend(iter::repeat_n(b' ', count - width));
         }
@@ -302,7 +306,7 @@ impl ExtendPad for Vec<u8> {
 
     fn extend_pad_right(&mut self, string: &str, count: usize) {
         self.extend(string.as_bytes());
-        let width = ansi_width(string);
+        let width = text_width(string);
         if width < count {
             self.extend(iter::repeat_n(b' ', count - width));
         }
@@ -1474,5 +1478,26 @@ mod tests {
         let mut buf = Vec::new();
         buf.extend_pad_left("なし", 5);
         assert_eq!(String::from_utf8(buf).unwrap(), " なし");
+    }
+
+    #[test]
+    fn test_extend_pad_right_ascii_name() {
+        let mut buf = Vec::new();
+        buf.extend_pad_right("ab", 4);
+        buf.push(b'|');
+        assert_eq!(String::from_utf8(buf).unwrap(), "ab  |");
+    }
+
+    #[test]
+    fn test_extend_pad_left_ascii_name() {
+        let mut buf = Vec::new();
+        buf.extend_pad_left("ab", 4);
+        assert_eq!(String::from_utf8(buf).unwrap(), "  ab");
+    }
+
+    #[test]
+    fn test_text_width_ascii_control_chars() {
+        assert_eq!(text_width("a\tb"), 3);
+        assert_eq!(text_width("a\x1bb"), 3);
     }
 }
