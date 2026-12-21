@@ -2301,6 +2301,53 @@ mod inter_partition_copying {
         assert!(!at.dir_exists("tools"));
     }
 
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[rstest::rstest]
+    #[case::file("note", &[""])]
+    #[case::symlink("link", &[""])]
+    #[case::fifo("pipe", &[""])]
+    #[case::directory("album", &["", "note", "link", "pipe", "empty"])]
+    fn test_mv_inter_partition_keeps_times(#[case] source: &str, #[case] moved: &[&str]) {
+        use filetime::{FileTime, set_symlink_file_times};
+
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        let accessed = FileTime::from_unix_time(1_111_111_111, 222_000_000);
+        let modified = FileTime::from_unix_time(1_234_567_890, 987_654_321);
+
+        at.mkdir_all("album/empty");
+        for dir in ["", "album/"] {
+            at.write(format!("{dir}note"), "note contents");
+            at.relative_symlink_file("missing", format!("{dir}link"));
+            at.mkfifo(format!("{dir}pipe"));
+        }
+        // The directory itself comes last, as filling it changes its times.
+        for name in moved.iter().rev() {
+            let path = at.plus(source).join(name);
+            // A trailing slash would follow a symlink.
+            let path = path.components().as_path();
+            set_symlink_file_times(path, accessed, modified).unwrap();
+        }
+
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        let dest = other_fs_tempdir.path().join("moved");
+        scene.ucmd().arg(source).arg(&dest).succeeds().no_output();
+
+        for name in moved {
+            let path = dest.join(name);
+            let meta = fs::symlink_metadata(path.components().as_path()).unwrap();
+            assert_eq!(
+                FileTime::from_last_modification_time(&meta),
+                modified,
+                "{name:?}"
+            );
+            // mv reads directories and symlinks before it gets to copy them.
+            if !meta.is_dir() && !meta.is_symlink() {
+                assert_eq!(FileTime::from_last_access_time(&meta), accessed, "{name:?}");
+            }
+        }
+    }
+
     // Directories below the moved one keep their mode and their ACL (#15784).
     #[uutests::wasi_ignore(HostPathsNotVisible)]
     #[test]
