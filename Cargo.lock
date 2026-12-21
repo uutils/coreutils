@@ -515,7 +515,7 @@ dependencies = [
  "fluent-syntax",
  "glob",
  "hex-literal",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "jiff",
  "libc",
  "nix",
@@ -1566,9 +1566,9 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
 dependencies = [
  "either",
 ]
@@ -1695,9 +1695,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libloading"
@@ -2320,9 +2320,9 @@ dependencies = [
 
 [[package]]
 name = "rand_chacha"
-version = "0.10.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e6af7f3e25ded52c41df4e0b1af2d047e45896c2f3281792ed68a1c243daedb"
+checksum = "436542124ba846055e06bed3f40c2705a86c310daa8bb89c8304ff34f0e4a69c"
 dependencies = [
  "ppv-lite86",
  "rand_core 0.10.1",
@@ -3787,7 +3787,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "memchr",
  "regex",
  "thiserror 2.0.21",
@@ -3972,7 +3972,7 @@ dependencies = [
  "fluent",
  "itoa",
  "rand 0.10.5",
- "rand_chacha 0.10.0",
+ "rand_chacha 0.10.1",
  "rustc-hash",
  "sha3",
  "uucore",
@@ -3997,7 +3997,7 @@ dependencies = [
  "ctrlc",
  "fluent",
  "foldhash",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "libc",
  "memchr",
  "rand 0.10.5",
@@ -4351,7 +4351,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "rustix",
  "uucore",
 ]
@@ -4384,7 +4384,7 @@ dependencies = [
  "icu_decimal",
  "icu_locale",
  "icu_provider",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "jiff",
  "jiff-icu",
  "libc",

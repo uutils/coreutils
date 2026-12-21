@@ -23,6 +23,7 @@ use uucore::i18n::collator::{
 };
 use uucore::line_ending::LineEnding;
 use uucore::numeric_str_cmp::{NumInfo, NumInfoParseSettings, numeric_str_cmp};
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::{format_usage, show_error, translate};
 
 #[derive(Debug, thiserror::Error)]
@@ -75,6 +76,10 @@ struct OneByteSep {
 impl Separator for OneByteSep {
     fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
         field_ranges.clear();
+        // A blank line has zero fields, even with an explicit separator.
+        if haystack.is_empty() {
+            return;
+        }
         let mut last_end = 0;
 
         for i in memchr_iter(self.byte[0], haystack) {
@@ -98,6 +103,10 @@ struct MultiByteSep<'a> {
 impl Separator for MultiByteSep<'_> {
     fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
         field_ranges.clear();
+        // A blank line has zero fields, even with an explicit separator.
+        if haystack.is_empty() {
+            return;
+        }
         let mut last_end = 0;
 
         for i in self.finder.find_iter(haystack) {
@@ -119,7 +128,10 @@ struct LineSep {}
 impl Separator for LineSep {
     fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
         field_ranges.clear();
-        field_ranges.push((0, haystack.len()));
+        // A blank line has zero fields.
+        if !haystack.is_empty() {
+            field_ranges.push((0, haystack.len()));
+        }
     }
 
     fn output_separator(&self) -> &[u8] {
@@ -145,9 +157,10 @@ impl Separator for WhitespaceSep {
             }
             last_end = i + 1;
         }
-        // trailing whitespace should be dropped too, rather than ending an empty field,
-        // but a line with no fields at all still has an empty one to join on
-        if last_end < haystack.len() || field_ranges.is_empty() {
+        // trailing whitespace should be dropped too, rather than ending an empty field.
+        // A blank line therefore has zero fields; a missing join field
+        // still compares as empty, and no extra fields are printed for it.
+        if last_end < haystack.len() {
             field_ranges.push((last_end, haystack.len()));
         }
     }
@@ -440,7 +453,7 @@ impl<'a> State<'a> {
         let reader = if name == "-" {
             Box::new(stdin.lock()) as Box<dyn BufRead>
         } else {
-            let file = File::open(name).map_err_context(|| format!("{}", name.maybe_quote()))?;
+            let file = File::open(name).map_err_context(|| locale_aware_shell_escape(name))?;
             Box::new(BufReader::new(file)) as Box<dyn BufRead>
         };
 
@@ -650,7 +663,7 @@ impl<'a> State<'a> {
                 && (input.check_order == CheckOrder::Enabled
                     || (self.has_unpaired && !self.has_failed))
             {
-                let err_msg = translate!("join-error-not-sorted", "file" => self.file_name.maybe_quote(), "line_num" => self.line_num, "content" => String::from_utf8_lossy(&line.string));
+                let err_msg = translate!("join-error-not-sorted", "file" => locale_aware_shell_escape(self.file_name), "line_num" => self.line_num, "content" => String::from_utf8_lossy(&line.string));
                 // This is fatal if the check is enabled.
                 if input.check_order == CheckOrder::Enabled {
                     return Err(JoinError::UnorderedInput(err_msg));

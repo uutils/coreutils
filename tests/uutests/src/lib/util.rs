@@ -5,7 +5,7 @@
 
 // spell-checker:ignore (linux) rlimit prlimit coreutil ggroups uchild uncaptured scmd SHLVL canonicalized openpty openpt grantpt unlockpt ptsname tcsetwinsize CLOEXEC RDWR SETFD
 // spell-checker:ignore (linux) winsize xpixel ypixel setrlimit FSIZE SIGBUS SIGSEGV SIGXFSZ EFBIG sigbus tmpfs mksocket
-// spell-checker:ignore (ToDO) ttyname
+// spell-checker:ignore (ToDO) ttyname getlogin ptest Yocto
 
 #![allow(dead_code)]
 #![allow(
@@ -230,6 +230,26 @@ pub fn is_locale_available(locale: &str) -> bool {
 /// Non-Unix stub: see the Unix version above.
 #[cfg(not(unix))]
 pub fn is_locale_available(_locale: &str) -> bool {
+    true
+}
+
+/// Check whether the current session has a login name, as read by
+/// `getlogin(3)` — the source that `logname` reads.
+///
+/// Sessions without a login entry — CI containers, test runners such as
+/// the Yocto ptest-runner, or processes detached from a login terminal —
+/// have no login name, and `logname` correctly fails with "no login
+/// name" there.
+#[cfg(all(unix, not(any(target_os = "aix", target_os = "horizon"))))]
+pub fn login_name_available() -> bool {
+    // SAFETY: getlogin() returns a pointer into a static buffer or NULL;
+    // only whether it is NULL is inspected here.
+    !unsafe { libc::getlogin() }.is_null()
+}
+
+/// Stub for targets without libc: assume a login name is available.
+#[cfg(not(all(unix, not(any(target_os = "aix", target_os = "horizon")))))]
+pub fn login_name_available() -> bool {
     true
 }
 

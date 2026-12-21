@@ -616,3 +616,24 @@ fn test_zero_increment_without_a_tab_list() {
         .fails_with_code(1)
         .stderr_only("expand: '/' specifier only allowed with the last value\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("expand: {name}: "));
+}
+
+#[test]
+fn test_bidi_directory_name_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "\u{2066}dir";
+    at.mkdir(name);
+    ucmd.arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("expand: {name}: "));
+}
