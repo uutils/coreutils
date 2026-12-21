@@ -194,6 +194,18 @@ fn sub_q_string_validate_field_params() {
 }
 
 #[test]
+fn sub_b_q_string_reject_length_modifier() {
+    for spec in ["%zb", "%lq"] {
+        new_ucmd!()
+            .args(&[spec, "x"])
+            .fails_with_code(1)
+            .stderr_only(format!(
+                "printf: {spec}: invalid conversion specification\n"
+            ));
+    }
+}
+
+#[test]
 fn sub_num_int_char_const_in() {
     new_ucmd!()
         .args(&["ninety seven is %i", "'a"])

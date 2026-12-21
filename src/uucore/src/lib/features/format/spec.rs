@@ -223,13 +223,13 @@ impl Spec {
                 }
             }
             b'b' => {
-                if flags.any() || width.is_some() || precision.is_some() {
+                if flags.any() || width.is_some() || precision.is_some() || length.is_some() {
                     return Err(&start[..index]);
                 }
                 Self::EscapedString { position }
             }
             b'q' => {
-                if flags.any() || width.is_some() || precision.is_some() {
+                if flags.any() || width.is_some() || precision.is_some() || length.is_some() {
                     return Err(&start[..index]);
                 }
                 Self::QuotedString { position }
