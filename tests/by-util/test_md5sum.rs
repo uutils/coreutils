@@ -5,6 +5,7 @@
 
 // spell-checker:ignore testf, ntestf, Qychcc
 
+use rstest::rstest;
 use uutests::util::TestScenario;
 use uutests::{new_ucmd, util_name};
 
@@ -169,6 +170,30 @@ fn test_check_escaped_file_names() {
         .fails()
         .stdout_is("'a\\\\b': FAILED open or read\n")
         .stderr_contains("'a\\\\b': No such file or directory");
+}
+
+// On a line that starts with a backslash, a backslash in the name must be
+// followed by `\`, `n` or `r`.
+#[rstest]
+#[case::unknown_escape("f\\q")]
+#[case::lone_backslash_at_end("f\\")]
+fn test_check_invalid_escape_in_file_name(#[case] name: &str) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    at.touch("f");
+    at.write(
+        "check.md5sum",
+        &format!("\\d41d8cd98f00b204e9800998ecf8427e  {name}\n"),
+    );
+    scene
+        .ccmd("md5sum")
+        .args(&["--check", "--warn", "check.md5sum"])
+        .fails_with_code(1)
+        .stderr_only(
+            "md5sum: check.md5sum: 1: improperly formatted MD5 checksum line\n\
+             md5sum: check.md5sum: no properly formatted checksum lines found\n",
+        );
 }
 
 // A generated checksum file must verify against the same file on all

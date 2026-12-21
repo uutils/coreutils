@@ -701,27 +701,24 @@ pub fn sanitize_sha2_sha3_length_str(algo_kind: AlgoKind, length: &str) -> UResu
     }
 }
 
-pub fn unescape_filename(filename: &[u8]) -> (Vec<u8>, &'static str) {
+/// Reverses the escape of a file name from a line that starts with a
+/// backslash. Returns `None` if a backslash is not followed by `\`, `n` or `r`.
+pub fn unescape_filename(filename: &[u8]) -> Option<Vec<u8>> {
     let mut unescaped = Vec::with_capacity(filename.len());
-    let mut byte_iter = filename.iter().peekable();
+    let mut byte_iter = filename.iter();
     while let Some(byte) = byte_iter.next() {
         if *byte == b'\\' {
-            match byte_iter.next() {
-                Some(b'\\') => unescaped.push(b'\\'),
-                Some(b'n') => unescaped.push(b'\n'),
-                Some(b'r') => unescaped.push(b'\r'),
-                Some(x) => {
-                    unescaped.push(b'\\');
-                    unescaped.push(*x);
-                }
-                _ => {}
+            match byte_iter.next()? {
+                b'\\' => unescaped.push(b'\\'),
+                b'n' => unescaped.push(b'\n'),
+                b'r' => unescaped.push(b'\r'),
+                _ => return None,
             }
         } else {
             unescaped.push(*byte);
         }
     }
-    let prefix = if unescaped == filename { "" } else { "\\" };
-    (unescaped, prefix)
+    Some(unescaped)
 }
 
 pub fn escape_filename(filename: &OsStr) -> (String, &'static str) {
@@ -746,20 +743,18 @@ mod tests {
 
     #[test]
     fn test_unescape_filename() {
-        let (unescaped, prefix) = unescape_filename(b"test\\nfile.txt");
-        assert_eq!(unescaped, b"test\nfile.txt");
-        assert_eq!(prefix, "\\");
-        let (unescaped, prefix) = unescape_filename(b"test\\nfile.txt");
-        assert_eq!(unescaped, b"test\nfile.txt");
-        assert_eq!(prefix, "\\");
-
-        let (unescaped, prefix) = unescape_filename(b"test\\rfile.txt");
-        assert_eq!(unescaped, b"test\rfile.txt");
-        assert_eq!(prefix, "\\");
-
-        let (unescaped, prefix) = unescape_filename(b"test\\\\file.txt");
-        assert_eq!(unescaped, b"test\\file.txt");
-        assert_eq!(prefix, "\\");
+        assert_eq!(
+            unescape_filename(b"test\\nfile.txt"),
+            Some(b"test\nfile.txt".to_vec())
+        );
+        assert_eq!(
+            unescape_filename(b"test\\rfile.txt"),
+            Some(b"test\rfile.txt".to_vec())
+        );
+        assert_eq!(
+            unescape_filename(b"test\\\\file.txt"),
+            Some(b"test\\file.txt".to_vec())
+        );
     }
 
     #[test]
