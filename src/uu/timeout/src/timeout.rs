@@ -293,6 +293,20 @@ fn timeout(
 
     let spawn_state = platform::post_spawn(process, foreground);
 
+    let kill_if_still_running = |process: &mut Child, kill_after| -> UResult<()> {
+        let status = wait_or_kill_process(
+            process,
+            &cmd[0],
+            kill_after,
+            preserve_status,
+            foreground,
+            verbose,
+            &spawn_state,
+        )
+        .map_err(|e| USimpleError::new(ExitStatus::TimeoutFailed.into(), e.to_string()))?;
+        Err(status.into())
+    };
+
     // Wait for the child process for the specified time period.
     //
     // If the process exits within the specified time period,
@@ -327,21 +341,7 @@ fn timeout(
             if let Some(kill_after) = kill_after
                 && !sent_kill
             {
-                return match wait_or_kill_process(
-                    process,
-                    &cmd[0],
-                    kill_after,
-                    preserve_status,
-                    foreground,
-                    verbose,
-                    &spawn_state,
-                ) {
-                    Ok(status) => Err(status.into()),
-                    Err(e) => Err(USimpleError::new(
-                        ExitStatus::TimeoutFailed.into(),
-                        e.to_string(),
-                    )),
-                };
+                return kill_if_still_running(process, kill_after);
             }
 
             let status = process.wait()?;
@@ -371,21 +371,7 @@ fn timeout(
             );
 
             if let Some(kill_after) = kill_after {
-                return match wait_or_kill_process(
-                    process,
-                    &cmd[0],
-                    kill_after,
-                    preserve_status,
-                    foreground,
-                    verbose,
-                    &spawn_state,
-                ) {
-                    Ok(status) => Err(status.into()),
-                    Err(e) => Err(USimpleError::new(
-                        ExitStatus::TimeoutFailed.into(),
-                        e.to_string(),
-                    )),
-                };
+                return kill_if_still_running(process, kill_after);
             }
 
             process.wait()?;
