@@ -341,20 +341,30 @@ fn test_tf_explicit_float_still_uses_4_bytes() {
 }
 
 #[test]
-#[cfg(all(target_arch = "x86_64", not(target_env = "msvc")))]
+#[cfg(all(target_arch = "x86_64", not(target_env = "msvc"), not(wasi_runner)))]
 fn test_long_double_x86_extended() {
     // 1.0 and -2.5 as x87 80-bit values, each padded to 16 bytes
-    let input: [u8; 32] = [
+    let little: [u8; 32] = [
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00,
     ];
-    new_ucmd!()
-        .arg("-An")
-        .arg("-tfL")
-        .pipe_in(input)
-        .succeeds()
-        .stdout_is(format!(" {:>39.21e}\n {:>39.21e}\n", 1.0_f64, -2.5_f64));
+    let big: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0xa0, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    for (endian, input) in [("--endian=little", little), ("--endian=big", big)] {
+        new_ucmd!()
+            .arg(endian)
+            .arg("-An")
+            .arg("-tfL")
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(
+                "               1.000000000000000000000e0\n              -2.500000000000000000000e0\n",
+            );
+    }
 }
 
 #[test]
