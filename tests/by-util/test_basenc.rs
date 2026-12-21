@@ -317,3 +317,14 @@ fn test_file_with_non_utf8_name() {
         .succeeds()
         .stdout_is("Zm9v\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg("--base64")
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("basenc: {name}: "));
+}

@@ -1569,3 +1569,21 @@ fn test_long_fields_across_input_chunks() {
         }
     }
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    // Missing file
+    new_ucmd!()
+        .args(&["-b1", name])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("cut: {name}: "));
+    // Directory
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir(name);
+    ucmd.args(&["-b1", name])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("cut: {name}: "));
+}

@@ -3,11 +3,11 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore roff
+// spell-checker:ignore nodir roff
 // spell-checker:ignore funnnnnnnnnnnnnnnnn
 
 use rstest::rstest;
-use uutests::new_ucmd;
+use uutests::{at_and_ucmd, new_ucmd};
 
 #[test]
 fn test_invalid_arg() {
@@ -641,4 +641,33 @@ fn test_whitespace_in_fields_is_output_as_space() {
             "                                       ab cd ef\n",
             "                               ab cd   ef\n",
         ));
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    // Missing file
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("ptx: {name}: "));
+    // Directory
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir(name);
+    ucmd.arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("ptx: {name}: "));
+}
+
+#[test]
+fn test_bidi_output_filename_error() {
+    let name = "nodir/\u{2066}";
+    new_ucmd!()
+        .args(&["-G", "-", name])
+        .env("LC_ALL", "C.UTF-8")
+        .pipe_in("hello\n")
+        .fails_with_code(1)
+        .stderr_contains(format!("ptx: {name}: "));
 }
