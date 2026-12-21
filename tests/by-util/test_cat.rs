@@ -1046,7 +1046,36 @@ fn test_fast_copy_reuses_pipe_across_files() {
     let trace = read_to_string(scene.fixtures.plus("trace")).unwrap();
     let pipes = trace.matches("pipe(").count() + trace.matches("pipe2(").count();
     assert_eq!(pipes, 1, "{trace}");
-    // One attempt for stdout and one for the cached broker, regardless of operands.
+    // Small inputs (< 64 KiB) should not trigger F_SETPIPE_SZ.
+    assert_eq!(trace.matches("F_SETPIPE_SZ").count(), 0, "{trace}");
+}
+
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_fast_copy_resizes_pipe_for_large_file() {
+    let scene = TestScenario::new(util_name!());
+    let data = vec![b'a'; 128 * 1024]; // 128 KiB (> 64 KiB)
+    std::fs::write(scene.fixtures.plus("big"), &data).unwrap();
+
+    let Ok(output) = std::process::Command::new("strace")
+        .args(["-qq", "-o", "trace"])
+        .args(["-e", "trace=?pipe,pipe2,?fcntl,?fcntl64"])
+        .arg(&scene.bin_path)
+        .args(["cat", "big", "big"])
+        .current_dir(scene.fixtures.as_string())
+        .output()
+    else {
+        eprintln!("TEST SKIPPED: strace is unavailable");
+        return;
+    };
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout.len(), data.len() * 2);
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let trace = read_to_string(scene.fixtures.plus("trace")).unwrap();
+    let pipes = trace.matches("pipe(").count() + trace.matches("pipe2(").count();
+    assert_eq!(pipes, 1, "{trace}");
+    // One attempt for the cached broker and one for stdout across both operands.
     assert_eq!(trace.matches("F_SETPIPE_SZ").count(), 2, "{trace}");
 }
 

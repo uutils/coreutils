@@ -110,6 +110,16 @@ pub fn splice_unbounded_deferred(source: &impl AsFd, dest: &mut impl AsFd) -> Sp
     splice_broker(source, dest, true)
 }
 
+fn maybe_grow(pipe_rd: &PipeReader, dest: &impl AsFd, grow_dest: bool, grown: &mut bool, n: usize) {
+    if !*grown && n >= KERNEL_DEFAULT_PIPE_SIZE {
+        let _ = fcntl_setpipe_size(pipe_rd, MAX_ROOTLESS_PIPE_SIZE);
+        if grow_dest {
+            let _ = fcntl_setpipe_size(dest, MAX_ROOTLESS_PIPE_SIZE);
+        }
+        *grown = true;
+    }
+}
+
 fn splice_broker(source: &impl AsFd, dest: &mut impl AsFd, grow_dest: bool) -> SpliceRes {
     let (pipe_rd, pipe_wr, mut grown) = match PIPE_CACHE.take() {
         Some(cached) => cached,
@@ -119,8 +129,10 @@ fn splice_broker(source: &impl AsFd, dest: &mut impl AsFd, grow_dest: bool) -> S
         },
     };
 
+    // pre-generate page caches for splice
     let _ = rustix::fs::fadvise(source, 0, None, rustix::fs::Advice::Sequential);
 
+    // 1st error is used to detect missing support for splice
     let mut n = match splice(source, &pipe_wr, MAX_ROOTLESS_PIPE_SIZE) {
         Ok(0) => {
             PIPE_CACHE.set(Some((pipe_rd, pipe_wr, grown)));
@@ -133,34 +145,33 @@ fn splice_broker(source: &impl AsFd, dest: &mut impl AsFd, grow_dest: bool) -> S
         }
     };
 
-    let mut res = Ok(());
+    maybe_grow(&pipe_rd, dest, grow_dest, &mut grown, n);
+    if drain_pipe(&pipe_rd, dest, n).map_err(ReadWriteError::Write)?.is_err() {
+        PIPE_CACHE.set(Some((pipe_rd, pipe_wr, grown)));
+        return Ok(Err(()));
+    }
+
+    // GNU cat catches all strace injections for 2nd+ splice
     loop {
-        if !grown && n >= KERNEL_DEFAULT_PIPE_SIZE {
-            let _ = fcntl_setpipe_size(&pipe_rd, MAX_ROOTLESS_PIPE_SIZE);
-            if grow_dest {
-                let _ = fcntl_setpipe_size(&*dest, MAX_ROOTLESS_PIPE_SIZE);
-            }
-            grown = true;
-        }
-
-        match drain_pipe(&pipe_rd, dest, n) {
-            Ok(Ok(())) => {}
-            Ok(Err(())) => {
-                res = Err(());
-                break;
-            }
-            Err(e) => return Err(ReadWriteError::Write(e)),
-        }
-
         n = match splice(source, &pipe_wr, MAX_ROOTLESS_PIPE_SIZE) {
             Ok(0) => break,
             Ok(bytes) => bytes,
-            Err(e) => return Err(ReadWriteError::Read(e.into())),
+            Err(error) => return Err(ReadWriteError::Read(error.into())),
         };
+
+        maybe_grow(&pipe_rd, dest, grow_dest, &mut grown, n);
+
+        while n > 0 {
+            match splice(&pipe_rd, dest, n) {
+                Ok(written) => n -= written,
+                Err(error) => return Err(ReadWriteError::Write(error.into())),
+            }
+        }
     }
 
+    // pipe is empty. Then we can reuse it at next splice.
     PIPE_CACHE.set(Some((pipe_rd, pipe_wr, grown)));
-    Ok(res)
+    Ok(Ok(()))
 }
 
 /// splice `n` bytes with read/write fallback
