@@ -76,6 +76,10 @@ struct OneByteSep {
 impl Separator for OneByteSep {
     fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
         field_ranges.clear();
+        // A blank line has zero fields, even with an explicit separator.
+        if haystack.is_empty() {
+            return;
+        }
         let mut last_end = 0;
 
         for i in memchr_iter(self.byte[0], haystack) {
@@ -99,6 +103,10 @@ struct MultiByteSep<'a> {
 impl Separator for MultiByteSep<'_> {
     fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
         field_ranges.clear();
+        // A blank line has zero fields, even with an explicit separator.
+        if haystack.is_empty() {
+            return;
+        }
         let mut last_end = 0;
 
         for i in self.finder.find_iter(haystack) {
@@ -120,7 +128,10 @@ struct LineSep {}
 impl Separator for LineSep {
     fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
         field_ranges.clear();
-        field_ranges.push((0, haystack.len()));
+        // A blank line has zero fields.
+        if !haystack.is_empty() {
+            field_ranges.push((0, haystack.len()));
+        }
     }
 
     fn output_separator(&self) -> &[u8] {

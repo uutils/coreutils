@@ -596,9 +596,18 @@ fn empty_fields_use_empty_filler() {
         .succeeds()
         .stdout_only("X\n");
 
-    // An explicit separator still gives a blank line an empty field.
+    // The same holds with an explicit separator: a blank line still
+    // has zero fields.
     ts.ucmd()
         .args(&["-t", ",", "-j", "2", "-e", "X", "one_blank", "one_blank"])
+        .succeeds()
+        .stdout_only("X\n");
+
+    // A line containing only the separator has two empty fields.
+    at.write("comma", ",\n");
+
+    ts.ucmd()
+        .args(&["-t", ",", "-j", "2", "-e", "X", "comma", "comma"])
         .succeeds()
         .stdout_only("X,X,X\n");
 }
