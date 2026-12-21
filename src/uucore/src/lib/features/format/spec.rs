@@ -13,7 +13,7 @@ use super::{
     EscapeSet, ExtendedBigDecimal, FormatChar, FormatError, OctalParsing, check_precision,
     parse_escape_only,
 };
-use crate::format::FormatArguments;
+use crate::format::{FormatArgument, FormatArguments};
 use crate::os_str_as_bytes;
 use crate::quoting_style::{QuotingStyle, locale_aware_escape_name};
 use std::io::Write;
@@ -412,7 +412,11 @@ impl Spec {
                 writer.write_all(&parsed).map_err(FormatError::IoError)
             }
             Self::QuotedString { position } => {
-                let value = args.next_string(*position);
+                let value: &std::ffi::OsStr = match args.next_arg(*position) {
+                    None => return Ok(control_flow),
+                    Some(FormatArgument::Unparsed(os) | FormatArgument::String(os)) => os,
+                    Some(_) => "".as_ref(),
+                };
 
                 let has_brace = os_str_as_bytes(value)
                     .is_ok_and(|bytes| bytes.iter().any(|b| matches!(b, b'{' | b'}')));
