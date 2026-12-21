@@ -1172,19 +1172,7 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
         }
         Err(e) => return Err(e),
     }
-    #[cfg(any(
-        target_os = "freebsd",
-        target_os = "hurd",
-        target_os = "linux",
-        target_os = "android",
-        target_os = "netbsd"
-    ))]
-    {
-        if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
-            show_xattr_failures(None, failed);
-        }
-    }
-    let _ = preserve_ownership(from, to);
+    preserve_xattrs_and_ownership(from, to);
     fs::remove_file(from)
 }
 #[cfg(windows)]
@@ -1572,21 +1560,7 @@ fn copy_file_with_hardlinks_helper(
     } else {
         // Copy a regular file.
         fs::copy(from, to)?;
-        // Copy xattrs, ignoring ENOTSUP errors (filesystem doesn't support xattrs)
-        #[cfg(any(
-            target_os = "freebsd",
-            target_os = "hurd",
-            target_os = "linux",
-            target_os = "android",
-            target_os = "netbsd"
-        ))]
-        {
-            if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
-                show_xattr_failures(None, failed);
-            }
-        }
-        // Preserve ownership (uid/gid) from the source
-        let _ = preserve_ownership(from, to);
+        preserve_xattrs_and_ownership(from, to);
     }
 
     Ok(())
@@ -1725,6 +1699,22 @@ fn show_xattr_failures(to: Option<&Path>, failed: Vec<(OsString, io::Error)>) {
             )
         );
     }
+}
+
+/// Copy the xattrs, unless the filesystem doesn't support them, then the ownership.
+#[cfg(unix)]
+fn preserve_xattrs_and_ownership(from: &Path, to: &Path) {
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "hurd",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "netbsd"
+    ))]
+    if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
+        show_xattr_failures(None, failed);
+    }
+    let _ = preserve_ownership(from, to);
 }
 
 /// Preserve ownership (uid/gid) from source to destination.
