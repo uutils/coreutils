@@ -212,6 +212,28 @@ fn test_stdin_larger_than_128_bytes() {
     assert_eq!(bytes_cnt, 2058);
 }
 
+// Windows cannot create a file with these names.
+#[rstest]
+#[case::crc(&[], "a\\b", "12738659 1")]
+#[case::bsd(&["-a", "bsd"], "a\\b", "00120     1")]
+#[case::sysv(&["-a", "sysv"], "a\\b", "120 1")]
+#[case::newline(&[], "a\nb", "12738659 1")]
+#[case::carriage_return(&[], "a\rb", "12738659 1")]
+#[cfg(not(windows))]
+fn test_legacy_output_does_not_escape_file_name(
+    #[case] args: &[&str],
+    #[case] name: &str,
+    #[case] sum: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write(name, "x");
+
+    ucmd.args(args)
+        .arg(name)
+        .succeeds()
+        .stdout_only(format!("{sum} {name}\n"));
+}
+
 #[test]
 fn test_repeated_flags() {
     new_ucmd!()
