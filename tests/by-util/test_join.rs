@@ -852,7 +852,7 @@ fn multibyte_sep_in_c_locale() {
         .arg("multibyte_sep_1.txt")
         .arg("multibyte_sep_2.txt")
         .fails_with_code(1)
-        .stderr_is("join: multi-character tab '§'\n");
+        .stderr_is("join: multi-character tab '\\302\\247'\n");
 }
 
 #[test]

@@ -24,7 +24,7 @@ use uucore::i18n::collator::{
 use uucore::i18n::{UEncoding, get_ctype_encoding};
 use uucore::line_ending::LineEnding;
 use uucore::numeric_str_cmp::{NumInfo, NumInfoParseSettings, numeric_str_cmp};
-use uucore::quoting_style::locale_aware_shell_escape;
+use uucore::quoting_style::{locale_aware_c_single_escape, locale_aware_shell_escape};
 use uucore::{format_usage, show_error, translate};
 
 #[derive(Debug, thiserror::Error)]
@@ -757,7 +757,10 @@ fn parse_separator(value_os: &OsString) -> UResult<SepSetting> {
         Some('0') if c == '\\' => Ok(SepSetting::Byte(0)),
         _ => Err(USimpleError::new(
             1,
-            translate!("join-error-multi-character-tab", "value" => value),
+            translate!(
+                "join-error-multi-character-tab",
+                "value" => locale_aware_c_single_escape(value)
+            ),
         )),
     }
 }
