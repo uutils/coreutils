@@ -3053,6 +3053,33 @@ fn test_mv_hardlink_preservation() {
     assert!(at.file_exists("target/file2"));
 }
 
+// Moving into a directory on the same file system is a plain rename, so the
+// source tree must not be walked to look for hardlinks. An unreadable
+// subdirectory shows whether it was: -v reports a failed hardlink scan.
+#[test]
+#[cfg(unix)]
+fn test_mv_into_dir_same_fs_does_not_scan_tree() {
+    if rustix::process::geteuid().is_root() {
+        println!("test skipped: root can read the unreadable directory");
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.mkdir_all("dir/locked");
+    at.write("dir/locked/file", "x");
+    at.set_mode("dir/locked", 0o000);
+    at.mkdir("target");
+
+    ucmd.args(&["-v", "dir", "target"])
+        .succeeds()
+        .no_stderr()
+        .stdout_only("renamed 'dir' -> 'target/dir'\n");
+
+    at.set_mode("target/dir/locked", 0o755);
+    assert!(at.file_exists("target/dir/locked/file"));
+}
+
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_hardlink_progress_indication() {

@@ -34,6 +34,8 @@ pub struct HardlinkGroupScanner {
     source_files: Vec<PathBuf>,
     /// Whether scanning has been performed
     scanned: bool,
+    /// Options for a scan deferred by `defer_scan`
+    deferred_options: HardlinkOptions,
 }
 
 /// Configuration options for hardlink preservation
@@ -134,6 +136,24 @@ impl HardlinkTracker {
 impl HardlinkGroupScanner {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Remember the files to scan, without scanning them yet.
+    ///
+    /// Scanning walks every directory, and it is only needed when a move
+    /// falls back to copying, so `ensure_scanned` runs it on first use.
+    pub fn defer_scan(&mut self, files: &[PathBuf], options: HardlinkOptions) {
+        self.source_files = files.to_vec();
+        self.deferred_options = options;
+    }
+
+    /// Run the scan set up by `defer_scan`, unless it has already run.
+    pub fn ensure_scanned(&mut self) {
+        if !self.scanned {
+            let files = std::mem::take(&mut self.source_files);
+            let options = self.deferred_options.clone();
+            self.scan_files(&files, &options);
+        }
     }
 
     /// Scan files and group them by hardlinks, including recursive directory scanning

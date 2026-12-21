@@ -474,9 +474,9 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
         if opts.no_target_dir {
             if source.is_dir() {
                 #[cfg(unix)]
-                let (mut hardlink_tracker, hardlink_scanner) = create_hardlink_context();
+                let (mut hardlink_tracker, mut hardlink_scanner) = create_hardlink_context();
                 #[cfg(unix)]
-                let hardlink_params = (Some(&mut hardlink_tracker), Some(&hardlink_scanner));
+                let hardlink_params = (Some(&mut hardlink_tracker), Some(&mut hardlink_scanner));
                 #[cfg(not(unix))]
                 let hardlink_params = (None, None);
 
@@ -518,9 +518,9 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
         .into())
     } else {
         #[cfg(unix)]
-        let (mut hardlink_tracker, hardlink_scanner) = create_hardlink_context();
+        let (mut hardlink_tracker, mut hardlink_scanner) = create_hardlink_context();
         #[cfg(unix)]
-        let hardlink_params = (Some(&mut hardlink_tracker), Some(&hardlink_scanner));
+        let hardlink_params = (Some(&mut hardlink_tracker), Some(&mut hardlink_scanner));
         #[cfg(not(unix))]
         let hardlink_params = (None, None);
 
@@ -782,7 +782,7 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
         FxHashSet::with_capacity_and_hasher(files.len(), rustc_hash::FxBuildHasher);
     // Create hardlink tracking context
     #[cfg(unix)]
-    let (mut hardlink_tracker, hardlink_scanner) = {
+    let (mut hardlink_tracker, mut hardlink_scanner) = {
         let (tracker, mut scanner) = create_hardlink_context();
 
         // Use hardlink options
@@ -790,8 +790,9 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
             verbose: options.verbose || options.debug,
         };
 
-        // Pre-scan files if needed
-        scanner.scan_files(files, &hardlink_options);
+        // Scanning walks every source tree, so only do it if a move has to
+        // fall back to copying across file systems.
+        scanner.defer_scan(files, hardlink_options);
 
         (tracker, scanner)
     };
@@ -860,7 +861,7 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
         }
 
         #[cfg(unix)]
-        let hardlink_params = (Some(&mut hardlink_tracker), Some(&hardlink_scanner));
+        let hardlink_params = (Some(&mut hardlink_tracker), Some(&mut hardlink_scanner));
         #[cfg(not(unix))]
         let hardlink_params = (None, None);
 
@@ -947,7 +948,7 @@ fn rename(
     opts: &Options,
     display_manager: Option<&MultiProgress>,
     #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
-    #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
+    #[cfg(unix)] hardlink_scanner: Option<&mut HardlinkGroupScanner>,
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
 ) -> io::Result<()> {
@@ -1094,7 +1095,7 @@ fn rename_with_fallback(
     verbose: bool,
     no_copy: bool,
     #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
-    #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
+    #[cfg(unix)] hardlink_scanner: Option<&mut HardlinkGroupScanner>,
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
 ) -> io::Result<()> {
@@ -1110,6 +1111,11 @@ fn rename_with_fallback(
         if !should_fallback || no_copy {
             return Err(err);
         }
+        #[cfg(unix)]
+        let hardlink_scanner = hardlink_scanner.map(|scanner| {
+            scanner.ensure_scanned();
+            &*scanner
+        });
         // Get metadata without following symlinks
         let metadata = from.symlink_metadata()?;
         let file_type = metadata.file_type();
