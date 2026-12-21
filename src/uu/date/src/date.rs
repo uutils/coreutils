@@ -944,7 +944,44 @@ fn strip_o_modifier(fmt: &str) -> Cow<'_, str> {
 /// copied to the output untouched while the rest goes through the formatter.
 enum FormatChunk<'a> {
     Specifiers(&'a str),
+    Wide(format_modifiers::ParsedSpec<'a>),
     RawBytes(&'a [u8]),
+}
+
+/// A literal percent conversion, including `%10%`, consumes both percent signs.
+fn skip_percent_conversion(fmt: &str, start: usize) -> usize {
+    let rest =
+        fmt[start + 1..].trim_start_matches(|c: char| "_0^#+-".contains(c) || c.is_ascii_digit());
+    fmt.len() - rest.len() + usize::from(rest.starts_with('%'))
+}
+
+/// Separate wide fields before locale expansion or any width-sized allocation.
+fn split_specifiers<'a>(fmt: &'a str, chunks: &mut Vec<FormatChunk<'a>>) {
+    let mut start = 0;
+    let mut i = 0;
+    while let Some(offset) = fmt[i..].find('%') {
+        i += offset;
+        let Some(parsed) = format_modifiers::parse_format_spec(&fmt[i..]) else {
+            i = skip_percent_conversion(fmt, i);
+            continue;
+        };
+        let end = i + parsed.len;
+        // Leave overflowing widths for the existing invalid-format diagnostic.
+        if parsed
+            .width
+            .is_some_and(|w| w > format_modifiers::MAX_FORMAT_WIDTH && isize::try_from(w).is_ok())
+        {
+            if start < i {
+                chunks.push(FormatChunk::Specifiers(&fmt[start..i]));
+            }
+            chunks.push(FormatChunk::Wide(parsed));
+            start = end;
+        }
+        i = end;
+    }
+    if start < fmt.len() {
+        chunks.push(FormatChunk::Specifiers(&fmt[start..]));
+    }
 }
 
 /// Split a format string into UTF-8 pieces and the raw bytes between them.
@@ -955,7 +992,7 @@ fn split_format(format: &[u8]) -> Vec<FormatChunk<'_>> {
     while !rest.is_empty() {
         let error = match std::str::from_utf8(rest) {
             Ok(valid) => {
-                chunks.push(FormatChunk::Specifiers(valid));
+                split_specifiers(valid, &mut chunks);
                 break;
             }
             Err(error) => error,
@@ -974,9 +1011,7 @@ fn split_format(format: &[u8]) -> Vec<FormatChunk<'_>> {
         }
 
         let valid = std::str::from_utf8(&rest[..valid_len]).unwrap_or_default();
-        if !valid.is_empty() {
-            chunks.push(FormatChunk::Specifiers(valid));
-        }
+        split_specifiers(valid, &mut chunks);
 
         let invalid_end = error
             .error_len()
@@ -988,19 +1023,63 @@ fn split_format(format: &[u8]) -> Vec<FormatChunk<'_>> {
     chunks
 }
 
+struct Padding {
+    offset: usize,
+    byte: u8,
+    count: usize,
+}
+
+/// Keep the formatted bytes and defer large runs of padding until we write.
+#[derive(Default)]
+struct FormattedDate {
+    bytes: Vec<u8>,
+    padding: Vec<Padding>,
+}
+
+impl FormattedDate {
+    fn write_to(self, writer: &mut impl Write) -> std::io::Result<()> {
+        let mut start = 0;
+        for pad in self.padding {
+            writer.write_all(&self.bytes[start..pad.offset])?;
+            std::io::copy(
+                &mut std::io::repeat(pad.byte).take(pad.count as u64),
+                writer,
+            )?;
+            start = pad.offset;
+        }
+        writer.write_all(&self.bytes[start..])
+    }
+}
+
 /// Format each UTF-8 chunk with `format_chunk` and pass the other bytes through.
 fn format_chunks(
     chunks: &[FormatChunk],
     mut format_chunk: impl FnMut(&str) -> Result<String, String>,
-) -> Result<Vec<u8>, String> {
+) -> Result<FormattedDate, String> {
+    let mut output = FormattedDate::default();
     if let [FormatChunk::Specifiers(fmt)] = chunks {
-        return format_chunk(fmt).map(String::into_bytes);
+        output.bytes = format_chunk(fmt)?.into_bytes();
+        return Ok(output);
     }
-    let mut output = Vec::new();
     for chunk in chunks {
         match chunk {
-            FormatChunk::Specifiers(fmt) => output.extend_from_slice(format_chunk(fmt)?.as_bytes()),
-            FormatChunk::RawBytes(bytes) => output.extend_from_slice(bytes),
+            FormatChunk::Specifiers(fmt) => output
+                .bytes
+                .extend_from_slice(format_chunk(fmt)?.as_bytes()),
+            FormatChunk::RawBytes(bytes) => output.bytes.extend_from_slice(bytes),
+            FormatChunk::Wide(spec) => {
+                let mut value = format_chunk(&spec.format_without_width())?;
+                let original_width = value.len();
+                spec.apply_year_sign(&mut value, original_width);
+                if let Some((byte, offset)) = spec.padding(&value) {
+                    output.padding.push(Padding {
+                        offset: output.bytes.len() + offset,
+                        byte,
+                        count: spec.width.unwrap_or_default().saturating_sub(value.len()),
+                    });
+                }
+                output.bytes.extend_from_slice(value.as_bytes());
+            }
         }
     }
     Ok(output)
@@ -1089,12 +1168,12 @@ fn print_json_dates(
 /// `InvalidFormat` after flushing what made it out.
 fn write_formatted_bytes<W: Write>(
     writer: &mut W,
-    formatted: Result<Vec<u8>, String>,
+    formatted: Result<FormattedDate, String>,
     output: &OutputContext,
 ) -> UResult<()> {
     match formatted {
-        Ok(bytes) => {
-            writer.write_all(&bytes).map_err(DateError::Write)?;
+        Ok(date) => {
+            date.write_to(writer).map_err(DateError::Write)?;
             writer.write_all(b"\n").map_err(DateError::Write)?;
             Ok(())
         }
@@ -1137,7 +1216,7 @@ fn format_extended_default(
     config: &Config<PosixCustom>,
     output_time_zone: &TimeZone,
     plus_extended_year: bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<FormattedDate, String> {
     // Apply the output timezone to an equivalent in-range instant, then let the
     // existing formatter handle every field except the real extended year.
     let utc = ExtendedDateTime::from_unix_seconds(date.unix_seconds(), date.nanosecond, 0)
@@ -1284,15 +1363,8 @@ fn expand_locale_formats<'a>(
     let mut i = 0;
     while let Some(offset) = format[i..].find('%') {
         i += offset;
-        // jiff reads `%%`, also with flags or a width (`%10%`), as a literal `%`.
-        let rest = format[i + 1..]
-            .trim_start_matches(|c: char| "_0^#+-".contains(c) || c.is_ascii_digit());
-        if rest.starts_with('%') {
-            i = format.len() - rest.len() + 1;
-            continue;
-        }
         let Some(parsed) = format_modifiers::parse_format_spec(&format[i..]) else {
-            i += 1;
+            i = skip_percent_conversion(format, i);
             continue;
         };
         if let Some(marker) = locale::get_locale_ampm_marker(parsed.spec, date.hour() >= 12) {

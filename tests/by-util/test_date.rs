@@ -2918,6 +2918,10 @@ fn test_date_strftime_plus_flag_signs_only_years(
 fn test_date_strftime_timezone_flag_precedence() {
     for (format, expected) in [
         ("+%_0z", "+0000\n"),
+        ("+%8::z", "+0:00:00\n"),
+        ("+%+8z", "+0000000\n"),
+        ("+%^8z", "+0000000\n"),
+        ("+%#8z", "+0000000\n"),
         ("+%-_z", "   +0\n"),
         ("+%0-z", "+0\n"),
     ] {
@@ -3614,21 +3618,99 @@ fn test_date_format_modifier_huge_width_fails_without_abort() {
 }
 
 #[test]
-fn test_date_format_modifier_parseable_huge_width_fails_without_hanging() {
-    // Target pointer width can affect the reported parsed width, so assert the
-    // stable diagnostic shape instead of the exact oversized literal.
+fn test_date_wide_fields() {
+    let date = "Thu Jan  1 00:00:00 1970";
     new_ucmd!()
-        .arg("+%8888888888888s")
-        .fails()
-        .code_is(1)
-        .stderr_contains("format modifier width '")
-        .stderr_contains("' is too large for specifier '%s'");
+        .env("LC_ALL", "C")
+        .args(&["-u", "-d", "@0", "+%%65536c|%65536c|%065537T|%Y"])
+        .succeeds()
+        .stdout_only(format!(
+            "%65536c|{}{date}|{}00:00:00|1970\n",
+            " ".repeat(65536 - date.len()),
+            "0".repeat(65537 - 8)
+        ));
+}
+
+// Check both sides of the switch from in-memory to streamed padding.
+#[rstest]
+#[case::default("")]
+#[case::zero("0")]
+#[case::plus("+")]
+#[case::uppercase("^")]
+#[case::swap_case("#")]
+#[case::space("_")]
+#[case::no_padding("-")]
+fn test_date_timezone_width_boundary(#[case] flag: &str) {
+    for width in [65535, 65536] {
+        let expected = match flag {
+            "-" => "+0\n".to_owned(),
+            "_" => format!("{}+0\n", " ".repeat(width - 2)),
+            _ => format!("+{}\n", "0".repeat(width - 1)),
+        };
+        let result = new_ucmd!()
+            .args(&["-u", "-d", "@0", &format!("+%{flag}{width}z")])
+            .succeeds();
+        result.no_stderr();
+        assert!(
+            result.stdout_str() == expected,
+            "unexpected padding for %{flag}{width}z"
+        );
+    }
+}
+
+#[test]
+fn test_date_extended_year_width_boundary() {
+    for width in [65535, 65536] {
+        let format = format!("+%{width}Y|%+{width}Y");
+        new_ucmd!()
+            .args(&["-u", "-d", "10002-01-01", &format])
+            .succeeds()
+            .stdout_only(format!(
+                "{}10002|+{}10002\n",
+                "0".repeat(width - 5),
+                "0".repeat(width - 6)
+            ));
+    }
+}
+
+#[test]
+fn test_date_wide_signed_and_fractional_fields() {
+    new_ucmd!()
+        .args(&["-u", "-d", "@-1.5", "+%65536s|%65536N"])
+        .succeeds()
+        .stdout_only(format!("-{}2|5{}\n", "0".repeat(65534), "0".repeat(65535)));
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case("s")]
+#[case("c")]
+fn test_date_huge_width_write_error(#[case] spec: &str) {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    new_ucmd!()
+        .arg(format!("+%{}{spec}", isize::MAX))
+        .set_stdout(full)
+        .fails_with_code(1)
+        .stderr_is("date: write error: No space left on device\n");
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_date_huge_width_closed_pipe() {
+    new_ucmd!()
+        .arg(format!("+%{}c", isize::MAX))
+        .run_stdout_starts_with(b" ")
+        .signal_name_is("PIPE")
+        .no_stderr();
 }
 
 #[test]
 fn test_date_format_large_width_no_oom() {
     // Regression: very large width like %8888888888r caused OOM.
-    // Cap supported widths well below that so we don't crash.
     // Use a moderate width with a fixed date to check the code path works.
     new_ucmd!()
         .arg("-d")

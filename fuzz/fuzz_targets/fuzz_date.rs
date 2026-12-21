@@ -24,6 +24,18 @@ fuzz_target!(|data: &[u8]| {
     for i in 0..fuzz_args.len() {
         if let Some(arg) = fuzz_args.get(i) {
             let arg_bytes = arg.as_encoded_bytes();
+            // The harness captures all of stdout. Skip formats that could
+            // make it accumulate millions of padding bytes for one field.
+            if arg_bytes.split(|&b| b == b'%').skip(1).any(|field| {
+                field
+                    .iter()
+                    .skip_while(|b| b"_0^#+-".contains(b))
+                    .take_while(|b| b.is_ascii_digit())
+                    .count()
+                    > 6
+            }) {
+                return;
+            }
             // Skip if -f- or --file=- or combined options like -Rf- (reads dates from stdin)
             if (arg_bytes.first() == Some(&b'-')
                 && !arg_bytes.starts_with(b"--")
