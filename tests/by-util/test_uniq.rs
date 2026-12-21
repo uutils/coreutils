@@ -1522,8 +1522,8 @@ fn test_long_line_with_limited_memory() {
     use uutests::util::TestScenario;
 
     let ts = TestScenario::new(uutests::util_name!());
-    // The line is half the child's memory limit, so it must not be copied
-    // into a second buffer before it is written.
+    // The line is a third of the child's memory limit, so it must not be
+    // copied into a second buffer before it is written.
     ts.fixtures
         .write_bytes("long-line", &b"a".repeat(32 * 1024 * 1024));
     let mut cmd = ts.ucmd();
@@ -1531,13 +1531,13 @@ fn test_long_line_with_limited_memory() {
     if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
         cmd.env(
             "WASMTIME_WASM_MAX_MEMORY_SIZE",
-            (64 * 1024 * 1024).to_string(),
+            (96 * 1024 * 1024).to_string(),
         );
     } else {
         let memory_limit = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
-            128 * 1024 * 1024
+            192 * 1024 * 1024
         } else {
-            64 * 1024 * 1024
+            96 * 1024 * 1024
         };
         cmd.limit(Resource::AS, memory_limit, memory_limit);
     }
