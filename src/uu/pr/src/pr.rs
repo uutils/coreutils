@@ -463,8 +463,6 @@ fn recreate_arguments(args: &[OsString], cmd: &Command) -> (Vec<OsString>, Colum
     // `-e` ends a cluster of short flags that take no value of their own, as in `-tre`.
     // Options that do take a value are excluded so that `-se` keeps meaning `-s e`.
     let e_regex = Regex::new(r"^-[dtTrFfabmJ]*e$").unwrap();
-    // GNU takes the optional value of `-n` only when attached and keeps a leading
-    // `=` as the separator. Clap drops that `=`, so hand it over as the value.
     let mut arguments: Vec<OsString> = Vec::with_capacity(args.len());
     for arg in args {
         if let Some(value) = arg.to_str().and_then(|s| s.strip_prefix("-n=")) {
@@ -872,8 +870,7 @@ fn build_options(
                     } else {
                         match digits.parse::<usize>() {
                             Ok(res @ ..=MAX_INT_VALUE) => res,
-                            Ok(_) => return Err(invalid_too_large(digits)),
-                            Err(_) => return Err(invalid_too_large(digits)),
+                            _ => return Err(invalid_too_large(digits)),
                         }
                     }
                 }
