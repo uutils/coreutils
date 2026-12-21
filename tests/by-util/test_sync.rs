@@ -5,7 +5,7 @@
 
 use std::fs;
 use tempfile::tempdir;
-use uutests::new_ucmd;
+use uutests::{at_and_ucmd, new_ucmd};
 
 #[test]
 fn test_invalid_arg() {
@@ -355,37 +355,17 @@ fn test_sync_data_fifo_fails_immediately() {
 #[cfg(not(windows))]
 #[test]
 fn test_sync_data_write_only_file() {
-    use std::os::unix::fs::PermissionsExt as _;
-    use uutests::util::TestScenario;
-    use uutests::util_name;
-
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
-    let f = "file";
-    at.touch(f);
-    let path = at.subdir.as_path().join(f);
-    let mut perms = fs::metadata(&path).unwrap().permissions();
-    perms.set_mode(0o200);
-    fs::set_permissions(&path, perms).unwrap();
-
-    ts.ucmd().arg("--data").arg(f).succeeds().no_stderr();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    at.set_mode("file", 0o200);
+    ucmd.arg("--data").arg("file").succeeds().no_stderr();
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn test_sync_fs_write_only_file() {
-    use std::os::unix::fs::PermissionsExt as _;
-    use uutests::util::TestScenario;
-    use uutests::util_name;
-
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
-    let f = "file";
-    at.touch(f);
-    let path = at.subdir.as_path().join(f);
-    let mut perms = fs::metadata(&path).unwrap().permissions();
-    perms.set_mode(0o200);
-    fs::set_permissions(&path, perms).unwrap();
-
-    ts.ucmd().arg("--file-system").arg(f).succeeds().no_stderr();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    at.set_mode("file", 0o200);
+    ucmd.arg("--file-system").arg("file").succeeds().no_stderr();
 }
