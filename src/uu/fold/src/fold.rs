@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthChar;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
+use uucore::i18n::charmap::{Encoding, locale_encoding};
 use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::show;
 use uucore::translate;
@@ -356,7 +357,9 @@ fn next_tab_stop(col_count: usize) -> usize {
 }
 
 fn compute_col_count(buffer: &[u8], mode: WidthMode) -> usize {
-    if let Ok(s) = std::str::from_utf8(buffer) {
+    if let Ok(s) = std::str::from_utf8(buffer)
+        && locale_encoding() != Encoding::SingleByte
+    {
         let mut width = 0;
         for ch in s.chars() {
             match ch {
@@ -708,6 +711,12 @@ fn process_pending_chunk<W: Write>(
     pending: &mut Vec<u8>,
     ctx: &mut FoldContext<'_, W>,
 ) -> UResult<()> {
+    if locale_encoding() == Encoding::SingleByte {
+        process_non_utf8_line(pending, ctx)?;
+        pending.clear();
+        return Ok(());
+    }
+
     let mut start = 0;
     while start < pending.len() {
         match std::str::from_utf8(&pending[start..]) {
