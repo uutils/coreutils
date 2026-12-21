@@ -1,4 +1,4 @@
-# spell-checker:ignore tzdb zoneinfo
+# spell-checker:ignore zoneinfo
 
 [package]
 name = "uu_ls"
