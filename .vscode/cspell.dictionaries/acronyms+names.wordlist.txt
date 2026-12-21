@@ -41,6 +41,7 @@ TOCTOU # time-of-check time-of-use
 UID # user ID
 UIDs
 UUID # universally unique identifier
+VCHR # character device type (BSD)
 WASI
 WASM
 XFS
