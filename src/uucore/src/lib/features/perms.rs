@@ -1119,6 +1119,7 @@ pub fn common_args() -> Vec<Arg> {
                 "affect the referent of each symbolic link (this is the default), \
     rather than the symbolic link itself",
             )
+            .overrides_with(options::dereference::NO_DEREFERENCE)
             .action(clap::ArgAction::SetTrue),
         Arg::new(options::dereference::NO_DEREFERENCE)
             .short('h')
@@ -1127,6 +1128,7 @@ pub fn common_args() -> Vec<Arg> {
                 "affect symbolic links instead of any referenced file \
         (useful only on systems that can change the ownership of a symlink)",
             )
+            .overrides_with(options::dereference::DEREFERENCE)
             .action(clap::ArgAction::SetTrue),
     ]
 }
@@ -1263,5 +1265,33 @@ mod tests {
         // Only return true  we're about to "accidentally" recurse on "/".
         assert!(!is_root(&symlink_path, false));
         assert!(is_root(&symlink_path, true));
+    }
+
+    /// `--dereference` and `-h` are opposites, so the one that comes last
+    /// decides whether a symlink operand is followed.
+    #[test]
+    fn test_last_dereference_flag_wins() {
+        let dereference = |args: &[&str]| {
+            let matches = Command::new("chown")
+                .disable_help_flag(true)
+                .arg(
+                    Arg::new(options::RECURSIVE)
+                        .short('R')
+                        .long(options::RECURSIVE)
+                        .action(clap::ArgAction::SetTrue),
+                )
+                .args(common_args())
+                .try_get_matches_from(args)
+                .unwrap();
+            configure_symlink_and_recursion(&matches, TraverseSymlinks::None)
+                .unwrap()
+                .1
+        };
+
+        assert!(dereference(&["chown"]));
+        assert!(dereference(&["chown", "--dereference"]));
+        assert!(!dereference(&["chown", "-h"]));
+        assert!(!dereference(&["chown", "--dereference", "-h"]));
+        assert!(dereference(&["chown", "-h", "--dereference"]));
     }
 }

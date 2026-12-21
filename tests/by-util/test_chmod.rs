@@ -1699,6 +1699,33 @@ fn test_chmod_no_dereference_symlink() {
     );
 }
 
+// `--dereference` and `-h`/`--no-dereference` are opposites, so the one given
+// last decides whether the target or the link is affected, as GNU does.
+#[rstest::rstest]
+#[case::no_dereference_last(&["--dereference", "--no-dereference"], 0o100_664)]
+#[case::short_no_dereference_last(&["--dereference", "-h"], 0o100_664)]
+#[case::dereference_last(&["-h", "--dereference"], 0o100_764)]
+fn test_chmod_last_dereference_flag_wins(#[case] flags: &[&str], #[case] target_mode: u32) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    let target = "file";
+    let symlink = "symlink";
+
+    at.touch(target);
+    set_permissions(at.plus(target), Permissions::from_mode(0o664)).unwrap();
+    at.symlink_file(target, symlink);
+
+    scene
+        .ucmd()
+        .args(flags)
+        .arg("u+x")
+        .arg(symlink)
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.metadata(target).permissions().mode(), target_mode);
+}
+
 #[test]
 fn test_chmod_symlink_to_dangling_target_dereference() {
     let scene = TestScenario::new(util_name!());
