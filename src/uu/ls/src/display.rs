@@ -268,8 +268,8 @@ fn display_dir_entry_size(
         let nlink_len = display_symlink_count(md).len();
         (
             nlink_len,
-            display_uname(md, config, &mut state.uid_cache).len(),
-            display_group(md, config, &mut state.gid_cache).len(),
+            owner_column_width(display_uname(md, config, &mut state.uid_cache)),
+            owner_column_width(display_group(md, config, &mut state.gid_cache)),
             size_len,
             major_len,
             minor_len,
@@ -277,6 +277,10 @@ fn display_dir_entry_size(
     } else {
         (0, 0, 0, 0, 0, 0)
     }
+}
+
+fn owner_column_width(name: &str) -> usize {
+    ansi_width(name)
 }
 
 #[cfg(unix)]
@@ -293,16 +297,18 @@ pub trait ExtendPad {
 
 impl ExtendPad for Vec<u8> {
     fn extend_pad_left(&mut self, string: &str, count: usize) {
-        if string.len() < count {
-            self.extend(iter::repeat_n(b' ', count - string.len()));
+        let width = ansi_width(string);
+        if width < count {
+            self.extend(iter::repeat_n(b' ', count - width));
         }
         self.extend(string.as_bytes());
     }
 
     fn extend_pad_right(&mut self, string: &str, count: usize) {
         self.extend(string.as_bytes());
-        if string.len() < count {
-            self.extend(iter::repeat_n(b' ', count - string.len()));
+        let width = ansi_width(string);
+        if width < count {
+            self.extend(iter::repeat_n(b' ', count - width));
         }
     }
 }
@@ -1453,4 +1459,30 @@ fn os_str_starts_with(haystack: &OsStr, needle: &[u8]) -> bool {
 
 fn write_os_str<W: Write>(writer: &mut W, string: &OsStr) -> std::io::Result<()> {
     writer.write_all(&os_str_as_bytes_lossy(string))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_owner_column_width_multibyte_name() {
+        assert_eq!(owner_column_width("なし"), 4);
+        assert_eq!(owner_column_width("root"), 4);
+    }
+
+    #[test]
+    fn test_extend_pad_right_multibyte_name() {
+        let mut buf = Vec::new();
+        buf.extend_pad_right("なし", 5);
+        buf.push(b'|');
+        assert_eq!(String::from_utf8(buf).unwrap(), "なし |");
+    }
+
+    #[test]
+    fn test_extend_pad_left_multibyte_name() {
+        let mut buf = Vec::new();
+        buf.extend_pad_left("なし", 5);
+        assert_eq!(String::from_utf8(buf).unwrap(), " なし");
+    }
 }
