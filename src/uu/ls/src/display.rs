@@ -268,8 +268,8 @@ fn display_dir_entry_size(
         let nlink_len = display_symlink_count(md).len();
         (
             nlink_len,
-            owner_column_width(display_uname(md, config, &mut state.uid_cache)),
-            owner_column_width(display_group(md, config, &mut state.gid_cache)),
+            ansi_width(display_uname(md, config, &mut state.uid_cache)),
+            ansi_width(display_group(md, config, &mut state.gid_cache)),
             size_len,
             major_len,
             minor_len,
@@ -277,10 +277,6 @@ fn display_dir_entry_size(
     } else {
         (0, 0, 0, 0, 0, 0)
     }
-}
-
-fn owner_column_width(name: &str) -> usize {
-    ansi_width(name)
 }
 
 #[cfg(unix)]
@@ -1464,12 +1460,6 @@ fn write_os_str<W: Write>(writer: &mut W, string: &OsStr) -> std::io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_owner_column_width_multibyte_name() {
-        assert_eq!(owner_column_width("なし"), 4);
-        assert_eq!(owner_column_width("root"), 4);
-    }
 
     #[test]
     fn test_extend_pad_right_multibyte_name() {
