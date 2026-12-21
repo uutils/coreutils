@@ -1785,3 +1785,43 @@ fn test_backup_dangling_symlink_source_physical_vs_logical() {
     assert_eq!(at.resolve_link("report"), "no_such_target");
     assert_eq!(at.read("report~"), "current\n");
 }
+
+/// `ln -f` must not fail with "File exists" when the destination is
+/// created concurrently by another process: it retries through a
+/// temporary name, like GNU.
+#[test]
+fn test_ln_force_concurrent_destination() {
+    use std::thread;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("file");
+
+    let src = at.plus("file").to_string_lossy().to_string();
+    let dst = at.plus("link").to_string_lossy().to_string();
+    let bin_path = scene.bin_path.clone();
+
+    let mut handles = vec![];
+    for _ in 0..8 {
+        let (src, dst) = (src.clone(), dst.clone());
+        let bin_path = bin_path.clone();
+        handles.push(thread::spawn(move || {
+            for _ in 0..50 {
+                let out = std::process::Command::new(&bin_path)
+                    .args(["ln", "-sf", &src, &dst])
+                    .output()
+                    .expect("failed to spawn ln");
+                assert!(
+                    out.status.success(),
+                    "ln failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    assert_eq!(at.resolve_link("link"), "file");
+}
