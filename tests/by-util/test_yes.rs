@@ -47,6 +47,33 @@ fn test_version() {
     new_ucmd!().arg("--version").succeeds();
 }
 
+#[test]
+fn test_help_localized_headings_and_flags() {
+    let en = new_ucmd!()
+        .env("LANG", "en_US.UTF-8")
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("--help")
+        .succeeds();
+    let en_out = en.stdout_str();
+    assert!(en_out.contains("Usage:"));
+    assert!(en_out.contains("Arguments:"));
+    assert!(en_out.contains("Options:"));
+    assert!(en_out.contains("Print help information"));
+    assert!(en_out.contains("Print version information"));
+
+    let fr = new_ucmd!()
+        .env("LANG", "fr_FR.UTF-8")
+        .env("LC_ALL", "fr_FR.UTF-8")
+        .arg("--help")
+        .succeeds();
+    let fr_out = fr.stdout_str();
+    assert!(fr_out.contains("Utilisation:"));
+    assert!(fr_out.contains("Afficher les informations d'aide"));
+    assert!(fr_out.contains("Afficher les informations de version"));
+    assert!(!fr_out.contains("Print help"));
+    assert!(!fr_out.contains("Print version"));
+}
+
 #[uutests::wasi_ignore(NoPipeSignalSupport)]
 #[test]
 fn test_simple() {
