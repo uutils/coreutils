@@ -1139,6 +1139,8 @@ fn rename_fifo_fallback(from: &Path, to: &Path) -> io::Result<()> {
     }
     // rustix::fs::mkfifoat is linux only
     nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))?;
+    #[cfg(not(target_os = "redox"))]
+    preserve_times_by_path(&from.symlink_metadata()?, to);
     fs::remove_file(from)
 }
 
@@ -1155,6 +1157,9 @@ fn rename_fifo_fallback(_from: &Path, _to: &Path) -> io::Result<()> {
 /// symlinks return an error.
 #[cfg(unix)]
 fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
+    // Reading the link changes its access time.
+    #[cfg(not(target_os = "redox"))]
+    let from_meta = from.symlink_metadata()?;
     let path_symlink_points_to = fs::read_link(from)?;
 
     // On AlreadyExists, fall through to atomic temp-and-rename so the
@@ -1185,6 +1190,8 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     let _ = preserve_ownership(from, to);
+    #[cfg(not(target_os = "redox"))]
+    preserve_times_by_path(&from_meta, to);
     fs::remove_file(from)
 }
 #[cfg(windows)]
@@ -1257,6 +1264,10 @@ fn rename_dir_fallback(
             .unwrap_or_else(|_| FxHashMap::default())
     };
 
+    // Moving the symlinks out of `from` changes its times, so read them first.
+    #[cfg(unix)]
+    let from_meta = from.symlink_metadata()?;
+
     // Use directory copying (with or without hardlink support)
     let result = copy_dir_contents(
         from,
@@ -1291,10 +1302,11 @@ fn rename_dir_fallback(
 
     result?;
 
-    // As for subdirectories, the mode goes on last.
+    // As for subdirectories, the mode and times go on last.
     #[cfg(unix)]
     if let (Ok(src), Ok(dst)) = (open_dir_nofollow(from), open_dir_nofollow(to)) {
         copy_dir_mode(&src, &dst);
+        preserve_times(&from_meta, &dst);
     }
 
     // Remove the source directory after successful copy
@@ -1439,6 +1451,8 @@ fn copy_dir_contents_recursive(
             print_verbose(&from_path, &to_path);
         } else if from_path.is_dir() {
             // Recursively copy subdirectory (only real directories, not symlinks)
+            #[cfg(unix)]
+            let from_meta = from_path.symlink_metadata()?;
             create_dir_fail_closed(&to_path)?;
 
             // Preserve ownership (uid/gid) of the subdirectory
@@ -1460,7 +1474,7 @@ fn copy_dir_contents_recursive(
             )?;
 
             #[cfg(unix)]
-            copy_subdir_xattrs_and_mode(&from_path, &to_path);
+            copy_subdir_attributes(&from_path, &from_meta, &to_path);
         } else {
             // Copy file with or without hardlink support based on platform
             #[cfg(unix)]
@@ -1492,14 +1506,15 @@ fn copy_dir_contents_recursive(
 }
 
 /// Give a subdirectory copied by the cross-device fallback the xattrs (POSIX
-/// ACLs included) and the mode of its source.
+/// ACLs included), the mode and the times of its source, whose metadata was
+/// `from_meta` before the copy.
 ///
 /// This runs once the subdirectory's contents are copied, so that neither a
 /// default ACL nor a read-only mode applies to the entries created in it.
 /// Both directories are opened without following symlinks, and the xattrs and
 /// mode go through those fds, so a path swapped for a symlink is not followed.
 #[cfg(unix)]
-fn copy_subdir_xattrs_and_mode(from: &Path, to: &Path) {
+fn copy_subdir_attributes(from: &Path, from_meta: &fs::Metadata, to: &Path) {
     let (Ok(src), Ok(dst)) = (open_dir_nofollow(from), open_dir_nofollow(to)) else {
         return;
     };
@@ -1516,6 +1531,37 @@ fn copy_subdir_xattrs_and_mode(from: &Path, to: &Path) {
         }
     }
     copy_dir_mode(&src, &dst);
+    preserve_times(from_meta, &dst);
+}
+
+/// Give `dest` the access and modification times in `source`, if possible.
+#[cfg(unix)]
+fn preserve_times(source: &fs::Metadata, dest: &fs::File) {
+    if let (Ok(accessed), Ok(modified)) = (source.accessed(), source.modified()) {
+        let times = fs::FileTimes::new()
+            .set_accessed(accessed)
+            .set_modified(modified);
+        let _ = dest.set_times(times);
+    }
+}
+
+/// Like [`preserve_times`], for a symlink or a FIFO, which cannot be opened.
+#[cfg(all(unix, not(target_os = "redox")))]
+fn preserve_times_by_path(source: &fs::Metadata, dest: &Path) {
+    use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
+    use std::os::unix::fs::MetadataExt;
+
+    let times = Timestamps {
+        last_access: Timespec {
+            tv_sec: source.atime(),
+            tv_nsec: source.atime_nsec() as _,
+        },
+        last_modification: Timespec {
+            tv_sec: source.mtime(),
+            tv_nsec: source.mtime_nsec() as _,
+        },
+    };
+    let _ = utimensat(CWD, dest, &times, AtFlags::SYMLINK_NOFOLLOW);
 }
 
 /// Give the directory `dst` the mode of `src`.
@@ -1569,6 +1615,8 @@ fn copy_file_with_hardlinks_helper(
         nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))?;
         // Preserve ownership (uid/gid) from the source
         let _ = preserve_ownership(from, to);
+        #[cfg(not(target_os = "redox"))]
+        preserve_times_by_path(&from.symlink_metadata()?, to);
     } else {
         copy_regular_file(from, to)?;
     }
@@ -1576,7 +1624,7 @@ fn copy_file_with_hardlinks_helper(
     Ok(())
 }
 
-/// Copy a regular file with its xattrs, ownership and mode.
+/// Copy a regular file with its xattrs, ownership, mode and times.
 ///
 /// Open src/dst with `O_NOFOLLOW` and keep the fds alive across copy, chown,
 /// xattr, and chmod so a concurrent path-swap can't redirect any step to a
@@ -1611,6 +1659,7 @@ fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
     let ownership_preserved = preserve_ownership(from, to).unwrap_or(false);
     let dest_mode = preserved_mode(src_meta.mode(), ownership_preserved);
     let _ = dst_file.set_permissions(fs::Permissions::from_mode(dest_mode));
+    preserve_times(&src_meta, &dst_file);
     Ok(())
 }
 
