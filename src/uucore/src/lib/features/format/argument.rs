@@ -201,7 +201,7 @@ impl<'a> FormatArguments<'a> {
         self.args.get(pos)
     }
 
-    fn next_arg(&mut self, position: ArgumentLocation) -> Option<&'a FormatArgument> {
+    pub(crate) fn next_arg(&mut self, position: ArgumentLocation) -> Option<&'a FormatArgument> {
         match position {
             ArgumentLocation::NextArgument => {
                 let arg = self.args.get(self.next_arg_position);

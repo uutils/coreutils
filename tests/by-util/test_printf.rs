@@ -20,6 +20,7 @@ use uutests::new_ucmd;
 #[case::sub_q_string_non_printable(&["non-printable: %q", "\"$test\""], "non-printable: '\"$test\"'")]
 #[case::sub_q_string_special_non_printable(&["non-printable: %q", "test~"], "non-printable: test~")]
 #[case::sub_q_string_empty(&["%q", ""], "''")]
+#[case::sub_q_string_missing(&["%q|"], "|")]
 #[case::sub_q_string_lone_open_brace(&["%q", "{"], "'{'")]
 #[case::sub_q_string_lone_close_brace(&["%q", "}"], "'}'")]
 #[case::sub_q_string_brace_group(&["%q", "{a,b}"], "'{a,b}'")]
