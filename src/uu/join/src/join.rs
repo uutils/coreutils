@@ -146,9 +146,10 @@ impl Separator for WhitespaceSep {
             }
             last_end = i + 1;
         }
-        // trailing whitespace should be dropped too, rather than ending an empty field,
-        // but a line with no fields at all still has an empty one to join on
-        if last_end < haystack.len() || field_ranges.is_empty() {
+        // trailing whitespace should be dropped too, rather than ending an empty field.
+        // A blank line therefore has zero fields; a missing join field
+        // still compares as empty, and no extra fields are printed for it.
+        if last_end < haystack.len() {
             field_ranges.push((last_end, haystack.len()));
         }
     }
