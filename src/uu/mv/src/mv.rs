@@ -1570,25 +1570,47 @@ fn copy_file_with_hardlinks_helper(
         // Preserve ownership (uid/gid) from the source
         let _ = preserve_ownership(from, to);
     } else {
-        // Copy a regular file.
-        fs::copy(from, to)?;
-        // Copy xattrs, ignoring ENOTSUP errors (filesystem doesn't support xattrs)
-        #[cfg(any(
-            target_os = "freebsd",
-            target_os = "hurd",
-            target_os = "linux",
-            target_os = "android",
-            target_os = "netbsd"
-        ))]
-        {
-            if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
-                show_xattr_failures(None, failed);
-            }
-        }
-        // Preserve ownership (uid/gid) from the source
-        let _ = preserve_ownership(from, to);
+        copy_regular_file(from, to)?;
     }
 
+    Ok(())
+}
+
+/// Copy a regular file with its xattrs, ownership and mode.
+///
+/// Open src/dst with `O_NOFOLLOW` and keep the fds alive across copy, chown,
+/// xattr, and chmod so a concurrent path-swap can't redirect any step to a
+/// different inode.
+#[cfg(unix)]
+fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    use uucore::safe_copy::{create_dest_restrictive, open_source};
+
+    let src_file = open_source(from, /* nofollow */ true)?;
+    let src_meta = src_file.metadata()?;
+    if !src_meta.is_file() {
+        // Reading a device could never end.
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut dst_file = create_dest_restrictive(to, /* nofollow */ true)?;
+    uucore::buf_copy::copy_fast(&mut &src_file, &mut dst_file)?;
+
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "hurd",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "netbsd"
+    ))]
+    if let Ok(failed) = fsxattr::copy_xattrs_fd(&src_file, &dst_file) {
+        show_xattr_failures(Some(to), failed);
+    }
+
+    // chown before chmod: chown(2) clears setuid/setgid for non-root,
+    // so the final mode must be applied last to preserve those bits.
+    let ownership_preserved = preserve_ownership(from, to).unwrap_or(false);
+    let dest_mode = preserved_mode(src_meta.mode(), ownership_preserved);
+    let _ = dst_file.set_permissions(fs::Permissions::from_mode(dest_mode));
     Ok(())
 }
 
@@ -1626,44 +1648,9 @@ fn rename_file_fallback(
         }
     }
 
-    // Open src/dst with O_NOFOLLOW and keep the fds alive across copy,
-    // chown, xattr, and chmod so a concurrent path-swap can't redirect any
-    // step to a different inode.
     #[cfg(unix)]
-    {
-        use std::fs::Permissions;
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        use uucore::safe_copy::{create_dest_restrictive, open_source};
-        let src_file = open_source(from, /* nofollow */ true)
-            .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
-        let src_mode = src_file
-            .metadata()
-            .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?
-            .mode();
-        let mut dst_file = create_dest_restrictive(to, /* nofollow */ true)
-            .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
-        uucore::buf_copy::copy_fast(&mut &src_file, &mut dst_file)
-            .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
-
-        #[cfg(any(
-            target_os = "freebsd",
-            target_os = "hurd",
-            target_os = "linux",
-            target_os = "android",
-            target_os = "netbsd"
-        ))]
-        {
-            if let Ok(failed) = fsxattr::copy_xattrs_fd(&src_file, &dst_file) {
-                show_xattr_failures(Some(to), failed);
-            }
-        }
-
-        // chown before chmod: chown(2) clears setuid/setgid for non-root,
-        // so the final mode must be applied last to preserve those bits.
-        let ownership_preserved = preserve_ownership(from, to).unwrap_or(false);
-        let dest_mode = preserved_mode(src_mode, ownership_preserved);
-        let _ = dst_file.set_permissions(Permissions::from_mode(dest_mode));
-    }
+    copy_regular_file(from, to)
+        .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
 
     #[cfg(not(unix))]
     {

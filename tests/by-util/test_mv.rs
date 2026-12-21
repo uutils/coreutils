@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore mydir hardlinked tmpfs notty unwriteable myfolder SRCDATA DSTDATA REALDATA realfile
+// spell-checker:ignore mydir hardlinked tmpfs notty unwriteable myfolder SRCDATA DSTDATA REALDATA realfile ENOTDIR somedir
 // spell-checker:ignore dirattr dirvalue setfattr getfattr
 
 use rstest::rstest;
@@ -2272,6 +2272,33 @@ mod inter_partition_copying {
             mode, 0o6755,
             "setuid/setgid must be kept when ownership was preserved, got {mode:o}"
         );
+    }
+
+    // The same goes for a file moved along with the directory holding it.
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[test]
+    fn test_mv_inter_partition_dir_keeps_setuid_of_files() {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+
+        at.mkdir_all("tools/bin");
+        at.write("tools/bin/helper", "helper contents");
+        set_permissions(
+            at.plus("tools/bin/helper"),
+            PermissionsExt::from_mode(0o6711),
+        )
+        .unwrap();
+
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        let dest = other_fs_tempdir.path().join("tools");
+
+        scene.ucmd().arg("tools").arg(&dest).succeeds().no_output();
+
+        let moved = dest.join("bin/helper");
+        let mode = fs::metadata(&moved).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o6711, "got {mode:o}");
+        assert_eq!(fs::read_to_string(&moved).unwrap(), "helper contents");
+        assert!(!at.dir_exists("tools"));
     }
 
     // Directories below the moved one keep their mode and their ACL (#15784).
