@@ -1513,3 +1513,33 @@ fn test_obsolete_skip_saturates_on_overflow(#[case] args: &[&str]) {
         .succeeds()
         .stdout_is("a\n");
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_long_line_with_limited_memory() {
+    use rlimit::Resource;
+    use std::process::Stdio;
+    use uutests::util::TestScenario;
+
+    let ts = TestScenario::new(uutests::util_name!());
+    // The line is half the child's memory limit, so it must not be copied
+    // into a second buffer before it is written.
+    ts.fixtures
+        .write_bytes("long-line", &b"a".repeat(32 * 1024 * 1024));
+    let mut cmd = ts.ucmd();
+    cmd.args(&["-u", "long-line"]).set_stdout(Stdio::null());
+    if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
+        cmd.env(
+            "WASMTIME_WASM_MAX_MEMORY_SIZE",
+            (64 * 1024 * 1024).to_string(),
+        );
+    } else {
+        let memory_limit = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            128 * 1024 * 1024
+        } else {
+            64 * 1024 * 1024
+        };
+        cmd.limit(Resource::AS, memory_limit, memory_limit);
+    }
+    cmd.succeeds().no_stderr();
+}
