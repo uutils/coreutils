@@ -1080,6 +1080,37 @@ fn test_fast_copy_resizes_pipe_for_large_file() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_fast_copy_resizes_pipe_when_input_grows() {
+    let scene = TestScenario::new(util_name!());
+    let small = vec![b'a'; 1024]; // 1 KiB (< 64 KiB)
+    let large = vec![b'b'; 128 * 1024]; // 128 KiB (> 64 KiB)
+    std::fs::write(scene.fixtures.plus("small"), &small).unwrap();
+    std::fs::write(scene.fixtures.plus("large"), &large).unwrap();
+
+    let Ok(output) = std::process::Command::new("strace")
+        .args(["-qq", "-o", "trace"])
+        .args(["-e", "trace=?pipe,pipe2,?fcntl,?fcntl64"])
+        .arg(&scene.bin_path)
+        .args(["cat", "small", "large"])
+        .current_dir(scene.fixtures.as_string())
+        .output()
+    else {
+        eprintln!("TEST SKIPPED: strace is unavailable");
+        return;
+    };
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout.len(), small.len() + large.len());
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let trace = read_to_string(scene.fixtures.plus("trace")).unwrap();
+    let pipes = trace.matches("pipe(").count() + trace.matches("pipe2(").count();
+    assert_eq!(pipes, 1, "{trace}");
+    // First operand is < 64 KiB; second triggers resizing stdout and the broker.
+    assert_eq!(trace.matches("F_SETPIPE_SZ").count(), 2, "{trace}");
+}
+
+#[test]
 #[cfg(unix)]
 #[cfg_attr(wasi_runner, ignore = "WASI: no subprocess spawning")]
 fn test_write_only_stdin() {

@@ -112,10 +112,10 @@ pub fn splice_unbounded_deferred(source: &impl AsFd, dest: &mut impl AsFd) -> Sp
 
 fn maybe_grow(pipe_rd: &PipeReader, dest: &impl AsFd, grow_dest: bool, grown: &mut bool, n: usize) {
     if !*grown && n >= KERNEL_DEFAULT_PIPE_SIZE {
-        let _ = fcntl_setpipe_size(pipe_rd, MAX_ROOTLESS_PIPE_SIZE);
         if grow_dest {
             let _ = fcntl_setpipe_size(dest, MAX_ROOTLESS_PIPE_SIZE);
         }
+        let _ = fcntl_setpipe_size(pipe_rd, MAX_ROOTLESS_PIPE_SIZE);
         *grown = true;
     }
 }
@@ -146,7 +146,10 @@ fn splice_broker(source: &impl AsFd, dest: &mut impl AsFd, grow_dest: bool) -> S
     };
 
     maybe_grow(&pipe_rd, dest, grow_dest, &mut grown, n);
-    if drain_pipe(&pipe_rd, dest, n).map_err(ReadWriteError::Write)?.is_err() {
+    if drain_pipe(&pipe_rd, dest, n)
+        .map_err(ReadWriteError::Write)?
+        .is_err()
+    {
         PIPE_CACHE.set(Some((pipe_rd, pipe_wr, grown)));
         return Ok(Err(()));
     }
