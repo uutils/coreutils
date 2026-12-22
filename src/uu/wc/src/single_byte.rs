@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore CTYPE wcstombs isprint KOI
+// spell-checker:ignore CTYPE btowc isprint KOI WEOF
 
 //! Counting in single-byte locales such as ISO-8859-1 or KOI8-R.
 //!
@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 use unicode_width::UnicodeWidthChar;
 use uucore::i18n::charmap::{Encoding, locale_encoding};
 
+use crate::add_to_line_length;
 use crate::countable::WordCountable;
 use crate::word_count::WordCount;
 
@@ -65,7 +66,17 @@ fn build_table() -> Option<ByteTable> {
         separator: [false; 256],
         width: [0; 256],
     };
+    let mut decodes_high_byte = false;
     for b in 0..=255u8 {
+        let ch = if b.is_ascii() {
+            Some(b as char)
+        } else {
+            decode_byte(b)
+        };
+        decodes_high_byte |= !b.is_ascii() && ch.is_some();
+        // U+0085 separates words in a UTF-8 locale, but GNU wc does not treat
+        // it as a separator in these locales.
+        table.separator[b as usize] = ch.is_some_and(|c| c.is_whitespace() && c != '\u{85}');
         table.width[b as usize] = if b.is_ascii() {
             // Same as in a UTF-8 locale.
             (b as char).width().unwrap_or(0) as u8
@@ -74,29 +85,24 @@ fn build_table() -> Option<ByteTable> {
             u8::from(unsafe { libc::isprint(b.into()) } != 0)
         };
     }
-    for b in [b'\t', b'\n', 0x0b, 0x0c, b'\r', b' '] {
-        table.separator[b as usize] = true;
-    }
-    // The non-ASCII characters that separate words in a UTF-8 locale, apart
-    // from U+0085, which GNU wc does not treat as a separator in these
-    // locales. Mark the byte that encodes each one in this locale, if any.
-    for c in
-        ('\u{80}'..='\u{3000}').filter(|&c| c != '\u{85}' && (c.is_whitespace() || c == '\u{2060}'))
-    {
-        if let Some(b) = encode_char(c) {
-            table.separator[b as usize] = true;
-        }
-    }
-    Some(table)
+    // In a multibyte locale no byte above 0x7F is a character on its own.
+    // This happens when no locale is set on a system whose default is UTF-8,
+    // such as Android.
+    decodes_high_byte.then_some(table)
 }
 
-/// The byte that encodes `c` in the current locale, if it is a single byte.
-fn encode_char(c: char) -> Option<u8> {
-    let wide: [libc::wchar_t; 2] = [c as libc::wchar_t, 0];
-    let mut out = [0 as libc::c_char; 8];
-    // SAFETY: `wide` is NUL-terminated, and at most `out.len()` bytes are written.
-    let len = unsafe { libc::wcstombs(out.as_mut_ptr(), wide.as_ptr(), out.len()) };
-    (len == 1).then_some(out[0] as u8)
+/// The character that byte `b` encodes on its own in the current locale.
+fn decode_byte(b: u8) -> Option<char> {
+    unsafe extern "C" {
+        // In C99 and POSIX, but not in the `libc` crate for every target.
+        // `wint_t` is 32 bits wide wherever this module is built.
+        fn btowc(c: libc::c_int) -> u32;
+    }
+    const WEOF: u32 = u32::MAX;
+    // SAFETY: btowc takes any value in the range of unsigned char, and has no
+    // other requirements.
+    let wc = unsafe { btowc(b.into()) };
+    if wc == WEOF { None } else { char::from_u32(wc) }
 }
 
 /// Count `reader` with one character per byte, using `table`.
@@ -133,17 +139,11 @@ pub fn word_count_single_byte<
                 }
             }
             if SHOW_MAX_LINE_LENGTH {
-                match b {
-                    b'\n' | b'\r' | 0x0c => {
-                        total.max_line_length = max(current_len, total.max_line_length);
-                        current_len = 0;
-                    }
-                    b'\t' => {
-                        current_len -= current_len % 8;
-                        current_len += 8;
-                    }
-                    _ => current_len += table.width[b as usize] as usize,
-                }
+                // A byte above 0x7F maps to a char that is neither a line
+                // break nor a tab, so only its width is used.
+                add_to_line_length(&mut total, &mut current_len, b as char, || {
+                    table.width[b as usize] as usize
+                });
             }
             if SHOW_LINES && b == b'\n' {
                 total.lines += 1;
