@@ -1050,3 +1050,18 @@ fn test_fold_after_long_line_is_flushed(
         .succeeds()
         .stdout_is_bytes(expected);
 }
+
+#[test]
+fn test_fold_spaces_does_not_break_on_form_feed() {
+    new_ucmd!()
+        .args(&["-b", "-s", "-w", "5"])
+        .pipe_in("ab\x0ccdef\n")
+        .succeeds()
+        .stdout_is("ab\x0ccd\nef\n");
+
+    new_ucmd!()
+        .args(&["-c", "-s", "-w", "5"])
+        .pipe_in("ab\x0ccdef\n")
+        .succeeds()
+        .stdout_is("ab\x0ccd\nef\n");
+}
