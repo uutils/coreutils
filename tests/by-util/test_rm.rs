@@ -1727,6 +1727,7 @@ fn test_preserve_root_after_no_preserve_root(#[case] args: &[&str]) {
         .args(args)
         .arg("/")
         .pipe_in("n\n")
+        .ignore_stdin_write_error()
         .fails()
         .stderr_contains("it is dangerous to operate recursively on '/'");
 }

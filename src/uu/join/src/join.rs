@@ -21,9 +21,10 @@ use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit
 use uucore::i18n::collator::{
     AlternateHandling, CollatorOptions, locale_cmp, should_use_locale_collation, try_init_collator,
 };
+use uucore::i18n::{UEncoding, get_ctype_encoding};
 use uucore::line_ending::LineEnding;
 use uucore::numeric_str_cmp::{NumInfo, NumInfoParseSettings, numeric_str_cmp};
-use uucore::quoting_style::locale_aware_shell_escape;
+use uucore::quoting_style::{locale_aware_c_single_escape, locale_aware_shell_escape};
 use uucore::{format_usage, show_error, translate};
 
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +77,10 @@ struct OneByteSep {
 impl Separator for OneByteSep {
     fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
         field_ranges.clear();
+        // A blank line has zero fields, even with an explicit separator.
+        if haystack.is_empty() {
+            return;
+        }
         let mut last_end = 0;
 
         for i in memchr_iter(self.byte[0], haystack) {
@@ -99,6 +104,10 @@ struct MultiByteSep<'a> {
 impl Separator for MultiByteSep<'_> {
     fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
         field_ranges.clear();
+        // A blank line has zero fields, even with an explicit separator.
+        if haystack.is_empty() {
+            return;
+        }
         let mut last_end = 0;
 
         for i in self.finder.find_iter(haystack) {
@@ -120,7 +129,10 @@ struct LineSep {}
 impl Separator for LineSep {
     fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
         field_ranges.clear();
-        field_ranges.push((0, haystack.len()));
+        // A blank line has zero fields.
+        if !haystack.is_empty() {
+            field_ranges.push((0, haystack.len()));
+        }
     }
 
     fn output_separator(&self) -> &[u8] {
@@ -146,9 +158,10 @@ impl Separator for WhitespaceSep {
             }
             last_end = i + 1;
         }
-        // trailing whitespace should be dropped too, rather than ending an empty field,
-        // but a line with no fields at all still has an empty one to join on
-        if last_end < haystack.len() || field_ranges.is_empty() {
+        // trailing whitespace should be dropped too, rather than ending an empty field.
+        // A blank line therefore has zero fields; a missing join field
+        // still compares as empty, and no extra fields are printed for it.
+        if last_end < haystack.len() {
             field_ranges.push((last_end, haystack.len()));
         }
     }
@@ -738,11 +751,16 @@ fn parse_separator(value_os: &OsString) -> UResult<SepSetting> {
     let mut chars = value.chars();
     let c = chars.next().expect("valid string with at least one byte");
     match chars.next() {
-        None => Ok(SepSetting::Char(value.into())),
+        None if value.len() == 1 || get_ctype_encoding() == UEncoding::Utf8 => {
+            Ok(SepSetting::Char(value.into()))
+        }
         Some('0') if c == '\\' => Ok(SepSetting::Byte(0)),
         _ => Err(USimpleError::new(
             1,
-            translate!("join-error-multi-character-tab", "value" => value),
+            translate!(
+                "join-error-multi-character-tab",
+                "value" => locale_aware_c_single_escape(value)
+            ),
         )),
     }
 }

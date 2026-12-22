@@ -670,7 +670,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     };
 
     let output = OutputContext::new(&settings);
-    let mut stdout = BufWriter::new(std::io::stdout().lock());
+    let mut stdout = BufWriter::new(uucore::io::stdout_line());
 
     // Format all the dates
     for date in dates {
@@ -1146,7 +1146,7 @@ fn set_and_echo(input: &str, now: &ZonedDateTime, settings: &Settings) -> UResul
             )));
 
             let output = OutputContext::new(settings);
-            let mut stdout = BufWriter::new(std::io::stdout().lock());
+            let mut stdout = BufWriter::new(uucore::io::stdout_line());
             write_formatted_date(&mut stdout, date, &output, settings)?;
             stdout.flush().map_err(DateError::Write)?;
             Ok(())

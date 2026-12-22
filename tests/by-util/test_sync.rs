@@ -352,6 +352,26 @@ fn test_sync_data_fifo_fails_immediately() {
         .stderr_contains("Invalid input");
 }
 
+#[cfg(not(windows))]
+#[test]
+fn test_sync_data_write_only_file() {
+    use uutests::at_and_ucmd;
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    at.set_mode("file", 0o200);
+    ucmd.arg("--data").arg("file").succeeds().no_stderr();
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_sync_fs_write_only_file() {
+    use uutests::at_and_ucmd;
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    at.set_mode("file", 0o200);
+    ucmd.arg("--file-system").arg("file").succeeds().no_stderr();
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn test_sync_continues_after_open_error() {
