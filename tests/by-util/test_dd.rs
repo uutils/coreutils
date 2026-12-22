@@ -2139,6 +2139,36 @@ fn test_seek_past_dev() {
 }
 
 #[test]
+#[cfg(unix)]
+#[cfg(not(feature = "selinux"))]
+fn test_seek_past_dev_named_output() {
+    // NOTE: This test intends to trigger code which can only be reached with root permissions.
+    let ts = TestScenario::new(util_name!());
+
+    if !ts.fixtures.file_exists("/dev/sda1") {
+        print!("Test skipped; no /dev/sda1 device found");
+    } else if let Ok(result) = run_ucmd_as_root_with_stdin_stdout(
+        &ts,
+        &[
+            "of=/dev/sda1",
+            "bs=1",
+            "seek=10000000000000000",
+            "count=0",
+            "status=noxfer",
+        ],
+        None,
+        None,
+    ) {
+        result.stderr_contains("dd: /dev/sda1: cannot seek: Invalid argument");
+        result.stderr_contains("0+0 records in");
+        result.stderr_contains("0+0 records out");
+        result.code_is(1);
+    } else {
+        print!("Test skipped; requires root user");
+    }
+}
+
+#[test]
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "freebsd"),))]
 fn test_reading_partial_blocks_from_fifo() {
     // Create the FIFO.
