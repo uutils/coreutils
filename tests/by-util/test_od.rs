@@ -1794,7 +1794,44 @@ fn test_is_a_directory() {
         .ucmd()
         .args(&["a"])
         .fails_with_code(1)
+        .stdout_is("0000000\n")
         .stderr_is("od: a: Is a directory\n");
+}
+
+// Like GNU od, print the final offset if at least one input was opened, even
+// when another input could not be read; print nothing if no input could be opened.
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(not(windows))]
+fn test_final_offset_after_input_errors() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a.txt", "a\n");
+    at.mkdir("d");
+
+    // A directory opens but fails on read: the data read before it gets a final offset.
+    scene
+        .ucmd()
+        .args(&["a.txt", "d"])
+        .fails_with_code(1)
+        .stdout_is("0000000 005141\n0000002\n")
+        .stderr_is("od: d: Is a directory\n");
+
+    // A missing file cannot be opened, but the following file still gets a final offset.
+    scene
+        .ucmd()
+        .args(&["missing.txt", "a.txt"])
+        .fails_with_code(1)
+        .stdout_is("0000000 005141\n0000002\n")
+        .stderr_is("od: missing.txt: No such file or directory\n");
+
+    // When no input could be opened there is no final offset line.
+    scene
+        .ucmd()
+        .arg("missing.txt")
+        .fails_with_code(1)
+        .stdout_is("")
+        .stderr_is("od: missing.txt: No such file or directory\n");
 }
 
 // Regression: offset must be 4, not 3, and -N must be respected

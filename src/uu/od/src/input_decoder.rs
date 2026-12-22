@@ -77,6 +77,10 @@ where
     fn has_error(&self) -> bool {
         self.input.has_error()
     }
+
+    fn opened_any_input(&self) -> bool {
+        self.input.opened_any_input()
+    }
 }
 
 /// Provides access to the internal data in various formats
