@@ -1273,9 +1273,9 @@ fn test_dir_with_entries_not_asked_about(#[case] args: &[&str], #[case] mode: u3
     at.mkdir("dir");
     at.touch("dir/f");
     at.set_mode("dir", mode);
+    // Nothing is asked, so rm reads no input.
     ucmd.args(args)
         .arg("dir")
-        .pipe_in("y\n")
         .fails_with_code(1)
         .stderr_only("rm: cannot remove 'dir': Is a directory\n");
     at.set_mode("dir", 0o755);
