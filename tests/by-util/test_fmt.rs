@@ -752,6 +752,22 @@ fn test_fmt_prefix_copies_unprefixed_last_line_without_adding_newline() {
 }
 
 #[test]
+fn test_fmt_prefix_starting_with_hyphen() {
+    for (prefix, input, expected) in [
+        ("--", "-- a\n-- b\n", "-- a b\n"),
+        ("-x", "-x a\n-x b\n", "-x a b\n"),
+        ("---", "--- a\n--- b\n", "--- a b\n"),
+        ("-x", "-- a\n-- b\n", "-- a\n-- b\n"),
+    ] {
+        new_ucmd!()
+            .args(&["-p", prefix])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
 fn test_fmt_prefix_unprefixed_last_line_runs_into_next_file() {
     use uutests::at_and_ucmd;
 
@@ -1002,4 +1018,18 @@ fn test_fmt_unprefixed_indent(#[case] input: &str, #[case] expected: &str) {
         .pipe_in(input)
         .succeeds()
         .stdout_only(expected);
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_fmt_prefix_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    new_ucmd!()
+        .arg("-p")
+        .arg(OsStr::from_bytes(b"\xff"))
+        .pipe_in(b"\xff a\n\xff b\n".as_slice())
+        .succeeds()
+        .stdout_only_bytes(b"\xff a b\n");
 }

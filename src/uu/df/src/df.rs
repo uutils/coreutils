@@ -272,18 +272,25 @@ impl Options {
 
 /// Whether to display the mount info given the inclusion settings.
 fn is_included(mi: &MountInfo, opt: &Options) -> bool {
-    // Don't show remote filesystems if `--local` has been given.
-    !(mi.remote && opt.show_local_fs) &&
-
     // Don't show pseudo filesystems unless `--all` has been given.
     // The "lofs" filesystem is a loopback
     // filesystem present on Solaris and FreeBSD systems. It
     // is similar to a symbolic link.
-    !((mi.dummy || mi.fs_type == "lofs") && !opt.show_all_fs) &&
+    !((mi.dummy || mi.fs_type == "lofs") && !opt.show_all_fs) && is_selected(mi, opt)
+}
 
-    // Don't show filesystems if they have been explicitly excluded.
-    !opt.exclude.as_ref().is_some_and(|e| e.contains(&mi.fs_type)) &&
-    opt.include.as_ref().is_none_or(|i| i.contains(&mi.fs_type))
+/// Whether the mount info passes `--local`, `--type` and `--exclude-type`.
+///
+/// A file named on the command line is only checked against these, so its
+/// filesystem is shown even when it is a pseudo filesystem.
+fn is_selected(mi: &MountInfo, opt: &Options) -> bool {
+    // Don't show remote filesystems if `--local` has been given.
+    !(mi.remote && opt.show_local_fs) &&
+
+    // Don't show filesystems if they have not been selected or have been
+    // explicitly excluded.
+    opt.include.as_ref().is_none_or(|i| i.contains(&mi.fs_type)) &&
+    !opt.exclude.as_ref().is_some_and(|e| e.contains(&mi.fs_type))
 }
 
 /// Whether the mount info in `m2` should be prioritized over `m1`.
@@ -402,7 +409,7 @@ where
 
         match fs_result {
             Ok(fs) => {
-                if is_included(&fs.mount_info, opt) {
+                if is_selected(&fs.mount_info, opt) {
                     result.push(fs);
                 }
             }

@@ -162,6 +162,11 @@ fn test_localized_possible_values() {
     ];
 
     for (locale, expected_strings) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)

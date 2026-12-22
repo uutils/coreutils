@@ -40,7 +40,7 @@ pub use uucore_procs::*;
 
 // * cross-platform modules
 pub use crate::mods::io;
-pub use crate::mods::{clap_localization, display, error, line_ending, locale, os, panic, posix};
+pub use crate::mods::{clap_localization, display, error, line_ending, locale, panic, posix};
 
 // * feature-gated modules
 #[cfg(feature = "backup-control")]
@@ -688,6 +688,30 @@ pub trait IntoCharByteIterator<'a> {
 impl<'a> IntoCharByteIterator<'a> for &'a [u8] {
     fn iter_char_bytes(self) -> CharByteIterator<'a> {
         CharByteIterator::new(self)
+    }
+}
+
+// setup clap with `--help/--version` without short `-h/-V` aliases.
+pub trait HelpVersion {
+    fn help_version(self) -> Self;
+}
+
+impl HelpVersion for clap::Command {
+    fn help_version(self) -> Self {
+        self.disable_help_flag(true)
+            .disable_version_flag(true)
+            .arg(
+                clap::Arg::new("help")
+                    .long("help")
+                    .help(translate!("help-flag-help"))
+                    .action(clap::ArgAction::Help),
+            )
+            .arg(
+                clap::Arg::new("version")
+                    .long("version")
+                    .help(translate!("help-flag-version"))
+                    .action(clap::ArgAction::Version),
+            )
     }
 }
 

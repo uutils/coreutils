@@ -85,10 +85,6 @@ expr-after-help = Une ligne vide ci-dessous sépare les groupes de précédence 
   l'argument fautif dès que la sortie d'erreur est un terminal ; sinon, le
   message habituel sur une seule ligne est conservé.
 
-# Messages d'aide
-expr-help-version = afficher les informations de version et quitter
-expr-help-help = afficher cette aide et quitter
-
 # Messages d'erreur
 expr-error-unexpected-argument = erreur de syntaxe : argument inattendu { $arg }
 expr-error-missing-argument = erreur de syntaxe : argument manquant après { $arg }

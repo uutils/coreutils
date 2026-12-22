@@ -363,6 +363,9 @@ fn parse_military_timezone_with_offset(s: &str) -> Option<(i32, DayDelta)> {
     } else {
         0
     };
+    if additional_hours > 23 {
+        return None;
+    }
 
     // Map military timezone letter to UTC offset
     let tz_offset = match letter {
@@ -667,7 +670,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     };
 
     let output = OutputContext::new(&settings);
-    let mut stdout = BufWriter::new(std::io::stdout().lock());
+    let mut stdout = BufWriter::new(uucore::io::stdout_line());
 
     // Format all the dates
     for date in dates {
@@ -1143,7 +1146,7 @@ fn set_and_echo(input: &str, now: &ZonedDateTime, settings: &Settings) -> UResul
             )));
 
             let output = OutputContext::new(settings);
-            let mut stdout = BufWriter::new(std::io::stdout().lock());
+            let mut stdout = BufWriter::new(uucore::io::stdout_line());
             write_formatted_date(&mut stdout, date, &output, settings)?;
             stdout.flush().map_err(DateError::Write)?;
             Ok(())
@@ -2453,6 +2456,7 @@ mod tests {
         assert_eq!(parse_military_timezone_with_offset("j"), None); // Reserved for local time
         assert_eq!(parse_military_timezone_with_offset(""), None); // Empty
         assert_eq!(parse_military_timezone_with_offset("m999"), None); // Too long
+        assert_eq!(parse_military_timezone_with_offset("z24"), None); // Not an hour
         assert_eq!(parse_military_timezone_with_offset("9m"), None); // Starts with digit
     }
 

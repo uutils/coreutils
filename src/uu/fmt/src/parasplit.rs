@@ -213,7 +213,7 @@ impl FileLines<'_> {
             return (true, 0);
         };
 
-        FileLines::match_prefix_generic(prefix.as_bytes(), line, self.opts.xprefix)
+        FileLines::match_prefix_generic(prefix, line, self.opts.xprefix)
     }
 
     /// returns true if this line should be formatted
@@ -306,7 +306,7 @@ impl Iterator for FileLines<'_> {
                 indent_end: 0,
                 has_tab: n.contains(&b'\t'),
                 blank: true,
-                newline: has_newline || self.opts.prefix.as_deref().is_none_or(str::is_empty),
+                newline: has_newline || self.opts.prefix.as_ref().is_none_or(Vec::is_empty),
             })));
         }
 
@@ -324,7 +324,7 @@ impl Iterator for FileLines<'_> {
         }
 
         // Lines containing only a prefix and whitespace.
-        let prefix_end = poffset + self.opts.prefix.as_ref().map_or(0, String::len);
+        let prefix_end = poffset + self.opts.prefix.as_ref().map_or(0, Vec::len);
         if n[prefix_end..].iter().all(|&b| is_fmt_whitespace_byte(b)) {
             // Only blanks outside the literal prefix affect tab stops. A leading
             // tab is consumed as indentation before GNU fmt looks for the prefix.
