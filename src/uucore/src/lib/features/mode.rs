@@ -10,6 +10,7 @@
 use std::ffi::OsString;
 use std::ops::Range;
 
+#[cfg(any(unix, windows))]
 use libc::umask;
 
 use crate::quoting_style::escape_control_chars;
