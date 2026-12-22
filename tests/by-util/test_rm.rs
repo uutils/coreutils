@@ -2086,16 +2086,24 @@ fn test_interactive_recursive_unreadable_subdir() {
     assert!(!at.file_exists("a/file"));
 }
 
-// With -d, an empty directory may be removed without looking inside it.
+// With -d, an empty directory may be removed without looking inside it, after
+// asking once. As GNU: with -r, it is asked about like any other directory.
 #[cfg(unix)]
 #[rstest]
-#[case::top_level("dir", "dir", "")]
-#[case::subdir("a", "a/dir", "rm: descend into directory 'a'? ")]
+#[case::top_level_yes("dir", "dir", 0o000, "y\n", "", "write-protected ", true)]
+#[case::top_level_no("dir", "dir", 0o000, "n\n", "", "write-protected ", false)]
+#[case::top_level_writable("dir", "dir", 0o300, "y\n", "", "", true)]
+#[case::subdir_yes("a", "a/dir", 0o000, "y\ny\n", DESCEND_A, "write-protected ", true)]
+#[case::subdir_no("a", "a/dir", 0o000, "y\nn\n", DESCEND_A, "write-protected ", false)]
+#[case::subdir_writable("a", "a/dir", 0o300, "y\ny\n", DESCEND_A, "", true)]
 fn test_interactive_recursive_dir_unreadable_dir(
     #[case] operand: &str,
     #[case] dir: &str,
+    #[case] mode: u32,
+    #[case] replies: &str,
     #[case] first_prompt: &str,
-    #[values("y", "n")] reply: &str,
+    #[case] protected: &str,
+    #[case] removed: bool,
 ) {
     if rustix::process::geteuid().is_root() {
         println!("test skipped: root can read any directory");
@@ -2104,18 +2112,17 @@ fn test_interactive_recursive_dir_unreadable_dir(
 
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir_all(dir);
-    at.set_mode(dir, 0o000);
+    at.set_mode(dir, mode);
 
-    let replies = if first_prompt.is_empty() {
-        format!("{reply}\n")
-    } else {
-        format!("y\n{reply}\n")
-    };
-    ucmd.args(&["-r", "-d", "-i", operand])
+    let prompt = format!("rm: remove {protected}directory '{dir}'? ");
+    let result = ucmd
+        .args(&["-r", "-d", "-i", operand])
         .pipe_in(replies)
-        .succeeds()
-        .stderr_contains(format!(
-            "{first_prompt}rm: attempt removal of inaccessible directory '{dir}'? "
-        ));
-    assert_eq!(at.dir_exists(dir), reply == "n");
+        .succeeds();
+    result.stderr_contains(format!("{first_prompt}{prompt}"));
+    assert_eq!(result.stderr_str().matches(&prompt).count(), 1);
+    assert_eq!(at.dir_exists(dir), !removed);
 }
+
+#[cfg(unix)]
+const DESCEND_A: &str = "rm: descend into directory 'a'? ";
