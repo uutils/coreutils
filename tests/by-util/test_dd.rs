@@ -869,6 +869,74 @@ fn test_skip_beyond_file_seekable_stdin() {
 }
 
 #[test]
+fn test_skip_beyond_named_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "abcd");
+    ucmd.args(&["if=in", "bs=1", "skip=5", "count=0", "status=noxfer"])
+        .succeeds()
+        .no_stdout()
+        .stderr_contains("in: cannot skip to specified offset\n0+0 records in\n0+0 records out\n");
+}
+
+#[test]
+fn test_skip_beyond_named_file_status_none() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "abcd");
+    ucmd.args(&["if=in", "bs=1", "skip=5", "count=0", "status=none"])
+        .succeeds()
+        .no_stdout()
+        .no_stderr();
+}
+
+#[test]
+fn test_skip_in_empty_named_file_no_warning() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("in");
+    ucmd.args(&["if=in", "bs=1", "skip=1", "count=0", "status=noxfer"])
+        .succeeds()
+        .no_stdout()
+        .stderr_is("0+0 records in\n0+0 records out\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_skip_in_empty_seekable_stdin_no_warning() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("in");
+    let stdin = OwnedFileDescriptorOrHandle::open_file(
+        OpenOptions::new().read(true),
+        at.plus("in").as_path(),
+    )
+    .unwrap();
+    ucmd.args(&["bs=1", "skip=1", "count=0", "status=noxfer"])
+        .set_stdin(Stdio::from(stdin))
+        .succeeds()
+        .no_stdout()
+        .stderr_is("0+0 records in\n0+0 records out\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_skip_in_directory_no_warning() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("d");
+    ucmd.args(&["if=d", "bs=1M", "skip=1", "status=noxfer"])
+        .fails()
+        .stderr_does_not_contain("cannot skip to specified offset");
+
+    let stdin = OwnedFileDescriptorOrHandle::open_file(
+        OpenOptions::new().read(true),
+        at.plus("d").as_path(),
+    )
+    .unwrap();
+    new_ucmd!()
+        .args(&["bs=1M", "skip=1", "status=noxfer"])
+        .set_stdin(Stdio::from(stdin))
+        .fails()
+        .stderr_does_not_contain("cannot skip to specified offset");
+}
+
+#[test]
 fn test_seek_do_not_overwrite() {
     let (at, mut ucmd) = at_and_ucmd!();
     let mut outfile = at.make_file("outfile");
@@ -1882,6 +1950,25 @@ fn test_skip_input_fifo() {
         .stderr_only("0+0 records in\n0+0 records out\n");
 }
 
+#[test]
+#[cfg(unix)]
+fn test_skip_beyond_input_fifo() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkfifo("fifo");
+
+    let mut ucmd = ts.ucmd();
+    let child = ucmd
+        .args(&["bs=1", "count=0", "skip=5", "if=fifo", "status=noxfer"])
+        .run_no_wait();
+
+    std::fs::write(at.plus("fifo"), vec![0; 4]).unwrap();
+
+    child.wait().unwrap().success().stderr_only(
+        "dd: fifo: cannot skip to specified offset\n0+0 records in\n0+0 records out\n",
+    );
+}
+
 /// A plain write to an output FIFO, which `dd` opens without looking up
 /// its type first.
 #[test]
@@ -2043,6 +2130,36 @@ fn test_seek_past_dev() {
         Some("/dev/sda1"),
     ) {
         result.stderr_contains("dd: 'standard output': cannot seek: Invalid argument");
+        result.stderr_contains("0+0 records in");
+        result.stderr_contains("0+0 records out");
+        result.code_is(1);
+    } else {
+        print!("Test skipped; requires root user");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+#[cfg(not(feature = "selinux"))]
+fn test_seek_past_dev_named_output() {
+    // NOTE: This test intends to trigger code which can only be reached with root permissions.
+    let ts = TestScenario::new(util_name!());
+
+    if !ts.fixtures.file_exists("/dev/sda1") {
+        print!("Test skipped; no /dev/sda1 device found");
+    } else if let Ok(result) = run_ucmd_as_root_with_stdin_stdout(
+        &ts,
+        &[
+            "of=/dev/sda1",
+            "bs=1",
+            "seek=10000000000000000",
+            "count=0",
+            "status=noxfer",
+        ],
+        None,
+        None,
+    ) {
+        result.stderr_contains("dd: /dev/sda1: cannot seek: Invalid argument");
         result.stderr_contains("0+0 records in");
         result.stderr_contains("0+0 records out");
         result.code_is(1);

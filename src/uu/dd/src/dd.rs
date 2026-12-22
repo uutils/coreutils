@@ -28,8 +28,6 @@ use uucore::translate;
 use std::cmp;
 use std::env;
 use std::ffi::OsString;
-#[cfg(unix)]
-use std::fs::Metadata;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -242,71 +240,93 @@ impl Source {
         Self::StdinFile(f)
     }
 
-    fn skip(&mut self, n: u64, ibs: usize) -> io::Result<u64> {
+    fn skip(&mut self, settings: &Settings, name: &str) -> io::Result<u64> {
+        let n = settings.skip;
+        let ibs = settings.ibs;
+        // Skipping past EOF is not fatal, so status=none suppresses it.
+        let warn_offset = || {
+            if settings.status != Some(StatusLevel::None) {
+                show_error!(
+                    "{}",
+                    translate!("dd-error-cannot-skip-offset", "file" => name)
+                );
+            }
+        };
+        let warn_if_short = |m: u64| {
+            if m < n {
+                warn_offset();
+            }
+            m
+        };
+        // Length is read after the seek so a file that changes size in
+        // between is judged against the state the seek landed in.
+        // Only a regular file has a size that means anything here.
+        let warn_if_past_end = |f: &File, pos: u64| {
+            if f.metadata()
+                .is_ok_and(|m| m.is_file() && m.len() != 0 && pos > m.len())
+            {
+                warn_offset();
+            }
+        };
+        // GNU compatibility:
+        // this case prints the stats but sets the exit code to 1
+        #[cfg(unix)]
+        let cannot_skip = || {
+            show_error!(
+                "{}",
+                translate!("dd-error-cannot-skip-invalid", "file" => name)
+            );
+            set_exit_code(1);
+        };
+        #[cfg(unix)]
+        let past_device_end = |f: &mut File| -> io::Result<Option<u64>> {
+            let len = try_get_len_of_block_device(f)
+                .ok()
+                .flatten()
+                .filter(|&len| len < n);
+            if len.is_some() {
+                cannot_skip();
+                // Nothing may be read past the end of the device.
+                f.seek(SeekFrom::End(0))?;
+            }
+            Ok(len)
+        };
         match self {
             #[cfg(not(unix))]
-            Self::Stdin(stdin) => {
-                let m = uucore::io::read_and_discard(stdin, n, ibs)?;
-                if m < n {
-                    show_error!(
-                        "{}",
-                        translate!("dd-error-cannot-skip-offset", "file" => "standard input")
-                    );
-                }
-                Ok(m)
-            }
+            Self::Stdin(stdin) => Ok(warn_if_short(uucore::io::read_and_discard(stdin, n, ibs)?)),
             #[cfg(unix)]
             Self::StdinFile(f) => {
-                if let Ok(Some(len)) = try_get_len_of_block_device(f)
-                    && len < n
-                {
-                    // GNU compatibility:
-                    // this case prints the stats but sets the exit code to 1
-                    show_error!(
-                        "{}",
-                        translate!("dd-error-cannot-skip-invalid", "file" => "standard input")
-                    );
-                    set_exit_code(1);
+                if let Some(len) = past_device_end(f)? {
                     return Ok(len);
                 }
-                // Get file length before seeking to avoid race condition
-                let file_len = f.metadata().as_ref().map_or(u64::MAX, Metadata::len);
                 // Try seek first; fall back to read if not seekable
                 match n.try_into().ok().map(|n| f.seek(SeekFrom::Current(n))) {
                     Some(Ok(pos)) => {
-                        if pos > file_len {
-                            show_error!(
-                                "{}",
-                                translate!("dd-error-cannot-skip-offset", "file" => "standard input")
-                            );
-                        }
+                        warn_if_past_end(f, pos);
                         Ok(n)
                     }
                     // ESPIPE means the file descriptor is not seekable (e.g., a pipe),
                     // so fall back to reading and discarding bytes using ibs-sized buffer
                     Some(Err(e)) if e.raw_os_error() == Some(libc::ESPIPE) => {
-                        let m = uucore::io::read_and_discard(f, n, ibs)?;
-                        if m < n {
-                            show_error!(
-                                "{}",
-                                translate!("dd-error-cannot-skip-offset", "file" => "standard input")
-                            );
-                        }
-                        Ok(m)
+                        Ok(warn_if_short(uucore::io::read_and_discard(f, n, ibs)?))
                     }
                     _ => {
-                        show_error!(
-                            "{}",
-                            translate!("dd-error-cannot-skip-invalid", "file" => "standard input")
-                        );
-                        set_exit_code(1);
+                        cannot_skip();
                         Ok(0)
                     }
                 }
             }
-            Self::File(f) => f.seek(SeekFrom::Current(n.try_into().unwrap())),
+            Self::File(f) => {
+                #[cfg(unix)]
+                if let Some(len) = past_device_end(f)? {
+                    return Ok(len);
+                }
+                let pos = f.seek(SeekFrom::Current(n.try_into().unwrap()))?;
+                warn_if_past_end(f, pos);
+                Ok(pos)
+            }
             #[cfg(unix)]
-            Self::Fifo(f) => uucore::io::read_and_discard(f, n, ibs),
+            Self::Fifo(f) => Ok(warn_if_short(uucore::io::read_and_discard(f, n, ibs)?)),
         }
     }
 
@@ -394,12 +414,12 @@ impl<'a> Input<'a> {
         {
             return Err(USimpleError::new(
                 1,
-                translate!("dd-error-not-directory", "file" => "standard input"),
+                translate!("dd-error-not-directory", "file" => translate!("dd-standard-input")),
             ));
         }
 
         if settings.skip > 0 {
-            src.skip(settings.skip, settings.ibs)?;
+            src.skip(settings, &translate!("dd-standard-input"))?;
         }
         Ok(Self { src, settings })
     }
@@ -432,7 +452,7 @@ impl<'a> Input<'a> {
         #[cfg(not(unix))]
         let mut src = Source::File(src);
         if settings.skip > 0 {
-            src.skip(settings.skip, settings.ibs)?;
+            src.skip(settings, &filename.maybe_quote().to_string())?;
         }
         Ok(Self { src, settings })
     }
@@ -646,7 +666,7 @@ impl Dest {
     }
 
     #[cfg_attr(not(unix), allow(unused_variables))]
-    fn seek(&mut self, n: u64, obs: usize) -> io::Result<u64> {
+    fn seek(&mut self, n: u64, obs: usize, name: &str) -> io::Result<u64> {
         match self {
             Self::Stdout(stdout) => io::copy(&mut io::repeat(0).take(n), stdout),
             Self::File(f, _) => {
@@ -658,7 +678,7 @@ impl Dest {
                     // this case prints the stats but sets the exit code to 1
                     show_error!(
                         "{}",
-                        translate!("dd-error-cannot-seek-invalid", "output" => "standard output")
+                        translate!("dd-error-cannot-seek-invalid", "output" => name)
                     );
                     set_exit_code(1);
                     // Nothing may be written past the end of the device.
@@ -838,8 +858,12 @@ impl<'a> Output<'a> {
     fn new_stdout(settings: &'a Settings) -> UResult<Self> {
         let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
         let mut dst = Dest::Stdout(fx.into_file());
-        dst.seek(settings.seek, settings.obs)
-            .map_err_context(|| translate!("dd-error-write-error"))?;
+        dst.seek(
+            settings.seek,
+            settings.obs,
+            &translate!("dd-standard-output"),
+        )
+        .map_err_context(|| translate!("dd-error-write-error"))?;
         Ok(Self { dst, settings })
     }
 
@@ -880,10 +904,10 @@ impl<'a> Output<'a> {
             set_exit_code(1);
         }
 
-        Self::prepare_file(dst, settings)
+        Self::prepare_file(dst, settings, &filename.maybe_quote().to_string())
     }
 
-    fn prepare_file(dst: File, settings: &'a Settings) -> UResult<Self> {
+    fn prepare_file(dst: File, settings: &'a Settings, name: &str) -> UResult<Self> {
         let density = if settings.oconv.sparse {
             Density::Sparse
         } else {
@@ -891,7 +915,7 @@ impl<'a> Output<'a> {
         };
         let mut dst = Dest::File(dst, density);
         if settings.seek > 0 {
-            dst.seek(settings.seek, settings.obs)
+            dst.seek(settings.seek, settings.obs, name)
                 .map_err_context(|| translate!("dd-error-failed-to-seek"))?;
         }
         Ok(Self { dst, settings })
@@ -917,7 +941,7 @@ impl<'a> Output<'a> {
             .map_err(io::Error::from)?;
         }
 
-        Self::prepare_file(fx.into_file(), settings)
+        Self::prepare_file(fx.into_file(), settings, &translate!("dd-standard-output"))
     }
 
     /// Instantiate this struct with the given named pipe as a destination.
@@ -935,7 +959,11 @@ impl<'a> Output<'a> {
             if let Some(libc_flags) = make_linux_oflags(&settings.oflags) {
                 opts.custom_flags(libc_flags & !(libc::O_APPEND | libc::O_DSYNC | libc::O_SYNC));
             }
-            Dest::Fifo(opts.open(filename)?).seek(settings.seek, settings.obs)?;
+            Dest::Fifo(opts.open(filename)?).seek(
+                settings.seek,
+                settings.obs,
+                &filename.maybe_quote().to_string(),
+            )?;
         }
         // If `count=0`, then we don't bother opening the file for
         // writing because that would cause this process to block
