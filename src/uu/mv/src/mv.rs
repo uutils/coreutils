@@ -1155,11 +1155,30 @@ fn rename_fifo_fallback(from: &Path, to: &Path) -> io::Result<()> {
     if to.try_exists()? {
         fs::remove_file(to)?;
     }
-    // rustix::fs::mkfifoat is linux only
-    nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))?;
-    #[cfg(not(target_os = "redox"))]
-    preserve_times_by_path(&from.symlink_metadata()?, to);
+    copy_fifo(from, to)?;
     fs::remove_file(from)
+}
+
+/// Create a FIFO at `to` with the ownership, mode and times of the one at `from`.
+#[cfg(unix)]
+fn copy_fifo(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::os::unix::fs::MetadataExt;
+
+    let from_meta = from.symlink_metadata()?;
+    // Private until it has its owner, as for regular files.
+    // rustix::fs::mkfifoat is linux only
+    nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o600))?;
+    // Opening for reading with O_NONBLOCK does not wait for a writer.
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fifo = open(to, flags, Mode::empty()).map(fs::File::from);
+    let ownership_preserved = preserve_ownership(from, to).unwrap_or(false);
+    if let Ok(fifo) = fifo {
+        let mode = preserved_mode(from_meta.mode(), ownership_preserved);
+        let _ = fifo.set_permissions(fs::Permissions::from_mode(mode));
+        preserve_times(&from_meta, &fifo);
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -1563,7 +1582,7 @@ fn preserve_times(source: &fs::Metadata, dest: &fs::File) {
     }
 }
 
-/// Like [`preserve_times`], for a symlink or a FIFO, which cannot be opened.
+/// Like [`preserve_times`], for a symlink, which cannot be opened.
 #[cfg(all(unix, not(target_os = "redox")))]
 fn preserve_times_by_path(source: &fs::Metadata, dest: &Path) {
     use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
@@ -1629,12 +1648,7 @@ fn copy_file_with_hardlinks_helper(
         // rename_symlink_fallback already preserves ownership and removes the source.
         rename_symlink_fallback(from, to)?;
     } else if is_fifo(from.symlink_metadata()?.file_type()) {
-        // rustix::fs::mkfifoat is linux only
-        nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))?;
-        // Preserve ownership (uid/gid) from the source
-        let _ = preserve_ownership(from, to);
-        #[cfg(not(target_os = "redox"))]
-        preserve_times_by_path(&from.symlink_metadata()?, to);
+        copy_fifo(from, to)?;
     } else {
         copy_regular_file(from, to)?;
     }
