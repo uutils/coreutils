@@ -2683,3 +2683,51 @@ fn test_env0_from_hyphen_value_not_split() {
         .succeeds()
         .stdout_is("A=1\n");
 }
+
+#[test]
+fn test_repeated_options() {
+    // GNU accepts flags given more than once.
+    new_ucmd!()
+        .args(&["-i", "-i", "-0", "-0", "A=1"])
+        .succeeds()
+        .stdout_is("A=1\0");
+
+    // For options taking a value, the last occurrence wins, and an
+    // earlier value is not used at all.
+    let dir = tempdir().unwrap();
+    let ts = TestScenario::new(util_name!());
+    ts.ucmd()
+        .args(&[
+            "--chdir=/nonexistent",
+            &format!("--chdir={}", dir.path().display()),
+        ])
+        .arg(&ts.bin_path)
+        .args(&["env", "-i", "A=1"])
+        .succeeds()
+        .stdout_is("A=1\n");
+
+    // Append-style options still accumulate.
+    new_ucmd!()
+        .env("FOO", "1")
+        .env("BAR", "2")
+        .args(&["-u", "FOO", "-u", "BAR", "-i", "A=1"])
+        .succeeds()
+        .stdout_is("A=1\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_repeated_options_unix() {
+    new_ucmd!()
+        .env("PATH", path())
+        .args(&["--list-signal-handling", "--list-signal-handling", "true"])
+        .succeeds();
+
+    // --argv0 also keeps only the last value.
+    new_ucmd!()
+        .args(&[
+            "--argv0", "first", "--argv0", "renamed", "sh", "-c", "echo $0",
+        ])
+        .succeeds()
+        .stdout_is("renamed\n");
+}
