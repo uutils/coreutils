@@ -198,7 +198,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn test_parse_ref_with_invalid_utf8() {
-        use std::os::unix::prelude::OsStrExt;
+        use std::os::unix::ffi::OsStrExt;
 
         let parser = ShortcutValueParser::new(["abcd"]);
         let cmd = Command::new("cmd");

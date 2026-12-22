@@ -14,6 +14,8 @@
 
 use std::collections::HashSet;
 
+#[cfg(target_os = "linux")]
+use rstest::rstest;
 #[cfg(not(any(target_os = "freebsd", windows)))]
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
@@ -107,28 +109,15 @@ fn test_inodes_not_supported_windows() {
 
 #[test]
 fn test_df_output() {
-    let expected = if cfg!(target_vendor = "apple") {
-        vec![
-            "Filesystem",
-            "Size",
-            "Used",
-            "Avail",
-            "Capacity",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    } else {
-        vec![
-            "Filesystem",
-            "Size",
-            "Used",
-            "Avail",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    };
+    let expected = vec![
+        "Filesystem",
+        "Size",
+        "Used",
+        "Avail",
+        "Use%",
+        "Mounted",
+        "on",
+    ];
     let output = new_ucmd!()
         .arg("-H")
         .arg("--total")
@@ -199,28 +188,15 @@ fn test_df_rounding() {
 
 #[test]
 fn test_df_output_overridden() {
-    let expected = if cfg!(target_vendor = "apple") {
-        vec![
-            "Filesystem",
-            "Size",
-            "Used",
-            "Avail",
-            "Capacity",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    } else {
-        vec![
-            "Filesystem",
-            "Size",
-            "Used",
-            "Avail",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    };
+    let expected = vec![
+        "Filesystem",
+        "Size",
+        "Used",
+        "Avail",
+        "Use%",
+        "Mounted",
+        "on",
+    ];
     let output = new_ucmd!()
         .arg("-hH")
         .arg("--total")
@@ -233,28 +209,15 @@ fn test_df_output_overridden() {
 
 #[test]
 fn test_default_headers() {
-    let expected = if cfg!(target_vendor = "apple") {
-        vec![
-            "Filesystem",
-            "1K-blocks",
-            "Used",
-            "Available",
-            "Capacity",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    } else {
-        vec![
-            "Filesystem",
-            "1K-blocks",
-            "Used",
-            "Available",
-            "Use%",
-            "Mounted",
-            "on",
-        ]
-    };
+    let expected = vec![
+        "Filesystem",
+        "1K-blocks",
+        "Used",
+        "Available",
+        "Use%",
+        "Mounted",
+        "on",
+    ];
     let output = new_ucmd!().succeeds().stdout_str_lossy();
     let actual = output.lines().take(1).collect::<Vec<&str>>()[0];
     let actual = actual.split_whitespace().collect::<Vec<_>>();
@@ -335,6 +298,16 @@ fn test_output_option() {
     new_ucmd!().arg("--output=invalid_option").fails();
 }
 
+// `--output-format` also starts with these, so they must stay unambiguous.
+#[rstest::rstest]
+#[case::o("--o=source")]
+#[case::out("--out=source")]
+#[case::outpu("--outpu=source")]
+fn test_output_option_prefix(#[case] arg: &str) {
+    let output = new_ucmd!().arg(arg).succeeds().stdout_str_lossy();
+    assert_eq!(output.lines().next().map(str::trim_end), Some("Filesystem"));
+}
+
 #[test]
 #[cfg(not(target_os = "freebsd"))] // FIXME: fix this test for FreeBSD
 fn test_output_option_without_equals_sign() {
@@ -397,6 +370,20 @@ fn test_type_option_with_file() {
             .fails()
             .stderr_contains("no file systems processed");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::proc(&["/proc"], "Type\nproc\n")]
+#[case::local(&["-l", "/proc"], "Type\nproc\n")]
+#[case::type_selected(&["-t", "proc", "/proc"], "Type\nproc\n")]
+#[case::total(&["--total", "/proc"], "Type\nproc\n-\n")]
+fn test_file_on_pseudo_filesystem(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .arg("--output=fstype")
+        .args(args)
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
@@ -685,6 +672,24 @@ fn test_default_block_size_in_posix_portability_mode() {
         .succeeds()
         .stdout_str_lossy();
     assert_eq!(get_header(&output), "512-blocks");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_posix_portability_has_one_percentage_column() {
+    // -P is the six-column POSIX layout with a single percentage column on
+    // every platform. Only the shape of the output is checked, not the numbers.
+    let output = new_ucmd!().args(&["-P", "/"]).succeeds().stdout_str_lossy();
+    let mut lines = output.lines();
+
+    let header: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(header.len(), 7, "header: {header:?}");
+    assert_eq!(header[4], "Capacity", "header: {header:?}");
+
+    let row: Vec<&str> = lines.next().unwrap().split_whitespace().collect();
+    assert_eq!(row.len(), 6, "row: {row:?}");
+    assert!(row[4].ends_with('%'), "row: {row:?}");
+    assert_eq!(row[5], "/", "row: {row:?}");
 }
 
 #[test]
@@ -1125,6 +1130,7 @@ fn test_file_column_width_if_filename_contains_unicode_chars() {
 #[test]
 fn test_column_width_if_header_contains_unicode_chars() {
     // the French "Used" header "Utilisé" is 7 columns wide but 8 bytes long
+    uutests::skip_if_locale_unavailable!("fr_FR.UTF-8");
     let output = new_ucmd!()
         .env("LANG", "fr_FR.UTF-8")
         .args(&["-h", "--output=used,target", "."])
@@ -1239,16 +1245,13 @@ fn test_df_hides_binfmt_misc_by_default() {
 
 /// Run df inside a mount namespace where /proc is masked with tmpfs.
 /// Returns (success, stdout, stderr).
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 fn run_df_with_masked_proc(args: &str) -> Option<(bool, String, String)> {
     use std::process::Command;
 
-    // Check if user namespaces are available
-    Command::new("unshare")
-        .args(["-rm", "true"])
-        .status()
-        .ok()
-        .filter(std::process::ExitStatus::success)?;
+    if !uutests::util::unshare_mountable() {
+        return None;
+    }
 
     let df_path = TestScenario::new("df").bin_path.clone();
     let output = Command::new("unshare")
@@ -1269,7 +1272,7 @@ fn run_df_with_masked_proc(args: &str) -> Option<(bool, String, String)> {
 
 /// Test df fallback when /proc is masked - should work with path, fail without or with filters.
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 fn test_df_masked_proc_fallback() {
     if let Some((ok, stdout, stderr)) = run_df_with_masked_proc(".") {
         assert!(ok, "df . should succeed: {stderr}");
@@ -1347,4 +1350,94 @@ df: invalid suffix in --block-size argument '1fb'
 fn test_v_flag_ignored() {
     // -v flag is ignored and should succeed
     new_ucmd!().arg("-v").succeeds();
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json() {
+    let result = new_ucmd!()
+        .args(&["--output-format=json", "--total", "."])
+        .succeeds();
+    let rows: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    // Sizes are exact byte counts, whatever the block size of the text.
+    let table = new_ucmd!().args(&["-B1", "."]).succeeds().stdout_move_str();
+    let cells: Vec<&str> = table.lines().nth(1).unwrap().split_whitespace().collect();
+    let keys: Vec<&String> = rows[0].as_object().unwrap().keys().collect();
+    let mut expected = vec!["filesystem", "size", "used", "available"];
+    // Apple's df shows a Capacity column by default.
+    if cfg!(target_vendor = "apple") {
+        expected.push("capacity_percent");
+    }
+    expected.extend(["use_percent", "mounted_on"]);
+    assert_eq!(keys, expected);
+    // `used` and `available` may change between the two runs.
+    assert_eq!(rows[0]["filesystem"], cells[0]);
+    assert_eq!(rows[0]["size"], cells[1].parse::<u64>().unwrap());
+    assert_eq!(rows[0]["mounted_on"], *cells.last().unwrap());
+    assert_eq!(rows[1]["filesystem"], "total");
+}
+
+#[cfg(feature = "json")]
+#[rstest::rstest]
+#[case::output(&["--output=file,fstype"], &["file", "type"])]
+fn test_json_follows_columns(#[case] args: &[&str], #[case] keys: &[&str]) {
+    let result = new_ucmd!()
+        .args(&["--output-format=json", "."])
+        .args(args)
+        .succeeds();
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    let found: Vec<&String> = value[0].as_object().unwrap().keys().collect();
+    assert_eq!(found, keys);
+}
+
+#[cfg(feature = "json")]
+#[test]
+// Windows has no inodes: `-i` only prints a notice.
+#[cfg(not(windows))]
+fn test_json_inodes() {
+    let result = new_ucmd!()
+        .args(&["--output-format=json", ".", "-i"])
+        .succeeds();
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    let found: Vec<&String> = value[0].as_object().unwrap().keys().collect();
+    assert_eq!(
+        found,
+        [
+            "filesystem",
+            "inodes",
+            "iused",
+            "ifree",
+            "iused_percent",
+            "mounted_on"
+        ]
+    );
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json_total_under_target() {
+    let result = new_ucmd!()
+        .args(&["--output-format=json", "--output=target", "--total", "."])
+        .succeeds();
+    let rows: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(rows[1], serde_json::json!({"mounted_on": "total"}));
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json_no_total_when_all_paths_rejected() {
+    new_ucmd!()
+        .args(&["--output-format=json", "--total", "missing-path"])
+        .fails()
+        .stdout_is("[]\n");
+}
+
+#[rstest::rstest]
+#[case::o("--o=target")]
+#[case::outpu("--outpu=target")]
+fn test_output_prefix_is_not_ambiguous_with_output_format(#[case] arg: &str) {
+    new_ucmd!()
+        .args(&[arg, "."])
+        .succeeds()
+        .stdout_str_check(|out| out.starts_with("Mounted on\n"));
 }

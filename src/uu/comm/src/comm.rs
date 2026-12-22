@@ -9,13 +9,13 @@ use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Stdin, Write, stderr, stdin};
-use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
 use uucore::i18n::collator::{
     AlternateHandling, CollatorOptions, locale_cmp, should_use_locale_collation, try_init_collator,
 };
 use uucore::line_ending::LineEnding;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -186,7 +186,7 @@ fn comm(
     b: &mut LineReader,
     filename1: &OsString,
     filename2: &OsString,
-    delim: &str,
+    delim: &[u8],
     opts: &ArgMatches,
 ) -> UResult<()> {
     // Hoist clap lookups out of the per-line loop.
@@ -204,11 +204,11 @@ fn comm(
     let ra = &mut Vec::new();
     let mut na = a
         .read_line(ra)
-        .map_err_context(|| filename1.maybe_quote().to_string())?;
+        .map_err_context(|| locale_aware_shell_escape(filename1))?;
     let rb = &mut Vec::new();
     let mut nb = b
         .read_line(rb)
-        .map_err_context(|| filename2.maybe_quote().to_string())?;
+        .map_err_context(|| locale_aware_shell_escape(filename2))?;
 
     let mut total_col_1: u64 = 0;
     let mut total_col_2: u64 = 0;
@@ -253,7 +253,7 @@ fn comm(
                 ra.clear();
                 na = a
                     .read_line(ra)
-                    .map_err_context(|| filename1.maybe_quote().to_string())?;
+                    .map_err_context(|| locale_aware_shell_escape(filename1))?;
                 total_col_1 += 1;
             }
             Ordering::Greater => {
@@ -261,12 +261,12 @@ fn comm(
                     break;
                 }
                 if print_col_2 {
-                    write_line_with_delimiter(&mut writer, delim_col_2.as_bytes(), rb)?;
+                    write_line_with_delimiter(&mut writer, &delim_col_2, rb)?;
                 }
                 rb.clear();
                 nb = b
                     .read_line(rb)
-                    .map_err_context(|| filename2.maybe_quote().to_string())?;
+                    .map_err_context(|| locale_aware_shell_escape(filename2))?;
                 total_col_2 += 1;
             }
             Ordering::Equal => {
@@ -277,16 +277,16 @@ fn comm(
                     break;
                 }
                 if print_col_3 {
-                    write_line_with_delimiter(&mut writer, delim_col_3.as_bytes(), ra)?;
+                    write_line_with_delimiter(&mut writer, &delim_col_3, ra)?;
                 }
                 ra.clear();
                 rb.clear();
                 na = a
                     .read_line(ra)
-                    .map_err_context(|| filename1.maybe_quote().to_string())?;
+                    .map_err_context(|| locale_aware_shell_escape(filename1))?;
                 nb = b
                     .read_line(rb)
-                    .map_err_context(|| filename2.maybe_quote().to_string())?;
+                    .map_err_context(|| locale_aware_shell_escape(filename2))?;
                 total_col_3 += 1;
 
                 // Both files moved on. With --check-order, look at file 1
@@ -314,12 +314,13 @@ fn comm(
 
     if opts.get_flag(options::TOTAL) && !stopped_early {
         let line_ending = LineEnding::from_zero_flag(opts.get_flag(options::ZERO_TERMINATED));
-        write!(
-            writer,
-            "{total_col_1}{delim}{total_col_2}{delim}{total_col_3}{delim}{}{line_ending}",
-            translate!("comm-total")
-        )
-        .map_err_context(|| translate!("comm-error-write"))?;
+        let totals = [total_col_1, total_col_2, total_col_3]
+            .map(|total| [total.to_string().as_bytes(), delim].concat())
+            .concat();
+        writer
+            .write_all(&totals)
+            .and_then(|()| write!(writer, "{}{line_ending}", translate!("comm-total")))
+            .map_err_context(|| translate!("comm-error-write"))?;
     }
 
     writer
@@ -364,13 +365,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let filename1 = matches.get_one::<OsString>(options::FILE_1).unwrap();
     let filename2 = matches.get_one::<OsString>(options::FILE_2).unwrap();
     let mut f1 = open_file(filename1, line_ending)
-        .map_err_context(|| filename1.maybe_quote().to_string())?;
+        .map_err_context(|| locale_aware_shell_escape(filename1))?;
     let mut f2 = open_file(filename2, line_ending)
-        .map_err_context(|| filename2.maybe_quote().to_string())?;
+        .map_err_context(|| locale_aware_shell_escape(filename2))?;
 
     // Due to default_value(), there must be at least one value here, thus unwrap() must not panic.
     let all_delimiters = matches
-        .get_many::<String>(options::DELIMITER)
+        .get_many::<OsString>(options::DELIMITER)
         .unwrap()
         .cloned()
         .collect::<Vec<_>>();
@@ -385,8 +386,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             ));
         }
     }
-    let delim = match &*all_delimiters[0] {
-        "" => "\0",
+    let delim = match all_delimiters[0].as_encoded_bytes() {
+        b"" => b"\0",
         delim => delim,
     };
 
@@ -425,6 +426,7 @@ pub fn uu_app() -> Command {
                 .help(translate!("comm-help-delimiter"))
                 .value_name("STR")
                 .default_value(options::DELIMITER_DEFAULT)
+                .value_parser(clap::value_parser!(OsString))
                 .allow_hyphen_values(true)
                 .action(ArgAction::Append)
                 .hide_default_value(true),

@@ -25,6 +25,8 @@ mv-error-directory-to-non-directory = impossible d'écraser le répertoire {$pat
 mv-error-non-directory-to-directory = impossible d'écraser le non-répertoire {$target} avec le répertoire {$source}
 mv-error-not-directory = cible {$path} : N'est pas un répertoire
 mv-error-target-not-directory = répertoire cible {$path} : N'est pas un répertoire
+mv-error-target = cible {$path}
+mv-error-target-directory = répertoire cible {$path}
 mv-error-failed-access-not-directory = impossible d'accéder à {$path} : N'est pas un répertoire
 mv-error-backup-with-no-clobber = impossible de combiner --backup avec -n/--no-clobber ou --update=none-fail
 mv-error-backup-with-exchange = impossible de combiner --backup avec --exchange, -n ou --update=none-fail
@@ -57,6 +59,7 @@ mv-help-progress = Afficher une barre de progression.
   Note : cette fonctionnalité n'est pas prise en charge par GNU coreutils.
 mv-help-debug = expliquer comment un fichier est copié. Implique -v
 mv-help-exchange = échanger la source et la destination (les permuter de façon atomique)
+mv-help-no-copy = ne pas copier si le renommage échoue
 
 # Messages verbeux
 mv-verbose-renamed = renommé {$from} -> {$to}

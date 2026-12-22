@@ -6,7 +6,11 @@
 // spell-checker:ignore getpriority setpriority
 
 #[cfg(unix)]
-use uutests::new_ucmd;
+use rstest::rstest;
+#[cfg(unix)]
+use uutests::util::TestScenario;
+#[cfg(unix)]
+use uutests::{at_and_ucmd, new_ucmd, util_name};
 
 #[test]
 #[cfg(unix)]
@@ -27,15 +31,21 @@ fn test_get_current_niceness() {
 #[cfg(unix)]
 #[cfg(not(target_os = "android"))]
 fn test_nice_adj_negative() {
-    // This assumes the test suite is run as a normal (non-root) user, and as
-    // such attempting to set a negative niceness value will be rejected by
-    // the OS.  If it gets denied, then we know a negative value was parsed
-    // correctly.
-
-    new_ucmd!()
-        .args(&["--adj", "-20", "true"])
-        .succeeds()
-        .stderr_is("nice: warning: setpriority: Permission denied\n");
+    // A normal user is refused a negative niceness, which shows the value was
+    // parsed; root or CAP_SYS_NICE really lowers it. The inner nice prints it.
+    let ts = TestScenario::new(util_name!());
+    let result = ts
+        .ucmd()
+        .args(&["--adj", "-20"])
+        .arg(&ts.bin_path)
+        .arg("nice")
+        .succeeds();
+    if result.stderr_str().is_empty() {
+        let niceness: i32 = result.stdout_str().trim().parse().unwrap();
+        assert!(niceness < 0, "niceness {niceness} was not lowered");
+    } else {
+        result.stderr_is("nice: warning: setpriority: Permission denied\n");
+    }
 }
 
 #[test]
@@ -110,6 +120,23 @@ fn test_non_utf8_command_not_found() {
         .fails_with_code(127)
         .no_stdout()
         .stderr_contains("no-such-command-\\xFF");
+}
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::not_found("no-such-command", 127, "No such file or directory")]
+#[case::directory("./dir", 126, "Permission denied")]
+#[cfg(unix)]
+fn test_exec_error_has_no_os_error_suffix(
+    #[case] command: &str,
+    #[case] code: i32,
+    #[case] error: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.arg(command)
+        .fails_with_code(code)
+        .stderr_only(format!("nice: '{command}': {error}\n"));
 }
 
 #[test]
@@ -192,18 +219,20 @@ fn test_exec_failure_remaps_exit_code_under_wasi() {
 }
 
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
-#[test]
+#[rstest]
+#[case::sign_middle("-2+4")]
+#[case::word("abc")]
+#[case::decimal("1.5")]
+#[case::double_dash("--")]
 #[cfg(unix)]
-fn test_sign_middle() {
+fn test_adjustment_not_an_integer(#[case] value: &str) {
     new_ucmd!()
-        .args(&["-n", "-2+4", "true"])
+        .args(&["-n", value, "true"])
         .fails_with_code(125)
         .no_stdout()
-        .stderr_contains("invalid");
+        // deliberately use different error message with GNU
+        .stderr_is(format!("nice: \"{value}\" is not an integer\n"));
 }
-//uu: "-2+4" is not a valid number: invalid digit found in string
-//gnu: invalid adjustment `-2+4'
-//Both message is fine
 
 #[test]
 #[cfg(unix)]

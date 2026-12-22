@@ -129,7 +129,7 @@ fn du_basics_subdir(s: &str) {
 ))]
 fn du_basics_subdir(s: &str) {
     // MS-WSL linux has altered expected output
-    if uucore::os::is_wsl_1() {
+    if uutests::util::is_wsl_1() {
         assert_eq!(s, "0\tsubdir/deeper\n");
     } else {
         assert_eq!(s, "8\tsubdir/deeper\n");
@@ -299,36 +299,124 @@ fn test_du_env_block_size_hierarchy() {
     assert_eq!(expected, result2);
 }
 
+#[rstest]
+#[case(&["-k"], "5\tdata\n")]
+#[case(&["-m"], "1\tdata\n")]
+#[case(&["-b"], "4097\tdata\n")]
+#[case(&["-h"], "4.1K\tdata\n")]
+#[case(&["--block-size=1KiB"], "5\tdata\n")]
+#[case(&["--block-size=2KiB"], "3\tdata\n")]
+#[case(&["-BKiB", "-k"], "5\tdata\n")]
+#[case(&["-k", "-BKiB"], "5KiB\tdata\n")]
+#[case(&["-c", "-BKiB"], "5KiB\tdata\n5KiB\ttotal\n")]
+fn test_du_block_size_display_overrides(#[case] args: &[&str], #[case] expected: &str) {
+    let ts = TestScenario::new(util_name!());
+    std::fs::File::create(ts.fixtures.plus("data"))
+        .unwrap()
+        .set_len(4097)
+        .unwrap();
+    ts.ucmd()
+        .env("DU_BLOCK_SIZE", "KiB")
+        .args(&["-A", "data"])
+        .args(args)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
-fn test_du_suffix_only_block_size() {
+fn test_du_invalid_block_size_env_fallback() {
+    let ts = TestScenario::new(util_name!());
+    std::fs::File::create(ts.fixtures.plus("data"))
+        .unwrap()
+        .set_len(4097)
+        .unwrap();
+    ts.ucmd()
+        .env("DU_BLOCK_SIZE", "invalid")
+        .env("BLOCK_SIZE", "KiB")
+        .args(&["-A", "data"])
+        .succeeds()
+        .stdout_only("5\tdata\n");
+}
+
+#[rstest]
+#[case(Some("-BK"), None, "1K")]
+#[case(Some("-Bk"), None, "1K")]
+#[case(Some("-BKiB"), None, "1KiB")]
+#[case(Some("-BkiB"), None, "1KiB")]
+#[case(Some("-BM"), None, "1M")]
+#[case(Some("-Bm"), None, "1M")]
+#[case(Some("-B1M"), None, "1")]
+#[case(Some("-B'M"), None, "1M")]
+#[case(Some("-B'1M"), None, "1")]
+#[case(Some("-BMiB"), None, "1MiB")]
+#[case(Some("-BmiB"), None, "1MiB")]
+#[case(Some("-BkB"), None, "1kB")]
+#[case(Some("-BKB"), None, "1kB")]
+#[case(Some("-BMB"), None, "1MB")]
+#[case(Some("-BmB"), None, "1MB")]
+// 'D' selects powers of 1000 like 'B', but displays only the unit letter ('K'), not "kB".
+#[case(Some("-BkD"), None, "1K")]
+#[case(Some("--block-size=KiB"), None, "1KiB")]
+#[case(Some("--block-size=1KiB"), None, "1")]
+#[case(None, Some(("DU_BLOCK_SIZE", "M")), "1M")]
+#[case(None, Some(("BLOCK_SIZE", "KB")), "1kB")]
+#[case(None, Some(("BLOCKSIZE", "MiB")), "1MiB")]
+#[case(None, Some(("DU_BLOCK_SIZE", "'KiB")), "1KiB")]
+#[case(None, Some(("DU_BLOCK_SIZE", "'1KiB")), "1")]
+#[case(None, Some(("DU_BLOCK_SIZE", "1M")), "1")]
+#[case(None, Some(("BLOCK_SIZE", "1KB")), "1")]
+#[case(None, Some(("BLOCKSIZE", "1MiB")), "1")]
+fn test_du_suffix_only_block_size(
+    #[case] arg: Option<&str>,
+    #[case] env: Option<(&str, &str)>,
+    #[case] expected: &str,
+) {
     let ts = TestScenario::new(util_name!());
     let file = "file";
     ts.fixtures.write(file, "x");
 
-    for (arg, env, expected) in [
-        (Some("-BM"), None, "1M"),
-        (Some("-B1M"), None, "1"),
-        (Some("-B'M"), None, "1M"),
-        (Some("-B'1M"), None, "1"),
-        (None, Some(("DU_BLOCK_SIZE", "M")), "1M"),
-        (None, Some(("BLOCK_SIZE", "KB")), "1kB"),
-        (None, Some(("BLOCKSIZE", "MiB")), "1MiB"),
-        (None, Some(("DU_BLOCK_SIZE", "'KiB")), "1KiB"),
-        (None, Some(("DU_BLOCK_SIZE", "'1KiB")), "1"),
-        (None, Some(("DU_BLOCK_SIZE", "1M")), "1"),
-    ] {
-        let mut cmd = ts.ucmd();
-        if let Some(arg) = arg {
-            cmd.arg(arg);
-        }
-        if let Some((var, value)) = env {
-            cmd.env(var, value);
-        }
-        cmd.arg("--apparent-size")
-            .arg(file)
-            .succeeds()
-            .stdout_only(format!("{expected}\t{file}\n"));
+    let mut cmd = ts.ucmd();
+    if let Some(arg) = arg {
+        cmd.arg(arg);
     }
+    if let Some((var, value)) = env {
+        cmd.env(var, value);
+    }
+    cmd.arg("--apparent-size")
+        .arg(file)
+        .succeeds()
+        .stdout_only(format!("{expected}\t{file}\n"));
+}
+
+#[rstest]
+#[case(0, "-BKiB", "0KiB")]
+#[case(1023, "-BKiB", "1KiB")]
+#[case(1024, "-BKiB", "1KiB")]
+#[case(1025, "-BKiB", "2KiB")]
+#[case(1024 * 12_345 + 17, "-BKiB", "12346KiB")]
+#[case(1025, "-B1KiB", "2")]
+#[case(999, "-BkB", "1kB")]
+#[case(1000, "-BkB", "1kB")]
+#[case(1001, "-BkB", "2kB")]
+// 'D' uses powers of 1000 (1001 -> 2), while displaying 'K' instead of "kB".
+#[case(1001, "-BkD", "2K")]
+#[case(1_000_000, "-BMB", "1MB")]
+#[case(1_000_001, "-BMB", "2MB")]
+#[case(1_048_576, "-BM", "1M")]
+#[case(1_048_577, "-BM", "2M")]
+fn test_du_suffix_only_block_size_rounding(
+    #[case] len: u64,
+    #[case] arg: &str,
+    #[case] expected: &str,
+) {
+    let ts = TestScenario::new(util_name!());
+    let file = "data";
+    let fpath = ts.fixtures.plus(file);
+    std::fs::File::create(&fpath).unwrap().set_len(len).unwrap();
+    ts.ucmd()
+        .args(&["-A", arg, file])
+        .succeeds()
+        .stdout_only(format!("{expected}\t{file}\n"));
 }
 
 #[test]
@@ -624,7 +712,7 @@ fn test_du_soft_link() {
     #[cfg(all(not(target_vendor = "apple"), not(target_os = "freebsd"), not(windows)))]
     {
         // MS-WSL linux has altered expected output
-        if uucore::os::is_wsl_1() {
+        if uutests::util::is_wsl_1() {
             assert_eq!(s, "8\tsubdir/links\n");
         } else {
             assert_eq!(s, "16\tsubdir/links\n");
@@ -675,7 +763,7 @@ fn du_hard_link(s: &str) {
 ))]
 fn du_hard_link(s: &str) {
     // MS-WSL linux has altered expected output
-    if uucore::os::is_wsl_1() {
+    if uutests::util::is_wsl_1() {
         assert_eq!(s, "8\tsubdir/links\n");
     } else {
         assert_eq!(s, "16\tsubdir/links\n");
@@ -720,7 +808,7 @@ fn du_d_flag(s: &str) {
 ))]
 fn du_d_flag(s: &str) {
     // MS-WSL linux has altered expected output
-    if uucore::os::is_wsl_1() {
+    if uutests::util::is_wsl_1() {
         assert_eq!(s, "8\t./subdir\n8\t.\n");
     } else {
         assert_eq!(s, "28\t./subdir\n36\t.\n");
@@ -812,7 +900,7 @@ fn du_dereference(s: &str) {
 ))]
 fn du_dereference(s: &str) {
     // MS-WSL linux has altered expected output
-    if uucore::os::is_wsl_1() {
+    if uutests::util::is_wsl_1() {
         assert_eq!(s, "0\tsubdir/links/deeper_dir\n8\tsubdir/links\n");
     } else {
         assert_eq!(s, "8\tsubdir/links/deeper_dir\n24\tsubdir/links\n");
@@ -1788,6 +1876,69 @@ fn test_du_one_file_system_counts_skipped_directory_as_operand() {
         .args(&["-Lxsc", "--inodes", "local", "local/mounted"])
         .succeeds()
         .stdout_only("1\tlocal\n2\tlocal/mounted\n3\ttotal\n");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_du_one_file_system_skips_bind_mounted_file() {
+    use std::process::Command;
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("tree");
+    at.mkdir("ramfs");
+    at.write("tree/here", "kept");
+    at.touch("tree/target");
+
+    // Mount a tmpfs, then bind one of its files over tree/target.
+    let script = "{ mount -t tmpfs none ramfs && echo away > ramfs/file \
+                    && mount --bind ramfs/file tree/target; } || exit 99
+                  exec \"$1\" du -x --inodes tree";
+    let output = Command::new("unshare")
+        .args(["-rm", "sh", "-c", script, "sh"])
+        .arg(&ts.bin_path)
+        .current_dir(at.as_string())
+        .output()
+        .unwrap();
+    if output.status.code() == Some(99) {
+        println!("TEST SKIPPED: could not bind mount a file");
+        return;
+    }
+    // The directory and "here" are counted, the mounted file is not.
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\ttree\n");
+    assert!(output.status.success());
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_du_one_file_system_skips_file_on_other_device() {
+    use std::os::unix::fs::MetadataExt;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("tree");
+    at.write("tree/here", "kept");
+    let other = unwrap_or_return!(tempfile::tempdir_in("/dev/shm"));
+    let tree_dev = at.plus("tree").metadata().unwrap().dev();
+    // Some overlay filesystems give files another device than their directory.
+    if tree_dev == other.path().metadata().unwrap().dev()
+        || tree_dev != at.plus("tree/here").metadata().unwrap().dev()
+    {
+        return; // The test needs two filesystems.
+    }
+    let away = other.path().join("away");
+    std::fs::write(&away, "skipped").unwrap();
+    at.symlink_file(&away, "tree/elsewhere");
+
+    // The directory and "here" are counted, the file reached through -L is not.
+    ts.ucmd()
+        .args(&["-Lx", "--inodes", "tree"])
+        .succeeds()
+        .stdout_only("2\ttree\n");
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
@@ -3156,6 +3307,50 @@ fn test_du_negative_max_depth_is_rejected() {
 }
 
 #[test]
+fn test_du_max_depth_takes_a_c_integer() {
+    // GNU du reads the depth like a C integer: leading blanks, a sign, and a
+    // base from the prefix (0x hex, 0b binary, 0 octal).
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("d/1/2/3/4/5/6/7/8/9");
+
+    for (depth, lines) in [
+        ("010", 9),
+        ("012", 10),
+        ("0x3", 4),
+        ("0XA", 10),
+        ("0b11", 4),
+        (" \t3", 4),
+        ("+0x2", 3),
+        ("-0", 1),
+        ("0", 1),
+        ("077777777777777777777", 10),
+    ] {
+        let result = ts.ucmd().args(&["-d", depth, "d"]).succeeds();
+        result.no_stderr();
+        let out = result.stdout_str();
+        assert_eq!(out.lines().count(), lines, "-d {depth:?}: {out}");
+    }
+
+    for depth in [
+        "08",
+        "0x",
+        "0b",
+        "0b2",
+        "3 ",
+        "+ 3",
+        "-0x1",
+        "9223372036854775808",
+    ] {
+        ts.ucmd()
+            .args(&["-d", depth, "d"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!("du: invalid maximum depth '{depth}'"));
+    }
+}
+
+#[test]
 fn test_du_summarize_with_max_depth() {
     use uucore::display::Quotable;
     let ts = TestScenario::new(util_name!());
@@ -3444,4 +3639,40 @@ fn test_dereference_args_after_dereference_wins() {
         .args(&["--dereference-args", "-L", "dir"])
         .succeeds()
         .stdout_contains("dir/link");
+}
+
+#[cfg(feature = "json")]
+#[rstest::rstest]
+#[case::apparent_size(&["-b"], &["-b"])]
+#[case::kilobytes_are_bytes(&["-k"], &["-B1"])]
+#[case::inodes(&["--inodes"], &["--inodes"])]
+#[case::grand_total(&["-b", "-c"], &["-b", "-c"])]
+fn test_du_json(#[case] json_args: &[&str], #[case] text_args: &[&str]) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.mkdir_all("top/inner");
+    scene.fixtures.write("top/inner/data", &"z".repeat(5000));
+    scene.fixtures.write("top/note", "hello");
+
+    // The lines of the text output, in the same order, with the size in bytes
+    // (or inodes) whatever unit the text would use.
+    let text = scene
+        .ucmd()
+        .args(&["-a", "top"])
+        .args(text_args)
+        .succeeds()
+        .stdout_move_str();
+    let expected: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| {
+            let (size, name) = line.split_once('\t').unwrap();
+            serde_json::json!({"size": size.parse::<u64>().unwrap(), "name": name})
+        })
+        .collect();
+    let result = scene
+        .ucmd()
+        .args(&["--output-format=json", "-a", "top"])
+        .args(json_args)
+        .succeeds();
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(value, serde_json::Value::from(expected));
 }

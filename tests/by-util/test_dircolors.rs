@@ -5,6 +5,7 @@
 
 // spell-checker:ignore overridable colorterm
 
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
@@ -127,6 +128,48 @@ fn test_stdin() {
         .args(&["-b", "-"])
         .succeeds()
         .stdout_only("LS_COLORS='tw=40;33:';\nexport LS_COLORS\n");
+}
+
+#[test]
+fn test_unrecognized_keyword_location() {
+    new_ucmd!()
+        .pipe_in("TERM xterm\nBOGUS 01\n")
+        .env("TERM", "xterm")
+        .args(&["-b", "-"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: -:2: unrecognized keyword BOGUS\n");
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("db", "DIR 01;34\nTERM xterm\nbogus 01\n");
+    ucmd.args(&["-b", "db"])
+        .env("TERM", "xterm")
+        .fails_with_code(1)
+        .stderr_only("dircolors: db:3: unrecognized keyword bogus\n");
+}
+
+#[rstest]
+#[case::before_term(
+    "-b",
+    "DIR 1\nBOGUS 2\nLINK 3\n",
+    "LS_COLORS='di=1:ln=3:';\nexport LS_COLORS\n"
+)]
+#[case::before_matched_term(
+    "-b",
+    "BOGUS 1\nTERM xterm\nDIR 1\n",
+    "LS_COLORS='di=1:';\nexport LS_COLORS\n"
+)]
+#[case::csh("-c", "DIR 1\nbogus 2\n", "setenv LS_COLORS 'di=1:'\n")]
+fn test_unrecognized_keyword_outside_term_block(
+    #[case] fmt: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("db", input);
+    ucmd.args(&[fmt, "db"])
+        .env("TERM", "xterm")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
@@ -298,6 +341,19 @@ fn test_builtin_database_print_ls_colors_unknown_term() {
     new_ucmd!()
         .env("TERM", "no-such-terminal")
         .arg("--print-ls-colors")
+        .succeeds()
+        .no_output();
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::comment_only("# comment\n")]
+#[case::unknown_term("TERM no-such-terminal\nDIR 01;34\n")]
+fn test_print_ls_colors_no_entries(#[case] input: &str) {
+    new_ucmd!()
+        .env("TERM", "xterm")
+        .pipe_in(input)
+        .args(&["--print-ls-colors", "-"])
         .succeeds()
         .no_output();
 }

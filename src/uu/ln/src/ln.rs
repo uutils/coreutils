@@ -74,6 +74,9 @@ pub enum LnError {
 
     #[error("{}", translate!("ln-error-cannot-overwrite-directory", "dest" => _0.maybe_quote()))]
     CannotOverwriteDirectory(PathBuf),
+
+    #[error("{}", translate!("ln-error-multiple-target-directories"))]
+    MultipleTargetDirectories,
 }
 
 impl UError for LnError {
@@ -108,6 +111,14 @@ static ARG_FILES: &str = "files";
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
+
+    // Other options may be repeated, the last one winning, but a second -t is refused.
+    if matches
+        .get_many::<OsString>(options::TARGET_DIRECTORY)
+        .is_some_and(|dirs| dirs.len() > 1)
+    {
+        return Err(LnError::MultipleTargetDirectories.into());
+    }
 
     /* the list of files */
 
@@ -166,6 +177,7 @@ pub fn uu_app() -> Command {
         .about(translate!("ln-about"))
         .override_usage(format_usage(&translate!("ln-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .after_help(after_help)
         .arg(backup_control::arguments::backup())
         .arg(backup_control::arguments::backup_no_args())
@@ -219,8 +231,6 @@ pub fn uu_app() -> Command {
                 .short('s')
                 .long(options::SYMBOLIC)
                 .help(translate!("ln-help-symbolic"))
-                // override added for https://github.com/uutils/coreutils/issues/2359
-                .overrides_with(options::SYMBOLIC)
                 .action(ArgAction::SetTrue),
         )
         .arg(backup_control::arguments::suffix())
@@ -232,6 +242,7 @@ pub fn uu_app() -> Command {
                 .value_name("DIRECTORY")
                 .value_hint(clap::ValueHint::DirPath)
                 .value_parser(clap::value_parser!(OsString))
+                .action(ArgAction::Append)
                 .conflicts_with(options::NO_TARGET_DIRECTORY),
         )
         .arg(
@@ -393,6 +404,27 @@ fn is_same_entry(src: &Path, dst: &Path) -> bool {
     }
 }
 
+/// Decide whether a hard link from `src` to `dst` would replace `src` itself.
+/// A hard link is made to a symlink rather than its target, so neither the
+/// file nor the entry comparison follows a final symlink.
+fn is_same_hard_link_entry(src: &Path, dst: &Path) -> bool {
+    let entry = |path: &Path| {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        let dir = canonicalize(
+            parent.unwrap_or(Path::new(".")),
+            MissingHandling::Normal,
+            ResolveMode::Physical,
+        )
+        .ok()?;
+        Some(dir.join(path.file_name()?))
+    };
+    paths_refer_to_same_file(src, dst, false)
+        && match (entry(src), entry(dst)) {
+            (Some(src), Some(dst)) => src == dst,
+            _ => true,
+        }
+}
+
 fn failed_to_access(source: &Path, err: io::Error) -> LnError {
     LnError::IoContext(
         UIoError::from(err),
@@ -449,12 +481,18 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             return Err(LnError::CannotOverwriteDirectory(dst.to_owned()));
         }
         backup_path = backup_control::get_backup_path(settings.backup, dst, &settings.suffix);
-        if settings.backup != BackupMode::None && !settings.symbolic {
-            // `ln --backup f f`: the backup would move `f` away before the
-            // link is made, so detect the same file first, for any backup mode
-            if paths_refer_to_same_file(src, dst, true) && is_same_entry(src, dst) {
-                return Err(LnError::SameFile(src.to_owned(), dst.to_owned()));
+        let is_same_file = || match &hard_link_src {
+            Some(hard_link_src) => is_same_hard_link_entry(hard_link_src, dst),
+            None => {
+                !dst.is_symlink()
+                    && paths_refer_to_same_file(src, dst, true)
+                    && is_same_entry(src, dst)
             }
+        };
+        // `ln --backup f f`: the backup would move `f` away before the
+        // link is made, so detect the same file first, for any backup mode
+        if settings.backup != BackupMode::None && !settings.symbolic && is_same_file() {
+            return Err(LnError::SameFile(src.to_owned(), dst.to_owned()));
         }
         match settings.overwrite {
             OverwriteMode::NoClobber => {}
@@ -467,11 +505,7 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             }
             OverwriteMode::Force => {
                 // A backup moves the destination away before the link is made.
-                if backup_path.is_none()
-                    && !dst.is_symlink()
-                    && paths_refer_to_same_file(src, dst, true)
-                    && is_same_entry(src, dst)
-                {
+                if backup_path.is_none() && is_same_file() {
                     // Even in force overwrite mode, verify we are not targeting the same entry and return a SameFile error if so
                     return Err(LnError::SameFile(src.to_owned(), dst.to_owned()));
                 }
@@ -578,7 +612,7 @@ fn windows_link_target(src: &Path) -> PathBuf {
     PathBuf::from(OsString::from_wide(&wide))
 }
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 pub fn symlink<P1: AsRef<Path>, P2: AsRef<Path>>(src: P1, dst: P2) -> io::Result<()> {
     rustix::fs::symlink(src.as_ref(), dst.as_ref()).map_err(io::Error::from)
 }

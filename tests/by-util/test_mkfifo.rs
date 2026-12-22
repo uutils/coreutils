@@ -322,3 +322,28 @@ mod diagnostics {
         assert!(!stderr.contains(":1:"), "{stderr}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn test_repeated_options() {
+    use uucore::fs::display_permissions;
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    // GNU accepts -m more than once; the last mode wins and an earlier
+    // invalid mode is not parsed.
+    scene
+        .ucmd()
+        .args(&["-m", "bogus", "-m", "644", "-m", "600", "fifo1"])
+        .succeeds();
+    assert!(at.is_fifo("fifo1"));
+    let permissions = display_permissions(&at.metadata("fifo1"), true);
+    assert_eq!(permissions, "prw-------");
+
+    // Repeated -Z and --context are accepted too.
+    scene
+        .ucmd()
+        .args(&["-Z", "-Z", "--context", "--context", "fifo2"])
+        .succeeds();
+    assert!(at.is_fifo("fifo2"));
+}

@@ -14,6 +14,7 @@ use uucore::char_width::char_info_at;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, set_exit_code};
 use uucore::io::InputReader;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 use uucore::{format_usage, show};
 
@@ -293,14 +294,14 @@ fn open(path: &OsString) -> UResult<BufReader<InputReader<File, Stdin>>> {
         if filename.is_dir() {
             return Err(uucore::error::USimpleError::new(
                 1,
-                translate!("unexpand-error-is-directory", "path" => filename.maybe_quote()),
+                translate!("unexpand-error-is-directory", "path" => locale_aware_shell_escape(filename)),
             ));
         }
     }
     if path == "-" {
         return Ok(BufReader::new(InputReader::Stdin(stdin())));
     }
-    let f = File::open(path).map_err_context(|| path.maybe_quote().to_string())?;
+    let f = File::open(path).map_err_context(|| locale_aware_shell_escape(path))?;
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     let _ = rustix::fs::fadvise(&f, 0, None, rustix::fs::Advice::Sequential);
     Ok(BufReader::new(InputReader::File(f)))
@@ -722,7 +723,7 @@ fn unexpand_input(
 ) -> UResult<()> {
     while let buf @ [_, ..] = input
         .fill_buf()
-        .map_err(|e| e.map_err_context(|| file.maybe_quote().to_string()) as Box<dyn UError>)?
+        .map_err(|e| e.map_err_context(|| locale_aware_shell_escape(file)) as Box<dyn UError>)?
     {
         for line in buf.split_inclusive(|b| *b == b'\n') {
             unexpand_buf(line, output, options, lastcol, tab_config, print_state)?;

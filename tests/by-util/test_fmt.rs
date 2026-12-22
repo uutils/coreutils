@@ -752,6 +752,22 @@ fn test_fmt_prefix_copies_unprefixed_last_line_without_adding_newline() {
 }
 
 #[test]
+fn test_fmt_prefix_starting_with_hyphen() {
+    for (prefix, input, expected) in [
+        ("--", "-- a\n-- b\n", "-- a b\n"),
+        ("-x", "-x a\n-x b\n", "-x a b\n"),
+        ("---", "--- a\n--- b\n", "--- a b\n"),
+        ("-x", "-- a\n-- b\n", "-- a\n-- b\n"),
+    ] {
+        new_ucmd!()
+            .args(&["-p", prefix])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
 fn test_fmt_prefix_unprefixed_last_line_runs_into_next_file() {
     use uutests::at_and_ucmd;
 
@@ -945,4 +961,47 @@ fn test_fmt_default_width_sentence_end_mid_paragraph() {
              panic.  Therefore, you should avoid using unwrap and expect in the code.\n\
              Sometimes the use of unreachable can be justified with a comment.\n",
         );
+}
+
+#[rstest]
+#[case::ordinary(&[], "\talpha\n        beta\n", "\talpha beta\n")]
+#[case::crown(&["-c"], "alpha\n\tbeta\n        gamma\n", "alpha beta gamma\n")]
+#[case::tagged_equal(&["-t"], "\talpha\n        beta\n", "\talpha\n\tbeta\n")]
+#[case::tagged_body(&["-t"], "alpha\n\tbeta\n        gamma\n", "alpha beta gamma\n")]
+#[case::different_columns(&[], "\talpha\n       beta\n", "\talpha\n       beta\n")]
+#[case::spaces_first(&[], "        alpha\n\tb\n", "\talpha b\n")]
+#[case::mixed(&[], "  \talpha\n        beta\n", "\talpha beta\n")]
+#[case::prefix(&["-p", ">"], "\t> one\n        > two\n", "\t> one two\n")]
+#[case::after_prefix(&["-p", ">"], ">       a\n>\tb\n", ">\ta b\n")]
+#[case::split_only(&["-s"], "\talpha\n        beta\n", "\talpha\n\tbeta\n")]
+#[case::split_spaces_first(&["-s"], "        alpha\n\tbeta\n", "\talpha\n\tbeta\n")]
+#[case::wrap(&["-w15"], "        alpha\n\tbeta\n", "\talpha\n\tbeta\n")]
+#[case::spaces_only(&[], "        alpha\n        beta\n", "        alpha beta\n")]
+#[case::no_final_newline(&[], "        é\n\tz", "\té z\n")]
+#[case::later_paragraph(&[], "a\tb\n\n        c\n", "a\tb\n\n\tc\n")]
+#[case::tab_width(&["-T4"], "\talpha\n    beta\n", "\talpha beta\n")]
+fn test_fmt_paragraph_indentation_columns(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_fmt_prefix_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    new_ucmd!()
+        .arg("-p")
+        .arg(OsStr::from_bytes(b"\xff"))
+        .pipe_in(b"\xff a\n\xff b\n".as_slice())
+        .succeeds()
+        .stdout_only_bytes(b"\xff a b\n");
 }

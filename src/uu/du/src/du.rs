@@ -48,6 +48,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileStandardInfo, GetFileInformationByHandleEx,
 };
 
+#[cfg(feature = "json")]
+mod json;
+
 mod options {
     pub const HELP: &str = "help";
     pub const NULL: &str = "0";
@@ -92,6 +95,8 @@ struct TraversalOptions {
 
 struct StatPrinter {
     total: bool,
+    #[cfg(feature = "json")]
+    json: bool,
     inodes: bool,
     max_depth: Option<usize>,
     threshold: Option<Threshold>,
@@ -576,9 +581,9 @@ fn safe_du(
             }
         }
 
+        // Skip anything mounted from another file system, files included.
         // A mount skipped here can still be a later command-line operand.
         if options.one_file_system
-            && is_dir
             && let (Some(this_inode), Some(my_inode)) = (this_stat.inode, my_stat.inode)
             && this_inode.dev_id != my_inode.dev_id
         {
@@ -746,7 +751,6 @@ fn du_regular(
                             }
 
                             if options.one_file_system
-                                && this_stat.metadata.is_dir()
                                 && let (Some(this_inode), Some(my_inode)) =
                                     (this_stat.inode, my_stat.inode)
                                 && this_inode.dev_id != my_inode.dev_id
@@ -953,6 +957,9 @@ impl StatPrinter {
         // Total time starts at 1970-01-01 and moves forward only.
         let track_total_time = self.total && self.time.is_some();
         let mut grand_time = SystemTime::UNIX_EPOCH;
+        // Each line as it comes, as the text output.
+        #[cfg(feature = "json")]
+        let mut json_printer = self.json.then(uucore::json::ArrayPrinter::new);
         while let Ok(received) = rx.recv() {
             match received {
                 Ok(stat_info) => {
@@ -973,6 +980,11 @@ impl StatPrinter {
                             .is_none_or(|max_depth| stat_info.depth <= max_depth)
                         && (!self.summarize || stat_info.depth == 0)
                     {
+                        #[cfg(feature = "json")]
+                        if let Some(printer) = &mut json_printer {
+                            printer.push(&json::record(size, &stat_info.stat.path))?;
+                            continue;
+                        }
                         self.print_stat(&stat_info.stat, size)?;
                     }
                 }
@@ -980,6 +992,15 @@ impl StatPrinter {
             }
         }
 
+        #[cfg(feature = "json")]
+        if let Some(mut printer) = json_printer {
+            if self.total {
+                // Not translated: the JSON output does not depend on the locale.
+                printer.push(&json::record(grand_total, Path::new("total")))?;
+            }
+            printer.finish()?;
+            return Ok(());
+        }
         if self.total {
             let time = track_total_time.then_some(grand_time);
             self.write_size_and_time(grand_total, time)?;
@@ -1261,6 +1282,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         line_ending: LineEnding::from_zero_flag(matches.get_flag(options::NULL)),
         separate_dirs: matches.get_flag(options::SEPARATE_DIRS),
         total_text: translate!("du-total"),
+        #[cfg(feature = "json")]
+        json: uucore::json::is_json(&matches),
     };
 
     if stat_printer.inodes
@@ -1433,8 +1456,36 @@ fn parse_time_style(s: Option<&String>) -> UResult<String> {
     }
 }
 
+/// Parse `--max-depth` like a C integer with base from the prefix (`0x`, `0b`, `0`),
+/// allowing leading blanks and a sign; the value must fit `0..=i64::MAX`.
+fn parse_depth_value(s: &str) -> Option<usize> {
+    let s = s.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
+    let (negative, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let (radix, digits) = if let Some(hex) = s.strip_prefix("0x").or(s.strip_prefix("0X")) {
+        (16, hex)
+    } else if let Some(bin) = s.strip_prefix("0b").or(s.strip_prefix("0B")) {
+        (2, bin)
+    } else if s.len() > 1 && s.starts_with('0') {
+        (8, &s[1..])
+    } else {
+        (10, s)
+    };
+    // `from_str_radix` takes a sign of its own, so check the digits first.
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    let depth = u64::from_str_radix(digits, radix)
+        .ok()
+        .filter(|&depth| i64::try_from(depth).is_ok() && (!negative || depth == 0))?;
+    // A depth beyond what usize holds is as good as no limit.
+    Some(usize::try_from(depth).unwrap_or(usize::MAX))
+}
+
 fn parse_depth(max_depth_str: Option<&str>, summarize: bool) -> UResult<Option<usize>> {
-    let max_depth = max_depth_str.as_ref().and_then(|s| s.parse::<usize>().ok());
+    let max_depth = max_depth_str.and_then(parse_depth_value);
     match (max_depth_str, max_depth) {
         (Some(s), None) => Err(DuError::InvalidMaxDepthArg(s.into()).into()),
         // Like GNU, -s with a depth of 0 only says they are the same thing.
@@ -1448,7 +1499,7 @@ fn parse_depth(max_depth_str: Option<&str>, summarize: bool) -> UResult<Option<u
 }
 
 pub fn uu_app() -> Command {
-    Command::new("du")
+    let cmd = Command::new("du")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template(uucore::util_name()))
         .about(translate!("du-about"))
@@ -1699,7 +1750,12 @@ pub fn uu_app() -> Command {
                 .value_hint(clap::ValueHint::AnyPath)
                 .value_parser(clap::value_parser!(OsString))
                 .action(ArgAction::Append),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "du-help-output-format"
+    )));
+    cmd
 }
 
 #[derive(Clone, Copy)]

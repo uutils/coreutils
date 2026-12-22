@@ -11,6 +11,7 @@
     target_os = "netbsd",
 ))]
 
+use rstest::rstest;
 use uucore::entries::{Locate, Passwd};
 use uutests::new_ucmd;
 use uutests::util::{TestScenario, expected_result};
@@ -158,4 +159,23 @@ fn test_no_flag() {
         strip_volatile_fields(&v_actual),
         strip_volatile_fields(&v_expect)
     );
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::short_c(
+    "-s",
+    "C",
+    "Login    Name                 TTY      Idle   When         Where"
+)]
+#[case::short_utf8(
+    "-s",
+    "C.UTF-8",
+    "Login    Name                 TTY      Idle   When             Where"
+)]
+#[case::q_c("-q", "C", "Login     TTY      When        ")]
+#[case::q_utf8("-q", "C.UTF-8", "Login     TTY      When            ")]
+fn test_heading_matches_columns(#[case] arg: &str, #[case] locale: &str, #[case] heading: &str) {
+    let result = new_ucmd!().arg(arg).env("LC_ALL", locale).succeeds();
+    assert_eq!(result.stdout_str().lines().next(), Some(heading));
 }

@@ -304,7 +304,20 @@ impl Source {
                     }
                 }
             }
-            Self::File(f) => f.seek(SeekFrom::Current(n.try_into().unwrap())),
+            Self::File(f) => {
+                if let Ok(offset) = n.try_into() {
+                    match f.seek(SeekFrom::Current(offset)) {
+                        // Report bytes skipped even on devices that always return position zero.
+                        Ok(_) => return Ok(n),
+                        // Special files such as EFI variables can be readable without
+                        // supporting seeks. Propagate any other seek error.
+                        Err(e) if e.raw_os_error() == Some(libc::ESPIPE) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                // Also read and discard when n exceeds the signed seek offset range.
+                uucore::io::read_and_discard(f, n, ibs)
+            }
             #[cfg(unix)]
             Self::Fifo(f) => uucore::io::read_and_discard(f, n, ibs),
         }
@@ -420,23 +433,25 @@ impl<'a> Input<'a> {
             )?
         };
 
+        // Only `skip=` treats a named pipe differently, so the type is
+        // checked on the open file, and only then, not by path beforehand.
+        #[cfg(unix)]
+        let mut src = if settings.skip > 0 && src.metadata().is_ok_and(|m| m.file_type().is_fifo())
+        {
+            Source::Fifo(src)
+        } else {
+            Source::File(src)
+        };
+        #[cfg(not(unix))]
         let mut src = Source::File(src);
         if settings.skip > 0 {
-            src.skip(settings.skip, settings.ibs)?;
-        }
-        Ok(Self { src, settings })
-    }
-
-    /// Instantiate this struct with the named pipe as a source.
-    #[cfg(unix)]
-    fn new_fifo(filename: &Path, settings: &'a Settings) -> UResult<Self> {
-        let mut opts = OpenOptions::new();
-        opts.read(true);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        opts.custom_flags(make_linux_iflags(&settings.iflags).unwrap_or(0));
-        let mut src = Source::Fifo(opts.open(filename)?);
-        if settings.skip > 0 {
-            src.skip(settings.skip, settings.ibs)?;
+            let skipped = src.skip(settings.skip, settings.ibs)?;
+            if skipped < settings.skip && settings.status != Some(StatusLevel::None) {
+                show_error!(
+                    "{}",
+                    translate!("dd-error-cannot-skip-offset", "file" => filename.to_string_lossy())
+                );
+            }
         }
         Ok(Self { src, settings })
     }
@@ -840,7 +855,7 @@ struct Output<'a> {
 impl<'a> Output<'a> {
     /// Instantiate this struct with stdout as a destination.
     fn new_stdout(settings: &'a Settings) -> UResult<Self> {
-        let fx = OwnedFileDescriptorOrHandle::from(io::stdout())?;
+        let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
         let mut dst = Dest::Stdout(fx.into_file());
         dst.seek(settings.seek, settings.obs)
             .map_err_context(|| translate!("dd-error-write-error"))?;
@@ -907,7 +922,7 @@ impl<'a> Output<'a> {
     /// already opened by the system (stdout) and has a state
     /// (current position) that shall be used.
     fn new_file_from_stdout(settings: &'a Settings) -> UResult<Self> {
-        let fx = OwnedFileDescriptorOrHandle::from(io::stdout())?;
+        let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Some(libc_flags) = make_linux_oflags(&settings.oflags) {
             use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -1598,6 +1613,18 @@ fn try_get_len_of_block_device(file: &mut File) -> io::Result<Option<u64>> {
     Ok(Some(len))
 }
 
+/// Decide whether a named pipe given as `of=` must be handled as one.
+///
+/// Only `seek=`, `count=0` and `conv=sparse` treat a named pipe differently
+/// from a regular file.
+#[cfg(unix)]
+fn output_fifo_matters(settings: &Settings) -> bool {
+    !settings.oconv.excl
+        && (settings.seek > 0
+            || settings.oconv.sparse
+            || matches!(settings.count, Some(Num::Blocks(0) | Num::Bytes(0))))
+}
+
 /// Decide whether the named file is a named pipe, also known as a FIFO.
 #[cfg(unix)]
 fn is_fifo(filename: &str) -> bool {
@@ -1626,16 +1653,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     let i = match settings.infile {
-        #[cfg(unix)]
-        Some(ref infile) if is_fifo(infile) => Input::new_fifo(Path::new(&infile), &settings)?,
         Some(ref infile) => Input::new_file(Path::new(&infile), &settings)?,
         None => Input::new_stdin(&settings)?,
     };
     let o = match settings.outfile {
         #[cfg(unix)]
-        // `conv=excl` must fail on an existing FIFO, which the exclusive create
-        // in `new_file` does before anything is read from it.
-        Some(ref outfile) if is_fifo(outfile) && !settings.oconv.excl => {
+        Some(ref outfile) if output_fifo_matters(&settings) && is_fifo(outfile) => {
             Output::new_fifo(Path::new(&outfile), &settings)?
         }
         Some(ref outfile) => Output::new_file(Path::new(&outfile), &settings)?,
@@ -1658,11 +1681,31 @@ pub fn uu_app() -> Command {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_os = "wasi"))]
+    use crate::Source;
     #[cfg(unix)]
-    use crate::{Dest, Input, Source, dd_copy};
+    use crate::{Dest, Input, dd_copy};
     use crate::{Output, Parser, calc_bsize};
 
     use std::path::Path;
+
+    #[test]
+    // The WASI unit-test runner does not grant access to temporary files.
+    #[cfg(not(target_os = "wasi"))]
+    fn skip_file_beyond_seek_range() {
+        use std::io::{Read, Seek, Write};
+
+        for n in [1_u64 << 63, u64::MAX] {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(b"payload").unwrap();
+            file.rewind().unwrap();
+            let mut src = Source::File(file.try_clone().unwrap());
+            assert_eq!(src.skip(n, 2).unwrap(), 7);
+            let mut rest = Vec::new();
+            file.read_to_end(&mut rest).unwrap();
+            assert!(rest.is_empty());
+        }
+    }
 
     #[test]
     #[cfg(unix)]

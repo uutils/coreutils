@@ -122,6 +122,9 @@ pub struct Options {
 
     /// `--exchange` atomically exchange source and destination
     pub exchange: bool,
+
+    /// `--no-copy` fail instead of copying when renaming fails
+    pub no_copy: bool,
 }
 
 impl Default for Options {
@@ -139,6 +142,7 @@ impl Default for Options {
             debug: false,
             context: None,
             exchange: false,
+            no_copy: false,
         }
     }
 }
@@ -170,6 +174,7 @@ static OPT_DEBUG: &str = "debug";
 static OPT_CONTEXT: &str = "context";
 static OPT_SELINUX: &str = "selinux";
 static OPT_EXCHANGE: &str = "exchange";
+static OPT_NO_COPY: &str = "no-copy";
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
@@ -236,6 +241,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     if let Some(ref maybe_dir) = target_dir
         && !Path::new(&maybe_dir).is_dir()
     {
+        // A target that cannot be accessed at all is reported with the reason.
+        fs::metadata(maybe_dir).map_err_context(
+            || translate!("mv-error-target-directory", "path" => maybe_dir.quote()),
+        )?;
         return Err(MvError::TargetNotADirectory(maybe_dir.quote().to_string()).into());
     }
 
@@ -261,6 +270,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         debug: matches.get_flag(OPT_DEBUG),
         context,
         exchange,
+        no_copy: matches.get_flag(OPT_NO_COPY),
     };
 
     mv(&files[..], &opts)
@@ -382,6 +392,12 @@ pub fn uu_app() -> Command {
                 .help(translate!("mv-help-exchange"))
                 .action(ArgAction::SetTrue),
         )
+        .arg(
+            Arg::new(OPT_NO_COPY)
+                .long(OPT_NO_COPY)
+                .help(translate!("mv-help-no-copy"))
+                .action(ArgAction::SetTrue),
+        )
 }
 
 fn determine_overwrite_mode(matches: &ArgMatches) -> OverwriteMode {
@@ -399,6 +415,18 @@ fn determine_overwrite_mode(matches: &ArgMatches) -> OverwriteMode {
     } else {
         OverwriteMode::Default
     }
+}
+
+#[cfg(unix)]
+fn scan_hardlinks(files: &[PathBuf], options: &Options) -> (HardlinkTracker, HardlinkGroupScanner) {
+    let hardlink_options = HardlinkOptions {
+        verbose: options.verbose || options.debug,
+    };
+
+    let (tracker, mut scanner) = create_hardlink_context();
+
+    scanner.scan_files(files, &hardlink_options);
+    (tracker, scanner)
 }
 
 fn parse_paths(files: &[OsString], opts: &Options) -> Vec<PathBuf> {
@@ -457,22 +485,8 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
     if target_is_dir {
         if opts.no_target_dir {
             if source.is_dir() {
-                #[cfg(unix)]
-                let (mut hardlink_tracker, hardlink_scanner) = create_hardlink_context();
-                #[cfg(unix)]
-                let hardlink_params = (Some(&mut hardlink_tracker), Some(&hardlink_scanner));
-                #[cfg(not(unix))]
-                let hardlink_params = (None, None);
-
-                rename(
-                    source,
-                    target,
-                    opts,
-                    None,
-                    hardlink_params.0,
-                    hardlink_params.1,
-                )
-                .map_err(|e| cannot_move_error(e, source, target))
+                rename(source, target, opts, None, None, None)
+                    .map_err(|e| cannot_move_error(e, source, target))
             } else {
                 Err(MvError::DirectoryToNonDirectory(
                     target.quote().to_string(),
@@ -501,22 +515,7 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
         )
         .into())
     } else {
-        #[cfg(unix)]
-        let (mut hardlink_tracker, hardlink_scanner) = create_hardlink_context();
-        #[cfg(unix)]
-        let hardlink_params = (Some(&mut hardlink_tracker), Some(&hardlink_scanner));
-        #[cfg(not(unix))]
-        let hardlink_params = (None, None);
-
-        rename(
-            source,
-            target,
-            opts,
-            None,
-            hardlink_params.0,
-            hardlink_params.1,
-        )
-        .map_err(|e| -> Box<dyn UError> {
+        rename(source, target, opts, None, None, None).map_err(|e| -> Box<dyn UError> {
             // OS errors get the same "cannot move" context as GNU; our own
             // messages (e.g. "not replacing") are already complete.
             if e.raw_os_error().is_some() {
@@ -568,10 +567,18 @@ fn assert_not_same_file(
         }
     };
 
+    // Allow moving a symlink onto another hard link of its referent; replacing
+    // the symlink's target name or the file's only link is still refused below.
+    let symlink_onto_other_link = source.is_symlink()
+        && canonicalized_source != canonicalized_target
+        && uucore::fs::FileInformation::from_path(target, false)
+            .is_ok_and(|info| info.number_of_links() > 1);
+
     let same_file = opts.backup == BackupMode::None
         && (canonicalized_source.eq(&canonicalized_target)
             || are_hardlinks_to_same_file(source, target)
-            || are_hardlinks_or_one_way_symlink_to_same_file(source, target));
+            || (!symlink_onto_other_link
+                && are_hardlinks_or_one_way_symlink_to_same_file(source, target)));
 
     // get the expected target path to show in errors
     // this is based on the argument and not canonicalized
@@ -758,21 +765,12 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
         FxHashSet::with_capacity_and_hasher(files.len(), rustc_hash::FxBuildHasher);
     // Create hardlink tracking context
     #[cfg(unix)]
-    let (mut hardlink_tracker, hardlink_scanner) = {
-        let (tracker, mut scanner) = create_hardlink_context();
-
-        // Use hardlink options
-        let hardlink_options = HardlinkOptions {
-            verbose: options.verbose || options.debug,
-        };
-
-        // Pre-scan files if needed
-        scanner.scan_files(files, &hardlink_options);
-
-        (tracker, scanner)
-    };
+    let (mut hardlink_tracker, hardlink_scanner) = scan_hardlinks(files, options);
 
     if !target_dir.is_dir() {
+        // A target that cannot be accessed at all is reported with the reason.
+        fs::metadata(target_dir)
+            .map_err_context(|| translate!("mv-error-target", "path" => target_dir.quote()))?;
         return Err(MvError::NotADirectory(target_dir.quote().to_string()).into());
     }
 
@@ -936,7 +934,15 @@ fn rename(
         backup_path = backup_control::get_backup_path(opts.backup, to, &opts.suffix);
         if let Some(ref backup_path) = backup_path {
             // For backup renames, we don't need to track hardlinks as we're just moving the existing file
-            rename_with_fallback(to, backup_path, display_manager, false, None, None)?;
+            rename_with_fallback(
+                to,
+                backup_path,
+                display_manager,
+                false,
+                opts.no_copy,
+                None,
+                None,
+            )?;
         }
     }
 
@@ -976,19 +982,29 @@ fn rename(
             to,
             display_manager,
             opts.verbose,
+            opts.no_copy,
             hardlink_tracker,
             hardlink_scanner,
         )?;
     }
     #[cfg(not(unix))]
     {
-        rename_with_fallback(from, to, display_manager, opts.verbose, None, None)?;
+        rename_with_fallback(
+            from,
+            to,
+            display_manager,
+            opts.verbose,
+            opts.no_copy,
+            None,
+            None,
+        )?;
     }
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     if let Some(ref context) = opts.context {
-        set_selinux_security_context(to, Some(context))
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        // -Z gives an empty context, which means the default context for `to`
+        let context = Some(context).filter(|c| !c.is_empty());
+        set_selinux_security_context(to, context).map_err(|e| io::Error::other(e.to_string()))?;
     }
 
     if opts.verbose {
@@ -1047,6 +1063,7 @@ fn rename_with_fallback(
     to: &Path,
     display_manager: Option<&MultiProgress>,
     verbose: bool,
+    no_copy: bool,
     #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
@@ -1061,7 +1078,7 @@ fn rename_with_fallback(
             || (err.kind() == io::ErrorKind::PermissionDenied
                 && from.is_file()
                 && can_delete_file(from));
-        if !should_fallback {
+        if !should_fallback || no_copy {
             return Err(err);
         }
         // Get metadata without following symlinks
@@ -1075,6 +1092,8 @@ fn rename_with_fallback(
                 with_optional_hardlink_context(
                     hardlink_tracker,
                     hardlink_scanner,
+                    from,
+                    &HardlinkOptions { verbose },
                     |tracker, scanner| {
                         rename_dir_fallback(
                             from,
@@ -1099,6 +1118,8 @@ fn rename_with_fallback(
                 with_optional_hardlink_context(
                     hardlink_tracker,
                     hardlink_scanner,
+                    from,
+                    &HardlinkOptions { verbose },
                     |tracker, scanner| rename_file_fallback(from, to, Some(tracker), Some(scanner)),
                 )
             }

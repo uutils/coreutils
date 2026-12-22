@@ -5,7 +5,7 @@
 
 use std::io;
 
-use uucore::{display::Quotable as _, translate};
+use uucore::{quoting_style::locale_aware_shell_escape, translate};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -25,14 +25,14 @@ pub(crate) enum Error {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ReadError {
     /// The input file is actually a directory.
-    #[error("{input}: {read_error}: {message}", input = .0.maybe_quote(), read_error = translate!("common-read-error"), message = translate!("error-is-a-directory-text"))]
+    #[error("{input}: {read_error}: {message}", input = locale_aware_shell_escape(.0), read_error = translate!("common-read-error"), message = translate!("error-is-a-directory-text"))]
     IsDir(String),
 
     /// The number of tokens in the input data is odd.
     ///
     /// The length of the list of edges must be even because each edge has two
     /// components: a source node and a target node.
-    #[error("{input}: {message}", input = .0.maybe_quote(), message = translate!("tsort-error-odd"))]
+    #[error("{input}: {message}", input = locale_aware_shell_escape(.0), message = translate!("tsort-error-odd"))]
     NumTokensOdd(String),
 
     /// Wrapper for bubbling up input IO errors.

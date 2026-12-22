@@ -42,6 +42,8 @@ pub mod fs;
 pub mod fsext;
 #[cfg(feature = "i18n-common")]
 pub mod i18n;
+#[cfg(feature = "json")]
+pub mod json;
 #[cfg(feature = "lines")]
 pub mod lines;
 #[cfg(feature = "numeric-str-cmp")]
@@ -107,7 +109,7 @@ pub mod fsxattr;
 pub mod hardware;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 pub mod selinux;
-#[cfg(has_signals)]
+#[cfg(all(feature = "signals", has_signals))]
 pub mod signals;
 #[cfg(all(feature = "smack", target_os = "linux"))]
 pub mod smack;
