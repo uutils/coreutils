@@ -1954,3 +1954,80 @@ fn test_offset_written_once_per_line() {
             .stdout_only(expected);
     }
 }
+
+#[test]
+fn test_show_control_chars_and_nonprinting() {
+    // Tab, newline and form feed are the only control characters left alone.
+    let input = b"\x00\x01\x07\x08\x0b\r\x1b\x7f|\x80\xff|\xc3\xa9|\\^ \n";
+    let hat = "^@^A^G^H^K^M^[^?|\\200\\377|\\303\\251|\\^ \n";
+    let octal = "\\000\\001\\007\\010\\013\\015\\033\\177|\\200\\377|\\303\\251|\\^ \n";
+    for (args, expected) in [
+        (&["-t", "-c"][..], hat),
+        (&["-t", "--show-control-chars"], hat),
+        (&["-t", "-v"], octal),
+        (&["-t", "--show-nonprinting"], octal),
+        // -v wins over -c, whatever the order.
+        (&["-t", "-cv"], octal),
+        (&["-t", "-vc"], octal),
+    ] {
+        new_ucmd!()
+            .args(args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_show_nonprinting_and_tabs() {
+    // An escape moves the next tab stop by the width it is printed with, and
+    // an escaped backspace does not go back.
+    for (args, input, expected) in [
+        (&["-t", "-c"][..], "a\tb\n", "a\tb\n"),
+        (&["-t", "-ce"], "\x01\tb\n", "^A      b\n"),
+        (&["-t", "-ve"], "\x01\tb\n", "\\001    b\n"),
+        (&["-t", "-c", "-e"], "a\x08b\tc\n", "a^Hb    c\n"),
+        (&["-t", "-v", "-e"], "a\x08b\tc\n", "a\\010b  c\n"),
+        (&["-t", "-v", "-e\x014"], "a\x01b\n", "a   b\n"),
+    ] {
+        new_ucmd!()
+            .args(args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_escape_is_not_cut_in_the_middle() {
+    for (args, input, expected) in [
+        (&["-t", "-v", "-W5"][..], "ab\x01cd\n", "ab\n"),
+        (&["-t", "-v", "-W6"], "ab\x01cd\n", "ab\\001\n"),
+        (&["-t", "-c", "-W3"], "ab\x01cd\n", "ab\n"),
+        (&["-t", "-c", "-W4"], "ab\x01cd\n", "ab^A\n"),
+        // The same text in the input is not an escape.
+        (&["-t", "-v", "-W5"], "ab\\001cd\n", "ab\\00\n"),
+        // In a column, blanks take the place of the escape.
+        (
+            &["-t", "-v", "-2", "-l1", "-w20", "-S|"],
+            "abcdefg\x01\nq\n",
+            "abcdefg  |q\n",
+        ),
+    ] {
+        new_ucmd!()
+            .args(args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_show_control_chars_leaves_header_alone() {
+    new_ucmd!()
+        .args(&["-c", "-D", "date", "-h", "a\x01b"])
+        .pipe_in("x\x01\n")
+        .succeeds()
+        .stdout_contains("a\x01b")
+        .stdout_contains("x^A\n");
+}
