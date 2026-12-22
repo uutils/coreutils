@@ -486,6 +486,7 @@ fn test_symlink_dir() {
     assert!(at.file_exists(file));
 }
 
+#[uutests::wasi_ignore(AbsoluteSymlinkTargetsUnfollowable)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_force_symlink_dir_trailing_slash() {
