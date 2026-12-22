@@ -1009,3 +1009,14 @@ fn test_output_delimiter_non_utf8() {
         .succeeds()
         .stdout_only_bytes(b"a\n\xff\xffb\n\xffc\n1\xff1\xff1\xfftotal\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .arg("b")
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("comm: {name}: "));
+}

@@ -81,7 +81,7 @@ pub struct FmtOptions {
     tagged: bool,
     mail: bool,
     split_only: bool,
-    prefix: Option<String>,
+    prefix: Option<Vec<u8>>,
     xprefix: bool,
     anti_prefix: Option<String>,
     xanti_prefix: bool,
@@ -113,7 +113,9 @@ impl FmtOptions {
         let xprefix = matches.get_flag(options::EXACT_PREFIX);
         let xanti_prefix = matches.get_flag(options::EXACT_SKIP_PREFIX);
 
-        let prefix = matches.get_one::<String>(options::PREFIX).cloned();
+        let prefix = matches
+            .get_one::<OsString>(options::PREFIX)
+            .map(|prefix| prefix.as_encoded_bytes().to_vec());
         let anti_prefix = matches.get_one::<String>(options::SKIP_PREFIX).cloned();
 
         let width_opt = extract_width(matches)?;
@@ -467,7 +469,9 @@ pub fn uu_app() -> Command {
                 .short('p')
                 .long("prefix")
                 .help(translate!("fmt-prefix-help"))
-                .value_name("PREFIX"),
+                .allow_hyphen_values(true)
+                .value_name("PREFIX")
+                .value_parser(clap::value_parser!(OsString)),
         )
         .arg(
             Arg::new(options::SKIP_PREFIX)
