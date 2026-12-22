@@ -54,6 +54,20 @@ fn gnu_ext_disabled_chunk_no_over_reading() {
 }
 
 #[test]
+fn test_no_truncation_mark_for_blanks_at_line_ends() {
+    new_ucmd!()
+        .pipe_in("a b \n")
+        .succeeds()
+        .stdout_only(format!("{}a b\n{}a   b\n", " ".repeat(39), " ".repeat(35)));
+
+    new_ucmd!()
+        .args(&["-G"])
+        .pipe_in("a\t\n")
+        .succeeds()
+        .stdout_only(".xx \"\" \"\" \"a\" \"\"\n");
+}
+
+#[test]
 fn test_truncation_no_extra_space_in_after() {
     new_ucmd!()
         .args(&["-G", "-w", "30"])

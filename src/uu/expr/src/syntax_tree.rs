@@ -526,6 +526,7 @@ const PRECEDENCE: &[&[(&MaybeNonUtf8Str, BinOp)]] = &[
         (b"<", BinOp::Relation(RelationOp::Lt)),
         (b"<=", BinOp::Relation(RelationOp::Leq)),
         (b"=", BinOp::Relation(RelationOp::Eq)),
+        (b"==", BinOp::Relation(RelationOp::Eq)),
         (b"!=", BinOp::Relation(RelationOp::Neq)),
         (b">=", BinOp::Relation(RelationOp::Geq)),
         (b">", BinOp::Relation(RelationOp::Gt)),

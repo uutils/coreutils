@@ -651,17 +651,20 @@ impl Chunks {
         if config.format != OutFormat::Tex {
             // A mark goes on the outermost field that actually lost text, so
             // that it appears at the edge of the line rather than in its middle.
-            if after.end != after_text.len() {
+            // Whitespace at either end of the line is not text.
+            let text = before_text.trim(0..before_text.len()).start
+                ..after_text.trim(0..after_text.len()).end;
+            if after.end != text.end {
                 if tail.is_empty() {
                     chunks.after.push_str(&config.trunc_str);
-                } else if tail.end != after_text.len() {
+                } else if tail.end != text.end {
                     chunks.tail.push_str(&config.trunc_str);
                 }
             }
-            if before.start != 0 {
+            if before.start != text.start {
                 if head.is_empty() {
                     chunks.before.insert_str(0, &config.trunc_str);
-                } else if head.start != 0 {
+                } else if head.start != text.start {
                     chunks.head.insert_str(0, &config.trunc_str);
                 }
             }
@@ -1250,6 +1253,20 @@ mod tests {
         assert_eq!(chunks.keyword, "nut");
         assert_eq!(chunks.after, " cake tart pie");
         // Nothing wrapped around the ends of the line.
+        assert!(chunks.head.is_empty());
+        assert!(chunks.tail.is_empty());
+    }
+
+    #[test]
+    fn whitespace_at_the_ends_of_the_line_is_not_marked() {
+        let chunks = Chunks::new(
+            &Config::default(),
+            &chars("  pear "),
+            "nut".to_owned(),
+            &chars(" cake \t"),
+        );
+        assert_eq!(chunks.before, "pear");
+        assert_eq!(chunks.after, " cake");
         assert!(chunks.head.is_empty());
         assert!(chunks.tail.is_empty());
     }

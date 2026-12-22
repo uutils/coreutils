@@ -2261,6 +2261,7 @@ fn test_simulation_of_terminal_pty_write_in_data_and_sends_eot_automatically() {
 
 #[test]
 fn test_env_french() {
+    uutests::skip_if_locale_unavailable!("fr_FR");
     new_ucmd!()
         .arg("--verbo")
         .env("LANG", "fr_FR")

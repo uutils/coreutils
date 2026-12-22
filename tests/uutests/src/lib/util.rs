@@ -5,7 +5,7 @@
 
 // spell-checker:ignore (linux) rlimit prlimit coreutil ggroups uchild uncaptured scmd SHLVL canonicalized openpty openpt grantpt unlockpt ptsname tcsetwinsize CLOEXEC RDWR SETFD
 // spell-checker:ignore (linux) winsize xpixel ypixel setrlimit FSIZE SIGBUS SIGSEGV SIGXFSZ EFBIG sigbus tmpfs mksocket
-// spell-checker:ignore (ToDO) ttyname
+// spell-checker:ignore (ToDO) ttyname getlogin ptest Yocto
 
 #![allow(dead_code)]
 #![allow(
@@ -186,8 +186,37 @@ pub fn is_ci() -> bool {
     env::var("CI").is_ok_and(|s| s.eq_ignore_ascii_case("true"))
 }
 
+/// Test if the program is running under WSL version 1
+pub fn is_wsl_1() -> bool {
+    #[cfg(target_os = "linux")]
+    return !is_wsl_2()
+        && fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|s| {
+            let a = s.to_ascii_lowercase();
+            a.contains("microsoft") || a.contains("wsl")
+        });
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Test if the program is running under WSL version 2
+pub fn is_wsl_2() -> bool {
+    #[cfg(target_os = "linux")]
+    return fs::read_to_string("/proc/sys/kernel/osrelease")
+        .is_ok_and(|s| s.to_ascii_lowercase().contains("wsl2"));
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Test if the program is running under WSL
+pub fn is_wsl() -> bool {
+    is_wsl_1() || is_wsl_2()
+}
+
 /// Check if a locale is available on the system by verifying that
 /// `locale charmap` returns `"UTF-8"` when `LC_ALL` is set to the given locale.
+///
+/// On non-Unix targets there is no `locale` command, so this always returns
+/// `true` (locale-dependent behavior is Unix-specific anyway).
 #[cfg(unix)]
 pub fn is_locale_available(locale: &str) -> bool {
     use std::process::Command;
@@ -196,6 +225,32 @@ pub fn is_locale_available(locale: &str) -> bool {
         .arg("charmap")
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "UTF-8")
+}
+
+/// Non-Unix stub: see the Unix version above.
+#[cfg(not(unix))]
+pub fn is_locale_available(_locale: &str) -> bool {
+    true
+}
+
+/// Check whether the current session has a login name, as read by
+/// `getlogin(3)` — the source that `logname` reads.
+///
+/// Sessions without a login entry — CI containers, test runners such as
+/// the Yocto ptest-runner, or processes detached from a login terminal —
+/// have no login name, and `logname` correctly fails with "no login
+/// name" there.
+#[cfg(all(unix, not(any(target_os = "aix", target_os = "horizon"))))]
+pub fn login_name_available() -> bool {
+    // SAFETY: getlogin() returns a pointer into a static buffer or NULL;
+    // only whether it is NULL is inspected here.
+    !unsafe { libc::getlogin() }.is_null()
+}
+
+/// Stub for targets without libc: assume a login name is available.
+#[cfg(not(all(unix, not(any(target_os = "aix", target_os = "horizon")))))]
+pub fn login_name_available() -> bool {
+    true
 }
 
 /// Read a test scenario fixture, returning its bytes

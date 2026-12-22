@@ -8,12 +8,23 @@ use coreutils::validation::{self, exit};
 use itertools::Itertools as _;
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use uucore::{Args, error::strip_errno};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
+
+/// strip executable's suffix e.g. `.exe`, `.EXE`, `.wasm` only on required platforms.
+/// Using the executable without suffix on those platforms are not supported.
+fn util_name_from_path(path: &Path) -> &std::ffi::OsStr {
+    if std::env::consts::EXE_SUFFIX.is_empty() {
+        path.file_name().unwrap_or_default()
+    } else {
+        path.file_stem().unwrap_or_default()
+    }
+}
 
 fn matched_utility<T>(name: &[u8], utils: &UtilityMap<T>) -> Option<&'static str> {
     if name.ends_with(b"utils") {
@@ -32,7 +43,7 @@ fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
     // Depending on /proc/self/exe is fine since this is an extension.
     // GNUmakefile installs hardlinks by default.
     let target = std::env::current_exe().ok()?;
-    let name = target.file_stem()?;
+    let name = util_name_from_path(&target);
     matched_utility(name.as_encoded_bytes(), utils)
 }
 
@@ -66,12 +77,9 @@ fn main() -> ExitCode {
     let utils = util_map();
     let mut args = uucore::args_os().peekable();
 
-    let binary = validation::binary_path(args.next().unwrap());
-    let Some(file_stem) = binary.file_stem() else {
-        usage(&utils, b"<unknown binary name>");
-        return ExitCode::SUCCESS;
-    };
-    let binary_as_util = file_stem.as_encoded_bytes();
+    let binary = validation::binary_path(args.next().unwrap_or_default());
+    let binary = util_name_from_path(&binary);
+    let binary_as_util = binary.as_encoded_bytes();
 
     // binary name ends with util name?
     let is_coreutils = binary_as_util.ends_with(b"utils");
@@ -100,17 +108,13 @@ fn main() -> ExitCode {
     {
         Some(OsString::from(util))
     } else {
-        return validation::not_found(file_stem);
+        return validation::not_found(binary);
     };
 
     // 0th argument equals util name?
     if let Some(util_os) = util_name {
-        let Some(util) = util_os.to_str() else {
-            return validation::not_found(&util_os);
-        };
-
-        match util {
-            "--list" => {
+        match util_os.as_encoded_bytes() {
+            b"--list" => {
                 // we should fail with additional args https://github.com/uutils/coreutils/issues/11383#issuecomment-4082564058
                 if args.next().is_some() {
                     let _ = writeln!(io::stderr(), "coreutils: invalid argument");
@@ -127,7 +131,7 @@ fn main() -> ExitCode {
                 }
                 return ExitCode::SUCCESS;
             }
-            "--version" | "-V" => {
+            b"--version" | b"-V" => {
                 if let Err(e) = writeln!(io::stdout(), "coreutils {VERSION} (multi-call binary)")
                     && e.kind() != io::ErrorKind::BrokenPipe
                 {
@@ -136,39 +140,42 @@ fn main() -> ExitCode {
                 }
                 return ExitCode::SUCCESS;
             }
+            b if b == b"-h" || (b.starts_with(b"--h") && b"--help".starts_with(b)) => {
+                usage(&utils, binary_as_util);
+                return ExitCode::SUCCESS;
+            }
+            b if b.starts_with(b"-") => {
+                // Argument looks like an option but wasn't recognized
+                return validation::unrecognized_option(
+                    &String::from_utf8_lossy(binary_as_util),
+                    &util_os,
+                );
+            }
             // Not a special command: fallthrough to calling a util
             _ => {}
         }
 
-        if let Some(&(uumain, _)) = utils.get(util) {
-            // TODO: plug the deactivation of the translation
-            // and load the English strings directly at compilation time in the
-            // binary to avoid the load of the flt
-            // Could be something like:
-            // #[cfg(not(feature = "only_english"))]
-            validation::setup_localization_or_exit(util);
-            let code = uumain(vec![util_os].into_iter().chain(args));
-            // `exit` remaps the code for WASI's `proc_exit`; preview 2 also maps
-            // every nonzero `ExitCode` returned from main to 1, so WASI always
-            // has to go through `exit` rather than return.
-            #[cfg(target_os = "wasi")]
-            exit(code);
-            // ExitCode only holds a u8; larger codes (Windows) go through exit.
-            #[cfg(not(target_os = "wasi"))]
-            return u8::try_from(code).map_or_else(|_| exit(code), ExitCode::from);
-        }
-        // GNU coreutils --help string shows help for coreutils
-        if util == "-h" || (util.starts_with("--h") && "--help".starts_with(util)) {
-            usage(&utils, binary_as_util);
-            return ExitCode::SUCCESS;
-        } else if util.starts_with('-') {
-            // Argument looks like an option but wasn't recognized
-            return validation::unrecognized_option(
-                &String::from_utf8_lossy(binary_as_util),
-                &util_os,
-            );
-        }
-        return validation::not_found(&util_os);
+        let Some(util) = util_os.to_str() else {
+            return validation::not_found(&util_os);
+        };
+        let Some(&(uumain, _)) = utils.get(util) else {
+            return validation::not_found(&util_os);
+        };
+        // TODO: plug the deactivation of the translation
+        // and load the English strings directly at compilation time in the
+        // binary to avoid the load of the flt
+        // Could be something like:
+        // #[cfg(not(feature = "only_english"))]
+        validation::setup_localization_or_exit(util);
+        let code = uumain(vec![util_os].into_iter().chain(args));
+        // `exit` remaps the code for WASI's `proc_exit`; preview 2 also maps
+        // every nonzero `ExitCode` returned from main to 1, so WASI always
+        // has to go through `exit` rather than return.
+        #[cfg(target_os = "wasi")]
+        exit(code);
+        // ExitCode only holds a u8; larger codes (Windows) go through exit.
+        #[cfg(not(target_os = "wasi"))]
+        return u8::try_from(code).map_or_else(|_| exit(code), ExitCode::from);
     }
     // GNU just fails, but busybox tests needs usage
     // todo: patch the test suite instead
