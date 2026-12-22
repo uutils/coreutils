@@ -845,6 +845,14 @@ fn handle_dir(path: &Path, options: &Options, progress_bar: Option<&ProgressBar>
     if options.recursive && (!is_root || !options.preserve_root) {
         had_err = remove_dir_recursive(path, options, progress_bar);
     } else if options.dir && (!is_root || !options.preserve_root) {
+        #[cfg(unix)]
+        if is_nonempty_dir_to_ask_about(path, options) {
+            show_error!(
+                "{}",
+                RmError::CannotRemoveIsDirectory(path.as_os_str().to_os_string())
+            );
+            return true;
+        }
         had_err = remove_dir(path, options, progress_bar).bitor(had_err);
     } else if options.recursive {
         show_preserve_root_error(path);
@@ -977,7 +985,7 @@ fn prompt_file(path: &Path, options: &Options) -> bool {
 fn prompt_file_permission_readonly(path: &Path, options: &Options, metadata: &Metadata) -> bool {
     let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
     match (stdin_ok, options.interactive) {
-        (false, InteractiveMode::PromptProtected) => true,
+        (false, InteractiveMode::PromptProtected | InteractiveMode::Once) => true,
         _ if is_writable_metadata(metadata) => true,
         _ if metadata.len() == 0 => prompt_yes!(
             "remove write-protected regular empty file {}?",
@@ -1054,10 +1062,16 @@ mod path_tests {
     }
 }
 
-// For directories finding if they are writable or not is a hassle. In Unix we can use the built-in rust crate to check mode bits. But other os don't have something similar afaik
-// Most cases are covered by keep eye out for edge cases
 #[cfg(unix)]
-fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata) -> bool {
+enum DirPrompt {
+    Inaccessible,
+    WriteProtected,
+    Plain,
+}
+
+/// Which question, if any, to ask before removing a directory.
+#[cfg(unix)]
+fn dir_prompt(options: &Options, metadata: &Metadata) -> Option<DirPrompt> {
     let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
     match (
         stdin_ok,
@@ -1065,21 +1079,45 @@ fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata
         is_writable_metadata(metadata),
         options.interactive,
     ) {
-        #[expect(clippy::match_same_arms)] // needs comment
-        (false, _, _, InteractiveMode::PromptProtected) => true,
-        (false, false, false, InteractiveMode::Never) => true, // Don't prompt when interactive is never
-        (_, false, false, _) => prompt_yes!(
-            "attempt removal of inaccessible directory {}?",
-            path.quote()
-        ),
-        (_, false, true, InteractiveMode::Always) => prompt_yes!(
-            "attempt removal of inaccessible directory {}?",
-            path.quote()
-        ),
-        (_, true, false, _) => prompt_yes!("remove write-protected directory {}?", path.quote()),
-        (_, _, _, InteractiveMode::Always) => prompt_yes!("remove directory {}?", path.quote()),
-        (_, _, _, _) => true,
+        // Without a terminal, only -i asks about protected directories.
+        (false, _, _, InteractiveMode::PromptProtected | InteractiveMode::Once)
+        | (false, false, false, InteractiveMode::Never) => None,
+        (_, false, false, _) | (_, false, true, InteractiveMode::Always) => {
+            Some(DirPrompt::Inaccessible)
+        }
+        (_, true, false, _) => Some(DirPrompt::WriteProtected),
+        (_, _, _, InteractiveMode::Always) => Some(DirPrompt::Plain),
+        (_, _, _, _) => None,
     }
+}
+
+// For directories finding if they are writable or not is a hassle. In Unix we can use the built-in rust crate to check mode bits. But other os don't have something similar afaik
+// Most cases are covered by keep eye out for edge cases
+#[cfg(unix)]
+fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata) -> bool {
+    match dir_prompt(options, metadata) {
+        None => true,
+        Some(DirPrompt::Inaccessible) => prompt_yes!(
+            "attempt removal of inaccessible directory {}?",
+            path.quote()
+        ),
+        Some(DirPrompt::WriteProtected) => {
+            prompt_yes!("remove write-protected directory {}?", path.quote())
+        }
+        Some(DirPrompt::Plain) => prompt_yes!("remove directory {}?", path.quote()),
+    }
+}
+
+/// Without -r, a directory that has entries cannot be removed, so like GNU,
+/// say so instead of asking about it.
+#[cfg(unix)]
+fn is_nonempty_dir_to_ask_about(path: &Path, options: &Options) -> bool {
+    options.interactive != InteractiveMode::Never
+        && fs::metadata(path).is_ok_and(|metadata| {
+            is_readable_metadata(&metadata)
+                && dir_prompt(options, &metadata).is_some()
+                && !is_dir_empty(path)
+        })
 }
 
 // For Windows, metadata.permissions().readonly() checks FILE_ATTRIBUTE_READONLY

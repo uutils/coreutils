@@ -1259,6 +1259,70 @@ fn test_inaccessible_dir_interactive() {
     assert!(!at.dir_exists("dir"));
 }
 
+// Without -r, a directory with entries cannot be removed, so GNU reports it
+// before asking about it.
+#[cfg(unix)]
+#[rstest]
+#[case::interactive(&["-d", "-i"], 0o755)]
+#[case::interactive_always(&["--dir", "--interactive=always"], 0o755)]
+#[case::interactive_write_protected(&["-d", "-i"], 0o555)]
+#[case::write_protected_on_terminal(&["-d", "---presume-input-tty"], 0o555)]
+#[case::once_write_protected_on_terminal(&["-d", "-I", "---presume-input-tty"], 0o555)]
+fn test_dir_with_entries_not_asked_about(#[case] args: &[&str], #[case] mode: u32) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/f");
+    at.set_mode("dir", mode);
+    ucmd.args(args)
+        .arg("dir")
+        .pipe_in("y\n")
+        .fails_with_code(1)
+        .stderr_only("rm: cannot remove 'dir': Is a directory\n");
+    at.set_mode("dir", 0o755);
+    assert!(at.file_exists("dir/f"));
+}
+
+// Like the default mode, -I asks about a write-protected file or directory only
+// when stdin is a terminal.
+#[cfg(unix)]
+#[rstest]
+#[case::file(&["-I"], false)]
+#[case::dir(&["-d", "-I"], true)]
+#[case::recursive(&["-r", "-I"], false)]
+fn test_interactive_once_write_protected_without_terminal(
+    #[case] args: &[&str],
+    #[case] dir: bool,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    if dir {
+        at.mkdir("p");
+        at.set_mode("p", 0o555);
+    } else {
+        at.touch("p");
+        at.set_mode("p", 0o444);
+    }
+    // -r -I still asks its one question first.
+    ucmd.args(args)
+        .arg("p")
+        .pipe_in("y\n")
+        .succeeds()
+        .stderr_does_not_contain("write-protected");
+    assert!(!at.file_exists("p") && !at.dir_exists("p"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_interactive_once_write_protected_on_terminal() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.set_mode("f", 0o444);
+    ucmd.args(&["-I", "---presume-input-tty", "f"])
+        .pipe_in("n\n")
+        .succeeds()
+        .stderr_only("rm: remove write-protected regular empty file 'f'? ");
+    assert!(at.file_exists("f"));
+}
+
 #[cfg(not(windows))]
 #[test]
 fn test_inaccessible_dir_recursive() {
