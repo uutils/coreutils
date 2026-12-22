@@ -822,137 +822,54 @@ pub fn uu_app() -> Command {
         )
 }
 
-/// Replace bare `%s` conversion specifiers in `fmt` with the Unix epoch second
-/// using floor semantics.
-///
-/// GNU `date` rounds `%s` toward negative infinity for negative fractional
-/// timestamps, whereas jiff's `%s` truncates toward zero. `%%` escapes are
-/// preserved and every other specifier is left untouched for jiff to render.
-fn substitute_epoch_seconds<'a>(fmt: &'a str, date: &ZonedDateTime) -> Cow<'a, str> {
+/// Render `%s` with floor semantics before jiff can truncate it toward zero.
+fn substitute_epoch_seconds<'a>(
+    fmt: &'a str,
+    date: &ZonedDateTime,
+) -> Result<Cow<'a, str>, String> {
     if !fmt.contains('%') || !fmt.contains('s') {
-        return Cow::Borrowed(fmt);
+        return Ok(Cow::Borrowed(fmt));
     }
 
     let seconds = timestamp_seconds_floor(date.timestamp());
-    Cow::Owned(substitute_epoch_seconds_value(fmt, seconds))
+    rewrite_numeric_specifiers(fmt, |spec| (spec == "s").then_some(seconds)).map(Cow::Owned)
 }
 
 fn timestamp_seconds_floor(timestamp: Timestamp) -> i64 {
     timestamp.as_second() - i64::from(timestamp.subsec_nanosecond() < 0)
 }
 
-struct FormatSpec<'a> {
-    flags: &'a str,
-    width: Option<usize>,
-    index: usize,
-}
-
-fn scan_format_spec(format_string: &str, start: usize) -> FormatSpec<'_> {
-    let bytes = format_string.as_bytes();
-    let mut index = start + 1;
-    let flags_start = index;
-    while bytes
-        .get(index)
-        .is_some_and(|byte| b"_0^#+-".contains(byte))
-    {
-        index += 1;
-    }
-    let width_start = index;
-    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-        index += 1;
-    }
-
-    let width_text = &format_string[width_start..index];
-    let width = if width_text.is_empty() {
-        None
-    } else {
-        Some(width_text.parse::<usize>().unwrap_or(usize::MAX))
-    };
-
-    FormatSpec {
-        flags: &format_string[flags_start..width_start],
-        width,
-        index,
-    }
-}
-
-/// Rewrite selected format specifiers while preserving escaped percent signs.
-/// Returning `None` leaves an unrecognized specifier for the normal formatter.
-fn rewrite_format_specifiers(
-    format_string: &str,
-    mut rewrite: impl FnMut(usize, u8, &FormatSpec<'_>) -> Option<String>,
-) -> String {
-    let mut output = String::with_capacity(format_string.len());
-    let bytes = format_string.as_bytes();
-    let mut index = 0;
-
-    while index < bytes.len() {
-        if bytes[index] != b'%' {
-            let ch = format_string[index..].chars().next().unwrap_or_default();
-            output.push(ch);
-            index += ch.len_utf8();
+/// Substitute numeric fields that jiff cannot render from the supplied date.
+/// Leave escaped percent signs and all other conversions for the formatter.
+fn rewrite_numeric_specifiers(
+    fmt: &str,
+    value: impl Fn(&str) -> Option<i64>,
+) -> Result<String, String> {
+    let mut output = String::with_capacity(fmt.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while let Some(offset) = fmt[i..].find('%') {
+        i += offset;
+        if fmt[i..].starts_with("%%") {
+            i += 2;
             continue;
         }
-
-        let start = index;
-        index += 1;
-        if bytes.get(index) == Some(&b'%') {
-            output.push_str("%%");
-            index += 1;
+        let Some(parsed) = format_modifiers::parse_format_spec(&fmt[i..]) else {
+            i += 1;
             continue;
-        }
-
-        let spec = scan_format_spec(format_string, start);
-        let Some(&specifier) = bytes.get(spec.index) else {
-            output.push('%');
-            break;
         };
-
-        if let Some(replacement) = rewrite(start, specifier, &spec) {
-            output.push_str(&replacement);
-            index = spec.index + 1;
-        } else {
-            output.push('%');
-            index = start + 1;
+        let start = i;
+        i += parsed.len;
+        if let Some(number) = value(parsed.spec) {
+            output.push_str(&fmt[copied..start]);
+            let formatted =
+                format_modifiers::format_number(parsed, number).map_err(|e| e.to_string())?;
+            output.push_str(&formatted);
+            copied = i;
         }
     }
-
-    output
-}
-
-/// Expand `%s` conversions that carry GNU flags or a width before the regular
-/// formatter sees them. Other conversions are left intact for jiff.
-fn substitute_epoch_seconds_value(fmt: &str, seconds: i64) -> String {
-    if !fmt.contains('%') || !fmt.contains('s') {
-        return fmt.to_string();
-    }
-
-    rewrite_format_specifiers(fmt, |start, specifier, spec| {
-        if specifier != b's' {
-            return None;
-        }
-        if spec.width.is_some_and(|width| width > u16::MAX as usize) {
-            // Leave oversized fields for the normal modifier path, which
-            // reports the bounded-allocation error instead of allocating.
-            Some(fmt[start..=spec.index].to_string())
-        } else {
-            Some(format_epoch_seconds(seconds, spec.flags, spec.width))
-        }
-    })
-}
-
-/// Format epoch seconds while keeping the sign ahead of zero padding and
-/// applying GNU's special no-padding and space-padding modes.
-fn format_epoch_seconds(seconds: i64, flags: &str, width: Option<usize>) -> String {
-    let Some(width) = width.filter(|_| !flags.ends_with('-')) else {
-        return seconds.to_string();
-    };
-
-    if flags.ends_with('_') {
-        format!("{seconds:width$}")
-    } else {
-        format!("{seconds:0width$}")
-    }
+    output.push_str(&fmt[copied..]);
+    Ok(output)
 }
 
 /// Remove the `O` strftime modifier from `fmt`.
@@ -1195,8 +1112,14 @@ fn format_extended_default(
         // Expand %x, %X and %r first, so that a %Y they hold is replaced too.
         let fmt = expand_locale_formats(&surrogate, fmt, config, false, 0)?;
         let fmt = expand_extended_composites(fmt.as_ref(), output.year, plus_extended_year);
-        let fmt = substitute_extended_year(&fmt, output.year, iso_year);
-        let fmt = substitute_epoch_seconds_value(&fmt, date.unix_seconds());
+        let fmt = rewrite_numeric_specifiers(&fmt, |spec| match spec {
+            "Y" => Some(i64::from(output.year)),
+            "C" => Some(i64::from(output.year / 100)),
+            "G" => Some(i64::from(iso_year)),
+            "g" => Some(i64::from(iso_year % 100)),
+            "s" => Some(date.unix_seconds()),
+            _ => None,
+        })?;
         format_date_with_locale_aware_months(&surrogate, &fmt, config, false)
     })?;
 
@@ -1287,30 +1210,6 @@ fn is_leap_year(year: u32) -> bool {
     (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
-/// Expand year conversions to an out-of-range year.
-fn substitute_extended_year(format_string: &str, year: u32, iso_year: u32) -> String {
-    rewrite_format_specifiers(format_string, |start, specifier, spec| {
-        let (value, default_width) = (match specifier {
-            b'Y' => Some((year, 4)),
-            b'C' => Some((year / 100, 2)),
-            b'G' => Some((iso_year, 4)),
-            b'g' => Some((iso_year % 100, 2)),
-            _ => None,
-        })?;
-
-        if spec.width.is_some_and(|width| width > u16::MAX as usize) {
-            return Some(format_string[start..=spec.index].to_string());
-        }
-
-        Some(format_extended_year_value(
-            value,
-            default_width,
-            spec.flags,
-            spec.width,
-        ))
-    })
-}
-
 /// Expand `%x`, `%X` and `%r` to the locale's formats, which jiff hardcodes to
 /// the C ones, and `%p` and `%P` to the locale's AM/PM markers. GNU pads and
 /// cases a modified `%x`, `%X` or `%r` (`%10X`, `%^r`) as a whole, so that one
@@ -1391,50 +1290,6 @@ fn expand_locale_formats<'a>(
     Ok(Cow::Owned(output))
 }
 
-fn format_extended_year_value(
-    value: u32,
-    default_width: usize,
-    flags: &str,
-    width: Option<usize>,
-) -> String {
-    let mut digits = value.to_string();
-    let mut pad = format_modifiers::Pad::Zero;
-    // `+` only adds a sign when no other padding flag follows it.
-    let mut force_sign = false;
-    for flag in flags.chars() {
-        match flag {
-            '-' => pad = format_modifiers::Pad::None,
-            '_' => pad = format_modifiers::Pad::Space,
-            '0' | '+' => pad = format_modifiers::Pad::Zero,
-            _ => continue,
-        }
-        force_sign = flag == '+';
-    }
-    let add_sign = force_sign
-        && (width.is_some_and(|width| width > default_width) || digits.len() > default_width);
-    if add_sign {
-        digits.insert(0, '+');
-    }
-    let Some(width) = width else {
-        return digits;
-    };
-    if matches!(pad, format_modifiers::Pad::None) || width <= digits.len() {
-        return digits;
-    }
-
-    let padding = width - digits.len();
-    if matches!(pad, format_modifiers::Pad::Zero) && digits.starts_with('+') {
-        format!("+{}{}", "0".repeat(padding), &digits[1..])
-    } else {
-        let pad_char = match pad {
-            format_modifiers::Pad::Space => ' ',
-            format_modifiers::Pad::Zero => '0',
-            format_modifiers::Pad::None => unreachable!(),
-        };
-        format!("{}{digits}", pad_char.to_string().repeat(padding))
-    }
-}
-
 fn format_date_with_locale_aware_months(
     date: &ZonedDateTime,
     format_string: &str,
@@ -1458,7 +1313,7 @@ fn format_date_with_locale_aware_months(
     // negative infinity (e.g. `@-1.5` → `-2`, not `-1`). Every other field jiff
     // produces already agrees with GNU, so only `%s` needs correcting; rewrite it
     // to the floored epoch second before jiff sees the format string.
-    let fmt = &*substitute_epoch_seconds(fmt, date);
+    let fmt = &*substitute_epoch_seconds(fmt, date)?;
     let fmt = &*strip_o_modifier(fmt);
 
     // Check if format string has GNU modifiers (width/flags) and format if present

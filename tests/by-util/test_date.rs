@@ -138,6 +138,15 @@ fn test_large_year_custom_formats_match_gnu() {
 }
 
 #[test]
+fn test_extended_year_iso_week_year_padding() {
+    // December 31, 10002 is in the first ISO week of 10003.
+    new_ucmd!()
+        .args(&["-u", "-d", "10002-12-31", "+%g|%_g|%-g|%+3g"])
+        .succeeds()
+        .stdout_only("03| 3|3|+03\n");
+}
+
+#[test]
 fn test_date_rejects_input_that_cannot_take_a_timezone() {
     // A trailing timezone abbreviation must not rescue an input that already
     // carries zone information, or that cannot take a zone at all. GNU date
@@ -2678,6 +2687,8 @@ fn test_date_negative_fractional_epoch_flooring() {
         ("@-100.5", "+%s", "-101\n"),
         ("@-0.5", "+%5s", "-0001\n"),
         ("@-0.5", "+%_5s", "   -1\n"),
+        // Case flags do not override the padding flag.
+        ("@-0.5", "+%_#5s|%-^5s", "   -1|-1\n"),
         // Positive fractions and whole seconds are unaffected.
         ("@42.9", "+%s", "42\n"),
         ("@-7", "+%s", "-7\n"),
