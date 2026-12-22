@@ -646,19 +646,25 @@ fn test_whitespace_in_fields_is_output_as_space() {
 #[test]
 fn test_bidi_filename_error() {
     let name = "\u{2066}";
-    // Missing file
     new_ucmd!()
         .arg(name)
         .env("LC_ALL", "C.UTF-8")
         .fails_with_code(1)
-        .stderr_contains(format!("ptx: {name}: "));
-    // Directory
+        .stderr_only(format!("ptx: {name}: No such file or directory\n"));
+}
+
+// Reading a directory fails with "Is a directory" on unix only;
+// Windows already refuses to open it with a different error.
+#[test]
+#[cfg(unix)]
+fn test_bidi_dirname_error() {
+    let name = "\u{2066}";
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir(name);
     ucmd.arg(name)
         .env("LC_ALL", "C.UTF-8")
         .fails_with_code(1)
-        .stderr_contains(format!("ptx: {name}: "));
+        .stderr_only(format!("ptx: {name}: Is a directory\n"));
 }
 
 #[test]
@@ -669,5 +675,5 @@ fn test_bidi_output_filename_error() {
         .env("LC_ALL", "C.UTF-8")
         .pipe_in("hello\n")
         .fails_with_code(1)
-        .stderr_contains(format!("ptx: {name}: "));
+        .stderr_only(format!("ptx: {name}: No such file or directory\n"));
 }

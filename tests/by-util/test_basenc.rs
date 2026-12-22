@@ -326,5 +326,5 @@ fn test_bidi_filename_error() {
         .arg(name)
         .env("LC_ALL", "C.UTF-8")
         .fails_with_code(1)
-        .stderr_contains(format!("basenc: {name}: "));
+        .stderr_only(format!("basenc: {name}: No such file or directory\n"));
 }

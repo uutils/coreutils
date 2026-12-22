@@ -1578,12 +1578,12 @@ fn test_bidi_filename_error() {
         .args(&["-b1", name])
         .env("LC_ALL", "C.UTF-8")
         .fails_with_code(1)
-        .stderr_contains(format!("cut: {name}: "));
+        .stderr_only(format!("cut: {name}: No such file or directory\n"));
     // Directory
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir(name);
     ucmd.args(&["-b1", name])
         .env("LC_ALL", "C.UTF-8")
         .fails_with_code(1)
-        .stderr_contains(format!("cut: {name}: "));
+        .stderr_only(format!("cut: {name}: Is a directory\n"));
 }
