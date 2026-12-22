@@ -12,10 +12,19 @@ use uucore::{HelpVersion as _, crate_version, show_error, translate};
 pub fn uumain(mut args: impl uucore::Args) -> i32 {
     #[cold]
     #[inline(never)]
-    fn cold_error(e: io::Error) -> i32 {
-        if e.kind() != io::ErrorKind::BrokenPipe {
-            show_error!("{}", strip_errno(&e));
+    fn help_version(flag: std::ffi::OsString) -> i32 {
+        let res = if flag == "--help" {
+            uu_app().print_help()
+        } else if flag == "--version" {
+            // avoid `uu_app` for smaller binary size
+            writeln!(io::stdout(), "false {}", crate_version!())
+        } else {
             return 1;
+        };
+        if let Err(e) = res
+            && e.kind() != io::ErrorKind::BrokenPipe
+        {
+            show_error!("{}", strip_errno(&e));
         }
         1
     }
@@ -24,20 +33,7 @@ pub fn uumain(mut args: impl uucore::Args) -> i32 {
     let (Some(flag), None) = (args.nth(1), args.next()) else {
         return 1;
     };
-
-    let res = if flag == "--help" {
-        uu_app().print_help()
-    } else if flag == "--version" {
-        // avoid uu_app for smaller binary size
-        writeln!(io::stdout(), "false {}", crate_version!())
-    } else {
-        return 1;
-    };
-
-    match res {
-        Ok(()) => 1,
-        Err(e) => cold_error(e),
-    }
+    help_version(flag)
 }
 
 pub fn uu_app() -> Command {
