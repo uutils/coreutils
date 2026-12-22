@@ -2056,8 +2056,8 @@ fn test_interactive_recursive_unreadable_dir(#[case] mode: u32) {
     at.mkdir("dir");
     at.set_mode("dir", mode);
 
+    // Nothing is asked, so rm reads no input.
     ucmd.args(&["-r", "-i", "dir"])
-        .pipe_in("y\ny\n")
         .fails_with_code(1)
         .stderr_only("rm: cannot remove 'dir': Permission denied\n");
     assert!(at.dir_exists("dir"));
