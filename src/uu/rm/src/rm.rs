@@ -681,6 +681,16 @@ fn is_writable_metadata(_metadata: &Metadata) -> bool {
     true
 }
 
+/// Ask whether to remove a directory that `-r` cannot read. As for any other
+/// directory, GNU asks only whether it is write-protected.
+fn prompt_unreadable_dir(path: &Path, writable: bool) -> bool {
+    if writable {
+        prompt_yes!("remove directory {}?", path.quote())
+    } else {
+        prompt_yes!("remove write-protected directory {}?", path.quote())
+    }
+}
+
 /// Recursively remove the directory tree rooted at the given path.
 ///
 /// If `path` is a file or a symbolic link, just remove it. If it is a
@@ -718,9 +728,17 @@ fn remove_dir_recursive(
                 if !options.dir {
                     return show_permission_denied_error(path);
                 }
-                if !prompt_dir(path, options) {
+                if !prompt_unreadable_dir(path, is_writable_metadata(&metadata)) {
                     return false;
                 }
+                // Already asked: remove it here, so that no later step asks
+                // again. Only an empty directory can be removed unseen.
+                return if fs::remove_dir(path).is_ok() {
+                    report_verbose_write_error(verbose_removed_directory(path, options));
+                    false
+                } else {
+                    show_permission_denied_error(path)
+                };
             }
             // Base case 3: this is a non-empty directory, but the user
             // doesn't want to descend into it.

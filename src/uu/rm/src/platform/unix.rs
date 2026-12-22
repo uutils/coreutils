@@ -22,9 +22,9 @@ use uucore::show_error;
 use uucore::translate;
 
 use super::super::{
-    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend, remove_file,
-    report_verbose_write_error, show_permission_denied_error, show_removal_error,
-    verbose_removed_directory, verbose_removed_file,
+    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend,
+    prompt_unreadable_dir, remove_file, report_verbose_write_error, show_permission_denied_error,
+    show_removal_error, verbose_removed_directory, verbose_removed_file,
 };
 
 #[inline]
@@ -571,10 +571,9 @@ pub fn safe_remove_dir_recursive_impl(
                         let path = path_of(&path_buf);
                         if !options.dir {
                             error |= show_permission_denied_error(path);
-                        } else if prompt_dir_with_mode(
+                        } else if prompt_unreadable_dir(
                             path,
-                            entry_stat.st_mode as libc::mode_t,
-                            options,
+                            mode_writable(entry_stat.st_mode as libc::mode_t),
                         ) {
                             error |= handle_permission_denied(&cur_fd, &entry_name, path, options);
                         }
