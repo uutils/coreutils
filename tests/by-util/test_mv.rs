@@ -2348,6 +2348,43 @@ mod inter_partition_copying {
         }
     }
 
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[rstest::rstest]
+    #[case::private("queue", 0o600)]
+    #[case::wider_than_umask("queue", 0o662)]
+    #[case::private_in_directory("spool", 0o600)]
+    #[case::wider_than_umask_in_directory("spool", 0o662)]
+    fn test_mv_inter_partition_keeps_fifo_mode(#[case] source: &str, #[case] mode: u32) {
+        use std::os::unix::fs::FileTypeExt;
+
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.mkdir("spool");
+        for fifo in ["queue", "spool/queue"] {
+            at.mkfifo(fifo);
+            set_permissions(at.plus(fifo), PermissionsExt::from_mode(mode)).unwrap();
+        }
+
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        scene
+            .ucmd()
+            .umask(0o027)
+            .arg(source)
+            .arg(other_fs_tempdir.path())
+            .succeeds()
+            .no_output();
+
+        let source_fifo = if source == "spool" {
+            "spool/queue"
+        } else {
+            source
+        };
+        let meta = fs::symlink_metadata(other_fs_tempdir.path().join(source_fifo)).unwrap();
+        assert!(meta.file_type().is_fifo());
+        assert_eq!(meta.permissions().mode() & 0o7777, mode);
+        assert!(!at.plus(source).exists());
+    }
+
     // Directories below the moved one keep their mode and their ACL (#15784).
     #[uutests::wasi_ignore(HostPathsNotVisible)]
     #[test]
