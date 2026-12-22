@@ -212,7 +212,7 @@ jobs:
         # Install a package for one of the tests
         # Some tests are silently skipped if some tools are missing
         sudo rm -vf /etc/apt/sources.list.d/*.list
-        sudo apt-get -y update ; sudo apt-get -y install attr fakeroot strace
+        sudo apt-get -y update ; sudo apt-get -y install attr fakeroot pseudo strace
         # Some tests are silently skipped if unshare failed
         # userns is enabled only on few jobs for security
         sudo sysctl -w kernel.unprivileged_userns_clone=1

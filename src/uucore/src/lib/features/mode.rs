@@ -3,14 +3,14 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (vars) fperm srwx
+// spell-checker:ignore (vars) fperm srwx fakeroot
 
 //! Set of functions to parse modes
 
 use std::ffi::OsString;
 use std::ops::Range;
 
-#[cfg(windows)]
+#[cfg(any(unix, windows))]
 use libc::umask;
 
 use crate::quoting_style::escape_control_chars;
@@ -411,16 +411,19 @@ pub fn get_umask() -> u32 {
     // from /proc/self/status. But that's a lot of work.
     #[cfg(unix)]
     {
-        use rustix::fs::Mode;
-        use rustix::process::umask;
         if let Some(mask) = HELD_UMASK.get() {
             return mask;
         }
         let _lock = lock_umask();
 
-        let mask = umask(Mode::empty());
-        let _ = umask(mask);
-        mask.bits() as u32
+        // Go through the `libc::umask()` for some `LD_PRELOAD` tools e.g. `pseudo`.
+        // SAFETY: umask always succeeds and operates on no memory. It
+        // is process-wide, so other threads can race on its value, but
+        // that cannot violate Rust's guarantees.
+        let mask = unsafe { umask(0) };
+        // SAFETY: same as above; restores the value just read.
+        unsafe { umask(mask) };
+        mask as u32
     }
 
     #[cfg(windows)]
@@ -428,6 +431,7 @@ pub fn get_umask() -> u32 {
         // SAFETY: umask always succeeds and doesn't operate on memory. Races are
         // possible but it can't violate Rust's guarantees.
         let mask = unsafe { umask(0) };
+        // SAFETY: same as above; restores the value just read.
         unsafe { umask(mask) };
         mask as u32
     }
@@ -441,17 +445,18 @@ pub fn get_umask() -> u32 {
 
 #[cfg(unix)]
 struct UmaskGuard {
-    previous: rustix::fs::Mode,
+    previous: u32,
     held: Option<u32>,
 }
 
 #[cfg(unix)]
 impl UmaskGuard {
     fn set(mask: u32) -> Self {
-        // `rustix::fs::RawMode` is u16 on some targets and u32 on others.
-        let mode = rustix::fs::Mode::from_bits_truncate(mask as rustix::fs::RawMode);
+        // SAFETY: umask always succeeds and operates on no memory. It is
+        // process-wide, so other threads can race on its value, but that
+        // cannot violate Rust's guarantees.
         Self {
-            previous: rustix::process::umask(mode),
+            previous: unsafe { umask(mask as libc::mode_t) } as u32,
             held: HELD_UMASK.replace(Some(mask & 0o777)),
         }
     }
@@ -460,7 +465,8 @@ impl UmaskGuard {
 #[cfg(unix)]
 impl Drop for UmaskGuard {
     fn drop(&mut self) {
-        rustix::process::umask(self.previous);
+        // SAFETY: umask always succeeds and operates on no memory.
+        unsafe { umask(self.previous as libc::mode_t) };
         HELD_UMASK.set(self.held);
     }
 }

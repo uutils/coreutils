@@ -5,7 +5,7 @@
 
 // spell-checker:ignore (linux) rlimit prlimit coreutil ggroups uchild uncaptured scmd SHLVL canonicalized openpty openpt grantpt unlockpt ptsname tcsetwinsize CLOEXEC RDWR SETFD
 // spell-checker:ignore (linux) winsize xpixel ypixel setrlimit FSIZE SIGBUS SIGSEGV SIGXFSZ EFBIG sigbus tmpfs mksocket
-// spell-checker:ignore (ToDO) ttyname getlogin ptest Yocto
+// spell-checker:ignore (ToDO) ttyname getlogin ptest Yocto pseudo LOCALSTATEDIR
 
 #![allow(dead_code)]
 #![allow(
@@ -90,6 +90,36 @@ pub fn has_fakeroot_support() -> bool {
         .arg("true")
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// Check that `pseudo` works on the system and prepare the environment
+/// needed to run commands under it, as (`PSEUDO_PREFIX`, `PSEUDO_LOCALSTATEDIR`).
+///
+/// `pseudo` keeps its database below `PSEUDO_LOCALSTATEDIR`, which is
+/// usually not writable when pseudo comes from a distribution package,
+/// so the returned state directory is a fresh temporary one. `PSEUDO_PREFIX`
+/// is derived from where the `pseudo` binary was found, because pseudo
+/// cannot find its library when the environment is cleared.
+pub fn pseudo_test_env() -> Option<(PathBuf, PathBuf)> {
+    let exe = env::split_paths(&env::var_os("PATH")?)
+        .map(|dir| dir.join("pseudo"))
+        .find(|p| p.is_file())?;
+    let exe = fs::canonicalize(exe).ok()?;
+    let prefix = exe.parent()?.parent()?.to_path_buf();
+    let state = env::temp_dir().join(format!("uutils-pseudo-state-{}", std::process::id()));
+    fs::create_dir_all(&state).ok()?;
+    let works = Command::new("pseudo")
+        .env("PSEUDO_PREFIX", &prefix)
+        .env("PSEUDO_LOCALSTATEDIR", &state)
+        .arg("true")
+        .status()
+        .is_ok_and(|s| s.success());
+    if works {
+        Some((prefix, state))
+    } else {
+        let _ = fs::remove_dir_all(&state);
+        None
+    }
 }
 
 /// Same as [`get_tests_binary`], but returns `None` instead of panicking.
