@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore readelf
+// spell-checker:ignore readelf winsize xpixel ypixel
 
 use uutests::util::TestScenario;
 
@@ -64,6 +64,30 @@ fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
             .status
             .success()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_coreutils_help_on_narrow_terminal() {
+    use uutests::util::TerminalSimulation;
+
+    let scene = TestScenario::new("narrow_help");
+    scene
+        .cmd(&scene.bin_path)
+        .arg("--help")
+        .terminal_sim_stdio(TerminalSimulation {
+            stdout: true,
+            size: Some(libc::winsize {
+                ws_row: 24,
+                ws_col: 1,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            }),
+            ..Default::default()
+        })
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("Currently defined functions:");
 }
 
 #[rstest::rstest]
