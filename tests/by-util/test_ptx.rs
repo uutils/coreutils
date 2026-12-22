@@ -7,7 +7,9 @@
 // spell-checker:ignore funnnnnnnnnnnnnnnnn
 
 use rstest::rstest;
-use uutests::{at_and_ucmd, new_ucmd};
+#[cfg(unix)]
+use uutests::at_and_ucmd;
+use uutests::new_ucmd;
 
 #[test]
 fn test_invalid_arg() {
@@ -655,6 +657,7 @@ fn test_bidi_filename_error() {
 
 // Reading a directory fails with "Is a directory" on unix only;
 // Windows already refuses to open it with a different error.
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 #[cfg(unix)]
 fn test_bidi_dirname_error() {
