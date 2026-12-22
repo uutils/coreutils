@@ -17,7 +17,7 @@ use crate::error::{FromIo, UResult, USimpleError};
 use crate::line_ending::LineEnding;
 use crate::quoting_style::locale_aware_shell_escape;
 use crate::sum::DigestOutput;
-use crate::{show, translate_text};
+use crate::{os_str_as_bytes_lossy, show, translate_text};
 
 /// Use the same buffer size as GNU when reading a file to create a checksum
 /// from it: 32 KiB.
@@ -167,7 +167,7 @@ fn write_legacy_checksum(
     // (GNU prints "-" for an explicit "-", but omits it for implicit stdin).
     if options.has_file_operands {
         write!(w, " ")?;
-        w.write_all(filename.to_string_lossy().as_bytes())?;
+        w.write_all(&os_str_as_bytes_lossy(filename))?;
     }
     Ok(())
 }
