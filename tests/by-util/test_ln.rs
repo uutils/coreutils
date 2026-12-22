@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore dirlink
+// spell-checker:ignore dirlink linkx
 
 #![allow(clippy::similar_names)]
 
@@ -1788,8 +1788,11 @@ fn test_backup_dangling_symlink_source_physical_vs_logical() {
 
 /// `ln -f` must not fail with "File exists" when the destination is
 /// created concurrently by another process: it retries through a
-/// temporary name, like GNU.
+/// temporary name, like GNU. The retry replaces the destination
+/// atomically, which only the unix rename-over path provides, so this
+/// hammer test is unix-only.
 #[test]
+#[cfg(unix)]
 fn test_ln_force_concurrent_destination() {
     use std::thread;
 
