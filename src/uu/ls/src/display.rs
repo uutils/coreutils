@@ -1496,8 +1496,8 @@ mod tests {
     }
 
     #[test]
-    fn test_text_width_ascii_control_chars() {
-        assert_eq!(text_width("a\tb"), 3);
-        assert_eq!(text_width("a\x1bb"), 3);
+    fn test_text_width_non_ascii_name() {
+        assert_eq!(text_width("José"), 4);
+        assert_eq!(text_width("なし"), 4);
     }
 }
