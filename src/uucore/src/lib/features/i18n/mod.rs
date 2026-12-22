@@ -212,9 +212,13 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn test_bare_utf8_locale_on_macos() {
+    fn test_bare_utf8_locale() {
+        let expected = if cfg!(target_os = "macos") {
+            super::UEncoding::Utf8
+        } else {
+            super::UEncoding::Ascii
+        };
         temp_env::with_vars(
             [
                 ("LC_ALL", None),
@@ -224,7 +228,7 @@ mod tests {
             || {
                 let (locale, encoding) = super::get_locale_from_env("LC_CTYPE");
                 assert_eq!(locale, super::DEFAULT_LOCALE);
-                assert_eq!(encoding, super::UEncoding::Utf8);
+                assert_eq!(encoding, expected);
             },
         );
 
@@ -251,22 +255,5 @@ mod tests {
                 assert_eq!(encoding, super::UEncoding::Ascii);
             });
         }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn test_bare_utf8_locale_non_macos() {
-        temp_env::with_vars(
-            [
-                ("LC_ALL", None),
-                ("LC_CTYPE", Some("UTF-8")),
-                ("LANG", None),
-            ],
-            || {
-                let (locale, encoding) = super::get_locale_from_env("LC_CTYPE");
-                assert_eq!(locale, super::DEFAULT_LOCALE);
-                assert_eq!(encoding, super::UEncoding::Ascii);
-            },
-        );
     }
 }
