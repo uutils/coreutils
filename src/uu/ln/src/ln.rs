@@ -533,10 +533,13 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         fs::hard_link(link_target, dst)
     };
     // Retry through a temporary name when the destination appeared in the
-    // meantime and the settings allow overwriting it.
+    // meantime and the settings allow overwriting it. The destination must
+    // resolve: a trailing slash on a regular file gives EEXIST from the link
+    // attempt without the destination being replaceable, like GNU.
     let raw = match raw {
         Err(e)
             if e.kind() == ErrorKind::AlreadyExists
+                && dst.symlink_metadata().is_ok()
                 && (overwrite_on_conflict || settings.overwrite == OverwriteMode::Force) =>
         {
             replace_link(link_target, dst, settings.symbolic)

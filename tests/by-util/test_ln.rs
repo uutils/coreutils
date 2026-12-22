@@ -1828,3 +1828,31 @@ fn test_ln_force_concurrent_destination() {
 
     assert_eq!(at.resolve_link("link"), "file");
 }
+
+/// A destination that does not resolve, like a regular file named with
+/// a trailing slash, must keep failing with "File exists" instead of
+/// being replaced through the atomic fallback: `Path::file_name` would
+/// strip the slash and rename over the file.
+#[test]
+#[cfg(unix)]
+fn test_ln_force_destination_does_not_resolve() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("target", "target");
+    at.write("notes", "data");
+
+    let mut ucmd = scene.ucmd();
+    ucmd.args(&["-sf", "target", "notes/"])
+        .fails()
+        .stderr_contains("File exists");
+    assert_eq!(at.read("notes"), "data");
+    assert!(!at.is_symlink("notes"));
+
+    // No backup is made either, since the destination does not resolve.
+    let mut ucmd = scene.ucmd();
+    ucmd.args(&["-sfb", "target", "notes/"])
+        .fails()
+        .stderr_contains("File exists");
+    assert!(!at.plus("notes~").exists());
+    assert_eq!(at.read("notes"), "data");
+}
