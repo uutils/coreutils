@@ -907,6 +907,16 @@ fn test_single_byte_locale_refolds_after_space_break() {
 }
 
 #[test]
+fn test_single_byte_locale_recounts_bytes_after_space_break() {
+    new_ucmd!()
+        .args(&["-w3", "-s"])
+        .env("LC_ALL", "C")
+        .pipe_in(" \u{00E9}ab")
+        .succeeds()
+        .stdout_is_bytes(b" \n\xc3\xa9a\nb");
+}
+
+#[test]
 fn test_character_mode_special_chars() {
     for (args, input, expected) in [
         // backspace decreases column

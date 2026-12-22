@@ -477,6 +477,7 @@ fn advance_tab<W: Write>(ctx: &mut FoldContext<'_, W>) -> UResult<()> {
     }
 }
 
+#[inline(always)]
 fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UResult<()> {
     let mut idx = 0;
     let len = line.len();
@@ -526,12 +527,7 @@ fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UR
             }
             _ => {
                 let start = idx;
-                while idx < len
-                    && !matches!(
-                        line[idx],
-                        NL | CR | TAB | 0x08 | 0x00..=0x07 | 0x0B..=0x0C | 0x0E..=0x1F | 0x7F
-                    )
-                {
+                while idx < len && !line[idx].is_ascii_control() {
                     idx += 1;
                 }
                 push_ascii_segment(&line[start..idx], ctx)?;
