@@ -291,11 +291,6 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
     // Label the directory at creation, as GNU does; relabelling after leaves a window.
     #[cfg(all(feature = "selinux", any(target_os = "android", target_os = "linux")))]
     let _selinux_guard = if config.set_security_context && uucore::selinux::is_selinux_enabled() {
-        // Looking up the default context is costly, so skip parents that
-        // already exist.
-        if is_parent && config.context.is_none() && path.is_dir() {
-            return Ok(());
-        }
         let mode = uucore::libc::S_IFDIR | mkdir_mode as uucore::libc::mode_t;
         match uucore::selinux::FsCreateContext::new(path, Some(mode), config.context) {
             Ok(guard) => Some(guard),

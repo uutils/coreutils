@@ -8,6 +8,7 @@
 //! Set of functions to manage SELinux security contexts
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::error::Error;
 use std::marker::PhantomData;
 use std::path::Path;
@@ -90,6 +91,14 @@ pub struct FsCreateContext {
     _not_send: PhantomData<*const ()>,
 }
 
+type FileLabeler = selinux::label::Labeler<selinux::label::back_end::File>;
+
+thread_local! {
+    // Opening the file context database is costly, and one run may create
+    // many files, so it is opened once.
+    static FILE_LABELER: RefCell<Option<FileLabeler>> = const { RefCell::new(None) };
+}
+
 /// GNU creates the object unlabelled rather than failing when the policy has no
 /// default for the path, or the filesystem cannot hold one (`ignorable_ctx_err`).
 fn is_ignorable_context_error(error: &(dyn Error + 'static)) -> bool {
@@ -122,7 +131,7 @@ impl FsCreateContext {
             return Err(SeLinuxError::SELinuxNotEnabled);
         }
 
-        if let Some(ctx_str) = context {
+        let installed = if let Some(ctx_str) = context {
             let c_context = std::ffi::CString::new(ctx_str.as_str()).map_err(|e| {
                 SeLinuxError::ContextConversionFailure(
                     ctx_str.to_owned(),
@@ -138,40 +147,42 @@ impl FsCreateContext {
                         selinux_error_description(&e),
                     )
                 })?;
+            true
         } else {
             // Mirror GNU's `defaultcon`.
-            let labeler =
-                selinux::label::Labeler::<selinux::label::back_end::File>::new(&[], false)
-                    .map_err(|e| {
-                        SeLinuxError::ContextRetrievalFailure(selinux_error_description(&e))
-                    })?;
-
             let path = absolute_for_policy_lookup(path);
-            let default_context =
-                match labeler.look_up_by_path(&path, mode.and_then(selinux::FileAccessMode::new)) {
+            FILE_LABELER.with_borrow_mut(|slot| {
+                let labeler = match slot {
+                    Some(labeler) => labeler,
+                    None => slot.insert(FileLabeler::new(&[], false).map_err(|e| {
+                        SeLinuxError::ContextRetrievalFailure(selinux_error_description(&e))
+                    })?),
+                };
+                let default_context = match labeler
+                    .look_up_by_path(&path, mode.and_then(selinux::FileAccessMode::new))
+                {
                     Ok(context) => context,
-                    Err(e) if is_ignorable_context_error(&e) => {
-                        return Ok(Self {
-                            installed: false,
-                            _not_send: PhantomData,
-                        });
-                    }
+                    Err(e) if is_ignorable_context_error(&e) => return Ok(false),
                     Err(e) => {
                         return Err(SeLinuxError::ContextRetrievalFailure(
                             selinux_error_description(&e),
                         ));
                     }
                 };
-
-            default_context
-                .set_for_new_file_system_objects()
-                .map_err(|e| {
-                    SeLinuxError::ContextSetFailure(String::new(), selinux_error_description(&e))
-                })?;
-        }
+                default_context
+                    .set_for_new_file_system_objects()
+                    .map_err(|e| {
+                        SeLinuxError::ContextSetFailure(
+                            String::new(),
+                            selinux_error_description(&e),
+                        )
+                    })?;
+                Ok(true)
+            })?
+        };
 
         Ok(Self {
-            installed: true,
+            installed,
             _not_send: PhantomData,
         })
     }

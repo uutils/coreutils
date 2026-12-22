@@ -679,6 +679,43 @@ fn test_selinux_default_context_relative_name() {
     }
 }
 
+/// `mkdir -pZ` opens the file context database once, not once per directory.
+#[test]
+#[cfg(all(feature = "selinux", target_os = "linux"))]
+fn test_selinux_parents_open_contexts_once() {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
+    }
+    if !std::process::Command::new("strace")
+        .args(["-o", "/dev/null", "true"])
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        println!("Skipping SELinux test: strace is unavailable");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("a");
+    let opens = |trace: &str, args: &[&str]| {
+        ts.cmd("strace")
+            .args(&["-qq", "-f", "-o", trace, "-e", "trace=open,openat"])
+            .arg(&ts.bin_path)
+            .arg("mkdir")
+            .args(args)
+            .succeeds();
+        ts.fixtures
+            .read(trace)
+            .lines()
+            .filter(|line| line.contains("/contexts/files/file_contexts"))
+            .count()
+    };
+    let single = opens("trace1", &["-Z", "single"]);
+    assert!(single > 0, "-Z did not open the file context database");
+    assert_eq!(opens("trace2", &["-pZ", "a/b/c/d"]), single);
+    assert!(ts.fixtures.dir_exists("a/b/c/d"));
+}
+
 #[test]
 fn test_mkdir_deep_nesting() {
     // Regression test for stack overflow with deeply nested directories.
