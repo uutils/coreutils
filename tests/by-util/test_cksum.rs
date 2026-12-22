@@ -234,6 +234,22 @@ fn test_legacy_output_does_not_escape_file_name(
         .stdout_only(format!("{sum} {name}\n"));
 }
 
+// Windows and macOS cannot create a file with this name.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_legacy_output_non_utf8_file_name() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name: OsString = OsStringExt::from_vec(b"a\xffb".to_vec());
+    at.touch(&name);
+
+    ucmd.arg(&name)
+        .succeeds()
+        .stdout_only_bytes(b"4294967295 0 a\xffb\n");
+}
+
 #[test]
 fn test_repeated_flags() {
     new_ucmd!()
