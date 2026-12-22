@@ -662,6 +662,28 @@ fn word_count_from_reader<T: WordCountable>(
     }
 }
 
+/// Account for `ch` in the `-L` line length. `width` is only called for a
+/// character that is not a line break or a tab.
+#[inline]
+fn add_to_line_length(
+    total: &mut WordCount,
+    current_len: &mut usize,
+    ch: char,
+    width: impl FnOnce() -> usize,
+) {
+    match ch {
+        '\n' | '\r' | '\x0c' => {
+            total.max_line_length = max(*current_len, total.max_line_length);
+            *current_len = 0;
+        }
+        '\t' => {
+            *current_len -= *current_len % 8;
+            *current_len += 8;
+        }
+        _ => *current_len += width(),
+    }
+}
+
 fn process_chunk<
     const SHOW_CHARS: bool,
     const SHOW_LINES: bool,
@@ -693,19 +715,7 @@ fn process_chunk<
             }
         }
         if SHOW_MAX_LINE_LENGTH {
-            match ch {
-                '\n' | '\r' | '\x0c' => {
-                    total.max_line_length = max(*current_len, total.max_line_length);
-                    *current_len = 0;
-                }
-                '\t' => {
-                    *current_len -= *current_len % 8;
-                    *current_len += 8;
-                }
-                _ => {
-                    *current_len += ch.width().unwrap_or(0);
-                }
-            }
+            add_to_line_length(total, current_len, ch, || ch.width().unwrap_or(0));
         }
         if SHOW_LINES && ch == '\n' {
             total.lines += 1;

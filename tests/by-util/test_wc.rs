@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (flags) lwmcL clmwL ; (path) bogusfile emptyfile manyemptylines moby notrailingnewline onelongemptyline onelongword weirdchars ioerrdir
-// spell-checker:ignore (linux) NOFILE newlocale freelocale koi
+// spell-checker:ignore (linux) NOFILE koi
 
 use rstest::rstest;
 #[cfg(any(unix, feature = "json"))]
@@ -924,21 +924,6 @@ fn test_wc_json_selected_counts(#[case] args: &[&str], #[case] expected: serde_j
     assert_eq!(value, expected);
 }
 
-/// Whether `locale` is installed, so its tests can be skipped when it is not.
-#[cfg(target_os = "linux")]
-fn locale_available(locale: &str) -> bool {
-    let name = std::ffi::CString::new(locale).unwrap();
-    // SAFETY: `name` is a valid C string, and the locale is freed right away.
-    unsafe {
-        let loc = libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut());
-        if loc.is_null() {
-            return false;
-        }
-        libc::freelocale(loc);
-    }
-    true
-}
-
 #[cfg(target_os = "linux")]
 #[rstest]
 // 0xA0 is a no-break space in ISO-8859-1 and a box-drawing character in KOI8-R.
@@ -947,36 +932,29 @@ fn locale_available(locale: &str) -> bool {
 #[case::latin1_nbsp_only("fr_FR.ISO-8859-1", b"\xA0", "-w", "0\n")]
 #[case::latin1_nbsp_width("fr_FR.ISO-8859-1", b"=\xA0=", "-L", "3\n")]
 #[case::latin1_letter_width("fr_FR.ISO-8859-1", b"\xE9t\xE9", "-L", "3\n")]
-#[case::latin1_control_width("fr_FR.ISO-8859-1", b"a\x85b", "-wL", "1 2\n")]
+#[case::latin1_control_width("fr_FR.ISO-8859-1", b"a\x85b", "-wL", "      1       2\n")]
 #[case::koi8r_nbsp("ru_RU.KOI8-R", b"=\x9A=", "-w", "2\n")]
-#[case::koi8r_box("ru_RU.KOI8-R", b"=\xA0=", "-wL", "1 3\n")]
+#[case::koi8r_box("ru_RU.KOI8-R", b"=\xA0=", "-wL", "      1       3\n")]
 fn test_single_byte_locale(
     #[case] locale: &str,
     #[case] input: &[u8],
     #[case] arg: &str,
     #[case] expected: &str,
 ) {
-    if !locale_available(locale) {
-        println!("skipped: locale {locale} is not installed");
-        return;
-    }
-    let result = new_ucmd!()
+    uutests::skip_if_locale_unavailable!(locale);
+    new_ucmd!()
         .arg(arg)
         .env("LC_ALL", locale)
         .pipe_in(input)
-        .succeeds();
-    let fields: Vec<&str> = result.stdout_str().split_whitespace().collect();
-    assert_eq!(fields.join(" ") + "\n", expected);
+        .succeeds()
+        .stdout_is(expected);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn test_single_byte_locale_posixly_correct() {
     let locale = "fr_FR.ISO-8859-1";
-    if !locale_available(locale) {
-        println!("skipped: locale {locale} is not installed");
-        return;
-    }
+    uutests::skip_if_locale_unavailable!(locale);
     new_ucmd!()
         .arg("-w")
         .env("LC_ALL", locale)
@@ -984,4 +962,22 @@ fn test_single_byte_locale_posixly_correct() {
         .pipe_in(*b"=\xA0=")
         .succeeds()
         .stdout_is("1\n");
+}
+
+// The locale name says UTF-8 in a spelling that is not recognized as UTF-8,
+// so the input is counted byte by byte, but the C library loads a UTF-8
+// locale. No byte above 0x7F is a character on its own there, so the bytes of
+// a no-break space must not be looked up one by one. Android, where the
+// default locale is UTF-8, takes the same path when no locale is set.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_single_byte_counting_in_utf8_libc_locale() {
+    let locale = "en_US.UTF_8";
+    uutests::skip_if_locale_unavailable!(locale);
+    new_ucmd!()
+        .arg("-w")
+        .env("LC_ALL", locale)
+        .pipe_in("word\u{00A0}word")
+        .succeeds()
+        .stdout_is("2\n");
 }
