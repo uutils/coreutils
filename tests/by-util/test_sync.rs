@@ -5,7 +5,7 @@
 
 use std::fs;
 use tempfile::tempdir;
-use uutests::{at_and_ucmd, new_ucmd};
+use uutests::new_ucmd;
 
 #[test]
 fn test_invalid_arg() {
@@ -355,6 +355,7 @@ fn test_sync_data_fifo_fails_immediately() {
 #[cfg(not(windows))]
 #[test]
 fn test_sync_data_write_only_file() {
+    use uutests::at_and_ucmd;
     let (at, mut ucmd) = at_and_ucmd!();
     at.touch("file");
     at.set_mode("file", 0o200);
@@ -364,6 +365,7 @@ fn test_sync_data_write_only_file() {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn test_sync_fs_write_only_file() {
+    use uutests::at_and_ucmd;
     let (at, mut ucmd) = at_and_ucmd!();
     at.touch("file");
     at.set_mode("file", 0o200);
