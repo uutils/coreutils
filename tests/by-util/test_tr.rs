@@ -1248,7 +1248,7 @@ fn check_complement_2_unique_in_set2() {
     let x226 = "x".repeat(226);
 
     // [y*] is expanded tp "y" here
-    let arg = x226 + "[y*]xxx";
+    let arg = format!("{x226}[y*]xxx");
     new_ucmd!().args(&["-c", "[:upper:]", arg.as_str()]).fails();
 }
 
@@ -1257,7 +1257,7 @@ fn check_complement_1_unique_in_set2() {
     let x226 = "x".repeat(226);
 
     // [y*] is expanded to "" here
-    let arg = x226 + "[y*]xxxx";
+    let arg = format!("{x226}[y*]xxxx");
     new_ucmd!()
         .args(&["-c", "[:upper:]", arg.as_str()])
         .succeeds();

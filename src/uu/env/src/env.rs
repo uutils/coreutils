@@ -1299,6 +1299,7 @@ fn apply_removal_of_all_env_vars(opts: &Options<'_>) {
     // remove all env vars if told to ignore presets
     if opts.ignore_env {
         for (ref name, _) in env::vars_os() {
+            // SAFETY: env is single-threaded; no concurrent environment access.
             unsafe {
                 env::remove_var(name);
             }
@@ -1378,6 +1379,7 @@ fn make_options<'a>(
 fn apply_unset_env_vars(opts: &Options<'_>) -> Result<(), Box<dyn UError>> {
     for name in &opts.unsets {
         validate_unset_arg(name)?;
+        // SAFETY: env is single-threaded; no concurrent environment access.
         unsafe {
             env::remove_var(name);
         }
@@ -1440,6 +1442,7 @@ fn apply_specified_env_vars(opts: &Options<'_>) {
             );
             continue;
         }
+        // SAFETY: env is single-threaded; no concurrent environment access.
         unsafe {
             env::set_var(name, val);
         }
@@ -1470,6 +1473,7 @@ fn apply_signal_action(
             // Set environment variable to communicate to Rust child processes
             // that SIGPIPE should be default (not ignored)
             if matches!(action_kind, SignalActionKind::Default) {
+                // SAFETY: env is single-threaded; no concurrent environment access.
                 unsafe {
                     env::set_var("RUST_SIGPIPE", "default");
                 }
@@ -1503,6 +1507,7 @@ fn ignore_signal(sig: usize) -> UResult<()> {
 fn reset_signal(sig: usize) -> UResult<()> {
     // nix::sys::signal::Signal does not cover real-time signals, so we need to call
     // libc::signal directly.
+    // SAFETY: installing SIG_DFL runs no user code; SIG_ERR is checked below.
     let result = unsafe {
         let res = libc::signal(sig as core::ffi::c_int, libc::SIG_DFL);
         nix::errno::Errno::result(res)
@@ -1520,8 +1525,10 @@ fn reset_signal(sig: usize) -> UResult<()> {
 fn sigset_from_signal_value(sig: usize) -> UResult<SigSet> {
     // nix::sys::signal::Signal does not cover real time signals, so we need to build
     // sigset_t manually using libc.
+    // SAFETY: all-zero sigset_t is valid; sigemptyset initializes it right after.
     let mut sigset: libc::sigset_t = unsafe { zeroed() };
 
+    // SAFETY: `sigset` is a valid, writable local sigset_t.
     if let Err(err) = unsafe { nix::errno::Errno::result(libc::sigemptyset(&raw mut sigset)) } {
         return Err(USimpleError::new(
             125,
@@ -1533,6 +1540,7 @@ fn sigset_from_signal_value(sig: usize) -> UResult<SigSet> {
         ));
     }
 
+    // SAFETY: `sigset` was initialized by sigemptyset; errors are checked.
     if let Err(err) = unsafe {
         nix::errno::Errno::result(libc::sigaddset(&raw mut sigset, sig as core::ffi::c_int))
     } {
@@ -1546,6 +1554,7 @@ fn sigset_from_signal_value(sig: usize) -> UResult<SigSet> {
         ));
     }
 
+    // SAFETY: `sigset` was initialized by sigemptyset/sigaddset, both of which succeeded.
     Ok(unsafe { SigSet::from_sigset_t_unchecked(sigset) })
 }
 

@@ -21,6 +21,7 @@ impl ProcessChecker {
     pub fn new(process_id: Pid) -> Self {
         #[allow(non_snake_case)]
         let FALSE: BOOL = 0;
+        // SAFETY: OpenProcess takes plain values; a NULL result is checked below.
         let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, FALSE, process_id) };
         Self {
             dead: Cell::new(h.is_null()),
@@ -30,6 +31,7 @@ impl ProcessChecker {
 
     pub fn is_dead(&self) -> bool {
         if !self.dead.get() {
+            // SAFETY: `handle` is our non-null PROCESS_SYNCHRONIZE handle; 0 timeout polls.
             self.dead.set(unsafe {
                 let status = WaitForSingleObject(self.handle, 0);
                 status == WAIT_OBJECT_0 || status == WAIT_FAILED
@@ -42,6 +44,7 @@ impl ProcessChecker {
 
 impl Drop for ProcessChecker {
     fn drop(&mut self) {
+        // SAFETY: `handle` is ours and closed once; if NULL, CloseHandle just fails.
         unsafe {
             CloseHandle(self.handle);
         }

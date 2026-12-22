@@ -35,6 +35,7 @@ impl UError for PlatformError {
 pub(crate) fn prepare() -> UResult<()> {
     replace_fds()?;
 
+    // SAFETY: installing SIG_IGN runs no user code in signal context.
     unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
 
     #[cfg(target_vendor = "apple")]

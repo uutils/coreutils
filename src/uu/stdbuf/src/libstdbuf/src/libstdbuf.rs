@@ -14,6 +14,7 @@ use std::{env, ptr};
 // This runs automatically when the library is loaded via LD_PRELOAD
 #[ctor(unsafe)]
 fn init() {
+    // SAFETY: runs as a load-time constructor, before `main` and any stdio use.
     unsafe { __stdbuf() };
 }
 
@@ -26,6 +27,7 @@ pub unsafe extern "C" fn __stdbuf_get_stdin() -> *mut FILE {
         unsafe extern "C" {
             static mut __stdinp: *mut FILE;
         }
+        // SAFETY: `__stdinp` is libc's `stdin` global; we only copy the pointer.
         unsafe { __stdinp }
     }
 
@@ -34,11 +36,13 @@ pub unsafe extern "C" fn __stdbuf_get_stdin() -> *mut FILE {
         unsafe extern "C" {
             static mut __stdin: *mut FILE;
         }
+        // SAFETY: `__stdin` is OpenBSD's `stdin` global; we only copy the pointer.
         unsafe { __stdin }
     }
 
     #[cfg(target_os = "netbsd")]
     {
+        // SAFETY: NUL-terminated mode literal; fdopen returns NULL if fd 0 is not open.
         unsafe { libc::fdopen(0, c"r".as_ptr()) }
     }
 
@@ -62,6 +66,7 @@ pub unsafe extern "C" fn __stdbuf_get_stdin() -> *mut FILE {
             fn __getreent() -> *mut _reent;
         }
 
+        // SAFETY: `__getreent()` is non-null and `_reent` mirrors its leading fields.
         unsafe { (*__getreent())._stdin }
     }
 
@@ -76,6 +81,7 @@ pub unsafe extern "C" fn __stdbuf_get_stdin() -> *mut FILE {
         unsafe extern "C" {
             static mut stdin: *mut FILE;
         }
+        // SAFETY: `stdin` is libc's global FILE pointer; we only copy the pointer.
         unsafe { stdin }
     }
 }
@@ -89,6 +95,7 @@ pub unsafe extern "C" fn __stdbuf_get_stdout() -> *mut FILE {
         unsafe extern "C" {
             static mut __stdoutp: *mut FILE;
         }
+        // SAFETY: `__stdoutp` is libc's `stdout` global; we only copy the pointer.
         unsafe { __stdoutp }
     }
 
@@ -97,11 +104,13 @@ pub unsafe extern "C" fn __stdbuf_get_stdout() -> *mut FILE {
         unsafe extern "C" {
             static mut __stdout: *mut FILE;
         }
+        // SAFETY: `__stdout` is OpenBSD's `stdout` global; we only copy the pointer.
         unsafe { __stdout }
     }
 
     #[cfg(target_os = "netbsd")]
     {
+        // SAFETY: NUL-terminated mode literal; fdopen returns NULL if fd 1 is not open.
         unsafe { libc::fdopen(1, c"w".as_ptr()) }
     }
 
@@ -125,6 +134,7 @@ pub unsafe extern "C" fn __stdbuf_get_stdout() -> *mut FILE {
             fn __getreent() -> *mut _reent;
         }
 
+        // SAFETY: `__getreent()` is non-null and `_reent` mirrors its leading fields.
         unsafe { (*__getreent())._stdout }
     }
 
@@ -139,6 +149,7 @@ pub unsafe extern "C" fn __stdbuf_get_stdout() -> *mut FILE {
         unsafe extern "C" {
             static mut stdout: *mut FILE;
         }
+        // SAFETY: `stdout` is libc's global FILE pointer; we only copy the pointer.
         unsafe { stdout }
     }
 }
@@ -152,6 +163,7 @@ pub unsafe extern "C" fn __stdbuf_get_stderr() -> *mut FILE {
         unsafe extern "C" {
             static mut __stderrp: *mut FILE;
         }
+        // SAFETY: `__stderrp` is libc's `stderr` global; we only copy the pointer.
         unsafe { __stderrp }
     }
 
@@ -160,11 +172,13 @@ pub unsafe extern "C" fn __stdbuf_get_stderr() -> *mut FILE {
         unsafe extern "C" {
             static mut __stderr: *mut FILE;
         }
+        // SAFETY: `__stderr` is OpenBSD's `stderr` global; we only copy the pointer.
         unsafe { __stderr }
     }
 
     #[cfg(target_os = "netbsd")]
     {
+        // SAFETY: NUL-terminated mode literal; fdopen returns NULL if fd 2 is not open.
         unsafe { libc::fdopen(2, c"w".as_ptr()) }
     }
 
@@ -188,6 +202,7 @@ pub unsafe extern "C" fn __stdbuf_get_stderr() -> *mut FILE {
             fn __getreent() -> *mut _reent;
         }
 
+        // SAFETY: `__getreent()` is non-null and `_reent` mirrors its leading fields.
         unsafe { (*__getreent())._stderr }
     }
 
@@ -202,6 +217,7 @@ pub unsafe extern "C" fn __stdbuf_get_stderr() -> *mut FILE {
         unsafe extern "C" {
             static mut stderr: *mut FILE;
         }
+        // SAFETY: `stderr` is libc's global FILE pointer; we only copy the pointer.
         unsafe { stderr }
     }
 }
@@ -219,6 +235,7 @@ fn set_buffer(stream: *mut FILE, value: &str) {
         }
     };
     let res: c_int;
+    // SAFETY: `stream` is an unused std stream, as setvbuf needs (NetBSD: assumed non-null).
     unsafe {
         let buffer: *mut c_char = ptr::null_mut();
         assert!(buffer.is_null());
@@ -228,6 +245,7 @@ fn set_buffer(stream: *mut FILE, value: &str) {
         let _ = writeln!(
             stderr(),
             "could not set buffering of {} to mode {mode}",
+            // SAFETY: `stream` is a valid libc standard stream (see above).
             unsafe { fileno(stream) }
         );
     }
@@ -240,12 +258,15 @@ fn set_buffer(stream: *mut FILE, value: &str) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __stdbuf() {
     if let Ok(val) = env::var("_STDBUF_E") {
+        // SAFETY: the getter only reads libc's global stderr `FILE *`.
         set_buffer(unsafe { __stdbuf_get_stderr() }, &val);
     }
     if let Ok(val) = env::var("_STDBUF_I") {
+        // SAFETY: the getter only reads libc's global stdin `FILE *`.
         set_buffer(unsafe { __stdbuf_get_stdin() }, &val);
     }
     if let Ok(val) = env::var("_STDBUF_O") {
+        // SAFETY: the getter only reads libc's global stdout `FILE *`.
         set_buffer(unsafe { __stdbuf_get_stdout() }, &val);
     }
 }
@@ -257,6 +278,7 @@ mod tests {
     // Each getter must return its own stream, not another one.
     #[test]
     fn test_stream_getters_return_matching_streams() {
+        // SAFETY: the getters return valid standard streams; fileno only reads the fd.
         unsafe {
             assert_eq!(fileno(__stdbuf_get_stdin()), libc::STDIN_FILENO);
             assert_eq!(fileno(__stdbuf_get_stdout()), libc::STDOUT_FILENO);

@@ -328,6 +328,7 @@ mod tests {
             let _lock = LOCALE_MUTEX.lock().unwrap();
 
             // Save current process locale
+            // SAFETY: a null locale only queries; result is copied at once; `LOCALE_MUTEX` is held.
             let original_process_locale = unsafe {
                 let ptr = libc::setlocale(libc::LC_TIME, std::ptr::null());
                 if ptr.is_null() {
@@ -338,6 +339,7 @@ mod tests {
             };
 
             // Get the locale format
+            // SAFETY: NUL-terminated literal; result null-checked and copied; `LOCALE_MUTEX` held.
             let format = unsafe {
                 libc::setlocale(libc::LC_TIME, c"C".as_ptr());
                 let d_t_fmt_ptr = libc::nl_langinfo(libc::D_T_FMT);
@@ -358,6 +360,7 @@ mod tests {
             }
 
             // Restore original process locale
+            // SAFETY: both locale names are NUL-terminated and live; `LOCALE_MUTEX` is held.
             unsafe {
                 if let Some(locale) = original_process_locale {
                     let c_locale = std::ffi::CString::new(locale).unwrap();

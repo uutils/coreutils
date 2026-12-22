@@ -53,8 +53,10 @@ pub fn mute_sigpipe_panic() {
 pub fn preserve_inherited_sigpipe() {
     // Check if parent specified that SIGPIPE should be default
     if std::env::var_os("RUST_SIGPIPE").is_some_and(|v| v == "default") {
+        // SAFETY: installing SIG_DFL runs no user code in signal context.
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
         // Remove the environment variable so child processes don't inherit it incorrectly
+        // SAFETY: only called at the start of `main`, before any thread (relies on callers).
         unsafe { std::env::remove_var("RUST_SIGPIPE") };
     }
 }

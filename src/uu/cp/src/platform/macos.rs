@@ -51,6 +51,7 @@ pub(crate) fn copy_on_write(
     // clonefile(2) was introduced in macOS 10.12 so we cannot statically link against it
     // for backward compatibility.
     let clonefile = CString::new("clonefile").unwrap();
+    // SAFETY: RTLD_NEXT is a valid handle; `clonefile` is a live NUL-terminated CString.
     let raw_pfn = unsafe { libc::dlsym(libc::RTLD_NEXT, clonefile.as_ptr()) };
 
     let mut error = 0;
@@ -60,8 +61,7 @@ pub(crate) fn copy_on_write(
     let attempt_clone = !raw_pfn.is_null() && reflink_mode != ReflinkMode::Never;
     if attempt_clone {
         // Call clonefile(2).
-        // Safety: Casting a C function pointer to a rust function value is one of the few
-        // blessed uses of `transmute()`.
+        // SAFETY: non-null dlsym result for libc's clonefile; `src`/`dst` are live CStrings.
         unsafe {
             let pfn: extern "C" fn(
                 src: *const core::ffi::c_char,

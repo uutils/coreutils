@@ -803,7 +803,7 @@ fn test_check_tagged_legacy_algo() {
         "BSD (f) = 9073",
         "SYSV (f) = 021e",
     ];
-    at.write("CHECKSUMS", &(lines.join("\n") + "\n"));
+    at.write("CHECKSUMS", &format!("{}\n", lines.join("\n")));
 
     ucmd.arg("--check")
         .arg("--warn")

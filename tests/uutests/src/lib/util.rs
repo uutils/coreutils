@@ -2265,6 +2265,7 @@ impl UCommand {
 
         #[cfg(unix)]
         if let Some(umask) = self.umask {
+            // SAFETY: umask() is async-signal-safe and the closure only captures a `Copy` value.
             unsafe {
                 command.pre_exec(move || {
                     libc::umask(umask);
@@ -3413,7 +3414,7 @@ pub fn gnu_cmd_result(
         )
     } else {
         // `host_name_for` added prefix, strip 'g' prefix from results:
-        let from = util_name.to_string() + ":";
+        let from = format!("{util_name}:");
         let to = &from[1..];
         (
             result.stdout_str().replace(&from, to),
@@ -3615,6 +3616,7 @@ mod tests {
     #[cfg(test)]
     #[ctor::ctor(unsafe)]
     fn init() {
+        // SAFETY: this ctor runs before `main`, while the process is single-threaded.
         unsafe {
             env::set_var("UUTESTS_BINARY_PATH", "");
         }

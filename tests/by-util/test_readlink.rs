@@ -74,10 +74,11 @@ fn test_canonicalize_existing_keeps_going_after_a_missing_operand() {
         .args(&["-e", "a", "b", "c"])
         .fails_with_code(1)
         .stdout_move_str();
-    let expect = path_concat!(at.root_dir_resolved(), "a")
-        + "\n"
-        + &path_concat!(at.root_dir_resolved(), "c")
-        + "\n";
+    let expect = format!(
+        "{}\n{}\n",
+        path_concat!(at.root_dir_resolved(), "a"),
+        path_concat!(at.root_dir_resolved(), "c")
+    );
     assert_eq!(actual, expect);
 }
 
@@ -90,7 +91,7 @@ fn test_canonicalize_empty_operand(#[case] mode: &str) {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
     at.mkdir("dir");
-    let dir = path_concat!(at.root_dir_resolved(), "dir") + "\n";
+    let dir = format!("{}\n", path_concat!(at.root_dir_resolved(), "dir"));
 
     // An empty operand is a missing file, not the current directory, and
     // does not stop the operands after it.
@@ -117,7 +118,7 @@ fn test_canonicalize_empty_operand(#[case] mode: &str) {
 fn test_canonicalize() {
     let (at, mut ucmd) = at_and_ucmd!();
     let actual = ucmd.arg("-f").arg(".").succeeds().stdout_move_str();
-    let expect = at.root_dir_resolved() + "\n";
+    let expect = format!("{}\n", at.root_dir_resolved());
     println!("actual: {actual:?}");
     println!("expect: {expect:?}");
     assert_eq!(actual, expect);
@@ -128,7 +129,7 @@ fn test_canonicalize() {
 fn test_canonicalize_existing() {
     let (at, mut ucmd) = at_and_ucmd!();
     let actual = ucmd.arg("-e").arg(".").succeeds().stdout_move_str();
-    let expect = at.root_dir_resolved() + "\n";
+    let expect = format!("{}\n", at.root_dir_resolved());
     println!("actual: {actual:?}");
     println!("expect: {expect:?}");
     assert_eq!(actual, expect);
@@ -139,7 +140,7 @@ fn test_canonicalize_existing() {
 fn test_canonicalize_missing() {
     let (at, mut ucmd) = at_and_ucmd!();
     let actual = ucmd.arg("-m").arg(GIBBERISH).succeeds().stdout_move_str();
-    let expect = path_concat!(at.root_dir_resolved(), GIBBERISH) + "\n";
+    let expect = format!("{}\n", path_concat!(at.root_dir_resolved(), GIBBERISH));
     println!("actual: {actual:?}");
     println!("expect: {expect:?}");
     assert_eq!(actual, expect);
@@ -157,7 +158,7 @@ fn test_canonicalize_precedence() {
         .args(&["-e", "--canonicalize", "missing"])
         .succeeds()
         .stdout_move_str();
-    let expect = path_concat!(at.root_dir_resolved(), "missing") + "\n";
+    let expect = format!("{}\n", path_concat!(at.root_dir_resolved(), "missing"));
     assert_eq!(actual, expect);
 
     // 2. -f then -e: -e came last, so it fails on non-existent file
@@ -177,7 +178,10 @@ fn test_canonicalize_precedence() {
         ])
         .succeeds()
         .stdout_move_str();
-    let expect = path_concat!(at.root_dir_resolved(), "missing", "nested") + "\n";
+    let expect = format!(
+        "{}\n",
+        path_concat!(at.root_dir_resolved(), "missing", "nested")
+    );
     assert_eq!(actual, expect);
 
     // 4. -m then -e: -e came last, so it fails on missing path
@@ -204,7 +208,10 @@ fn test_canonicalize_precedence() {
         .args(&["-f", "-m", "missing/nested"])
         .succeeds()
         .stdout_move_str();
-    let expect = path_concat!(at.root_dir_resolved(), "missing", "nested") + "\n";
+    let expect = format!(
+        "{}\n",
+        path_concat!(at.root_dir_resolved(), "missing", "nested")
+    );
     assert_eq!(actual, expect);
 }
 

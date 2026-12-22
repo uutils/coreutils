@@ -1059,10 +1059,7 @@ fn parse_time_style(options: &clap::ArgMatches) -> Result<(String, Option<String
                 "full-iso" => ok((format::FULL_ISO, None)),
                 "long-iso" => ok((format::LONG_ISO, None)),
                 // ISO older format needs extra padding.
-                "iso" => Ok((
-                    "%m-%d %H:%M".to_string(),
-                    Some(format::ISO.to_string() + " "),
-                )),
+                "iso" => Ok(("%m-%d %H:%M".to_string(), Some(format!("{} ", format::ISO)))),
                 "locale" => ok(LOCALE_FORMAT),
                 // `field` can be empty here (e.g. --time-style=posix-), so test
                 // the prefix instead of unwrapping the first char.

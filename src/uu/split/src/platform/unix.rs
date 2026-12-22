@@ -54,6 +54,7 @@ impl WithEnvVarSet {
     /// Save previous value assigned to key, set key=value
     fn new(key: &str, value: &OsStr) -> Self {
         let previous_env_value = env::var_os(key);
+        // SAFETY: split is single-threaded; no concurrent environment access.
         unsafe {
             env::set_var(key, value);
         }
@@ -68,10 +69,12 @@ impl Drop for WithEnvVarSet {
     /// Restore previous value now that this is being dropped by context
     fn drop(&mut self) {
         if let Some(prev_value) = &self.previous_var_value {
+            // SAFETY: split is single-threaded; no concurrent environment access.
             unsafe {
                 env::set_var(&self.previous_var_key, prev_value);
             }
         } else {
+            // SAFETY: split is single-threaded; no concurrent environment access.
             unsafe {
                 env::remove_var(&self.previous_var_key);
             }

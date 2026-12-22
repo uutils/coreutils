@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore DATETIME getmntinfo subsecond (fs) cifs smbfs ohos virtiofs automounts autofs ceph cephfs vxfs
+// spell-checker:ignore DATETIME getmntinfo subsecond (fs) cifs smbfs ohos virtiofs automounts autofs ceph cephfs vxfs mntfromname mntonname fstypename
 
 //! Set of functions to manage file systems
 
@@ -254,18 +254,21 @@ impl MountInfo {
 ))]
 impl From<StatFs> for MountInfo {
     fn from(statfs: StatFs) -> Self {
+        // SAFETY: the kernel NUL-terminates `f_mntfromname` within its fixed-size array.
         let dev_name = unsafe {
             // spell-checker:disable-next-line
             CStr::from_ptr(statfs.f_mntfromname.as_ptr())
                 .to_string_lossy()
                 .into_owned()
         };
+        // SAFETY: the kernel NUL-terminates `f_fstypename` within its fixed-size array.
         let fs_type = unsafe {
             // spell-checker:disable-next-line
             CStr::from_ptr(statfs.f_fstypename.as_ptr())
                 .to_string_lossy()
                 .into_owned()
         };
+        // SAFETY: the kernel NUL-terminates `f_mntonname` within its fixed-size array.
         let mount_dir_bytes = unsafe {
             // spell-checker:disable-next-line
             CStr::from_ptr(statfs.f_mntonname.as_ptr()).to_bytes()
@@ -407,10 +410,12 @@ pub fn read_fs_list() -> UResult<Vec<MountInfo>> {
     ))]
     {
         let mut mount_buffer_ptr: *mut StatFs = ptr::null_mut();
+        // SAFETY: `mount_buffer_ptr` is a valid out-pointer (flag 1 is MNT_WAIT).
         let len = unsafe { libc::getmntinfo(&raw mut mount_buffer_ptr, 1_i32) };
         if len <= 0 {
             return Err(USimpleError::new(1, "getmntinfo() failed"));
         }
+        // SAFETY: `len` entries from getmntinfo, copied at once (assumes failure returns 0).
         let mounts = unsafe { slice::from_raw_parts(mount_buffer_ptr, len as usize) };
         Ok(mounts
             .iter()
@@ -715,6 +720,7 @@ impl FsMeta for StatFs {
         // Use type inference to determine the type of f_fsid
         // (libc::__fsid_t on Android, libc::fsid_t on other platforms)
         let f_fsid = self.f_fsid;
+        // SAFETY: fsid_t is 8 bytes (checked by `transmute`); any bits are a valid `[u32; 2]`.
         let f_fsid: [u32; 2] = unsafe { mem::transmute(f_fsid) };
         ((u64::from(f_fsid[0])) << 32) | u64::from(f_fsid[1])
     }
@@ -773,7 +779,9 @@ pub fn statfs(path: &OsStr) -> Result<StatFs, String> {
 
     match CString::new(p) {
         Ok(p) => {
+            // SAFETY: StatFs is a C POD struct; all-zero bytes is a valid value.
             let mut buffer: StatFs = unsafe { mem::zeroed() };
+            // SAFETY: `p` is a CString, `buffer` is writable (assumes no concurrent strerror).
             unsafe {
                 if statfs_fn(p.as_ptr(), &raw mut buffer) == 0 {
                     Ok(buffer)
@@ -1137,6 +1145,7 @@ mod tests {
     /// next to a 4 KiB fragment size, with the counts in fragments.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn virtiofs_like_statfs() -> StatFs {
+        // SAFETY: StatFs is a C POD struct of integers and arrays; all-zero bytes is valid.
         let mut statfs: StatFs = unsafe { mem::zeroed() };
         statfs.f_bsize = 1024 * 1024;
         statfs.f_frsize = 4096;
@@ -1166,6 +1175,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn test_block_size_falls_back_when_fragment_size_is_unset() {
         // Pre-2.6 kernels leave `f_frsize` at zero.
+        // SAFETY: StatFs is a C POD struct of integers and arrays; all-zero bytes is valid.
         let mut statfs: StatFs = unsafe { mem::zeroed() };
         statfs.f_bsize = 4096;
         statfs.f_frsize = 0;

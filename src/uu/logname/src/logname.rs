@@ -12,10 +12,12 @@ use uucore::translate;
 use uucore::{error::UResult, show_error};
 
 fn get_userlogin() -> Option<String> {
+    // SAFETY: getlogin takes no args; logname is single-threaded, so its buffer is stable.
     let login_ptr = unsafe { libc::getlogin() };
     if login_ptr.is_null() {
         None
     } else {
+        // SAFETY: `login_ptr` is a non-null NUL-terminated string, copied at once.
         Some(String::from_utf8_lossy(unsafe { CStr::from_ptr(login_ptr) }.to_bytes()).to_string())
     }
 }

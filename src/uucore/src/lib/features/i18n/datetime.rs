@@ -250,6 +250,7 @@ fn get_locale_months_inner() -> Option<[Vec<u8>; 12]> {
         if ptr.is_null() {
             return None;
         }
+        // SAFETY: `ptr` is non-null and copied before the next nl_langinfo call.
         let name = unsafe { CStr::from_ptr(ptr) }.to_bytes();
         if name.is_empty() {
             return None;

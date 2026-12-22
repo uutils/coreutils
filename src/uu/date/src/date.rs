@@ -52,10 +52,12 @@ fn ohos_system_zone() -> jiff::tz::TimeZone {
         fn OH_TimeService_GetTimeZone(tz: *mut c_char, len: u32) -> i32;
     }
     let mut buf = [0u8; 64];
+    // SAFETY: `buf` is a writable 64-byte buffer and we pass its real length.
     let rc = unsafe { OH_TimeService_GetTimeZone(buf.as_mut_ptr() as *mut c_char, 64) };
     if rc != 0 {
         return jiff::tz::TimeZone::UTC;
     }
+    // SAFETY: `buf` is zeroed; the NDK writes a NUL-terminated ID within `len` bytes.
     let id = unsafe { CStr::from_ptr(buf.as_ptr() as *const c_char) }
         .to_string_lossy()
         .into_owned();
@@ -691,9 +693,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             Err((input, _err)) => {
                 let _ = stdout.flush();
 
-                show!(DateError::InvalidDate {
-                    date: input.clone()
-                });
+                show!(DateError::InvalidDate { date: input });
             }
         }
     }
@@ -2414,6 +2414,7 @@ fn set_system_datetime(date: ZonedDateTime) -> UResult<()> {
         wMilliseconds: ((date.subsec_nanosecond() / 1_000_000) % 1000) as u16,
     };
 
+    // SAFETY: `system_time` is an initialized SYSTEMTIME that outlives the call.
     let result = unsafe { SetSystemTime(&raw const system_time) };
 
     if result == 0 {

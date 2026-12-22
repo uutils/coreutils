@@ -1083,7 +1083,10 @@ fn test_suffix_start_past_number_of_chunks() {
     let (at, mut ucmd) = at_and_ucmd!();
     ucmd.args(&["-n", "2", "--numeric-suffixes=98", "fivelines.txt"])
         .succeeds();
-    assert_eq!(at.read("x98") + &at.read("x99"), at.read("fivelines.txt"));
+    assert_eq!(
+        format!("{}{}", at.read("x98"), at.read("x99")),
+        at.read("fivelines.txt")
+    );
 
     new_ucmd!()
         .args(&["-n", "2", "--numeric-suffixes=99", "fivelines.txt"])
@@ -2872,7 +2875,10 @@ fn test_number_filter_exiting_early_keeps_other_chunks() {
     ])
     .succeeds()
     .no_output();
-    assert_eq!(at.read("xaa") + &at.read("xab") + &at.read("xac"), "kmn");
+    assert_eq!(
+        format!("{}{}{}", at.read("xaa"), at.read("xab"), at.read("xac")),
+        "kmn"
+    );
 }
 
 #[cfg(unix)]
