@@ -124,7 +124,7 @@ fn test_mkdir_mode() {
 }
 
 /// Interposers such as pseudo keep track of the umask by wrapping the
-/// libc umask() call, so `mkdir -m` must not read the umask through a
+/// libc `umask()` call, so `mkdir -m` must not read the umask through a
 /// raw syscall that bypasses them: under pseudo with umask 002,
 /// `mkdir -m 1777` used to produce a directory with mode 1775.
 #[test]
@@ -135,7 +135,7 @@ fn test_mkdir_mode_umask_pseudo() {
         return;
     };
     let scene = TestScenario::new(util_name!());
-    let coreutils = uutests::util::get_tests_binary();
+    let coreutils = scene.bin_path.display().to_string();
     scene
         .cmd("pseudo")
         .env("PSEUDO_PREFIX", prefix)
@@ -143,7 +143,7 @@ fn test_mkdir_mode_umask_pseudo() {
         .args(&[
             "sh",
             "-c",
-            &format!("umask 002; {coreutils} mkdir -m 1777 d && {coreutils} stat -c %a d"),
+            &format!("umask 002; \"{coreutils}\" mkdir -m 1777 d && \"{coreutils}\" stat -c %a d"),
         ])
         .succeeds()
         .stdout_only("1777\n");
