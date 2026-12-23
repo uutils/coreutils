@@ -33,7 +33,7 @@ const TAB_STOP_SEPARATORS: [char; 3] = [' ', '\t', ','];
 
 /// The mode to use when replacing tabs beyond the last one specified in
 /// the `--tabs` argument.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum RemainingMode {
     None,
     Slash,
@@ -56,6 +56,8 @@ enum ParseError {
     SpecifierOnlyAllowedWithLastValue(String),
     #[error("{}", translate!("expand-error-tab-size-cannot-be-zero"))]
     TabSizeCannotBeZero,
+    #[error("{}", translate!("expand-error-specifiers-mutually-exclusive"))]
+    SpecifiersMutuallyExclusive,
     #[error("{}", translate!("expand-error-tab-size-too-large", "size" => .0.quote()))]
     TabSizeTooLarge(String),
     #[error("{}", translate!("expand-error-tab-sizes-must-be-ascending"))]
@@ -84,7 +86,9 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
 
     let mut nums = vec![];
     let mut remaining_mode = RemainingMode::None;
-    let mut is_specifier_already_used = false;
+    // The specifier that already got a number, even if that number was zero.
+    let mut used_specifier = RemainingMode::None;
+    let mut is_size_zero = false;
     for word in s.split(TAB_STOP_SEPARATORS) {
         let bytes = word.as_bytes();
         for i in 0..bytes.len() {
@@ -95,14 +99,25 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
                     // Parse a number from the byte sequence.
                     let s = from_utf8(&bytes[i..]).unwrap();
                     match s.parse::<usize>() {
-                        // `+0` or `/0` sets no tab size yet, as in GNU: a later
-                        // number still gives one, and if none does the list (or
-                        // the default, if there is no list) is used as if it
-                        // were not there.
-                        Ok(0)
-                            if remaining_mode != RemainingMode::None
-                                && !is_specifier_already_used =>
-                        {
+                        // Only the last value can have a specifier.
+                        Ok(_) if used_specifier != RemainingMode::None => {
+                            if remaining_mode != used_specifier {
+                                return Err(ParseError::SpecifiersMutuallyExclusive);
+                            }
+                            let specifier = if used_specifier == RemainingMode::Slash {
+                                "/"
+                            } else {
+                                "+"
+                            };
+                            return Err(ParseError::SpecifierOnlyAllowedWithLastValue(
+                                specifier.to_string(),
+                            ));
+                        }
+                        // `+0` or `/0` sets no tab size: the list (or the
+                        // default, if there is no list) is used as given.
+                        Ok(0) if remaining_mode != RemainingMode::None => {
+                            used_specifier = remaining_mode;
+                            is_size_zero = true;
                             break;
                         }
                         // Tab size must be positive.
@@ -116,18 +131,7 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
                             return Err(ParseError::TabSizesMustBeAscending);
                         }
                         Ok(num) => {
-                            if is_specifier_already_used {
-                                let specifier = if remaining_mode == RemainingMode::Slash {
-                                    "/".to_string()
-                                } else {
-                                    "+".to_string()
-                                };
-                                return Err(ParseError::SpecifierOnlyAllowedWithLastValue(
-                                    specifier,
-                                ));
-                            } else if remaining_mode != RemainingMode::None {
-                                is_specifier_already_used = true;
-                            }
+                            used_specifier = remaining_mode;
 
                             // Append this tab stop to the list of all tabstops.
                             nums.push(num);
@@ -154,8 +158,8 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
         }
     }
 
-    // A `+0` or `/0` that no later number replaced leaves the list as given.
-    if !is_specifier_already_used {
+    // A specifier without a number, or with a zero, leaves the list as given.
+    if is_size_zero || used_specifier == RemainingMode::None {
         remaining_mode = RemainingMode::None;
     }
     // If no numbers could be parsed (for example, if `s` were "+,+,+"),
@@ -327,7 +331,7 @@ fn open(path: &OsString) -> UResult<InputReader> {
 /// in the `tabstops` slice is interpreted as a relative number of
 /// spaces, which this function will return for every input value of
 /// `col` beyond the end of the second-to-last element of `tabstops`.
-fn next_tabstop(tabstops: &[usize], col: usize, remaining_mode: &RemainingMode) -> usize {
+fn next_tabstop(tabstops: &[usize], col: usize, remaining_mode: RemainingMode) -> usize {
     let num_tabstops = tabstops.len();
     match remaining_mode {
         RemainingMode::Plus => {
@@ -475,7 +479,7 @@ fn expand_buf(
         match ctype {
             Tab => {
                 // figure out how many spaces to the next tabstop
-                let nts = next_tabstop(tabstops, col, &options.remaining_mode);
+                let nts = next_tabstop(tabstops, col, options.remaining_mode);
                 col += nts;
 
                 // now dump out either spaces if we're expanding, or a literal tab if we're not
@@ -572,31 +576,31 @@ mod tests {
 
     #[test]
     fn test_next_tabstop_remaining_mode_none() {
-        assert_eq!(next_tabstop(&[1, 5], 0, &RemainingMode::None), 1);
-        assert_eq!(next_tabstop(&[1, 5], 3, &RemainingMode::None), 2);
-        assert_eq!(next_tabstop(&[1, 5], 6, &RemainingMode::None), 1);
+        assert_eq!(next_tabstop(&[1, 5], 0, RemainingMode::None), 1);
+        assert_eq!(next_tabstop(&[1, 5], 3, RemainingMode::None), 2);
+        assert_eq!(next_tabstop(&[1, 5], 6, RemainingMode::None), 1);
     }
 
     #[test]
     fn test_next_tabstop_remaining_mode_plus() {
-        assert_eq!(next_tabstop(&[1, 5], 0, &RemainingMode::Plus), 1);
-        assert_eq!(next_tabstop(&[1, 5], 3, &RemainingMode::Plus), 3);
-        assert_eq!(next_tabstop(&[1, 5], 6, &RemainingMode::Plus), 5);
+        assert_eq!(next_tabstop(&[1, 5], 0, RemainingMode::Plus), 1);
+        assert_eq!(next_tabstop(&[1, 5], 3, RemainingMode::Plus), 3);
+        assert_eq!(next_tabstop(&[1, 5], 6, RemainingMode::Plus), 5);
     }
 
     #[test]
     fn test_next_tabstop_remaining_mode_plus_does_not_overflow() {
         assert_eq!(
-            next_tabstop(&[1, usize::MAX - 2], usize::MAX, &RemainingMode::Plus),
+            next_tabstop(&[1, usize::MAX - 2], usize::MAX, RemainingMode::Plus),
             usize::MAX - 3
         );
     }
 
     #[test]
     fn test_next_tabstop_remaining_mode_slash() {
-        assert_eq!(next_tabstop(&[1, 5], 0, &RemainingMode::Slash), 1);
-        assert_eq!(next_tabstop(&[1, 5], 3, &RemainingMode::Slash), 2);
-        assert_eq!(next_tabstop(&[1, 5], 6, &RemainingMode::Slash), 4);
+        assert_eq!(next_tabstop(&[1, 5], 0, RemainingMode::Slash), 1);
+        assert_eq!(next_tabstop(&[1, 5], 3, RemainingMode::Slash), 2);
+        assert_eq!(next_tabstop(&[1, 5], 6, RemainingMode::Slash), 4);
     }
 
     #[test]
