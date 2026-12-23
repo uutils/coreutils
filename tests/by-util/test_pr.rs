@@ -2023,6 +2023,39 @@ fn test_escape_is_not_cut_in_the_middle() {
 }
 
 #[test]
+fn test_escape_is_not_cut_after_line_number() {
+    // The line number takes four columns, so the cut comes that much earlier.
+    for (args, expected) in [
+        (&["-t", "-v", "-n:3", "-W9"][..], "  1:ab\n  2:\\001x\n"),
+        (&["-t", "-v", "-n:3", "-W10"], "  1:ab\\001\n  2:\\001xy\n"),
+        (&["-t", "-c", "-n:3", "-W7"], "  1:ab\n  2:^Ax\n"),
+        (&["-t", "-c", "-n:3", "-W8"], "  1:ab^A\n  2:^Axy\n"),
+    ] {
+        new_ucmd!()
+            .args(args)
+            .pipe_in("ab\x01cd\n\x01xyz\n")
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_escape_is_not_cut_in_merged_files() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write_bytes("left", b"ab\x01cd\n\x01\x02xyz\nhello\n");
+    at.write_bytes("right", b"AB\xffCD\nq\n\x1b[0m\n");
+    ucmd.args(&["-m", "-t", "-v", "-w12", "-S|", "left", "right"])
+        .succeeds()
+        .stdout_only("ab   |AB\n\\001 |q\nhello|\\033[\n");
+
+    new_ucmd!()
+        .current_dir(at.as_string())
+        .args(&["-m", "-t", "-v", "-w14", "-S|", "left", "right"])
+        .succeeds()
+        .stdout_only("ab\\001|AB\\377\n\\001  |q\nhello |\\033[0\n");
+}
+
+#[test]
 fn test_show_control_chars_leaves_header_alone() {
     new_ucmd!()
         .args(&["-c", "-D", "date", "-h", "a\x01b"])

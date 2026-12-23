@@ -181,29 +181,40 @@ enum NonprintingMode {
 }
 
 impl NonprintingMode {
-    fn escape(self, byte: u8) -> Escape {
+    fn escape(self, byte: u8) -> Piece {
         match self {
-            Self::Hat if byte.is_ascii_control() => Escape::Hat(byte ^ 0x40),
-            _ => Escape::Octal([byte >> 6, (byte >> 3) & 7, byte & 7].map(|digit| b'0' + digit)),
+            Self::Hat if byte.is_ascii_control() => Piece::Hat(byte ^ 0x40),
+            _ => Piece::Octal([byte >> 6, (byte >> 3) & 7, byte & 7].map(|digit| b'0' + digit)),
         }
     }
 }
 
-enum Escape {
+/// What an input byte becomes in the prepared line.
+enum Piece {
+    /// The byte this many times: none for a dropped backspace, several for a tab
+    Repeat(u8, usize),
+    /// `^X`
     Hat(u8),
+    /// `\ooo`
     Octal([u8; 3]),
 }
 
-impl Escape {
+impl Piece {
     fn len(&self) -> usize {
         match self {
+            Self::Repeat(_, count) => *count,
             Self::Hat(_) => 2,
             Self::Octal(_) => 4,
         }
     }
 
+    fn is_escape(&self) -> bool {
+        !matches!(self, Self::Repeat(..))
+    }
+
     fn push_to(&self, line: &mut Vec<u8>) {
         match self {
+            Self::Repeat(byte, count) => line.extend(std::iter::repeat_n(*byte, *count)),
             Self::Hat(letter) => line.extend([b'^', *letter]),
             Self::Octal(digits) => {
                 line.push(b'\\');
@@ -1229,11 +1240,6 @@ fn prepare_line(
     tabs: Option<&ExpandTabsOptions>,
     nonprinting: Option<NonprintingMode>,
 ) -> Result<(Vec<u8>, Vec<Range<usize>>), PrError> {
-    enum Piece {
-        Repeat(u8, usize),
-        Escape(Escape),
-    }
-
     if tabs.is_none() && nonprinting.is_none() && memchr::memchr(BACKSPACE, buf).is_none() {
         return Ok((buf.to_vec(), Vec::new()));
     }
@@ -1257,7 +1263,7 @@ fn prepare_line(
         } else if let Some(mode) = nonprinting {
             let escape = mode.escape(byte);
             column += escape.len() as u64;
-            return Piece::Escape(escape);
+            return escape;
         } else if byte == BACKSPACE {
             if column == 0 {
                 return Piece::Repeat(byte, 0);
@@ -1274,25 +1280,17 @@ fn prepare_line(
     {
         capacity = pieces
             .clone()
-            .try_fold(0_i32, |len, piece| {
-                len.checked_add(match piece {
-                    Piece::Repeat(_, count) => count as i32,
-                    Piece::Escape(escape) => escape.len() as i32,
-                })
-            })
+            .try_fold(0_i32, |len, piece| len.checked_add(piece.len() as i32))
             .ok_or(PrError::IntegerOverflow)? as usize;
     }
 
     let mut result = Vec::with_capacity(capacity);
     let mut escapes = Vec::new();
     for piece in pieces {
-        match piece {
-            Piece::Repeat(byte, count) => result.extend(std::iter::repeat_n(byte, count)),
-            Piece::Escape(escape) => {
-                escapes.push(result.len()..result.len() + escape.len());
-                escape.push_to(&mut result);
-            }
+        if piece.is_escape() {
+            escapes.push(result.len()..result.len() + piece.len());
         }
+        piece.push_to(&mut result);
     }
     Ok((result, escapes))
 }
