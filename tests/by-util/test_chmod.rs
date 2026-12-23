@@ -1705,6 +1705,7 @@ fn test_chmod_no_dereference_symlink() {
 #[case::no_dereference_last(&["--dereference", "--no-dereference"], 0o100_664)]
 #[case::short_no_dereference_last(&["--dereference", "-h"], 0o100_664)]
 #[case::dereference_last(&["-h", "--dereference"], 0o100_764)]
+#[case::repeated_no_dereference_last(&["-h", "--dereference", "-h"], 0o100_664)]
 fn test_chmod_last_dereference_flag_wins(#[case] flags: &[&str], #[case] target_mode: u32) {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
