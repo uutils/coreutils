@@ -42,9 +42,9 @@ fn matched_utility<T>(name: &[u8], utils: &UtilityMap<T>) -> Option<&'static str
 /// When argv0 names no utility, a hardlink or copy acts as its individual binary:
 /// the utility comes from its own file name. This resolves symlinks on the
 /// Linux kernel and FreeBSD.
-/// On Windows, when cmd or PowerShell found the binary, this uses the name stored on
-/// the file system, e.g. `TRUE` finds `true.exe` if `true.exe` is the real name on a
-/// case-insensitive file system. A direct `CreateProcess` keeps the caller's spelling.
+/// On Windows, when cmd or PowerShell finds the binary on PATH, this uses the name
+/// stored on the file system, e.g. `TRUE` finds `true.exe` if `true.exe` is the real
+/// name on a case-insensitive file system.
 #[cfg(any(
     target_os = "android",
     target_os = "cygwin",
