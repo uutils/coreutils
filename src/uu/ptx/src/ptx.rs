@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use clap::{Arg, ArgAction, Command};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use rustc_hash::FxHashSet;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
@@ -358,7 +358,11 @@ fn create_word_refs<'a>(
     filter: &WordFilter,
     file_map: &'a FileMap,
 ) -> Vec<WordRef<'a>> {
-    let Some(reg) = Regex::new(&filter.word_regex).ok() else {
+    let Some(reg) = RegexBuilder::new(&filter.word_regex)
+        .case_insensitive(config.ignore_case)
+        .build()
+        .ok()
+    else {
         return Vec::new();
     };
     let Some(ref_reg) = Regex::new(&config.context_regex).ok() else {

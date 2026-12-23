@@ -642,3 +642,17 @@ fn test_whitespace_in_fields_is_output_as_space() {
             "                               ab cd   ef\n",
         ));
 }
+
+#[test]
+fn test_ignore_case_applies_to_word_regexp() {
+    new_ucmd!()
+        .args(&["-f", "-w10", "-W", "bar"])
+        .pipe_in("BaR\n")
+        .succeeds()
+        .stdout_only("        BaR\n");
+    new_ucmd!()
+        .args(&["-w10", "-W", "bar"])
+        .pipe_in("BaR\n")
+        .succeeds()
+        .no_output();
+}
