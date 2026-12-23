@@ -171,7 +171,29 @@ fn tail_file(
             }));
         }
     };
-    let st = file.metadata()?;
+    let st = match file.metadata() {
+        Ok(st) => st,
+        // Report a failing stat (e.g. an I/O error) instead of aborting.
+        Err(e) => {
+            let error = uucore::error::strip_errno(&e);
+            header_printer.print_input(input)?;
+            set_exit_code(1);
+            // std stats an open file with statx on Linux, so name the call it made.
+            #[cfg(target_os = "linux")]
+            let msg = translate_text!("tail-error-cannot-statx", "file" => input.display_name.quote(), "error" => error.clone());
+            #[cfg(not(target_os = "linux"))]
+            let msg = translate_text!("tail-error-cannot-fstat", "file" => input.display_name.quote(), "error" => error.clone());
+            show_error!("{msg}");
+            if settings.follow.is_some() {
+                show_error!(
+                    "{}",
+                    translate_text!("tail-error-reading-file", "file" => input.display_name, "error" => error)
+                );
+            }
+            observer.add_bad_path(path, input.display_name.as_str(), false)?;
+            return Ok(());
+        }
+    };
     // When our output goes to this very file (`tail f >> f`), it
     // ends where it ended when we opened it. Reading on to the
     // moving end of file would copy our own output back, forever.
