@@ -254,6 +254,19 @@ impl<'a, E: Evaluator> Parser<'a, E> {
             return self.eval_binary(false, op);
         }
 
+        // Both sides are plain strings here, even when they look like operators.
+        let connective = self.arg(self.pos + 1);
+        if is_and(connective) || is_or(connective) {
+            let lhs = self.eval_one();
+            self.pos += 1;
+            let rhs = self.eval_one();
+            return Ok(if is_and(connective) {
+                lhs && rhs
+            } else {
+                lhs || rhs
+            });
+        }
+
         if is_bang(self.arg(self.pos)) {
             self.advance_required()?;
             return Ok(!self.eval_two()?);
@@ -266,11 +279,7 @@ impl<'a, E: Evaluator> Parser<'a, E> {
             return Ok(result);
         }
 
-        if is_and(self.arg(self.pos + 1))
-            || is_or(self.arg(self.pos + 1))
-            || token_is(self.arg(self.pos + 1), b">")
-            || token_is(self.arg(self.pos + 1), b"<")
-        {
+        if token_is(self.arg(self.pos + 1), b">") || token_is(self.arg(self.pos + 1), b"<") {
             return self.eval_expr();
         }
 
@@ -406,8 +415,16 @@ impl<'a, E: Evaluator> Parser<'a, E> {
             && binary_op(self.arg(self.pos + 1)).is_some()
             && is_rparen(self.arg(self.pos + 2))
             && is_rparen(self.arg(self.pos + 3));
+        // Likewise in `( x -a -n ) )`, where it is the operand of the unary test.
+        let right_paren_is_unary_operand = self.pos + 4 < self.args.len()
+            && (is_and(self.arg(self.pos + 1)) || is_or(self.arg(self.pos + 1)))
+            && unary_op(self.arg(self.pos + 2)).is_some()
+            && is_rparen(self.arg(self.pos + 3))
+            && is_rparen(self.arg(self.pos + 4));
         while self.pos + nargs < self.args.len()
-            && (!is_rparen(self.arg(self.pos + nargs)) || (right_paren_is_operand && nargs == 2))
+            && (!is_rparen(self.arg(self.pos + nargs))
+                || (right_paren_is_operand && nargs == 2)
+                || (right_paren_is_unary_operand && nargs == 3))
         {
             if nargs == 4 {
                 nargs = self.args.len() - self.pos;
