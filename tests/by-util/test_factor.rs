@@ -1779,6 +1779,42 @@ fn test_stdin_clean_error_message() {
         .stderr_is("factor: error reading input: Is a directory\n");
 }
 
+#[cfg(not(any(
+    not(unix),
+    target_env = "newlib",
+    target_os = "haiku",
+    target_os = "hurd",
+    target_os = "nuttx",
+    target_os = "redox",
+    target_os = "vxworks",
+)))]
+#[test]
+fn test_output_batches_respect_pipe_buf() {
+    // A WASI binary uses the fallback even when the host has a smaller PIPE_BUF.
+    #[cfg(wasi_runner)]
+    let pipe_buf = 4096;
+    #[cfg(not(wasi_runner))]
+    let pipe_buf: usize = libc::PIPE_BUF as _;
+    let line = "2: 2\n";
+    let count = pipe_buf / line.len();
+    let batch = line.repeat(count);
+    let mut child = new_ucmd!()
+        .set_stdin(std::process::Stdio::piped())
+        .run_no_wait();
+
+    // The next line should flush the first batch even while stdin is open.
+    child.write_in("2\n".repeat(count) + "3\n");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while child.stdout_all().len() < batch.len() && std::time::Instant::now() < deadline {
+        child.delay(10);
+    }
+    let output_before_eof = child.stdout_all();
+    child.close_stdin();
+    let result = child.wait().unwrap();
+    assert_eq!(output_before_eof, batch);
+    result.success().stdout_only("3: 3\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn test_terminal_input_flushes_before_eof() {
