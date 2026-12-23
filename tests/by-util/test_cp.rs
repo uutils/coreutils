@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (flags) reflink (fs) tmpfs (linux) filefrag rlimit Rlim NOFILE FSIZE SIGXFSZ clob btrfs neve ROOTDIR USERDIR outfile subvolume uufs xattrs ELOOP
-// spell-checker:ignore bdfl hlsl IRWXO IRWXG nconfined matchpathcon libselinux-devel prwx doesnotexist reftests subdirs mksocket srwx dstlink mcstransd
+// spell-checker:ignore bdfl hlsl IRWXO IRWXG nconfined matchpathcon libselinux-devel prwx doesnotexist reftests subdirs mksocket srwx dstlink sublink mcstransd
 
 use rstest::rstest;
 use uucore::display::Quotable;
@@ -4780,9 +4780,9 @@ fn test_cp_parents_2() {
     at.touch("a/b/c");
     at.mkdir("d");
     #[cfg(not(windows))]
-    let expected_stdout = "a -> d/a\na/b -> d/a/b\n'a/b/c' -> 'd/a/b/c'\n";
+    let expected_stdout = "'a' -> 'd/a'\n'a/b' -> 'd/a/b'\n'a/b/c' -> 'd/a/b/c'\n";
     #[cfg(windows)]
-    let expected_stdout = "a -> d\\a\na/b -> d\\a/b\n'a/b/c' -> 'd\\a/b/c'\n";
+    let expected_stdout = "'a' -> 'd\\a'\n'a/b' -> 'd\\a/b'\n'a/b/c' -> 'd\\a/b/c'\n";
     ucmd.args(&["--verbose", "--parents", "a/b/c", "d"])
         .succeeds()
         .stdout_only(expected_stdout);
@@ -4797,9 +4797,9 @@ fn test_cp_parents_2_link() {
     at.mkdir("d");
     at.relative_symlink_file("b", "a/link");
     #[cfg(not(windows))]
-    let expected_stdout = "a -> d/a\na/link -> d/a/link\n'a/link/c' -> 'd/a/link/c'\n";
+    let expected_stdout = "'a' -> 'd/a'\n'a/link' -> 'd/a/link'\n'a/link/c' -> 'd/a/link/c'\n";
     #[cfg(windows)]
-    let expected_stdout = "a -> d\\a\na/link -> d\\a/link\n'a/link/c' -> 'd\\a/link/c'\n";
+    let expected_stdout = "'a' -> 'd\\a'\n'a/link' -> 'd\\a/link'\n'a/link/c' -> 'd\\a/link/c'\n";
     ucmd.args(&["--verbose", "--parents", "a/link/c", "d"])
         .succeeds()
         .stdout_only(expected_stdout);
@@ -4814,9 +4814,9 @@ fn test_cp_parents_2_dir() {
     at.mkdir_all("a/b/c");
     at.mkdir("d");
     #[cfg(not(windows))]
-    let expected_stdout = "a -> d/a\na/b -> d/a/b\n'a/b/c' -> 'd/a/b/c'\n";
+    let expected_stdout = "'a' -> 'd/a'\n'a/b' -> 'd/a/b'\n'a/b/c' -> 'd/a/b/c'\n";
     #[cfg(windows)]
-    let expected_stdout = "a -> d\\a\na/b -> d\\a/b\n'a/b/c' -> 'd\\a/b\\c'\n";
+    let expected_stdout = "'a' -> 'd\\a'\n'a/b' -> 'd\\a/b'\n'a/b/c' -> 'd\\a/b\\c'\n";
     ucmd.args(&["--verbose", "-r", "--parents", "a/b/c", "d"])
         .succeeds()
         .stdout_only(expected_stdout);
@@ -4829,9 +4829,9 @@ fn test_cp_parents_2_deep_dir() {
     at.mkdir_all("a/b/c");
     at.mkdir_all("d/e");
     #[cfg(not(windows))]
-    let expected_stdout = "a -> d/e/a\na/b -> d/e/a/b\n'a/b/c' -> 'd/e/a/b/c'\n";
+    let expected_stdout = "'a' -> 'd/e/a'\n'a/b' -> 'd/e/a/b'\n'a/b/c' -> 'd/e/a/b/c'\n";
     #[cfg(windows)]
-    let expected_stdout = "a -> d/e\\a\na/b -> d/e\\a/b\n'a/b/c' -> 'd/e\\a/b\\c'\n";
+    let expected_stdout = "'a' -> 'd/e\\a'\n'a/b' -> 'd/e\\a/b'\n'a/b/c' -> 'd/e\\a/b\\c'\n";
     ucmd.args(&["--verbose", "-r", "--parents", "a/b/c", "d/e"])
         .succeeds()
         .stdout_only(expected_stdout);
@@ -10237,4 +10237,23 @@ fn test_recursive_copy_unwritable_destination_keeps_error_context() {
         .stderr_only(expected_error);
     assert_eq!(at.read("dest/source/blocked"), "keep contents");
     assert_eq!(at.read("dest/source/readable"), "copied");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_cp_parents_verbose_quotes_directories() {
+    for recursive in [false, true] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkdir_all("a/it's");
+        at.touch("a/it's/f");
+        at.mkdir("d");
+        let source = if recursive {
+            ucmd.arg("-r");
+            "a/it's"
+        } else {
+            "a/it's/f"
+        };
+        let result = ucmd.args(&["-v", "--parents", source, "d"]).succeeds();
+        result.stdout_contains("'a' -> 'd/a'\n\"a/it's\" -> \"d/a/it's\"\n");
+    }
 }
