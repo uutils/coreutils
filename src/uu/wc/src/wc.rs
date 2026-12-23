@@ -660,6 +660,20 @@ fn word_count_from_reader<T: WordCountable>(
     }
 }
 
+fn is_c_locale() -> bool {
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .find_map(|key| env::var_os(key).filter(|value| !value.is_empty()))
+        .is_none_or(|value| value == "C" || value == "POSIX")
+}
+
+#[derive(Clone, Copy)]
+struct WordSeparatorOptions {
+    is_posixly_correct: bool,
+    is_utf8: bool,
+    in_c_locale: bool,
+}
+
 fn process_chunk<
     const SHOW_CHARS: bool,
     const SHOW_LINES: bool,
@@ -670,16 +684,32 @@ fn process_chunk<
     text: &str,
     current_len: &mut usize,
     in_word: &mut bool,
-    is_posixly_correct: bool,
-    is_utf8: bool,
+    word_separator_options: WordSeparatorOptions,
     count_chars_as_bytes: bool,
 ) {
+    if SHOW_WORDS && word_separator_options.in_c_locale {
+        for byte in text.bytes() {
+            let is_space = if word_separator_options.is_posixly_correct {
+                matches!(byte, b'\t'..=b'\r' | b' ')
+            } else {
+                matches!(byte, b'\t'..=b'\r' | b' ') || byte == b'\xA0'
+            };
+
+            if is_space {
+                *in_word = false;
+            } else if !(*in_word) {
+                *in_word = true;
+                total.words += 1;
+            }
+        }
+    }
+
     for ch in text.chars() {
-        if SHOW_WORDS {
-            let is_space = if is_posixly_correct {
+        if SHOW_WORDS && !word_separator_options.in_c_locale {
+            let is_space = if word_separator_options.is_posixly_correct {
                 matches!(ch, '\t'..='\r' | ' ')
             } else {
-                ch.is_whitespace() || (is_utf8 && ch == '\u{2060}')
+                ch.is_whitespace() || (word_separator_options.is_utf8 && ch == '\u{2060}')
             };
 
             if is_space {
@@ -725,6 +755,7 @@ fn handle_error(
     total: &mut WordCount,
     in_word: &mut bool,
     count_chars_as_bytes: bool,
+    word_separator_options: WordSeparatorOptions,
 ) -> Option<io::Error> {
     match error {
         BufReadDecoderError::InvalidByteSequence(bytes) => {
@@ -732,7 +763,22 @@ fn handle_error(
             if count_chars_as_bytes {
                 total.chars += bytes.len();
             }
-            if !(*in_word) {
+            if word_separator_options.in_c_locale {
+                for byte in bytes {
+                    let is_space = if word_separator_options.is_posixly_correct {
+                        matches!(byte, b'\t'..=b'\r' | b' ')
+                    } else {
+                        matches!(byte, b'\t'..=b'\r' | b' ') || *byte == b'\xA0'
+                    };
+
+                    if is_space {
+                        *in_word = false;
+                    } else if !(*in_word) {
+                        *in_word = true;
+                        total.words += 1;
+                    }
+                }
+            } else if !(*in_word) {
                 *in_word = true;
                 total.words += 1;
             }
@@ -758,6 +804,12 @@ fn word_count_from_reader_specialized<
     let mut in_word = false;
     let mut current_len = 0;
     let is_posixly_correct = *IS_POSIXLY_CORRECT;
+    let in_c_locale = is_c_locale();
+    let word_separator_options = WordSeparatorOptions {
+        is_posixly_correct,
+        is_utf8,
+        in_c_locale,
+    };
     while let Some(chunk) = reader.next_strict() {
         match chunk {
             Ok(text) => {
@@ -766,13 +818,18 @@ fn word_count_from_reader_specialized<
                     text,
                     &mut current_len,
                     &mut in_word,
-                    is_posixly_correct,
-                    is_utf8,
+                    word_separator_options,
                     count_chars_as_bytes,
                 );
             }
             Err(e) => {
-                if let Some(e) = handle_error(e, &mut total, &mut in_word, count_chars_as_bytes) {
+                if let Some(e) = handle_error(
+                    e,
+                    &mut total,
+                    &mut in_word,
+                    count_chars_as_bytes,
+                    word_separator_options,
+                ) {
                     return (total, Some(e));
                 }
             }

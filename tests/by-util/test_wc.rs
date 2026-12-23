@@ -849,6 +849,28 @@ fn test_word_joiner_separator() {
         .env("LC_ALL", "C")
         .pipe_in(input)
         .succeeds()
+        .stdout_is("2\n");
+}
+
+#[test]
+fn test_c_locale_a0_is_word_separator() {
+    let input = [b'=', 0xA0, b'='];
+
+    for locale in ["C", "POSIX"] {
+        new_ucmd!()
+            .arg("-w")
+            .env("LC_ALL", locale)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is("2\n");
+    }
+
+    new_ucmd!()
+        .arg("-w")
+        .env("LC_ALL", "C")
+        .env("POSIXLY_CORRECT", "1")
+        .pipe_in(input)
+        .succeeds()
         .stdout_is("1\n");
 }
 
