@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) defaultcheck nocheck helpb helpz nwordb nwordwordz wordtotal
+// spell-checker:ignore (words) defaultcheck nocheck helpb helpz nwordb nwordwordz wordtotal xffc xfftotal
 
 use rstest::rstest;
 use uutests::util::TestScenario;
@@ -990,4 +990,33 @@ fn test_merge_prefix_lines(
         (["short", "long"], format!("a{ending}\ta\tb{ending}"))
     };
     cmd.args(&files).succeeds().stdout_only(expected);
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_output_delimiter_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a", "a\nb\n");
+    at.write("b", "b\nc\n");
+    scene
+        .ucmd()
+        .arg(OsStr::from_bytes(b"--output-delimiter=\xff"))
+        .args(&["--total", "a", "b"])
+        .succeeds()
+        .stdout_only_bytes(b"a\n\xff\xffb\n\xffc\n1\xff1\xff1\xfftotal\n");
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .arg("b")
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("comm: {name}: "));
 }

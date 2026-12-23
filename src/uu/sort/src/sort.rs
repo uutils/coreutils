@@ -42,6 +42,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::str::Utf8Error;
 use std::sync::OnceLock;
+use uucore::HelpVersion as _;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::strip_errno;
@@ -88,8 +89,6 @@ mod options {
         pub const DIAGNOSE_FIRST: &str = "diagnose-first";
     }
 
-    pub const HELP: &str = "help";
-    pub const VERSION: &str = "version";
     pub const DICTIONARY_ORDER: &str = "dictionary-order";
     pub const MERGE: &str = "merge";
     pub const DEBUG: &str = "debug";
@@ -2508,21 +2507,8 @@ pub fn uu_app() -> Command {
             .override_usage(format_usage(&translate!("sort-usage"))),
     )
     .infer_long_args(true)
-    .disable_help_flag(true)
-    .disable_version_flag(true)
+    .help_version()
     .args_override_self(true)
-    .arg(
-        Arg::new(options::HELP)
-            .long(options::HELP)
-            .help(translate!("sort-help-help"))
-            .action(ArgAction::Help),
-    )
-    .arg(
-        Arg::new(options::VERSION)
-            .long(options::VERSION)
-            .help(translate!("sort-help-version"))
-            .action(ArgAction::Version),
-    )
     .arg(
         Arg::new(options::modes::SORT)
             .long(options::modes::SORT)

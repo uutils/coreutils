@@ -17,8 +17,8 @@ use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
 use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
-use uucore::display::Quotable;
 use uucore::error::{UResult, strip_errno};
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 use uucore::{fast_inc::fast_inc_one, format_usage};
 
@@ -459,7 +459,7 @@ where
                 error_messages.push(err.to_string());
                 break;
             }
-            error_messages.push(format!("{}: {err}", path.maybe_quote()));
+            error_messages.push(format!("{}: {err}", locale_aware_shell_escape(path)));
         }
     }
     if state.skipped_carriage_return {

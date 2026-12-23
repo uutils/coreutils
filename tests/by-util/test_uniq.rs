@@ -1498,3 +1498,18 @@ fn test_obsolete_skip_chars_disabled(#[case] posix: &str) {
         .fails_with_code(1)
         .stderr_is("uniq: +1: No such file or directory\n");
 }
+
+#[rstest]
+#[case::skip_chars_max(&["+18446744073709551615"])]
+#[case::skip_chars_overflow(&["+18446744073709551616"])]
+#[case::skip_chars_huge(&["+99999999999999999999"])]
+#[case::skip_fields_max(&["-18446744073709551615"])]
+#[case::skip_fields_overflow(&["-18446744073709551616"])]
+#[case::skip_fields_huge(&["-99999999999999999999"])]
+fn test_obsolete_skip_saturates_on_overflow(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a\nb\n")
+        .succeeds()
+        .stdout_is("a\n");
+}

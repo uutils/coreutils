@@ -48,6 +48,7 @@ uucore = { workspace = true, features = ["benchmark"] }
 
 [features]
 diagnostics = ["uucore/diagnostics"]
+json = ["uucore/json"]
 
 [lints]
 workspace = true

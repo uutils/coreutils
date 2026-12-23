@@ -1224,3 +1224,13 @@ fn test_directory_through_symlink() {
         .fails_with_code(1)
         .stderr_is("cat: link_to_dir: Is a directory\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("cat: {name}: "));
+}
