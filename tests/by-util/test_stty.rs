@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore parenb parmrk ixany iuclc onlcr ofdel icanon noflsh econl igpar ispeed ospeed NCCS nonhex gstty notachar cbreak evenp oddp CSIZE tcgetattr CRDLY
+// spell-checker:ignore parenb parmrk ixany iuclc onlcr ofdel icanon noflsh econl igpar ispeed ospeed NCCS nonhex gstty notachar cbreak evenp oddp CSIZE tcgetattr CRDLY tcflag
 
 #![cfg(all(unix, not(target_os = "redox")))]
 
@@ -1786,4 +1786,25 @@ fn test_columns_env_wrapping() {
             "Line exceeds COLUMNS=30 without --all: '{line}'"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[rstest::rstest]
+#[case::default(&[])]
+#[case::all(&["--all"])]
+#[case::save(&["--save"])]
+#[case::size(&["size"])]
+fn test_write_error_to_dev_full(#[case] args: &[&str]) {
+    let (path, _controller, _replica) = pty_path();
+    let dev_full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+
+    new_ucmd!()
+        .args(&["--file", &path])
+        .args(args)
+        .set_stdout(dev_full)
+        .fails_with_code(1)
+        .stderr_only("stty: write error: No space left on device\n");
 }

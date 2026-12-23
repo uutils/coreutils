@@ -23,7 +23,7 @@ use fluent_syntax::{
     },
     parser,
 };
-use jiff::{Timestamp, Zoned, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use regex::Regex;
 use textwrap::{fill, indent, termwidth};
 use zip::ZipArchive;
@@ -127,6 +127,19 @@ fn gen_coreutils_app<T: Args>(util_map: &UtilityMap<T>) -> Command {
     command
 }
 
+/// Move the after-help text into DESCRIPTION, since `clap_mangen` would put it
+/// in a trailing EXTRA section, and leave the after-help slot for tldr examples.
+fn description_from_after_help(cmd: Command) -> Command {
+    let Some(after_help) = cmd.get_after_help().map(ToString::to_string) else {
+        return cmd;
+    };
+    let description = match cmd.get_about() {
+        Some(about) => format!("{about}\n\n{after_help}"),
+        None => after_help,
+    };
+    cmd.long_about(description).after_help(None::<&str>)
+}
+
 /// Generate the manpage for the utility in the first parameter
 fn gen_manpage<T: Args>(
     tldr: &mut Option<ZipArchive<File>>,
@@ -152,7 +165,7 @@ fn gen_manpage<T: Args>(
         validation::setup_localization_or_exit(utility);
         let mut cmd = util_map.get(utility).unwrap().1();
         cmd.set_bin_name(utility.clone());
-        let mut cmd = cmd.display_name(utility);
+        let mut cmd = description_from_after_help(cmd.display_name(utility));
         if let Some(zip) = tldr
             && let Ok(examples) = write_zip_examples(zip, utility, false)
         {
@@ -174,7 +187,7 @@ fn gen_manpage<T: Args>(
         .ok()
         .and_then(|s| s.parse().ok())
         .and_then(|s| Timestamp::new(s, 0).ok())
-        .map_or_else(Zoned::now, |t| t.to_zoned(TimeZone::UTC));
+        .map_or_else(ZonedDateTime::now, |t| t.to_zoned_datetime(TimeZone::UTC));
 
     // Post-process the manpage to fix mandoc lint issues
     let date = now.strftime("%Y-%m-%d").to_string();
@@ -285,6 +298,7 @@ fn main() -> io::Result<()> {
         * [GNU test coverage](test_coverage.md)\n\
         * [Extensions](extensions.md)\n\
         \t* [Error diagnostics](extensions-errors.md)\n\
+        \t* [JSON output](json-output.md)\n\
         \n\
         # Reference\n\
         * [Multi-call binary](multicall.md)\n",

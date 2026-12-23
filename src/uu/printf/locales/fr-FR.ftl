@@ -232,8 +232,6 @@ printf-after-help = templating de chaîne anonyme de base :
 # Messages d'erreur
 printf-error-missing-operand = opérande manquant
 printf-warning-ignoring-excess-arguments = arguments excédentaires ignorés, en commençant par { $arg }
-printf-help-version = Afficher les informations de version
-printf-help-help = Afficher cette aide
 
 # Conseils de diagnostic : affichés sous le caret quand un format ne peut être analysé
 printf-diag-help-spec = %d, %s, %x, %f et les autres conversions C sont acceptées, ainsi que %b et %q ; un % littéral s'écrit %%

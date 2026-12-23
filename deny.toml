@@ -24,6 +24,7 @@ allow = [
   "ISC",
   "BSD-2-Clause",
   "BSD-3-Clause",
+  "BSL-1.0",
   "CC0-1.0",
   "Unicode-3.0",
   "Zlib",
@@ -59,8 +60,6 @@ skip = [
   { name = "thiserror", version = "1.0.69" },
   # thiserror
   { name = "thiserror-impl", version = "1.0.69" },
-  # bindgen
-  { name = "itertools", version = "0.13.0" },
   # lru (via num-prime)
   { name = "hashbrown", version = "0.16.1" },
   # cexpr (via bindgen)
@@ -79,8 +78,6 @@ skip = [
   { name = "crypto-common", version = "0.1.7" },
   # various crates
   { name = "syn", version = "2.0.117" },
-  # bindgen
-  { name = "shlex", version = "1.3.0" },
   # blake3, blake2b_simd
   { name = "constant_time_eq", version = "0.4.2" },
 ]

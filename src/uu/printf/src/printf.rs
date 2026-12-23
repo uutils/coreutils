@@ -12,13 +12,9 @@ use uucore::error::{FromIo, UError, UResult, UUsageError};
 use uucore::format::{
     FormatArgument, FormatArguments, FormatError, FormatItem, parse_spec_and_escape,
 };
-use uucore::translate;
-use uucore::{format_usage, os_str_as_bytes, show_warning};
+use uucore::{HelpVersion as _, format_usage, os_str_as_bytes, show_warning, translate};
 
 mod diagnostics;
-
-const VERSION: &str = "version";
-const HELP: &str = "help";
 
 mod options {
     pub const FORMAT: &str = "FORMAT";
@@ -51,17 +47,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 /// swallow the first `--` wherever it appears, so insert one in front of the
 /// format operand when the caller did not write it there.
 fn mark_end_of_options(mut args: Vec<OsString>) -> Vec<OsString> {
-    let mut i = 1;
-    while i < args.len() {
-        // Both exit before FORMAT is looked at, and GNU honors them only here.
-        if args[i] == "--help" || args[i] == "--version" {
-            i += 1;
-            continue;
-        }
-        if args[i] != "--" {
-            args.insert(i, OsString::from("--"));
-        }
-        break;
+    // `--help` and `--version` are options only when they are the sole
+    // argument; otherwise they are the format.
+    let sole_option = args.len() == 2 && (args[1] == "--help" || args[1] == "--version");
+    if args.len() > 1 && args[1] != "--" && !sole_option {
+        args.insert(1, OsString::from("--"));
     }
     args
 }
@@ -146,20 +136,7 @@ pub fn uu_app() -> Command {
         .about(translate!("printf-about"))
         .after_help(translate!("printf-after-help"))
         .override_usage(format_usage(&translate!("printf-usage")))
-        .disable_help_flag(true)
-        .disable_version_flag(true)
-        .arg(
-            Arg::new(HELP)
-                .long(HELP)
-                .help(translate!("printf-help-help"))
-                .action(ArgAction::Help),
-        )
-        .arg(
-            Arg::new(VERSION)
-                .long(VERSION)
-                .help(translate!("printf-help-version"))
-                .action(ArgAction::Version),
-        )
+        .help_version()
         .arg(Arg::new(options::FORMAT).value_parser(clap::value_parser!(OsString)))
         .arg(
             Arg::new(options::ARGUMENT)

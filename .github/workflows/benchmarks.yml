@@ -11,6 +11,8 @@ on:
       - 'src/uucore_procs/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '.cargo/config.toml'
+      - '.github/workflows/benchmarks.yml'
   push:
     branches:
       - main
@@ -48,7 +50,7 @@ jobs:
 
           changed=$(git diff --name-only "$base" "${{ github.sha }}")
 
-          if echo "$changed" | grep -qE '^(Cargo\.(toml|lock)|src/(uucore|uucore_procs)/)'; then
+          if echo "$changed" | grep -qE '^(Cargo\.(toml|lock)|\.cargo/config\.toml|\.github/workflows/benchmarks\.yml)$|^src/(uucore|uucore_procs)/'; then
             candidates=$(ls src/uu)
           else
             candidates=$(echo "$changed" | awk -F'/' '/^src\/uu\// {print $3}' | sort -u)
@@ -94,6 +96,10 @@ jobs:
         run: |
           echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
           echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
+
+      - name: Avoid network error of unused repository
+        shell: bash
+        run: sudo rm -vf /etc/apt/sources.list.d/*.list
 
       - name: Install locales
         shell: bash

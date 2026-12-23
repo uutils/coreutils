@@ -12,8 +12,8 @@ use uutests::new_ucmd;
 #[test]
 fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
-    new_ucmd!().arg("-g").arg("0").fails_with_code(1); // clap provided message
-    new_ucmd!().arg("-w").arg("0").fails_with_code(1); // clap provided message
+    new_ucmd!().arg("-g").arg("0").fails_with_code(1);
+    new_ucmd!().arg("-w").arg("0").fails_with_code(1);
 }
 #[test]
 fn test_reference_format_for_stdin() {
@@ -51,6 +51,20 @@ fn gnu_ext_disabled_chunk_no_over_reading() {
         .pipe_in(input)
         .succeeds()
         .stdout_only_fixture("gnu_ext_disabled_chunk_no_over_reading.expected");
+}
+
+#[test]
+fn test_no_truncation_mark_for_blanks_at_line_ends() {
+    new_ucmd!()
+        .pipe_in("a b \n")
+        .succeeds()
+        .stdout_only(format!("{}a b\n{}a   b\n", " ".repeat(39), " ".repeat(35)));
+
+    new_ucmd!()
+        .args(&["-G"])
+        .pipe_in("a\t\n")
+        .succeeds()
+        .stdout_only(".xx \"\" \"\" \"a\" \"\"\n");
 }
 
 #[test]
@@ -235,6 +249,17 @@ fn test_format() {
         .pipe_in("a")
         .succeeds()
         .stdout_only("\\xx {}{}{a}{}{}\n");
+}
+
+#[rstest]
+#[case::roff("--format=r", ".xx \"\" \"\" \"a\" \"\"\n")]
+#[case::tex("--format=te", "\\xx {}{}{a}{}{}\n")]
+fn test_format_abbreviation(#[case] arg: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-G", arg])
+        .pipe_in("a")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[cfg(target_os = "linux")]
@@ -429,6 +454,53 @@ fn test_narrow_width_with_long_reference_no_panic() {
         .stdout_only(":1       content\n");
 }
 
+// -w and -g take C integers: octal and hexadecimal included.
+#[rstest]
+#[case::hex("-w", "0x10", "16")]
+#[case::hex_upper("-g", "0X5", "5")]
+#[case::octal("-w", "010", "8")]
+#[case::plus_and_blanks("-w", " +12", "12")]
+fn test_width_and_gap_accept_c_integers(
+    #[case] option: &str,
+    #[case] value: &str,
+    #[case] decimal: &str,
+) {
+    let input = "foo bar baz\n";
+    let expected = new_ucmd!()
+        .args(&[option, decimal])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_move_str();
+    new_ucmd!()
+        .args(&[option, value])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::zero("-w", "0", "width")]
+#[case::negative("-w", "-1", "width")]
+#[case::bad_octal("-w", "08", "width")]
+#[case::no_hex_digits("-w", "0x", "width")]
+#[case::trailing_blank("-w", "5 ", "width")]
+#[case::too_large("-w", "18446744073709551616", "width")]
+#[case::two_signs("-w", "++5", "width")]
+#[case::sign_after_prefix("-w", "0x+5", "width")]
+#[case::exponent("-g", "1e1", "gap-size")]
+#[case::gap_zero("-g", "0", "gap-size")]
+fn test_width_and_gap_reject_invalid_numbers(
+    #[case] option: &str,
+    #[case] value: &str,
+    #[case] long: &str,
+) {
+    new_ucmd!()
+        .args(&[option, value])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(format!("invalid value '{value}' for '--{long} <NUMBER>'"));
+}
+
 #[test]
 fn test_typeset_mode_default_width_100() {
     new_ucmd!()
@@ -535,5 +607,38 @@ fn test_repeated_flags_are_accepted() {
         .stdout_only(concat!(
             "                                       hello world\n",
             "                               hello   world\n"
+        ));
+}
+
+#[test]
+fn test_whitespace_in_fields_is_output_as_space() {
+    new_ucmd!()
+        .pipe_in("ab\tcd\x0bef\x0cgh\rij kl\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "                                       ab cd ef gh ij kl\n",
+            "                                  ab   cd ef gh ij kl\n",
+            "                               ab cd   ef gh ij kl\n",
+            "                            ab cd ef   gh ij kl\n",
+            "                         ab cd ef gh   ij kl\n",
+            "                      ab cd ef gh ij   kl\n",
+        ));
+    new_ucmd!()
+        .args(&["-T"])
+        .pipe_in("ab\tcd ef\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "\\xx {}{}{ab}{ cd ef}{}\n",
+            "\\xx {}{ab}{cd}{ ef}{}\n",
+            "\\xx {}{ab cd}{ef}{}{}\n",
+        ));
+    // A keyword spanning a tab has the tab replaced as well.
+    new_ucmd!()
+        .args(&["-W", "[^ ]+"])
+        .pipe_in("ab\tcd ef\n")
+        .succeeds()
+        .stdout_only(concat!(
+            "                                       ab cd ef\n",
+            "                               ab cd   ef\n",
         ));
 }

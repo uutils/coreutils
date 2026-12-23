@@ -106,7 +106,7 @@ fn test_mknod_context_without_security_support() {
         println!("Test skipped: SELinux is enabled");
         return;
     }
-    #[cfg(all(feature = "feat_smack", target_os = "linux"))]
+    #[cfg(all(feature = "smack", target_os = "linux"))]
     if uucore::smack::is_smack_enabled() {
         println!("Test skipped: SMACK is enabled");
         return;

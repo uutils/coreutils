@@ -163,11 +163,11 @@ impl Num {
 ///
 /// `O_DIRECT` fails reads with `EINVAL` when the user buffer does not meet
 /// the device's DMA alignment (typically 512 bytes; 4 KiB covers every
-/// mainline Linux block driver). Over-allocates [`alloc_copy_buffer`]
-/// storage by one alignment unit and slices at the first aligned byte,
-/// keeping the pages zeroed and not faulted in.
+/// mainline Linux block driver). Over-allocates the backing storage by one
+/// alignment unit and slices at the first aligned byte, keeping the pages
+/// zeroed and not faulted in.
 struct AlignedBuf {
-    storage: Vec<u8>,
+    storage: Box<[u8]>,
     /// Distance from the start of `storage` to the first aligned byte;
     /// `offset + len <= storage.len()` since `storage` is over-allocated
     /// by `ALIGNMENT`.
@@ -183,7 +183,7 @@ impl AlignedBuf {
         let total = size
             .checked_add(Self::ALIGNMENT)
             .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        let storage = alloc_copy_buffer(total)?;
+        let storage = uucore::zeroed_alloc::try_new_boxed_slice::<u8>(total)?;
         let misalignment = storage.as_ptr().addr() % Self::ALIGNMENT;
         let offset = if misalignment == 0 {
             0
@@ -304,7 +304,20 @@ impl Source {
                     }
                 }
             }
-            Self::File(f) => f.seek(SeekFrom::Current(n.try_into().unwrap())),
+            Self::File(f) => {
+                if let Ok(offset) = n.try_into() {
+                    match f.seek(SeekFrom::Current(offset)) {
+                        // Report bytes skipped even on devices that always return position zero.
+                        Ok(_) => return Ok(n),
+                        // Special files such as EFI variables can be readable without
+                        // supporting seeks. Propagate any other seek error.
+                        Err(e) if e.raw_os_error() == Some(libc::ESPIPE) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                // Also read and discard when n exceeds the signed seek offset range.
+                uucore::io::read_and_discard(f, n, ibs)
+            }
             #[cfg(unix)]
             Self::Fifo(f) => uucore::io::read_and_discard(f, n, ibs),
         }
@@ -420,23 +433,25 @@ impl<'a> Input<'a> {
             )?
         };
 
+        // Only `skip=` treats a named pipe differently, so the type is
+        // checked on the open file, and only then, not by path beforehand.
+        #[cfg(unix)]
+        let mut src = if settings.skip > 0 && src.metadata().is_ok_and(|m| m.file_type().is_fifo())
+        {
+            Source::Fifo(src)
+        } else {
+            Source::File(src)
+        };
+        #[cfg(not(unix))]
         let mut src = Source::File(src);
         if settings.skip > 0 {
-            src.skip(settings.skip, settings.ibs)?;
-        }
-        Ok(Self { src, settings })
-    }
-
-    /// Instantiate this struct with the named pipe as a source.
-    #[cfg(unix)]
-    fn new_fifo(filename: &Path, settings: &'a Settings) -> UResult<Self> {
-        let mut opts = OpenOptions::new();
-        opts.read(true);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        opts.custom_flags(make_linux_iflags(&settings.iflags).unwrap_or(0));
-        let mut src = Source::Fifo(opts.open(filename)?);
-        if settings.skip > 0 {
-            src.skip(settings.skip, settings.ibs)?;
+            let skipped = src.skip(settings.skip, settings.ibs)?;
+            if skipped < settings.skip && settings.status != Some(StatusLevel::None) {
+                show_error!(
+                    "{}",
+                    translate!("dd-error-cannot-skip-offset", "file" => filename.to_string_lossy())
+                );
+            }
         }
         Ok(Self { src, settings })
     }
@@ -840,7 +855,7 @@ struct Output<'a> {
 impl<'a> Output<'a> {
     /// Instantiate this struct with stdout as a destination.
     fn new_stdout(settings: &'a Settings) -> UResult<Self> {
-        let fx = OwnedFileDescriptorOrHandle::from(io::stdout())?;
+        let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
         let mut dst = Dest::Stdout(fx.into_file());
         dst.seek(settings.seek, settings.obs)
             .map_err_context(|| translate!("dd-error-write-error"))?;
@@ -907,7 +922,7 @@ impl<'a> Output<'a> {
     /// already opened by the system (stdout) and has a state
     /// (current position) that shall be used.
     fn new_file_from_stdout(settings: &'a Settings) -> UResult<Self> {
-        let fx = OwnedFileDescriptorOrHandle::from(io::stdout())?;
+        let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Some(libc_flags) = make_linux_oflags(&settings.oflags) {
             use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -1240,6 +1255,8 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
     // Aligned read scratch sized to the block size (the max size needed).
     // 4 KiB alignment satisfies block devices that enforce a strict
     // `dma_alignment` for `iflag=direct` reads — see `AlignedBuf`.
+    // `count=` caps how much is ever read, so allocate no more than that.
+    let bsize = calc_loop_bsize(i.settings.count, &rstat, i.settings.ibs, bsize);
     let mut buf = AlignedBuf::new(bsize)?;
     // Applies the `conv=` flags not handled by `read_helper`.
     let mut converter = i.settings.iconv.mode.map(Converter::new);
@@ -1405,11 +1422,12 @@ fn finalize<T>(
     // not yet written.
     let wstat_update = output.flush()?;
 
+    // With `conv=sparse`, trailing zero blocks were skipped, not written.
+    // Set the final length first so that `fsync`/`fdatasync` covers it.
+    output.extend_sparse()?;
+
     // Sync the output, if configured to do so.
     output.sync()?;
-
-    // With `conv=sparse`, trailing zero blocks were skipped, not written.
-    output.extend_sparse()?;
 
     // Print the final read/write statistics.
     let wstat = wstat + wstat_update;
@@ -1458,26 +1476,6 @@ fn make_linux_oflags(oflags: &OFlags) -> Option<core::ffi::c_int> {
     }
 
     if flag == 0 { None } else { Some(flag) }
-}
-
-/// The copy buffer, `bsize` bytes long and ready to be read into.
-///
-/// `Read::read` fills an initialized slice, and zeroed pages are the only
-/// initialization that costs nothing: `vec![0; n]` allocates through
-/// `alloc_zeroed`, so the pages arrive from the kernel already zero and stay
-/// untouched until something is read into them. Writing a fill byte over
-/// reserved capacity instead faults in the whole of `bs=` before the first
-/// read, which is what made a large `bs=` cost its full size in time and in
-/// resident memory even with nothing to copy.
-///
-/// The reservation still happens first, because `vec![0; n]` aborts when the
-/// allocation fails and `dd` reports that as an error instead.
-fn alloc_copy_buffer(bsize: usize) -> io::Result<Vec<u8>> {
-    let mut probe: Vec<u8> = Vec::new();
-    // try_with_capacity is unstable https://github.com/rust-lang/rust/issues/91913
-    probe.try_reserve(bsize)?;
-    drop(probe);
-    Ok(vec![0u8; bsize])
 }
 
 /// Read one block worth of data, applying `conv=sync` and `conv=swab`.
@@ -1536,8 +1534,10 @@ fn calc_loop_bsize(count: Option<Num>, rstat: &ReadStat, ibs: usize, ideal_bsize
     match count {
         Some(Num::Blocks(rmax)) => {
             let rsofar = rstat.reads_complete + rstat.reads_partial;
-            let rremain = rmax - rsofar;
-            cmp::min(ideal_bsize as u64, rremain * ibs as u64) as usize
+            // `count=` is a user-supplied u64, so `count * ibs` can exceed
+            // u64: saturate rather than wrap to a bogus (tiny) buffer size.
+            let rremain = rmax.saturating_sub(rsofar);
+            cmp::min(ideal_bsize as u64, rremain.saturating_mul(ibs as u64)) as usize
         }
         Some(Num::Bytes(bmax)) => {
             // `iflag=count_bytes` limits input, so use bytes read.
@@ -1613,6 +1613,18 @@ fn try_get_len_of_block_device(file: &mut File) -> io::Result<Option<u64>> {
     Ok(Some(len))
 }
 
+/// Decide whether a named pipe given as `of=` must be handled as one.
+///
+/// Only `seek=`, `count=0` and `conv=sparse` treat a named pipe differently
+/// from a regular file.
+#[cfg(unix)]
+fn output_fifo_matters(settings: &Settings) -> bool {
+    !settings.oconv.excl
+        && (settings.seek > 0
+            || settings.oconv.sparse
+            || matches!(settings.count, Some(Num::Blocks(0) | Num::Bytes(0))))
+}
+
 /// Decide whether the named file is a named pipe, also known as a FIFO.
 #[cfg(unix)]
 fn is_fifo(filename: &str) -> bool {
@@ -1641,16 +1653,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     let i = match settings.infile {
-        #[cfg(unix)]
-        Some(ref infile) if is_fifo(infile) => Input::new_fifo(Path::new(&infile), &settings)?,
         Some(ref infile) => Input::new_file(Path::new(&infile), &settings)?,
         None => Input::new_stdin(&settings)?,
     };
     let o = match settings.outfile {
         #[cfg(unix)]
-        // `conv=excl` must fail on an existing FIFO, which the exclusive create
-        // in `new_file` does before anything is read from it.
-        Some(ref outfile) if is_fifo(outfile) && !settings.oconv.excl => {
+        Some(ref outfile) if output_fifo_matters(&settings) && is_fifo(outfile) => {
             Output::new_fifo(Path::new(&outfile), &settings)?
         }
         Some(ref outfile) => Output::new_file(Path::new(&outfile), &settings)?,
@@ -1673,11 +1681,31 @@ pub fn uu_app() -> Command {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_os = "wasi"))]
+    use crate::Source;
     #[cfg(unix)]
-    use crate::{Dest, Input, Source, dd_copy};
+    use crate::{Dest, Input, dd_copy};
     use crate::{Output, Parser, calc_bsize};
 
     use std::path::Path;
+
+    #[test]
+    // The WASI unit-test runner does not grant access to temporary files.
+    #[cfg(not(target_os = "wasi"))]
+    fn skip_file_beyond_seek_range() {
+        use std::io::{Read, Seek, Write};
+
+        for n in [1_u64 << 63, u64::MAX] {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(b"payload").unwrap();
+            file.rewind().unwrap();
+            let mut src = Source::File(file.try_clone().unwrap());
+            assert_eq!(src.skip(n, 2).unwrap(), 7);
+            let mut rest = Vec::new();
+            file.read_to_end(&mut rest).unwrap();
+            assert!(rest.is_empty());
+        }
+    }
 
     #[test]
     #[cfg(unix)]

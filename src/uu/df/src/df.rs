@@ -8,6 +8,8 @@
 mod blocks;
 mod columns;
 mod filesystem;
+#[cfg(feature = "json")]
+mod json;
 mod platform;
 mod table;
 
@@ -16,7 +18,7 @@ use clap::builder::ValueParser;
 use table::HeaderMode;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
-use uucore::error::{UError, UResult, USimpleError, get_exit_code};
+use uucore::error::{FromIo, UError, UResult, USimpleError, get_exit_code};
 use uucore::fsext::{MountInfo, read_fs_list};
 use uucore::parser::parse_size::ParseSizeError;
 use uucore::translate;
@@ -272,18 +274,25 @@ impl Options {
 
 /// Whether to display the mount info given the inclusion settings.
 fn is_included(mi: &MountInfo, opt: &Options) -> bool {
-    // Don't show remote filesystems if `--local` has been given.
-    !(mi.remote && opt.show_local_fs) &&
-
     // Don't show pseudo filesystems unless `--all` has been given.
     // The "lofs" filesystem is a loopback
     // filesystem present on Solaris and FreeBSD systems. It
     // is similar to a symbolic link.
-    !((mi.dummy || mi.fs_type == "lofs") && !opt.show_all_fs) &&
+    !((mi.dummy || mi.fs_type == "lofs") && !opt.show_all_fs) && is_selected(mi, opt)
+}
 
-    // Don't show filesystems if they have been explicitly excluded.
-    !opt.exclude.as_ref().is_some_and(|e| e.contains(&mi.fs_type)) &&
-    opt.include.as_ref().is_none_or(|i| i.contains(&mi.fs_type))
+/// Whether the mount info passes `--local`, `--type` and `--exclude-type`.
+///
+/// A file named on the command line is only checked against these, so its
+/// filesystem is shown even when it is a pseudo filesystem.
+fn is_selected(mi: &MountInfo, opt: &Options) -> bool {
+    // Don't show remote filesystems if `--local` has been given.
+    !(mi.remote && opt.show_local_fs) &&
+
+    // Don't show filesystems if they have not been selected or have been
+    // explicitly excluded.
+    opt.include.as_ref().is_none_or(|i| i.contains(&mi.fs_type)) &&
+    !opt.exclude.as_ref().is_some_and(|e| e.contains(&mi.fs_type))
 }
 
 /// Whether the mount info in `m2` should be prioritized over `m1`.
@@ -402,15 +411,12 @@ where
 
         match fs_result {
             Ok(fs) => {
-                if is_included(&fs.mount_info, opt) {
+                if is_selected(&fs.mount_info, opt) {
                     result.push(fs);
                 }
             }
-            Err(FsError::InvalidPath) => {
-                show!(USimpleError::new(
-                    1,
-                    translate!("df-error-no-such-file-or-directory", "path" => path.as_ref().maybe_quote())
-                ));
+            Err(FsError::InvalidPath(e)) => {
+                show!(e.map_err_context(|| path.as_ref().maybe_quote().to_string()));
             }
             Err(FsError::MountMissing) => {
                 show!(USimpleError::new(
@@ -503,9 +509,7 @@ where
 /// Display filesystem usage information as a table on stdout.
 ///
 /// `paths` has the same meaning as in [`filesystems`].
-pub fn df(paths: Option<&[&Path]>, opt: &Options) -> UResult<()> {
-    let filesystems = filesystems(paths, opt)?;
-
+pub fn df(filesystems: Vec<Filesystem>, opt: &Options) -> UResult<()> {
     // Every path given on the command line was rejected; `filesystems` has
     // already emitted a diagnostic for each, so there is no table to print.
     if filesystems.is_empty() {
@@ -540,11 +544,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .get_many::<OsString>(OPT_PATHS)
         .map(|paths| paths.map(Path::new).collect());
 
-    df(paths.as_deref(), &opt)
+    let filesystems = filesystems(paths.as_deref(), &opt)?;
+
+    #[cfg(feature = "json")]
+    if uucore::json::is_json(&matches) {
+        return Ok(uucore::json::print_json(&json::to_json(filesystems, &opt))?);
+    }
+
+    df(filesystems, &opt)
 }
 
 pub fn uu_app() -> Command {
-    Command::new("df")
+    let cmd = Command::new("df")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template(uucore::util_name()))
         .about(translate!("df-about"))
@@ -637,6 +648,10 @@ pub fn uu_app() -> Command {
         .arg(
             Arg::new(OPT_OUTPUT)
                 .long("output")
+                // `--output-format` makes these prefixes ambiguous for
+                // `infer_long_args`, so spell them out to keep them meaning
+                // `--output`.
+                .aliases(["o", "ou", "out", "outp", "outpu"])
                 .value_name("FIELD_LIST")
                 .action(ArgAction::Append)
                 .num_args(0..)
@@ -681,13 +696,18 @@ pub fn uu_app() -> Command {
                 .action(ArgAction::SetTrue),
         )
         .arg(
+            Arg::new("v")
+                .short('v')
+                .hide(true)
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
             Arg::new(OPT_EXCLUDE_TYPE)
                 .short('x')
                 .long("exclude-type")
                 .action(ArgAction::Append)
                 .value_parser(ValueParser::os_string())
                 .value_name("TYPE")
-                .use_value_delimiter(true)
                 .help(translate!("df-help-exclude-type")),
         )
         .arg(
@@ -695,7 +715,12 @@ pub fn uu_app() -> Command {
                 .action(ArgAction::Append)
                 .value_parser(ValueParser::os_string())
                 .value_hint(clap::ValueHint::AnyPath),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "df-help-output-format"
+    )));
+    cmd
 }
 
 #[cfg(test)]

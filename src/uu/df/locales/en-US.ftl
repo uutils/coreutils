@@ -27,6 +27,7 @@ df-help-sync = invoke sync before getting usage info (non-windows only)
 df-help-type = limit listing to file systems of type TYPE
 df-help-print-type = print file system type
 df-help-exclude-type = limit listing to file systems not of type TYPE
+df-help-output-format = print the output in FORMAT
 
 # Error messages
 df-error-block-size-too-large = --block-size argument '{ $size }' too large
@@ -34,7 +35,6 @@ df-error-invalid-block-size = invalid --block-size argument { $size }
 df-error-invalid-suffix = invalid suffix in --block-size argument { $size }
 df-error-field-used-more-than-once = option --output: field { $field } used more than once
 df-error-filesystem-type-both-selected-and-excluded = file system type { $type } both selected and excluded
-df-error-no-such-file-or-directory = { $path }: No such file or directory
 df-error-no-file-systems-processed = no file systems processed
 df-error-cannot-access-over-mounted = cannot access { $path }: over-mounted by another device
 df-error-cannot-read-table-of-mounted-filesystems = cannot read table of mounted file systems

@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 use std::env;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 
 use clap::{Arg, ArgAction, Command};
 
@@ -13,9 +13,12 @@ use uucore::error::UResult;
 use uucore::i18n::get_ctype_encoding;
 use uucore::line_ending::LineEnding;
 use uucore::quoting_style::{
-    QuotingStyle, escape_name, parser as qs_parser, quoting_style_from_env,
+    QuotingStyle, escape_name, parser as qs_parser, quoting_style_or_tty_env,
 };
 use uucore::{format_usage, translate};
+
+#[cfg(feature = "json")]
+mod json;
 
 static OPT_NULL: &str = "null";
 static ARG_VARIABLES: &str = "variables";
@@ -29,17 +32,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .map(|v| v.map(ToString::to_string).collect())
         .unwrap_or_default();
 
-    let maybe_quoting_style = matches
-        .get_one::<String>(qs_parser::QUOTING_STYLE)
-        .and_then(QuotingStyle::parse)
-        .or_else(|| {
-            std::io::stdout()
-                .is_terminal() // quoting style from env var is only used in TTY
-                .then(quoting_style_from_env)
-                .flatten()
-        });
+    let maybe_quoting_style = quoting_style_or_tty_env(
+        matches
+            .get_one::<String>(qs_parser::QUOTING_STYLE)
+            .and_then(QuotingStyle::parse),
+    );
 
     let separator = LineEnding::from_zero_flag(matches.get_flag(OPT_NULL));
+
+    #[cfg(feature = "json")]
+    if uucore::json::is_json(&matches) {
+        return json::print_variables(&variables);
+    }
 
     if variables.is_empty() {
         if let Some(quoting_style) = maybe_quoting_style {
@@ -88,7 +92,7 @@ pub fn uu_app() -> Command {
         .about(translate!("printenv-about"))
         .override_usage(format_usage(&translate!("printenv-usage")))
         .infer_long_args(true);
-    uucore::clap_localization::configure_localized_command(cmd)
+    let cmd = uucore::clap_localization::configure_localized_command(cmd)
         .arg(
             Arg::new(OPT_NULL)
                 .short('0')
@@ -101,5 +105,10 @@ pub fn uu_app() -> Command {
             Arg::new(ARG_VARIABLES)
                 .action(ArgAction::Append)
                 .num_args(1..),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "printenv-help-output-format"
+    )));
+    cmd
 }

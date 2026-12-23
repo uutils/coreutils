@@ -8,7 +8,6 @@
 
 use rstest::rstest;
 use rustix::process::{getegid, geteuid};
-use std::env::current_exe;
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
@@ -36,10 +35,10 @@ fn test_install_basic_try_reflink() {
     at.touch(file1);
     at.touch(file2);
     at.mkdir(dir);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     ucmd.arg(file1).arg(file2).arg(dir).succeeds().no_stderr();
     // mkfs.btrfs needs root. use strace instead.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if std::process::Command::new("strace")
         .args(["-qqq", "-o", "strace.out", "-e", "trace=ioctl"])
         .arg(uutests::util::get_tests_binary())
@@ -555,7 +554,6 @@ fn test_install_target_file_dev_null() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_replaces_special_target() {
     let (at, mut ucmd) = at_and_ucmd!();
     let source = "source_file";
@@ -822,10 +820,9 @@ fn write_strip_program(scene: &TestScenario, name: &str, script: &str) {
         .cmd("sh")
         .env("STRIP_SCRIPT", script)
         .arg("-c")
-        .arg(format!(
-            "printf '%s' \"$STRIP_SCRIPT\" > {name} && chmod 755 {name}"
-        ))
+        .arg(format!("printf '%s' \"$STRIP_SCRIPT\" > {name}"))
         .succeeds();
+    fs::set_permissions(scene.fixtures.plus(name), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]
@@ -855,38 +852,6 @@ fn test_install_and_strip() {
 }
 
 #[test]
-fn test_install_strip_program_sees_zeroed_umask() {
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-
-    write_strip_program(&scene, "probe", "#!/bin/sh\numask > \"$1\"\n");
-    at.write("source", "file contents");
-
-    scene
-        .ucmd()
-        .umask(0o077)
-        .args(&[
-            "-s",
-            "--strip-program",
-            "./probe",
-            "source",
-            STRIP_TARGET_FILE,
-        ])
-        .succeeds()
-        .no_stderr();
-
-    // Follow GNU's behavior: the strip program sees a zeroed umask. Shells
-    // differ on whether they print it as 000 or 0000, so compare the value.
-    let reported = at.read(STRIP_TARGET_FILE);
-    let reported = reported.trim();
-    assert_eq!(
-        u32::from_str_radix(reported, 8).unwrap(),
-        0,
-        "strip program saw umask {reported}"
-    );
-}
-
-#[test]
 fn test_install_and_strip_with_ancestor_directories() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
@@ -913,7 +878,7 @@ fn test_install_and_strip_with_ancestor_directories() {
 
 #[test]
 fn test_install_no_strip_with_program() {
-    let source = current_exe().unwrap();
+    let source = uutests::util::get_tests_binary();
     TestScenario::new(util_name!())
         .ucmd()
         .arg("--strip-program")
@@ -947,19 +912,19 @@ fn test_install_and_strip_with_program() {
     assert_eq!(at.metadata(STRIP_TARGET_FILE).len(), 0);
 }
 
-#[cfg(all(unix, feature = "chmod"))]
 #[test]
 fn test_install_and_strip_with_program_hyphen() {
     let scene = TestScenario::new(util_name!());
 
-    let at = &scene.fixtures;
     let content = r#"#!/bin/sh
-    printf -- '%s\n' "$1" | grep '^[^-]'
+    case "$1" in
+        "" | -*) exit 1 ;;
+        *) printf -- '%s\n' "$1" ;;
+    esac
     "#;
-    at.write("no-hyphen", content);
-    scene.ccmd("chmod").arg("+x").arg("no-hyphen").succeeds();
+    write_strip_program(&scene, "no-hyphen", content);
 
-    at.touch("src");
+    scene.fixtures.touch("src");
     scene
         .ucmd()
         .arg("-s")
@@ -985,7 +950,6 @@ fn test_install_and_strip_with_program_hyphen() {
         .stdout_is("./-dest\n");
 }
 
-#[cfg(all(unix, feature = "chmod"))]
 #[test]
 fn test_install_on_invalid_link_at_destination() {
     let scene = TestScenario::new(util_name!());
@@ -998,7 +962,7 @@ fn test_install_on_invalid_link_at_destination() {
 
     at.touch("test.sh");
     at.symlink_file("/opt/FakeDestination", dst_dir.join("test.sh"));
-    scene.ccmd("chmod").arg("+x").arg("test.sh").succeeds();
+    fs::set_permissions(at.plus("test.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     at.symlink_file("test.sh", src_dir.join("test.sh"));
 
     scene
@@ -1010,7 +974,6 @@ fn test_install_on_invalid_link_at_destination() {
         .no_output();
 }
 
-#[cfg(all(unix, feature = "chmod"))]
 #[test]
 fn test_install_on_invalid_link_at_destination_and_dev_null_at_source() {
     let scene = TestScenario::new(util_name!());
@@ -1023,7 +986,7 @@ fn test_install_on_invalid_link_at_destination_and_dev_null_at_source() {
 
     at.touch("test.sh");
     at.symlink_file("/opt/FakeDestination", dst_dir.join("test.sh"));
-    scene.ccmd("chmod").arg("+x").arg("test.sh").succeeds();
+    fs::set_permissions(at.plus("test.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     at.symlink_file("test.sh", src_dir.join("test.sh"));
 
     scene
@@ -1039,7 +1002,7 @@ fn test_install_on_invalid_link_at_destination_and_dev_null_at_source() {
 fn test_install_and_strip_with_invalid_program() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    let source = current_exe().unwrap();
+    let source = uutests::util::get_tests_binary();
 
     scene
         .ucmd()
@@ -1076,7 +1039,7 @@ fn test_install_and_strip_with_signal_terminated_program() {
 fn test_install_and_strip_with_non_existent_program() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    let source = current_exe().unwrap();
+    let source = uutests::util::get_tests_binary();
 
     scene
         .ucmd()
@@ -1304,6 +1267,21 @@ fn test_install_backup_control(#[case] args: &[&str], #[case] backup_suffix: Opt
     }
 }
 
+// The destination is only reported as removed when it is not backed up.
+#[rstest]
+#[case::simple(&["-b", "source", "dest"], "'source' -> 'dest' (backup: 'dest~')\n")]
+#[case::numbered(&["--backup=numbered", "source", "dest"], "'source' -> 'dest' (backup: 'dest.~1~')\n")]
+#[case::target_dir(&["-b", "-t", "dir", "source"], "'source' -> 'dir/source' (backup: 'dir/source~')\n")]
+#[case::none(&["--backup=none", "source", "dest"], "removed 'dest'\n'source' -> 'dest'\n")]
+fn test_install_verbose_backup(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("source", "new");
+    at.write("dest", "old");
+    at.write("dir/source", "old");
+    ucmd.arg("-v").args(args).succeeds().stdout_only(expected);
+}
+
 // The long --backup option takes an optional value, so it is checked
 // separately from '-b' when the last operand is a directory.
 #[rstest]
@@ -1332,7 +1310,6 @@ fn test_install_backup_file_to_dir(#[case] backup_arg: &str) {
 #[rstest]
 #[case::simple("-b", "~")]
 #[case::numbered("--backup=numbered", ".~1~")]
-#[cfg(unix)]
 fn test_install_backup_dangling_symlink(#[case] backup_arg: &str, #[case] suffix: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("source", "new");
@@ -1627,6 +1604,21 @@ fn test_install_dir_req_verbose() {
         .stdout_contains("install: creating directory 'sub5/a'\ninstall: creating directory 'sub5/a/b'\ninstall: creating directory 'sub5/a/b/c'\n'source_file1' -> 'sub5/a/b/c/file'");
 }
 
+#[rstest]
+#[case::nested(&["a/b"], "install: creating directory 'a'\ninstall: creating directory 'a/b'\n")]
+#[case::existing_parent(&["dir/b/c"], "install: creating directory 'dir/b'\ninstall: creating directory 'dir/b/c'\n")]
+#[case::several(&["x", "y/z"], "install: creating directory 'x'\ninstall: creating directory 'y'\ninstall: creating directory 'y/z'\n")]
+#[case::dot_and_slashes(&["p/./q", "r//s"], "install: creating directory 'p'\ninstall: creating directory 'p/./q'\ninstall: creating directory 'r'\ninstall: creating directory 'r//s'\n")]
+#[case::existing(&["dir"], "")]
+fn test_install_dir_verbose(#[case] dirs: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(&["-d", "-v"])
+        .args(dirs)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_install_chown_file_invalid() {
     let scene = TestScenario::new(util_name!());
@@ -1760,6 +1752,18 @@ fn test_install_compare_option() {
         .args(&["-C", "--strip", "--strip-program=echo", first, second])
         .fails_with_code(1)
         .stderr_contains("Options --compare and --strip are mutually exclusive");
+}
+
+#[test]
+fn test_install_strip_with_directory() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    scene
+        .ucmd()
+        .args(&["-d", "-s", "newdir"])
+        .fails_with_code(1); // clap's error message
+    assert!(!at.dir_exists("newdir"));
 }
 
 #[test]
@@ -2106,7 +2110,6 @@ fn test_install_root_combined() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_from_fifo() {
     use std::fs::OpenOptions;
     use std::io::Write;
@@ -2139,7 +2142,6 @@ fn test_install_from_fifo() {
     assert_eq!(s.fixtures.read(target_name), test_string);
 }
 
-#[cfg(unix)]
 #[rstest::rstest]
 #[case::fd("/dev/fd/0")]
 #[cfg_attr(
@@ -2223,6 +2225,49 @@ fn test_install_symlink_same_file() {
         .stderr_contains(format!(
             "'{target_dir}/{file}' and '{target_link}/{file}' are the same file"
         ));
+}
+
+#[rstest]
+#[case::plain(&["a", "e"], "e", "a", false)]
+#[case::compare(&["-C", "a", "e"], "e", "a", false)]
+#[case::backup(&["-b", "a", "e"], "e", "a", true)]
+#[case::target_dir(&["-t", "d", "a"], "d/a", "../a", false)]
+#[case::dir_operand(&["a", "d"], "d/a", "../a", false)]
+#[case::create_leading(&["-D", "a", "d/a"], "d/a", "../a", false)]
+#[case::chain(&["a", "f"], "f", "e", false)]
+fn test_install_replaces_symlink_to_source(
+    #[case] args: &[&str],
+    #[case] dest: &str,
+    #[case] link_target: &str,
+    #[case] backup: bool,
+) {
+    // The link is removed before writing, so the source is never touched.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "data");
+    at.mkdir("d");
+    at.relative_symlink_file("a", "e");
+    if dest != "e" {
+        at.relative_symlink_file(link_target, dest);
+    }
+    ucmd.args(&["-m644"]).args(args).succeeds().no_output();
+    assert!(!at.is_symlink(dest));
+    assert_eq!(at.read(dest), "data");
+    assert_eq!(at.read("a"), "data");
+    if backup {
+        assert!(at.is_symlink("e~"));
+    }
+}
+
+#[test]
+fn test_install_symlink_source_to_dest_is_same_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "data");
+    at.relative_symlink_file("a", "e");
+    ucmd.args(&["e", "a"])
+        .fails()
+        .stderr_contains("'e' and 'a' are the same file");
+    assert_eq!(at.read("a"), "data");
+    assert!(at.is_symlink("e"));
 }
 
 #[test]
@@ -2354,6 +2399,25 @@ fn test_install_no_target_directory_failing_combine_with_target_directory() {
         );
 }
 
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+#[case::long(&["--target-directory=d1", "-t", "d2"])]
+#[case::missing_first(&["-t", "missing", "-t", "d2"])]
+#[case::no_target_directory(&["-T", "-t", "d1", "-t", "d2"])]
+fn test_install_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("f")
+        .fails_with_code(1)
+        .stderr_only("install: multiple target directories specified\n");
+    assert!(!at.file_exists("d1/f"));
+    assert!(!at.file_exists("d2/f"));
+}
+
 #[test]
 fn test_install_no_target_directory_failing_usage_with_target_directory() {
     let scene = TestScenario::new(util_name!());
@@ -2371,6 +2435,19 @@ fn test_install_no_target_directory_failing_usage_with_target_directory() {
             "a value is required for '--target-directory <DIRECTORY>' but none was supplied",
         )
         .stderr_contains("For more information, try '--help'");
+}
+
+#[rstest]
+#[case::short(&["-d", "-t", "dir", "newdir"])]
+#[case::reversed(&["-t", "dir", "-d", "newdir"])]
+#[case::clustered(&["-dt", "dir", "newdir"])]
+#[case::long(&["--directory", "--target-directory=dir", "newdir"])]
+fn test_install_target_directory_with_directory(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(args).fails_with_code(1); // clap's error message
+    assert!(!at.dir_exists("newdir"));
+    assert!(!at.dir_exists("dir/newdir"));
 }
 
 #[test]
@@ -2977,7 +3054,6 @@ fn test_install_normal_file_replaces_symlink() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_d_symlink_in_path_is_followed() {
     // Test that pre-existing symlinks in the path are followed (GNU coreutils behavior).
     // install -D should traverse symlink components rather than replacing them.
@@ -3018,7 +3094,6 @@ fn test_install_d_symlink_in_path_is_followed() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_d_follows_symlink_prefix() {
     // Regression test for: install -D replaces symlink components instead of following them.
     // Reproduces the exact scenario from the bug report: a symlinked install prefix
@@ -3058,7 +3133,6 @@ fn test_install_d_follows_symlink_prefix() {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_d_dangling_symlink_in_path_errors() {
     // A dangling symlink as a path component must not be silently replaced with a
     // real directory. GNU coreutils errors out in this case; we should too.
@@ -3343,7 +3417,6 @@ fn test_install_backup_custom_suffix_refuses() {
 }
 
 // The mode is only parsed where a mode means something.
-#[cfg(unix)]
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
 mod diagnostics {
     use super::*;
@@ -3380,7 +3453,6 @@ mod diagnostics {
 }
 
 #[test]
-#[cfg(unix)]
 fn test_install_d_parallel_mkdir_race() {
     // Regression test for issue #12355: concurrent `install -D` invocations
     // that share parent directories must all succeed instead of one losing
@@ -3411,7 +3483,7 @@ fn test_install_d_parallel_mkdir_race() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn test_install_target_without_splice_support() {
     // Does eCryptfs not support splice on some kernel?
     use std::process::Command;
@@ -3455,7 +3527,6 @@ fn test_install_will_not_overwrite_just_created() {
 }
 
 #[test]
-#[ignore = "the strip program must run with the caller's umask"]
 fn test_install_strip_program_sees_caller_umask() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
@@ -3466,5 +3537,11 @@ fn test_install_strip_program_sees_caller_umask() {
         .umask(0o027)
         .args(&["-s", "--strip-program=./recorder", "src", "dest"])
         .succeeds();
-    assert_eq!(at.read("seen"), "0027\n");
+    let reported = at.read("seen");
+    let reported = reported.trim();
+    assert_eq!(
+        u32::from_str_radix(reported, 8).unwrap(),
+        0o027,
+        "strip program saw umask {reported}"
+    );
 }

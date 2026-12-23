@@ -16,6 +16,7 @@ use uucore::char_width::char_width_at;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, set_exit_code};
 use uucore::io::InputReader;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::{format_usage, show, translate};
 
 pub mod options {
@@ -26,6 +27,9 @@ pub mod options {
 }
 
 static DEFAULT_TABSTOP: usize = 8;
+
+/// Characters that separate the values of a tab stop list.
+const TAB_STOP_SEPARATORS: [char; 3] = [' ', '\t', ','];
 
 /// The mode to use when replacing tabs beyond the last one specified in
 /// the `--tabs` argument.
@@ -70,7 +74,7 @@ impl UError for ParseError {}
 /// list specified here.
 fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
     // Leading spaces, tabs, and commas are ignored.
-    let s = s.trim_start_matches([' ', '\t', ',']);
+    let s = s.trim_start_matches(TAB_STOP_SEPARATORS);
 
     // If there were only spaces, tabs, and commas in the string, just use the
     // default tabstops.
@@ -81,7 +85,7 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
     let mut nums = vec![];
     let mut remaining_mode = RemainingMode::None;
     let mut is_specifier_already_used = false;
-    for word in s.split([' ', '\t', ',']) {
+    for word in s.split(TAB_STOP_SEPARATORS) {
         let bytes = word.as_bytes();
         for i in 0..bytes.len() {
             match bytes[i] {
@@ -91,6 +95,16 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
                     // Parse a number from the byte sequence.
                     let s = from_utf8(&bytes[i..]).unwrap();
                     match s.parse::<usize>() {
+                        // `+0` or `/0` sets no tab size yet, as in GNU: a later
+                        // number still gives one, and if none does the list (or
+                        // the default, if there is no list) is used as if it
+                        // were not there.
+                        Ok(0)
+                            if remaining_mode != RemainingMode::None
+                                && !is_specifier_already_used =>
+                        {
+                            break;
+                        }
                         // Tab size must be positive.
                         Ok(0) => return Err(ParseError::TabSizeCannotBeZero),
                         // Tab stops must be ascending. A number after `/` or `+` is a
@@ -139,6 +153,11 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
             }
         }
     }
+
+    // A `+0` or `/0` that no later number replaced leaves the list as given.
+    if !is_specifier_already_used {
+        remaining_mode = RemainingMode::None;
+    }
     // If no numbers could be parsed (for example, if `s` were "+,+,+"),
     // then just use the default tabstops.
     if nums.is_empty() {
@@ -149,6 +168,25 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
         remaining_mode = RemainingMode::None;
     }
     Ok((remaining_mode, nums))
+}
+
+/// Join the values of a repeated `--tabs` into one list. A `+N` or `/N` ending
+/// one of them applies after all the tab stops, so it is moved to the end.
+fn join_tabs_values<'a>(values: impl Iterator<Item = &'a str>) -> String {
+    let mut stops = vec![];
+    let mut specifiers = vec![];
+    for value in values {
+        let value = value.trim_end_matches(TAB_STOP_SEPARATORS);
+        let start = value.rfind(TAB_STOP_SEPARATORS).map_or(0, |i| i + 1);
+        if value[start..].starts_with(['+', '/']) {
+            specifiers.push(&value[start..]);
+            stops.push(value[..start].trim_end_matches(TAB_STOP_SEPARATORS));
+        } else {
+            stops.push(value);
+        }
+    }
+    stops.extend(specifiers);
+    stops.join(",")
 }
 
 struct Options {
@@ -165,7 +203,7 @@ struct Options {
 impl Options {
     fn new(matches: &ArgMatches) -> Result<Self, ParseError> {
         let (remaining_mode, tabstops) = match matches.get_many::<String>(options::TABS) {
-            Some(s) => tabstops_parse(&s.map(String::as_str).collect::<Vec<_>>().join(","))?,
+            Some(s) => tabstops_parse(&join_tabs_values(s.map(String::as_str)))?,
             None => (RemainingMode::None, vec![DEFAULT_TABSTOP]),
         };
 
@@ -270,10 +308,10 @@ fn open(path: &OsString) -> UResult<InputReader> {
     if path_ref.is_dir() {
         return Err(uucore::error::USimpleError::new(
             1,
-            translate!("expand-error-is-directory", "file" => path.maybe_quote()),
+            translate!("expand-error-is-directory", "file" => locale_aware_shell_escape(path)),
         ));
     }
-    let file = File::open(path_ref).map_err_context(|| path.maybe_quote().to_string())?;
+    let file = File::open(path_ref).map_err_context(|| locale_aware_shell_escape(path))?;
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     let _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::Sequential);
     Ok(InputReader::File(BufReader::new(file)))
@@ -500,7 +538,7 @@ fn expand_file(
                 let len = buf.len();
                 input.consume(len);
             }
-            Err(e) => return Err(e.map_err_context(|| file.maybe_quote().to_string())),
+            Err(e) => return Err(e.map_err_context(|| locale_aware_shell_escape(file))),
         }
     }
     Ok(())

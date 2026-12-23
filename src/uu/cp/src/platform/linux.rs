@@ -163,7 +163,7 @@ fn sparse_copy_without_hole_fd(src_file: &File, dst_file: &File, context: &str) 
     // At least 1 byte, so that a source that was empty at fstat time but
     // gained data before the SEEK_DATA loop cannot make `step_by` panic.
     let step = size.clamp(1, 16 * 1024 * 1024) as usize;
-    let mut buf: Vec<u8> = vec![0x0; step];
+    let mut buf = uucore::zeroed_alloc::try_new_vec(step).map_err(ctx_err)?;
     while let Ok(data) = seek(src_file, SeekFrom::Data(current_offset)) {
         current_offset = data;
         let Ok(hole) = seek(src_file, SeekFrom::Hole(current_offset)) else {
@@ -254,8 +254,8 @@ where
     //
     // TODO Update the code below to respect the case where
     // `--preserve=ownership` is not true.
-    let mut src_file =
-        open_source(&source, nofollow).map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+    let mut src_file = open_source(&source, nofollow)
+        .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
     // Use the same restrictive initial mode as the regular file path so that
     // the dest does not momentarily sit with broader perms. The `0o622 &
     // !umask` form previously used here could still allow group/other write
@@ -313,7 +313,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
                 let mut copy_method = CopyMethod::Default;
                 let result = handle_reflink_never_sparse_always(&mut src_file, dest);
                 if let Ok((debug, method)) = result {
@@ -337,7 +337,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
                 let result = handle_reflink_never_sparse_never(&mut src_file);
                 if let Ok(debug) = result {
                     copy_debug = debug;
@@ -355,7 +355,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
                 let mut copy_method = CopyMethod::Default;
                 let result = handle_reflink_never_sparse_auto(&mut src_file, dest);
                 if let Ok((debug, method)) = result {
@@ -381,7 +381,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
                 let mut copy_method = CopyMethod::Default;
                 let result = handle_reflink_auto_sparse_always(&mut src_file, dest);
                 if let Ok((debug, method)) = result {
@@ -405,7 +405,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
                 let result = handle_reflink_auto_sparse_never(&mut src_file);
                 if let Ok(debug) = result {
                     copy_debug = debug;
@@ -420,7 +420,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
                 let mut copy_method = CopyMethod::Default;
                 let result = handle_reflink_auto_sparse_auto(&mut src_file, dest);
                 if let Ok((debug, method)) = result {
@@ -445,7 +445,7 @@ pub(crate) fn copy_on_write(
             copy_debug.reflink = OffloadReflinkDebug::Yes;
 
             let mut src_file = open_source(source, nofollow)
-                .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+                .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
             clone(&mut src_file, dest, CloneFallback::Error, context)
         }
         (ReflinkMode::Always, _) => {

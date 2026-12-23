@@ -20,6 +20,7 @@ fn test_invalid_arg() {
 
 #[test]
 #[cfg(not(target_os = "android"))]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_uptime() {
     let result = new_ucmd!().succeeds();
     result.stdout_contains(" up ");
@@ -123,6 +124,7 @@ fn test_uptime_with_non_existent_file() {
     all(target_arch = "aarch64", target_os = "linux"),
     ignore = "Issue #7159 - Test not supported on ARM64 Linux"
 )]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 #[allow(clippy::too_many_lines, clippy::items_after_statements)]
 fn test_uptime_with_file_containing_valid_boot_time_utmpx_record() {
     use std::fs::File;
@@ -325,6 +327,7 @@ fn test_uptime_check_users_openbsd() {
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_uptime_since() {
     let re = Regex::new(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}").unwrap();
 
@@ -332,6 +335,7 @@ fn test_uptime_since() {
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_uptime_pretty_print() {
     new_ucmd!()
         .arg("-p")
@@ -414,4 +418,28 @@ fn test_uptime_macos_output_format() {
         load_re.is_match(stdout),
         "Output should contain load average: {stdout}"
     );
+}
+
+#[cfg(feature = "json")]
+#[test]
+#[cfg(not(any(target_os = "android", windows)))]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
+fn test_uptime_json() {
+    let result = new_ucmd!().arg("--output-format=json").succeeds();
+    let record: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    // The split fields agree with the strings.
+    let field = |key: &str| record[key].as_u64().unwrap();
+    let time = format!(
+        "{:02}:{:02}:{:02}",
+        field("time_hour"),
+        field("time_minute"),
+        field("time_second")
+    );
+    assert_eq!(record["time"], time.as_str());
+    let total = field("uptime_total_seconds");
+    assert_eq!(field("uptime_days"), total / 86400);
+    assert_eq!(field("uptime_hours"), total % 86400 / 3600);
+    assert_eq!(field("uptime_minutes"), total % 3600 / 60);
+    assert!(record["users"].is_u64());
+    assert!(record["load_1m"].is_f64());
 }

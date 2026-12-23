@@ -44,6 +44,7 @@ du-help-exclude-from = exclude files that match any pattern in FILE
 du-help-files0-from = summarize device usage of the NUL-terminated file names specified in file F; if F is -, then read names from standard input
 du-help-time = show time of the last modification of any file in the directory, or any of its subdirectories. If WORD is given, show time as WORD instead of modification time: atime, access, use, ctime, status, birth or creation
 du-help-time-style = show times using style STYLE: full-iso, long-iso, iso, +FORMAT FORMAT is interpreted like 'date'
+du-help-output-format = print the output in FORMAT
 
 # Error messages
 du-error-invalid-max-depth = invalid maximum depth { $depth }
@@ -76,3 +77,4 @@ du-verbose-ignored = { $path } ignored
 du-verbose-adding-to-exclude-list = adding { $pattern } to the exclude list
 du-total = total
 du-warning-apparent-size-ineffective-with-inodes = options --apparent-size and -b are ineffective with --inodes
+du-warning-summarize-same-as-depth-zero = summarizing is the same as using --max-depth=0

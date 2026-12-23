@@ -3,6 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore espidf
+
 //! Encapsulates differences between OSs regarding the access to
 //! file handles / descriptors.
 //! This is useful when dealing with lower level stdin/stdout access.
@@ -16,12 +18,23 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
+#[cfg(all(feature = "rustix", not(windows)))]
+use std::os::fd::BorrowedFd;
 #[cfg(not(windows))]
 use std::os::fd::{AsFd, OwnedFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::Path;
 use std::process::Stdio;
+
+/// Default buffer size.
+///
+/// This value is copied from `std::sys::io::DEFAULT_BUF_SIZE`.
+pub const DEFAULT_BUF_SIZE: usize = if cfg!(target_os = "espidf") {
+    512
+} else {
+    8 * 1024
+};
 
 /// Label error by read or write
 #[derive(Debug)]
@@ -79,19 +92,50 @@ impl<F: io::BufRead, S: io::BufRead> io::BufRead for InputReader<F, S> {
 }
 
 // create reader without buffering
-#[cfg(any(unix, target_os = "wasi"))]
+// catch `EBADF` when fd is write-only or closed
+#[cfg(all(feature = "rustix", not(windows)))]
 pub struct RawReader<T: AsFd>(pub T);
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "rustix", not(windows)))]
 impl<T: AsFd> io::Read for RawReader<T> {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
         rustix::io::read(&self.0, b).map_err(Into::into)
     }
 }
 
+/// Stdin without buffering. Unlike [`io::Stdin`], a read error such as EBADF
+/// is returned instead of being read as end of file.
+#[cfg(all(feature = "rustix", not(windows)))]
+pub struct StdinRaw(io::Stdin);
+#[cfg(all(feature = "rustix", not(windows)))]
+impl StdinRaw {
+    pub fn new() -> Self {
+        Self(io::stdin())
+    }
+}
+#[cfg(all(feature = "rustix", not(windows)))]
+impl Default for StdinRaw {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+#[cfg(all(feature = "rustix", not(windows)))]
+impl io::Read for StdinRaw {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        rustix::io::read(&self.0, b).map_err(Into::into)
+    }
+}
+#[cfg(all(feature = "rustix", not(windows)))]
+impl AsFd for StdinRaw {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
 // create writer without buffering
-#[cfg(any(unix, target_os = "wasi"))]
+// catch `EBADF` when fd is read-only or closed
+#[cfg(all(feature = "rustix", not(windows)))]
 pub struct RawWriter<T: AsFd>(pub T);
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(all(feature = "rustix", not(windows)))]
 impl<T: AsFd> io::Write for RawWriter<T> {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         rustix::io::write(&self.0, b).map_err(Into::into)
@@ -99,6 +143,18 @@ impl<T: AsFd> io::Write for RawWriter<T> {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+// TODO(MSRV>=1.102): remove stdout_line <https://github.com/rust-lang/rust/pull/166117>
+// We reopened closed stdout as read-only at `.init_array` to catch `EBADF`.
+#[cfg(all(feature = "rustix", unix))]
+pub fn stdout_line() -> Box<dyn io::Write> {
+    Box::new(io::LineWriter::new(RawWriter(io::stdout())))
+}
+
+#[cfg(not(all(feature = "rustix", unix)))]
+pub fn stdout_line() -> Box<dyn io::Write> {
+    Box::new(io::stdout())
 }
 
 /// abstraction wrapper for native file handle / file descriptor
@@ -116,27 +172,7 @@ impl OwnedFileDescriptorOrHandle {
     /// create by opening a file
     pub fn open_file(options: &OpenOptions, path: &Path) -> io::Result<Self> {
         let f = options.open(path)?;
-        Self::from(f)
-    }
-
-    /// conversion from borrowed native type
-    ///
-    /// e.g. `std::io::stdout()`, `std::fs::File`, ...
-    #[cfg(windows)]
-    pub fn from<T: AsHandle>(t: T) -> io::Result<Self> {
-        Ok(Self {
-            fx: t.as_handle().try_clone_to_owned()?,
-        })
-    }
-
-    /// conversion from borrowed native type
-    ///
-    /// e.g. `std::io::stdout()`, `std::fs::File`, ...
-    #[cfg(not(windows))]
-    pub fn from<T: AsFd>(t: T) -> io::Result<Self> {
-        Ok(Self {
-            fx: t.as_fd().try_clone_to_owned()?,
-        })
+        Self::try_from(f)
     }
 
     /// instantiates a corresponding `File`
@@ -145,13 +181,13 @@ impl OwnedFileDescriptorOrHandle {
     }
 
     /// instantiates a corresponding `Stdio`
-    #[cfg(not(target_os = "wasi"))]
+    #[cfg(any(unix, windows))]
     pub fn into_stdio(self) -> Stdio {
         Stdio::from(self.fx)
     }
 
-    /// WASI: `Stdio::from(OwnedFd)` is not available, convert via File instead.
-    #[cfg(target_os = "wasi")]
+    /// `Stdio::from(OwnedFd)` is not available, convert via File instead.
+    #[cfg(not(any(unix, windows)))]
     pub fn into_stdio(self) -> Stdio {
         Stdio::from(File::from(self.fx))
     }
@@ -175,6 +211,48 @@ impl From<OwnedFileDescriptorOrHandle> for Stdio {
         value.into_stdio()
     }
 }
+
+#[cfg(windows)]
+macro_rules! impl_try_from_as_handle {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl TryFrom<$ty> for OwnedFileDescriptorOrHandle {
+                type Error = io::Error;
+
+                #[inline]
+                fn try_from(t: $ty) -> Result<Self, Self::Error> {
+                    Ok(Self {
+                        fx: t.as_handle().try_clone_to_owned()?,
+                    })
+                }
+            }
+        )*
+    };
+}
+
+#[cfg(windows)]
+impl_try_from_as_handle!(File, io::Stdout);
+
+#[cfg(not(windows))]
+macro_rules! impl_try_from_as_fd {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl TryFrom<$ty> for OwnedFileDescriptorOrHandle {
+                type Error = io::Error;
+
+                #[inline]
+                fn try_from(value: $ty) -> Result<Self, Self::Error> {
+                    Ok(Self {
+                        fx: value.as_fd().try_clone_to_owned()?,
+                    })
+                }
+            }
+        )*
+    };
+}
+
+#[cfg(not(windows))]
+impl_try_from_as_fd!(File, io::Stdout);
 
 /// Read and discard up to `n` bytes from `reader`, using a `buf_size` buffer.
 ///

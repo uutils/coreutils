@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use uucore::{
     diagnostics::OptionValue,
     display::Quotable,
-    parser::parse_size::{ParseSizeError, parse_size_u64, parse_size_u64_max},
+    parser::parse_size::{ParseSizeError, parse_size_u64_max},
     translate,
 };
 
@@ -117,23 +117,29 @@ impl NumberType {
     /// or if `K` is greater than `N`
     /// then this function returns [`NumberTypeError`].
     fn from(s: &str) -> Result<Self, NumberTypeError> {
-        /// GNU accepts a leading '+' on every number, so strip it first.
-        fn parse_number(value: &str) -> Result<u64, ParseSizeError> {
-            parse_size_u64(value.strip_prefix('+').unwrap_or(value))
+        /// Parse `K` or `N` as plain decimal, as GNU does: unlike a SIZE, no suffix,
+        /// no `0x` and no octal (`-n 010` is ten chunks). Leading blanks and `+` are allowed.
+        fn parse_number(value: &str) -> Option<u64> {
+            let digits = value.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
+            let digits = digits.strip_prefix('+').unwrap_or(digits);
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse().ok()
         }
         /// Parse `N`, which must be positive.
         fn parse_num_chunks(n_str: &str) -> Result<u64, NumberTypeError> {
             match parse_number(n_str) {
-                Ok(num_chunks) if num_chunks > 0 => Ok(num_chunks),
+                Some(num_chunks) if num_chunks > 0 => Ok(num_chunks),
                 _ => Err(NumberTypeError::NumberOfChunks(n_str.to_string())),
             }
         }
         /// Parse `K/N`, where `K` must be in `1..=N`.
         fn parse_kth_chunk(k_str: &str, n_str: &str) -> Result<(u64, u64), NumberTypeError> {
             let num_chunks = parse_number(n_str)
-                .map_err(|_| NumberTypeError::NumberOfChunks(n_str.to_string()))?;
+                .ok_or_else(|| NumberTypeError::NumberOfChunks(n_str.to_string()))?;
             match parse_number(k_str) {
-                Ok(chunk_number) if (1..=num_chunks).contains(&chunk_number) => {
+                Some(chunk_number) if (1..=num_chunks).contains(&chunk_number) => {
                     Ok((chunk_number, num_chunks))
                 }
                 _ => Err(NumberTypeError::ChunkNumber(k_str.to_string())),
@@ -242,7 +248,10 @@ impl Strategy {
             if n > 0 {
                 Ok(strategy(n))
             } else {
-                Err(error(ParseSizeError::ParseFailure(s.to_owned()), origin()))
+                Err(error(
+                    ParseSizeError::ParseFailure(s.quote().to_string()),
+                    origin(),
+                ))
             }
         }
         // Check that the user is not specifying more than one strategy.
@@ -264,7 +273,7 @@ impl Strategy {
                     Ok(Self::Lines(v))
                 } else {
                     Err(StrategyError::Lines(
-                        ParseSizeError::ParseFailure(v.to_string()),
+                        ParseSizeError::ParseFailure(v.to_string().quote().to_string()),
                         None,
                     ))
                 }

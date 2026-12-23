@@ -5,7 +5,7 @@
 
 // spell-checker:ignore overridable colorterm
 
-#[cfg(target_os = "linux")]
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
@@ -131,6 +131,48 @@ fn test_stdin() {
 }
 
 #[test]
+fn test_unrecognized_keyword_location() {
+    new_ucmd!()
+        .pipe_in("TERM xterm\nBOGUS 01\n")
+        .env("TERM", "xterm")
+        .args(&["-b", "-"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: -:2: unrecognized keyword BOGUS\n");
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("db", "DIR 01;34\nTERM xterm\nbogus 01\n");
+    ucmd.args(&["-b", "db"])
+        .env("TERM", "xterm")
+        .fails_with_code(1)
+        .stderr_only("dircolors: db:3: unrecognized keyword bogus\n");
+}
+
+#[rstest]
+#[case::before_term(
+    "-b",
+    "DIR 1\nBOGUS 2\nLINK 3\n",
+    "LS_COLORS='di=1:ln=3:';\nexport LS_COLORS\n"
+)]
+#[case::before_matched_term(
+    "-b",
+    "BOGUS 1\nTERM xterm\nDIR 1\n",
+    "LS_COLORS='di=1:';\nexport LS_COLORS\n"
+)]
+#[case::csh("-c", "DIR 1\nbogus 2\n", "setenv LS_COLORS 'di=1:'\n")]
+fn test_unrecognized_keyword_outside_term_block(
+    #[case] fmt: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("db", input);
+    ucmd.args(&[fmt, "db"])
+        .env("TERM", "xterm")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
 fn test_quoting() {
     new_ucmd!()
         .pipe_in("exec 'echo Hello;:'\n")
@@ -216,14 +258,34 @@ fn test_helper(file_name: &str, term: &str) {
         .stdout_is_fixture(format!("{file_name}.sh.expected"));
 }
 
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 fn test_dircolors_for_dir_as_file() {
-    let result = new_ucmd!().args(&["-c", "/"]).fails();
-    result.no_stdout();
-    assert_eq!(
-        result.stderr_str().trim(),
-        "dircolors: expected file, got directory '/'",
-    );
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(&["-c", "dir"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: dir: read error: Is a directory\n");
+}
+
+#[test]
+fn test_dircolors_missing_file() {
+    new_ucmd!()
+        .args(&["-b", "missing"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: missing: No such file or directory\n");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_dircolors_read_error() {
+    // The errno text comes from the libc (musl says "I/O error").
+    new_ucmd!()
+        .args(&["-b", "/proc/self/mem"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("dircolors: /proc/self/mem: read error: ");
 }
 
 #[test]
@@ -283,6 +345,19 @@ fn test_builtin_database_print_ls_colors_unknown_term() {
         .no_output();
 }
 
+#[rstest]
+#[case::empty("")]
+#[case::comment_only("# comment\n")]
+#[case::unknown_term("TERM no-such-terminal\nDIR 01;34\n")]
+fn test_print_ls_colors_no_entries(#[case] input: &str) {
+    new_ucmd!()
+        .env("TERM", "xterm")
+        .pipe_in(input)
+        .args(&["--print-ls-colors", "-"])
+        .succeeds()
+        .no_output();
+}
+
 #[test]
 fn test_builtin_database_known_term() {
     new_ucmd!()
@@ -313,7 +388,6 @@ fn test_print_database_ignores_term() {
 }
 
 #[test]
-#[ignore = "--csh must escape '!' to prevent history substitution"]
 fn test_csh_output_escapes_bang() {
     let scene = uutests::util::TestScenario::new(uutests::util_name!());
     scene.fixtures.write("db", "*.hey! 01;33\n");

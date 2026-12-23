@@ -46,6 +46,8 @@ mod colors;
 mod config;
 mod dired;
 mod display;
+#[cfg(feature = "json")]
+mod json;
 
 pub mod output;
 pub use config::{Config, options};
@@ -135,7 +137,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 }
 
 pub fn uu_app() -> Command {
-    uucore::clap_localization::configure_localized_command(
+    let cmd = uucore::clap_localization::configure_localized_command(
         Command::new("ls")
             .version(uucore::crate_version!())
             .override_usage(format_usage(&translate!("ls-usage")))
@@ -364,8 +366,8 @@ pub fn uu_app() -> Command {
     .arg(
         Arg::new(options::TIME)
             .long(options::TIME)
-            .help(translate!("ls-help-show-time-field"))
-            .value_name("field")
+            .help(translate!("ls-help-time-type"))
+            .value_name("type")
             .value_parser(ShortcutValueParser::new([
                 PossibleValue::new("atime").alias("access").alias("use"),
                 PossibleValue::new("ctime").alias("status"),
@@ -769,7 +771,12 @@ pub fn uu_app() -> Command {
             .value_hint(clap::ValueHint::AnyPath)
             .value_parser(ValueParser::os_string()),
     )
-    .after_help(translate!("ls-after-help"))
+    .after_help(translate!("ls-after-help"));
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "ls-help-output-format"
+    )));
+    cmd
 }
 
 /// Represents the possible values of [`PathData::display_name`]. The reason this is a
@@ -942,6 +949,11 @@ impl<'a> PathData<'a> {
     }
 
     fn file_type(&self) -> Option<&FileType> {
+        // A dangling link keeps its read_dir type, but the failed lookup
+        // of its target must still be reported.
+        if self.must_dereference {
+            self.metadata();
+        }
         self.ft
             .get_or_init(|| self.metadata().map(Metadata::file_type))
             .as_ref()
@@ -1314,6 +1326,10 @@ fn collect_directory_entries<O: LsOutput>(
         ));
     }
 
+    let dir = path_data.path();
+    // Entries of "." get no "./" prefix, so error messages name them as given by `read_dir`.
+    let dir_is_dot = dir.as_os_str() == ".";
+
     for raw_entry in read_dir.by_ref() {
         let dir_entry = match raw_entry {
             Ok(path) => path,
@@ -1324,11 +1340,19 @@ fn collect_directory_entries<O: LsOutput>(
             }
         };
 
-        if should_display(&dir_entry, config) {
+        let file_name = dir_entry.file_name();
+        if should_display(&dir_entry, &file_name, config) {
+            // What `dir_entry.path()` returns, as `read_dir` was opened on `path_data.path()`,
+            // but allocated at its final size instead of grown to it.
+            let mut path = PathBuf::with_capacity(dir.as_os_str().len() + 1 + file_name.len());
+            if !dir_is_dot {
+                path.push(dir);
+            }
+            path.push(&file_name);
             entries.push(PathData::new(
-                dir_entry.path().into(),
+                path.into(),
                 Some(dir_entry),
-                None,
+                Some(file_name.into()),
                 config,
                 false,
                 false,
@@ -1337,7 +1361,10 @@ fn collect_directory_entries<O: LsOutput>(
     }
 
     sort_entries(entries, config);
-    entries.shrink_to_fit();
+    // Shrinking an empty listing would free the buffer the next directory then regrows.
+    if !entries.is_empty() {
+        entries.shrink_to_fit();
+    }
 
     Ok(())
 }
@@ -1373,7 +1400,7 @@ struct DirId(u64, u64);
 
 impl DirId {
     fn new(info: &FileInformation) -> Self {
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         return Self(info.dev(), info.inode());
         #[cfg(windows)]
         return Self(info.dev(), info.file_index());
@@ -1446,10 +1473,6 @@ fn enter_directory<O: LsOutput>(
             false,
         );
 
-        if !entry.is_first {
-            output.write_dir_header(&path_data, config, false)?;
-        }
-
         let mut current_read_dir = if entry.is_first {
             initial_read_dir
                 .take()
@@ -1469,29 +1492,28 @@ fn enter_directory<O: LsOutput>(
             }
         };
 
+        if !entry.is_first {
+            output.write_dir_header(&path_data, config, false)?;
+        }
+
         collect_directory_entries(entries, &path_data, config, output, &mut current_read_dir)?;
         write_directory_entries(entries, config, output)?;
 
         if config.recursive {
+            let in_dot = entry.path.as_os_str() == ".";
             for child in entries
                 .iter()
                 .filter(|p| p.file_type().is_some_and(FileType::is_dir) && !p.is_dot_dir)
                 .rev()
             {
-                let child_path = child.path().to_path_buf();
+                // Entries of "." have bare names; put the "./" back for the header.
+                let child_path = if in_dot {
+                    entry.path.join(child.file_name())
+                } else {
+                    child.path().to_path_buf()
+                };
                 let child_must_dereference = child.must_dereference;
                 let child_command_line = child.command_line;
-
-                // Try to read_dir now to eagerly report errors, matching GNU.
-                if let Err(err) = fs::read_dir(&child_path) {
-                    output.flush()?;
-                    show!(LsError::IOErrorContext(
-                        child_path.clone(),
-                        err,
-                        child_command_line,
-                    ));
-                    continue;
-                }
 
                 let info = match FileInformation::from_path(&child_path, child_must_dereference) {
                     Ok(info) => info,
@@ -1523,11 +1545,16 @@ fn enter_directory<O: LsOutput>(
     Ok(())
 }
 
-/// Lists files and directories with text output to stdout.
+/// Lists files and directories to stdout.
 ///
-/// This is the standard ls entry point that formats output as text.
+/// This is the standard ls entry point that formats output as text, or as
+/// JSON with `--output-format=json`.
 /// It uses [`list_with_output`] internally with a text formatter.
 pub fn list(locs: Vec<&Path>, config: &Config) -> UResult<()> {
+    #[cfg(feature = "json")]
+    if config.format == Format::Json {
+        return json::list_json(locs, config);
+    }
     let mut output = TextOutput::new(config);
     list_with_output(locs, config, &mut output)
 }
@@ -1576,10 +1603,12 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             .then(a.path().cmp(b.path()))
         }),
         Sort::Extension => entries.sort_unstable_by(|a, b| {
-            a.path()
-                .extension()
-                .cmp(&b.path().extension())
-                .then(a.path().file_stem().cmp(&b.path().file_stem()))
+            // The extension runs from the last dot, so ".", ".." and dotfiles have one too.
+            let [ext_a, ext_b] = [a, b].map(|p| {
+                let name = p.display_name().as_encoded_bytes();
+                &name[name.iter().rposition(|&c| c == b'.').unwrap_or(name.len())..]
+            });
+            ext_a.cmp(ext_b).then_with(|| name_cmp(a, b))
         }),
         Sort::Width => entries.sort_unstable_by(|a, b| {
             a.display_name()
@@ -1590,7 +1619,7 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
         Sort::None => {}
     }
 
-    if config.reverse {
+    if config.reverse && config.sort != Sort::None {
         entries.reverse();
     }
 

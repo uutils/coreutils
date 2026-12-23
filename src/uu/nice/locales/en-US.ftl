@@ -5,7 +5,7 @@ nice-usage = nice [OPTION] [COMMAND [ARG]...]
 
 # Error messages
 nice-error-command-required-with-adjustment = A command must be given with an adjustment.
-nice-error-invalid-number = "{ $value }" is not a valid number: { $error }
+nice-error-invalid-number = "{ $value }" is not an integer
 nice-warning-setpriority = { $util_name }: warning: setpriority: { $error }
 
 # Help text for command-line arguments

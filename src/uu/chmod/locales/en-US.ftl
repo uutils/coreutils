@@ -11,6 +11,7 @@ chmod-error-preserve-root = it is dangerous to operate recursively on {$file}
 chmod-error-preserve-root-same-as = it is dangerous to operate recursively on {$file} (same as '/')
   chmod: use --no-preserve-root to override this failsafe
 chmod-error-permission-denied = cannot access {$file}: Permission denied
+chmod-error-invalid-mode-operand = invalid mode: {$operand}
 chmod-error-cannot-read-directory = cannot read directory {$file}: {$err}
 chmod-error-new-permissions = {$file}: new permissions are {$actual}, not {$expected}
 chmod-error-changing-permissions = changing permissions of {$file}: {$err}
@@ -30,6 +31,6 @@ chmod-help-reference = use RFILE's mode instead of MODE values
 # Verbose messages
 chmod-verbose-neither-changed = neither symbolic link {$file} nor referent has been changed
 chmod-verbose-mode-retained = mode of {$file} retained as {$mode_octal} ({$mode_display})
-chmod-verbose-failed-change = failed to change mode of file {$file} from {$old_mode} ({$old_mode_display}) to {$new_mode} ({$new_mode_display})
+chmod-verbose-failed-change = failed to change mode of {$file} from {$old_mode} ({$old_mode_display}) to {$new_mode} ({$new_mode_display})
 chmod-verbose-mode-changed = mode of {$file} changed from {$old_mode} ({$old_mode_display}) to {$new_mode} ({$new_mode_display})
 chmod-verbose-could-not-be-accessed = {$file} could not be accessed

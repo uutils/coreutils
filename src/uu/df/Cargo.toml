@@ -26,13 +26,14 @@ uucore = { workspace = true, features = ["libc", "fsext", "parser-size", "fs"] }
 temp-env = { workspace = true }
 divan = { workspace = true }
 tempfile = { workspace = true }
-uucore = { workspace = true, features = ["benchmark"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs"] }
 
 [features]
 diagnostics = ["uucore/diagnostics"]
+default = ["json"]
+json = ["uucore/json"]
 
 [lints]
 workspace = true

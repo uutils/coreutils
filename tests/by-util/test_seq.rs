@@ -146,12 +146,14 @@ fn test_hex_identifier_in_wrong_place() {
         .usage_error("invalid floating point argument: '1234ABCD0x'");
 }
 
-#[test]
-fn test_rejects_nan() {
+#[rstest]
+#[case("NaN")]
+#[case("nan(1)")]
+fn test_rejects_nan(#[case] arg: &str) {
     new_ucmd!()
-        .arg("NaN")
+        .arg(arg)
         .fails()
-        .usage_error("invalid 'not-a-number' argument: 'NaN'");
+        .usage_error(format!("invalid 'not-a-number' argument: '{arg}'"));
 }
 
 #[test]
@@ -263,6 +265,7 @@ fn test_width_invalid_float() {
         .usage_error("invalid floating point argument: '1e2.3'");
 }
 
+#[uutests::wasi_ignore(NoPipeSignalSupport)]
 #[test]
 #[cfg(unix)]
 fn test_sigpipe_ignored_reports_write_error() {
@@ -278,6 +281,7 @@ fn test_sigpipe_ignored_reports_write_error() {
         err_contents.contains("seq: write error: Broken pipe"),
         "stderr missing write error message: {err_contents:?}"
     );
+    assert!(!err_contents.contains("Error flushing stdout"));
     assert_eq!(scene.fixtures.read("code"), "1\n");
 }
 
@@ -327,6 +331,7 @@ fn test_separator_and_terminator() {
         .stdout_is("2\\n3\\n4\\n5\\n6\n");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(unix)]
 fn test_separator_non_utf8() {
@@ -350,6 +355,7 @@ fn test_separator_non_utf8() {
     }
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(unix)]
 fn test_terminator_non_utf8() {
@@ -727,7 +733,8 @@ fn test_width_floats() {
 }
 
 /// Test infinite sequences - these produce endless output, so we check they start correctly
-/// and terminate with SIGPIPE on Unix (or succeed on non-Unix where pipe behavior differs).
+/// and terminate with SIGPIPE on Unix, a write error on WASI (which reports a closed pipe as a
+/// generic I/O error rather than delivering a signal), or succeed on other non-Unix platforms.
 #[rstest]
 #[case::neg_inf(
     &["--", "-inf", "0"],
@@ -765,15 +772,27 @@ fn test_infinite_sequence(#[case] args: &[&str], #[case] expected_start: &[u8]) 
     let result = new_ucmd!()
         .args(args)
         .run_stdout_starts_with(expected_start);
-    #[cfg(unix)]
-    result.signal_name_is("PIPE");
-    #[cfg(not(unix))]
-    result.success();
+    #[cfg(not(wasi_runner))]
+    {
+        #[cfg(unix)]
+        result.signal_name_is("PIPE");
+        #[cfg(not(unix))]
+        result.success();
+    }
+    #[cfg(wasi_runner)]
+    result
+        .code_is(1)
+        .stderr_contains("seq: write error: I/O error");
 }
 
 #[test]
 fn test_ignore_leading_whitespace() {
     new_ucmd!().arg("   1").succeeds().stdout_only("1\n");
+    // like strtod, any whitespace C's isspace() accepts, '\v' included
+    new_ucmd!()
+        .arg("\u{b}\u{c}\r 1")
+        .succeeds()
+        .stdout_only("1\n");
 }
 
 #[test]
@@ -978,6 +997,29 @@ fn test_invalid_format() {
         .fails()
         .no_stdout()
         .stderr_contains("format '%' ends in %");
+}
+
+#[test]
+fn test_format_length_modifier() {
+    // GNU seq takes `L` in front of the conversion and no other length
+    // modifier.
+    new_ucmd!()
+        .args(&["-f", "%Lg", "1", "2"])
+        .succeeds()
+        .stdout_only("1\n2\n");
+    new_ucmd!()
+        .args(&["-f", "%.2Lf", "1"])
+        .succeeds()
+        .stdout_only("1.00\n");
+    for format in [
+        "%lg", "%llf", "%hg", "%hhe", "%jg", "%zg", "%tg", "%LLg", "%hLg",
+    ] {
+        new_ucmd!()
+            .args(&["-f", format, "1"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains("wrong % directive type was given");
+    }
 }
 
 #[test]

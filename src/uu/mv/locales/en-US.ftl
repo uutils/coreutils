@@ -25,9 +25,13 @@ mv-error-directory-to-non-directory = cannot overwrite directory {$path} with no
 mv-error-non-directory-to-directory = cannot overwrite non-directory {$target} with directory {$source}
 mv-error-not-directory = target {$path}: Not a directory
 mv-error-target-not-directory = target directory {$path}: Not a directory
+mv-error-target = target {$path}
+mv-error-target-directory = target directory {$path}
 mv-error-failed-access-not-directory = failed to access {$path}: Not a directory
 mv-error-backup-with-no-clobber = cannot combine --backup with -n/--no-clobber or --update=none-fail
-mv-error-extra-operand = mv: extra operand {$operand}
+mv-error-backup-with-exchange = cannot combine --backup with --exchange, -n, or --update=none-fail
+mv-error-extra-operand = extra operand {$operand}
+mv-error-multiple-target-directories = multiple target directories specified
 mv-error-backup-might-destroy-source = backing up {$target} might destroy source;  {$source} not moved
 mv-error-will-not-overwrite-just-created = will not overwrite just-created {$target} with {$source}
 mv-error-not-replacing = not replacing {$target}
@@ -55,6 +59,7 @@ mv-help-progress = Display a progress bar.
   Note: this feature is not supported by GNU coreutils.
 mv-help-debug = explain how a file is copied. Implies -v
 mv-help-exchange = exchange source and destination (atomically swap them)
+mv-help-no-copy = do not copy if renaming fails
 mv-help-selinux = set SELinux security context of destination file to default type
 mv-help-context = like -Z, or if CTX is specified then set the SELinux security context to CTX
 

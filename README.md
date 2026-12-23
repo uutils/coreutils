@@ -28,9 +28,8 @@ options might be missing or different behavior might be experienced.
 
 <div class="oranda-hide">
 
-We provide prebuilt binaries, manpages, and shell completions from main branch at https://github.com/uutils/coreutils/releases/tag/latest-commit .
-The latest stable tag https://github.com/uutils/coreutils/releases/latest also exists for reproducible products and packagers.
-Bug reporters should use binary from latest commit.
+We provide prebuilt binaries, manpages, and shell completions at https://github.com/uutils/coreutils/releases/latest .
+Bug reporters should build and test the latest commit on the `main` branch.
 
 Minimal compatible glibc version is same with ubuntu-latest runner. Use `coreutils-*-musl` if `coreutils-*-gnu` is not compatible with your system.
 
@@ -134,8 +133,8 @@ cargo build --release --features openssl
 ```
 By default OpenSSL is built from source and statically linked into the
 binary, so no runtime dependency on system libcrypto/libssl is added. To link
-dynamically against the system libcrypto instead, set `OPENSSL_NO_VENDOR=1` at build time.
-MinGW (Windows) needs `OPENSSL_STATIC=0` too for dynamic linkage.
+against the system libcrypto instead, set `OPENSSL_NO_VENDOR=1` at build time.
+If both static and dynamic libcrypto are installed, also set `OPENSSL_STATIC=0` to link dynamically.
 
 The speedup is largest on CPUs without SHA-NI hardware acceleration.
 `aws-lc` backend is used on MSVC. Setting `AWS_LC_SYS_NO_JITTER_ENTROPY=1`
