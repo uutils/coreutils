@@ -144,7 +144,7 @@ impl HardlinkGroupScanner {
     /// Remember the files to scan. The scan itself runs the first time the
     /// groups are needed, which only happens when `rename` fails and the
     /// files have to be copied.
-    pub fn scan_files(&mut self, files: &[PathBuf], options: &HardlinkOptions) {
+    pub fn set_sources(&mut self, files: &[PathBuf], options: &HardlinkOptions) {
         self.source_files = files.to_vec();
         self.verbose = options.verbose;
     }
@@ -227,14 +227,6 @@ impl HardlinkGroupScanner {
         Ok(())
     }
 
-    #[cfg(not(unix))]
-    pub fn stats(&self) -> ScannerStats {
-        ScannerStats {
-            total_groups: 0,
-            total_files: 0,
-        }
-    }
-
     /// Get statistics about scanned hardlinks
     #[cfg(test)]
     pub fn stats(&self) -> ScannerStats {
@@ -279,7 +271,7 @@ where
         operation(tracker, scanner)
     } else {
         let (mut tracker, mut scanner) = create_hardlink_context();
-        scanner.scan_files(&[source.to_path_buf()], options);
+        scanner.set_sources(&[source.to_path_buf()], options);
         operation(&mut tracker, &scanner)
     }
 }
