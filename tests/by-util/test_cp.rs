@@ -714,6 +714,10 @@ fn test_cp_target_directory_is_file() {
 #[case::slash_on_missing(&["src", "missing/"], "cannot create regular file 'missing/': Not a directory")]
 #[case::slash_on_dangling(&["src", "dangling/"], "cannot create regular file 'dangling/': Not a directory")]
 fn test_cp_target_not_a_directory(#[case] args: &[&str], #[case] message: &str) {
+    // WASI reports a dangling symlink as "Operation not permitted".
+    if cfg!(wasi_runner) && args.iter().any(|arg| arg.starts_with("dangling")) {
+        return;
+    }
     let (at, mut ucmd) = at_and_ucmd!();
     at.touch("src");
     at.touch("file");
