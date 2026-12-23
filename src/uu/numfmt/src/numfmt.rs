@@ -195,7 +195,7 @@ fn handle_buffer_to<R: BufRead>(
         buf.clear();
         let n = input
             .read_until(terminator, &mut buf)
-            .map_err(|e| NumfmtError::IoError(e.to_string()))?;
+            .map_err_context(|| translate!("numfmt-error-read"))?;
         if n == 0 {
             break;
         }
@@ -537,8 +537,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             .map_err(NumfmtError::IllegalArgument)?;
         handle_args(byte_args.into_iter(), &options, format_args.as_deref())
     } else {
-        let stdin = std::io::stdin();
-        handle_buffer(stdin.lock(), &options)
+        // std::io::Stdin treats EBADF as EOF.
+        #[cfg(any(unix, target_os = "wasi"))]
+        let stdin = std::io::BufReader::new(uucore::io::RawReader(rustix::stdio::stdin()));
+        #[cfg(not(any(unix, target_os = "wasi")))]
+        let stdin = std::io::stdin().lock();
+        handle_buffer(stdin, &options)
     };
 
     match result {
@@ -756,24 +760,19 @@ mod tests {
         let mock_buffer = MockBuffer {};
         let result = handle_buffer(BufReader::new(mock_buffer), &get_valid_options())
             .expect_err("returned Ok after receiving IO error");
-        let result_debug = format!("{result:?}");
-        let result_display = format!("{result}");
-        assert_eq!(result_debug, "IoError(\"broken pipe\")");
-        assert_eq!(result_display, "broken pipe");
+        assert_eq!(result.to_string(), "numfmt-error-read: broken pipe");
         assert_eq!(result.code(), 1);
     }
 
     #[test]
     fn broken_buffer_returns_io_error_after_header() {
-        let mock_buffer = MockBuffer {};
-        let mut options = get_valid_options();
-        options.header = 0;
-        let result = handle_buffer(BufReader::new(mock_buffer), &options)
-            .expect_err("returned Ok after receiving IO error");
-        let result_debug = format!("{result:?}");
-        let result_display = format!("{result}");
-        assert_eq!(result_debug, "IoError(\"broken pipe\")");
-        assert_eq!(result_display, "broken pipe");
+        let input = b"size\n".as_slice().chain(MockBuffer {});
+        let mut output = Vec::new();
+        let result =
+            super::handle_buffer_to(BufReader::new(input), &get_valid_options(), &mut output)
+                .expect_err("returned Ok after receiving IO error");
+        assert_eq!(output, b"size\n");
+        assert_eq!(result.to_string(), "numfmt-error-read: broken pipe");
         assert_eq!(result.code(), 1);
     }
 

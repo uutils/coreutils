@@ -108,6 +108,7 @@ fn test_numfmt_args(#[case] args: &[&str], #[case] expected: &str) {
 #[case::transform_without_suffix_on_input(&["--suffix=b", "--to=si"], "2000", "2.0kb")]
 #[case::transform_with_suffix_and_delimiter(&["--suffix=b", "--to=si", "-d=|"], "1000b|2000|3000", "1.0kb|2000|3000")]
 #[case::suffix_with_padding(&["--suffix=pad", "--padding=12"], "1000 2000 3000", "     1000pad 2000 3000")]
+#[case::empty_input(&[], "", "")]
 #[case::invalid_stdin_number_with_ignore_returns_status_0(&["--invalid=ignore"], "4Q", "4Q")]
 fn test_numfmt_stdin(#[case] args: &[&str], #[case] input: &str, #[case] expected: &str) {
     new_ucmd!()
@@ -115,6 +116,32 @@ fn test_numfmt_stdin(#[case] args: &[&str], #[case] input: &str, #[case] expecte
         .pipe_in(input)
         .succeeds()
         .stdout_only(expected);
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" numfmt <&-"#)]
+#[case::write_only(r#"exec "$0" numfmt 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, ts) = uutests::at_and_ts!();
+    ts.cmd("sh")
+        .args(&["-c", command])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_only("numfmt: error reading input: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_operand_with_closed_stdin() {
+    let (_, ts) = uutests::at_and_ts!();
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" numfmt 42 <&-"#])
+        .arg(&ts.bin_path)
+        .succeeds()
+        .stdout_only("42\n");
 }
 
 // A carriage return, vertical tab, form feed or no-break space does not
