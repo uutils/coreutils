@@ -1759,6 +1759,67 @@ fn invalid_number_error_keeps_its_place_in_the_output() {
         .stdout_is(expected);
 }
 
+#[test]
+fn test_empty_stdin() {
+    new_ucmd!().pipe_in("").succeeds().no_output();
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::closed(r#"exec "$0" factor <&-"#)]
+#[case::write_only(r#"exec "$0" factor 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("factor: error reading input: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_operand_with_closed_stdin() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" factor 1 <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_only("1:\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::closed(r#"exec "$0" factor 1 >&-"#)]
+#[case::read_only(r#"echo 1 | "$0" factor 1</dev/null"#)]
+fn test_unwritable_stdout(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("factor: write error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_empty_input_with_closed_stdout() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" factor </dev/null >&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .no_output();
+}
+
 #[cfg(unix)]
 #[test]
 fn test_stdin_clean_error_message() {
