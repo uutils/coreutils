@@ -856,6 +856,38 @@ fn test_split_overflow_bytes_size() {
     assert_eq!(glob.collate(), at.read_bytes(name));
 }
 
+#[rstest]
+#[case::bytes_ten("-b", "010", 7, &[10, 4])]
+#[case::bytes_eight("-b", "08", 7, &[8, 6])]
+#[case::bytes_suffix("-b", "010K", 5121, &[10240, 2])]
+#[case::bytes_overflow("-b", "01Y", 7, &[14])]
+#[case::line_bytes_ten("-C", "010", 7, &[10, 4])]
+#[case::line_bytes_eight("-C", "08", 7, &[8, 6])]
+fn test_split_size_leading_zero_is_decimal(
+    #[case] option: &str,
+    #[case] size: &str,
+    #[case] lines: usize,
+    #[case] expected: &[usize],
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let input = "a\n".repeat(lines);
+
+    ucmd.args(&[option, size])
+        .pipe_in(input.clone())
+        .succeeds()
+        .no_output();
+
+    let glob = Glob::new(&at, ".", r"x[[:alpha:]][[:alpha:]]$");
+    let mut files = glob.collect();
+    files.sort();
+    let sizes = files
+        .iter()
+        .map(|file| at.metadata(file).len() as usize)
+        .collect::<Vec<_>>();
+    assert_eq!(sizes, expected);
+    assert_eq!(glob.collate(), input.as_bytes());
+}
+
 #[test]
 fn test_split_stdin_num_chunks() {
     let (at, mut ucmd) = at_and_ucmd!();
