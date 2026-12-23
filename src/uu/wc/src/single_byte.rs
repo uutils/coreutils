@@ -5,7 +5,8 @@
 
 // spell-checker:ignore CTYPE btowc isprint KOI WEOF
 
-//! Counting in single-byte locales such as ISO-8859-1 or KOI8-R.
+//! Counting in single-byte locales such as ISO-8859-1 or KOI8-R, and in the
+//! C and POSIX locales.
 //!
 //! In these locales every byte is one character, but which bytes are spaces or
 //! printable depends on the character set, so it is looked up in the C library.
@@ -30,8 +31,7 @@ pub struct ByteTable {
 }
 
 /// The table for the current locale, or `None` if it is not a single-byte
-/// locale with its own character set. The `C` and `POSIX` locales are left to
-/// the default handling.
+/// locale.
 pub fn byte_table() -> Option<&'static ByteTable> {
     static TABLE: OnceLock<Option<ByteTable>> = OnceLock::new();
     TABLE
@@ -58,9 +58,7 @@ fn build_table() -> Option<ByteTable> {
         }
         CStr::from_ptr(ptr).to_bytes().to_vec()
     };
-    if name == b"C" || name == b"POSIX" {
-        return None;
-    }
+    let c_locale = name == b"C" || name == b"POSIX";
 
     let mut table = ByteTable {
         separator: [false; 256],
@@ -70,10 +68,14 @@ fn build_table() -> Option<ByteTable> {
     for b in 0..=255u8 {
         let ch = if b.is_ascii() {
             Some(b as char)
+        } else if c_locale {
+            // As GNU: in the C locale, a byte above 0x7F is a character of its
+            // own, and 0xA0 is a no-break space, which separates words.
+            (b == 0xA0).then_some('\u{a0}')
         } else {
             decode_byte(b)
         };
-        decodes_high_byte |= !b.is_ascii() && ch.is_some();
+        decodes_high_byte |= c_locale || (!b.is_ascii() && ch.is_some());
         // U+0085 separates words in a UTF-8 locale, but GNU wc does not treat
         // it as a separator in these locales.
         table.separator[b as usize] = ch.is_some_and(|c| c.is_whitespace() && c != '\u{85}');
