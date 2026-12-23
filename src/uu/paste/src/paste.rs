@@ -95,6 +95,12 @@ fn paste(
 ) -> UResult<()> {
     let unescaped_and_encoded_delimiters = parse_delimiters(delimiters)?;
 
+    // The runtime reopens a closed stdin on /dev/null, which would read as empty.
+    #[cfg(unix)]
+    if filenames.iter().any(|filename| filename == "-") && uucore::signals::stdin_was_closed() {
+        return Err(USimpleError::new(1, translate!("paste-error-stdin-closed")));
+    }
+
     let stdin_once_cell = OnceCell::<Rc<RefCell<Stdin>>>::new();
 
     let mut input_source_vec = Vec::with_capacity(filenames.len());

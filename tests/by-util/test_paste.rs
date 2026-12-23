@@ -9,6 +9,8 @@
 use std::os::unix::ffi::OsStringExt;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
+#[cfg(unix)]
+use uutests::{util::TestScenario, util_name};
 
 struct TestData<'b> {
     name: &'b str,
@@ -665,4 +667,24 @@ fn test_read_error_names_the_file() {
     ucmd.arg("sub")
         .fails_with_code(1)
         .stderr_only("paste: sub: Is a directory\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_closed_stdin() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("in", "a\n");
+    for files in ["in -", "- in", "-s in -", "-"] {
+        scene
+            .cmd_shell(format!("\"$BIN\" paste {files} <&-"))
+            .env("BIN", &scene.bin_path)
+            .fails_with_code(1)
+            .stderr_only("paste: standard input is closed\n");
+    }
+    // It does not matter when stdin is not read.
+    scene
+        .cmd_shell("\"$BIN\" paste in <&-")
+        .env("BIN", &scene.bin_path)
+        .succeeds()
+        .stdout_only("a\n");
 }
