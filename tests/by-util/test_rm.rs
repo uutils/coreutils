@@ -2088,7 +2088,8 @@ fn test_interactive_recursive_unreadable_subdir() {
 
 // With -d, an empty directory may be removed without looking inside it, after
 // asking once. As GNU: with -r, it is asked about like any other directory.
-#[cfg(unix)]
+// WASI has no permission bits, so these cases do not apply there.
+#[cfg(all(unix, not(wasi_runner)))]
 #[rstest]
 #[case::top_level_yes("dir", "dir", 0o000, "y\n", "", "write-protected ", true)]
 #[case::top_level_no("dir", "dir", 0o000, "n\n", "", "write-protected ", false)]
@@ -2124,5 +2125,5 @@ fn test_interactive_recursive_dir_unreadable_dir(
     assert_eq!(at.dir_exists(dir), !removed);
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(wasi_runner)))]
 const DESCEND_A: &str = "rm: descend into directory 'a'? ";
