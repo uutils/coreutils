@@ -122,10 +122,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
     // print names whenever a FILE operand is given, even "-".
-    let (files, print_names) = match matches.get_many::<OsString>(options::FILE) {
-        Some(v) => (v.cloned().collect::<Vec<_>>(), true),
-        None => (vec![OsString::from("-")], false),
-    };
+    let file_operands = matches.get_many::<OsString>(options::FILE);
+    let print_names = file_operands.is_some();
+    let files = file_operands.map_or_else(
+        || vec![OsString::from("-")],
+        |v| v.cloned().collect::<Vec<_>>(),
+    );
 
     let sysv = matches.get_flag(options::SYSTEM_V_COMPATIBLE);
 
