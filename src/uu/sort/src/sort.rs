@@ -1899,25 +1899,34 @@ fn key_leading_blanks_significant(selector: &FieldSelector) -> bool {
         && !selector.settings.ignore_blanks
 }
 
+/// Print a `--debug` warning to stderr, formatted like `show_error!`.
+///
+/// Like GNU, a warning that can't be written makes `sort` exit 2, but `sort`
+/// keeps going and still writes its output.
+fn debug_warning(msg: impl std::fmt::Display) {
+    use std::io::Write as _;
+    let line = format!("{}: {msg}\n", uucore::util_name());
+    if std::io::stderr().write_all(line.as_bytes()).is_err() {
+        uucore::error::set_exit_code(2);
+    }
+}
+
 fn emit_debug_warnings(
     settings: &GlobalSettings,
     flags: &GlobalOptionFlags,
     legacy_warnings: &[LegacyKeyWarning],
 ) {
     if locale_failed_to_set() {
-        show_error!("{}", translate!("sort-warning-failed-to-set-locale"));
+        debug_warning(translate!("sort-warning-failed-to-set-locale"));
     }
 
     let (locale, encoding) = i18n::get_collating_locale();
 
     if matches!(encoding, i18n::UEncoding::Utf8) {
         let locale_as_posix = format!("{}.UTF-8", locale.to_string().replace('-', "_"));
-        show_error!(
-            "{}",
-            translate!("sort-warning-sort-rule", "locale" => locale_as_posix)
-        );
+        debug_warning(translate!("sort-warning-sort-rule", "locale" => locale_as_posix));
     } else {
-        show_error!("{}", translate!("sort-warning-simple-byte-comparison"));
+        debug_warning(translate!("sort-warning-simple-byte-comparison"));
     }
 
     for (key_index, selector) in (1..).zip(settings.selectors.iter()) {
@@ -1925,40 +1934,28 @@ fn emit_debug_warnings(
             .iter()
             .find(|warning| warning.key_index == Some(key_index))
         {
-            show_error!(
-                "{}",
-                translate!(
-                    "sort-warning-obsolescent-key",
-                    "key" => legacy.legacy_key_display(),
-                    "replacement" => legacy.replacement_key_display()
-                )
-            );
+            debug_warning(translate!(
+                "sort-warning-obsolescent-key",
+                "key" => legacy.legacy_key_display(),
+                "replacement" => legacy.replacement_key_display()
+            ));
         }
 
         if key_zero_width(selector) {
-            show_error!(
-                "{}",
-                translate!("sort-warning-key-zero-width", "key" => key_index)
-            );
+            debug_warning(translate!("sort-warning-key-zero-width", "key" => key_index));
             continue;
         }
 
         if flags.keys_specified && key_spans_multiple_fields(selector) {
-            show_error!(
-                "{}",
-                translate!(
-                    "sort-warning-key-numeric-spans-fields",
-                    "key" => key_index
-                )
-            );
+            debug_warning(translate!(
+                "sort-warning-key-numeric-spans-fields",
+                "key" => key_index
+            ));
         } else if flags.keys_specified && key_leading_blanks_significant(selector) {
-            show_error!(
-                "{}",
-                translate!(
-                    "sort-warning-leading-blanks-significant",
-                    "key" => key_index
-                )
-            );
+            debug_warning(translate!(
+                "sort-warning-leading-blanks-significant",
+                "key" => key_index
+            ));
         }
     }
 
@@ -1974,30 +1971,21 @@ fn emit_debug_warnings(
         if let Some(sep) = settings.separator {
             match sep {
                 b'.' => {
-                    show_error!(
-                        "{}",
-                        translate!("sort-warning-separator-decimal", "sep" => ".")
-                    );
+                    debug_warning(translate!("sort-warning-separator-decimal", "sep" => "."));
                     suppress_decimal_warning = true;
                 }
                 b'-' => {
-                    show_error!(
-                        "{}",
-                        translate!("sort-warning-separator-minus", "sep" => "-")
-                    );
+                    debug_warning(translate!("sort-warning-separator-minus", "sep" => "-"));
                 }
                 b'+' => {
-                    show_error!(
-                        "{}",
-                        translate!("sort-warning-separator-plus", "sep" => "+")
-                    );
+                    debug_warning(translate!("sort-warning-separator-plus", "sep" => "+"));
                 }
                 _ => {}
             }
         }
 
         if !suppress_decimal_warning {
-            show_error!("{}", translate!("sort-warning-numbers-use-decimal-point"));
+            debug_warning(translate!("sort-warning-numbers-use-decimal-point"));
         }
     }
 
@@ -2071,19 +2059,13 @@ fn emit_debug_warnings(
     }
 
     if ignored_opts.len() == 1 {
-        show_error!(
-            "{}",
-            translate!("sort-warning-option-ignored", "option" => ignored_opts)
-        );
+        debug_warning(translate!("sort-warning-option-ignored", "option" => ignored_opts));
     } else if ignored_opts.len() > 1 {
-        show_error!(
-            "{}",
-            translate!("sort-warning-options-ignored", "options" => ignored_opts)
-        );
+        debug_warning(translate!("sort-warning-options-ignored", "options" => ignored_opts));
     }
 
     if reverse_last_resort_warning {
-        show_error!("{}", translate!("sort-warning-option-reverse-last-resort"));
+        debug_warning(translate!("sort-warning-option-reverse-last-resort"));
     }
 }
 

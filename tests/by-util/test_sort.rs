@@ -4741,3 +4741,23 @@ fn test_debug_incompatible_with_check() {
             .stderr_only(format!("sort: options '-{opt} --debug' are incompatible\n"));
     }
 }
+
+// A --debug warning that can't be written to stderr makes sort exit 2, like GNU,
+// but the sorted output is still written. /dev/full is Linux-only.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_debug_warning_write_error_sets_exit_code() {
+    new_ucmd!()
+        .args(&["--debug"])
+        .pipe_in("b\na\n")
+        .set_stderr(std::fs::File::create("/dev/full").unwrap())
+        .fails_with_code(2)
+        .stdout_is("a\n_\nb\n_\n");
+
+    // Without --debug nothing is written to stderr, so sort still succeeds.
+    new_ucmd!()
+        .pipe_in("b\na\n")
+        .set_stderr(std::fs::File::create("/dev/full").unwrap())
+        .succeeds()
+        .stdout_is("a\nb\n");
+}
