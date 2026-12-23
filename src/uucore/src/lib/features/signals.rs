@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (vars/api) fcntl setrlimit setitimer rubout pollable sysconf pgrp GETFD pfds revents POLLRDBAND POLLERR unblockable
+// spell-checker:ignore (vars/api) fcntl pthread sigmask setrlimit setitimer rubout pollable sysconf pgrp GETFD pfds revents POLLRDBAND POLLERR unblockable
 // spell-checker:ignore (vars/signals) ABRT ALRM CHLD SEGV SIGABRT SIGALRM SIGBUS SIGCHLD SIGCONT SIGDANGER SIGEMT SIGFPE SIGHUP SIGILL SIGINFO SIGINT SIGIO SIGIOT SIGKILL KILLTHR SIGMIGRATE SIGMSG SIGPIPE SIGPRE SIGPROF SIGPWR SIGQUIT SIGSEGV SIGSTOP SIGSYS SIGTALRM SIGTERM SIGTRAP SIGTSTP SIGTHR SIGTTIN SIGTTOU SIGURG SIGUSR SIGVIRT SIGVTALRM SIGWINCH SIGXCPU SIGXFSZ STKFLT PWR THR TSTP TTIN TTOU VIRT VTALRM XCPU XFSZ SIGCLD SIGPOLL SIGWAITING SIGAIOCANCEL SIGLWP SIGFREEZE SIGTHAW SIGCANCEL SIGLOST SIGXRES SIGJVM SIGRTMIN SIGRT SIGRTMAX TALRM AIOCANCEL XRES RTMIN RTMAX LTOSTOP SIGSIGTERM SIGSIGKILL
 
 //! This module provides a way to handle signals in a platform-independent way.
@@ -728,6 +728,59 @@ pub fn install_signal_handler(
     Ok(())
 }
 
+/// Installs a signal handler without `SA_RESTART`, so that a system call
+/// blocked when the signal arrives fails with `EINTR` instead of being
+/// restarted. A signal that is ignored (e.g. under `nohup`) stays ignored.
+/// The handler must be async-signal-safe.
+#[cfg(unix)]
+pub fn install_interrupting_signal_handler(
+    sig: i32,
+    handler: extern "C" fn(core::ffi::c_int),
+) -> Result<(), Errno> {
+    use nix::libc;
+    use std::mem::MaybeUninit;
+
+    let signal = Signal::try_from(sig).map_err(|_| Errno::EINVAL)?;
+    let mut current = MaybeUninit::<libc::sigaction>::uninit();
+    // SAFETY: a null new action only queries the current one.
+    if unsafe { libc::sigaction(sig, std::ptr::null(), current.as_mut_ptr()) } != 0 {
+        return Err(Errno::last());
+    }
+    // SAFETY: sigaction succeeded, so `current` is initialized.
+    if unsafe { current.assume_init() }.sa_sigaction == libc::SIG_IGN {
+        return Ok(());
+    }
+    let action = SigAction::new(
+        SigHandler::Handler(handler),
+        SaFlags::empty(),
+        SigSet::empty(),
+    );
+    unsafe { sigaction(signal, &action) }?;
+    Ok(())
+}
+
+/// Runs `f` with `sig` blocked in the calling thread.
+///
+/// Threads spawned by `f` start with `sig` blocked, so a signal sent to the
+/// process is delivered to a thread that does not block it, such as the
+/// caller once `f` returns. Blocking is best effort: `f` runs either way.
+#[cfg(unix)]
+pub fn with_signal_blocked<T>(sig: i32, f: impl FnOnce() -> T) -> T {
+    use nix::sys::signal::{SigmaskHow, pthread_sigmask};
+
+    let mut set = SigSet::empty();
+    if let Ok(signal) = Signal::try_from(sig) {
+        set.add(signal);
+    }
+    let mut previous = SigSet::empty();
+    let blocked = pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&set), Some(&mut previous)).is_ok();
+    let result = f();
+    if blocked {
+        let _ = pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&previous), None);
+    }
+    result
+}
+
 // Detect closed stdin/stdout before Rust reopens them as /dev/null (see issue #2873)
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1030,4 +1083,42 @@ fn linux_realtime_signals_resolve_by_name_or_value() {
         assert_eq!(signal_by_name_or_value(&value.to_string()), Some(value));
     }
     assert_eq!(signal_by_name_or_value(&rtmax.to_string()), Some(rtmax));
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupting_signal_handler_has_no_restart_and_keeps_ignored() {
+    extern "C" fn handler(_: core::ffi::c_int) {}
+    // SIGURG is ignored by default, so a stray one cannot hurt the test run.
+    let sig = Signal::SIGURG;
+    // SAFETY: only the default and ignore dispositions are set here.
+    unsafe { signal(sig, SigIgn) }.unwrap();
+    install_interrupting_signal_handler(sig as i32, handler).unwrap();
+    // SAFETY: as above.
+    let previous = unsafe { signal(sig, SigDfl) }.unwrap();
+    assert!(matches!(previous, SigIgn));
+
+    install_interrupting_signal_handler(sig as i32, handler).unwrap();
+    // SAFETY: restores the default disposition, keeping the one just installed.
+    let action = unsafe {
+        sigaction(
+            sig,
+            &SigAction::new(SigDfl, SaFlags::empty(), SigSet::empty()),
+        )
+    }
+    .unwrap();
+    assert!(matches!(action.handler(), SigHandler::Handler(_)));
+    assert!(!action.flags().contains(SaFlags::SA_RESTART));
+}
+
+#[cfg(unix)]
+#[test]
+fn signal_blocked_in_spawned_threads_only() {
+    let sig = Signal::SIGURG;
+    assert!(!SigSet::thread_get_mask().unwrap().contains(sig));
+    let spawned = with_signal_blocked(sig as i32, || {
+        std::thread::spawn(move || SigSet::thread_get_mask().unwrap().contains(sig))
+    });
+    assert!(spawned.join().unwrap());
+    assert!(!SigSet::thread_get_mask().unwrap().contains(sig));
 }

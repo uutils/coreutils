@@ -13,9 +13,10 @@
 //! updater that runs in its own thread.
 
 use std::io::Write;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 use uucore::{
     error::{UResult, set_exit_code},
@@ -416,6 +417,69 @@ pub(crate) enum StatusLevel {
 
     /// Print no status information.
     None,
+}
+
+#[cfg(unix)]
+static SIGINT_RECEIVED: AtomicBool = AtomicBool::new(false);
+
+/// Whether SIGINT was received, after which dd stops and reports its statistics.
+#[cfg(unix)]
+pub(crate) fn sigint_received() -> bool {
+    SIGINT_RECEIVED.load(Ordering::Relaxed)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sigint_received() -> bool {
+    false
+}
+
+#[cfg(unix)]
+extern "C" fn sigint_handler(_: core::ffi::c_int) {
+    SIGINT_RECEIVED.store(true, Ordering::Relaxed);
+}
+
+/// Make an interrupt end the copy gracefully, so the statistics are still printed.
+///
+/// The handler is installed without `SA_RESTART`: a blocked open, read or
+/// write must fail with `EINTR` so that dd can notice the signal. An
+/// interrupt that was ignored when dd started (e.g. under `nohup`) stays ignored.
+#[cfg(unix)]
+pub(crate) fn install_sigint_handler() -> std::io::Result<()> {
+    uucore::signals::install_interrupting_signal_handler(libc::SIGINT, sigint_handler)?;
+    Ok(())
+}
+
+/// Spawn a helper thread that never handles SIGINT.
+///
+/// A process-directed signal may land on any thread that does not block it,
+/// and only the main thread is blocked in the open, read or write that the
+/// signal has to interrupt.
+pub(crate) fn spawn_without_sigint<F, T>(f: F) -> thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    #[cfg(unix)]
+    {
+        uucore::signals::with_signal_blocked(libc::SIGINT, || thread::spawn(f))
+    }
+    #[cfg(not(unix))]
+    {
+        thread::spawn(f)
+    }
+}
+
+/// Die from the interrupt the way an unhandled one would, once the statistics are out.
+#[cfg(unix)]
+pub(crate) fn reraise_sigint() -> ! {
+    // SAFETY: restoring the default action and raising a signal have no
+    // memory-safety preconditions.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::raise(libc::SIGINT);
+    }
+    // Not reached: the main thread does not block SIGINT.
+    std::process::exit(128 + libc::SIGINT)
 }
 
 /// Return a closure that can be used in its own thread to print progress info.

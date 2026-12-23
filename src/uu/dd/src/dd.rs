@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore fname, ftype, tname, fpath, specfile, testfile, unspec, ifile, ofile, outfile, fullblock, urand, fileio, atoe, atoibm, behaviour, bmax, bremain, cflags, creat, ctable, ctty, datastructures, doesnt, etoa, fileout, fname, gnudd, iconvflags, iseek, nocache, noctty, noerror, nofollow, nolinks, nonblock, oconvflags, oseek, outfile, parseargs, rlen, rmax, rremain, rsofar, rstat, sigusr, virtio, wlen, wstat, zram, oconv canonicalized FADV DONTNEED ESPIPE SPIPE bufferedoutput, SETFL
+// spell-checker:ignore fname, ftype, tname, fpath, specfile, testfile, unspec, ifile, ofile, outfile, fullblock, urand, fileio, atoe, atoibm, behaviour, bmax, bremain, cflags, creat, ctable, ctty, datastructures, doesnt, etoa, fileout, fname, gnudd, iconvflags, iseek, nocache, noctty, noerror, nofollow, nolinks, nonblock, oconvflags, oseek, outfile, parseargs, rlen, rmax, rremain, rsofar, rstat, sigusr, virtio, wlen, wstat, zram, oconv CLOEXEC EXCL canonicalized FADV DONTNEED ESPIPE SPIPE bufferedoutput, SETFL
 
 mod blocks;
 mod bufferedoutput;
@@ -19,21 +19,26 @@ use blocks::Converter;
 use datastructures::{ConversionMode, IConvFlags, IFlags, OConvFlags, OFlags, options};
 use parseargs::Parser;
 use progress::ProgUpdateType;
-use progress::{ProgUpdate, ReadStat, StatusLevel, WriteStat, gen_prog_updater};
+use progress::{
+    ProgUpdate, ReadStat, StatusLevel, WriteStat, gen_prog_updater, sigint_received,
+    spawn_without_sigint,
+};
 #[cfg(target_os = "linux")]
 use progress::{check_and_reset_sigusr1, install_sigusr1_handler};
+#[cfg(unix)]
+use progress::{install_sigint_handler, reraise_sigint};
 use uucore::io::OwnedFileDescriptorOrHandle;
 use uucore::translate;
 
 use std::cmp;
 use std::env;
 use std::ffi::OsString;
+use std::fs::File;
 #[cfg(unix)]
 use std::fs::Metadata;
-use std::fs::{File, OpenOptions};
+#[cfg(not(unix))]
+use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use std::os::unix::fs::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::unix::{
     fs::FileTypeExt,
@@ -100,7 +105,7 @@ impl Alarm {
         let trigger = Arc::new(AtomicU8::default());
 
         let weak_trigger = Arc::downgrade(&trigger);
-        thread::spawn(move || {
+        spawn_without_sigint(move || {
             while let Some(trigger) = weak_trigger.upgrade() {
                 thread::sleep(interval);
                 trigger.store(ALARM_TRIGGER_TIMER, Relaxed);
@@ -285,7 +290,7 @@ impl Source {
                     // ESPIPE means the file descriptor is not seekable (e.g., a pipe),
                     // so fall back to reading and discarding bytes using ibs-sized buffer
                     Some(Err(e)) if e.raw_os_error() == Some(libc::ESPIPE) => {
-                        let m = uucore::io::read_and_discard(f, n, ibs)?;
+                        let m = uucore::io::read_and_discard(&mut StopOnSigint(f), n, ibs)?;
                         if m < n {
                             show_error!(
                                 "{}",
@@ -319,7 +324,7 @@ impl Source {
                 uucore::io::read_and_discard(f, n, ibs)
             }
             #[cfg(unix)]
-            Self::Fifo(f) => uucore::io::read_and_discard(f, n, ibs),
+            Self::Fifo(f) => uucore::io::read_and_discard(&mut StopOnSigint(f), n, ibs),
         }
     }
 
@@ -363,6 +368,101 @@ impl Read for Source {
             #[cfg(unix)]
             Self::Fifo(f) => f.read(buf),
         }
+    }
+}
+
+/// Stop the I/O on `EINTR` once SIGINT was received, where the wrapped
+/// reader or writer would otherwise retry, e.g. while skipping.
+struct StopOnSigint<'a, T>(&'a mut T);
+
+impl<T> StopOnSigint<'_, T> {
+    fn run<U>(&mut self, f: impl FnOnce(&mut T) -> io::Result<U>) -> io::Result<U> {
+        let interrupted = || io::Error::other(io::Error::from(io::ErrorKind::Interrupted));
+        // The signal may also arrive between two calls, which no `EINTR` reports.
+        if sigint_received() {
+            return Err(interrupted());
+        }
+        match f(self.0) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted && sigint_received() => {
+                Err(interrupted())
+            }
+            r => r,
+        }
+    }
+}
+
+impl<T: Read> Read for StopOnSigint<'_, T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.run(|r| r.read(buf))
+    }
+}
+
+impl<T: Write> Write for StopOnSigint<'_, T> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.run(|w| w.write(buf))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.run(Write::flush)
+    }
+}
+
+/// Open `path` with the `open(2)` flags `flags`.
+///
+/// [`std::fs::OpenOptions::open`] retries on `EINTR`, so an open blocked on a FIFO
+/// whose other end is never opened could not be interrupted.
+#[cfg(unix)]
+fn open_interruptible(path: &Path, flags: libc::c_int) -> io::Result<File> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    loop {
+        // SAFETY: `path` is NUL-terminated and outlives the call.
+        let fd = unsafe {
+            libc::open(
+                path.as_ptr(),
+                flags | libc::O_CLOEXEC,
+                0o666 as libc::c_uint,
+            )
+        };
+        if fd >= 0 {
+            // SAFETY: `fd` was just opened and is owned by nothing else.
+            return Ok(unsafe { File::from_raw_fd(fd) });
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted || sigint_received() {
+            return Err(e);
+        }
+    }
+}
+
+/// Open the output file for writing, as configured by `settings`.
+fn open_output(path: &Path, settings: &Settings) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        let mut flags = libc::O_WRONLY;
+        if !settings.oconv.nocreat {
+            flags |= libc::O_CREAT;
+        }
+        if settings.oconv.excl {
+            flags |= libc::O_CREAT | libc::O_EXCL;
+        }
+        if settings.oflags.append {
+            flags |= libc::O_APPEND;
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(libc_flags) = make_linux_oflags(&settings.oflags) {
+            flags |= libc_flags;
+        }
+        open_interruptible(path, flags)
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new()
+            .write(true)
+            .create(!settings.oconv.nocreat)
+            .create_new(settings.oconv.excl)
+            .append(settings.oflags.append)
+            .open(path)
     }
 }
 
@@ -420,15 +520,17 @@ impl<'a> Input<'a> {
     /// Instantiate this struct with the named file as a source.
     fn new_file(filename: &Path, settings: &'a Settings) -> UResult<Self> {
         let src = {
-            let mut opts = OpenOptions::new();
-            opts.read(true);
-
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            if let Some(libc_flags) = make_linux_iflags(&settings.iflags) {
-                opts.custom_flags(libc_flags);
-            }
-
-            opts.open(filename).map_err_context(
+            #[cfg(unix)]
+            let src = {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                let flags = make_linux_iflags(&settings.iflags).unwrap_or(0);
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                let flags = 0;
+                open_interruptible(filename, libc::O_RDONLY | flags)
+            };
+            #[cfg(not(unix))]
+            let src = OpenOptions::new().read(true).open(filename);
+            src.map_err_context(
                 || translate!("dd-error-failed-to-open", "path" => filename.quote()),
             )?
         };
@@ -494,6 +596,9 @@ impl Read for Input<'_> {
         let mut base_idx = 0;
         let target_len = buf.len();
         loop {
+            if sigint_received() {
+                return Ok(base_idx);
+            }
             match self.src.read(&mut buf[base_idx..]) {
                 Ok(0) => return Ok(base_idx),
                 Ok(rlen) if self.settings.iflags.fullblock => {
@@ -504,7 +609,12 @@ impl Read for Input<'_> {
                     }
                 }
                 Ok(len) => return Ok(len),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                // An interrupt ends the input, so the copy can report its statistics.
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    if sigint_received() {
+                        return Ok(base_idx);
+                    }
+                }
                 Err(_) if self.settings.iconv.noerror => return Ok(base_idx),
                 Err(e) => return Err(e),
             }
@@ -667,7 +777,7 @@ impl Dest {
     #[cfg_attr(not(unix), allow(unused_variables))]
     fn seek(&mut self, n: u64, obs: usize) -> io::Result<u64> {
         match self {
-            Self::Stdout(stdout) => io::copy(&mut io::repeat(0).take(n), stdout),
+            Self::Stdout(stdout) => io::copy(&mut io::repeat(0).take(n), &mut StopOnSigint(stdout)),
             Self::File(f, _) => {
                 #[cfg(unix)]
                 if let Ok(Some(len)) = try_get_len_of_block_device(f)
@@ -689,7 +799,7 @@ impl Dest {
             #[cfg(unix)]
             Self::Fifo(f) => {
                 // Seeking in a named pipe means *reading* from the pipe.
-                uucore::io::read_and_discard(f, n, obs)
+                uucore::io::read_and_discard(&mut StopOnSigint(f), n, obs)
             }
             #[cfg(unix)]
             Self::Sink => Ok(0),
@@ -864,22 +974,7 @@ impl<'a> Output<'a> {
 
     /// Instantiate this struct with the named file as a destination.
     fn new_file(filename: &Path, settings: &'a Settings) -> UResult<Self> {
-        fn open_dst(path: &Path, cflags: &OConvFlags, oflags: &OFlags) -> Result<File, io::Error> {
-            let mut opts = OpenOptions::new();
-            opts.write(true)
-                .create(!cflags.nocreat)
-                .create_new(cflags.excl)
-                .append(oflags.append);
-
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            if let Some(libc_flags) = make_linux_oflags(oflags) {
-                opts.custom_flags(libc_flags);
-            }
-
-            opts.open(path)
-        }
-
-        let dst = open_dst(filename, &settings.oconv, &settings.oflags).map_err_context(
+        let dst = open_output(filename, settings).map_err_context(
             || translate!("dd-error-failed-to-open", "path" => filename.quote()),
         )?;
 
@@ -948,13 +1043,13 @@ impl<'a> Output<'a> {
         if settings.seek > 0 {
             // `oflag=` flags such as `nofollow` and `nonblock` apply to this
             // open as well, or the seek reads from a FIFO they would refuse.
-            let mut opts = OpenOptions::new();
-            opts.read(true);
             #[cfg(any(target_os = "linux", target_os = "android"))]
-            if let Some(libc_flags) = make_linux_oflags(&settings.oflags) {
-                opts.custom_flags(libc_flags & !(libc::O_APPEND | libc::O_DSYNC | libc::O_SYNC));
-            }
-            Dest::Fifo(opts.open(filename)?).seek(settings.seek, settings.obs)?;
+            let flags = make_linux_oflags(&settings.oflags).unwrap_or(0)
+                & !(libc::O_APPEND | libc::O_DSYNC | libc::O_SYNC);
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let flags = 0;
+            Dest::Fifo(open_interruptible(filename, libc::O_RDONLY | flags)?)
+                .seek(settings.seek, settings.obs)?;
         }
         // If `count=0`, then we don't bother opening the file for
         // writing because that would cause this process to block
@@ -965,14 +1060,7 @@ impl<'a> Output<'a> {
         }
         // At this point, we know there is at least one block to write
         // to the output, so we open the file for writing.
-        let mut opts = OpenOptions::new();
-        opts.write(true)
-            .create(!settings.oconv.nocreat)
-            .create_new(settings.oconv.excl)
-            .append(settings.oflags.append);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        opts.custom_flags(make_linux_oflags(&settings.oflags).unwrap_or(0));
-        let dst = Dest::Fifo(opts.open(filename)?);
+        let dst = Dest::Fifo(open_output(filename, settings)?);
         Ok(Self { dst, settings })
     }
 
@@ -992,10 +1080,15 @@ impl<'a> Output<'a> {
     /// the write can be interrupted by a system signal.
     /// e.g. SIGUSR1 which is send to report status
     /// without retry, the data might not be fully written to destination.
+    ///
+    /// SIGINT stops the write instead, and only what was written is counted.
     fn write_block(&mut self, chunk: &[u8]) -> io::Result<usize> {
         let full_len = chunk.len();
         let mut base_idx = 0;
         loop {
+            if sigint_received() {
+                return Ok(base_idx);
+            }
             match self.dst.write(&chunk[base_idx..]) {
                 Ok(wlen) => {
                     base_idx += wlen;
@@ -1024,6 +1117,14 @@ impl<'a> Output<'a> {
 
         for chunk in buf.chunks(self.settings.obs) {
             let wlen = self.write_block(chunk)?;
+            if wlen < chunk.len() && sigint_received() {
+                // The copy stops here: count only what reached the output.
+                if wlen > 0 {
+                    writes_partial += 1;
+                    bytes_total += wlen;
+                }
+                break;
+            }
             if wlen < self.settings.obs {
                 writes_partial += 1;
             } else {
@@ -1188,7 +1289,7 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
     // to the receives `rx`, and the receiver prints the transfer
     // information.
     let (prog_tx, rx) = mpsc::channel();
-    let output_thread = thread::spawn(gen_prog_updater(rx, i.settings.status));
+    let output_thread = spawn_without_sigint(gen_prog_updater(rx, i.settings.status));
 
     // Optimization: if no blocks are to be written, then don't
     // bother allocating any buffers.
@@ -1274,7 +1375,8 @@ fn dd_copy(mut i: Input, o: Output) -> io::Result<()> {
     // the progress reporting thread.
     // A failure ends the loop, so the statistics gathered so far still get reported.
     let mut copy_error = None;
-    while below_count_limit(i.settings.count, &rstat) {
+    // An interrupt stops the copy after the current block.
+    while below_count_limit(i.settings.count, &rstat) && !sigint_received() {
         // Read a block from the input then write the block to the output.
         //
         // As an optimization, make an educated guess about the
@@ -1652,20 +1754,64 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         return Err(USimpleError::new(1, "write error"));
     }
 
+    // An interrupt stops dd and reports the statistics, as it does for GNU dd.
+    // It is handled from the start, as opening a FIFO or skipping can block.
+    #[cfg(unix)]
+    if let Err(e) = install_sigint_handler()
+        && settings.status != Some(StatusLevel::None)
+    {
+        let _ = writeln!(
+            io::stderr(),
+            "{}\n\t{e}",
+            translate!("dd-warning-signal-handler")
+        );
+    }
+    let start = Instant::now();
+
+    let (i, o) = match open_input_output(&settings) {
+        Ok(io) => io,
+        Err(e) => {
+            if sigint_received() {
+                // Interrupted before the copy started: nothing was copied.
+                let stats = ProgUpdate::new(
+                    ReadStat::default(),
+                    WriteStat::default(),
+                    start.elapsed(),
+                    ProgUpdateType::Final,
+                );
+                stats.print_final_stats(settings.status, false);
+                #[cfg(unix)]
+                reraise_sigint();
+            }
+            return Err(e);
+        }
+    };
+    let result = dd_copy(i, o).map_err_context(|| translate!("dd-error-io-error"));
+    // Die from the interrupt once the statistics are out, even after an error.
+    #[cfg(unix)]
+    if sigint_received() {
+        show_if_err!(result);
+        reraise_sigint();
+    }
+    result
+}
+
+/// Open the input and the output, and apply `skip=` and `seek=`.
+fn open_input_output(settings: &Settings) -> UResult<(Input<'_>, Output<'_>)> {
     let i = match settings.infile {
-        Some(ref infile) => Input::new_file(Path::new(&infile), &settings)?,
-        None => Input::new_stdin(&settings)?,
+        Some(ref infile) => Input::new_file(Path::new(&infile), settings)?,
+        None => Input::new_stdin(settings)?,
     };
     let o = match settings.outfile {
         #[cfg(unix)]
-        Some(ref outfile) if output_fifo_matters(&settings) && is_fifo(outfile) => {
-            Output::new_fifo(Path::new(&outfile), &settings)?
+        Some(ref outfile) if output_fifo_matters(settings) && is_fifo(outfile) => {
+            Output::new_fifo(Path::new(&outfile), settings)?
         }
-        Some(ref outfile) => Output::new_file(Path::new(&outfile), &settings)?,
-        None if is_stdout_redirected_to_seekable_file() => Output::new_file_from_stdout(&settings)?,
-        None => Output::new_stdout(&settings)?,
+        Some(ref outfile) => Output::new_file(Path::new(&outfile), settings)?,
+        None if is_stdout_redirected_to_seekable_file() => Output::new_file_from_stdout(settings)?,
+        None => Output::new_stdout(settings)?,
     };
-    dd_copy(i, o).map_err_context(|| translate!("dd-error-io-error"))
+    Ok((i, o))
 }
 
 pub fn uu_app() -> Command {
