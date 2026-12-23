@@ -160,6 +160,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         select,
         layout,
         args: files,
+        #[cfg(feature = "json")]
+        json: uucore::json::is_json(&matches).then(Default::default),
     };
 
     who.exec()?;
@@ -173,6 +175,9 @@ struct Who {
     select: Selection,
     layout: Layout,
     args: Vec<String>,
+    /// With `--output-format=json`, the records of the lines printed so far.
+    #[cfg(feature = "json")]
+    json: Option<std::cell::RefCell<Vec<uucore::json::Value>>>,
 }
 
 /// Render how long a terminal has been quiet: `hours:minutes`, `.` when under a
@@ -196,15 +201,20 @@ fn format_idle<'a>(when: i64, since_boot: i64) -> Cow<'a, str> {
     })
 }
 
-fn format_timestamp(ut: &UtmpxRecord) -> String {
-    const FORMAT_DESCRIPTION_VERSION: usize = 2;
-
-    let pattern: Vec<time::format_description::FormatItem> = if ["LC_ALL", "LC_TIME", "LANG"]
+/// Whether login times take the C locale's "%b %e %H:%M" form rather than
+/// "%Y-%m-%d %H:%M".
+fn uses_c_time_format() -> bool {
+    ["LC_ALL", "LC_TIME", "LANG"]
         .into_iter()
         .find_map(std::env::var_os)
         .as_deref()
         == Some(std::ffi::OsStr::new("C"))
-    {
+}
+
+fn format_timestamp(ut: &UtmpxRecord) -> String {
+    const FORMAT_DESCRIPTION_VERSION: usize = 2;
+
+    let pattern: Vec<time::format_description::FormatItem> = if uses_c_time_format() {
         // "%b %e %H:%M"
         time::format_description::parse_borrowed::<FORMAT_DESCRIPTION_VERSION>(
             "[month repr:short] [day padding:space] [hour]:[minute]",
@@ -257,6 +267,10 @@ impl Who {
             } else if let Some(event) = self.event_for(&ut) {
                 self.emit_event(&ut, event)?;
             }
+        }
+        #[cfg(feature = "json")]
+        if let Some(records) = &self.json {
+            uucore::json::print_json(&records.take().into())?;
         }
         Ok(())
     }
@@ -429,8 +443,14 @@ impl Who {
     }
 
     fn emit_row(&self, row: &Row) -> UResult<()> {
-        // Width of "%b %e %H:%M" under LC_ALL=C.
-        const TIME_WIDTH: usize = 3 + 2 + 2 + 1 + 2;
+        // Width of "%b %e %H:%M" or "%Y-%m-%d %H:%M".
+        let time_width = if uses_c_time_format() { 12 } else { 16 };
+
+        #[cfg(feature = "json")]
+        if let Some(records) = &self.json {
+            records.borrow_mut().push(self.json_record(row));
+            return Ok(());
+        }
 
         let mut buf = String::with_capacity(64);
         write!(buf, "{:<8}", row.user).unwrap();
@@ -439,7 +459,7 @@ impl Who {
             buf.push(row.write_state);
         }
         write!(buf, " {:<12}", row.line).unwrap();
-        write!(buf, " {:<TIME_WIDTH$}", row.time).unwrap();
+        write!(buf, " {:<time_width$}", row.time).unwrap();
 
         if !self.layout.terse {
             if self.layout.idle {
@@ -468,5 +488,33 @@ impl Who {
             exit: &translate!("who-heading-exit"),
         })?;
         Ok(())
+    }
+
+    /// The columns the text line would show, as a JSON record.
+    #[cfg(feature = "json")]
+    fn json_record(&self, row: &Row) -> uucore::json::Value {
+        let layout = &self.layout;
+        let write_state = row.write_state.to_string();
+        let comment = format!("{} {}", row.note, row.exit);
+        let columns = [
+            ("user", row.user),
+            (
+                "writeable_tty",
+                if layout.write_state { &write_state } else { "" },
+            ),
+            ("tty", row.line),
+            ("time", row.time),
+            (
+                "idle",
+                if layout.terse || !layout.idle {
+                    ""
+                } else {
+                    row.idle
+                },
+            ),
+            ("pid", if layout.terse { "" } else { row.pid }),
+            ("comment", &comment),
+        ];
+        crate::json::record(&columns)
     }
 }

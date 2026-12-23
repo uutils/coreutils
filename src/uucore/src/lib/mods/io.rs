@@ -3,6 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore espidf
+
 //! Encapsulates differences between OSs regarding the access to
 //! file handles / descriptors.
 //! This is useful when dealing with lower level stdin/stdout access.

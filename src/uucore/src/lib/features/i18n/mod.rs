@@ -36,11 +36,19 @@ const DEFAULT_LOCALE: Locale = locale!("und");
 ///
 /// Or fallback on Posix locale, with ASCII encoding.
 pub fn get_locale_from_env(locale_name: &str) -> (Locale, UEncoding) {
-    let locale_var = ["LC_ALL", locale_name, "LANG"]
-        .iter()
-        .find_map(|&key| std::env::var(key).ok().filter(|l| !l.is_empty()));
+    let locale_var = ["LC_ALL", locale_name, "LANG"].iter().find_map(|&key| {
+        std::env::var(key)
+            .ok()
+            .filter(|l| !l.is_empty())
+            .map(|val| (key, val))
+    });
 
-    if let Some(locale_var_str) = locale_var {
+    if let Some((key, locale_var_str)) = locale_var {
+        // macOS has a UTF-8 LC_CTYPE locale (/usr/share/locale/UTF-8).
+        if cfg!(target_os = "macos") && key == "LC_CTYPE" && locale_var_str == "UTF-8" {
+            return (DEFAULT_LOCALE, UEncoding::Utf8);
+        }
+
         let mut split = locale_var_str.split(&['.', '@']);
 
         if let Some(simple) = split.next() {
@@ -201,6 +209,51 @@ mod tests {
             let mut num = 0;
             SetThreadPreferredUILanguages(MUI_LANGUAGE_NAME, null(), &raw mut num);
             assert_eq!(num, 0);
+        }
+    }
+
+    #[test]
+    fn test_bare_utf8_locale() {
+        let expected = if cfg!(target_os = "macos") {
+            super::UEncoding::Utf8
+        } else {
+            super::UEncoding::Ascii
+        };
+        temp_env::with_vars(
+            [
+                ("LC_ALL", None),
+                ("LC_CTYPE", Some("UTF-8")),
+                ("LANG", None),
+            ],
+            || {
+                let (locale, encoding) = super::get_locale_from_env("LC_CTYPE");
+                assert_eq!(locale, super::DEFAULT_LOCALE);
+                assert_eq!(encoding, expected);
+            },
+        );
+
+        for vars in [
+            [
+                ("LC_ALL", None),
+                ("LC_CTYPE", None),
+                ("LANG", Some("UTF-8")),
+            ],
+            [
+                ("LC_ALL", Some("UTF-8")),
+                ("LC_CTYPE", Some("UTF-8")),
+                ("LANG", None),
+            ],
+            [
+                ("LC_ALL", None),
+                ("LC_CTYPE", Some("UTF-8@euro")),
+                ("LANG", None),
+            ],
+        ] {
+            temp_env::with_vars(vars, || {
+                let (locale, encoding) = super::get_locale_from_env("LC_CTYPE");
+                assert_eq!(locale, super::DEFAULT_LOCALE);
+                assert_eq!(encoding, super::UEncoding::Ascii);
+            });
         }
     }
 }

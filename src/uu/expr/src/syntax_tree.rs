@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) ints paren prec multibytes aaaabc metacharacter
+// spell-checker:ignore (ToDO) ints paren prec multibytes aaaabc metacharacter zabc
 
 use std::{cell::Cell, collections::BTreeMap};
 
@@ -526,6 +526,7 @@ const PRECEDENCE: &[&[(&MaybeNonUtf8Str, BinOp)]] = &[
         (b"<", BinOp::Relation(RelationOp::Lt)),
         (b"<=", BinOp::Relation(RelationOp::Leq)),
         (b"=", BinOp::Relation(RelationOp::Eq)),
+        (b"==", BinOp::Relation(RelationOp::Eq)),
         (b"!=", BinOp::Relation(RelationOp::Neq)),
         (b">=", BinOp::Relation(RelationOp::Geq)),
         (b">", BinOp::Relation(RelationOp::Gt)),

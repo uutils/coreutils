@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore fname, tname, fpath, specfile, testfile, unspec, ifile, ofile, outfile, fullblock, urand, fileio, atoe, atoibm, availible, behaviour, bmax, bremain, btotal, cflags, creat, ctable, ctty, datastructures, doesnt, etoa, fileout, fname, gnudd, iconvflags, iseek, nocache, noctty, noerror, nofollow, nolinks, nonblock, oconvflags, oseek, outfile, parseargs, rlen, rmax, rposition, rremain, rsofar, rstat, sigusr, sigval, wlen, wstat abcdefghijklm abcdefghi nabcde nabcdefg abcdefg fifoname FADV DONTNEED FSIZE SIGXFSZ rusage maxrss cdefg ncdefg cdefh
+// spell-checker:ignore fname, tname, fpath, specfile, testfile, unspec, ifile, ofile, outfile, fullblock, urand, fileio, atoe, atoibm, availible, behaviour, bmax, bremain, btotal, cflags, creat, ctable, ctty, datastructures, doesnt, etoa, fileout, fname, gnudd, iconvflags, iseek, nocache, noctty, noerror, nofollow, nolinks, nonblock, oconvflags, oseek, outfile, parseargs, rlen, rmax, rposition, rremain, rsofar, rstat, sigusr, sigval, wlen, wstat abcdefghijklm abcdefghi nabcde nabcdefg abcdefg fifoname FADV DONTNEED FSIZE SIGXFSZ rusage maxrss cdefg ncdefg cdefh lseek ESPIPE
 
 use rstest::rstest;
 use uutests::at_and_ucmd;
@@ -866,6 +866,76 @@ fn test_skip_beyond_file_seekable_stdin() {
                 "'standard input': cannot skip to specified offset\n0+0 records in\n0+0 records out\n",
             );
     }
+}
+
+#[cfg(target_os = "linux")]
+fn dd_with_seek_error(scene: &TestScenario, error: &str) -> Option<UCommand> {
+    let injection = format!("inject=lseek:error={error}");
+    if !Command::new("strace")
+        .args(["-o", "/dev/null", "-e", &injection, "true"])
+        .output()
+        .is_ok_and(|output| output.status.success())
+    {
+        eprintln!("Skipping: strace fault injection is unavailable");
+        return None;
+    }
+
+    let input_path = scene.fixtures.plus_as_string("in");
+    let mut cmd = scene.cmd("strace");
+    cmd.args(&["-o", "/dev/null", "-e", &injection])
+        // Limit injected errors to the input, leaving coverage profile seeks intact.
+        .args(&["-P", &input_path])
+        .arg(&scene.bin_path)
+        .arg(util_name!())
+        .arg("if=in");
+    Some(cmd)
+}
+
+#[rstest]
+#[case("ESPIPE", None)]
+#[case("EIO", Some("Input/output error"))]
+#[case("EINVAL", Some("Invalid input"))]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+fn test_skip_file_seek_error(
+    #[case] error: &str,
+    #[case] expected_error: Option<&str>,
+    #[values(&["bs=1", "skip=4"], &["bs=2", "skip=2"], &["bs=3", "skip=4", "iflag=skip_bytes"])]
+    args: &[&str],
+) {
+    // EFI variable files are readable but reject lseek with ESPIPE.
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("in", "1234payload");
+    let Some(mut cmd) = dd_with_seek_error(&scene, error) else {
+        return;
+    };
+    let result = cmd.arg("status=none").args(args).run();
+    if let Some(message) = expected_error {
+        result.failure().no_stdout().stderr_contains(message);
+    } else {
+        result.success().stdout_only("payload");
+    }
+}
+
+#[rstest]
+#[case::short(
+    "123",
+    "status=noxfer",
+    "dd: 'in': cannot skip to specified offset\n0+0 records in\n0+0 records out\n"
+)]
+#[case::exact("1234", "status=noxfer", "0+0 records in\n0+0 records out\n")]
+#[case::quiet("123", "status=none", "")]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+fn test_skip_file_eof(#[case] input: &str, #[case] status: &str, #[case] stderr: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("in", input);
+    let Some(mut cmd) = dd_with_seek_error(&scene, "ESPIPE") else {
+        return;
+    };
+    cmd.args(&["bs=2", "skip=2", status])
+        .succeeds()
+        .stderr_only(stderr);
 }
 
 #[test]

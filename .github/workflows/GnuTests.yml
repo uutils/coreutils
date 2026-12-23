@@ -1,6 +1,6 @@
 name: GnuTests
 
-# spell-checker:ignore (abbrev/names) CodeCov gnulib GnuTests
+# spell-checker:ignore (abbrev/names) CodeCov gnulib GnuTests localedef
 # spell-checker:ignore (jargon) submodules devel
 # spell-checker:ignore (libs/utils) chksum gperf lcov libexpect limactl pyinotify shopt valgrind libattr libcap taiki-e zstd cpio
 # spell-checker:ignore (options) Ccodegen Coverflow Cpanic Zpanic

@@ -1,4 +1,4 @@
-# spell-checker:ignore datetime tzdb zoneinfo ohos OHOS tzdata
+# spell-checker:ignore datetime zoneinfo tzdata
 
 [package]
 name = "uu_date"
@@ -65,6 +65,7 @@ tempfile = { workspace = true }
 uucore = { workspace = true, features = ["benchmark"] }
 
 [features]
+json = ["uucore/json"]
 default = ["i18n-datetime"]
 i18n-datetime = [
   "uucore/i18n-datetime",
