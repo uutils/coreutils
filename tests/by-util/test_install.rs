@@ -3545,3 +3545,41 @@ fn test_install_strip_program_sees_caller_umask() {
         "strip program saw umask {reported}"
     );
 }
+
+// Like GNU, name the destination and the reason it cannot be created.
+#[rstest]
+#[case::missing_parent(
+    "missing/x",
+    "cannot create regular file 'missing/x': No such file or directory"
+)]
+#[case::parent_is_file("file/x", "cannot stat 'file/x': Not a directory")]
+#[case::parent_is_dangling_link(
+    "dangling/x",
+    "cannot create regular file 'dangling/x': No such file or directory"
+)]
+fn test_install_destination_cannot_be_created(#[case] dest: &str, #[case] message: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("src");
+    at.touch("file");
+    at.symlink_file("nowhere", "dangling");
+    ucmd.args(&["src", dest])
+        .fails_with_code(1)
+        .stderr_only(format!("install: {message}\n"));
+}
+
+#[test]
+fn test_install_destination_in_read_only_dir() {
+    if geteuid().is_root() {
+        println!("test skipped: root can write to any directory");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("src");
+    at.mkdir("ro");
+    at.set_mode("ro", 0o555);
+    ucmd.args(&["src", "ro/x"])
+        .fails_with_code(1)
+        .stderr_only("install: cannot create regular file 'ro/x': Permission denied\n");
+    at.set_mode("ro", 0o755);
+    assert!(!at.file_exists("ro/x"));
+}
