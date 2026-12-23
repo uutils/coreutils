@@ -752,56 +752,77 @@ fn remove_dir_recursive(
         }
 
         // Recursive case: this is a directory.
+        // Collect entries before unlinking so concurrent removals do not shift
+        // directory iteration cookies (e.g. WASI preview 1 fd_readdir). Under
+        // non-interactive `--force`, re-scan if `remove_dir` still sees entries
+        // left behind by a partial listing during a concurrent deletion race.
+        let can_retry_non_empty = options.force && options.interactive == InteractiveMode::Never;
         let mut error = false;
-        match fs::read_dir(path) {
-            Err(e) if is_ignored_missing(&e, options) => return false,
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                // This is not considered an error.
-            }
-            Err(_) => error = true,
-            Ok(iter) => {
-                for entry in iter {
-                    match entry {
-                        Err(_) => error = true,
-                        Ok(entry) => {
-                            let child_error =
-                                remove_dir_recursive(&entry.path(), options, progress_bar);
-                            error = error || child_error;
+        loop {
+            let mut saw_entries = false;
+            match fs::read_dir(path) {
+                Err(e) if is_ignored_missing(&e, options) => return false,
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    // This is not considered an error.
+                }
+                Err(_) => error = true,
+                Ok(iter) => {
+                    let mut entries = Vec::new();
+                    for entry in iter {
+                        match entry {
+                            Err(e) if is_ignored_missing(&e, options) => {}
+                            Err(_) => error = true,
+                            Ok(entry) => entries.push(entry.path()),
                         }
+                    }
+                    saw_entries = !entries.is_empty();
+                    for entry_path in entries {
+                        let child_error = remove_dir_recursive(&entry_path, options, progress_bar);
+                        error = error || child_error;
                     }
                 }
             }
-        }
 
-        // Ask the user whether to remove the current directory.
-        if options.interactive == InteractiveMode::Always && !prompt_dir(path, options) {
-            return false;
-        }
+            // Ask the user whether to remove the current directory.
+            if options.interactive == InteractiveMode::Always && !prompt_dir(path, options) {
+                return false;
+            }
 
-        // Try removing the directory itself.
-        match remove_dir_path(path) {
-            Err(e) if is_ignored_missing(&e, options) => {}
-            Err(_) if !error && !is_readable(path) => {
-                // For compatibility with GNU test case
-                // `tests/rm/unread2.sh`, show "Permission denied" in this
-                // case instead of "Directory not empty".
-                show_permission_denied_error(path);
-                error = true;
+            // Try removing the directory itself.
+            match remove_dir_path(path) {
+                Err(e) if is_ignored_missing(&e, options) => {}
+                Err(e)
+                    if !error
+                        && can_retry_non_empty
+                        && saw_entries
+                        && e.kind() == io::ErrorKind::DirectoryNotEmpty =>
+                {
+                    continue;
+                }
+                Err(_) if !error && !is_readable(path) => {
+                    // For compatibility with GNU test case
+                    // `tests/rm/unread2.sh`, show "Permission denied" in this
+                    // case instead of "Directory not empty".
+                    show_permission_denied_error(path);
+                    error = true;
+                }
+                Err(e) if !error => {
+                    let e = e.map_err_context(
+                        || translate!("rm-error-cannot-remove", "file" => path.quote()),
+                    );
+                    show_error!("{e}");
+                    error = true;
+                }
+                Err(_) => {
+                    // If there has already been at least one error when
+                    // trying to remove the children, then there is no need to
+                    // show another error message as we return from each level
+                    // of the recursion.
+                }
+                Ok(_) => report_verbose_write_error(verbose_removed_directory(path, options)),
             }
-            Err(e) if !error => {
-                let e = e.map_err_context(
-                    || translate!("rm-error-cannot-remove", "file" => path.quote()),
-                );
-                show_error!("{e}");
-                error = true;
-            }
-            Err(_) => {
-                // If there has already been at least one error when
-                // trying to remove the children, then there is no need to
-                // show another error message as we return from each level
-                // of the recursion.
-            }
-            Ok(_) => report_verbose_write_error(verbose_removed_directory(path, options)),
+
+            break;
         }
 
         error
