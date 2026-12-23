@@ -680,7 +680,7 @@ fn to_error(text: &NativeIntStr, e: &EnvError) -> Box<dyn UError> {
         let rest = from_native_int_representation(Cow::Borrowed(&text[dollar_pos..]));
         USimpleError::new(
             125,
-            translate!("env-error-only-braced-variable-at", "rest" => rest.to_string_lossy()),
+            translate!("env-error-only-braced-variable-at", "rest" => rest.quote()),
         )
     };
     match e {
@@ -1709,7 +1709,7 @@ mod tests {
             result
                 .unwrap_err()
                 .to_string()
-                .contains("only ${VARNAME} expansion is supported, error at: ${FOO")
+                .contains("only ${VARNAME} expansion is supported, error at: '${FOO")
         );
 
         let result = parse_args_from_str(&NCvt::convert(r"echo ${FOO:-value}"));
@@ -1735,7 +1735,7 @@ mod tests {
             result
                 .unwrap_err()
                 .to_string()
-                .contains("only ${VARNAME} expansion is supported, error at: ${1FOO}")
+                .contains("only ${VARNAME} expansion is supported, error at: '${1FOO}'")
         );
 
         let result = parse_args_from_str(&NCvt::convert(r"echo ${FOO?}"));
