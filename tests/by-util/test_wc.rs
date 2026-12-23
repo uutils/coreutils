@@ -843,11 +843,46 @@ fn test_word_joiner_separator() {
         .pipe_in(input)
         .succeeds()
         .stdout_is("1\n");
+}
 
+// As GNU 9.7 and later: in the C and POSIX locales every byte is a character,
+// and 0xA0 is a no-break space, which separates words unless POSIXLY_CORRECT
+// is set. Other bytes above 0x7F are word characters of width 0.
+#[cfg(all(unix, not(target_os = "android"), not(wasi_runner)))]
+#[rstest]
+#[case::nbsp(b"=\xA0=", "-w", "2\n")]
+#[case::nbsp_run(b"a\xA0\xA0b", "-w", "2\n")]
+#[case::nbsp_only(b"\xA0", "-w", "0\n")]
+#[case::nbsp_width(b"=\xA0=", "-L", "2\n")]
+#[case::other_high_bytes(b"\x80 \xA1 \xFF", "-w", "3\n")]
+// U+2060 and U+00E0 end in the byte 0xA0.
+#[case::word_joiner_bytes("a\u{2060}b".as_bytes(), "-w", "2\n")]
+#[case::utf8_a_grave("x\u{e0}y".as_bytes(), "-w", "2\n")]
+// U+2003 is a space in UTF-8, but its bytes are not.
+#[case::utf8_em_space("a\u{2003}b".as_bytes(), "-w", "1\n")]
+#[case::utf8_chars_are_bytes("h\u{e9}llo".as_bytes(), "-m", "6\n")]
+fn test_c_locale_bytes(
+    #[case] input: &[u8],
+    #[case] arg: &str,
+    #[case] expected: &str,
+    #[values("C", "POSIX")] locale: &str,
+) {
+    new_ucmd!()
+        .arg(arg)
+        .env("LC_ALL", locale)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[cfg(all(unix, not(target_os = "android"), not(wasi_runner)))]
+#[test]
+fn test_c_locale_nbsp_posixly_correct() {
     new_ucmd!()
         .arg("-w")
         .env("LC_ALL", "C")
-        .pipe_in(input)
+        .env("POSIXLY_CORRECT", "1")
+        .pipe_in(*b"=\xA0=")
         .succeeds()
         .stdout_is("1\n");
 }
