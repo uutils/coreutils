@@ -1473,10 +1473,9 @@ fn show_error_if_needed(error: &CpError) {
         CpError::Skipped => {
             // Not an error, even when the user declined the prompt
         }
-        // Format IoErrContext using strip_errno to remove "(os error N)" suffix
-        // for GNU-compatible output
-        CpError::IoErrContext(io_err, context)
-        | CpError::SourceOpenError(io_err, context)
+        // Format these using strip_errno to remove "(os error N)" suffix
+        // for GNU-compatible output. IoErrContext already does so itself.
+        CpError::SourceOpenError(io_err, context)
         | CpError::SelinuxContextIoErr(io_err, context) => {
             show_error!("{context}: {}", strip_errno(io_err));
         }
