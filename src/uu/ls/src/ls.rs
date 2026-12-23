@@ -19,7 +19,7 @@ use std::cell::RefCell;
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     ffi::{OsStr, OsString},
     fs::{self, DirEntry, FileType, Metadata, ReadDir},
     io::{BufWriter, ErrorKind, Stdout, Write, stdout},
@@ -802,6 +802,9 @@ pub struct PathData<'a> {
     // can be used to avoid reading the filetype. Can be also called d_type:
     // https://www.gnu.org/software/libc/manual/html_node/Directory-Entries.html
     de: RefCell<Option<DirEntry>>,
+    // `md` is `None` for every failed stat, so needs to be noted when
+    // entry itself vanished: only those are hidden from the listing.
+    vanished: Cell<bool>,
     security_context: OnceCell<Box<str>>,
     // Name of the file - will be empty for . or ..
     display_name: PathDataDisplayName<'a>,
@@ -902,6 +905,7 @@ impl<'a> PathData<'a> {
             must_dereference,
             command_line,
             is_dot_dir,
+            vanished: Cell::new(false),
         }
     }
 
@@ -934,6 +938,19 @@ impl<'a> PathData<'a> {
                             && let Ok(file) = self.path().read_link()
                         {
                             return file.symlink_metadata().ok();
+                        }
+                        // With -L a dangling symlink also gives NotFound, so
+                        // recheck the entry itself without following the link.
+                        if err.kind() == ErrorKind::NotFound
+                            && !self.command_line
+                            && (!self.must_dereference
+                                || matches!(
+                                    fs::symlink_metadata(self.path()),
+                                    Err(e) if e.kind() == ErrorKind::NotFound
+                                ))
+                        {
+                            self.vanished.set(true);
+                            return None;
                         }
                         show!(LsError::IOErrorContext(
                             self.path().to_path_buf(),
@@ -1361,6 +1378,19 @@ fn collect_directory_entries<O: LsOutput>(
     }
 
     sort_entries(entries, config);
+    // drop the entries which got vanished after being listed
+    // before column widths and rows are designed for this list
+    let needs_metadata = config.format == Format::Long || config.alloc_size;
+    #[cfg(unix)]
+    let needs_metadata = needs_metadata || config.inode;
+    #[cfg(feature = "json")]
+    let needs_metadata = needs_metadata || config.json_long;
+    entries.retain(|entry| {
+        if needs_metadata {
+            entry.metadata();
+        }
+        !entry.vanished.get()
+    });
     // Shrinking an empty listing would free the buffer the next directory then regrows.
     if !entries.is_empty() {
         entries.shrink_to_fit();
