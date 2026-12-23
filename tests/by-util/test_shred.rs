@@ -869,3 +869,19 @@ fn test_remove_reports_truncate_failure() {
     );
     assert!(at.file_exists("notes.txt"));
 }
+
+#[test]
+#[cfg(unix)]
+fn test_shred_verbose_quotes_new_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("a b");
+    at.touch("a b/cd");
+    ucmd.args(&["-u", "-v", "-n0", "a b/cd"])
+        .succeeds()
+        .stderr_only(
+            "shred: 'a b/cd': removing\n\
+             shred: 'a b/cd': renamed to 'a b/00'\n\
+             shred: 'a b/00': renamed to 'a b/0'\n\
+             shred: 'a b/cd': removed\n",
+        );
+}
