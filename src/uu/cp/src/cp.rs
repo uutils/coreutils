@@ -2577,11 +2577,11 @@ fn print_paths(parents: bool, source: &Path, dest: &Path, backup: Option<&Path>)
         // For example, if copying file `a/b/c` and its parents
         // to directory `d/`, then print
         //
-        //     a -> d/a
-        //     a/b -> d/a/b
+        //     'a' -> 'd/a'
+        //     'a/b' -> 'd/a/b'
         //
         for (x, y) in aligned_ancestors(source, dest) {
-            writeln!(out, "{} -> {}", x.display(), y.display()).map_err(write_err)?;
+            writeln!(out, "{}", context_for(x, y)).map_err(write_err)?;
         }
     }
 

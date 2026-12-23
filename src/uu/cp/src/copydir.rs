@@ -31,8 +31,9 @@ use walkdir::{DirEntry, WalkDir};
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 use crate::set_selinux_context;
 use crate::{
-    CopyMode, CopyResult, CpError, Options, aligned_ancestors, copy_attributes, copy_file,
-    create_parent_dirs, parents_destination, print_verbose_output, set_parent_dirs_attributes,
+    CopyMode, CopyResult, CpError, Options, aligned_ancestors, context_for, copy_attributes,
+    copy_file, create_parent_dirs, parents_destination, print_verbose_output,
+    set_parent_dirs_attributes,
 };
 
 /// Represents a directory that needs permission fixup after copying its contents.
@@ -417,11 +418,11 @@ pub(crate) fn copy_directory(
                     // For example, if copying file `a/b/c` and its parents
                     // to directory `d/`, then print
                     //
-                    //     a -> d/a
-                    //     a/b -> d/a/b
+                    //     'a' -> 'd/a'
+                    //     'a/b' -> 'd/a/b'
                     //
                     for (x, y) in aligned_ancestors(root, parents_dest) {
-                        println!("{} -> {}", x.display(), y.display());
+                        println!("{}", context_for(x, y));
                     }
                 }
                 if ends_with_dot_component(root) {
