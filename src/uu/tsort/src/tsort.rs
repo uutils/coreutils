@@ -168,7 +168,7 @@ fn process_input<R: BufRead>(reader: R, graph: &mut Graph) -> Result<(), Error> 
         if e.kind() == io::ErrorKind::IsADirectory {
             return Err(ReadError::IsDir(graph.name()).into());
         }
-        return Err(ReadError::Io(e).into());
+        return Err(ReadError::Io(graph.name(), e).into());
     }
 
     if pending.is_some() {
