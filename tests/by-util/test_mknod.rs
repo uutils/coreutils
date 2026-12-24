@@ -29,6 +29,18 @@ fn test_mknod_overflow_major_minor() {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_mknod_dev_overflow_32bit() {
+    let ts = TestScenario::new(util_name!());
+    ts.ucmd()
+        .args(&["node", "b", "4104", "0"])
+        .fails()
+        .no_stdout()
+        .stderr_contains("Invalid argument");
+    assert!(ts.fixtures.plus("node").symlink_metadata().is_err());
+}
+
+#[test]
 fn test_mknod_invalid_arg() {
     new_ucmd!()
         .arg("--foo")
