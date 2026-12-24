@@ -302,3 +302,20 @@ fn test_json_named_variables() {
         ])
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_write_error_exit_code() {
+    for args in [&["KEY"][..], &["-0", "KEY"], &[]] {
+        let dev_full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        new_ucmd!()
+            .env("KEY", "VALUE")
+            .args(args)
+            .set_stdout(dev_full)
+            .fails_with_code(2)
+            .stderr_is("printenv: write error: No space left on device\n");
+    }
+}
