@@ -10,14 +10,13 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write, stdin, stdout};
 use std::path::Path;
-use uucore::display::{OsWrite, Quotable};
+use uucore::display::OsWrite;
 use uucore::error::{UResult, USimpleError, strip_errno};
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 
+use uucore::io::DEFAULT_BUF_SIZE;
 use uucore::{format_usage, show};
-
-// Fixed to 8 KiB (equivalent to `std::sys::io::DEFAULT_BUF_SIZE` on most targets)
-const DEFAULT_BUF_SIZE: usize = 8 * 1024;
 
 fn bsd_sum(mut reader: impl Read) -> std::io::Result<(usize, u16)> {
     let mut buf = [0; DEFAULT_BUF_SIZE];
@@ -82,7 +81,7 @@ fn open(name: &OsString) -> UResult<Reader> {
                 if path.is_dir() {
                     return Err(USimpleError::new(
                         1,
-                        translate!("sum-error-is-directory", "name" => name.maybe_quote()),
+                        translate!("sum-error-is-directory", "name" => locale_aware_shell_escape(name)),
                     ));
                 }
             }
@@ -90,18 +89,21 @@ fn open(name: &OsString) -> UResult<Reader> {
                 if err.kind() == ErrorKind::NotFound {
                     return Err(USimpleError::new(
                         1,
-                        translate!("sum-error-no-such-file-or-directory", "name" => name.maybe_quote()),
+                        translate!("sum-error-no-such-file-or-directory", "name" => locale_aware_shell_escape(name)),
                     ));
                 } else if path.to_string_lossy().ends_with(['/', '\\']) {
                     return Err(USimpleError::new(
                         1,
-                        translate!("sum-error-not-a-directory", "name" => name.maybe_quote()),
+                        translate!("sum-error-not-a-directory", "name" => locale_aware_shell_escape(name)),
                     ));
                 }
             }
         }
         let f = File::open(path).map_err(|e| {
-            USimpleError::new(1, format!("{}: {}", name.maybe_quote(), strip_errno(&e)))
+            USimpleError::new(
+                1,
+                format!("{}: {}", locale_aware_shell_escape(name), strip_errno(&e)),
+            )
         })?;
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
         let _ = rustix::fs::fadvise(&f, 0, None, rustix::fs::Advice::Sequential);
@@ -119,14 +121,16 @@ mod options {
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
-    let files: Vec<OsString> = match matches.get_many::<OsString>(options::FILE) {
-        Some(v) => v.cloned().collect(),
-        None => vec![OsString::from("-")],
-    };
+    // print names whenever a FILE operand is given, even "-".
+    let file_operands = matches.get_many::<OsString>(options::FILE);
+    let print_names = file_operands.is_some();
+    let files = file_operands.map_or_else(
+        || vec![OsString::from("-")],
+        |v| v.cloned().collect::<Vec<_>>(),
+    );
 
     let sysv = matches.get_flag(options::SYSTEM_V_COMPATIBLE);
 
-    let print_names = files.len() > 1 || files[0] != "-";
     let width = if sysv { 1 } else { 5 };
 
     for file in &files {

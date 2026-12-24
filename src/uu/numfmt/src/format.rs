@@ -10,7 +10,7 @@ use std::io::Write as _;
 
 use uucore::display::Quotable;
 use uucore::i18n::decimal::{locale_decimal_separator, locale_grouping_separator};
-use uucore::{show, translate};
+use uucore::{show, translate, translate_text};
 
 use crate::errors::NumfmtError;
 use crate::numeric::ParsedNumber;
@@ -142,12 +142,30 @@ fn valid_prefix_len(s: &str, unit: Unit, unit_separator: &str) -> usize {
     }
 }
 
+/// Whether `c` separates fields: the blanks of `iswblank`, plus the newline
+/// that a `-z` record may hold. A carriage return, vertical tab, form feed or
+/// no-break space is not one and stays part of the field.
+#[inline]
+pub fn is_blank(c: char) -> bool {
+    if c.is_ascii() {
+        return matches!(c, ' ' | '\t' | '\n');
+    }
+    matches!(
+        c,
+        '\u{1680}'
+            | '\u{2000}'..='\u{2006}'
+            | '\u{2008}'..='\u{200a}'
+            | '\u{205f}'
+            | '\u{3000}'
+    )
+}
+
 /// Byte range of the part of a refused `input` a caret should point at: what
 /// follows the number that could be read, or the whole of it when there is
 /// none. Surrounding whitespace, reproduced rather than converted, is left out.
 pub fn invalid_span(input: &str, options: &NumfmtOptions) -> std::ops::Range<usize> {
-    let start = input.len() - input.trim_start().len();
-    let mut end = input.trim_end().len();
+    let start = input.len() - input.trim_start_matches(is_blank).len();
+    let mut end = input.trim_end_matches(is_blank).len();
 
     // Whitespace only: there is no number to point past, and the two offsets
     // above have crossed — `start` is the whole length, `end` is zero.
@@ -175,7 +193,7 @@ pub fn invalid_span(input: &str, options: &NumfmtOptions) -> std::ops::Range<usi
 /// about what may follow one is only given where there is one. A lone sign or
 /// decimal separator is the leading part of a number, but not yet a number.
 pub fn holds_number(input: &str) -> bool {
-    find_numeric_beginning(input.trim_start()).is_some_and(|number| {
+    find_numeric_beginning(input.trim_start_matches(is_blank)).is_some_and(|number| {
         number
             .replace(locale_decimal_separator(), ".")
             .parse::<f64>()
@@ -208,7 +226,7 @@ fn detailed_error_message(s: &str, unit: Unit, unit_separator: &str) -> Option<S
                 Some(translate!("numfmt-error-invalid-suffix", "input" => s.quote()))
             }
             Some(v) if RawSuffix::try_from(&v).is_ok() => Some(
-                translate!("numfmt-error-rejecting-suffix", "number" => valid_part, "suffix" => s[valid_part.len()..]),
+                translate_text!("numfmt-error-rejecting-suffix", "number" => valid_part, "suffix" => s[valid_part.len()..]),
             ),
 
             _ => Some(translate!("numfmt-error-invalid-suffix", "input" => s.quote())),
@@ -216,7 +234,7 @@ fn detailed_error_message(s: &str, unit: Unit, unit_separator: &str) -> Option<S
     }
 
     if valid_part != s {
-        let trailing = s[valid_part.len()..].trim_start();
+        let trailing = s[valid_part.len()..].trim_start_matches(is_blank);
         return Some(
             translate!("numfmt-error-invalid-specific-suffix", "input" => s.quote(), "suffix" => trailing.quote()),
         );
@@ -264,7 +282,7 @@ fn parse_suffix(
     unit_separator: &str,
     explicit_unit_separator: bool,
 ) -> Result<(ParsedNumber, Option<Suffix>)> {
-    let trimmed = s.trim_end();
+    let trimmed = s.trim_end_matches(is_blank);
     if trimmed.is_empty() {
         return Err(translate!("numfmt-error-invalid-number-empty"));
     }
@@ -301,7 +319,7 @@ fn parse_suffix(
                 return Err(translate!("numfmt-error-invalid-suffix", "input" => s.quote()));
             }
         } else {
-            let number_trimmed = number_part.trim_end();
+            let number_trimmed = number_part.trim_end_matches(is_blank);
             let whitespace = number_part.len() - number_trimmed.len();
             if whitespace > 1 {
                 return Err(translate!("numfmt-error-invalid-suffix", "input" => s.quote()));
@@ -332,10 +350,13 @@ fn apply_grouping_in_place(buf: &mut String, sep: &str, dec_sep: &str) {
 }
 
 fn split_next_field(s: &str) -> (&str, &str, &str) {
-    let prefix_len = s.find(|c: char| !c.is_whitespace()).unwrap_or(s.len());
-    let field_end = s[prefix_len..]
-        .find(char::is_whitespace)
-        .map_or(s.len(), |i| prefix_len + i);
+    let mut chars = s.char_indices();
+    let prefix_len = chars
+        .find(|&(_, c)| !is_blank(c))
+        .map_or(s.len(), |(i, _)| i);
+    let field_end = chars
+        .find(|&(_, c)| is_blank(c))
+        .map_or(s.len(), |(i, _)| i);
     (&s[..prefix_len], &s[prefix_len..field_end], &s[field_end..])
 }
 
@@ -345,7 +366,7 @@ fn split_next_field(s: &str) -> (&str, &str, &str) {
 fn split_mergeable_suffix<'a>(s: &'a str, options: &NumfmtOptions) -> Option<(&'a str, &'a str)> {
     if !options.explicit_unit_separator
         || options.unit_separator.is_empty()
-        || !options.unit_separator.chars().all(char::is_whitespace)
+        || !options.unit_separator.chars().all(is_blank)
     {
         return None;
     }
@@ -430,21 +451,27 @@ fn parse_implicit_precision(s: &str) -> usize {
     }
 }
 
-fn remove_suffix(i: f64, s: Option<Suffix>, u: Unit) -> Result<f64> {
+/// Scale `i` by its suffix `s`. `input` is the text `i` was read from, which an
+/// error message echoes as given rather than the parsed and scaled value.
+fn remove_suffix(i: f64, s: Option<Suffix>, u: Unit, input: &str) -> Result<f64> {
     let Some((raw_suffix, with_i)) = s else {
         return Ok(i);
     };
     let idx = raw_suffix.index() + 1;
+    // The suffix letter and its optional 'i' are ASCII, so this splits on a
+    // character boundary.
+    let input = input.trim_end();
+    let (number, suffix) = input.split_at(input.len() - 1 - usize::from(with_i));
     match (with_i, u) {
         (false, Unit::Auto | Unit::Si) => Ok(i * si_bases_f64()[idx]),
         (false, Unit::Iec(false)) | (true, Unit::Auto | Unit::Iec(true)) => {
             Ok(i * iec_bases_f64()[idx])
         }
         (false, Unit::Iec(true)) => Err(
-            translate!("numfmt-error-missing-i-suffix", "number" => i, "suffix" => format!("{raw_suffix:?}")),
+            translate_text!("numfmt-error-missing-i-suffix", "number" => number, "suffix" => suffix),
         ),
         (_, Unit::None) => Err(
-            translate!("numfmt-error-rejecting-suffix", "number" => i, "suffix" => format!("{raw_suffix:?}{}", if with_i { "i" } else { "" })),
+            translate_text!("numfmt-error-rejecting-suffix", "number" => number, "suffix" => suffix),
         ),
         _ => Err(translate!("numfmt-error-suffix-unsupported-for-unit")),
     }
@@ -483,7 +510,7 @@ fn transform_from(
 
     let i = i.to_f64() * (opts.from_unit as f64);
 
-    remove_suffix(i, suffix, opts.from).map(|n| {
+    remove_suffix(i, suffix, opts.from, s).map(|n| {
         let n = if opts.from == Unit::None || had_no_suffix {
             if n == -0.0 { 0.0 } else { n }
         } else if n < 0.0 {
@@ -984,7 +1011,7 @@ pub fn write_formatted_with_delimiter<W: std::io::Write + ?Sized>(
             let formatted = std::str::from_utf8(field)
                 .map_err(|_| translate!("numfmt-error-invalid-number", "input" => escape_line(field).quote()))
                 .and_then(|field_str| {
-                    format_string(field_str.trim_start(), options, None, scratch)
+                    format_string(field_str.trim_start_matches(is_blank), options, None, scratch)
                 });
             match formatted {
                 Ok(()) => writer.write_all(scratch.buf.as_bytes())?,
@@ -1264,20 +1291,20 @@ mod tests {
     fn test_remove_suffix_q_r() {
         use crate::units::Unit;
 
-        let result = remove_suffix(1.0, Some((RawSuffix::Q, false)), Unit::Si);
+        let result = remove_suffix(1.0, Some((RawSuffix::Q, false)), Unit::Si, "1Q");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), 1e30);
 
-        let result = remove_suffix(1.0, Some((RawSuffix::R, false)), Unit::Si);
+        let result = remove_suffix(1.0, Some((RawSuffix::R, false)), Unit::Si, "1R");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), 1e27);
 
         let iec = iec_bases_f64();
-        let result = remove_suffix(1.0, Some((RawSuffix::Q, true)), Unit::Iec(true));
+        let result = remove_suffix(1.0, Some((RawSuffix::Q, true)), Unit::Iec(true), "1Qi");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), iec[10]);
 
-        let result = remove_suffix(1.0, Some((RawSuffix::R, true)), Unit::Iec(true));
+        let result = remove_suffix(1.0, Some((RawSuffix::R, true)), Unit::Iec(true), "1Ri");
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), iec[9]);
     }

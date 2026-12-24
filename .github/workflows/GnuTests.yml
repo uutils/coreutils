@@ -1,6 +1,6 @@
 name: GnuTests
 
-# spell-checker:ignore (abbrev/names) CodeCov gnulib GnuTests
+# spell-checker:ignore (abbrev/names) CodeCov gnulib GnuTests localedef
 # spell-checker:ignore (jargon) submodules devel
 # spell-checker:ignore (libs/utils) chksum gperf lcov libexpect limactl pyinotify shopt valgrind libattr libcap taiki-e zstd cpio
 # spell-checker:ignore (options) Ccodegen Coverflow Cpanic Zpanic
@@ -58,15 +58,15 @@ jobs:
       shell: bash
       run: |
         ## Install dependencies
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get update
         ## Check that build-gnu.sh works on the non SELinux system by installing libselinux only on lima
         sudo apt-get install -y gperf gdb python3-pyinotify valgrind libexpect-perl libacl1-dev libattr1-dev libcap-dev attr quilt
     - name: Use GNU as the system coreutils
       shell: bash
       run: |
-        if dpkg -s coreutils-from-uutils >/dev/null 2>&1; then
-          sudo apt-get install -y --allow-remove-essential coreutils-from-gnu coreutils-from-uutils-
-        fi
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get install -y --allow-remove-essential coreutils-from-gnu coreutils-from-uutils-
     - name: Add various locales
       shell: bash
       run: |
@@ -313,6 +313,7 @@ jobs:
       run: (mkdir -p gnu && cd gnu && bash ../uutils/util/fetch-gnu.sh)
     - name: Install dependencies
       run: |
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get update
         sudo apt-get install -y qemu-system-x86 zstd cpio
     - name: Run GNU SMACK/ROOTFS tests

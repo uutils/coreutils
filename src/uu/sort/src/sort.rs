@@ -42,9 +42,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::str::Utf8Error;
 use std::sync::OnceLock;
+use uucore::HelpVersion as _;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, strip_errno};
+use uucore::error::strip_errno;
 use uucore::error::{UError, UResult, USimpleError, UUsageError};
 use uucore::extendedbigdecimal::ExtendedBigDecimal;
 #[cfg(feature = "i18n-collator")]
@@ -62,7 +63,7 @@ use uucore::posix::allows_traditional_usage;
 use uucore::show_error;
 use uucore::translate;
 use uucore::translate_text;
-use uucore::version_cmp::version_cmp;
+use uucore::version_cmp::{version_cmp, version_cmp_ignore_case};
 use uucore::{format_usage, i18n};
 
 use crate::buffer_hint::automatic_buffer_size;
@@ -88,8 +89,6 @@ mod options {
         pub const DIAGNOSE_FIRST: &str = "diagnose-first";
     }
 
-    pub const HELP: &str = "help";
-    pub const VERSION: &str = "version";
     pub const DICTIONARY_ORDER: &str = "dictionary-order";
     pub const MERGE: &str = "merge";
     pub const DEBUG: &str = "debug";
@@ -151,6 +150,12 @@ pub enum SortError {
     #[error("{}", translate_text!("sort-cannot-read", "path" => format!("{}", .path.maybe_quote()), "error" => strip_errno(.error)))]
     ReadFailed {
         path: PathBuf,
+        error: std::io::Error,
+    },
+
+    #[error("{context}: {}", strip_errno(.error))]
+    WriteFailed {
+        context: String,
         error: std::io::Error,
     },
 
@@ -285,13 +290,17 @@ impl Output {
         }
     }
 
-    /// Error context for a failed write to this output, naming the file or standard output.
-    fn write_failed_context(&self) -> impl Fn() -> String + use<> {
+    /// Mapper turning an `io::Error` from writing to this output into a `SortError`
+    /// that names the file or standard output.
+    fn write_failed(&self) -> impl Fn(std::io::Error) -> SortError + use<> {
         let output_name = self
             .as_output_name()
             .unwrap_or(OsStr::new("standard output"))
             .to_owned();
-        move || translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote())
+        move |error| SortError::WriteFailed {
+            context: translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote()),
+            error,
+        }
     }
 }
 
@@ -2212,16 +2221,17 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let ignore_non_printing = matches.get_flag(options::IGNORE_NONPRINTING);
     let ignore_case = matches.get_flag(options::IGNORE_CASE);
 
-    if !matches.contains_id(options::KEY)
-        && ordering_incompatible(mode_flags, dictionary_order, ignore_non_printing)
-    {
-        let opts = ordering_opts_string(
+    let global_conflict = ordering_incompatible(mode_flags, dictionary_order, ignore_non_printing);
+    let global_conflict_error = || {
+        incompatible_options_error(&ordering_opts_string(
             mode_flags,
             dictionary_order,
             ignore_non_printing,
             ignore_case,
-        );
-        return Err(incompatible_options_error(&opts));
+        ))
+    };
+    if global_conflict && !matches.contains_id(options::KEY) {
+        return Err(global_conflict_error());
     }
 
     settings.mode = mode_flags.to_mode();
@@ -2405,9 +2415,20 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     if let Some(values) = matches.get_many::<String>(options::KEY) {
+        let mut inherited_conflict = false;
         for value in values {
+            if global_conflict && !value.bytes().any(is_ordering_option_char) {
+                inherited_conflict = true;
+            }
             let selector = match FieldSelector::parse(value, &settings) {
                 Ok(selector) => selector,
+                // The first ordering conflict wins, but a malformed key takes precedence.
+                Err(error)
+                    if inherited_conflict
+                        && matches!(error.kind, KeyErrorKind::IncompatibleOptions) =>
+                {
+                    continue;
+                }
                 Err(error) => {
                     return Err(uucore::diagnostics::error_after_report(
                         key_args.as_deref(),
@@ -2417,6 +2438,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 }
             };
             settings.selectors.push(selector);
+        }
+        if inherited_conflict {
+            return Err(global_conflict_error());
         }
     }
 
@@ -2483,21 +2507,8 @@ pub fn uu_app() -> Command {
             .override_usage(format_usage(&translate!("sort-usage"))),
     )
     .infer_long_args(true)
-    .disable_help_flag(true)
-    .disable_version_flag(true)
+    .help_version()
     .args_override_self(true)
-    .arg(
-        Arg::new(options::HELP)
-            .long(options::HELP)
-            .help(translate!("sort-help-help"))
-            .action(ArgAction::Help),
-    )
-    .arg(
-        Arg::new(options::VERSION)
-            .long(options::VERSION)
-            .help(translate!("sort-help-version"))
-            .action(ArgAction::Version),
-    )
     .arg(
         Arg::new(options::modes::SORT)
             .long(options::modes::SORT)
@@ -2941,6 +2952,10 @@ fn compare_by<'a>(
                 general_numeric_compare(a_float, b_float)
             }
             SortMode::Month => month_compare(a_str, b_str),
+            SortMode::Version if settings.ignore_case => {
+                // -f folds lowercase to uppercase before comparing, as in the other modes.
+                version_cmp_ignore_case(a_str, b_str)
+            }
             SortMode::Version => version_cmp(a_str, b_str),
             SortMode::Default => {
                 // Use locale-aware comparison if feature is enabled and no custom flags are set
@@ -3348,12 +3363,12 @@ fn print_sorted<'a, T: Iterator<Item = &'a Line<'a>>>(
     settings: &GlobalSettings,
     output: Output,
 ) -> UResult<()> {
-    let ctx = output.write_failed_context();
+    let write_failed = output.write_failed();
     let mut writer = output.into_write()?;
     for line in iter {
-        line.write(&mut writer, settings).map_err_context(&ctx)?;
+        line.write(&mut writer, settings).map_err(&write_failed)?;
     }
-    writer.flush().map_err_context(ctx)?;
+    writer.flush().map_err(write_failed)?;
     Ok(())
 }
 

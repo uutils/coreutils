@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore dirlink
+// spell-checker:ignore dirlink linkx
 
 #![allow(clippy::similar_names)]
 
@@ -275,6 +275,59 @@ fn test_symlink_overwrite_force_overrides_interactive() {
     assert_eq!(at.resolve_link(link), file_b);
 }
 
+#[rstest]
+#[case::force(&["-f", "-f"])]
+#[case::interactive(&["-i", "-i", "-f"])]
+#[case::no_dereference(&["-n", "-n", "-f"])]
+#[case::logical(&["-L", "-L", "-f"])]
+#[case::physical(&["-P", "-P", "-f"])]
+#[case::no_target_directory(&["-T", "-T", "-f"])]
+#[case::relative(&["-r", "-r", "-f"])]
+#[case::verbose(&["-v", "-v", "-f"])]
+#[case::symbolic(&["-s", "-f"])]
+fn test_symlink_repeated_option(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("a", "link");
+    ucmd.arg("-s")
+        .args(args)
+        .args(&["b", "link"])
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.resolve_link("link"), "b");
+}
+
+#[rstest]
+#[case::backup(&["-b", "-b"], "link~")]
+#[case::suffix(&["-b", "-S", "x", "-S", "y"], "linky")]
+fn test_symlink_repeated_backup_option(#[case] args: &[&str], #[case] backup: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("a", "link");
+    ucmd.arg("-s")
+        .args(args)
+        .args(&["b", "link"])
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.resolve_link("link"), "b");
+    assert_eq!(at.resolve_link(backup), "a");
+    assert!(!at.is_symlink("linkx"));
+}
+
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+fn test_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("a")
+        .fails_with_code(1)
+        .stderr_only("ln: multiple target directories specified\n");
+    assert!(!at.file_exists("d1/a"));
+    assert!(!at.file_exists("d2/a"));
+}
+
 #[test]
 fn test_symlink_interactive() {
     let scene = TestScenario::new(util_name!());
@@ -444,6 +497,19 @@ fn test_ln_backup_empty_suffix_defaults_to_tilde() {
 
     assert_eq!(at.read("b"), "a\n");
     assert_eq!(at.read("b~"), "b2\n");
+}
+
+#[test]
+fn test_symlink_repeated_backup_keeps_last_method() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("b", "b");
+
+    ucmd.args(&["-s", "--backup=numbered", "--backup", "a", "b"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.resolve_link("b"), "a");
+    assert_eq!(at.read("b.~1~"), "b");
 }
 
 #[test]
@@ -709,6 +775,12 @@ fn test_hard_link_verbose() {
         .args(&["-v", file_a, file_b])
         .succeeds()
         .stdout_only(format!("'{file_b}' => '{file_a}'\n"));
+
+    scene
+        .ucmd()
+        .args(&["-v", "--backup=numbered", file_a, file_b])
+        .succeeds()
+        .stdout_only(format!("'{file_b}.~1~' ~ '{file_b}' => '{file_a}'\n"));
 }
 
 #[test]
@@ -732,7 +804,7 @@ fn test_symlink_verbose() {
         .ucmd()
         .args(&["-s", "-v", "-b", file_a, file_b])
         .succeeds()
-        .stdout_only(format!("'{file_b}' -> '{file_a}' (backup: '{file_b}~')\n"));
+        .stdout_only(format!("'{file_b}~' ~ '{file_b}' -> '{file_a}'\n"));
 }
 
 #[test]
@@ -1301,6 +1373,44 @@ fn test_force_same_file_detected_after_canonicalization() {
 
     assert!(at.file_exists("file"));
     assert_eq!(at.read("file"), "hello");
+}
+
+#[rstest]
+#[case::force(&["-f", "link", "link"])]
+#[case::force_dot(&["-f", "link", "./link"])]
+#[case::force_target_dir(&["-f", "-t", ".", "link"])]
+#[case::force_no_target_dir(&["-fT", "link", "link"])]
+#[case::force_physical(&["-fP", "link", "link"])]
+#[case::dangling(&["-f", "dangling", "dangling"])]
+#[cfg(unix)]
+fn test_force_hard_link_symlink_onto_itself(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "hello");
+    at.symlink_file("file", "link");
+    at.symlink_file("missing", "dangling");
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_contains("are the same file");
+
+    assert_eq!(at.resolve_link("link"), "file");
+    assert_eq!(at.resolve_link("dangling"), "missing");
+}
+
+#[rstest]
+#[case::backup(&["-b", "file", "link"])]
+#[case::backup_force(&["-bf", "file", "link"])]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_backup_symlink_to_source_is_replaced(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "hello");
+    at.symlink_file("file", "link");
+
+    ucmd.args(args).succeeds().no_stderr();
+
+    assert!(!at.is_symlink("link"));
+    assert_eq!(at.read("link"), "hello");
+    assert_eq!(at.resolve_link("link~"), "file");
 }
 
 #[test]

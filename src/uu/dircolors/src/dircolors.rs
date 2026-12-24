@@ -16,7 +16,7 @@ use std::path::Path;
 use clap::{Arg, ArgAction, Command};
 use uucore::colors::{FILE_ATTRIBUTE_CODES, FILE_COLORS, FILE_TYPES, TERMS};
 use uucore::display::Quotable;
-use uucore::error::{UResult, USimpleError, UUsageError, strip_errno};
+use uucore::error::{FromIo, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::translate;
 
 use uucore::{format_usage, parser::parse_glob};
@@ -182,19 +182,14 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             })?
     };
 
-    match files.as_slice() {
-        [] => {
-            let colors = generate_ls_colors(out_format, ":");
-            // GNU prints nothing at all when TERM matches no entry
-            if !(colors.is_empty() && out_format == OutputFmt::Display) {
-                writeln!(stdout(), "{colors}")?;
-            }
-            Ok(())
+    let colors = match files.as_slice() {
+        [] => generate_ls_colors(out_format, ":"),
+        [_file_arg, extra, ..] => {
+            return Err(UUsageError::new(
+                1,
+                translate!("dircolors-error-extra-operand", "operand" => extra.quote()),
+            ));
         }
-        [_file_arg, extra, ..] => Err(UUsageError::new(
-            1,
-            translate!("dircolors-error-extra-operand", "operand" => extra.quote()),
-        )),
         [file_arg] => {
             let result = if *file_arg == "-" {
                 let fin = BufReader::new(std::io::stdin());
@@ -216,7 +211,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                             translate!("dircolors-error-read-directory", "path" => path.maybe_quote()),
                         )
                     } else {
-                        USimpleError::new(1, format!("{}: {e}", path.maybe_quote()))
+                        e.map_err_context(|| path.maybe_quote().to_string())
                     }
                 })?;
                 let mut lines = Vec::new();
@@ -230,11 +225,15 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 parse(lines.into_iter(), out_format, &path.to_string_lossy())
             };
 
-            let string = result.map_err(|s| USimpleError::new(1, s))?;
-            writeln!(stdout(), "{string}")?;
-            Ok(())
+            result.map_err(|s| USimpleError::new(1, s))?
         }
+    };
+
+    // Print nothing at all when no entry applies
+    if !(colors.is_empty() && out_format == OutputFmt::Display) {
+        writeln!(stdout(), "{colors}")?;
     }
+    Ok(())
 }
 
 pub fn uu_app() -> Command {
@@ -408,8 +407,14 @@ where
                     // cancelling the input
                     state = ParseState::Continue;
                 }
-                if state != ParseState::Pass {
-                    append_entry(&mut result, fmt, key, &lower, val)?;
+                // unknown keywords are only an error inside a matched TERM block
+                if state != ParseState::Pass
+                    && append_entry(&mut result, fmt, key, &lower, val).is_err()
+                    && state != ParseState::Global
+                {
+                    return Err(
+                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key),
+                    );
                 }
             }
         }
@@ -430,7 +435,7 @@ fn append_entry(
     key: &str,
     lower: &str,
     val: &str,
-) -> Result<(), String> {
+) -> Result<(), ()> {
     if key.starts_with(['.', '*']) {
         let entry = if key.starts_with('.') {
             format!("*{key}")
@@ -458,7 +463,7 @@ fn append_entry(
                 result.push_str(&disp);
                 Ok(())
             } else {
-                Err(translate!("dircolors-error-unrecognized-keyword", "keyword" => key))
+                Err(())
             }
         }
     }

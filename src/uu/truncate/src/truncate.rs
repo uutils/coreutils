@@ -454,7 +454,7 @@ fn is_modifier(c: char) -> bool {
 
 /// Parse a size string with optional modifier symbol as its first character.
 ///
-/// A size string is as described in [`Parser::parse_u64`]. The first character
+/// Leading zeros in the size are decimal padding. The first character
 /// of `size_string` might be a modifier symbol, like `'+'` or
 /// `'<'`. The first element of the pair returned by this function
 /// indicates which modifier symbol was present, or
@@ -470,37 +470,41 @@ fn is_modifier(c: char) -> bool {
 /// assert_eq!(parse_mode_and_size("+123"), Ok(TruncateMode::Extend(123)));
 /// ```
 fn parse_mode_and_size(size_string: &str) -> Result<TruncateMode, ParseSizeError> {
-    // Trim any whitespace.
-    let mut size_string = size_string.trim();
+    let size_string = size_string.trim_start();
 
-    // Get the modifier character from the size string, if any. For
-    // example, if the argument is "+123", then the modifier is '+'.
-    if let Some(c) = size_string.chars().next() {
-        // Check if there's a non-numerical string after the positive/negative sign
-        if (matches!(c, '+' | '-')) && !size_string.chars().nth(1).unwrap_or(c).is_ascii_digit() {
-            return Err(ParseSizeError::ParseFailure(format!("'{size_string}'")));
-        }
+    let Some(first) = size_string.chars().next() else {
+        return Err(ParseSizeError::ParseFailure("''".to_string()));
+    };
 
-        if is_modifier(c) {
-            size_string = &size_string[1..];
-        }
-        let allow_list = allow_list_with_all_suffixes("EgGkKmMPQRtTYZ");
-        let allow_list_ref = allow_list.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
-        Parser::default()
-            .with_allow_list(&allow_list_ref)
-            .parse_u64(size_string)
-            .map(match c {
-                '+' => TruncateMode::Extend,
-                '-' => TruncateMode::Reduce,
-                '<' => TruncateMode::AtMost,
-                '>' => TruncateMode::AtLeast,
-                '/' => TruncateMode::RoundDown,
-                '%' => TruncateMode::RoundUp,
-                _ => TruncateMode::Absolute,
-            })
-    } else {
-        Err(ParseSizeError::ParseFailure("''".to_string()))
+    let is_sign = matches!(first, '+' | '-');
+    if is_sign && !size_string[1..].starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(ParseSizeError::ParseFailure(format!("'{size_string}'")));
     }
+
+    let numeric_part = if is_modifier(first) {
+        &size_string[first.len_utf8()..]
+    } else {
+        size_string
+    };
+
+    // signed values report the full input in errors
+    let operand = if is_sign { size_string } else { numeric_part };
+
+    let allow_list = allow_list_with_all_suffixes("EgGkKmMPQRtTYZ");
+    let allow_list_ref = allow_list.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
+    Parser::default()
+        .with_allow_list(&allow_list_ref)
+        .parse_u64_with_decimal_leading_zeros(numeric_part)
+        .map_err(|error| error.with_operand(operand))
+        .map(match first {
+            '+' => TruncateMode::Extend,
+            '-' => TruncateMode::Reduce,
+            '<' => TruncateMode::AtMost,
+            '>' => TruncateMode::AtLeast,
+            '/' => TruncateMode::RoundDown,
+            '%' => TruncateMode::RoundUp,
+            _ => TruncateMode::Absolute,
+        })
 }
 
 #[cfg(test)]

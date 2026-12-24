@@ -281,6 +281,7 @@ fn test_sigpipe_ignored_reports_write_error() {
         err_contents.contains("seq: write error: Broken pipe"),
         "stderr missing write error message: {err_contents:?}"
     );
+    assert!(!err_contents.contains("Error flushing stdout"));
     assert_eq!(scene.fixtures.read("code"), "1\n");
 }
 

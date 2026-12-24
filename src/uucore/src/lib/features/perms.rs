@@ -10,6 +10,7 @@
 use crate::display::Quotable;
 use crate::error::{UResult, USimpleError, strip_errno};
 pub use crate::features::entries;
+pub use crate::features::fs::get_metadata;
 use crate::{show_error, translate};
 
 use clap::{Arg, ArgMatches, Command};
@@ -150,7 +151,7 @@ fn report_chown(
             format!(
                 "group of {} retained as {}",
                 path.quote(),
-                entries::gid2grp(dest_gid).unwrap_or_default()
+                entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
             )
         } else {
             format!(
@@ -243,14 +244,6 @@ fn report_root(path: &Path) {
 fn fd_is(dir_fd: &DirFd, meta: &Metadata) -> std::io::Result<bool> {
     let opened = FileInfo::from_stat(&dir_fd.fstat()?);
     Ok(opened == FileInfo::new(meta.dev(), meta.ino()))
-}
-
-pub fn get_metadata(file: &Path, follow: bool) -> std::io::Result<Metadata> {
-    if follow {
-        file.metadata()
-    } else {
-        file.symlink_metadata()
-    }
 }
 
 impl ChownExecutor {
@@ -908,7 +901,7 @@ impl ChownExecutor {
                 format!(
                     "group of {} retained as {}",
                     path.quote(),
-                    entries::gid2grp(dest_gid).unwrap_or_default()
+                    entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
                 )
             } else {
                 format!(
@@ -1034,11 +1027,11 @@ pub fn chown_base(
     if help || !reference {
         // add both positional arguments
         // arg_group is only required if
-        command = command.arg(
-            Arg::new(add_arg_if_not_reference)
-                .value_name(add_arg_if_not_reference)
-                .required(true),
-        );
+        let owner_arg = Arg::new(add_arg_if_not_reference)
+            .value_name(add_arg_if_not_reference)
+            .required(true)
+            .value_parser(clap::value_parser!(OsString));
+        command = command.arg(owner_arg);
     }
     command = command.arg(
         Arg::new(options::ARG_FILES)

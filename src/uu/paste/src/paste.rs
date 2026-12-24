@@ -7,7 +7,7 @@ use clap::{Arg, ArgAction, Command};
 use std::cell::{OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Stdin, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Read, Stdin, Write, stdin, stdout};
 use std::iter::Cycle;
 use std::path::Path;
 use std::rc::Rc;
@@ -139,17 +139,19 @@ fn paste(
     let mut output = Vec::new();
 
     if serial {
+        let mut stdout = BufWriter::new(&mut stdout);
         for input_source in &mut input_source_vec {
             output.clear();
 
             while let read @ 1.. = input_source.read_until(line_ending_byte, &mut output)? {
                 remove_trailing_line_ending_byte(line_ending_byte, read, &mut output);
+                stdout.write_all(&output)?;
+                output.clear();
+                // The next line is read in after this delimiter; after the last line,
+                // the delimiter is never written.
                 delimiter_state.write_delimiter(&mut output);
             }
 
-            delimiter_state.remove_trailing_delimiter(&mut output);
-
-            stdout.write_all(&output)?;
             stdout.write_all(line_ending_byte_array_ref)?;
 
             // In serial mode each input file is concatenated onto its own
@@ -157,6 +159,7 @@ fn paste(
             // element for the next file rather than carrying the cycle over.
             delimiter_state.reset_to_first_delimiter();
         }
+        stdout.flush()?;
     } else {
         let mut eof = vec![false; input_source_vec_len];
 

@@ -49,7 +49,7 @@ use uucore::translate;
 const MAX_FORMAT_WIDTH: usize = u16::MAX as usize;
 
 #[derive(Clone, Copy)]
-pub(super) enum Pad {
+enum Pad {
     None,
     Space,
     Zero,
@@ -423,12 +423,13 @@ fn is_text_specifier(specifier: &str) -> bool {
 }
 
 /// Returns true if the specifier defaults to space padding.
-/// This includes text specifiers and numeric specifiers like %e and %k
-/// that use blank-padding by default in GNU date.
+/// This includes text specifiers, the `%n` and `%t` whitespace specifiers,
+/// and numeric specifiers like %e and %k that use blank-padding by default
+/// in GNU date.
 fn is_space_padded_specifier(specifier: &str) -> bool {
     matches!(
         specifier.chars().last(),
-        Some('A' | 'a' | 'B' | 'b' | 'h' | 'Z' | 'p' | 'P' | 'e' | 'k' | 'l')
+        Some('A' | 'a' | 'B' | 'b' | 'h' | 'Z' | 'p' | 'P' | 'e' | 'k' | 'l' | 'n' | 't')
     )
 }
 
@@ -436,6 +437,23 @@ fn is_space_padded_specifier(specifier: &str) -> bool {
 /// the only conversions to which the `+` flag adds a sign.
 fn is_year_specifier(specifier: &str) -> bool {
     matches!(specifier, "C" | "g" | "G" | "y" | "Y" | "F")
+}
+
+/// Apply the usual modifiers to a number supplied by date. Unlike jiff's
+/// formatted fields, these digits do not yet have their default padding.
+pub(super) fn format_number(
+    mut parsed: ParsedSpec<'_>,
+    number: i64,
+) -> Result<String, FormatError> {
+    let digits = number.to_string();
+    let width = parsed
+        .width
+        .unwrap_or_else(|| get_default_width(parsed.spec));
+    if parsed.flags.is_empty() && width <= digits.len() {
+        return Ok(digits);
+    }
+    parsed.width = Some(width);
+    apply_modifiers(&digits, &parsed)
 }
 
 /// Returns the default width for a specifier.

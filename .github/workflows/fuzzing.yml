@@ -5,8 +5,8 @@ name: Fuzzing
 
 env:
   CARGO_INCREMENTAL: "0"
-  GNU_COREUTILS_DEB_URL: "https://github.com/uutils/thirdparty-artifacts/releases/download/coreutils-ppa-9.12-0ubuntu1-ppa1/gnu-coreutils_9.12-0ubuntu1.ppa1_amd64.deb"
-  GNU_COREUTILS_DEB_SHA256: "c6f5b255a927d24d769a39d714cca8b41c6125b7e04a5186c0d99007ab296cf1"
+  GNU_COREUTILS_DEB_URL: "https://github.com/uutils/thirdparty-artifacts/releases/download/coreutils-uutils-9.13-0ubuntu1-uutils1/gnu-coreutils_9.13-0ubuntu1.uutils1_amd64.deb"
+  GNU_COREUTILS_DEB_SHA256: "4e645176560f820fa01608d39089be493fb5d7ca7dc94b5ba41aa860b6c239a3"
 on:
   pull_request:
     paths: &fuzz_paths
@@ -129,8 +129,9 @@ jobs:
     - name: Use latest GNU coreutils as system coreutils
       run: |
         sudo dpkg -i coreutils.deb
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
-        stty --version | grep 9.12
+        stty --version | grep 9.13
     - name: Build uufuzz library
       run: |
         cd fuzz/uufuzz
@@ -203,8 +204,9 @@ jobs:
     - name: Use latest GNU coreutils as system coreutils
       run: |
         sudo dpkg -i coreutils.deb
+        sudo rm -vf /etc/apt/sources.list.d/*.list
         sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
-        stty --version | grep 9.12
+        stty --version | grep 9.13
     - name: Install `cargo-fuzz`
       uses: taiki-e/install-action@v2
       with:

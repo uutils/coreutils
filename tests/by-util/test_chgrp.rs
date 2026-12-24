@@ -213,7 +213,7 @@ fn test_reference() {
     // skip for root or MS-WSL
     // * MS-WSL is bugged (as of 2019-12-25), allowing non-root accounts su-level privileges for `chgrp`
     // * for MS-WSL, succeeds and stdout == 'group of /etc retained as root'
-    if !(getegid().is_root() || uucore::os::is_wsl_1()) {
+    if !(getegid().is_root() || uutests::util::is_wsl_1()) {
         new_ucmd!()
             .arg("-v")
             .arg("--reference=/etc/passwd")
@@ -338,7 +338,7 @@ fn test_no_change() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_permission_denied() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     if let Some(group) = getgroups().unwrap().first() {
         let (at, mut ucmd) = at_and_ucmd!();
@@ -356,7 +356,7 @@ fn test_permission_denied() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_subdir_permission_denied() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     if let Some(group) = getgroups().unwrap().first() {
         let (at, mut ucmd) = at_and_ucmd!();
@@ -375,7 +375,7 @@ fn test_subdir_permission_denied() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_traverse_symlinks() {
-    use std::os::unix::prelude::MetadataExt;
+    use std::os::unix::fs::MetadataExt;
     let groups = getgroups().unwrap();
     if groups.len() < 2 {
         return;
@@ -671,7 +671,7 @@ fn test_chgrp_recursive_on_file() {
 
 #[test]
 fn test_chgrp_exit_code_not_being_overwritten_by_last_file() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     let current_gid = getegid().as_raw();
     let (at, mut ucmd) = at_and_ucmd!();
@@ -779,4 +779,56 @@ fn test_chgrp_recursive_verbose_reports_failed_entry() {
             "chgrp: changing group of 'dir': Operation not permitted\n\
              chgrp: changing group of 'dir/file': Operation not permitted\n",
         );
+}
+
+/// A group without a name is shown by its number, also when it is unchanged.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chgrp_verbose_retained_unnamed_group() {
+    const GID: &str = "1987654";
+    let map_group = format!("--map-group={GID}");
+
+    let unshare_works = std::process::Command::new("unshare")
+        .args([&map_group, "true"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !unshare_works {
+        println!("Test skipped: cannot map a group with unshare");
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("tree");
+    ts.fixtures.touch("tree/leaf");
+
+    ts.cmd("unshare")
+        .arg(&map_group)
+        .arg(&ts.bin_path)
+        .args(&["chgrp", "-R", "-v", GID, "tree"])
+        .succeeds()
+        .stdout_is(format!(
+            "group of 'tree' retained as {GID}\n\
+             group of 'tree/leaf' retained as {GID}\n"
+        ))
+        .no_stderr();
+}
+
+#[test]
+fn test_unknown_non_utf8_group_reports_lookup_error() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    new_ucmd!()
+        .args(&[OsStr::from_bytes(b"unknown_\xff"), OsStr::new("file")])
+        .fails_with_code(1)
+        .stderr_contains("invalid group:");
+    new_ucmd!()
+        .args(&[
+            OsStr::new("--from"),
+            OsStr::from_bytes(b"unknown_\xff"),
+            OsStr::new(&getegid().to_string()),
+            OsStr::new("file"),
+        ])
+        .fails_with_code(1)
+        .stderr_contains("invalid user:");
 }

@@ -292,7 +292,7 @@ pub(crate) fn set_nonblocking(file: &File, nonblocking: bool) -> io::Result<()> 
 
 /// Whether `file` is the file that standard output writes to.
 fn is_stdout<
-    #[cfg(any(unix, target_os = "wasi"))] F: std::os::fd::AsFd,
+    #[cfg(not(windows))] F: std::os::fd::AsFd,
     #[cfg(windows)] F: std::os::windows::io::AsRawHandle,
 >(
     file: &F,
@@ -683,7 +683,7 @@ fn print_target_section<
         }
     } else {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if uucore::pipes::splice_unbounded_auto(file, &mut stdout)
+        if uucore::pipes::splice_unbounded_auto::<true>(file, &mut stdout)
             .map_err(io::Error::from)?
             .is_err()
         {

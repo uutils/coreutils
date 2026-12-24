@@ -15,7 +15,7 @@ use uucore::translate;
 use clap::builder::ValueParser;
 use uucore::display::Quotable;
 use uucore::error::strip_errno;
-use uucore::fs::{display_permissions, major, minor};
+use uucore::fs::{display_permissions, get_metadata, major, minor};
 use uucore::fsext::{
     FsMeta, MetadataTimeField, StatFs, metadata_get_time, pretty_filetype, pretty_fstype,
     read_fs_list, statfs,
@@ -35,6 +35,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 use uucore::time::{FormatSystemTimeFallback, format_system_time};
+
+#[cfg(feature = "json")]
+mod json;
 
 #[derive(Debug, thiserror::Error)]
 enum StatError {
@@ -167,6 +170,7 @@ impl DirectiveError {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Padding {
     Zero,
     Space,
@@ -355,6 +359,9 @@ struct Stater {
     /// What the caret needs: the format as typed, and the command line.
     format_option: Option<OptionValue>,
     diag_args: Option<Vec<OsString>>,
+    /// With `--output-format=json`, the records of the files stat'ed so far.
+    #[cfg(feature = "json")]
+    json_records: Option<std::cell::RefCell<Vec<uucore::json::Value>>>,
 }
 
 /// Prints a formatted output based on the provided output type, flags, width, and precision.
@@ -398,17 +405,25 @@ fn print_it(output: &OutputType, flags: Flags, width: usize, precision: Precisio
     // By default, a sign  is  used only for negative numbers.
     // A + overrides a space if both are used.
     let padding_char = determine_padding_char(flags);
+    // With a precision, an integer conversion ignores the 0 flag.
+    let integer_padding = if precision == Precision::NotSpecified {
+        padding_char
+    } else {
+        Padding::Space
+    };
 
     match output {
         OutputType::Str(s) => print_str(s, flags, width, precision),
         OutputType::OsStr(s) => print_os_str(s, flags, width, precision),
-        OutputType::Integer(num) => print_integer(*num, flags, width, precision, padding_char),
-        OutputType::Unsigned(num) => print_unsigned(*num, flags, width, precision, padding_char),
+        OutputType::Integer(num) => print_integer(*num, flags, width, precision, integer_padding),
+        OutputType::Unsigned(num) => {
+            print_unsigned(*num, flags, width, precision, integer_padding);
+        }
         OutputType::UnsignedOct(num) => {
-            print_unsigned_oct(*num, flags, width, precision, padding_char);
+            print_unsigned_oct(*num, flags, width, precision, integer_padding);
         }
         OutputType::UnsignedHex(num) => {
-            print_unsigned_hex(*num, flags, width, precision, padding_char);
+            print_unsigned_hex(*num, flags, width, precision, integer_padding);
         }
         OutputType::Timestamp(seconds, nanoseconds) => {
             print_timestamp(
@@ -1110,6 +1125,8 @@ impl Stater {
             format_option: format_error.is_some().then(given_option),
             format_error,
             diag_args: diag_args.map(<[OsString]>::to_vec),
+            #[cfg(feature = "json")]
+            json_records: uucore::json::is_json(matches).then(Default::default),
         })
     }
 
@@ -1154,6 +1171,10 @@ impl Stater {
         let mut ret = 0;
         for f in &self.files {
             ret |= self.do_stat(f, stdin_is_fifo)?;
+        }
+        #[cfg(feature = "json")]
+        if let Some(records) = &self.json_records {
+            uucore::json::print_json(&uucore::json::Value::Array(records.take()))?;
         }
         Ok(ret)
     }
@@ -1374,13 +1395,16 @@ impl Stater {
             }
         } else {
             let follow_symbolic_links = self.follow || stdin_is_fifo && display_name == "-";
-            let result = if follow_symbolic_links {
-                fs::metadata(&file)
-            } else {
-                fs::symlink_metadata(&file)
-            };
+            let result = get_metadata(&file, follow_symbolic_links);
             match result {
                 Ok(meta) => {
+                    #[cfg(feature = "json")]
+                    if let Some(records) = &self.json_records {
+                        records
+                            .borrow_mut()
+                            .push(json::file_record(&display_name, &file, &meta));
+                        return Ok(0);
+                    }
                     let file_type = meta.file_type();
                     let tokens = if self.from_user
                         || !(file_type.is_char_device() || file_type.is_block_device())
@@ -1451,12 +1475,11 @@ impl Stater {
         } else {
             let device_line = if show_dev_type {
                 format!(
-                    "{}: %Hd,%Ld\t{}: %-10i  {}: %-5h {} {}: %t,%T\n",
+                    "{}: %Hd,%Ld\t{}: %-10i  {}: %-5h {}: %t,%T\n",
                     translate!("stat-word-device"),
                     translate!("stat-word-inode"),
                     translate!("stat-word-links"),
-                    translate!("stat-word-device"),
-                    translate!("stat-word-type")
+                    translate!("stat-word-device-type")
                 )
             } else {
                 format!(
@@ -1506,13 +1529,14 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 }
 
 pub fn uu_app() -> Command {
-    Command::new("stat")
+    let cmd = Command::new("stat")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template("stat"))
         .about(translate!("stat-about"))
         .after_help(translate!("stat-after-help"))
         .override_usage(format_usage(&translate!("stat-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::DEREFERENCE)
                 .short('L')
@@ -1557,7 +1581,15 @@ pub fn uu_app() -> Command {
                 .value_parser(ValueParser::os_string())
                 .required(true)
                 .value_hint(clap::ValueHint::FilePath),
-        )
+        );
+    #[cfg(feature = "json")]
+    // The JSON has the fields of the default output, which a custom format
+    // or the file system information do not have.
+    let cmd = cmd.arg(
+        uucore::json::output_format_arg(translate!("stat-help-output-format"))
+            .conflicts_with_all([options::FORMAT, options::PRINTF, options::FILE_SYSTEM]),
+    );
+    cmd
 }
 
 const PRETTY_DATETIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S.%N %z";

@@ -3,9 +3,9 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (linux) rlimit prlimit coreutil ggroups uchild uncaptured scmd SHLVL canonicalized openpty openpt grantpt unlockpt ptsname tcsetwinsize CLOEXEC RDWR SETFD
-// spell-checker:ignore (linux) winsize xpixel ypixel setrlimit FSIZE SIGBUS SIGSEGV SIGXFSZ EFBIG sigbus tmpfs mksocket
-// spell-checker:ignore (ToDO) ttyname
+// spell-checker:ignore (linux) rlimit prlimit coreutil ggroups uchild uncaptured scmd SHLVL canonicalized openpty openpt grantpt unlockpt ptsname tcsetwinsize CLOEXEC RDWR SETFD osrelease
+// spell-checker:ignore (linux) winsize xpixel ypixel FSIZE SIGBUS SIGXFSZ EFBIG sigbus tmpfs mksocket
+// spell-checker:ignore (ToDO) ttyname getlogin ptest Yocto
 
 #![allow(dead_code)]
 #![allow(
@@ -17,11 +17,11 @@
 use core::str;
 #[cfg(unix)]
 use libc::mode_t;
-#[cfg(all(unix, not(target_os = "redox")))]
+#[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "redox"))))]
 use nix::pty::OpenptyResult;
 #[cfg(unix)]
 use nix::sys;
-#[cfg(not(windows))]
+#[cfg(unix)]
 use nix::sys::stat::{self, SFlag};
 use pretty_assertions::assert_eq;
 #[cfg(unix)]
@@ -186,8 +186,37 @@ pub fn is_ci() -> bool {
     env::var("CI").is_ok_and(|s| s.eq_ignore_ascii_case("true"))
 }
 
+/// Test if the program is running under WSL version 1
+pub fn is_wsl_1() -> bool {
+    #[cfg(target_os = "linux")]
+    return !is_wsl_2()
+        && fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|s| {
+            let a = s.to_ascii_lowercase();
+            a.contains("microsoft") || a.contains("wsl")
+        });
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Test if the program is running under WSL version 2
+pub fn is_wsl_2() -> bool {
+    #[cfg(target_os = "linux")]
+    return fs::read_to_string("/proc/sys/kernel/osrelease")
+        .is_ok_and(|s| s.to_ascii_lowercase().contains("wsl2"));
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Test if the program is running under WSL
+pub fn is_wsl() -> bool {
+    is_wsl_1() || is_wsl_2()
+}
+
 /// Check if a locale is available on the system by verifying that
 /// `locale charmap` returns `"UTF-8"` when `LC_ALL` is set to the given locale.
+///
+/// On non-Unix targets there is no `locale` command, so this always returns
+/// `true` (locale-dependent behavior is Unix-specific anyway).
 #[cfg(unix)]
 pub fn is_locale_available(locale: &str) -> bool {
     use std::process::Command;
@@ -196,6 +225,32 @@ pub fn is_locale_available(locale: &str) -> bool {
         .arg("charmap")
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "UTF-8")
+}
+
+/// Non-Unix stub: see the Unix version above.
+#[cfg(not(unix))]
+pub fn is_locale_available(_locale: &str) -> bool {
+    true
+}
+
+/// Check whether the current session has a login name, as read by
+/// `getlogin(3)` — the source that `logname` reads.
+///
+/// Sessions without a login entry — CI containers, test runners such as
+/// the Yocto ptest-runner, or processes detached from a login terminal —
+/// have no login name, and `logname` correctly fails with "no login
+/// name" there.
+#[cfg(all(unix, not(any(target_os = "aix", target_os = "horizon"))))]
+pub fn login_name_available() -> bool {
+    // SAFETY: getlogin() returns a pointer into a static buffer or NULL;
+    // only whether it is NULL is inspected here.
+    !unsafe { libc::getlogin() }.is_null()
+}
+
+/// Stub for targets without libc: assume a login name is available.
+#[cfg(not(all(unix, not(any(target_os = "aix", target_os = "horizon")))))]
+pub fn login_name_available() -> bool {
+    true
 }
 
 /// Read a test scenario fixture, returning its bytes
@@ -428,8 +483,16 @@ impl CmdResult {
     ///
     /// # Platform specific behavior
     ///
-    /// This assertion method is only available on unix systems, except for fuchsia.
-    #[cfg(all(unix, not(target_os = "fuchsia")))]
+    /// This assertion method is only available on unix systems, except for dragonfly, fuchsia, haiku and hurd.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "dragonfly",
+            target_os = "fuchsia",
+            target_os = "haiku",
+            target_os = "hurd"
+        ))
+    ))]
     #[track_caller]
     pub fn signal_name_is(&self, name: &str) -> &Self {
         use uucore::signals::signal_by_name_or_value;
@@ -1076,8 +1139,20 @@ pub fn recursive_copy(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Root of the filesystem the test fixtures live on. On Windows this is the
+/// drive of the temporary directory, which is not always `C:`.
 pub fn get_root_path() -> &'static str {
-    if cfg!(windows) { "C:\\" } else { "/" }
+    if cfg!(windows) {
+        static ROOT: OnceLock<String> = OnceLock::new();
+        ROOT.get_or_init(|| match env::temp_dir().components().next() {
+            Some(std::path::Component::Prefix(prefix)) => {
+                format!("{}\\", prefix.as_os_str().to_string_lossy())
+            }
+            _ => "C:\\".to_owned(),
+        })
+    } else {
+        "/"
+    }
 }
 
 /// Compares the extended attributes (xattrs) of two files or directories.
@@ -1283,7 +1358,7 @@ impl AtPath {
         let _ = self.make_file(file);
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     pub fn mkfifo<P: AsRef<Path>>(&self, fifo: P) {
         // rustix::fs::mkfifoat is linux only
         use nix::sys::stat::Mode;
@@ -1301,13 +1376,13 @@ impl AtPath {
         UnixListener::bind(path).expect("Socket file creation failed.");
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     pub fn is_fifo<P: AsRef<Path>>(&self, fifo: P) -> bool {
         stat::stat(&self.plus(fifo))
             .is_ok_and(|s| SFlag::from_bits_truncate(s.st_mode).contains(SFlag::S_IFIFO))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     pub fn is_char_device<P: AsRef<Path>>(&self, char_dev: P) -> bool {
         stat::stat(&self.plus(char_dev))
             .is_ok_and(|s| SFlag::from_bits_truncate(s.st_mode).contains(SFlag::S_IFCHR))
@@ -1323,6 +1398,7 @@ impl AtPath {
         hard_link(original, link).unwrap();
     }
 
+    #[cfg(any(unix, windows))]
     fn symlink_inner(&self, original: &Path, link: &Path) {
         log_info(
             "symlink",
@@ -1331,10 +1407,12 @@ impl AtPath {
         symlink_file(original, link).unwrap();
     }
 
+    #[cfg(any(unix, windows))]
     pub fn symlink_file<P1: AsRef<Path>, P2: AsRef<Path>>(&self, original: P1, link: P2) {
         self.symlink_inner(self.plus(original).as_ref(), self.plus(link).as_ref());
     }
 
+    #[cfg(any(unix, windows))]
     pub fn relative_symlink_file<P1: AsRef<Path>, P2: AsRef<Path>>(&self, original: P1, link: P2) {
         // Windows stores the target verbatim, so use native separators
         #[cfg(windows)]
@@ -1342,6 +1420,7 @@ impl AtPath {
         self.symlink_inner(original.as_ref(), self.plus(link).as_ref());
     }
 
+    #[cfg(any(unix, windows))]
     fn symlink_dir_inner(&self, original: &Path, link: &Path) {
         log_info(
             "symlink",
@@ -1350,10 +1429,12 @@ impl AtPath {
         symlink_dir(original, link).unwrap();
     }
 
+    #[cfg(any(unix, windows))]
     pub fn symlink_dir<P1: AsRef<Path>, P2: AsRef<Path>>(&self, original: P1, link: P2) {
         self.symlink_dir_inner(self.plus(original).as_ref(), self.plus(link).as_ref());
     }
 
+    #[cfg(any(unix, windows))]
     pub fn relative_symlink_dir<P1: AsRef<Path>, P2: AsRef<Path>>(&self, original: P1, link: P2) {
         // Windows stores the target verbatim, so use native separators
         #[cfg(windows)]
@@ -1443,7 +1524,7 @@ impl AtPath {
     ///
     /// This function panics if there is an error loading the metadata
     /// or setting the permissions of the file.
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     pub fn set_mode<P: AsRef<Path>>(&self, filename: P, mode: u32) {
         let path = self.plus(filename);
         let mut perms = fs::metadata(&path).unwrap().permissions();
@@ -2015,6 +2096,10 @@ impl UCommand {
             if let Some(systemroot) = env::var_os("SYSTEMROOT") {
                 cmd_env.push(("SYSTEMROOT".into(), systemroot));
             }
+            // %TMP% is required on Windows to create temporary files.
+            if let Some(tmp) = env::var_os("TMP") {
+                cmd_env.push(("TMP".into(), tmp));
+            }
         } else if let Some(ld_preload) = env::var_os("LD_PRELOAD") {
             cmd_env.push(("LD_PRELOAD".into(), ld_preload));
         }
@@ -2065,9 +2150,9 @@ impl UCommand {
 
         let mut captured_stdout = None;
         let mut captured_stderr = None;
-        #[cfg(all(unix, not(target_os = "redox")))]
+        #[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "redox"))))]
         let mut stdin_pty: Option<File> = None;
-        #[cfg(not(all(unix, not(target_os = "redox"))))]
+        #[cfg(not(all(unix, not(any(target_os = "fuchsia", target_os = "redox")))))]
         let stdin_pty: Option<File> = None;
         if self.stderr_to_stdout {
             let mut output = CapturedOutput::default();
@@ -2102,7 +2187,7 @@ impl UCommand {
                 .stderr(stderr);
         }
 
-        #[cfg(all(unix, not(target_os = "redox")))]
+        #[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "redox"))))]
         if let Some(simulated_terminal) = &self.terminal_simulation {
             let terminal_size = simulated_terminal.size.unwrap_or(libc::winsize {
                 ws_col: 80,
@@ -3115,14 +3200,9 @@ pub fn whoami() -> String {
 
 /// Open a PTY whose two ends are close-on-exec, so that commands started by
 /// other tests in the meantime don't inherit them.
-#[cfg(all(unix, not(target_os = "redox")))]
+#[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "redox"))))]
 fn open_pty(size: Option<&libc::winsize>) -> OpenptyResult {
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "netbsd"
-    ))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     {
         use rustix::fs::{Mode, OFlags, open};
         use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
@@ -3153,12 +3233,7 @@ fn open_pty(size: Option<&libc::winsize>) -> OpenptyResult {
 
     // Elsewhere a PTY can't be opened close-on-exec, so a command started
     // between openpty and fcntl can still inherit it.
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "netbsd"
-    )))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
     {
         use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 
@@ -3176,7 +3251,7 @@ fn open_pty(size: Option<&libc::winsize>) -> OpenptyResult {
 /// - path: The filesystem path to the PTY replica device
 /// - controller: The controller file
 /// - replica: The replica file
-#[cfg(all(unix, not(target_os = "redox")))]
+#[cfg(all(unix, not(any(target_os = "fuchsia", target_os = "redox"))))]
 pub fn pty_path() -> (String, File, File) {
     use nix::unistd::ttyname;
     let pty = open_pty(None);
@@ -3463,6 +3538,14 @@ pub fn run_ucmd_as_root_with_stdin_stdout(
             Err(e) => Err(format!("{UUTILS_WARNING}: {e}")),
         }
     }
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+pub fn unshare_mountable() -> bool {
+    Command::new("unshare")
+        .args(["-rm", "mount", "-t", "tmpfs", "tmpfs", "/etc"])
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Sanity checks for test utils

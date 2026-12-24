@@ -32,6 +32,8 @@ rustix = { workspace = true, features = ["fs"] }
 
 [features]
 diagnostics = ["uucore/diagnostics"]
+default = ["json"]
+json = ["uucore/json"]
 
 [lints]
 workspace = true

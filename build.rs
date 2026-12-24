@@ -60,8 +60,10 @@ pub fn main() {
                 {
                     continue;
                 }
-                "default" | "macos" | "unix" | "windows" | "selinux" | "zip" | "clap_complete"
-                | "clap_mangen" | "fluent_syntax" | "openssl" => continue, // common/standard feature names
+                "default" | "macos" | "unix" | "windows" | "selinux" | "smack" | "zip"
+                | "clap_complete" | "clap_mangen" | "fluent_syntax" | "json" | "openssl" => {
+                    continue;
+                }
                 "nightly" | "test_unimplemented" | "expensive_tests" | "test_risky_names" => {
                     continue;
                 } // crate-local custom features
