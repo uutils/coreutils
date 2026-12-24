@@ -117,7 +117,6 @@ fn main() -> ExitCode {
     if let Some(util_os) = util_name {
         match util_os.as_encoded_bytes() {
             b"--list" => {
-                // we should fail with additional args https://github.com/uutils/coreutils/issues/11383#issuecomment-4082564058
                 if args.next().is_some() {
                     let _ = writeln!(io::stderr(), "coreutils: invalid argument");
                     return ExitCode::FAILURE;
