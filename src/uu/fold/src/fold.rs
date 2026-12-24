@@ -649,7 +649,7 @@ fn process_utf8_chars<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> URe
             emit_output(ctx)?;
         }
 
-        if ctx.spaces && matches!(ch, ' ' | '\t') {
+        if ctx.spaces && ch == ' ' {
             *ctx.last_space = Some(ctx.output.len());
         }
 
