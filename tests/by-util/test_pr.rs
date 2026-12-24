@@ -1955,88 +1955,84 @@ fn test_offset_written_once_per_line() {
     }
 }
 
-#[test]
-fn test_show_control_chars_and_nonprinting() {
+#[rstest]
+#[case::short_c(&["-c"], "^@^A^G^H^K^M^[^?|\\200\\377|\\303\\251|\\^ \n")]
+#[case::long_c(&["--show-control-chars"], "^@^A^G^H^K^M^[^?|\\200\\377|\\303\\251|\\^ \n")]
+#[case::short_v(&["-v"], "\\000\\001\\007\\010\\013\\015\\033\\177|\\200\\377|\\303\\251|\\^ \n")]
+#[case::long_v(&["--show-nonprinting"], "\\000\\001\\007\\010\\013\\015\\033\\177|\\200\\377|\\303\\251|\\^ \n")]
+// -v wins over -c, whatever the order.
+#[case::c_then_v(&["-cv"], "\\000\\001\\007\\010\\013\\015\\033\\177|\\200\\377|\\303\\251|\\^ \n")]
+#[case::v_then_c(&["-vc"], "\\000\\001\\007\\010\\013\\015\\033\\177|\\200\\377|\\303\\251|\\^ \n")]
+fn test_show_control_chars_and_nonprinting(#[case] args: &[&str], #[case] expected: &str) {
     // Tab, newline and form feed are the only control characters left alone.
-    let input = b"\x00\x01\x07\x08\x0b\r\x1b\x7f|\x80\xff|\xc3\xa9|\\^ \n";
-    let hat = "^@^A^G^H^K^M^[^?|\\200\\377|\\303\\251|\\^ \n";
-    let octal = "\\000\\001\\007\\010\\013\\015\\033\\177|\\200\\377|\\303\\251|\\^ \n";
-    for (args, expected) in [
-        (&["-t", "-c"][..], hat),
-        (&["-t", "--show-control-chars"], hat),
-        (&["-t", "-v"], octal),
-        (&["-t", "--show-nonprinting"], octal),
-        // -v wins over -c, whatever the order.
-        (&["-t", "-cv"], octal),
-        (&["-t", "-vc"], octal),
-    ] {
-        new_ucmd!()
-            .args(args)
-            .pipe_in(input)
-            .succeeds()
-            .stdout_only(expected);
-    }
+    new_ucmd!()
+        .arg("-t")
+        .args(args)
+        .pipe_in(b"\x00\x01\x07\x08\x0b\r\x1b\x7f|\x80\xff|\xc3\xa9|\\^ \n")
+        .succeeds()
+        .stdout_only(expected);
 }
 
-#[test]
-fn test_show_nonprinting_and_tabs() {
-    // An escape moves the next tab stop by the width it is printed with, and
-    // an escaped backspace does not go back.
-    for (args, input, expected) in [
-        (&["-t", "-c"][..], "a\tb\n", "a\tb\n"),
-        (&["-t", "-ce"], "\x01\tb\n", "^A      b\n"),
-        (&["-t", "-ve"], "\x01\tb\n", "\\001    b\n"),
-        (&["-t", "-c", "-e"], "a\x08b\tc\n", "a^Hb    c\n"),
-        (&["-t", "-v", "-e"], "a\x08b\tc\n", "a\\010b  c\n"),
-        (&["-t", "-v", "-e\x014"], "a\x01b\n", "a   b\n"),
-    ] {
-        new_ucmd!()
-            .args(args)
-            .pipe_in(input)
-            .succeeds()
-            .stdout_only(expected);
-    }
+// An escape moves the next tab stop by the width it is printed with, and an
+// escaped backspace does not go back.
+#[rstest]
+#[case::tab_kept(&["-c"], "a\tb\n", "a\tb\n")]
+#[case::hat_before_tab(&["-ce"], "\x01\tb\n", "^A      b\n")]
+#[case::octal_before_tab(&["-ve"], "\x01\tb\n", "\\001    b\n")]
+#[case::hat_backspace(&["-c", "-e"], "a\x08b\tc\n", "a^Hb    c\n")]
+#[case::octal_backspace(&["-v", "-e"], "a\x08b\tc\n", "a\\010b  c\n")]
+#[case::control_char_as_tab(&["-v", "-e\x014"], "a\x01b\n", "a   b\n")]
+fn test_show_nonprinting_and_tabs(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .arg("-t")
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
 }
 
-#[test]
-fn test_escape_is_not_cut_in_the_middle() {
-    for (args, input, expected) in [
-        (&["-t", "-v", "-W5"][..], "ab\x01cd\n", "ab\n"),
-        (&["-t", "-v", "-W6"], "ab\x01cd\n", "ab\\001\n"),
-        (&["-t", "-c", "-W3"], "ab\x01cd\n", "ab\n"),
-        (&["-t", "-c", "-W4"], "ab\x01cd\n", "ab^A\n"),
-        // The same text in the input is not an escape.
-        (&["-t", "-v", "-W5"], "ab\\001cd\n", "ab\\00\n"),
-        // In a column, blanks take the place of the escape.
-        (
-            &["-t", "-v", "-2", "-l1", "-w20", "-S|"],
-            "abcdefg\x01\nq\n",
-            "abcdefg  |q\n",
-        ),
-    ] {
-        new_ucmd!()
-            .args(args)
-            .pipe_in(input)
-            .succeeds()
-            .stdout_only(expected);
-    }
+#[rstest]
+#[case::octal_does_not_fit(&["-v", "-W5"], "ab\x01cd\n", "ab\n")]
+#[case::octal_fits(&["-v", "-W6"], "ab\x01cd\n", "ab\\001\n")]
+#[case::hat_does_not_fit(&["-c", "-W3"], "ab\x01cd\n", "ab\n")]
+#[case::hat_fits(&["-c", "-W4"], "ab\x01cd\n", "ab^A\n")]
+// The same text in the input is not an escape.
+#[case::plain_text(&["-v", "-W5"], "ab\\001cd\n", "ab\\00\n")]
+// In a column, blanks take the place of the escape.
+#[case::column(&["-v", "-2", "-l1", "-w20", "-S|"], "abcdefg\x01\nq\n", "abcdefg  |q\n")]
+fn test_escape_is_not_cut_in_the_middle(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .arg("-t")
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
 }
 
-#[test]
-fn test_escape_is_not_cut_after_line_number() {
-    // The line number takes four columns, so the cut comes that much earlier.
-    for (args, expected) in [
-        (&["-t", "-v", "-n:3", "-W9"][..], "  1:ab\n  2:\\001x\n"),
-        (&["-t", "-v", "-n:3", "-W10"], "  1:ab\\001\n  2:\\001xy\n"),
-        (&["-t", "-c", "-n:3", "-W7"], "  1:ab\n  2:^Ax\n"),
-        (&["-t", "-c", "-n:3", "-W8"], "  1:ab^A\n  2:^Axy\n"),
-    ] {
-        new_ucmd!()
-            .args(args)
-            .pipe_in("ab\x01cd\n\x01xyz\n")
-            .succeeds()
-            .stdout_only(expected);
-    }
+// The line number takes four columns, so the cut comes that much earlier.
+#[rstest]
+#[case::octal_does_not_fit("-v", "-W9", "  1:ab\n  2:\\001x\n")]
+#[case::octal_fits("-v", "-W10", "  1:ab\\001\n  2:\\001xy\n")]
+#[case::hat_does_not_fit("-c", "-W7", "  1:ab\n  2:^Ax\n")]
+#[case::hat_fits("-c", "-W8", "  1:ab^A\n  2:^Axy\n")]
+fn test_escape_is_not_cut_after_line_number(
+    #[case] flag: &str,
+    #[case] width: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&["-t", flag, "-n:3", width])
+        .pipe_in("ab\x01cd\n\x01xyz\n")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
