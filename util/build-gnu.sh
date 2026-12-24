@@ -209,6 +209,9 @@ sed -i 's/^print_ver_.*/require_selinux_/' tests/runcon/runcon-compute.sh
 sed -i 's/^print_ver_.*/require_selinux_/' tests/runcon/runcon-no-reorder.sh
 sed -i 's/^print_ver_.*/require_selinux_/' tests/chcon/chcon-fail.sh
 
+# We support prefix. The test does not assume support of prefix.
+sed -i "/^# Strip just one leading '-'.*/,+6d" tests/misc/coreutils.sh
+
 # test stdbuf itself instead of uniq
 sed -i "s|uniq|$(command -v uniq)|g" tests/misc/stdbuf.sh
 
