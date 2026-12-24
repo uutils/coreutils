@@ -11,13 +11,12 @@ mod interner;
 mod parser;
 
 use clap::{Arg, ArgAction, Command};
-use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
-use std::collections::hash_map::Entry;
 use std::ffi::OsString;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::ops::Range;
 use uucore::error::{FromIo, UError, UResult, USimpleError};
 use uucore::quoting_style::{locale_aware_shell_escape, locale_aware_shell_escape_always};
 use uucore::{format_usage, show, translate};
@@ -51,7 +50,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     // Create the directed graph from pairs of tokens in the input data.
-    let mut g = Graph::new(input.to_string_lossy().to_string());
+    let mut g = GraphBuilder::new(input.to_string_lossy().to_string());
 
     if input == "-" {
         process_input(io::stdin().lock(), &mut g)?;
@@ -100,7 +99,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         process_input(reader, &mut g)?;
     }
 
-    g.run_tsort()?;
+    g.build().run_tsort()?;
     Ok(())
 }
 
@@ -141,7 +140,7 @@ struct LoopNode<'a>(&'a [u8]);
 impl UError for Error {}
 impl UError for LoopNode<'_> {}
 
-fn process_input<R: BufRead>(reader: R, graph: &mut Graph) -> Result<(), Error> {
+fn process_input<R: BufRead>(reader: R, graph: &mut GraphBuilder) -> Result<(), Error> {
     let mut pending: Option<Sym> = None;
 
     // Input is considered to be in the format
@@ -174,49 +173,103 @@ fn process_input<R: BufRead>(reader: R, graph: &mut Graph) -> Result<(), Error> 
     Ok(())
 }
 
-/// Find the element `x` in `vec` and remove it, returning its index.
-fn remove<T>(vec: &mut Vec<T>, x: T) -> Option<usize>
-where
-    T: PartialEq,
-{
-    vec.iter().position(|item| *item == x).inspect(|i| {
-        vec.remove(*i);
-    })
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VisitedState {
+    Unvisited,
     Opened,
     Closed,
 }
 
 #[derive(Default)]
-struct Node {
-    successor_tokens: Vec<Sym>,
-    predecessor_count: usize,
+struct NodeBuilder {
+    successor_count: Sym,
+    predecessor_count: Sym,
 }
 
-impl Node {
-    fn add_successor(&mut self, successor_name: Sym) {
-        self.successor_tokens.push(successor_name);
+struct Node {
+    successors: Range<Sym>,
+    predecessor_count: Sym,
+}
+
+struct GraphBuilder {
+    name: String,
+    nodes: Vec<NodeBuilder>,
+    edges: Vec<(Sym, Sym)>,
+    interner: ByteInterner,
+}
+
+impl GraphBuilder {
+    fn new(name: String) -> Self {
+        Self {
+            name,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            interner: ByteInterner::default(),
+        }
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn build(self) -> Graph {
+        let Self {
+            name,
+            nodes,
+            edges,
+            interner,
+        } = self;
+
+        let mut end = 0;
+        let mut nodes: Vec<_> = nodes
+            .into_iter()
+            .map(|node| {
+                let start = end;
+                end += node.successor_count;
+                Node {
+                    successors: start..start,
+                    predecessor_count: node.predecessor_count,
+                }
+            })
+            .collect();
+
+        let mut successors = vec![0; edges.len()];
+        // Preserve input order within each node for cycle diagnostics.
+        for (from, to) in edges {
+            successors[nodes[from].successors.end] = to;
+            nodes[from].successors.end += 1;
+        }
+
+        Graph {
+            name,
+            nodes,
+            successors,
+            interner,
+        }
+    }
+
+    fn add_edge(&mut self, from: Sym, to: Sym) {
+        let len = from.max(to) + 1;
+        if self.nodes.len() < len {
+            self.nodes.resize_with(len, NodeBuilder::default);
+        }
+
+        if from != to {
+            self.edges.push((from, to));
+            self.nodes[from].successor_count += 1;
+            self.nodes[to].predecessor_count += 1;
+        }
     }
 }
 
 struct Graph {
     name: String,
-    nodes: FxHashMap<Sym, Node>,
+    nodes: Vec<Node>,
+    successors: Vec<Sym>,
     interner: ByteInterner,
 }
 
 impl Graph {
-    fn new(name: String) -> Self {
-        Self {
-            name,
-            nodes: FxHashMap::default(),
-            interner: ByteInterner::default(),
-        }
-    }
-
     fn name(&self) -> String {
         self.name.clone()
     }
@@ -227,31 +280,15 @@ impl Graph {
             .expect("symbol should be interned")
     }
 
-    fn add_edge(&mut self, from: Sym, to: Sym) {
-        let from_node = self.nodes.entry(from).or_default();
-
-        if from != to {
-            from_node.add_successor(to);
-
-            let to_node = self.nodes.entry(to).or_default();
-            to_node.predecessor_count += 1;
-        }
-    }
-
     fn remove_edge(&mut self, u: Sym, v: Sym) {
-        remove(
-            &mut self
-                .nodes
-                .get_mut(&u)
-                .expect("node is part of the graph")
-                .successor_tokens,
-            v,
-        );
-
-        self.nodes
-            .get_mut(&v)
-            .expect("node is part of the graph")
-            .predecessor_count -= 1;
+        let successors = &mut self.successors[self.nodes[u].successors.clone()];
+        let index = successors
+            .iter()
+            .position(|&sym| sym == v)
+            .expect("edge is part of the cycle");
+        successors.copy_within(index + 1.., index);
+        self.nodes[u].successors.end -= 1;
+        self.nodes[v].predecessor_count -= 1;
     }
 
     /// Implementation of algorithm T from TAOCP (Don. Knuth), vol. 1.
@@ -259,7 +296,8 @@ impl Graph {
         let mut independent_nodes_queue: VecDeque<Sym> = self
             .nodes
             .iter()
-            .filter_map(|(&sym, node)| {
+            .enumerate()
+            .filter_map(|(sym, node)| {
                 if node.predecessor_count == 0 {
                     Some(sym)
                 } else {
@@ -275,36 +313,28 @@ impl Graph {
 
         let mut out = BufWriter::new(io::stdout().lock());
 
-        while !self.nodes.is_empty() {
+        for _ in 0..self.nodes.len() {
             let v = self.find_next_node(&mut independent_nodes_queue);
 
             // Write the node exactly as it appeared in the input, followed by a newline
             out.write_all(self.get_node_name(v)).map_err(Error::Write)?;
             writeln!(out).map_err(Error::Write)?;
 
-            if let Some(node_to_process) = self.nodes.remove(&v) {
-                for successor_name in node_to_process.successor_tokens.into_iter().rev() {
-                    // we reverse to match GNU tsort order
-                    let successor_node = self
-                        .nodes
-                        .get_mut(&successor_name)
-                        .expect("node is part of the graph");
+            for index in self.nodes[v].successors.clone().rev() {
+                // we reverse to match GNU tsort order
+                let successor_name = self.successors[index];
+                let successor_node = &mut self.nodes[successor_name];
 
-                    successor_node.predecessor_count -= 1;
+                successor_node.predecessor_count -= 1;
 
-                    if successor_node.predecessor_count == 0 {
-                        independent_nodes_queue.push_back(successor_name);
-                    }
+                if successor_node.predecessor_count == 0 {
+                    independent_nodes_queue.push_back(successor_name);
                 }
             }
         }
 
         out.flush().map_err(Error::Write)?;
         Ok(())
-    }
-
-    pub fn indegree(&self, sym: Sym) -> Option<usize> {
-        self.nodes.get(&sym).map(|data| data.predecessor_count)
     }
 
     fn find_next_node(&mut self, frontier: &mut VecDeque<Sym>) -> Sym {
@@ -343,19 +373,25 @@ impl Graph {
 
         self.remove_edge(u, v);
 
-        if self.indegree(v).expect("node is part of the graph") == 0 {
+        if self.nodes[v].predecessor_count == 0 {
             frontier.push_back(v);
         }
     }
 
     fn detect_cycle(&self) -> Vec<Sym> {
-        // Sort by name for deterministic output.
-        let mut nodes: Vec<_> = self.nodes.keys().copied().collect();
+        // The frontier is empty, so every remaining node has positive indegree.
+        let mut nodes: Vec<_> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(sym, node)| (node.predecessor_count > 0).then_some(sym))
+            .collect();
 
+        // Sort by name for deterministic output.
         nodes.sort_unstable_by(|a, b| self.get_node_name(*a).cmp(self.get_node_name(*b)));
 
-        let mut visited = FxHashMap::default();
-        let mut stack = Vec::with_capacity(self.nodes.len());
+        let mut visited = vec![VisitedState::Unvisited; self.nodes.len()];
+        let mut stack = Vec::with_capacity(nodes.len());
 
         for &node in &nodes {
             if self.dfs(node, &mut visited, &mut stack) {
@@ -375,54 +411,44 @@ impl Graph {
     fn dfs<'a>(
         &'a self,
         node: Sym,
-        visited: &mut FxHashMap<Sym, VisitedState>,
+        visited: &mut [VisitedState],
         stack: &mut Vec<(Sym, &'a [Sym])>,
     ) -> bool {
-        stack.push((
-            node,
-            self.nodes
-                .get(&node)
-                .map_or(&[], |n: &Node| &n.successor_tokens),
-        ));
-
-        let state = *visited.entry(node).or_insert(VisitedState::Opened);
-
-        if state == VisitedState::Closed {
+        if visited[node] == VisitedState::Closed {
             return false;
         }
+        visited[node] = VisitedState::Opened;
+        stack.push((node, &self.successors[self.nodes[node].successors.clone()]));
 
         while let Some((node, pending_successors)) = stack.pop() {
             let Some((&next_node, pending)) = pending_successors.split_first() else {
                 // no more pending successors in the list -> close the node
-                visited.insert(node, VisitedState::Closed);
+                visited[node] = VisitedState::Closed;
                 continue;
             };
 
             // schedule processing for the pending part of successors for this node
             stack.push((node, pending));
 
-            match visited.entry(next_node) {
-                Entry::Vacant(v) => {
+            match visited[next_node] {
+                VisitedState::Unvisited => {
                     // first visit of the node
-                    v.insert(VisitedState::Opened);
+                    visited[next_node] = VisitedState::Opened;
 
                     stack.push((
                         next_node,
-                        self.nodes
-                            .get(&next_node)
-                            .map_or(&[], |n| &n.successor_tokens),
+                        &self.successors[self.nodes[next_node].successors.clone()],
                     ));
                 }
 
-                Entry::Occupied(o) => {
-                    if *o.get() == VisitedState::Opened {
-                        // We have found a node that was already visited by another
-                        // iteration => loop completed. The stack may contain
-                        // unrelated nodes. This allows narrowing the loop down.
-                        stack.push((next_node, &[]));
-                        return true;
-                    }
+                VisitedState::Opened => {
+                    // We have found a node that was already visited by another
+                    // iteration => loop completed. The stack may contain
+                    // unrelated nodes. This allows narrowing the loop down.
+                    stack.push((next_node, &[]));
+                    return true;
                 }
+                VisitedState::Closed => {}
             }
         }
 
