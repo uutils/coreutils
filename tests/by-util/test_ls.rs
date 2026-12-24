@@ -6138,6 +6138,32 @@ fn test_ls_dired_offsets_follow_quoted_dir_headers() {
 }
 
 #[test]
+fn test_ls_dired_offsets_after_dir_without_entries() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("a");
+    at.mkdir("b");
+    at.mkdir("c");
+    at.touch("c/x");
+
+    // "a" and "b" are empty, but their heading and "total" line must still
+    // count towards the offsets of what is printed after them.
+    let result = scene.ucmd().args(&["--dired", "a", "b", "c"]).succeeds();
+    assert_eq!(dired_names(result.stdout_str()), ["x"]);
+    assert_eq!(subdired_names(result.stdout_str()), ["a", "b", "c"]);
+
+    at.mkdir_all("tree/a");
+    at.mkdir_all("tree/b");
+    at.touch("tree/b/y");
+    let result = scene.ucmd().args(&["--dired", "-R", "tree"]).succeeds();
+    assert_eq!(dired_names(result.stdout_str()), ["a", "b", "y"]);
+    assert_eq!(
+        subdired_names(result.stdout_str()),
+        ["tree", "tree/a", "tree/b"]
+    );
+}
+
+#[test]
 fn test_ls_dired_and_zero_are_incompatible() {
     let scene = TestScenario::new(util_name!());
     scene.fixtures.touch("a");
