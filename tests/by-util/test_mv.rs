@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore mydir hardlinked tmpfs notty unwriteable myfolder SRCDATA DSTDATA REALDATA realfile
+// spell-checker:ignore mydir hardlinked tmpfs notty unwriteable myfolder SRCDATA DSTDATA REALDATA realfile ENOTDIR somedir
 // spell-checker:ignore dirattr dirvalue setfattr getfattr
 
 use rstest::rstest;
@@ -2272,6 +2272,80 @@ mod inter_partition_copying {
             mode, 0o6755,
             "setuid/setgid must be kept when ownership was preserved, got {mode:o}"
         );
+    }
+
+    // The same goes for a file moved along with the directory holding it.
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[test]
+    fn test_mv_inter_partition_dir_keeps_setuid_of_files() {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+
+        at.mkdir_all("tools/bin");
+        at.write("tools/bin/helper", "helper contents");
+        set_permissions(
+            at.plus("tools/bin/helper"),
+            PermissionsExt::from_mode(0o6711),
+        )
+        .unwrap();
+
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        let dest = other_fs_tempdir.path().join("tools");
+
+        scene.ucmd().arg("tools").arg(&dest).succeeds().no_output();
+
+        let moved = dest.join("bin/helper");
+        let mode = fs::metadata(&moved).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o6711, "got {mode:o}");
+        assert_eq!(fs::read_to_string(&moved).unwrap(), "helper contents");
+        assert!(!at.dir_exists("tools"));
+    }
+
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[rstest::rstest]
+    #[case::file("note", &[""])]
+    #[case::symlink("link", &[""])]
+    #[case::fifo("pipe", &[""])]
+    #[case::directory("album", &["", "note", "link", "pipe", "empty"])]
+    fn test_mv_inter_partition_keeps_times(#[case] source: &str, #[case] moved: &[&str]) {
+        use filetime::{FileTime, set_symlink_file_times};
+
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        let accessed = FileTime::from_unix_time(1_111_111_111, 222_000_000);
+        let modified = FileTime::from_unix_time(1_234_567_890, 987_654_321);
+
+        at.mkdir_all("album/empty");
+        for dir in ["", "album/"] {
+            at.write(format!("{dir}note"), "note contents");
+            at.relative_symlink_file("missing", format!("{dir}link"));
+            at.mkfifo(format!("{dir}pipe"));
+        }
+        // The directory itself comes last, as filling it changes its times.
+        for name in moved.iter().rev() {
+            let path = at.plus(source).join(name);
+            // A trailing slash would follow a symlink.
+            let path = path.components().as_path();
+            set_symlink_file_times(path, accessed, modified).unwrap();
+        }
+
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        let dest = other_fs_tempdir.path().join("moved");
+        scene.ucmd().arg(source).arg(&dest).succeeds().no_output();
+
+        for name in moved {
+            let path = dest.join(name);
+            let meta = fs::symlink_metadata(path.components().as_path()).unwrap();
+            assert_eq!(
+                FileTime::from_last_modification_time(&meta),
+                modified,
+                "{name:?}"
+            );
+            // mv reads directories and symlinks before it gets to copy them.
+            if !meta.is_dir() && !meta.is_symlink() {
+                assert_eq!(FileTime::from_last_access_time(&meta), accessed, "{name:?}");
+            }
+        }
     }
 
     // Directories below the moved one keep their mode and their ACL (#15784).

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore udev pcent iuse itotal iused ipcent binfmt Utilisé Monté
+// spell-checker:ignore udev pcent iuse itotal iused ipcent ifree outpu binfmt Utilisé Monté
 
 #![allow(
     clippy::similar_names,
@@ -1363,13 +1363,17 @@ fn test_json() {
     let table = new_ucmd!().args(&["-B1", "."]).succeeds().stdout_move_str();
     let cells: Vec<&str> = table.lines().nth(1).unwrap().split_whitespace().collect();
     let keys: Vec<&String> = rows[0].as_object().unwrap().keys().collect();
-    let mut expected = vec!["filesystem", "size", "used", "available"];
-    // Apple's df shows a Capacity column by default.
-    if cfg!(target_vendor = "apple") {
-        expected.push("capacity_percent");
-    }
-    expected.extend(["use_percent", "mounted_on"]);
-    assert_eq!(keys, expected);
+    assert_eq!(
+        keys,
+        [
+            "filesystem",
+            "size",
+            "used",
+            "available",
+            "use_percent",
+            "mounted_on"
+        ]
+    );
     // `used` and `available` may change between the two runs.
     assert_eq!(rows[0]["filesystem"], cells[0]);
     assert_eq!(rows[0]["size"], cells[1].parse::<u64>().unwrap());
