@@ -168,7 +168,7 @@ fn main() -> ExitCode {
         // Could be something like:
         // #[cfg(not(feature = "only_english"))]
         validation::setup_localization_or_exit(util);
-        let code = uumain(vec![util_os].into_iter().chain(args));
+        let code = uumain(std::iter::once(util_os).chain(args));
         // `exit` remaps the code for WASI's `proc_exit`; preview 2 also maps
         // every nonzero `ExitCode` returned from main to 1, so WASI always
         // has to go through `exit` rather than return.
