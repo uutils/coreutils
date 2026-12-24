@@ -1057,6 +1057,18 @@ fn test_fast_copy_resizes_pipe_for_large_file() {
     let data = vec![b'a'; 128 * 1024]; // 128 KiB (> 64 KiB)
     std::fs::write(scene.fixtures.plus("big"), &data).unwrap();
 
+    // Under heavy load Linux may allocate pipes smaller than 64 KiB,
+    // in which case a single splice never reaches the resize threshold.
+    let Ok((probe_rd, _)) = std::io::pipe() else {
+        eprintln!("TEST SKIPPED: cannot create probe pipe");
+        return;
+    };
+    let pipe_sz = rustix::pipe::fcntl_getpipe_size(&probe_rd).unwrap_or(0);
+    if pipe_sz < 64 * 1024 {
+        eprintln!("TEST SKIPPED: pipe size ({pipe_sz}) < 64 KiB");
+        return;
+    }
+    
     let Ok(output) = std::process::Command::new("strace")
         .args(["-qq", "-o", "trace"])
         .args(["-e", "trace=?pipe,pipe2,?fcntl,?fcntl64"])
