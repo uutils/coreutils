@@ -27,6 +27,75 @@ pub fn copy_fast(
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub use std::io::copy as copy_fast;
 
+/// Copy a regular file into a newly created or truncated file, preserving holes
+/// when the source filesystem can identify them. Both files must be at offset 0.
+#[cfg(unix)]
+pub fn copy_regular(
+    mut src: &std::fs::File,
+    mut dst: &std::fs::File,
+    meta: &std::fs::Metadata,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    // Avoid extra seeks for dense files. st_blocks counts 512-byte units.
+    if meta.blocks() < meta.len() / 512 {
+        #[cfg(has_seek_hole)]
+        if try_copy_sparse(src, dst, meta.len())? {
+            return Ok(());
+        }
+    }
+    copy_fast(&mut src, &mut dst)?;
+    Ok(())
+}
+
+/// Copy only data extents. Return `false` if the filesystem lacks `SEEK_DATA`
+/// and neither file position has changed.
+#[cfg(has_seek_hole)]
+fn try_copy_sparse(src: &std::fs::File, dst: &std::fs::File, size: u64) -> std::io::Result<bool> {
+    use rustix::fs::{SeekFrom, seek};
+    use rustix::io::Errno;
+    use std::io::ErrorKind;
+
+    // Establish trailing holes and reject destinations that cannot be resized
+    // before writing any data.
+    dst.set_len(size)?;
+    let mut offset = 0;
+    while offset < size {
+        let data = match seek(src, SeekFrom::Data(offset)) {
+            Ok(data) => data,
+            // No more data, including a file made entirely of holes.
+            Err(Errno::NXIO) => break,
+            Err(Errno::INVAL | Errno::NOTSUP) if offset == 0 => {
+                // Leave an empty destination for the sequential copy.
+                dst.set_len(0)?;
+                return Ok(false);
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let hole = seek(src, SeekFrom::Hole(data))?.min(size);
+        if data < offset || hole <= data {
+            return Err(ErrorKind::InvalidData.into());
+        }
+
+        seek(src, SeekFrom::Start(data))?;
+        seek(dst, SeekFrom::Start(data))?;
+        let len = hole - data;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let copied = crate::pipes::send_n_bytes(src, dst, len)?;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let copied = std::io::copy(&mut std::io::Read::take(src, len), &mut &*dst)?;
+        if copied != len {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        offset = hole;
+    }
+    // A size change can turn a short copy into an apparent trailing hole.
+    if src.metadata()?.len() != size {
+        return Err(ErrorKind::UnexpectedEof.into());
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 #[cfg(any(target_os = "linux", target_os = "android"))] // copy_fast is io::copy on other platforms. nothing to test.
 mod tests {
@@ -49,6 +118,19 @@ mod tests {
             .truncate(true)
             .open(temp_dir.path().join("file.txt"))
             .unwrap()
+    }
+
+    #[test]
+    fn sparse_copy_rejects_a_truncated_source() {
+        let src = new_temp_file();
+        src.set_len(1024 * 1024).unwrap();
+        let meta = src.metadata().unwrap();
+        src.set_len(0).unwrap();
+
+        // SEEK_DATA now reports no data. Treating that as a hole would let
+        // mv remove the source after copying a file of the wrong size.
+        let err = copy_regular(&src, &new_temp_file(), &meta).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

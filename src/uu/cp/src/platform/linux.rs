@@ -150,44 +150,14 @@ fn check_sparse_detection(src_file: &File) -> io::Result<bool> {
     Ok(blocks < size / 512)
 }
 
-/// Optimized [`sparse_copy_fd`] doesn't create holes for large sequences of zeros in non `sparse_files`
-/// Used when `--sparse=auto`
+/// Preserve existing holes for `--sparse=auto` without scanning for runs of zeros.
 fn sparse_copy_without_hole_fd(src_file: &File, dst_file: &File, context: &str) -> CopyResult<()> {
-    let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_owned());
-
-    let size = src_file.metadata().map_err(ctx_err)?.size();
-    dst_file.set_len(size).map_err(ctx_err)?;
-    let mut current_offset = 0;
-    // Maximize the data read at once to 16 MiB to avoid memory hogging with large files
-    // 16 MiB chunks should saturate an SSD
-    // At least 1 byte, so that a source that was empty at fstat time but
-    // gained data before the SEEK_DATA loop cannot make `step_by` panic.
-    let step = size.clamp(1, 16 * 1024 * 1024) as usize;
-    let mut buf = uucore::zeroed_alloc::try_new_vec(step).map_err(ctx_err)?;
-    while let Ok(data) = seek(src_file, SeekFrom::Data(current_offset)) {
-        current_offset = data;
-        let Ok(hole) = seek(src_file, SeekFrom::Hole(current_offset)) else {
-            break;
-        };
-        let len = hole - current_offset;
-        // Read and write data in chunks of `step` while reusing the same buffer
-        for i in (0..len).step_by(step) {
-            // Ensure we don't read past the end of the file or the start of
-            // the next hole. Take the min in u64: casting `len - i` first
-            // would truncate extents of 4 GiB and more on 32-bit targets.
-            let read_len = std::cmp::min(len - i, step as u64) as usize;
-            let buf = &mut buf[..read_len];
-            src_file
-                .read_exact_at(buf, current_offset + i)
-                .map_err(ctx_err)?;
-            dst_file
-                .write_all_at(buf, current_offset + i)
-                .map_err(ctx_err)?;
-        }
-        current_offset = hole;
-    }
-    Ok(())
+    src_file
+        .metadata()
+        .and_then(|meta| buf_copy::copy_regular(src_file, dst_file, &meta))
+        .map_err(|e| CpError::IoErrContext(e, context.to_owned()))
 }
+
 /// Perform a sparse copy from one file to another.
 /// Creates a holes for large sequences of zeros in `non_sparse_files`, used for `--sparse=always`
 fn sparse_copy_fd(src_file: &mut File, dst_file: &File, context: &str) -> CopyResult<()> {

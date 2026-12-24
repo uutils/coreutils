@@ -23,6 +23,16 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             target_os = "solaris",
             target_vendor = "apple"
         ) },
+        // Targets where rustix exposes SeekFrom::Data and SeekFrom::Hole.
+        has_seek_hole: { any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "illumos",
+            target_os = "solaris"
+        ) },
         // Targets that build the signals module.
         has_signals: { any(
             windows,
