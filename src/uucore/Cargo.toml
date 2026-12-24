@@ -229,7 +229,7 @@ safe-copy = ["rustix/fs"]
 safe-traversal = ["fs", "libc", "nix/fs", "nix/dir", "nix/user", "rustix/fs"]
 selinux = ["dep:selinux", "libc"]
 smack = ["xattr"]
-signals = ["libc", "rustix/event", "rustix/fs", "rustix/process"]
+signals = ["libc", "rustix/event", "rustix/fs"]
 sum = [
   "digest",
   "hex",

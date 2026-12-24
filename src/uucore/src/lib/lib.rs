@@ -172,8 +172,7 @@ use std::sync::{LazyLock, OnceLock, atomic::Ordering};
 use std::{iter, str};
 
 /// Sets the action of `sig` to `handler` with `flags` and an empty mask, and
-/// returns the previous action. rustix leaves signal dispositions to libc (see
-/// its `not_implemented::libc_internals`), so this goes straight to libc.
+/// returns the previous action. rustix leaves this to libc.
 ///
 /// `handler` must be `SIG_DFL`, `SIG_IGN` or an async-signal-safe handler.
 #[cfg(all(unix, any(feature = "process", feature = "signals")))]

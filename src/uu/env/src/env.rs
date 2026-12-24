@@ -39,6 +39,8 @@ use uucore::display::{Quotable, print_all_env_vars_quoted};
 use uucore::error::{ExitCode, UError, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::i18n::get_ctype_encoding;
 use uucore::line_ending::LineEnding;
+#[cfg(all(unix, not(target_os = "fuchsia")))]
+use uucore::process::{SignalSet, signal_from_raw};
 use uucore::quoting_style::{QuotingStyle, parser as qs_parser, quoting_style_or_tty_env};
 #[cfg(all(unix, not(target_os = "fuchsia")))]
 use uucore::signals::{signal_by_name_or_value, signal_name_by_value, signal_number_upper_bound};
@@ -1468,14 +1470,20 @@ fn apply_signal_action(
     request.for_each_signal(|sig_value| {
         // On some platforms ALL_SIGNALS may contain values that are not valid in libc.
         // Skip those invalid ones and continue (GNU env also ignores undefined signals).
-        let Some(sig) = uucore::signals::signal_from_raw(sig_value) else {
+        let Some(signal) = signal_from_raw(sig_value) else {
             return Ok(());
         };
+        let sig = signal.as_raw();
 
         match action_kind {
             SignalActionKind::Default => set_signal_disposition(sig, libc::SIG_DFL)?,
             SignalActionKind::Ignore => set_signal_disposition(sig, libc::SIG_IGN)?,
-            SignalActionKind::Block => block_signal(sig)?,
+            SignalActionKind::Block => {
+                let mut set = SignalSet::empty();
+                set.add(signal);
+                set.thread_block()
+                    .map_err(|err| signal_action_error(sig, &err))?;
+            }
         }
 
         if sig == libc::SIGPIPE {
@@ -1500,21 +1508,6 @@ fn set_signal_disposition(sig: i32, handler: libc::sighandler_t) -> UResult<()> 
 }
 
 #[cfg(all(unix, not(target_os = "fuchsia")))]
-fn block_signal(sig: i32) -> UResult<()> {
-    // SAFETY: `set` is initialized by sigemptyset before use.
-    let res = unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&raw mut set);
-        libc::sigaddset(&raw mut set, sig);
-        libc::sigprocmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut())
-    };
-    if res == -1 {
-        return Err(signal_action_error(sig, &io::Error::last_os_error()));
-    }
-    Ok(())
-}
-
-#[cfg(all(unix, not(target_os = "fuchsia")))]
 fn signal_action_error(sig: i32, err: &io::Error) -> Box<dyn UError> {
     USimpleError::new(
         125,
@@ -1530,20 +1523,15 @@ fn signal_action_error(sig: i32, err: &io::Error) -> Box<dyn UError> {
 /// whether env was asked for that or inherited it, as GNU does.
 #[cfg(all(unix, not(target_os = "fuchsia")))]
 fn list_signal_handling() {
-    // SAFETY: a null new mask only queries the current one into `mask`.
-    let mask = unsafe {
-        let mut mask: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&raw mut mask);
-        libc::sigprocmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut mask);
-        mask
-    };
+    let mask = SignalSet::thread_blocked().unwrap_or_else(|_| SignalSet::empty());
     for sig_value in 1..=signal_number_upper_bound() {
         let Some(signal_name) = signal_name_by_value(sig_value) else {
             continue;
         };
-        let Some(sig) = uucore::signals::signal_from_raw(sig_value) else {
+        let Some(signal) = signal_from_raw(sig_value) else {
             continue;
         };
+        let sig = signal.as_raw();
         // SAFETY: a null new action only queries the current one, into a
         // zeroed `sigaction` that `sigaction(2)` fills in entirely.
         let ignored = unsafe {
@@ -1551,9 +1539,7 @@ fn list_signal_handling() {
             libc::sigaction(sig, std::ptr::null(), &raw mut current) == 0
                 && current.sa_sigaction == libc::SIG_IGN
         };
-        // SAFETY: `sigismember` only reads the set it is given.
-        let blocked = unsafe { libc::sigismember(&raw const mask, sig) == 1 };
-        let state = match (blocked, ignored) {
+        let state = match (mask.contains(signal), ignored) {
             (true, true) => "BLOCK,IGNORE",
             (true, false) => "BLOCK",
             (false, true) => "IGNORE",

@@ -21,6 +21,7 @@ fluent = { workspace = true }
 thiserror = { workspace = true }
 uucore = { workspace = true, features = [
   "parser-num",
+  "process",
   "quoting-style",
   "signals",
 ] }

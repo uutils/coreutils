@@ -677,19 +677,6 @@ pub fn signal_list_value_by_name_or_number(spec: &str) -> Option<usize> {
     })
 }
 
-/// Validates a raw signal number: a named signal, or a real-time one
-/// (`SIGRTMIN..=SIGRTMAX`), which rustix does not name. Gaps such as glibc's
-/// reserved 32/33 are rejected, like GNU does.
-#[cfg(unix)]
-pub fn signal_from_raw(signal: usize) -> Option<i32> {
-    let raw = i32::try_from(signal).ok().filter(|&s| s > 0)?;
-    if rustix::process::Signal::from_named_raw(raw).is_some() {
-        return Some(raw);
-    }
-    realtime_signal_bounds()
-        .and_then(|(rtmin, rtmax)| (rtmin..=rtmax).contains(&signal).then_some(raw))
-}
-
 /// Set a signal's disposition to `SIG_DFL` or `SIG_IGN`. Works for real-time
 /// signals too.
 #[cfg(unix)]
@@ -723,7 +710,6 @@ pub fn install_signal_handler(
     sig: i32,
     handler: extern "C" fn(core::ffi::c_int),
 ) -> std::io::Result<()> {
-    // libc rather than rustix's `Signal`, so real-time signals work too.
     crate::set_sigaction(sig, handler as libc::sighandler_t, libc::SA_RESTART).map(drop)
 }
 

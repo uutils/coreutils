@@ -9,6 +9,8 @@
 
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
 use libc::pid_t;
+#[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
+use rustix::io::Errno;
 use rustix::process::Signal;
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
 use rustix::process::{
@@ -26,36 +28,27 @@ use timer::Timer;
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
 use super::{ChildExt, TimeoutRet};
 
-/// Build a rustix [`Signal`] from a raw number. Real-time signals are not
-/// "named", so [`Signal::from_named_raw`] rejects them: accept those by range.
-#[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
-fn signal_from_value(signal: usize) -> io::Result<Signal> {
-    let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
-    let raw = i32::try_from(signal)
-        .ok()
-        .filter(|&s| s > 0)
-        .ok_or_else(invalid)?;
-    if let Some(sig) = Signal::from_named_raw(raw) {
-        return Ok(sig);
-    }
+/// Converts a raw number to a valid [`Signal`], real-time signals included.
+pub fn signal_from_raw(signal: usize) -> Option<Signal> {
+    let raw = i32::try_from(signal).ok()?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if (libc::SIGRTMIN()..=libc::SIGRTMAX()).contains(&raw) {
         // SAFETY: `raw` is a real-time signal of this platform.
-        return Ok(unsafe { Signal::from_raw_unchecked(raw) });
+        return Some(unsafe { Signal::from_raw_unchecked(raw) });
     }
-    Err(invalid())
+    Signal::from_named_raw(raw)
 }
 
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
 impl ChildExt for Child {
     fn send_signal(&mut self, signal: usize) -> io::Result<()> {
-        let pid = Pid::from_raw(self.id() as pid_t)
-            .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+        let pid = Pid::from_raw(self.id() as pid_t).ok_or(Errno::INVAL)?;
         // signal == 0 only probes whether the pid is still alive.
         if signal == 0 {
             return test_kill_process(pid).map_err(io::Error::from);
         }
-        kill_process(pid, signal_from_value(signal)?).map_err(io::Error::from)
+        let signal = signal_from_raw(signal).ok_or(Errno::INVAL)?;
+        kill_process(pid, signal).map_err(io::Error::from)
     }
 
     fn send_signal_group(&mut self, signal: usize) -> io::Result<()> {
@@ -71,7 +64,7 @@ impl ChildExt for Child {
             return test_kill_current_process_group().map_err(io::Error::from);
         }
 
-        let sig = signal_from_value(signal)?;
+        let sig = signal_from_raw(signal).ok_or(Errno::INVAL)?;
         let sig_raw = sig.as_raw();
 
         // Ignore the signal temporarily so we don't receive it ourselves.
@@ -111,7 +104,7 @@ impl ChildExt for Child {
     }
 }
 
-/// A set of signals, i.e. a `sigset_t`. rustix leaves the signal mask to libc.
+/// A set of signals, i.e. a `sigset_t`.
 pub struct SignalSet(libc::sigset_t);
 
 impl SignalSet {
@@ -131,22 +124,36 @@ impl SignalSet {
         unsafe { libc::sigaddset(&raw mut self.0, signal.as_raw()) };
     }
 
+    /// Whether `signal` is in the set.
+    pub fn contains(&self, signal: Signal) -> bool {
+        // SAFETY: the set is initialized and only read.
+        unsafe { libc::sigismember(&raw const self.0, signal.as_raw()) == 1 }
+    }
+
+    /// The signals currently blocked for the calling thread.
+    pub fn thread_blocked() -> io::Result<Self> {
+        // Blocking no additional signal only queries the mask.
+        Self::empty().mask(libc::SIG_BLOCK)
+    }
+
     /// Blocks every signal of the set for the calling thread.
     pub fn thread_block(&self) -> io::Result<()> {
-        self.mask(libc::SIG_BLOCK)
+        self.mask(libc::SIG_BLOCK).map(drop)
     }
 
     /// Unblocks every signal of the set for the calling thread. Async-signal-safe,
     /// so it can be called from a pre-exec hook.
     pub fn thread_unblock(&self) -> io::Result<()> {
-        self.mask(libc::SIG_UNBLOCK)
+        self.mask(libc::SIG_UNBLOCK).map(drop)
     }
 
-    fn mask(&self, how: libc::c_int) -> io::Result<()> {
-        // SAFETY: the set is initialized and `how` is one of the documented values.
-        let res = unsafe { libc::pthread_sigmask(how, &raw const self.0, std::ptr::null_mut()) };
+    /// Changes the mask of the calling thread and returns the previous one.
+    fn mask(&self, how: libc::c_int) -> io::Result<Self> {
+        let mut old = Self::empty();
+        // SAFETY: both sets are initialized and `how` is one of the documented values.
+        let res = unsafe { libc::pthread_sigmask(how, &raw const self.0, &raw mut old.0) };
         if res == 0 {
-            Ok(())
+            Ok(old)
         } else {
             Err(io::Error::from_raw_os_error(res))
         }
@@ -398,12 +405,16 @@ mod tests {
     use super::*;
 
     fn is_blocked(sig: Signal) -> bool {
-        // SAFETY: a null new mask only queries the current one into `mask`.
-        unsafe {
-            let mut mask: libc::sigset_t = std::mem::zeroed();
-            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut mask);
-            libc::sigismember(&raw const mask, sig.as_raw()) == 1
-        }
+        SignalSet::thread_blocked().unwrap().contains(sig)
+    }
+
+    #[test]
+    fn test_signal_set_contains() {
+        let mut set = SignalSet::empty();
+        assert!(!set.contains(Signal::HUP));
+        set.add(Signal::HUP);
+        assert!(set.contains(Signal::HUP));
+        assert!(!set.contains(Signal::INT));
     }
 
     #[test]
@@ -423,21 +434,15 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
     #[test]
-    fn test_signal_from_value() {
-        assert_eq!(
-            signal_from_value(libc::SIGTERM as usize).unwrap(),
-            Signal::TERM
-        );
-        assert!(signal_from_value(0).is_err());
-        assert!(signal_from_value(usize::MAX).is_err());
+    fn test_signal_from_raw() {
+        assert_eq!(signal_from_raw(libc::SIGTERM as usize), Some(Signal::TERM));
+        assert_eq!(signal_from_raw(0), None);
+        assert_eq!(signal_from_raw(usize::MAX), None);
         #[cfg(any(target_os = "linux", target_os = "android"))]
         assert_eq!(
-            signal_from_value(libc::SIGRTMIN() as usize)
-                .unwrap()
-                .as_raw(),
-            libc::SIGRTMIN()
+            signal_from_raw(libc::SIGRTMIN() as usize).map(Signal::as_raw),
+            Some(libc::SIGRTMIN())
         );
     }
 }

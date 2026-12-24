@@ -95,11 +95,7 @@ fn test_verbose() {
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn test_signal_realtime() {
-    // A real-time signal must be forwarded to the child so it terminates on its own;
-    // otherwise timeout falls back to SIGKILL (exit 137 + a KILL line). Regression for
-    // tests/env/env-signal-handler.sh.
-    // The kill-after window is generous: a regression sends SIGKILL at once, while a
-    // slow CI container just needs time to tear the child down.
+    // If RTMIN is not forwarded, timeout falls back to KILL and exits with 137.
     if !uutests::util::realtime_signals_terminate() {
         println!("test skipped: real-time signals are not delivered in this environment");
         return;
