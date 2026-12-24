@@ -102,7 +102,15 @@ fn mknod(file_name: &OsStr, config: Config) -> i32 {
         None
     };
 
-    let create_node = || mknodat(CWD, file_name, file_type, config.mode, config.dev).err();
+    let create_node = || {
+        // glibc rejects dev values that don't fit in the 32-bit kernel syscall argument;
+        // rustix passes dev straight through, which would silently truncate it.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if u32::try_from(config.dev).is_err() {
+            return Some(rustix::io::Errno::INVAL);
+        }
+        mknodat(CWD, file_name, file_type, config.mode, config.dev).err()
+    };
     let mknod_err = if config.use_umask {
         create_node()
     } else {
