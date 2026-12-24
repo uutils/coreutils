@@ -6,6 +6,7 @@ bstr
 bytecount
 byteorder
 clap_mangen
+flate
 foldhash
 hashbrown
 icu_datetime

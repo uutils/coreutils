@@ -4337,8 +4337,8 @@ fn test_cp_recursive_char_device(#[case] flag: &str) {
             at.plus("null").metadata().unwrap().rdev()
         );
         assert_eq!(
-            null2_metadata.permissions().mode() & 0o777,
-            mode.bits() as _
+            Mode::from_bits_truncate((null2_metadata.permissions().mode() & 0o777) as _),
+            mode
         );
     } else {
         print!("Test skipped; copying a char device node requires CAP_MKNOD");
@@ -5702,6 +5702,99 @@ fn test_cp_attributes_only() {
 }
 
 #[test]
+fn test_cp_attr_only_copy_mode_preserves_contents() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("source", "source data");
+    at.write("dest", "keep this");
+
+    let options = cp::Options {
+        copy_mode: cp::CopyMode::AttrOnly,
+        ..cp::Options::default()
+    };
+    cp::copy(&[at.plus("source")], &at.plus("dest"), &options).unwrap();
+
+    assert_eq!(at.read("dest"), "keep this");
+}
+
+#[rstest]
+#[case::empty_template("")]
+#[case::nonempty_template("template contents")]
+fn test_cp_update_attributes_only(#[case] template: &str) {
+    use filetime::{FileTime, set_file_mtime};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    let src_time = FileTime::from_unix_time(1_600_003_600, 0);
+    let dest_time = FileTime::from_unix_time(1_600_000_000, 0);
+    at.write("template", template);
+    at.write("document", "keep this");
+    set_file_mtime(at.plus("template"), src_time).unwrap();
+    set_file_mtime(at.plus("document"), dest_time).unwrap();
+
+    ucmd.args(&[
+        "-u",
+        "--attributes-only",
+        "--preserve=timestamps",
+        "template",
+        "document",
+    ])
+    .succeeds()
+    .no_output();
+
+    assert_eq!(at.read("document"), "keep this");
+    assert_eq!(
+        FileTime::from_last_modification_time(&at.metadata("document")),
+        src_time
+    );
+}
+
+#[test]
+fn test_cp_update_attributes_only_missing_destination() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("template", "template contents");
+
+    ucmd.args(&["-u", "--attributes-only", "template", "new"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("new"), "");
+}
+
+#[test]
+fn test_cp_remove_destination_attributes_only_regular_file() {
+    use filetime::{FileTime, set_file_mtime};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("template", "template contents");
+    at.write("document", "old contents");
+    #[cfg(unix)]
+    let old_document = at.open("document");
+    let src_time = FileTime::from_unix_time(1_600_003_600, 0);
+    set_file_mtime(at.plus("template"), src_time).unwrap();
+
+    ucmd.args(&[
+        "--remove-destination",
+        "--attributes-only",
+        "--preserve=timestamps",
+        "template",
+        "document",
+    ])
+    .succeeds()
+    .no_output();
+
+    assert_eq!(at.read("document"), "");
+    #[cfg(unix)]
+    assert_eq!(
+        std::io::read_to_string(old_document).unwrap(),
+        "old contents"
+    );
+    assert_eq!(
+        FileTime::from_last_modification_time(&at.metadata("document")),
+        src_time
+    );
+}
+
+#[test]
 #[cfg(unix)]
 fn test_cp_attributes_only_dest_open_error() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -6214,6 +6307,20 @@ fn test_cp_force_remove_destination_attributes_only_with_symlink() {
         at.read("file2"),
         "Contents of file1 and file2 do not match"
     );
+}
+
+#[test]
+fn test_cp_attributes_only_preserves_symlink_with_missing_destination() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("target", "file contents");
+    at.relative_symlink_file("target", "source");
+
+    ucmd.args(&["-P", "--attributes-only", "source", "dest"])
+        .succeeds()
+        .no_output();
+
+    assert!(at.is_symlink("dest"));
+    assert_eq!(at.read_symlink("dest"), "target");
 }
 
 #[test]
@@ -8944,6 +9051,57 @@ fn test_cp_recursive_no_dereference_symlink_to_directory() {
     assert_eq!(at.resolve_link("dest"), "source_dir");
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_cp_recursive_cli_dereference_directory_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("release");
+    at.set_mode("release", 0o700);
+    at.write("release/app", "app data");
+    at.relative_symlink_file("app", "release/tool");
+    at.mkdir("release/sub");
+    at.write("release/sub/file", "sub data");
+    at.relative_symlink_dir("sub", "release/sublink");
+    at.relative_symlink_dir("release", "current");
+    at.mkdir("fresh");
+
+    ucmd.umask(0o022)
+        .args(&["-RH", "current", "fresh/"])
+        .succeeds();
+
+    assert!(!at.is_symlink("fresh/current"));
+    assert_eq!(at.read("fresh/current/app"), "app data");
+    assert_eq!(at.read_symlink("fresh/current/tool"), "app");
+    assert!(at.is_symlink("fresh/current/sublink"));
+    assert_eq!(at.read_symlink("fresh/current/sublink"), "sub");
+    assert_eq!(
+        at.metadata("fresh/current").permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(unix)]
+fn test_cp_recursive_cli_dereference_directory_symlink_refuses_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("release");
+    at.write("release/app", "app data");
+    at.relative_symlink_dir("release", "current");
+    at.mkdir("existing");
+    at.write("existing/current", "keep me");
+
+    ucmd.args(&["-RH", "current", "existing/"])
+        .fails()
+        .code_is(1)
+        .stderr_only(
+            "cp: cannot overwrite non-directory 'existing/current' with directory 'current'\n",
+        );
+
+    assert_eq!(at.read("existing/current"), "keep me");
+}
+
 #[test]
 #[cfg(unix)]
 fn test_cp_recursive_files_ending_in_backslash() {
@@ -10047,4 +10205,36 @@ fn test_progressbar_copy_or_skip(
         result.no_output();
     }
     assert_eq!(at.read("dest"), if copied { content } else { "keep me" });
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "wasi")))]
+fn test_recursive_copy_unwritable_destination_keeps_error_context() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("source");
+    at.mkdir("dest");
+    at.mkdir("dest/source");
+    at.write("source/blocked", "new contents");
+    at.write("source/readable", "copied");
+    at.write("dest/source/blocked", "keep contents");
+    at.set_mode("dest/source/blocked", 0o440);
+
+    // WASI uses std::fs::copy, which reports a combined source/destination context.
+    let expected_error = if cfg!(wasi_runner) {
+        "cp: 'source/blocked' -> 'dest/source/blocked': Permission denied\n"
+    } else {
+        "cp: cannot create regular file 'dest/source/blocked': Permission denied\n"
+    };
+
+    scene
+        .ucmd()
+        .args(&["-r", "source", "dest"])
+        .fails_with_code(1)
+        .stderr_only(expected_error);
+    assert_eq!(at.read("dest/source/blocked"), "keep contents");
+    assert_eq!(at.read("dest/source/readable"), "copied");
 }

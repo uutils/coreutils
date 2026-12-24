@@ -18,6 +18,7 @@ type PipeRes = std::io::Result<Result<(), ()>>;
 thread_local! {
     /// Cache empty pipe pair to avoid calling `pipe2` at each copy.
     static PIPE_CACHE: Cell<Option<(PipeReader, PipeWriter, bool)>> = const { Cell::new(None) };
+    static STDOUT_RESIZE_TRIED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A type allows to
@@ -89,11 +90,21 @@ pub fn drain_pipe(pipe: &PipeReader, dest: &impl AsFd, len: usize) -> PipeRes {
 /// throughput is better than direct splice for the case one of in/output is pipe by unknown reason
 /// This includes read ahead and optimization for stdout's pipe size
 #[inline]
-pub fn splice_unbounded_auto(source: &impl AsFd, dest: &mut impl AsFd) -> SpliceRes {
+pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
+    source: &impl AsFd,
+    dest: &mut impl AsFd,
+) -> SpliceRes {
+    let cached = PIPE_CACHE.take();
+    let is_new_pipe = cached.is_none();
+    let Ok((pipe_rd, pipe_wr)) = cached.map_or_else(std::io::pipe, Ok) else {
+        return Ok(Err(()));
+    };
     // fcntl for input would not improve throughput since
     // - sender with splice probably increased size already
     // - sender without splice is bottleneck
-    let _ = fcntl_setpipe_size(&mut *dest, MAX_ROOTLESS_PIPE_SIZE);
+    if !DEST_IS_STDOUT || !STDOUT_RESIZE_TRIED.replace(true) {
+        let _ = fcntl_setpipe_size(&mut *dest, MAX_ROOTLESS_PIPE_SIZE);
+    }
     splice_broker(source, dest, false)
 }
 

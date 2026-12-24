@@ -73,6 +73,19 @@ fn test_simple_arithmetic() {
 }
 
 #[test]
+fn test_double_equals() {
+    new_ucmd!()
+        .args(&["a", "==", "a"])
+        .succeeds()
+        .stdout_only("1\n");
+
+    new_ucmd!()
+        .args(&["a", "==", "b"])
+        .fails_with_code(1)
+        .stdout_only("0\n");
+}
+
+#[test]
 fn test_complex_arithmetic() {
     new_ucmd!()
         .args(&["9223372036854775807", "+", "9223372036854775807"])

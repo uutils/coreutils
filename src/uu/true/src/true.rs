@@ -3,22 +3,28 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-use clap::{Arg, ArgAction, Command};
+use clap::Command;
 use std::io::{self, Write as _};
 use uucore::error::strip_errno;
-use uucore::{crate_version, show_error, translate};
+use uucore::{HelpVersion as _, crate_version, show_error, translate};
 
 // uucore::main does not support no-result
 pub fn uumain(mut args: impl uucore::Args) -> i32 {
     #[cold]
     #[inline(never)]
-    fn cold_error(e: io::Error) -> i32 {
-        if e.kind() != io::ErrorKind::BrokenPipe {
-            // Try to display this error.
+    fn help_version(flag: std::ffi::OsString) -> i32 {
+        let res = if flag == "--help" {
+            uu_app().print_help()
+        } else if flag == "--version" {
+            // avoid `uu_app` for smaller binary size
+            writeln!(io::stdout(), "true {}", crate_version!())
+        } else {
+            return 0;
+        };
+        if let Err(e) = res
+            && e.kind() != io::ErrorKind::BrokenPipe
+        {
             show_error!("{}", strip_errno(&e));
-            // Mirror GNU options. When failing to print warnings or version flags, then we exit
-            // with FAIL. This avoids allocation some error information which may result in yet
-            // other types of failure.
             return 1;
         }
         0
@@ -28,20 +34,7 @@ pub fn uumain(mut args: impl uucore::Args) -> i32 {
     let (Some(flag), None) = (args.nth(1), args.next()) else {
         return 0;
     };
-
-    let res = if flag == "--help" {
-        uu_app().print_help()
-    } else if flag == "--version" {
-        // avoid uu_app for smaller binary size
-        writeln!(io::stdout(), "true {}", crate_version!())
-    } else {
-        return 0;
-    };
-
-    match res {
-        Ok(()) => 0,
-        Err(e) => cold_error(e),
-    }
+    help_version(flag)
 }
 
 pub fn uu_app() -> Command {
@@ -49,19 +42,5 @@ pub fn uu_app() -> Command {
         .version(crate_version!())
         .help_template(uucore::localized_help_template("true"))
         .about(translate!("true-about"))
-        // We provide our own help and version options, to ensure maximum compatibility with GNU.
-        .disable_help_flag(true)
-        .disable_version_flag(true)
-        .arg(
-            Arg::new("help")
-                .long("help")
-                .help(translate!("true-help-text"))
-                .action(ArgAction::Help),
-        )
-        .arg(
-            Arg::new("version")
-                .long("version")
-                .help(translate!("true-version-text"))
-                .action(ArgAction::Version),
-        )
+        .help_version()
 }
