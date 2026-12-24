@@ -7,7 +7,6 @@
 
 use std::io::BufRead;
 use std::iter::Peekable;
-use std::slice::Iter;
 
 use crate::FileOrStdReader;
 use crate::FmtOptions;
@@ -74,37 +73,16 @@ fn decode_char(bytes: &[u8], start: usize) -> (Option<char>, usize) {
 }
 
 struct DecodedCharInfo {
-    ch: Option<char>,
     consumed: usize,
     width: usize,
-    is_ascii: bool,
 }
 
 fn decode_char_info(bytes: &[u8], start: usize) -> DecodedCharInfo {
     let (ch, consumed) = decode_char(bytes, start);
-    let (width, is_ascii) = match ch {
-        Some(c) => (char_width(c), c.is_ascii()),
-        None => (1, false),
-    };
     DecodedCharInfo {
-        ch,
         consumed,
-        width,
-        is_ascii,
+        width: ch.map_or(1, char_width),
     }
-}
-
-/// Compute GNU-compatible width for a UTF-8 byte slice (byte length).
-/// Invalid UTF-8 bytes are treated as width 1 each via `decode_char_info`.
-fn byte_width(bytes: &[u8]) -> usize {
-    let mut width = 0;
-    let mut idx = 0;
-    while idx < bytes.len() {
-        let info = decode_char_info(bytes, idx);
-        width += info.width;
-        idx += info.consumed;
-    }
-    width
 }
 
 /// Returns the width after the character at `idx` and the bytes it uses, with tabs
@@ -117,7 +95,7 @@ fn advance_indent(width: usize, bytes: &[u8], idx: usize, tabwidth: usize) -> (u
     (width + info.width, info.consumed)
 }
 
-/// Like [`byte_width`], with tabs advancing to the next multiple of `tabwidth`.
+/// Count bytes, advancing tabs to the next tab stop.
 fn indent_width(bytes: &[u8], tabwidth: usize) -> usize {
     let mut width = 0;
     let mut idx = 0;
@@ -127,14 +105,6 @@ fn indent_width(bytes: &[u8], tabwidth: usize) -> usize {
         idx += consumed;
     }
     width
-}
-
-/// GNU fmt has a more restrictive definition of whitespace than Unicode.
-/// It only considers ASCII whitespace characters (space, tab, newline, etc.)
-/// and excludes many Unicode whitespace characters like non-breaking spaces.
-fn is_fmt_whitespace(c: char) -> bool {
-    // Only ASCII whitespace characters are considered whitespace in GNU fmt
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C')
 }
 
 /// Blanks between words and in the indent. `\r`, `\v` and `\f` end a word
@@ -344,7 +314,7 @@ pub(crate) fn tabbed_spacing(column: usize, target: usize, tabwidth: usize) -> (
 }
 
 /// Use tab stops on either side of the prefix, keeping its contents intact.
-fn compress_indent(indent: &mut Vec<u8>, width: usize, tabwidth: usize) {
+pub(crate) fn compress_indent(indent: &mut Vec<u8>, width: usize, tabwidth: usize) {
     if width < tabwidth {
         return;
     }
@@ -372,7 +342,7 @@ fn compress_indent(indent: &mut Vec<u8>, width: usize, tabwidth: usize) {
 #[derive(Debug)]
 pub struct Paragraph {
     /// the lines of the file
-    lines: Vec<FileLine>,
+    pub lines: Vec<FileLine>,
     /// string representing the init, that is, the first line's indent
     pub init_str: Vec<u8>,
     /// printable length of the init string considering TABWIDTH
@@ -383,6 +353,10 @@ pub struct Paragraph {
     pub indent_len: usize,
     /// we need to know if this is a mail header because we do word splitting differently in that case
     pub mail_header: bool,
+    /// A tab enables output tab stops for the rest of the input. A long
+    /// paragraph may start printing before we reach its first tab.
+    pub tabs_before: bool,
+    pub tabs_after: bool,
 }
 
 /// An iterator producing a stream of paragraphs from a stream of lines
@@ -475,6 +449,7 @@ impl Iterator for ParagraphStream<'_> {
         let mut prefix_len = 0;
         let mut prefix_indent_len = 0;
         let mut p_lines = Vec::new();
+        let tabs_before = self.saw_tab;
 
         let mut in_mail = false;
         let mut second_done = false; // for crown or tagged mode
@@ -566,11 +541,6 @@ impl Iterator for ParagraphStream<'_> {
         // Allow another mail header only after a mail header paragraph.
         self.next_mail = in_mail;
 
-        if self.saw_tab && !in_mail {
-            compress_indent(&mut init_str, init_len, self.opts.tabwidth);
-            compress_indent(&mut indent_str, indent_len, self.opts.tabwidth);
-        }
-
         Some(Ok(Paragraph {
             lines: p_lines,
             init_str,
@@ -578,203 +548,104 @@ impl Iterator for ParagraphStream<'_> {
             indent_str,
             indent_len,
             mail_header: in_mail,
+            tabs_before: tabs_before && !in_mail,
+            tabs_after: self.saw_tab && !in_mail,
         }))
     }
 }
 
-pub struct ParaWords<'a> {
+/// Measure each gap once, so wrapping and output agree even after reflow.
+pub fn split_words<'a>(
+    lines: &'a [FileLine],
     opts: &'a FmtOptions,
-    para: &'a Paragraph,
-    words: Vec<WordInfo<'a>>,
-}
-
-impl<'a> ParaWords<'a> {
-    pub fn new(opts: &'a FmtOptions, para: &'a Paragraph) -> Self {
-        let mut pw = ParaWords {
-            opts,
-            para,
-            words: Vec::new(),
-        };
-        pw.create_words();
-        pw
-    }
-
-    fn create_words(&mut self) {
-        if self.para.mail_header {
-            // no extra spacing for mail headers; always exactly 1 space
-            // safe to trim_start on every line of a mail header, since the
-            // first line is guaranteed not to have any spaces
-            self.words.extend(
-                self.para
-                    .lines
-                    .iter()
-                    .flat_map(|line| {
-                        line.line
-                            .split(|b| is_fmt_whitespace_byte(*b))
-                            .filter(|segment| !segment.is_empty())
-                    })
-                    .map(|x| WordInfo {
-                        word: x,
-                        word_start: 0,
-                        word_nchars: byte_width(x),
-                        space_width: 0,
-                        space_has_tab: false,
-                        sentence_start: false,
-                        ends_punct: false,
-                        new_line: false,
-                    }),
-            );
-        } else {
-            self.words.extend(self.para.lines.iter().flat_map(|line| {
-                WordSplit::new(self.opts, &line.line[line.indent_end..], line.indent_len)
-            }));
-        }
-    }
-
-    pub fn words(&'a self) -> Iter<'a, WordInfo<'a>> {
-        self.words.iter()
-    }
-}
-
-struct WordSplit<'a> {
-    opts: &'a FmtOptions,
-    bytes: &'a [u8],
-    length: usize,
-    position: usize,
-    /// input column of `position`, with tabs expanded
-    column: usize,
-    prev_punct: bool,
-}
-
-impl WordSplit<'_> {
-    /// Returns the input width of the whitespace at the start of `bytes` (tabs
-    /// expanded from `self.column`), whether it contains a tab, and where the
-    /// next word starts.
-    fn analyze_tabs(&self, bytes: &[u8]) -> (usize, bool, Option<usize>) {
-        let mut column = self.column;
-        let mut has_tab = false;
-        for (idx, &b) in bytes.iter().enumerate() {
-            if !is_fmt_whitespace_byte(b) {
-                return (column - self.column, has_tab, Some(idx));
-            }
-            has_tab |= b == b'\t';
-            (column, _) = advance_indent(column, bytes, idx, self.opts.tabwidth);
-        }
-        (column - self.column, has_tab, None)
-    }
-
-    /// `column` is the input column at which `bytes` starts.
-    fn new<'b>(opts: &'b FmtOptions, bytes: &'b [u8], column: usize) -> WordSplit<'b> {
-        let start = bytes
+    mail_header: bool,
+) -> Vec<WordInfo<'a>> {
+    if mail_header {
+        return lines
             .iter()
-            .position(|&b| !is_fmt_whitespace_byte(b))
-            .unwrap_or(bytes.len());
-        let trimmed = &bytes[start..];
-        WordSplit {
-            opts,
-            bytes: trimmed,
-            length: trimmed.len(),
-            position: 0,
-            column,
-            prev_punct: false,
-        }
+            .flat_map(|line| line.line.split(|b| is_fmt_whitespace_byte(*b)))
+            .filter(|text| !text.is_empty())
+            .map(|text| WordInfo {
+                text,
+                space_width: 1,
+                space_has_tab: false,
+                tab_after: false,
+                sentence_start: false,
+                ends_punct: false,
+            })
+            .collect();
     }
 
-    fn is_punctuation_byte(b: u8) -> bool {
-        matches!(b, b'!' | b'.' | b'?')
-    }
-
-    fn scan_word_end(&self, word_start: usize) -> (usize, usize, Option<u8>) {
-        let mut word_nchars = 0;
-        let mut idx = word_start;
-        let mut last_ascii = None;
-        while idx < self.length {
-            let info = decode_char_info(self.bytes, idx);
-            let is_whitespace = info.is_ascii && info.ch.is_some_and(is_fmt_whitespace);
-            if is_whitespace && idx > word_start {
-                break;
-            }
-            word_nchars += info.width;
-            if info.is_ascii {
-                last_ascii = info.ch.map(|c| c as u8);
+    let mut words = Vec::new();
+    let mut prev_punct = false;
+    for line in lines {
+        let (indent, mut bytes) = line.line.split_at(line.indent_end);
+        let mut column = line.indent_len;
+        let mut new_line = true;
+        let mut gap = 0;
+        let mut space_has_tab = indent.contains(&b'\t');
+        while !bytes.is_empty() {
+            // Both the goal and the lookahead limit count bytes. Only ASCII
+            // whitespace ends a word. Keep an initial CR, VT or FF with it.
+            let end = bytes[1..]
+                .iter()
+                .position(|b| matches!(b, b' ' | b'\t'..=b'\r'))
+                .map_or(bytes.len(), |offset| offset + 1);
+            let (text, rest) = bytes.split_at(end);
+            let sentence_start = prev_punct && (new_line || gap > 1);
+            let space_width = if opts.uniform || new_line {
+                if sentence_start { 2 } else { 1 }
             } else {
-                last_ascii = None;
+                gap
+            };
+
+            // Measure the following gap at its original input column.
+            column += text.len();
+            let gap_start = column;
+            let mut tab_after = false;
+            bytes = rest;
+            while let Some((&b, rest)) = bytes.split_first() {
+                if !is_fmt_whitespace_byte(b) {
+                    break;
+                }
+                tab_after |= b == b'\t';
+                (column, _) = advance_indent(column, bytes, 0, opts.tabwidth);
+                bytes = rest;
             }
-            idx += info.consumed;
+            prev_punct = ends_punct(text);
+            words.push(WordInfo {
+                text,
+                space_width,
+                space_has_tab,
+                tab_after,
+                sentence_start,
+                ends_punct: prev_punct,
+            });
+            gap = column - gap_start;
+            space_has_tab = tab_after;
+            new_line = false;
         }
-        (idx, word_nchars, last_ascii)
     }
+    words
+}
+
+// Skip closing quotes and brackets after sentence punctuation.
+// GNU also skips trailing NULs, but a lone NUL ends a sentence.
+fn ends_punct(text: &[u8]) -> bool {
+    let last = text
+        .iter()
+        .rfind(|&&b| !matches!(b, b'\0' | b')' | b']' | b'"' | b'\''))
+        .unwrap_or(&text[0]);
+    matches!(last, b'\0' | b'!' | b'.' | b'?')
 }
 
 pub struct WordInfo<'a> {
-    pub word: &'a [u8],
-    pub word_start: usize,
-    pub word_nchars: usize,
-    /// input width of the whitespace before the word, with tabs expanded
+    pub text: &'a [u8],
+    /// Gap to use if this word stays on the preceding line.
     pub space_width: usize,
-    /// whether that whitespace contains a tab
     pub space_has_tab: bool,
+    /// A tab following this word on the same input line.
+    pub tab_after: bool,
     pub sentence_start: bool,
     pub ends_punct: bool,
-    pub new_line: bool,
-}
-
-// returns (&str, is_start_of_sentence)
-impl<'a> Iterator for WordSplit<'a> {
-    type Item = WordInfo<'a>;
-
-    fn next(&mut self) -> Option<WordInfo<'a>> {
-        if self.position >= self.length {
-            return None;
-        }
-
-        let old_position = self.position;
-        let new_line = old_position == 0;
-
-        // find the start of the next word, and record if we find a tab character
-        let (space_width, space_has_tab, word_start) =
-            if let (w, t, Some(s)) = self.analyze_tabs(&self.bytes[old_position..]) {
-                (w, t, s + old_position)
-            } else {
-                self.position = self.length;
-                return None;
-            };
-
-        // find the beginning of the next whitespace
-        // note that this preserves the invariant that self.position
-        // points to whitespace character OR end of string
-        let (next_position, word_nchars, last_ascii) = self.scan_word_end(word_start);
-        self.position = next_position;
-        self.column += space_width + word_nchars;
-
-        let word_start_relative = word_start - old_position;
-        // if the previous sentence was punctuation and this sentence has >2 whitespace or one tab, is a new sentence.
-        let is_start_of_sentence = self.prev_punct && (space_has_tab || word_start_relative > 1);
-
-        // now record whether this word ends in punctuation
-        let ends_punct = last_ascii.is_some_and(WordSplit::is_punctuation_byte);
-        self.prev_punct = ends_punct;
-
-        let (word, word_start_relative, space_width, space_has_tab) = if self.opts.uniform {
-            (&self.bytes[word_start..self.position], 0, 0, false)
-        } else {
-            (
-                &self.bytes[old_position..self.position],
-                word_start_relative,
-                space_width,
-                space_has_tab,
-            )
-        };
-
-        Some(WordInfo {
-            word,
-            word_start: word_start_relative,
-            word_nchars,
-            space_width,
-            space_has_tab,
-            sentence_start: is_start_of_sentence,
-            ends_punct,
-            new_line,
-        })
-    }
 }

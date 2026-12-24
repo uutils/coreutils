@@ -48,10 +48,9 @@ impl From<FmtError> for Box<dyn uucore::error::UError> {
 }
 
 const MAX_WIDTH: usize = 2500;
-const DEFAULT_GOAL: usize = 70;
 const DEFAULT_WIDTH: usize = 75;
-// by default, goal is 93% of width
-const DEFAULT_GOAL_TO_WIDTH_RATIO: usize = 93;
+// GNU fmt rounds 93.5% of the width down to a whole column.
+const DEFAULT_GOAL_PER_MILLE: usize = 935;
 // When only --goal is given, GNU sets the maximum width to goal + 10.
 const DEFAULT_GOAL_WIDTH_SLACK: usize = 10;
 
@@ -128,41 +127,19 @@ impl FmtOptions {
             None
         };
 
-        let (width, goal) = match (width_opt, goal_opt) {
-            (Some(w), Some(g)) => {
-                if g > w {
-                    return Err(FmtError::GoalGreaterThanWidth.into());
-                }
-                (w, g)
-            }
-            (Some(0), None) => {
-                // Only allow a goal of zero if the width is set to be zero
-                (0, 0)
-            }
-            (Some(w), None) => {
-                let g = match w.checked_mul(DEFAULT_GOAL_TO_WIDTH_RATIO) {
-                    Some(result) => (result / 100).max(1),
-                    None => { Err(FmtError::InvalidWidth(w.to_string())) }?,
-                };
-                (w, g)
-            }
-            (None, Some(g)) => {
-                if g > DEFAULT_WIDTH {
-                    return Err(FmtError::GoalGreaterThanWidth.into());
-                }
-                let w = g + DEFAULT_GOAL_WIDTH_SLACK;
-                (w, g)
-            }
-            (None, None) => (DEFAULT_WIDTH, DEFAULT_GOAL),
-        };
-        debug_assert!(
-            width >= goal,
-            "GOAL {goal} should not be greater than WIDTH {width} when given {width_opt:?} and {goal_opt:?}."
-        );
-
+        if goal_opt.is_some_and(|goal| goal > width_opt.unwrap_or(DEFAULT_WIDTH)) {
+            return Err(FmtError::GoalGreaterThanWidth.into());
+        }
+        let width = width_opt.unwrap_or_else(|| {
+            goal_opt.map_or(DEFAULT_WIDTH, |goal| goal + DEFAULT_GOAL_WIDTH_SLACK)
+        });
         if width > MAX_WIDTH {
             return Err(FmtError::WidthOutOfRange(width).into());
         }
+        let goal = goal_opt.unwrap_or(match width {
+            0 | 1 => width,
+            _ => width * DEFAULT_GOAL_PER_MILLE / 1000,
+        });
 
         #[expect(clippy::unwrap_used, reason = "clap provides default width")]
         let tabwidth_str = matches.get_one::<String>(options::TAB_WIDTH).unwrap();
@@ -259,7 +236,7 @@ fn process_file(
                         .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
                 }
             }
-            Ok(para) => break_lines(&para, fmt_opts, ostream)
+            Ok(para) => break_lines(para, fmt_opts, ostream)
                 .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?,
         }
     }
