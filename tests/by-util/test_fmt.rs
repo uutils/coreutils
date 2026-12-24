@@ -136,6 +136,32 @@ fn test_fmt_width_too_big() {
 }
 
 #[test]
+fn test_fmt_tab_width_too_big() {
+    // A tab in the input is required to reach the overflow this guards against.
+    for param in ["-T", "--tab-width"] {
+        new_ucmd!()
+            .args(&[param, "2501"])
+            .pipe_in("\thello world\n")
+            .fails_with_code(1)
+            .stderr_is("fmt: invalid width: '2501': Numerical result out of range\n");
+    }
+    // Use a fixed value instead of usize::MAX: the test binary may run on a
+    // 64-bit host while the fmt binary under test is 32-bit (e.g. WASI),
+    // where a 64-bit maximum fails to parse before reaching the range check.
+    new_ucmd!()
+        .args(&["-T", "4294967295"])
+        .pipe_in("\thello world\n")
+        .fails_with_code(1)
+        .stderr_is("fmt: invalid width: '4294967295': Numerical result out of range\n");
+    // The maximum itself is accepted:
+    new_ucmd!()
+        .args(&["-T", "2500"])
+        .pipe_in("\thello world\n")
+        .succeeds()
+        .stdout_is("\thello\n\tworld\n");
+}
+
+#[test]
 fn test_fmt_invalid_width() {
     for param in ["-w", "--width"] {
         new_ucmd!()
