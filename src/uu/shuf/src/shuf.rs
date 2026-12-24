@@ -7,7 +7,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Write, stdin, stdout};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::num::IntErrorKind;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -275,7 +275,10 @@ fn parse_head_count(s: &str) -> Result<u64, String> {
 
 fn open_output(output: Option<&Path>) -> UResult<BufWriter<Box<dyn OsWrite>>> {
     let writer: Box<dyn OsWrite> = match output {
-        None => Box::new(stdout()),
+        #[cfg(not(windows))]
+        None => Box::new(uucore::io::RawWriter(rustix::stdio::stdout())),
+        #[cfg(windows)]
+        None => Box::new(io::stdout()),
         Some(s) => {
             let file = File::create(s).map_err_context(
                 || translate!("shuf-error-failed-to-open-for-writing", "file" => locale_aware_shell_escape_always(s)),
@@ -288,10 +291,12 @@ fn open_output(output: Option<&Path>) -> UResult<BufWriter<Box<dyn OsWrite>>> {
 
 fn read_input_file(filename: &Path) -> UResult<Vec<u8>> {
     if filename.as_os_str() == "-" {
+        #[cfg(not(windows))]
+        let mut input = BufReader::with_capacity(BUF_SIZE, uucore::io::StdinRaw::new());
+        #[cfg(windows)]
+        let mut input = io::stdin();
         let mut data = Vec::new();
-        stdin()
-            .read_to_end(&mut data)
-            .map_err_context(|| translate!("shuf-error-read-error"))?;
+        io::copy(&mut input, &mut data).map_err_context(|| translate!("common-read-error"))?;
         Ok(data)
     } else {
         std::fs::read(filename).map_err_context(|| locale_aware_shell_escape(filename))
@@ -421,9 +426,7 @@ impl Writable for u64 {
 #[cold]
 #[inline(never)]
 fn handle_write_error(e: io::Error) -> Box<dyn uucore::error::UError> {
-    use uucore::error::FromIo;
-    let ctx = translate!("shuf-error-write-failed");
-    e.map_err_context(move || ctx)
+    e.map_err_context(|| translate!("common-write-error"))
 }
 
 fn shuf_exec(

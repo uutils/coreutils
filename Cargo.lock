@@ -3978,6 +3978,7 @@ dependencies = [
  "rand 0.10.5",
  "rand_chacha 0.10.1",
  "rustc-hash",
+ "rustix",
  "sha3",
  "uucore",
 ]
