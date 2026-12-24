@@ -221,7 +221,7 @@ fn wrap_in_stdout_error(err: io::Error) -> io::Error {
 fn print_n_bytes(input: impl AsFd, n: u64, out: &mut impl Write) -> io::Result<u64> {
     // This writes to stdout directly, after what is buffered in `out`.
     flush_stdout(out)?;
-    uucore::pipes::send_n_bytes(input, io::stdout(), n).map_err(wrap_in_stdout_error)
+    uucore::pipes::send_n_bytes_to_stdout(input, io::stdout(), n).map_err(wrap_in_stdout_error)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
