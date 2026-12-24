@@ -1225,10 +1225,9 @@ fn rename_dir_fallback(
     #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
 ) -> io::Result<()> {
-    // We remove the destination directory if it exists to match the
-    // behavior of `fs::rename`.
+    // Like `fs::rename`, only replace the destination directory if it is empty.
     if to.exists() {
-        fs::remove_dir_all(to)?;
+        fs::remove_dir(to)?;
     }
 
     // Calculate total size of directory
