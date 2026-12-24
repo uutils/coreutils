@@ -94,11 +94,6 @@ pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
     source: &impl AsFd,
     dest: &mut impl AsFd,
 ) -> SpliceRes {
-    let cached = PIPE_CACHE.take();
-    let is_new_pipe = cached.is_none();
-    let Ok((pipe_rd, pipe_wr)) = cached.map_or_else(std::io::pipe, Ok) else {
-        return Ok(Err(()));
-    };
     // fcntl for input would not improve throughput since
     // - sender with splice probably increased size already
     // - sender without splice is bottleneck
