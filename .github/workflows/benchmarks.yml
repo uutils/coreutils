@@ -91,15 +91,11 @@ jobs:
         id: sccache-setup
         uses: mozilla-actions/sccache-action@v0.0.11
         continue-on-error: true
-      - name: Enable sccache if the remote cache is available
+      - name: Export sccache
         if: steps.sccache-setup.outcome == 'success'
         run: |
-          if SCCACHE_GHA_ENABLED=true sccache rustc -vV; then
-            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-          else
-            echo "::warning::sccache startup failed. Building benchmarks without the compiler cache."
-          fi
+          echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
+          echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
 
       - name: Avoid network error of unused repository
         shell: bash
