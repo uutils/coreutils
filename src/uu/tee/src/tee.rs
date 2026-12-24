@@ -158,8 +158,6 @@ impl MultiWriter {
             && let Ok((mut pipe2_read, mut pipe2_write)) = uucore::pipes::pipe::<true>()
         {
             use uucore::pipes::MAX_ROOTLESS_PIPE_SIZE;
-            // improve throughput when stdout is pipe, but no needed to be same size with broker.
-            let _ = rustix::pipe::fcntl_setpipe_size(&self.writers[0], MAX_ROOTLESS_PIPE_SIZE);
             macro_rules! splice_or_detach {
                 ($pipe_read:ident, $pipe_write:ident, $writer:expr, $len:expr) => {
                     if let Err(e) = uucore::pipes::drain_pipe(&$pipe_read, &$writer, $len) {
