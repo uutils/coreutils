@@ -18,9 +18,6 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
-#[cfg(unix)]
-use std::os::unix::prelude::PermissionsExt;
-
 use rand::{
     RngExt as _, SeedableRng as _,
     rngs::{self, SmallRng},
@@ -131,7 +128,8 @@ impl Options {
                 (tmpdir, OsString::from(template))
             }
             Some(template) => {
-                let tmpdir = if let Some(tmpdir) = env::var_os(TMPDIR_ENV_VAR)
+                let tmpdir = if let Some(tmpdir) =
+                    env::var_os(TMPDIR_ENV_VAR).filter(|dir| !dir.is_empty())
                     && matches.get_flag(OPT_T)
                 {
                     Some(PathBuf::from(tmpdir))
@@ -140,13 +138,7 @@ impl Options {
                 } else if matches.get_flag(OPT_T) || matches.contains_id(OPT_TMPDIR) {
                     // If --tmpdir is given without an argument, or -t is given
                     // export in TMPDIR
-                    #[cfg(target_os = "wasi")]
-                    // WASI's `std::env::temp_dir()` unconditionally panics
-                    let default_tmp_dir = env::var_os(TMPDIR_ENV_VAR)
-                        .map_or_else(|| PathBuf::from(FALLBACK_TMPDIR), PathBuf::from);
-                    #[cfg(not(target_os = "wasi"))]
-                    let default_tmp_dir = env::temp_dir();
-                    Some(default_tmp_dir)
+                    Some(get_tmpdir_env_or_default())
                 } else {
                     None
                 };
@@ -415,6 +407,7 @@ pub fn uu_app() -> Command {
         .about(translate!("mktemp-about"))
         .override_usage(format_usage(&translate!("mktemp-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(OPT_DIRECTORY)
                 .short('d')
@@ -520,6 +513,9 @@ fn dry_exec(tmpdir: &Path, prefix: &OsStr, rand: usize, suffix: &OsStr) -> PathB
 /// If the temporary directory could not be written to disk or if the
 /// given directory `dir` does not exist.
 fn make_temp_dir(dir: &Path, prefix: &OsStr, rand: usize, suffix: &OsStr) -> UResult<PathBuf> {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
     let mut builder = Builder::new();
     builder.prefix(prefix).rand_bytes(rand).suffix(suffix);
 

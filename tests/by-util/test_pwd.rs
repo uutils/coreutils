@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::util::UCommand;
@@ -33,11 +34,8 @@ fn test_ignores_non_option_arguments() {
 }
 
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: spawns a host shell (sh) with host absolute paths, which the guest cannot access"
-)]
 fn test_deleted_dir() {
     use std::process::Command;
     use uutests::util::TestScenario;
@@ -95,41 +93,41 @@ fn symlinked_env() -> Env {
     }
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: runs from a subdirectory (via a symlinked cwd/PWD), which the guest maps only at its preopened root"
-)]
 fn test_symlinked_logical() {
     let mut env = symlinked_env();
     env.ucmd.arg("-L").succeeds().stdout_is(env.symdir + "\n");
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: runs from a subdirectory (via a symlinked cwd/PWD), which the guest maps only at its preopened root"
-)]
 fn test_symlinked_physical() {
     let mut env = symlinked_env();
     env.ucmd.arg("-P").succeeds().stdout_is(env.subdir + "\n");
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
+#[rstest]
+#[case::logical(&["-L", "-L"], true)]
+#[case::physical(&["-P", "-P"], false)]
+#[case::physical_then_logical(&["-P", "-L", "--logical"], true)]
+#[case::logical_then_physical(&["-L", "-P", "--physical"], false)]
+fn test_symlinked_repeated_option(#[case] args: &[&str], #[case] logical: bool) {
+    let mut env = symlinked_env();
+    let expected = if logical { env.symdir } else { env.subdir };
+    env.ucmd.args(args).succeeds().stdout_is(expected + "\n");
+}
+
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: runs from a subdirectory (via a symlinked cwd/PWD), which the guest maps only at its preopened root"
-)]
 fn test_symlinked_default() {
     let mut env = symlinked_env();
     env.ucmd.succeeds().stdout_is(env.subdir + "\n");
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: runs from a subdirectory (via a symlinked cwd/PWD), which the guest maps only at its preopened root"
-)]
 fn test_symlinked_default_posix() {
     let mut env = symlinked_env();
     env.ucmd
@@ -138,11 +136,8 @@ fn test_symlinked_default_posix() {
         .stdout_is(env.symdir.clone() + "\n");
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: runs from a subdirectory (via a symlinked cwd/PWD), which the guest maps only at its preopened root"
-)]
 fn test_symlinked_default_posix_l() {
     let mut env = symlinked_env();
     env.ucmd
@@ -152,11 +147,8 @@ fn test_symlinked_default_posix_l() {
         .stdout_is(env.symdir + "\n");
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: runs from a subdirectory (via a symlinked cwd/PWD), which the guest maps only at its preopened root"
-)]
 fn test_symlinked_default_posix_p() {
     let mut env = symlinked_env();
     env.ucmd
@@ -172,11 +164,8 @@ pub mod untrustworthy_pwd_var {
 
     use super::*;
 
+    #[uutests::wasi_ignore(GuestRootPathResolution)]
     #[test]
-    #[cfg_attr(
-        wasi_runner,
-        ignore = "WASI sandbox: runs from a subdirectory (via a symlinked cwd/PWD), which the guest maps only at its preopened root"
-    )]
     fn test_nonexistent_logical() {
         let (at, mut ucmd) = at_and_ucmd!();
         ucmd.arg("-L")
@@ -185,11 +174,8 @@ pub mod untrustworthy_pwd_var {
             .stdout_is(at.root_dir_resolved() + "\n");
     }
 
+    #[uutests::wasi_ignore(GuestRootPathResolution)]
     #[test]
-    #[cfg_attr(
-        wasi_runner,
-        ignore = "WASI sandbox: runs from a subdirectory (via a symlinked cwd/PWD), which the guest maps only at its preopened root"
-    )]
     fn test_wrong_logical() {
         let mut env = symlinked_env();
         env.ucmd
@@ -199,11 +185,8 @@ pub mod untrustworthy_pwd_var {
             .stdout_is(env.subdir + "\n");
     }
 
+    #[uutests::wasi_ignore(GuestRootPathResolution)]
     #[test]
-    #[cfg_attr(
-        wasi_runner,
-        ignore = "WASI sandbox: runs from a subdirectory (via a symlinked cwd/PWD), which the guest maps only at its preopened root"
-    )]
     fn test_redundant_logical() {
         let mut env = symlinked_env();
         env.ucmd
@@ -213,11 +196,8 @@ pub mod untrustworthy_pwd_var {
             .stdout_is(env.subdir + "\n");
     }
 
+    #[uutests::wasi_ignore(GuestRootPathResolution)]
     #[test]
-    #[cfg_attr(
-        wasi_runner,
-        ignore = "WASI sandbox: runs from a subdirectory (via a symlinked cwd/PWD), which the guest maps only at its preopened root"
-    )]
     fn test_relative_logical() {
         let mut env = symlinked_env();
         env.ucmd

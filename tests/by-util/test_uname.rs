@@ -12,6 +12,17 @@ fn test_invalid_arg() {
 }
 
 #[test]
+fn test_unexpected_numeric_operand_is_verbatim() {
+    for arg in ["007", "1e3", "1.50"] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .arg(arg)
+            .fails_with_code(1)
+            .stderr_contains(format!("unexpected argument '{arg}' found"));
+    }
+}
+
+#[test]
 fn test_uname() {
     new_ucmd!().succeeds();
 }
@@ -33,6 +44,20 @@ fn test_uname_all_omits_unknown_fields(
             .succeeds()
             .stdout_only(expected.stdout_str());
     }
+}
+
+#[rstest::rstest]
+#[case::all("-a")]
+#[case::all_labeled("--all-labeled")]
+#[case::kernel_name("-s")]
+#[case::machine("--machine")]
+#[case::processor("-p")]
+fn test_uname_repeated_option(#[case] arg: &str) {
+    let expected = new_ucmd!().arg(arg).succeeds();
+    new_ucmd!()
+        .args(&[arg, arg])
+        .succeeds()
+        .stdout_only(expected.stdout_str());
 }
 
 #[test]
@@ -84,11 +109,8 @@ fn test_uname_kernel() {
     ucmd.arg("-o").succeeds();
 }
 
+#[uutests::wasi_ignore(HostSystemStateDiffers)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: uname reports the guest OS (WASI), not the host's"
-)]
 fn test_uname_operating_system() {
     #[cfg(target_os = "android")]
     new_ucmd!()
@@ -187,4 +209,20 @@ fn test_uname_all_labeled_long_flag() {
         .arg("--all-labeled")
         .succeeds()
         .stdout_is(short.stdout_str());
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_uname_json() {
+    let node_name = new_ucmd!().arg("-n").succeeds().stdout_move_str();
+    let machine = new_ucmd!().arg("-m").succeeds().stdout_move_str();
+    let expected = format!(
+        "{{\"node_name\":\"{}\",\"machine\":\"{}\"}}\n",
+        node_name.trim_end(),
+        machine.trim_end()
+    );
+    new_ucmd!()
+        .args(&["--output-format=json", "-mn"])
+        .succeeds()
+        .stdout_only(expected);
 }

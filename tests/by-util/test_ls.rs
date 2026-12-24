@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (words) READMECAREFULLY birthtime doesntexist oneline onetwo somebackup lrwx somefile somegroup somehiddenbackup somehiddenfile tabsize aaaaaaaa bbbb cccc dddddddd ncccc neee naaaaa nbcdef nfffff dired subdired tmpfs mdir COLORTERM mexe bcdef mfoo timefile
-// spell-checker:ignore (words) fakeroot setcap drwxr bcdlps mdangling mentry awith acolons Nofile NOTCAPABLE iproduct newfstatat isox
+// spell-checker:ignore (words) fakeroot setcap drwxr bcdlps mdangling mentry awith acolons NOFILE NOTCAPABLE iproduct newfstatat isox
 
 #![allow(
     clippy::similar_names,
@@ -14,25 +14,27 @@
 
 use regex::Regex;
 #[cfg(unix)]
-use rustix::process::Resource;
-#[cfg(not(target_os = "openbsd"))]
-use std::collections::HashMap;
+use rlimit::Resource;
 #[cfg(target_os = "linux")]
 use std::ffi::OsStr;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(all(unix, not(target_os = "openbsd")))]
+use std::os::unix::fs::MetadataExt;
 #[cfg(not(windows))]
 use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::Duration;
 use std::{path::Path, time::SystemTime};
+#[cfg(not(target_os = "openbsd"))]
+use uucore::format::human::{SizeFormat, human_readable};
 use uutests::new_ucmd;
 #[cfg(unix)]
 use uutests::unwrap_or_return;
 use uutests::util::TestScenario;
 #[cfg(any(unix, feature = "selinux"))]
 use uutests::util::expected_result;
-use uutests::{at_and_ucmd, util_name};
+use uutests::{at_and_ucmd, path, util_name};
 
 const LONG_ARGS: &[&str] = &[
     "-l",
@@ -72,11 +74,51 @@ fn test_directory_in_file() {
 }
 
 #[test]
+fn test_name_too_long() {
+    let name = "a".repeat(300);
+    let result = new_ucmd!().arg(&name).fails_with_code(2);
+    #[cfg(all(unix, not(target_env = "musl"), not(wasi_runner)))]
+    result.stderr_is(format!("ls: cannot access '{name}': File name too long\n"));
+    // musl and wasi-libc spell strerror(ENAMETOOLONG) "Filename too long", unlike glibc's
+    // "File name too long".
+    #[cfg(any(not(unix), target_env = "musl", wasi_runner))]
+    result
+        .stderr_contains(format!("ls: cannot access '{name}': "))
+        .stderr_does_not_contain("os error");
+}
+
+#[test]
+#[cfg(windows)]
+fn test_invalid_filename_windows() {
+    // `*` and `<` cannot appear in a Windows file name, so the lookup fails
+    // with ERROR_INVALID_NAME rather than "not found"
+    for name in ["a*", "a<b"] {
+        new_ucmd!()
+            .arg(name)
+            .fails_with_code(2)
+            .stderr_contains(format!("ls: cannot access '{name}': "))
+            .stderr_does_not_contain("unknown io error")
+            .stderr_does_not_contain("os error");
+    }
+}
+
+#[test]
 fn test_invalid_flag() {
     new_ucmd!()
         .arg("--invalid-argument")
         .fails_with_code(2)
         .no_stdout();
+}
+
+#[rstest::rstest]
+#[case::missing_value("-w", 2)]
+#[case::empty_choice("--sort=", 1)]
+fn test_missing_option_value(#[case] arg: &str, #[case] code: i32) {
+    new_ucmd!()
+        .arg(arg)
+        .fails_with_code(code)
+        .no_stdout()
+        .stderr_contains("a value is required for '--");
 }
 
 #[test]
@@ -120,6 +162,11 @@ fn test_localized_possible_values() {
     ];
 
     for (locale, expected_strings) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -144,6 +191,15 @@ fn test_invalid_value_returns_2() {
             .fails_with_code(2)
             .no_stdout();
     }
+}
+
+#[test]
+fn test_invalid_numeric_value_is_verbatim() {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .arg("--format=007")
+        .fails()
+        .stderr_contains("invalid value '007' for '--format");
 }
 
 #[test]
@@ -238,6 +294,7 @@ fn get_filesystem_type(scene: &TestScenario, path: &Path) -> String {
 }
 
 #[cfg(all(feature = "truncate", feature = "dd"))]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test] // FIXME: fix this test for FreeBSD and OpenBSD
 #[cfg(not(target_os = "openbsd"))]
 fn test_ls_allocation_size() {
@@ -480,6 +537,7 @@ fn test_ls_allocation_size() {
     }
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_ls_devices() {
     let scene = TestScenario::new(util_name!());
@@ -788,10 +846,10 @@ fn test_ls_a() {
 fn test_ls_width() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("test-width-1"));
-    at.touch(at.plus_as_string("test-width-2"));
-    at.touch(at.plus_as_string("test-width-3"));
-    at.touch(at.plus_as_string("test-width-4"));
+    at.touch(at.plus("test-width-1"));
+    at.touch(at.plus("test-width-2"));
+    at.touch(at.plus("test-width-3"));
+    at.touch(at.plus("test-width-4"));
 
     for option in [
         "-w 100",
@@ -888,10 +946,10 @@ fn test_ls_width() {
 fn test_ls_columns() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("test-columns-1"));
-    at.touch(at.plus_as_string("test-columns-2"));
-    at.touch(at.plus_as_string("test-columns-3"));
-    at.touch(at.plus_as_string("test-columns-4"));
+    at.touch(at.plus("test-columns-1"));
+    at.touch(at.plus("test-columns-2"));
+    at.touch(at.plus("test-columns-3"));
+    at.touch(at.plus("test-columns-4"));
 
     // Columns is the default
     let result = scene.ucmd().succeeds();
@@ -949,10 +1007,10 @@ fn test_ls_columns() {
 fn test_ls_across() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("test-across-1"));
-    at.touch(at.plus_as_string("test-across-2"));
-    at.touch(at.plus_as_string("test-across-3"));
-    at.touch(at.plus_as_string("test-across-4"));
+    at.touch(at.plus("test-across-1"));
+    at.touch(at.plus("test-across-2"));
+    at.touch(at.plus("test-across-3"));
+    at.touch(at.plus("test-across-4"));
 
     for option in ACROSS_ARGS {
         let result = scene.ucmd().arg(option).succeeds();
@@ -977,10 +1035,10 @@ fn test_ls_across() {
 fn test_ls_commas() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("test-commas-1"));
-    at.touch(at.plus_as_string("test-commas-2"));
-    at.touch(at.plus_as_string("test-commas-3"));
-    at.touch(at.plus_as_string("test-commas-4"));
+    at.touch(at.plus("test-commas-1"));
+    at.touch(at.plus("test-commas-2"));
+    at.touch(at.plus("test-commas-3"));
+    at.touch(at.plus("test-commas-4"));
 
     for option in COMMA_ARGS {
         let result = scene.ucmd().arg(option).succeeds();
@@ -1041,8 +1099,8 @@ fn test_ls_zero() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
     at.mkdir("0-test-zero");
-    at.touch(at.plus_as_string("2-test-zero"));
-    at.touch(at.plus_as_string("3-test-zero"));
+    at.touch(at.plus("2-test-zero"));
+    at.touch(at.plus("3-test-zero"));
 
     let ignored_opts = [
         "--quoting-style=c",
@@ -1097,7 +1155,7 @@ fn test_ls_zero() {
 
     #[cfg(unix)]
     {
-        at.touch(at.plus_as_string("1\ntest-zero"));
+        at.touch(at.plus("1\ntest-zero"));
 
         let ignored_opts = [
             "--quoting-style=c",
@@ -1160,9 +1218,9 @@ fn test_ls_zero() {
 fn test_ls_commas_trailing() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("test-commas-trailing-2"));
+    at.touch(at.plus("test-commas-trailing-2"));
 
-    at.touch(at.plus_as_string("test-commas-trailing-1"));
+    at.touch(at.plus("test-commas-trailing-1"));
     at.append(
         "test-commas-trailing-1",
         &(0..2000)
@@ -1184,7 +1242,7 @@ fn test_ls_commas_trailing() {
 fn test_ls_long() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("test-long"));
+    at.touch(at.plus("test-long"));
 
     #[cfg(not(windows))]
     let regex = r"[-bcCdDlMnpPsStTx?]([r-][w-][xt-]){3}.*";
@@ -1206,9 +1264,9 @@ fn test_ls_long() {
 fn test_ls_long_format() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.mkdir(at.plus_as_string("test-long-dir"));
-    at.touch(at.plus_as_string("test-long-dir/test-long-file"));
-    at.mkdir(at.plus_as_string("test-long-dir/test-long-dir"));
+    at.mkdir(at.plus("test-long-dir"));
+    at.touch(at.plus("test-long-dir/test-long-file"));
+    at.mkdir(at.plus("test-long-dir/test-long-dir"));
 
     // Assuming sane username do not have spaces within them.
     // A line of the output should be:
@@ -1262,6 +1320,7 @@ fn test_ls_long_padding_of_size_column_with_multiple_files() {
 /// and `.` and `..` being present in `-a` all need to work for the test to pass.
 /// This test does not really test anything provided by `-l` but the file names and symlinks.
 #[cfg(all(feature = "ln", feature = "mkdir", feature = "touch"))]
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(all(feature = "ln", feature = "mkdir", feature = "touch"))]
 #[allow(clippy::items_after_statements)]
@@ -1417,7 +1476,11 @@ fn test_ls_long_symlink_color() {
     ) {
         // Names are always compared.
         assert_eq!(name, expected_name);
-        assert_eq!(target, expected_target);
+        // ln stores symlink targets with `\` on Windows.
+        assert_eq!(
+            target,
+            expected_target.replace('/', std::path::MAIN_SEPARATOR_STR)
+        );
 
         // Colors are only compared when we have inferred what color we are looking for.
         if let Some(name) = expected_name_color {
@@ -1502,6 +1565,7 @@ fn test_ls_long_symlink_color() {
 /// We use "--color=always" as the colors are the same regardless of the color option being "auto" or "always"
 /// tests whether the specific color of the target and the `dangling_symlink` are equal and checks
 /// whether checks whether ls outputs the correct path for the symlink and the file it points to and applies the color code to it.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_long_dangling_symlink_color() {
     let ts = TestScenario::new(util_name!());
@@ -1541,6 +1605,7 @@ fn test_ls_long_dangling_symlink_color() {
 }
 
 /// Mirrors GNU `tests/ls/ls-misc.pl::sl-dangle3`.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_dangling_symlink_or_and_missing_colors() {
     let ts = TestScenario::new(util_name!());
@@ -1606,6 +1671,7 @@ fn test_ls_symlink_to_dir_with_mi_colors() {
 }
 
 /// Mirrors GNU `tests/ls/ls-misc.pl::sl-dangle4`.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_dangling_symlink_ln_or_priority() {
     let ts = TestScenario::new(util_name!());
@@ -1635,6 +1701,7 @@ fn test_ls_dangling_symlink_ln_or_priority() {
 }
 
 /// Mirrors GNU `tests/ls/ls-misc.pl::sl-dangle5`.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_dangling_symlink_ln_and_missing_colors() {
     let ts = TestScenario::new(util_name!());
@@ -1753,46 +1820,45 @@ fn test_ls_directory_dangling_symlink_uses_ln_when_or_blank() {
     );
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_ls_long_total_size() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("test-long"));
+    at.touch(at.plus("test-long"));
     at.append("test-long", "1");
-    at.touch(at.plus_as_string("test-long2"));
+    at.touch(at.plus("test-long2"));
     at.append("test-long2", "2");
 
-    let expected_prints: HashMap<_, _> = if cfg!(unix) {
-        [
-            ("long_vanilla", "total 8"),
-            ("long_human_readable", "total 8.0K"),
-            ("long_si", "total 8.2k"),
-        ]
-        .iter()
-        .copied()
-        .collect()
-    } else {
-        [
-            ("long_vanilla", "total 2"),
-            ("long_human_readable", "total 2"),
-            ("long_si", "total 2"),
-        ]
-        .iter()
-        .copied()
-        .collect()
+    #[cfg(unix)]
+    let (total_kib, total_bytes) = {
+        let blocks = at.metadata("test-long").blocks() + at.metadata("test-long2").blocks();
+        (blocks.div_ceil(2), blocks * 512)
+    };
+    #[cfg(not(unix))]
+    let (total_kib, total_bytes) = (2, 2);
+    let expected_total = format!("total {total_kib}");
+    // Keep independent formatting checks for the usual allocation and non-Unix totals.
+    let (expected_human, expected_si) = match total_bytes {
+        8192 => ("total 8.0K".to_owned(), "total 8.2k".to_owned()),
+        2 => ("total 2".to_owned(), "total 2".to_owned()),
+        _ => (
+            format!("total {}", human_readable(total_bytes, SizeFormat::Binary)),
+            format!("total {}", human_readable(total_bytes, SizeFormat::Decimal)),
+        ),
     };
 
     for arg in LONG_ARGS {
         let result = scene.ucmd().arg(arg).succeeds();
-        result.stdout_contains(expected_prints["long_vanilla"]);
+        result.stdout_contains_line(&expected_total);
 
         for arg2 in ["-h", "--human-readable", "--si"] {
             let result = scene.ucmd().arg(arg).arg(arg2).succeeds();
-            result.stdout_contains(if arg2 == "--si" {
-                expected_prints["long_si"]
+            result.stdout_contains_line(if arg2 == "--si" {
+                &expected_si
             } else {
-                expected_prints["long_human_readable"]
+                &expected_human
             });
         }
     }
@@ -1804,7 +1870,7 @@ fn test_ls_long_total_size() {
 fn test_ls_long_formats() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("test-long-formats"));
+    at.touch(at.plus("test-long-formats"));
 
     // Zero or one "." for indicating a file with security context
 
@@ -1951,8 +2017,8 @@ fn test_ls_long_formats() {
 fn test_ls_oneline() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("test-oneline-1"));
-    at.touch(at.plus_as_string("test-oneline-2"));
+    at.touch(at.plus("test-oneline-1"));
+    at.touch(at.plus("test-oneline-2"));
 
     // Bit of a weird situation: in the tests oneline and columns have the same output,
     // except on Windows.
@@ -1965,6 +2031,7 @@ fn test_ls_oneline() {
     }
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_deref() {
     let scene = TestScenario::new(util_name!());
@@ -1972,7 +2039,7 @@ fn test_ls_deref() {
     let path_regexp = r"(.*)test-long.link -> (.*)test-long(.*)";
     let re = Regex::new(path_regexp).unwrap();
 
-    at.touch(at.plus_as_string("test-long"));
+    at.touch(at.plus("test-long"));
     at.symlink_file("test-long", "test-long.link");
     assert!(at.is_symlink("test-long.link"));
 
@@ -2101,6 +2168,26 @@ fn test_ls_sort_none() {
     // scene.ucmd().arg("--sort=n").succeeds();
     // We refuse to accept "--sort=n", since this is too confusable with "--sort=name", which is our own extension.
     scene.ucmd().arg("-U").succeeds();
+}
+
+#[test]
+fn test_ls_sort_none_ignores_reverse() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    at.touch("b");
+    at.touch("a");
+    at.touch("c");
+
+    for args in [["-U", "-r"], ["-r", "--sort=none"], ["-f", "-r"]] {
+        scene
+            .ucmd()
+            .arg("-1")
+            .args(&args)
+            .args(&["b", "a", "c"])
+            .succeeds()
+            .stdout_only("b\na\nc\n");
+    }
 }
 
 #[test]
@@ -2241,10 +2328,11 @@ fn test_ls_long_ctime() {
     for arg in ["-c", "--time=ctime", "--time=status"] {
         let result = scene.ucmd().arg("-l").arg(arg).succeeds();
 
-        // Should show the time on Unix, but question marks on windows.
-        #[cfg(unix)]
+        // Should show the time on Unix, but question marks on Windows and
+        // under WASI, where `MetadataExt::ctime` is unavailable.
+        #[cfg(all(unix, not(wasi_runner)))]
         result.stdout_contains(":");
-        #[cfg(not(unix))]
+        #[cfg(any(not(unix), wasi_runner))]
         result.stdout_contains("???");
     }
 }
@@ -2274,6 +2362,7 @@ fn test_ls_order_birthtime() {
     assert_eq!(result.stdout_str(), "test-birthtime-2  test-birthtime-1\n");
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
 fn test_ls_time_styles() {
     let scene = TestScenario::new(util_name!());
@@ -2606,7 +2695,7 @@ fn test_ls_order_time_breaks_ties_by_name() {
     }
     let same = FileTime::from_unix_time(1_700_000_000, 0);
     for name in names {
-        set_file_times(at.plus_as_string(name), same, same).unwrap();
+        set_file_times(at.plus(name), same, same).unwrap();
     }
 
     scene
@@ -2640,6 +2729,7 @@ fn test_ls_order_time_breaks_ties_by_name() {
     }
 }
 
+#[uutests::wasi_ignore(HostSystemStateDiffers)]
 #[test]
 fn test_ls_order_time() {
     let scene = TestScenario::new(util_name!());
@@ -2663,11 +2753,7 @@ fn test_ls_order_time() {
     at.read("test-3");
 
     // Set permissions of test-2, only changing ctime
-    std::fs::set_permissions(
-        at.plus_as_string("test-2"),
-        at.metadata("test-2").permissions(),
-    )
-    .unwrap();
+    std::fs::set_permissions(at.plus("test-2"), at.metadata("test-2").permissions()).unwrap();
 
     scene.ucmd().arg("-al").succeeds();
 
@@ -2776,8 +2862,8 @@ fn test_ls_files_dirs() {
     at.mkdir("a/b");
     at.mkdir("a/b/c");
     at.mkdir("z");
-    at.touch(at.plus_as_string("a/a"));
-    at.touch(at.plus_as_string("a/b/b"));
+    at.touch(at.plus("a/a"));
+    at.touch(at.plus("a/b/b"));
 
     scene.ucmd().arg("a").succeeds();
     scene.ucmd().arg("a/a").succeeds();
@@ -2808,8 +2894,8 @@ fn test_ls_recursive() {
     at.mkdir("a/b");
     at.mkdir("a/b/c");
     at.mkdir("z");
-    at.touch(at.plus_as_string("a/a"));
-    at.touch(at.plus_as_string("a/b/b"));
+    at.touch(at.plus("a/a"));
+    at.touch(at.plus("a/b/b"));
 
     scene.ucmd().arg("a").succeeds();
     scene.ucmd().arg("a/a").succeeds();
@@ -2892,6 +2978,7 @@ fn test_ls_recursive_all_with_version_sort_does_not_walk_up() {
 #[cfg(unix)]
 mod quoting {
     use super::TestScenario;
+    use rstest::rstest;
     use uutests::at_and_ucmd;
     use uutests::util::is_locale_available;
     use uutests::util_name;
@@ -2945,6 +3032,7 @@ mod quoting {
     // locale/clocale quoting styles use Unicode quotation marks U+2018/U+2019
     // and must not escape embedded apostrophes or double quotes; in the C
     // locale they fall back to ASCII single/double quotes.
+    #[uutests::wasi_ignore(NoLocaleData)]
     #[test]
     fn test_ls_quoting_locale_utf8() {
         if !is_locale_available("en_US.UTF-8") {
@@ -3011,6 +3099,50 @@ mod quoting {
             .arg("-1")
             .succeeds()
             .stdout_contains("\"hello world\"");
+    }
+
+    // Regression test for #15810: an apostrophe next to a C1 control character
+    // must not switch the shell-escape styles to double quotes.
+    #[test]
+    fn test_ls_quoting_c1_control_with_single_quote() {
+        if !is_locale_available("en_US.UTF-8") {
+            return;
+        }
+
+        for style in ["shell-escape", "shell-escape-always"] {
+            let (at, mut ucmd) = at_and_ucmd!();
+            at.touch("it's\u{9b}here");
+
+            ucmd.env("LC_ALL", "en_US.UTF-8")
+                .arg(format!("--quoting-style={style}"))
+                .succeeds()
+                .stdout_only("'it'\\''s'$'\\302\\233''here'\n");
+        }
+    }
+
+    // U+2028 and U+2029 split lines like control characters do, so -b escapes
+    // them and -q hides them, as GNU does.
+    #[rstest]
+    #[case::line_separator("x\u{2028}y", "x\\342\\200\\250y")]
+    #[case::paragraph_separator("x\u{2029}y", "x\\342\\200\\251y")]
+    fn test_ls_quoting_line_separators_utf8(#[case] name: &str, #[case] escaped: &str) {
+        if !is_locale_available("en_US.UTF-8") {
+            return;
+        }
+
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.touch(name);
+        ucmd.env("LC_ALL", "en_US.UTF-8")
+            .args(&["-b", "-1"])
+            .succeeds()
+            .stdout_is(format!("{escaped}\n"));
+
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.touch(name);
+        ucmd.env("LC_ALL", "en_US.UTF-8")
+            .args(&["-q", "-1"])
+            .succeeds()
+            .stdout_is("x?y\n");
     }
 
     #[test]
@@ -3420,6 +3552,7 @@ mod quoting {
     /// This test creates files with an UTF-8 encoded name and verify that it
     /// gets escaped depending on the used locale.
     #[cfg(not(any(target_vendor = "apple", windows, target_os = "openbsd")))]
+    #[uutests::wasi_ignore(NoLocaleData)]
     #[test]
     fn test_locale_aware_quoting() {
         let cases: &[(&[u8], _, _, &[&str])] = &[
@@ -3482,6 +3615,7 @@ mod quoting {
         }
     }
 
+    #[uutests::wasi_ignore(NoLocaleData)]
     #[test]
     fn test_c_dot_utf8_renders_utf8() {
         let scene = TestScenario::new(util_name!());
@@ -3511,17 +3645,10 @@ mod quoting {
 fn test_ls_color() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.mkdir("a");
-    let nested_dir = Path::new("a")
-        .join("nested_dir")
-        .to_string_lossy()
-        .to_string();
-    at.mkdir(nested_dir);
+    let nested_dir = Path::new("a").join("nested_dir");
+    at.mkdir_all(nested_dir);
     at.mkdir("z");
-    let nested_file = Path::new("a")
-        .join("nested_file")
-        .to_string_lossy()
-        .to_string();
+    let nested_file = Path::new("a").join("nested_file");
     at.touch(nested_file);
     at.touch("test-color");
 
@@ -3575,6 +3702,7 @@ fn test_ls_color() {
 }
 
 #[cfg(unix)]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
 #[test]
 #[cfg(not(feature = "selinux"))]
 // Disabled on the SELinux runner for now
@@ -3618,6 +3746,7 @@ fn test_ls_inode() {
     assert_eq!(inode_short, inode_long);
 }
 
+#[uutests::wasi_ignore(NoFifo)]
 #[test]
 #[cfg(not(windows))]
 fn test_ls_indicator_style() {
@@ -3628,7 +3757,7 @@ fn test_ls_indicator_style() {
     at.mkdir("directory");
     assert!(at.dir_exists("directory"));
 
-    at.touch(at.plus_as_string("link-src"));
+    at.touch(at.plus("link-src"));
     at.symlink_file("link-src", "link-dest.link");
     assert!(at.is_symlink("link-dest.link"));
 
@@ -3715,8 +3844,9 @@ fn test_ls_indicator_style() {
     }
 }
 
-#[test]
 #[cfg(not(windows))]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
 fn test_ls_indicator_style_symlink_target_long() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
@@ -3831,7 +3961,7 @@ fn test_ls_indicator_style() {
     at.mkdir("directory");
     assert!(at.dir_exists("directory"));
 
-    at.touch(at.plus_as_string("link-src"));
+    at.touch(at.plus("link-src"));
     at.symlink_file("link-src", "link-dest.link");
     assert!(at.is_symlink("link-dest.link"));
 
@@ -4072,34 +4202,21 @@ fn test_ls_version_sort() {
         "b20",
         "b20a",
         "b20b",
-        "", // because of '\n' at the end of the output
     ];
 
     let result = scene.ucmd().arg("-1v").succeeds();
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 
     let result = scene.ucmd().arg("-1").arg("--sort=version").succeeds();
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 
     let result = scene.ucmd().arg("-1").arg("--sort=v").succeeds();
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 
     let result = scene.ucmd().arg("-a1v").succeeds();
     expected.insert(0, "..");
     expected.insert(0, ".");
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected,
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -4329,8 +4446,8 @@ fn test_ls_quoting_style() {
 fn test_ls_quoting_style_env_var_default() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("foo-1"));
-    at.touch(at.plus_as_string("bar-2"));
+    at.touch(at.plus("foo-1"));
+    at.touch(at.plus("bar-2"));
 
     // If no quoting style argument is provided, the QUOTING_STYLE environment variable
     // shall be used.
@@ -4383,6 +4500,7 @@ fn test_ls_invalid_quoting_style_env_var_warns() {
 }
 
 #[cfg(unix)]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 fn test_ls_invalid_quoting_style_env_var_non_utf8() {
     let scene = TestScenario::new(util_name!());
@@ -4404,8 +4522,8 @@ fn test_ls_invalid_quoting_style_env_var_non_utf8() {
 fn test_ls_quoting_style_arg_overrides_env_var() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
-    at.touch(at.plus_as_string("foo-1"));
-    at.touch(at.plus_as_string("bar-2"));
+    at.touch(at.plus("foo-1"));
+    at.touch(at.plus("bar-2"));
 
     // The quoting style given by the env variable should be
     // overridden by any escape style provided by argument.
@@ -4835,6 +4953,7 @@ fn test_ls_ignore_negation() {
         .stdout_does_not_contain("boy");
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_directory() {
     let scene = TestScenario::new(util_name!());
@@ -4865,6 +4984,7 @@ fn test_ls_directory() {
         .stdout_is("nested_file\n");
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_deref_command_line() {
     let scene = TestScenario::new(util_name!());
@@ -4931,6 +5051,7 @@ fn test_ls_deref_command_line() {
         .stdout_contains("sym_file ->");
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_deref_command_line_dir() {
     let scene = TestScenario::new(util_name!());
@@ -5070,17 +5191,17 @@ fn test_ls_sort_extension() {
         "file.debug",
         "anotherFile.ext",
         "anotherFile.debug",
+        "file-1.ext",
     ] {
         at.touch(filename);
     }
 
     let expected = vec![
-        ".",
-        "..",
-        ".hidden",
         "anotherFile",
         "file1",
         "file2",
+        ".",
+        "..",
         ".file.1",
         "anotherFile.1",
         "file.1",
@@ -5090,23 +5211,19 @@ fn test_ls_sort_extension() {
         "anotherFile.debug",
         "file.debug",
         "anotherFile.ext",
+        "file-1.ext",
         "file.ext",
-        "", // because of '\n' at the end of the output
+        ".hidden",
     ];
 
     let result = scene.ucmd().arg("-1aX").succeeds();
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected,
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 
     let result = scene.ucmd().arg("-1a").arg("--sort=extension").succeeds();
-    assert_eq!(
-        result.stdout_str().split('\n').collect::<Vec<_>>(),
-        expected,
-    );
+    assert_eq!(result.stdout_str().lines().collect::<Vec<_>>(), expected);
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_ls_path() {
     let scene = TestScenario::new(util_name!());
@@ -5149,6 +5266,7 @@ fn test_ls_path() {
         .stdout_is(expected_stdout);
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_dangling_symlinks() {
     let scene = TestScenario::new(util_name!());
@@ -5173,6 +5291,15 @@ fn test_ls_dangling_symlinks() {
         .arg("temp_dir/dangle")
         .succeeds()
         .stdout_contains("dangle");
+
+    // Non-unix targets look up every entry, so the dangling link is reported there.
+    #[cfg(unix)]
+    scene
+        .ucmd()
+        .arg("-L")
+        .arg("temp_dir")
+        .succeeds()
+        .stdout_only("dangle\n");
 
     scene
         .ucmd()
@@ -5230,6 +5357,48 @@ fn test_ls_dangling_symlinks() {
     }
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest::rstest]
+#[case::recursive(&["-LR"], "temp_dir:\ndangle\nfile\n")]
+#[case::group_directories_first(&["-L", "--group-directories-first"], "dangle\nfile\n")]
+#[case::classify(&["-LF"], "dangle@\nfile\n")]
+#[case::file_type(&["-L", "--file-type"], "dangle@\nfile\n")]
+#[case::slash(&["-Lp"], "dangle\nfile\n")]
+fn test_ls_dereference_dangling_entry_type(#[case] args: &[&str], #[case] stdout: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("temp_dir");
+    at.symlink_file("does_not_exist", "temp_dir/dangle");
+    at.touch("temp_dir/file");
+
+    ucmd.args(args)
+        .arg("temp_dir")
+        .fails_with_code(1)
+        .stdout_is(stdout)
+        .stderr_is(format!(
+            "ls: cannot access 'temp_dir{}dangle': No such file or directory\n",
+            std::path::MAIN_SEPARATOR
+        ));
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest::rstest]
+#[case::no_operand(&[], "dangle")]
+#[case::dot(&["."], "dangle")]
+#[case::dot_slash(&["./"], "./dangle")]
+fn test_ls_dereference_dangling_in_dot(#[case] operands: &[&str], #[case] name: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("does_not_exist", "dangle");
+
+    ucmd.arg("-LF")
+        .args(operands)
+        .fails_with_code(1)
+        .stdout_is("dangle@\n")
+        .stderr_is(format!(
+            "ls: cannot access '{name}': No such file or directory\n"
+        ));
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_long_self_referential_dir_lists_contents() {
     // `ls -l` for a directory referenced via `.` (e.g. run from inside a symlinked
@@ -5537,7 +5706,7 @@ fn test_ls_dereference_looped_symlinks_recursive() {
     let (at, mut ucmd) = at_and_ucmd!();
 
     at.mkdir("loop");
-    at.relative_symlink_dir("../loop", "loop/sub");
+    at.relative_symlink_dir(path!("..", "loop"), path!("loop", "sub"));
 
     ucmd.args(&["-RL", "loop"])
         .fails_with_code(2)
@@ -5561,14 +5730,17 @@ fn test_dereference_dangling_color() {
 #[test]
 fn test_dereference_symlink_dir_color() {
     let (at, mut ucmd) = at_and_ucmd!();
+    let dir1_link = &path!("dir1", "link");
+    let parent_dir2 = path!("..", "dir2");
+
     at.mkdir("dir1");
-    at.mkdir("dir1/link");
+    at.mkdir(dir1_link);
     let out_exp = ucmd.args(&["--color", "dir1"]).succeeds().stdout_move_str();
 
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("dir1");
     at.mkdir("dir2");
-    at.relative_symlink_dir("../dir2", "dir1/link");
+    at.relative_symlink_dir(parent_dir2, dir1_link);
     ucmd.args(&["-L", "--color", "dir1"])
         .succeeds()
         .stdout_is(out_exp);
@@ -5577,14 +5749,16 @@ fn test_dereference_symlink_dir_color() {
 #[test]
 fn test_dereference_symlink_file_color() {
     let (at, mut ucmd) = at_and_ucmd!();
+    let dir1_link = &path!("dir1", "link");
+
     at.mkdir("dir1");
-    at.touch("dir1/link");
+    at.touch(dir1_link);
     let out_exp = ucmd.args(&["--color", "dir1"]).succeeds().stdout_move_str();
 
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("dir1");
     at.touch("file");
-    at.relative_symlink_file("../file", "dir1/link");
+    at.relative_symlink_file(path!("..", "file"), dir1_link);
     ucmd.args(&["-L", "--color", "dir1"])
         .succeeds()
         .stdout_is(out_exp);
@@ -5687,6 +5861,7 @@ fn test_tabsize_formatting() {
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_device_number() {
     use std::fs::{metadata, read_dir};
@@ -5717,6 +5892,7 @@ fn test_device_number() {
         .stdout_contains(major_minor_str);
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_invalid_utf8() {
@@ -5798,6 +5974,7 @@ fn test_ls_dired_quoting_style_name() {
     }
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_ls_dired_hyperlink() {
     // we will have link but not the DIRED output
@@ -6458,25 +6635,22 @@ fn test_ls_cf_output_should_be_delimited_by_tab() {
         .stdout_is("a2345/\tb/\n");
 }
 
-#[cfg(all(unix, feature = "dd"))]
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_posixly_correct_and_block_size_env_vars() {
     let scene = TestScenario::new(util_name!());
 
-    scene
-        .ccmd("dd")
-        .arg("if=/dev/zero")
-        .arg("of=file")
-        .arg("bs=1024")
-        .arg("count=1")
-        .succeeds();
+    scene.fixtures.write_bytes("file", &[0; 1024]);
+    let blocks = scene.fixtures.metadata("file").blocks();
+    let expected_blocks = format!("total {blocks}");
 
     scene
         .ucmd()
         .arg("-l")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(format!("total {}", blocks.div_ceil(2)))
         .stdout_contains(" 1024 ");
 
     scene
@@ -6484,7 +6658,7 @@ fn test_posixly_correct_and_block_size_env_vars() {
         .arg("-l")
         .env("POSIXLY_CORRECT", "some_value")
         .succeeds()
-        .stdout_contains_line("total 8")
+        .stdout_contains_line(&expected_blocks)
         .stdout_contains(" 1024 ");
 
     scene
@@ -6492,7 +6666,7 @@ fn test_posixly_correct_and_block_size_env_vars() {
         .arg("-l")
         .env("LS_BLOCK_SIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 8")
+        .stdout_contains_line(&expected_blocks)
         .stdout_contains(" 2 ");
 
     scene
@@ -6500,7 +6674,7 @@ fn test_posixly_correct_and_block_size_env_vars() {
         .arg("-l")
         .env("BLOCK_SIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 8")
+        .stdout_contains_line(&expected_blocks)
         .stdout_contains(" 2 ");
 
     scene
@@ -6508,23 +6682,20 @@ fn test_posixly_correct_and_block_size_env_vars() {
         .arg("-l")
         .env("BLOCKSIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 8")
+        .stdout_contains_line(&expected_blocks)
         .stdout_contains(" 1024 ");
 }
 
-#[cfg(all(unix, feature = "dd"))]
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_posixly_correct_and_block_size_env_vars_with_k() {
     let scene = TestScenario::new(util_name!());
 
-    scene
-        .ccmd("dd")
-        .arg("if=/dev/zero")
-        .arg("of=file")
-        .arg("bs=1024")
-        .arg("count=1")
-        .succeeds();
+    scene.fixtures.write_bytes("file", &[0; 1024]);
+    let blocks = scene.fixtures.metadata("file").blocks();
+    let expected_total = format!("total {}", blocks.div_ceil(2));
 
     scene
         .ucmd()
@@ -6532,7 +6703,7 @@ fn test_posixly_correct_and_block_size_env_vars_with_k() {
         .arg("-k")
         .env("POSIXLY_CORRECT", "some_value")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1024 ");
 
     scene
@@ -6541,7 +6712,7 @@ fn test_posixly_correct_and_block_size_env_vars_with_k() {
         .arg("-k")
         .env("LS_BLOCK_SIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 2 ");
 
     scene
@@ -6550,7 +6721,7 @@ fn test_posixly_correct_and_block_size_env_vars_with_k() {
         .arg("-k")
         .env("BLOCK_SIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 2 ");
 
     scene
@@ -6559,12 +6730,13 @@ fn test_posixly_correct_and_block_size_env_vars_with_k() {
         .arg("-k")
         .env("BLOCKSIZE", "512")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1024 ");
 }
 
-#[test]
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
+#[test]
 fn test_ls_block_size_rounds_up() {
     // A block that is only partly used still occupies a whole block, so
     // scaling an allocation to the block size rounds up.
@@ -6616,26 +6788,53 @@ fn test_ls_invalid_block_size() {
         .stderr_is("ls: invalid --block-size argument '0'\n");
 }
 
-#[cfg(all(unix, feature = "dd"))]
+#[test]
+fn test_ls_block_size_locale_grouping() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("big", &"x".repeat(123_456));
+    ts.fixtures.write("small", "abc");
+
+    let out = ts
+        .ucmd()
+        .arg("-l")
+        .arg("--block-size='1")
+        .env("LC_ALL", "fr_FR.UTF-8")
+        .succeeds()
+        .stdout_move_str();
+    assert!(out.contains(" 123\u{202f}456 "), "{out}");
+    assert!(out.contains("       3 "), "{out}");
+
+    ts.ucmd()
+        .arg("-l")
+        .arg("--block-size='1")
+        .arg("big")
+        .env("LC_ALL", "C")
+        .succeeds()
+        .stdout_contains(" 123456 ");
+
+    new_ucmd!()
+        .arg("--block-size='")
+        .fails_with_code(2)
+        .stderr_contains("invalid --block-size argument");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_ls_invalid_block_size_in_env_var() {
     let scene = TestScenario::new(util_name!());
 
-    scene
-        .ccmd("dd")
-        .arg("if=/dev/zero")
-        .arg("of=file")
-        .arg("bs=1024")
-        .arg("count=1")
-        .succeeds();
+    scene.fixtures.write_bytes("file", &[0; 1024]);
+    let blocks = scene.fixtures.metadata("file").blocks();
+    let expected_total = format!("total {}", blocks.div_ceil(2));
 
     scene
         .ucmd()
         .arg("-og")
         .env("LS_BLOCK_SIZE", "invalid")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1 1 "); // hardlink count + file size
 
     scene
@@ -6643,7 +6842,7 @@ fn test_ls_invalid_block_size_in_env_var() {
         .arg("-og")
         .env("BLOCK_SIZE", "invalid")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1 1 "); // hardlink count + file size
 
     scene
@@ -6651,7 +6850,7 @@ fn test_ls_invalid_block_size_in_env_var() {
         .arg("-og")
         .env("BLOCKSIZE", "invalid")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1024 ");
 
     scene
@@ -6659,23 +6858,32 @@ fn test_ls_invalid_block_size_in_env_var() {
         .arg("-og")
         .env("BLOCKSIZE", "0")
         .succeeds()
-        .stdout_contains_line("total 4")
+        .stdout_contains_line(&expected_total)
         .stdout_contains(" 1024 ");
 }
 
-#[cfg(all(unix, feature = "dd"))]
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoBlockSizeSupport)]
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_ls_block_size_override() {
     let scene = TestScenario::new(util_name!());
 
-    scene
-        .ccmd("dd")
-        .arg("if=/dev/zero")
-        .arg("of=file")
-        .arg("bs=1024")
-        .arg("count=1")
-        .succeeds();
+    scene.fixtures.write_bytes("file", &[0; 1024]);
+    let blocks = scene.fixtures.metadata("file").blocks();
+    let expected_blocks = format!("total {blocks}");
+    // Catch formatter regressions on filesystems with the usual 4 KiB allocation.
+    let (expected_human, expected_si) = if blocks == 8 {
+        ("total 4.0K".to_owned(), "total 4.1k".to_owned())
+    } else {
+        (
+            format!("total {}", human_readable(blocks * 512, SizeFormat::Binary)),
+            format!(
+                "total {}",
+                human_readable(blocks * 512, SizeFormat::Decimal)
+            ),
+        )
+    };
 
     // --si "wins"
     scene
@@ -6684,7 +6892,7 @@ fn test_ls_block_size_override() {
         .arg("--block-size=512")
         .arg("--si")
         .succeeds()
-        .stdout_contains_line("total 4.1k");
+        .stdout_contains_line(&expected_si);
 
     // --block-size "wins"
     scene
@@ -6693,7 +6901,7 @@ fn test_ls_block_size_override() {
         .arg("--si")
         .arg("--block-size=512")
         .succeeds()
-        .stdout_contains_line("total 8");
+        .stdout_contains_line(&expected_blocks);
 
     // --human-readable "wins"
     scene
@@ -6702,7 +6910,7 @@ fn test_ls_block_size_override() {
         .arg("--block-size=512")
         .arg("--human-readable")
         .succeeds()
-        .stdout_contains_line("total 4.0K");
+        .stdout_contains_line(&expected_human);
 
     // --block-size "wins"
     scene
@@ -6711,7 +6919,7 @@ fn test_ls_block_size_override() {
         .arg("--human-readable")
         .arg("--block-size=512")
         .succeeds()
-        .stdout_contains_line("total 8");
+        .stdout_contains_line(&expected_blocks);
 }
 
 #[cfg(unix)]
@@ -6776,6 +6984,7 @@ fn test_ls_block_size_override_self() {
     new_ucmd!().arg("--si").arg("--si").succeeds();
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_ls_hyperlink() {
     let scene = TestScenario::new(util_name!());
@@ -6853,6 +7062,7 @@ fn test_ls_hyperlink_encode_link() {
 }
 // spell-checker:enable
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_ls_hyperlink_dirs() {
     let scene = TestScenario::new(util_name!());
@@ -6897,6 +7107,7 @@ fn test_ls_hyperlink_dirs() {
     );
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
 fn test_ls_hyperlink_recursive_dirs() {
     let scene = TestScenario::new(util_name!());
@@ -6940,6 +7151,7 @@ fn test_ls_hyperlink_recursive_dirs() {
     );
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_hyperlink_symlink_target_handling() {
     let scene = TestScenario::new(util_name!());
@@ -7094,6 +7306,7 @@ fn test_term_colorterm() {
 }
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 fn test_acl_display() {
     use std::process::Command;
@@ -7147,9 +7360,50 @@ fn test_acl_display() {
         .stdout_matches(&re_without_acl);
 }
 
+// A non-ACL xattr alone must not mark a file `+`.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[test]
+fn test_user_xattr_is_not_acl() {
+    use std::process::Command;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("with_xattr");
+
+    match Command::new("setfattr")
+        .args([
+            "-n",
+            "user.test",
+            "-v",
+            "1",
+            &at.plus_as_string("with_xattr"),
+        ])
+        .status()
+        .map(|status| status.code())
+    {
+        Ok(Some(0)) => {}
+        Ok(_) => {
+            println!("test skipped: setfattr failed");
+            return;
+        }
+        Err(e) => {
+            println!("test skipped: setfattr failed with {e}");
+            return;
+        }
+    }
+
+    let re_no_acl = Regex::new(r"(?m)^-[rwx-]{9}[ .]? +\d+ .*with_xattr$").unwrap();
+    scene
+        .ucmd()
+        .args(&["-l", "with_xattr"])
+        .succeeds()
+        .stdout_matches(&re_no_acl);
+}
+
 // On macOS the ACL is not an xattr, and most files carry xattrs anyway, so
 // `+` comes from the ACL API (#15273).
 #[cfg(target_os = "macos")]
+#[uutests::wasi_ignore(AclXattrPreservationFails)]
 #[test]
 fn test_acl_display_macos() {
     use std::process::Command;
@@ -7178,6 +7432,7 @@ fn test_acl_display_macos() {
 // Regression test for https://github.com/uutils/coreutils/issues/10980
 // Each file with an ACL must not inflate the link-count column width.
 #[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 fn test_acl_padding_not_inflated() {
     use std::process::Command;
@@ -7230,6 +7485,7 @@ fn test_acl_padding_not_inflated() {
 // output and file names that don't have a designated color (unless the FILE
 // setting is also configured).
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(not(feature = "selinux"))]
 // Disabled on the SELinux runner for now
@@ -7645,6 +7901,7 @@ fn test_unknown_format_specifier() {
 }
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 fn test_acl_display_symlink() {
     use std::process::Command;
@@ -7699,6 +7956,7 @@ fn test_acl_display_symlink() {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 fn test_acl_display_symlink_without_dereference() {
     use std::process::Command;
@@ -7816,6 +8074,7 @@ fn test_ls_time_style_iso_recent_and_older() {
     );
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
 fn test_ls_time_style_posix_locale_override() {
     let scene = TestScenario::new(util_name!());
@@ -8207,6 +8466,7 @@ fn test_f_flag_combined_behavior() {
     assert!(!result.contains("\x1b["));
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 fn test_f_with_long_format() {
     // Test that -f works with long format (-l)
@@ -8229,6 +8489,7 @@ fn test_f_with_long_format() {
     assert!(result.contains("-rw"));
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_ls_proc_self_fd_no_errors() {
@@ -8244,6 +8505,7 @@ fn test_ls_proc_self_fd_no_errors() {
         .stderr_does_not_contain("cannot access");
 }
 
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
 #[test]
 #[cfg(unix)]
 fn test_ls_recursive_no_fd_leak() {
@@ -8260,11 +8522,12 @@ fn test_ls_recursive_no_fd_leak() {
         .ucmd()
         .arg("-R")
         .arg("1")
-        .limit(Resource::Nofile, 20, 20)
+        .limit(Resource::NOFILE, 20, 20)
         .succeeds()
         .no_stderr();
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(all(unix, not(target_vendor = "apple")))]
 fn test_ls_non_utf8_hidden() {
@@ -8320,7 +8583,7 @@ fn test_long_options_detached() {
 // Without -R a directory can never be revisited, so ls should not spend a stat
 // recording it for the loop detection that only recursion consults.
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[cfg(not(wasi_runner))]
 fn test_no_extra_stat_without_recursion() {
     use std::process::Command;
@@ -8392,6 +8655,7 @@ fn test_dired_write_error() {
 }
 
 #[cfg(unix)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_long_stat_failure_is_reported() {
     use rustix::process::geteuid;
@@ -8419,6 +8683,36 @@ fn test_ls_long_stat_failure_is_reported() {
 
     // restore so that the test directory can be cleaned up
     std::fs::set_permissions(at.plus("dir"), std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn test_ls_recursive_reports_unreadable_dir_in_order() {
+    use rustix::process::geteuid;
+    use std::os::unix::fs::PermissionsExt;
+
+    // root can open the directory anyway
+    if geteuid().is_root() {
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("d/a/a1");
+    at.mkdir("d/b");
+    at.mkdir_all("d/c/c1");
+    at.set_mode("d/b", 0o000);
+
+    ucmd.args(&["-R", "d"])
+        .stderr_to_stdout()
+        .fails_with_code(1)
+        .stdout_is(
+            "d:\na\nb\nc\n\nd/a:\na1\n\nd/a/a1:\n\
+             ls: cannot open directory 'd/b': Permission denied\n\
+             \nd/c:\nc1\n\nd/c/c1:\n",
+        );
+
+    // restore so that the test directory can be cleaned up
+    std::fs::set_permissions(at.plus("d/b"), std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
@@ -8543,10 +8837,13 @@ fn test_ls_dereference_looped_symlinks_recursive_nested() {
 fn test_ls_dereference_cross_branch_alias_after_first_branch_completes() {
     let (at, mut ucmd) = at_and_ucmd!();
 
-    at.mkdir_all("top/a/target");
-    at.touch("top/a/target/file");
-    at.mkdir_all("top/b");
-    at.relative_symlink_dir("../a/target", "top/b/link");
+    let top_a_target = &path!("top", "a", "target");
+    let top_b = &path!("top", "b");
+
+    at.mkdir_all(top_a_target);
+    at.touch(top_a_target.join("file"));
+    at.mkdir_all(top_b);
+    at.relative_symlink_dir(path!("..", "a", "target"), top_b.join("link"));
 
     let result = ucmd.args(&["-RL", "top"]).succeeds();
     result
@@ -8569,4 +8866,167 @@ fn test_ls_dereference_sibling_alias_not_already_listed() {
         .stdout_contains("real:\nfile")
         .stdout_contains("link:\nfile")
         .no_stderr();
+}
+
+#[rstest::rstest]
+#[case(&["-lL", "."], "entry")]
+#[case(&["-lLZ", "."], "entry")]
+#[case(&["-lLd", "entry"], "entry")]
+#[case(&["--dereference-command-line-symlink-to-dir", "-d", "--color=always", "entry"], "entry")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(not(wasi_runner))]
+fn test_dereferenced_metadata_is_cached(#[case] args: &[&str], #[case] path: &str) {
+    use std::process::Command;
+
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.mkdir("target");
+    scene.fixtures.symlink_dir("target", "entry");
+
+    let Ok(output) = Command::new("strace")
+        .args(["-qq", "-e", "trace=stat,statx,lstat,newfstatat"])
+        .arg(&scene.bin_path)
+        .arg(scene.util_name.as_str())
+        .args(args)
+        .current_dir(scene.fixtures.as_string())
+        .output()
+    else {
+        return;
+    };
+    let trace = String::from_utf8_lossy(&output.stderr);
+    if !trace.contains('(') {
+        return; // strace unavailable, e.g. restricted ptrace in a container
+    }
+    assert!(output.status.success(), "{trace}");
+    let count = trace
+        .lines()
+        .filter(|line| line.contains(&format!("\"{path}\"")))
+        .count();
+    assert_eq!(count, 1, "expected one metadata lookup of {path}: {trace}");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest::rstest]
+fn test_dereferenced_context_reports_error_once(
+    #[values("-LZ", "-lL", "-lLZ")] flag: &str,
+    #[values(false, true)] command_line: bool,
+) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.mkdir("dir");
+    scene.fixtures.symlink_file("missing", "dir/broken");
+
+    let operand = if command_line { "dir/broken" } else { "dir" };
+    scene
+        .ucmd()
+        .args(&[flag, operand])
+        .fails_with_code(if command_line { 2 } else { 1 })
+        .stderr_is("ls: cannot access 'dir/broken': No such file or directory\n");
+}
+
+#[cfg(feature = "json")]
+#[test]
+// Windows file names cannot hold a tab or a double quote.
+#[cfg(not(windows))]
+fn test_ls_json_names() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("tab\there \"quoted\"");
+    at.touch("plain");
+    ucmd.args(&["--output-format=json", "-m"])
+        .succeeds()
+        .stdout_only("[{\"filename\":\"plain\"},{\"filename\":\"tab\\there \\\"quoted\\\"\"}]\n");
+}
+
+#[cfg(feature = "json")]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_ls_json_long() {
+    use filetime::{FileTime, set_file_mtime};
+    use std::os::unix::fs::MetadataExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("setuid", "seven b");
+    at.set_mode("setuid", 0o4750);
+    set_file_mtime(
+        at.plus("setuid"),
+        FileTime::from_unix_time(1_234_567_890, 0),
+    )
+    .unwrap();
+    let result = ucmd
+        .env("TZ", "UTC0")
+        .args(&["--output-format=json", "-n", "--time-style=long-iso"])
+        .succeeds();
+    let entries: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    let metadata = at.metadata("setuid");
+    assert_eq!(
+        entries,
+        serde_json::json!([{
+            "filename": "setuid",
+            "flags": "-rwsr-x---",
+            "links": 1,
+            "owner": metadata.uid().to_string(),
+            "group": metadata.gid().to_string(),
+            "size": 7,
+            "date": "2009-02-13 23:31",
+            "epoch": 1_234_567_890
+        }])
+    );
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_ls_json_recursive_parent() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("outer/inner");
+    at.touch("outer/inner/leaf");
+    // The JSON escapes the backslash of a Windows path.
+    let sep = if cfg!(windows) { r"\\" } else { "/" };
+    ucmd.args(&["--output-format=json", "-R", "outer"])
+        .succeeds()
+        .stdout_only(format!(
+            "[{{\"filename\":\"inner\",\"parent\":\"outer\"}},\
+             {{\"filename\":\"leaf\",\"parent\":\"outer{sep}inner\"}}]\n"
+        ));
+}
+
+#[cfg(feature = "json")]
+#[test]
+#[cfg(unix)]
+fn test_ls_json_long_change_time_sorts_by_name() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("first");
+    scene.fixtures.touch("second");
+    // `second` has the newest ctime; -l keeps sorting by name anyway.
+    scene.fixtures.set_mode("second", 0o600);
+    let args = ["-lc", "first", "second"];
+    let text = scene.ucmd().args(&args).succeeds().stdout_move_str();
+    let text_names: Vec<&str> = text
+        .lines()
+        .map(|line| line.rsplit(' ').next().unwrap())
+        .collect();
+    let result = scene
+        .ucmd()
+        .arg("--output-format=json")
+        .args(&args)
+        .succeeds();
+    let entries: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    let json_names: Vec<&str> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["filename"].as_str().unwrap())
+        .collect();
+    assert_eq!(json_names, text_names);
+    assert_eq!(json_names, ["first", "second"]);
+}
+
+#[cfg(feature = "json")]
+#[rstest::rstest]
+#[case::keeps_long(&["-l", "--output-format=text"], "-l")]
+#[case::cancels_json(&["--output-format=json", "--output-format=text"], "-1")]
+fn test_ls_output_format_text(#[case] args: &[&str], #[case] plain: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("lone");
+    let expected = scene.ucmd().arg(plain).succeeds().stdout_move_str();
+    scene.ucmd().args(args).succeeds().stdout_only(expected);
 }

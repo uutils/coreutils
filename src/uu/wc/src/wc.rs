@@ -31,6 +31,7 @@ use uucore::{
     error::{FromIo, UError, UResult},
     format_usage,
     hardware::{HardwareFeature, HasHardwareFeatures as _, SimdPolicy},
+    i18n::charmap::{Encoding, locale_encoding},
     parser::shortcut_value_parser::ShortcutValueParser,
     quoting_style::{self, QuotingStyle},
     show,
@@ -48,12 +49,17 @@ const MINIMUM_WIDTH: usize = 7;
 struct Settings<'a> {
     show_bytes: bool,
     show_chars: bool,
+    count_chars_as_bytes: bool,
+    is_utf8: bool,
     show_lines: bool,
     show_words: bool,
     show_max_line_length: bool,
     debug: bool,
     files0_from: Option<Input<'a>>,
     total_when: TotalWhen,
+    /// Whether to print the counts as a JSON array instead of text.
+    #[cfg(feature = "json")]
+    json: bool,
 }
 
 impl Default for Settings<'_> {
@@ -62,12 +68,16 @@ impl Default for Settings<'_> {
         Self {
             show_bytes: true,
             show_chars: false,
+            count_chars_as_bytes: false,
+            is_utf8: locale_encoding() == Encoding::Utf8,
             show_lines: true,
             show_words: true,
             show_max_line_length: false,
             debug: false,
             files0_from: None,
             total_when: TotalWhen::default(),
+            #[cfg(feature = "json")]
+            json: false,
         }
     }
 }
@@ -83,15 +93,21 @@ impl<'a> Settings<'a> {
             .map(Into::into)
             .unwrap_or_default();
 
+        let show_chars = matches.get_flag(options::CHAR);
+        let show_words = matches.get_flag(options::WORDS);
         let settings = Self {
             show_bytes: matches.get_flag(options::BYTES),
-            show_chars: matches.get_flag(options::CHAR),
+            show_chars,
+            count_chars_as_bytes: show_chars && locale_encoding() == Encoding::SingleByte,
+            is_utf8: show_words && locale_encoding() == Encoding::Utf8,
             show_lines: matches.get_flag(options::LINES),
-            show_words: matches.get_flag(options::WORDS),
+            show_words,
             show_max_line_length: matches.get_flag(options::MAX_LINE_LENGTH),
             debug: matches.get_flag(options::DEBUG),
             files0_from,
             total_when,
+            #[cfg(feature = "json")]
+            json: uucore::json::is_json(matches),
         };
 
         if settings.number_enabled() > 0 {
@@ -101,6 +117,8 @@ impl<'a> Settings<'a> {
                 files0_from: settings.files0_from,
                 total_when,
                 debug: settings.debug,
+                #[cfg(feature = "json")]
+                json: settings.json,
                 ..Default::default()
             }
         }
@@ -119,6 +137,9 @@ impl<'a> Settings<'a> {
         .sum()
     }
 }
+
+#[cfg(feature = "json")]
+mod json;
 
 mod options {
     pub static BYTES: &str = "bytes";
@@ -390,7 +411,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 }
 
 pub fn uu_app() -> Command {
-    Command::new("wc")
+    let cmd = Command::new("wc")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template(uucore::util_name()))
         .about(translate!("wc-about"))
@@ -461,7 +482,12 @@ pub fn uu_app() -> Command {
                 .action(ArgAction::Append)
                 .value_parser(ValueParser::os_string())
                 .value_hint(clap::ValueHint::FilePath),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "wc-help-output-format"
+    )));
+    cmd
 }
 
 fn word_count_from_reader<T: WordCountable>(
@@ -496,9 +522,28 @@ fn word_count_from_reader<T: WordCountable>(
         (false, false, true, false, false) => {
             count_bytes_chars_and_lines_fast::<_, false, false, true>(&mut reader)
         }
+        // show_chars (single-byte locale)
+        (_, true, false, false, false) if settings.count_chars_as_bytes => {
+            let (bytes, error) = count_bytes_fast(&mut reader);
+            (
+                WordCount {
+                    bytes,
+                    chars: bytes,
+                    ..WordCount::default()
+                },
+                error,
+            )
+        }
         // show_chars
         (false, true, false, false, false) => {
             count_bytes_chars_and_lines_fast::<_, false, true, false>(&mut reader)
+        }
+        // show_chars, show_lines (single-byte locale)
+        (_, true, true, false, false) if settings.count_chars_as_bytes => {
+            let (mut count, error) =
+                count_bytes_chars_and_lines_fast::<_, true, false, true>(&mut reader);
+            count.chars = count.bytes;
+            (count, error)
         }
         // show_chars, show_lines
         (false, true, true, false, false) => {
@@ -518,51 +563,99 @@ fn word_count_from_reader<T: WordCountable>(
         }
         // show_words
         (_, false, false, false, true) => {
-            word_count_from_reader_specialized::<_, false, false, false, true>(reader)
+            word_count_from_reader_specialized::<_, false, false, false, true>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_max_line_length
         (_, false, false, true, false) => {
-            word_count_from_reader_specialized::<_, false, false, true, false>(reader)
+            word_count_from_reader_specialized::<_, false, false, true, false>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_max_line_length, show_words
         (_, false, false, true, true) => {
-            word_count_from_reader_specialized::<_, false, false, true, true>(reader)
+            word_count_from_reader_specialized::<_, false, false, true, true>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_lines, show_words
         (_, false, true, false, true) => {
-            word_count_from_reader_specialized::<_, false, true, false, true>(reader)
+            word_count_from_reader_specialized::<_, false, true, false, true>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_lines, show_max_line_length
         (_, false, true, true, false) => {
-            word_count_from_reader_specialized::<_, false, true, true, false>(reader)
+            word_count_from_reader_specialized::<_, false, true, true, false>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_lines, show_max_line_length, show_words
         (_, false, true, true, true) => {
-            word_count_from_reader_specialized::<_, false, true, true, true>(reader)
+            word_count_from_reader_specialized::<_, false, true, true, true>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_chars, show_words
         (_, true, false, false, true) => {
-            word_count_from_reader_specialized::<_, true, false, false, true>(reader)
+            word_count_from_reader_specialized::<_, true, false, false, true>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_chars, show_max_line_length
         (_, true, false, true, false) => {
-            word_count_from_reader_specialized::<_, true, false, true, false>(reader)
+            word_count_from_reader_specialized::<_, true, false, true, false>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_chars, show_max_line_length, show_words
         (_, true, false, true, true) => {
-            word_count_from_reader_specialized::<_, true, false, true, true>(reader)
+            word_count_from_reader_specialized::<_, true, false, true, true>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_chars, show_lines, show_words
         (_, true, true, false, true) => {
-            word_count_from_reader_specialized::<_, true, true, false, true>(reader)
+            word_count_from_reader_specialized::<_, true, true, false, true>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_chars, show_lines, show_max_line_length
         (_, true, true, true, false) => {
-            word_count_from_reader_specialized::<_, true, true, true, false>(reader)
+            word_count_from_reader_specialized::<_, true, true, true, false>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
         // show_chars, show_lines, show_max_line_length, show_words
         (_, true, true, true, true) => {
-            word_count_from_reader_specialized::<_, true, true, true, true>(reader)
+            word_count_from_reader_specialized::<_, true, true, true, true>(
+                reader,
+                settings.count_chars_as_bytes,
+                settings.is_utf8,
+            )
         }
     }
 }
@@ -578,13 +671,15 @@ fn process_chunk<
     current_len: &mut usize,
     in_word: &mut bool,
     is_posixly_correct: bool,
+    is_utf8: bool,
+    count_chars_as_bytes: bool,
 ) {
     for ch in text.chars() {
         if SHOW_WORDS {
             let is_space = if is_posixly_correct {
                 matches!(ch, '\t'..='\r' | ' ')
             } else {
-                ch.is_whitespace()
+                ch.is_whitespace() || (is_utf8 && ch == '\u{2060}')
             };
 
             if is_space {
@@ -613,9 +708,12 @@ fn process_chunk<
         if SHOW_LINES && ch == '\n' {
             total.lines += 1;
         }
-        if SHOW_CHARS {
+        if SHOW_CHARS && !count_chars_as_bytes {
             total.chars += 1;
         }
+    }
+    if SHOW_CHARS && count_chars_as_bytes {
+        total.chars += text.len();
     }
     total.bytes += text.len();
 
@@ -626,10 +724,14 @@ fn handle_error(
     error: BufReadDecoderError<'_>,
     total: &mut WordCount,
     in_word: &mut bool,
+    count_chars_as_bytes: bool,
 ) -> Option<io::Error> {
     match error {
         BufReadDecoderError::InvalidByteSequence(bytes) => {
             total.bytes += bytes.len();
+            if count_chars_as_bytes {
+                total.chars += bytes.len();
+            }
             if !(*in_word) {
                 *in_word = true;
                 total.words += 1;
@@ -648,6 +750,8 @@ fn word_count_from_reader_specialized<
     const SHOW_WORDS: bool,
 >(
     reader: T,
+    count_chars_as_bytes: bool,
+    is_utf8: bool,
 ) -> (WordCount, Option<io::Error>) {
     let mut total = WordCount::default();
     let mut reader = BufReadDecoder::new(reader.buffered());
@@ -663,10 +767,12 @@ fn word_count_from_reader_specialized<
                     &mut current_len,
                     &mut in_word,
                     is_posixly_correct,
+                    is_utf8,
+                    count_chars_as_bytes,
                 );
             }
             Err(e) => {
-                if let Some(e) = handle_error(e, &mut total, &mut in_word) {
+                if let Some(e) = handle_error(e, &mut total, &mut in_word, count_chars_as_bytes) {
                     return (total, Some(e));
                 }
             }
@@ -831,6 +937,7 @@ fn hardware_feature_label(feature: HardwareFeature) -> &'static str {
     match feature {
         HardwareFeature::Avx512 => "AVX512F",
         HardwareFeature::Avx2 => "AVX2",
+        HardwareFeature::Avx => "AVX",
         HardwareFeature::Pclmulqdq => "PCLMUL",
         HardwareFeature::Pmull => "VMULL",
         HardwareFeature::Sse2 => "SSE2",
@@ -839,10 +946,12 @@ fn hardware_feature_label(feature: HardwareFeature) -> &'static str {
 }
 
 fn is_simd_runtime_feature(feature: HardwareFeature) -> bool {
-    matches!(
-        feature,
-        HardwareFeature::Avx2 | HardwareFeature::Sse2 | HardwareFeature::Asimd
-    )
+    match feature {
+        HardwareFeature::Avx2 | HardwareFeature::Sse2 => true,
+        // bytecount v0.6.9 compiles its NEON path only on little-endian targets.
+        HardwareFeature::Asimd => cfg!(target_endian = "little"),
+        _ => false,
+    }
 }
 
 fn is_simd_debug_feature(feature: HardwareFeature) -> bool {
@@ -895,6 +1004,8 @@ pub(crate) fn wc_simd_allowed(policy: &SimdPolicy) -> bool {
 
 fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
     let mut total_word_count = WordCount::default();
+    #[cfg(feature = "json")]
+    let mut json_records = Vec::new();
     let mut num_inputs: usize = 0;
 
     let (number_width, are_stats_visible) = match settings.total_when {
@@ -974,6 +1085,17 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
             }
         };
         total_word_count += word_count;
+        #[cfg(feature = "json")]
+        if settings.json {
+            if are_stats_visible {
+                let title = input.to_title();
+                json_records.push(json::record(settings, &word_count, title.as_deref()));
+            }
+            if let Some(err) = deferred_error {
+                show!(err);
+            }
+            continue;
+        }
         if are_stats_visible {
             let maybe_title = input.to_title();
             let maybe_title_str = maybe_title.as_deref();
@@ -988,6 +1110,17 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
             let _ = io::stdout().flush();
             show!(err);
         }
+    }
+
+    #[cfg(feature = "json")]
+    if settings.json {
+        if settings.total_when.is_total_row_visible(num_inputs) {
+            // Not translated: the JSON output does not depend on the locale.
+            let name = are_stats_visible.then_some(OsStr::new("total"));
+            json_records.push(json::record(settings, &total_word_count, name));
+        }
+        uucore::json::print_json(&uucore::json::Value::Array(json_records))?;
+        return Ok(());
     }
 
     if settings.total_when.is_total_row_visible(num_inputs) {

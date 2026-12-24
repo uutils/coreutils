@@ -24,6 +24,8 @@ sort-file-operands-combined = extra operand {$file}
     file operands cannot be combined with --files0-from
     Try '{$help} --help' for more information.
 sort-multiple-output-files = multiple output files specified
+sort-multiple-compress-programs = multiple compress programs specified
+sort-incompatible-tabs = incompatible tabs
 sort-minus-in-stdin = when reading file names from standard input, no file name of '-' allowed
 sort-no-input-from = no input from {$file}
 sort-random-source-end-of-file = {$path}: end of file
@@ -84,8 +86,6 @@ sort-warning-separator-minus = field separator '{$sep}' is treated as a minus si
 sort-warning-separator-plus = field separator '{$sep}' is treated as a plus sign in numbers
 
 # Help messages
-sort-help-help = Print help information.
-sort-help-version = Print version information.
 sort-help-human-numeric = compare according to human readable sizes, eg 1M > 100k
 sort-help-month = compare according to month name abbreviation
 sort-help-numeric = compare according to string numerical value

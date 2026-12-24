@@ -4,9 +4,10 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (flags) lwmcL clmwL ; (path) bogusfile emptyfile manyemptylines moby notrailingnewline onelongemptyline onelongword weirdchars ioerrdir
+// spell-checker:ignore (linux) NOFILE
 
 use rstest::rstest;
-#[cfg(unix)]
+#[cfg(any(unix, feature = "json"))]
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::util::vec_of_size;
@@ -42,6 +43,20 @@ fn test_count_bytes_large_stdin() {
             .succeeds()
             .stdout_is_bytes(expected.as_bytes());
     }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg(not(wasi_runner))]
+fn test_count_bytes_page_aligned_without_splice() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input", &"x".repeat(64 * 1024));
+
+    // Leave room for stdin, stdout, stderr and the input file, but not /dev/null.
+    ucmd.args(&["-c", "input"])
+        .limit(rlimit::Resource::NOFILE, 4, 4)
+        .succeeds()
+        .stdout_only("65536 input\n");
 }
 
 #[test]
@@ -83,9 +98,44 @@ fn test_stdin_explicit() {
 fn test_wc_fixture(#[case] args: &[&str], #[case] fixture: &str, #[case] expected: &str) {
     new_ucmd!()
         .args(args)
+        .env("LC_ALL", "C.UTF-8")
         .pipe_in_fixture(fixture)
         .succeeds()
         .stdout_only(expected);
+}
+
+#[test]
+fn test_chars_in_c_locale_count_bytes() {
+    new_ucmd!()
+        .arg("-m")
+        .env("LC_ALL", "C")
+        .pipe_in("é")
+        .succeeds()
+        .stdout_is("2\n");
+
+    new_ucmd!()
+        .arg("-mw")
+        .env("LC_ALL", "C")
+        .pipe_in("é")
+        .succeeds()
+        .stdout_is("      1       2\n");
+
+    new_ucmd!()
+        .arg("-ml")
+        .env("LC_ALL", "C")
+        .pipe_in("é")
+        .succeeds()
+        .stdout_is("      0       2\n");
+}
+
+#[test]
+fn test_chars_invalid_byte_sequence_in_c_locale() {
+    new_ucmd!()
+        .arg("-mw")
+        .env("LC_ALL", "C")
+        .pipe_in([0xe9])
+        .succeeds()
+        .stdout_is("      1       1\n");
 }
 
 #[test]
@@ -283,9 +333,9 @@ fn test_read_from_nonexistent_file() {
         .stderr_only("wc: bogusfile: No such file or directory\n");
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths (/proc) not visible")]
 fn test_files_from_pseudo_filesystem() {
     use pretty_assertions::assert_ne;
     let result = new_ucmd!().arg("-c").arg("/proc/cpuinfo").succeeds();
@@ -570,8 +620,8 @@ fn test_files0_progressive_stream() {
 }
 
 #[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths not visible")]
 fn test_files0_stops_after_stdout_write_error() {
     use std::fs::OpenOptions;
 
@@ -673,9 +723,23 @@ fn test_invalid_byte_sequence_word_count() {
         .stdout_is("      1       3       6\n");
 }
 
-#[cfg(unix)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths not visible")]
+#[cfg(all(target_arch = "x86_64", not(wasi_runner)))]
+fn test_debug_reports_sse2_on_x86_64() {
+    // SSE2 is part of the x86_64 baseline
+    new_ucmd!()
+        .args(&["-l", "--debug"])
+        .env("GLIBC_TUNABLES", "")
+        .pipe_in("line\n")
+        .succeeds()
+        .stdout_is("1\n")
+        .stderr_contains("using hardware support")
+        .stderr_contains("SSE2");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
 fn test_simd_respects_glibc_tunables() {
     use std::fmt::Write as _;
 
@@ -759,4 +823,103 @@ fn test_posixly_correct_whitespace() {
         .pipe_in(input)
         .succeeds()
         .stdout_is("1\n");
+}
+
+#[test]
+fn test_word_joiner_separator() {
+    let input = "a\u{2060}b\n";
+
+    new_ucmd!()
+        .arg("-w")
+        .env("LC_ALL", "C.UTF-8")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("2\n");
+
+    new_ucmd!()
+        .arg("-w")
+        .env("LC_ALL", "C.UTF-8")
+        .env("POSIXLY_CORRECT", "1")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("1\n");
+
+    new_ucmd!()
+        .arg("-w")
+        .env("LC_ALL", "C")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("1\n");
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::partial(6, 1)]
+#[case::at_eof(6, 6)]
+#[case::page_aligned(4096, 0)]
+#[case::page_aligned_partial(4096, 4095)]
+fn test_count_bytes_from_partial_stdin_offset(#[case] size: u64, #[case] offset: u64) {
+    use std::io::{Seek, SeekFrom};
+    let (at, mut command) = at_and_ucmd!();
+    at.write("input", &"x".repeat(usize::try_from(size).unwrap()));
+    let mut input = std::fs::File::open(at.plus("input")).unwrap();
+    input.seek(SeekFrom::Start(offset)).unwrap();
+    let shared = input.try_clone().unwrap();
+    command
+        .arg("-c")
+        .set_stdin(shared)
+        .succeeds()
+        .stdout_only(format!("{}\n", size - offset));
+    assert_eq!(input.stream_position().unwrap(), size);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_count_bytes_from_repeated_redirected_stdin() {
+    use std::io::Seek;
+    let (at, mut command) = at_and_ucmd!();
+    at.write("input", "abcdef");
+    let mut input = std::fs::File::open(at.plus("input")).unwrap();
+    command
+        .args(&["-c", "-", "-"])
+        .set_stdin(input.try_clone().unwrap())
+        .succeeds()
+        .stdout_only("      6 -\n      0 -\n      6 total\n");
+    assert_eq!(input.stream_position().unwrap(), 6);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_wc_json_default_counts_and_total() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("pair", "uno dos\ntres\n");
+    at.write("odd", "x");
+    let result = ucmd
+        .args(&["--output-format=json", "pair", "odd"])
+        .succeeds();
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!([
+            {"filename": "pair", "lines": 2, "words": 3, "bytes": 13},
+            {"filename": "odd", "lines": 0, "words": 1, "bytes": 1},
+            {"filename": "total", "lines": 2, "words": 4, "bytes": 14},
+        ])
+    );
+}
+
+#[cfg(feature = "json")]
+#[rstest]
+#[case::chars(&["-m", "-"], serde_json::json!([{"filename": "-", "characters": 8}]))]
+#[case::bytes_and_longest(&["-cL", "-"], serde_json::json!([{"filename": "-", "bytes": 8, "max_line_length": 7}]))]
+#[case::implicit_stdin(&[], serde_json::json!([{"lines": 1, "words": 2, "bytes": 8}]))]
+#[case::total_only(&["-w", "--total=only", "-", "-"], serde_json::json!([{"words": 2}]))]
+fn test_wc_json_selected_counts(#[case] args: &[&str], #[case] expected: serde_json::Value) {
+    let result = new_ucmd!()
+        .arg("--output-format=json")
+        .args(args)
+        .pipe_in("ab cdef\n")
+        .succeeds();
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(value, expected);
 }

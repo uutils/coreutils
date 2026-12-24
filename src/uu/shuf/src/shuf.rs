@@ -11,7 +11,6 @@ use std::io::{self, BufReader, BufWriter, Read, Write, stdin, stdout};
 use std::num::IntErrorKind;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use clap::{Arg, ArgAction, Command, builder::ValueParser};
 use rand::{
@@ -23,6 +22,7 @@ use rand::{
 use uucore::display::{OsWrite, Quotable};
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::format_usage;
+use uucore::quoting_style::{locale_aware_shell_escape, locale_aware_shell_escape_always};
 use uucore::translate;
 
 mod compat_random_source;
@@ -89,7 +89,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         if let Some(second_file) = operands.next() {
             return Err(UUsageError::new(
                 1,
-                translate!("shuf-error-unexpected-argument", "arg" => second_file.quote()),
+                translate!("shuf-error-unexpected-argument", "arg" => locale_aware_shell_escape_always(second_file)),
             ));
         }
         Mode::Default(file.into())
@@ -129,7 +129,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         // without reading the input or the random source.
         if let Some(ref s) = options.output {
             File::create(s).map_err_context(
-                || translate!("shuf-error-failed-to-open-for-writing", "file" => s.quote()),
+                || translate!("shuf-error-failed-to-open-for-writing", "file" => locale_aware_shell_escape_always(s)),
             )?;
         }
         return Ok(());
@@ -149,7 +149,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         RandomSource::Seed(ref seed) => WrappedRng::Seed(SeededRng::new(seed)),
         RandomSource::File(ref r) => {
             let file = File::open(r).map_err_context(
-                || translate!("shuf-error-failed-to-open-random-source", "file" => r.quote()),
+                || translate!("shuf-error-failed-to-open-random-source", "file" => locale_aware_shell_escape_always(r)),
             )?;
             let file = BufReader::new(file);
             WrappedRng::File(RandomSourceAdapter::new(file))
@@ -212,7 +212,7 @@ pub fn uu_app() -> Command {
                 .value_name("COUNT")
                 .action(ArgAction::Append)
                 .help(translate!("shuf-help-head-count"))
-                .value_parser(u64::from_str),
+                .value_parser(parse_head_count),
         )
         .arg(
             Arg::new(options::OUTPUT)
@@ -264,12 +264,21 @@ pub fn uu_app() -> Command {
         )
 }
 
+/// A count too large for u64 is accepted and means "no limit", like GNU.
+fn parse_head_count(s: &str) -> Result<u64, String> {
+    match s.parse::<u64>() {
+        Ok(n) => Ok(n),
+        Err(e) if *e.kind() == IntErrorKind::PosOverflow => Ok(u64::MAX),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn open_output(output: Option<&Path>) -> UResult<BufWriter<Box<dyn OsWrite>>> {
     let writer: Box<dyn OsWrite> = match output {
         None => Box::new(stdout()),
         Some(s) => {
             let file = File::create(s).map_err_context(
-                || translate!("shuf-error-failed-to-open-for-writing", "file" => s.quote()),
+                || translate!("shuf-error-failed-to-open-for-writing", "file" => locale_aware_shell_escape_always(s)),
             )?;
             Box::new(file)
         }
@@ -285,7 +294,7 @@ fn read_input_file(filename: &Path) -> UResult<Vec<u8>> {
             .map_err_context(|| translate!("shuf-error-read-error"))?;
         Ok(data)
     } else {
-        std::fs::read(filename).map_err_context(|| filename.maybe_quote().to_string())
+        std::fs::read(filename).map_err_context(|| locale_aware_shell_escape(filename))
     }
 }
 
@@ -461,7 +470,11 @@ fn parse_range(input_range: &str) -> UResult<RangeInclusive<u64>> {
     let Some((from, to)) = input_range.split_once('-') else {
         return Err(error("shuf-error-invalid-input-range"));
     };
-    let parse = |bound: &str| match bound.parse::<u64>() {
+    // Like strtoul, skip blanks before each bound.
+    let parse = |bound: &str| match bound
+        .trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C'])
+        .parse::<u64>()
+    {
         Ok(n) => Ok(n),
         Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
             Err(error("shuf-error-invalid-input-range-too-large"))

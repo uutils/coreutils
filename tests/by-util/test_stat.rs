@@ -5,6 +5,7 @@
 
 // spell-checker:ignore crème brûlée
 
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::unwrap_or_return;
@@ -44,6 +45,18 @@ fn test_format_hyphen_leading_as_separate_arg() {
         .stdout_is("-/\n");
 }
 
+#[rstest]
+#[case::format(&["-c", "%n", "-c", "%s"], "12\n")]
+#[case::printf(&["--printf", "%n", "--printf", "%s"], "12")]
+#[case::dereference(&["-L", "-L", "-c", "%s"], "12\n")]
+#[case::terse(&["-t", "-t", "-c", "%s"], "12\n")]
+#[case::file_system(&["-f", "-f", "-c", "%n"], "f\n")]
+fn test_repeated_option(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(args).arg("f").succeeds().stdout_only(expected);
+}
+
 #[cfg(unix)]
 const NORMAL_FORMAT_STR: &str =
     "%a %A %b %B %d %D %f %F %g %G %h %i %m %n %o %s %u %U %x %X %y %Y %z %Z"; // avoid "%w %W" (birth/creation) due to `stat` limitations and linux kernel & rust version capability variations
@@ -69,6 +82,64 @@ fn test_fs_format() {
     let ts = TestScenario::new(util_name!());
     let expected_stdout = unwrap_or_return!(expected_result(&ts, &args)).stdout_move_str();
     ts.ucmd().args(&args).succeeds().stdout_is(expected_stdout);
+}
+
+// Like GNU, a file size is unsigned, so `+` and ` ` add no sign to it.
+#[rstest]
+#[case::plus("%+s", "12")]
+#[case::space("% s", "12")]
+#[case::plus_with_precision("%+.3s", "012")]
+fn test_printf_size_takes_no_sign(#[case] format: &str, #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(&["--printf", format, "f"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::plus("%.+5s", "?5s")]
+#[case::minus("%.-2s", "?2s")]
+#[case::with_width("%5.+3s|", "?3s|")]
+#[case::leading_zero("%.05s", "00012")]
+fn test_printf_precision_takes_no_sign(#[case] format: &str, #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(&["--printf", format, "f"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+// Like GNU, a width or precision above `INT_MAX` drops the whole directive.
+#[rstest]
+#[case::width("A%99999999999999999999sB")]
+#[case::precision("A%.99999999999999999999dB")]
+#[case::both("A%99999999999999999999.99999999999999999999sB")]
+#[case::width_above_int_max("A%2147483648sB")]
+#[case::precision_above_int_max("A%.2147483648sB")]
+#[case::unknown_conversion("A%99999999999999999999zB")]
+#[case::quoted_name("A%99999999999999999999QnB")]
+#[case::major_device("A%99999999999999999999HdB")]
+fn test_printf_width_above_int_max_drops_directive(#[case] format: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(&["--printf", format, "f"])
+        .succeeds()
+        .stdout_only("AB");
+}
+
+// GNU prints the free and total block and free node counts of `-f` as signed
+// numbers and the fundamental block size as an unsigned one.
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_fs_printf_sign() {
+    let ts = TestScenario::new(util_name!());
+    for format in ["%+a", "%+b", "%+d", "%+f"] {
+        let result = ts.ucmd().args(&["-f", "--printf", format, "."]).succeeds();
+        assert!(result.stdout_str().starts_with('+'), "{format}");
+    }
+    let result = ts.ucmd().args(&["-f", "--printf", "%+S", "."]).succeeds();
+    assert!(!result.stdout_str().starts_with('+'));
 }
 
 #[test]
@@ -329,6 +400,7 @@ fn test_timestamp_format_preserves_nanoseconds() {
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_timestamp_format_before_epoch() {
     let ts = TestScenario::new(util_name!());
     let path = ts.fixtures.plus("timestamp");
@@ -709,6 +781,27 @@ fn test_quoting_style_invalid_env() {
         .no_stderr();
 }
 
+// Like printf, an integer conversion with a precision ignores the 0 flag.
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest]
+#[case::size("%08.4s", "    0012")]
+#[case::size_no_precision("%08s", "00000012")]
+#[case::size_precision_zero("%08.0s", "      12")]
+#[case::size_precision_dot("%08.s", "      12")]
+#[case::octal_mode("%08.4a", "    0644")]
+#[case::hex_mode("%08.4f", "    81a4")]
+#[case::links("%08.4h", "    0001")]
+fn test_printf_zero_flag_with_precision(#[case] format: &str, #[case] expected: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    std::fs::set_permissions(at.plus("f"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    ucmd.args(&["--printf", format, "f"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_printf_octal_1() {
     let ts = TestScenario::new(util_name!());
@@ -772,6 +865,11 @@ fn test_printf_invalid_directive() {
         .args(&["--printf=%9%", "."])
         .fails_with_code(1)
         .stderr_contains("'%9%': invalid directive");
+
+    ts.ucmd()
+        .args(&["--printf=%99999999999999999999%", "."])
+        .fails_with_code(1)
+        .stderr_contains("'%99999999999999999999%': invalid directive");
 }
 
 #[test]
@@ -816,6 +914,24 @@ fn test_format_adds_newline_after_trailing_newline() {
         .stdout_only(".\n");
 }
 
+#[rstest]
+#[case::format_short(&["-c", "", "."], "\n")]
+#[case::format_long(&["--format=", "."], "\n")]
+#[case::format_two_files(&["-c", "", ".", "."], "\n\n")]
+#[case::format_terse(&["-t", "-c", "", "."], "\n")]
+#[case::printf(&["--printf=", "."], "")]
+fn test_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[rstest]
+#[case::format(&["-f", "-c", "", "."], "\n")]
+#[case::printf(&["-f", "--printf=", "."], "")]
+fn test_fs_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
 #[test]
 fn test_default_formats_end_with_a_single_newline() {
     let ts = TestScenario::new(util_name!());
@@ -857,6 +973,8 @@ fn test_unknown_multibyte_directive_keeps_trailing_bytes() {
         ("a%\u{e9}b", &b"a?\xa9b"[..]),
         ("%\u{20ac}%n", &b"?\x82\xac."[..]),
         ("%5\u{20ac}", &b"?\x82\xac"[..]),
+        // GNU keeps it even when the width would drop the directive.
+        ("%99999999999999999999\u{e9}", &b"?\xa9"[..]),
     ] {
         ts.ucmd()
             .arg(format!("--printf={fmt}"))
@@ -903,6 +1021,27 @@ fn test_stat_selinux() {
     let result = ts.ucmd().arg("--printf='%C'").arg("/bin/").succeeds();
     let s: Vec<_> = result.stdout_str().split(':').collect();
     assert_eq!(s.len(), 4);
+}
+
+#[test]
+#[cfg(not(feature = "selinux"))]
+fn test_context_without_selinux() {
+    // A context that cannot be read is printed as "?" and reported, and the
+    // rest of the format is still used.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    let result = ucmd
+        .args(&["-c", "%n %3C|%-3C| %s", "f"])
+        .fails_with_code(1);
+    result.stdout_is("f   ?|?  | 0\n");
+    let stderr = result.stderr_str();
+    assert_eq!(stderr.lines().count(), 2, "{stderr}");
+    for line in stderr.lines() {
+        assert!(
+            line.starts_with("stat: failed to get security context of 'f': "),
+            "{line}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -964,6 +1103,7 @@ fn test_percent_escaping() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_correct_metadata() {
     use uucore::fs::{major, minor};
 
@@ -1091,4 +1231,110 @@ fn test_error_message_preserves_non_utf8_filename() {
                 .stderr_contains(quoted);
         }
     }
+}
+
+// --format prints a trailing newline, --printf prints nothing. -c is the
+// short form of --format and follows the same rule: the last one wins.
+#[rstest]
+#[case::printf_then_format(&["--printf=X", "--format=Y"], "Y\n")]
+#[case::format_then_printf(&["--format=Y", "--printf=X"], "X")]
+#[case::short_format_then_printf(&["-c", "Y", "--printf=X"], "X")]
+#[case::printf_then_short_format(&["--printf=X", "-c", "Y"], "Y\n")]
+fn test_last_of_format_printf_wins(#[case] args: &[&str], #[case] expected: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("a.txt", "");
+
+    scene
+        .ucmd()
+        .args(args)
+        .arg("a.txt")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest]
+#[case::alternate("%#a", "0644\n0\n")]
+#[case::precision_with_zero("%#.4a", "0644\n0000\n")]
+#[case::precision_above("%#.5a", "00644\n00000\n")]
+#[case::precision_below("%#.2a", "0644\n00\n")]
+#[case::width("%#8.4a", "    0644\n    0000\n")]
+fn test_alternate_octal_adds_a_single_zero(#[case] format: &str, #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.set_mode("f", 0o644);
+    at.touch("z");
+    at.set_mode("z", 0o000);
+    ucmd.args(&["-c", format, "f", "z"])
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_default_format_device_type_label() {
+    new_ucmd!()
+        .arg("/dev/null")
+        .succeeds()
+        .stdout_contains(" Device type: ");
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json_matches_text_fields() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("payload", "eleven char");
+    at.set_mode("payload", 0o2640);
+    at.relative_symlink_file("payload", "pointer");
+    let format = "%s|%b|%o|%F|%Hd,%Ld|%i|%h|%a|%A|%u|%U|%g|%G|%x|%X|%y|%Y|%z|%Z|%w|%W";
+    let text = new_ucmd!()
+        .current_dir(at.as_string())
+        .args(&["-c", format, "payload"])
+        .succeeds()
+        .stdout_move_str();
+    let fields: Vec<&str> = text.trim_end().split('|').collect();
+    let number = |field: &str| field.parse::<u64>().unwrap();
+    let time = |text: &str, epoch: &str| match text {
+        "-" => (serde_json::Value::Null, serde_json::Value::Null),
+        _ => (text.into(), number(epoch).into()),
+    };
+    let (access, access_epoch) = time(fields[13], fields[14]);
+    let (modify, modify_epoch) = time(fields[15], fields[16]);
+    let (change, change_epoch) = time(fields[17], fields[18]);
+    let (birth, birth_epoch) = time(fields[19], fields[20]);
+
+    let result = ucmd
+        .args(&["--output-format=json", "payload", "pointer"])
+        .succeeds();
+    let records: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(
+        records[0],
+        serde_json::json!({
+            "file": "payload",
+            "size": number(fields[0]),
+            "blocks": number(fields[1]),
+            "io_blocks": number(fields[2]),
+            "type": fields[3],
+            "device": fields[4],
+            "inode": number(fields[5]),
+            "links": number(fields[6]),
+            "access": "2640",
+            "flags": "-rw-r-S---",
+            "uid": number(fields[9]),
+            "user": fields[10],
+            "gid": number(fields[11]),
+            "group": fields[12],
+            "access_time": access,
+            "access_time_epoch": access_epoch,
+            "modify_time": modify,
+            "modify_time_epoch": modify_epoch,
+            "change_time": change,
+            "change_time_epoch": change_epoch,
+            "birth_time": birth,
+            "birth_time_epoch": birth_epoch,
+        })
+    );
+    assert_eq!(records[1]["link_to"], "payload");
 }

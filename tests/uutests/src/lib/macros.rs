@@ -5,7 +5,7 @@
 
 /// Platform-independent helper for constructing a `PathBuf` from individual elements
 #[macro_export]
-macro_rules! path_concat {
+macro_rules! path {
     ($e:expr, ..$n:expr) => {{
         use std::path::PathBuf;
         let n = $n;
@@ -13,7 +13,7 @@ macro_rules! path_concat {
         for _ in 0..n {
             pb.push($e);
         }
-        pb.to_str().unwrap().to_owned()
+        pb
     }};
     ($($e:expr),*) => {{
         use std::path::PathBuf;
@@ -21,7 +21,19 @@ macro_rules! path_concat {
         $(
             pb.push($e);
         )*
-        pb.to_str().unwrap().to_owned()
+        pb
+    }};
+}
+
+/// Wrapper around [`path`] that casts the
+/// [`std::path::PathBuf`] into a [`String`].
+#[macro_export]
+macro_rules! path_concat {
+    ($e:expr, ..$n:expr) => {{
+        ::uutests::path!($e, ..$n).to_str().unwrap().to_owned()
+    }};
+    ($($e:expr),*) => {{
+        ::uutests::path!($($e),*).to_str().unwrap().to_owned()
     }};
 }
 
@@ -104,6 +116,22 @@ macro_rules! unwrap_or_return {
                 println!("test skipped: {e}");
                 return;
             }
+        }
+    };
+}
+
+/// Skip the current test when the given locale is not available on the
+/// system (e.g. minimal CI containers or cross-compiled test images).
+///
+/// Must be called from inside a `#[test]` function (it `return`s). To skip
+/// only a single case of a bilingual test instead, call
+/// `uutests::util::is_locale_available()` directly and `continue`.
+#[macro_export]
+macro_rules! skip_if_locale_unavailable {
+    ($locale:expr) => {
+        if !$crate::util::is_locale_available($locale) {
+            println!("Skipping test: locale {} is not available", $locale);
+            return;
         }
     };
 }

@@ -9,10 +9,10 @@ use clap::builder::ValueParser;
 use clap::{Arg, ArgAction, Command};
 use std::ffi::OsString;
 use std::fs::{read_dir, remove_dir};
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
-use uucore::display::Quotable;
-use uucore::error::{UResult, set_exit_code, strip_errno};
+use uucore::error::{FromIo, UResult, set_exit_code, strip_errno};
+use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::translate;
 
 use uucore::{format_usage, show_error};
@@ -32,13 +32,15 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         parents: matches.get_flag(OPT_PARENTS),
         verbose: matches.get_flag(OPT_VERBOSE),
     };
+    let mut verbose_result = Ok(());
 
     for path in matches
         .get_many::<OsString>(ARG_DIRS)
         .unwrap_or_default()
         .map(Path::new)
     {
-        if let Err(error) = remove(path, opts) {
+        if let Err(error) = remove(path, opts, &mut verbose_result) {
+            let ancestor = error.path != path;
             let Error { error, path } = error;
 
             if opts.ignore && dir_not_empty(&error, path) {
@@ -74,21 +76,29 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     if no_slash.is_symlink() && points_to_directory(no_slash).unwrap_or(true) {
                         show_error!(
                             "{}",
-                            translate!("rmdir-error-symbolic-link-not-followed", "path" => path.quote())
+                            translate!("rmdir-error-symbolic-link-not-followed", "path" => locale_aware_shell_escape_always(path))
                         );
                         continue;
                     }
                 }
             }
 
-            show_error!(
-                "{}",
-                translate!("rmdir-error-failed-to-remove", "path" => path.quote(), "err" => strip_errno(&error))
-            );
+            // A symlink ancestor fails with ENOTDIR and is reported like an operand.
+            if ancestor && error.kind() != io::ErrorKind::NotADirectory {
+                show_error!(
+                    "{}",
+                    translate!("rmdir-error-failed-to-remove-directory", "path" => locale_aware_shell_escape_always(path), "err" => strip_errno(&error))
+                );
+            } else {
+                show_error!(
+                    "{}",
+                    translate!("rmdir-error-failed-to-remove", "path" => locale_aware_shell_escape_always(path), "err" => strip_errno(&error))
+                );
+            }
         }
     }
 
-    Ok(())
+    verbose_result.map_err_context(|| translate!("common-write-error"))
 }
 
 struct Error<'a> {
@@ -96,25 +106,35 @@ struct Error<'a> {
     path: &'a Path,
 }
 
-fn remove(mut path: &Path, opts: Opts) -> Result<(), Error<'_>> {
-    remove_single(path, opts)?;
+fn remove<'a>(
+    mut path: &'a Path,
+    opts: Opts,
+    verbose_result: &mut io::Result<()>,
+) -> Result<(), Error<'a>> {
+    remove_single(path, opts, verbose_result)?;
     if opts.parents {
         while let Some(new) = path.parent() {
             path = new;
             if path.as_os_str().is_empty() {
                 break;
             }
-            remove_single(path, opts)?;
+            remove_single(path, opts, verbose_result)?;
         }
     }
     Ok(())
 }
 
-fn remove_single(path: &Path, opts: Opts) -> Result<(), Error<'_>> {
-    if opts.verbose {
-        println!(
+fn remove_single<'a>(
+    path: &'a Path,
+    opts: Opts,
+    verbose_result: &mut io::Result<()>,
+) -> Result<(), Error<'a>> {
+    // Defer reporting a write error until all directory removals have been attempted.
+    if opts.verbose && verbose_result.is_ok() {
+        *verbose_result = writeln!(
+            io::stdout(),
             "{}",
-            translate!("rmdir-verbose-removing-directory", "util_name" => "rmdir", "path" => path.quote())
+            translate!("rmdir-verbose-removing-directory", "util_name" => "rmdir", "path" => locale_aware_shell_escape_always(path))
         );
     }
     remove_dir(path).map_err(|error| Error { error, path })

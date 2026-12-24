@@ -3,6 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+#![cfg(all(unix, not(target_os = "redox")))]
+
 #[cfg(unix)]
 use std::fs::File;
 #[cfg(unix)]
@@ -208,7 +210,7 @@ fn test_more_non_utf8_paths() {
     let file_name = std::ffi::OsStr::from_bytes(b"test_\xFF\xFE.txt");
     // Create test file with normal name first
     at.write(
-        &file_name.to_string_lossy(),
+        file_name.to_string_lossy().to_string(),
         "test content for non-UTF-8 file",
     );
 
@@ -269,5 +271,13 @@ fn test_lines_option_max_u16_no_overflow() {
     let (child, mut controller, output) =
         run_more_with_pty(&["-n", "65535"], "test.txt", "line1\nline2\nline3\n");
     assert!(output.contains("line1"));
+    quit_more(&mut controller, child);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_empty_file() {
+    let (child, mut controller, output) = run_more_with_pty(&[], "empty.txt", "");
+    assert!(!output.contains("Cannot seek"), "{output:?}");
     quit_more(&mut controller, child);
 }

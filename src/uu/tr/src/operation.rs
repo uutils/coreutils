@@ -19,7 +19,7 @@ use std::{
     char,
     error::Error,
     fmt::{Debug, Display},
-    io::{BufRead, Write},
+    io::Write,
     ops::Range,
 };
 use uucore::error::{FromIo, UError, UResult};
@@ -41,6 +41,8 @@ pub enum BadSequence {
     MissingEquivalentClassChar,
     MultipleCharRepeatInSet2,
     CharRepeatInSet1,
+    CharRepeatInSet2WhenNotTranslating,
+    EquivalenceClassInSet2WhenTranslating,
     InvalidRepeatCount(String),
     EmptySet2WhenNotTruncatingSet1,
     ClassExceptLowerUpperInSet2,
@@ -86,6 +88,20 @@ impl Display for BadSequence {
             }
             Self::CharRepeatInSet1 => {
                 write!(f, "{}", translate!("tr-error-char-repeat-in-set1"))
+            }
+            Self::CharRepeatInSet2WhenNotTranslating => {
+                write!(
+                    f,
+                    "{}",
+                    translate!("tr-error-char-repeat-in-set2-when-not-translating")
+                )
+            }
+            Self::EquivalenceClassInSet2WhenTranslating => {
+                write!(
+                    f,
+                    "{}",
+                    translate!("tr-error-equivalence-class-in-set2-when-translating")
+                )
             }
             Self::InvalidRepeatCount(count) => {
                 write!(
@@ -202,6 +218,8 @@ pub enum Class {
 #[derive(Debug, Clone, Copy)]
 pub enum Sequence {
     Char(u8),
+    /// A `[=c=]` equivalence class, which is only the character itself.
+    Equivalence(u8),
     CharRange(u8, u8),
     CharStar(u8),
     CharRepeat(u8, usize),
@@ -211,7 +229,7 @@ pub enum Sequence {
 impl Sequence {
     pub fn flatten(&self) -> Box<dyn Iterator<Item = u8>> {
         match self {
-            Self::Char(c) => Box::new(std::iter::once(*c)),
+            Self::Char(c) | Self::Equivalence(c) => Box::new(std::iter::once(*c)),
             Self::CharRange(l, r) => Box::new(*l..=*r),
             Self::CharStar(c) => Box::new(std::iter::repeat(*c)),
             Self::CharRepeat(c, n) => Box::new(std::iter::repeat_n(*c, *n)),
@@ -255,7 +273,7 @@ impl Sequence {
     /// the count of a `[c*n]` repeat can be far too large to materialize.
     fn expanded_len(&self) -> usize {
         match self {
-            Self::Char(_) => 1,
+            Self::Char(_) | Self::Equivalence(_) => 1,
             Self::CharRange(l, r) => usize::from(*r) - usize::from(*l) + 1,
             // A star is only sized once it has been turned into a repeat.
             Self::CharStar(_) => 0,
@@ -349,6 +367,21 @@ impl Sequence {
             ));
         }
 
+        // `[=c=]` in set2 is only for the set to squeeze with `-d -s`, and `[c*]`
+        // only fills set2 up to the length of set1 when translating.
+        if translating && set2.iter().any(|s| matches!(s, Self::Equivalence(_))) {
+            return Err(SequenceError::whole_set(
+                BadSequence::EquivalenceClassInSet2WhenTranslating,
+                2,
+            ));
+        }
+        if !translating && set2.iter().any(|s| is_char_star(&s)) {
+            return Err(SequenceError::whole_set(
+                BadSequence::CharRepeatInSet2WhenNotTranslating,
+                2,
+            ));
+        }
+
         if translating
             && set2.iter().any(|&x| {
                 matches!(x, Self::Class(_))
@@ -389,25 +422,34 @@ impl Sequence {
 
         // For every upper/lower in set2, there must be an upper/lower in set1 at the same position. The position is calculated by expanding everything before the upper/lower in both sets
         // This only applies when translating. With `-d -s`, set2 is only the set to squeeze.
-        for (set2_pos, set2_item) in set2.iter().enumerate() {
-            if translating && matches!(set2_item, Self::Class(_)) {
-                let set2_part_solved_len = Self::expanded_len_of(&set2[..set2_pos]);
-
-                let mut class_matches = false;
-                for (set1_pos, set1_item) in set1.iter().enumerate() {
-                    if matches!(set1_item, Self::Class(_))
-                        && Self::expanded_len_of(&set1[..set1_pos]) == set2_part_solved_len
-                    {
-                        class_matches = true;
-                        break;
+        // With -c, set1 positions are those of the complement, so there is nothing to match.
+        if translating && !complement_flag {
+            for (set2_pos, set2_item) in set2.iter().enumerate() {
+                if matches!(set2_item, Self::Class(_)) {
+                    let set2_part_solved_len = Self::expanded_len_of(&set2[..set2_pos]);
+                    // Like GNU, a class that starts past the end of set1 is never
+                    // used, so it needs no partner there.
+                    if set2_part_solved_len > set1_len {
+                        continue;
                     }
-                }
 
-                if !class_matches {
-                    return Err(SequenceError::whole_set(
-                        BadSequence::ClassInSet2NotMatchedBySet1,
-                        2,
-                    ));
+                    let mut class_matches = false;
+                    for (set1_pos, set1_item) in set1.iter().enumerate() {
+                        // only upper/lower can pair with upper/lower
+                        if matches!(set1_item, Self::Class(Class::Upper | Class::Lower))
+                            && Self::expanded_len_of(&set1[..set1_pos]) == set2_part_solved_len
+                        {
+                            class_matches = true;
+                            break;
+                        }
+                    }
+
+                    if !class_matches {
+                        return Err(SequenceError::whole_set(
+                            BadSequence::ClassInSet2NotMatchedBySet1,
+                            2,
+                        ));
+                    }
                 }
             }
         }
@@ -419,20 +461,6 @@ impl Sequence {
         let set2_uniques = Self::unique_chars(&set2_runs);
 
         let set1_has_class = set1.iter().any(|x| matches!(x, Self::Class(_)));
-        // If the complement flag is used in translate mode, only one unique
-        // character may appear in set2. Validate this with the set of uniques
-        // in set2 that we just generated.
-        // Also, set2 must not overgrow set1, otherwise the mapping can't be 1:1.
-        if set1_has_class
-            && translating
-            && complement_flag
-            && (set2_uniques.len() > 1 || set2_len > set1_len)
-        {
-            return Err(SequenceError::whole_set(
-                BadSequence::ComplementMoreThanOneUniqueInSet2,
-                2,
-            ));
-        }
 
         if set2_len < set1_len {
             if truncate_set1_flag {
@@ -452,15 +480,32 @@ impl Sequence {
                     }
                 }
                 // Otherwise set1 is cut to the length of set2 while pairing below.
-            } else if matches!(
-                set2.last().copied(),
-                Some(Self::Class(Class::Upper | Class::Lower))
-            ) {
+            } else if translating
+                && matches!(
+                    set2.last().copied(),
+                    Some(Self::Class(Class::Upper | Class::Lower))
+                )
+            {
                 return Err(SequenceError::whole_set(
                     BadSequence::Set1LongerSet2EndsInClass,
                     1,
                 ));
             }
+        }
+
+        // If the complement flag is used in translate mode, only one unique
+        // character may appear in set2. Validate this with the set of uniques
+        // in set2 that we just generated.
+        // Also, set2 must not overgrow set1, otherwise the mapping can't be 1:1.
+        if set1_has_class
+            && translating
+            && complement_flag
+            && (set2_uniques.len() > 1 || set2_len > set1_len)
+        {
+            return Err(SequenceError::whole_set(
+                BadSequence::ComplementMoreThanOneUniqueInSet2,
+                2,
+            ));
         }
 
         // Line the two sets up position by position, one run at a time. A run
@@ -759,7 +804,7 @@ impl Sequence {
                 l,
                 match (a, b) {
                     (Err(()), _) => Err(BadSequence::MissingEquivalentClassChar),
-                    (Ok(c), Ok(())) => Ok(Self::Char(c)),
+                    (Ok(c), Ok(())) => Ok(Self::Equivalence(c)),
                     (Ok(c), Err(v)) => Err(BadSequence::MultipleCharInEquivalence(format!(
                         "{}{}",
                         String::from_utf8_lossy(&[c]),
@@ -945,38 +990,23 @@ impl SymbolTranslator for SqueezeOperation {
     }
 }
 
-pub fn translate_input<T, R, W>(input: &mut R, output: &mut W, mut translator: T) -> UResult<()>
-where
-    T: SymbolTranslator,
-    R: BufRead,
-    W: Write,
-{
-    const BUFFER_SIZE: usize = 32768; // Large buffer for better throughput
-    let mut buf = [0; BUFFER_SIZE];
-    let mut output_buf = Vec::with_capacity(BUFFER_SIZE);
-
-    loop {
-        let length = match input.read(&mut buf[..]) {
-            Ok(0) => break, // EOF reached
-            Ok(len) => len,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.map_err_context(|| translate!("tr-error-read-error"))),
-        };
-
-        // Process the buffer and collect translated chars to output
+pub fn translate_input<T: SymbolTranslator, W: Write>(
+    output: &mut W,
+    mut translator: T,
+) -> UResult<()> {
+    let mut output_buf = Vec::with_capacity(crate::BUFFER_SIZE);
+    crate::for_each_stdin_chunk(|chunk| {
         output_buf.clear();
-        for &byte in &buf[..length] {
+        for &byte in chunk {
             if let Some(translated) = translator.translate(byte) {
                 output_buf.push(translated);
             }
         }
-
         if !output_buf.is_empty() {
             crate::simd::write_output(output, &output_buf)?;
         }
-    }
-
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Platform-specific flush operation

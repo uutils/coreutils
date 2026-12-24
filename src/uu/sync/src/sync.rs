@@ -20,15 +20,10 @@ static ARG_FILES: &str = "files";
 
 #[cfg(unix)]
 mod platform {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     use std::fs::{File, OpenOptions};
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     use std::os::unix::fs::OpenOptionsExt;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     use uucore::display::Quotable;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     use uucore::error::FromIo;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     use uucore::translate;
 
     use uucore::error::UResult;
@@ -42,16 +37,26 @@ mod platform {
         Ok(())
     }
 
-    /// Opens a file and resets its O_NONBLOCK flag to match GNU behavior.
+    /// Opens a file and resets its `O_NONBLOCK` flag to match GNU behavior.
     /// Returns the opened file or an error if opening fails.
     /// Logs a warning if fcntl fails but doesn't abort the operation.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn open_and_reset_nonblock(path: &str) -> UResult<File> {
-        let f = OpenOptions::new()
+        // Fall back to opening for write when read fails, e.g. write-only
+        // files (mode 0200, test_sync_no_permission_file); if both fail,
+        // report the original read error.
+        let f = match OpenOptions::new()
             .read(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
             .open(path)
-            .map_err_context(|| path.to_string())?;
+        {
+            Ok(f) => f,
+            Err(read_err) => OpenOptions::new()
+                .write(true)
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+                .open(path)
+                .map_err(|_| read_err)
+                .map_err_context(|| path.to_string())?,
+        };
         // Reset O_NONBLOCK flag if it was set (matches GNU behavior)
         // This is non-critical, so we log errors but don't fail
         if let Err(e) = rustix::fs::fcntl_setfl(&f, rustix::fs::OFlags::empty()) {
@@ -63,14 +68,13 @@ mod platform {
         Ok(f)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn do_sync_with<F>(files: &[String], op: F) -> UResult<()>
     where
-        F: Fn(File) -> Result<(), rustix::io::Errno>,
+        F: Fn(File) -> std::io::Result<()>,
     {
         for path in files {
             let f = open_and_reset_nonblock(path)?;
-            op(f).map_err(std::io::Error::from).map_err_context(
+            op(f).map_err_context(
                 || translate!("sync-error-syncing-file", "file" => path.quote()),
             )?;
         }
@@ -79,12 +83,17 @@ mod platform {
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn do_syncfs(files: &[String]) -> UResult<()> {
-        do_sync_with(files, rustix::fs::syncfs)
+        do_sync_with(files, |f| {
+            rustix::fs::syncfs(f).map_err(std::io::Error::from)
+        })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn do_fdatasync(files: &[String]) -> UResult<()> {
-        do_sync_with(files, rustix::fs::fdatasync)
+        do_sync_with(files, |f| f.sync_data())
+    }
+
+    pub fn do_fsync(files: &[String]) -> UResult<()> {
+        do_sync_with(files, |f| f.sync_all())
     }
 }
 
@@ -92,6 +101,8 @@ mod platform {
 mod platform {
     use std::fs::OpenOptions;
     use std::path::Path;
+    use uucore::display::Quotable;
+    use uucore::error::FromIo;
     use uucore::error::{UResult, USimpleError};
     use uucore::translate;
     use uucore::wide::{FromWide, ToWide};
@@ -194,6 +205,21 @@ mod platform {
         }
         Ok(())
     }
+
+    pub fn do_fsync(files: &[String]) -> UResult<()> {
+        // Flush just each file (FlushFileBuffers via sync_all), matching GNU.
+        // It needs a write handle, so open each file for write.
+        for path in files {
+            let file = OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map_err_context(|| path.clone())?;
+            file.sync_all().map_err_context(
+                || translate!("sync-error-syncing-file", "file" => path.quote()),
+            )?;
+        }
+        Ok(())
+    }
 }
 
 #[uucore::main]
@@ -213,22 +239,23 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     for f in &files {
         // open with O_NONBLOCK to handle fifo files
-        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt as _;
             use uucore::error::strip_errno;
             let path = Path::new(f);
-            if let Err(e) = rustix::fs::open(
-                path,
-                rustix::fs::OFlags::NONBLOCK,
-                rustix::fs::Mode::empty(),
-            ) && (e != rustix::io::Errno::ACCESS || path.is_dir())
+            if let Err(e) = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as _)
+                .open(path)
+                && (e.kind() != std::io::ErrorKind::PermissionDenied || path.is_dir())
             {
-                let msg = translate!("sync-error-opening-file", "file" => f.quote(), "err" => strip_errno(&std::io::Error::from(e)));
+                let msg = translate!("sync-error-opening-file", "file" => f.quote(), "err" => strip_errno(&e));
                 show_error!("{msg}");
                 set_exit_code(1);
             }
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        #[cfg(not(unix))]
         {
             if !Path::new(&f).exists() {
                 show_error!(
@@ -253,8 +280,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             syncfs(&files)?;
         }
     } else if matches.get_flag(options::DATA) {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[cfg(unix)]
         fdatasync(&files)?;
+    } else if !files.is_empty() {
+        fsync(&files)?;
     } else {
         sync()?;
     }
@@ -300,7 +329,11 @@ fn syncfs(files: &[String]) -> UResult<()> {
     platform::do_syncfs(files)
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 fn fdatasync(files: &[String]) -> UResult<()> {
     platform::do_fdatasync(files)
+}
+
+fn fsync(files: &[String]) -> UResult<()> {
+    platform::do_fsync(files)
 }

@@ -1,13 +1,10 @@
 #!/bin/bash -e
-ver="9.12"
+ver="9.13"
 repo=https://github.com/coreutils/coreutils
 curl -L "${repo}/releases/download/v${ver}/coreutils-${ver}.tar.xz" | tar --strip-components=1 -xJf -
 
 # TODO stop backporting tests from master at GNU coreutils > $ver
 backport=(
-  # https://github.com/coreutils/coreutils/issues/355
-  env/env.sh
-  env/printenv.sh
 )
 for f in "${backport[@]}"
   do curl -L ${repo}/raw/refs/heads/master/tests/$f > tests/$f
@@ -22,4 +19,12 @@ for f in "${backport[@]}"; do
     sed -i "s|^all_tests =.*|&\n  tests/$f\t\t\t\t\\\\|" tests/local.mk
   grep -qF "tests/$f" Makefile.in ||
     sed -i "s|^all_tests =.*|&\n  tests/$f\t\t\t\t\\\\|" Makefile.in
+done
+
+# Tests that master moved or rewrote: the $ver copy expects the old behavior and
+# contradicts its backported replacement, so drop it from the test lists.
+superseded=(
+)
+for f in "${superseded[@]}"; do
+  sed -i "\|^  tests/${f}[[:space:]]|d" tests/local.mk Makefile.in
 done

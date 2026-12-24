@@ -8,11 +8,7 @@
 //! The goal is to compare strings without transforming them first (i.e. not allocating new strings)
 
 use std::cmp::Ordering;
-
-// Newlines also act as blanks inside NUL-terminated records.
-pub fn is_blank(c: u8) -> bool {
-    matches!(c, b' ' | b'\t' | b'\n')
-}
+use uucore::numeric_str_cmp::is_blank;
 
 fn filter_char(c: u8, ignore_non_printing: bool, ignore_non_dictionary: bool) -> bool {
     if ignore_non_dictionary && !(c.is_ascii_alphanumeric() || is_blank(c)) {
@@ -27,6 +23,25 @@ fn cmp_chars(a: u8, b: u8, ignore_case: bool) -> Ordering {
     } else {
         a.cmp(&b)
     }
+}
+
+/// The bytes that [`custom_str_cmp`] compares, so that two strings it treats
+/// as equal yield the same bytes.
+pub fn custom_str_key(
+    s: &[u8],
+    ignore_non_printing: bool,
+    ignore_non_dictionary: bool,
+    ignore_case: bool,
+) -> impl Iterator<Item = u8> + '_ {
+    s.iter()
+        .filter(move |&&c| filter_char(c, ignore_non_printing, ignore_non_dictionary))
+        .map(move |&c| {
+            if ignore_case {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }
+        })
 }
 
 pub fn custom_str_cmp(

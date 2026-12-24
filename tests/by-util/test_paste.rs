@@ -406,8 +406,8 @@ fn test_paste_delimiter_escape_sequences() {
 
 // As of 2024-10-09, only bsdutils (https://github.com/dcantrell/bsdutils, derived from FreeBSD) and toybox handle
 // multibyte delimiter characters in the way a user would likely expect. BusyBox and GNU Core Utilities do not.
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: the guest does not inherit LC_ALL")]
 fn test_multi_byte_delimiter() {
     for option_style in ["-d", "--delimiters"] {
         new_ucmd!()
@@ -433,8 +433,8 @@ fn test_multi_byte_delimiter() {
     }
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: the guest does not inherit LC_ALL")]
 fn test_data() {
     for example in EXAMPLE_DATA {
         let (at, mut ucmd) = at_and_ucmd!();
@@ -454,9 +454,9 @@ fn test_data() {
     }
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_non_utf8_delimiter() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("f1", "1\n2\n");
@@ -470,9 +470,9 @@ fn test_non_utf8_delimiter() {
         .stdout_only_bytes(b"1\xA2\xE3a\n2\xA2\xE3b\n");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_paste_non_utf8_paths() {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -497,9 +497,9 @@ fn make_broken_pipe() -> std::io::PipeWriter {
     write
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths (/dev) not visible")]
 fn test_dev_zero_write_error_dev_full() {
     use std::fs::File;
 
@@ -514,15 +514,52 @@ fn test_dev_zero_write_error_dev_full() {
         .stderr_contains("No space left on device");
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths (/dev) not visible")]
 fn test_dev_zero_closed_pipe() {
     new_ucmd!()
         .arg("/dev/zero")
         .set_stdout(make_broken_pipe())
         .run()
         .fails_silently();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_serial_with_limited_memory() {
+    use rlimit::Resource;
+    use std::io::Write;
+    use std::process::Stdio;
+    use uutests::util::TestScenario;
+
+    let ts = TestScenario::new(uutests::util_name!());
+    // Serial mode joins every line of a file into one output line; the input is
+    // larger than the child's memory limit, so that line must not be held whole.
+    let path = ts.fixtures.plus("many-lines");
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let chunk = b"a\n".repeat(512 * 1024);
+    for _ in 0..128 {
+        file.write_all(&chunk).unwrap();
+    }
+    file.flush().unwrap();
+    drop(file);
+    let mut cmd = ts.ucmd();
+    cmd.args(&["-s", "many-lines"]).set_stdout(Stdio::null());
+    if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
+        cmd.env(
+            "WASMTIME_WASM_MAX_MEMORY_SIZE",
+            (64 * 1024 * 1024).to_string(),
+        );
+    } else {
+        let memory_limit = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            128 * 1024 * 1024
+        } else {
+            64 * 1024 * 1024
+        };
+        cmd.limit(Resource::AS, memory_limit, memory_limit);
+    }
+    cmd.succeeds().no_stderr();
 }
 
 #[test]
@@ -608,4 +645,24 @@ fn test_crlf_delimiter_not_eaten_by_an_empty_line() {
         .pipe_in(b"1\r\n\n")
         .succeeds()
         .stdout_is(expected);
+}
+
+#[test]
+fn test_missing_file_is_named_in_error() {
+    new_ucmd!()
+        .arg("missing.txt")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_only("paste: missing.txt: No such file or directory\n");
+}
+
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(not(windows))]
+fn test_read_error_names_the_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("sub");
+    ucmd.arg("sub")
+        .fails_with_code(1)
+        .stderr_only("paste: sub: Is a directory\n");
 }

@@ -42,6 +42,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .get_one::<OsString>(options::SEPARATOR)
         .map_or(OsStr::new("\n"), |s| s.as_os_str());
 
+    if regex && raw_separator.is_empty() {
+        return Err(TacError::EmptySeparator.into());
+    }
+
     let separator = if raw_separator.is_empty() {
         OsStr::new("\0")
     } else {
@@ -63,6 +67,7 @@ pub fn uu_app() -> Command {
         .override_usage(format_usage(&translate!("tac-usage")))
         .about(translate!("tac-about"))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::BEFORE)
                 .short('b')

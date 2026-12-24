@@ -27,13 +27,14 @@ ln-help-verbose = afficher le nom de chaque fichier lié
 ln-error-target-is-not-directory = la cible {$target} n'est pas un répertoire
 ln-error-same-file = {$file1} et {$file2} sont le même fichier
 ln-error-missing-destination = opérande de fichier de destination manquant après {$operand}
+ln-error-multiple-target-directories = plusieurs répertoires cibles spécifiés
 ln-error-extra-operand = opérande supplémentaire {$operand}
   Essayez « {$program} --help » pour plus d'informations.
 ln-error-could-not-update = Impossible de mettre à jour {$target} : {$error}
 ln-error-will-not-overwrite = ne remplacera pas le fichier {$target} qui vient d'être créé par {$source}
+ln-error-cannot-overwrite-directory = {$dest} : impossible d'écraser le répertoire
 ln-prompt-replace = remplacer {$file} ?
 ln-cannot-backup = impossible de sauvegarder {$file}
 ln-failed-to-access = échec d'accès à {$file}
 ln-failed-to-create-hard-link = échec de création du lien physique {$dest} => {$source}
 ln-failed-to-create-hard-link-dir = {$source} : lien physique non autorisé pour un répertoire
-ln-backup = sauvegarde : {$backup}

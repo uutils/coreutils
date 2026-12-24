@@ -9,6 +9,7 @@
 
 #[cfg(not(windows))]
 use libc::mode_t;
+use rstest::rstest;
 #[cfg(not(windows))]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
@@ -24,11 +25,8 @@ fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "spawns the binary directly via std::process::Command, bypassing the wasmtime runner"
-)]
 fn test_version_no_path() {
     use std::process::Command;
     use uutests::get_tests_binary;
@@ -98,6 +96,19 @@ fn test_mkdir_verbose() {
         .stdout_is(expected);
 }
 
+#[rstest]
+#[case::short(&["-v", "-v"])]
+#[case::long(&["--verbose", "--verbose"])]
+#[case::grouped(&["-vv"])]
+#[case::with_parents(&["-pv", "-pv"])]
+fn test_mkdir_repeated_verbose(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .arg("test_dir")
+        .succeeds()
+        .stdout_only("mkdir: created directory 'test_dir'\n");
+}
+
 #[test]
 fn test_mkdir_dup_dir() {
     let scene = TestScenario::new(util_name!());
@@ -150,11 +161,8 @@ fn test_mkdir_dup_dir_parent() {
 }
 
 #[cfg(not(windows))]
+#[uutests::wasi_ignore(HostSystemStateDiffers)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: umask() only affects the wasmtime host process, not the guest sandbox"
-)]
 fn test_mkdir_parent_mode() {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -181,11 +189,8 @@ fn test_mkdir_parent_mode() {
 }
 
 #[cfg(not(windows))]
+#[uutests::wasi_ignore(HostSystemStateDiffers)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: umask() only affects the wasmtime host process, not the guest sandbox"
-)]
 fn test_mkdir_parent_mode_check_existing_parent() {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -248,9 +253,9 @@ fn test_mkdir_dup_file() {
     scene.ucmd().arg("-p").arg(test_file).fails();
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(not(windows))]
-#[cfg_attr(wasi_runner, ignore = "WASI: st_mode has no real permission bits")]
 fn test_symbolic_mode() {
     let (at, mut ucmd) = at_and_ucmd!();
     let test_dir = "test_dir";
@@ -262,7 +267,21 @@ fn test_symbolic_mode() {
 
 #[test]
 #[cfg(not(windows))]
-#[cfg_attr(wasi_runner, ignore = "WASI: st_mode has no real permission bits")]
+fn test_mkdir_whitespace_in_mode_is_rejected() {
+    let scene = TestScenario::new(util_name!());
+    for mode in [" 755", "u+x, +755", "u+x, ,g+w"] {
+        scene
+            .ucmd()
+            .args(&["-m", mode, "d"])
+            .fails_with_code(1)
+            .stderr_contains("invalid mode");
+        assert!(!scene.fixtures.dir_exists("d"));
+    }
+}
+
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(not(windows))]
 fn test_symbolic_alteration() {
     let (at, mut ucmd) = at_and_ucmd!();
     let test_dir = "test_dir";
@@ -278,9 +297,9 @@ fn test_symbolic_alteration() {
     assert_eq!(perms, 0o40577);
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(not(windows))]
-#[cfg_attr(wasi_runner, ignore = "WASI: st_mode has no real permission bits")]
 fn test_multi_symbolic() {
     let (at, mut ucmd) = at_and_ucmd!();
     let test_dir = "test_dir";
@@ -436,9 +455,9 @@ fn test_mkdir_p_respects_umask_without_acl() {
     assert_eq!(perms & 0o777, 0o755);
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(unix)]
-#[cfg_attr(wasi_runner, ignore = "WASI: st_mode has no real permission bits")]
 fn test_mkdir_explicit_mode_zero() {
     use std::os::unix::fs::PermissionsExt;
     let (at, mut ucmd) = at_and_ucmd!();
@@ -447,12 +466,22 @@ fn test_mkdir_explicit_mode_zero() {
     assert_eq!(perms & 0o777, 0o000);
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest]
+#[case::short(&["-m", "700", "-m", "751"])]
+#[case::long(&["--mode=700", "--mode=751"])]
+#[cfg(unix)]
+fn test_mkdir_repeated_mode_last_wins(#[case] args: &[&str]) {
+    use std::os::unix::fs::PermissionsExt;
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(args).arg("d").succeeds().no_output();
+    let perms = at.metadata("d").permissions().mode();
+    assert_eq!(perms & 0o777, 0o751);
+}
+
+#[uutests::wasi_ignore(HostSystemStateDiffers)]
 #[test]
 #[cfg(unix)]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: umask() only affects the wasmtime host process, not the guest sandbox"
-)]
 fn test_mkdir_explicit_mode_with_umask() {
     // -m must win over umask: requesting 0o777 with a restrictive umask must
     // still yield 0o777, since the umask is shaped to not block requested bits.
@@ -565,7 +594,7 @@ fn test_selinux() {
         new_ucmd!()
             .arg(arg)
             .arg("-v")
-            .arg(at.plus_as_string(dest))
+            .arg(at.plus(dest))
             .succeeds()
             .stdout_contains("created directory");
 
@@ -586,7 +615,7 @@ fn test_selinux_invalid() {
     let dest = "test_dir_a";
     new_ucmd!()
         .arg("--context=testtest")
-        .arg(at.plus_as_string(dest))
+        .arg(at.plus(dest))
         .fails()
         .no_stdout()
         .stderr_contains("failed to set default file creation context to 'testtest':");
@@ -890,11 +919,8 @@ fn test_mkdir_case_sensitivity() {
     scene.ucmd().arg("-p").arg("caseTEST").succeeds();
 }
 
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI sandbox: UNC-style path resolves differently inside the guest root than on the host"
-)]
 fn test_mkdir_network_paths() {
     // Test network path formats (UNC paths on Windows)
     let scene = TestScenario::new(util_name!());
@@ -956,11 +982,8 @@ fn test_mkdir_environment_expansion() {
 /// and then chmod afterward, leaving a brief window with wrong permissions.
 /// Now it temporarily sets umask to 0 and creates with the exact mode.
 #[cfg(not(windows))]
+#[uutests::wasi_ignore(HostSystemStateDiffers)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: umask() only affects the wasmtime host process, not the guest sandbox"
-)]
 fn test_mkdir_mode_ignores_umask() {
     // Test that -m 0700 with restrictive umask still creates 0700
     {
@@ -1033,11 +1056,8 @@ fn test_mkdir_mode_ignores_umask() {
 /// - Parent directories use umask-derived permissions (with u+wx)
 /// - Final directory uses the exact requested mode (ignoring umask)
 #[cfg(not(windows))]
+#[uutests::wasi_ignore(HostSystemStateDiffers)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: umask() only affects the wasmtime host process, not the guest sandbox"
-)]
 fn test_mkdir_parent_mode_with_explicit_mode() {
     let (at, mut ucmd) = at_and_ucmd!();
     let umask: mode_t = 0o022;
@@ -1103,11 +1123,8 @@ fn test_mkdir_parent_inherits_setgid() {
     );
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "spawns the binary directly via std::process::Command, bypassing the wasmtime runner"
-)]
 fn test_mkdir_concurrent_creation() {
     // Test concurrent mkdir -p operations: 10 iterations, 8 threads, 40 levels nesting
     use std::thread;
@@ -1311,11 +1328,8 @@ mod diagnostics {
     }
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "spawns the binary directly via std::process::Command, bypassing the wasmtime runner"
-)]
 fn test_mkdir_concurrent_non_recursive() {
     // Test concurrent mkdir operations without -p: exactly one process must succeed per round
     use std::sync::Arc;

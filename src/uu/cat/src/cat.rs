@@ -13,12 +13,12 @@ use memchr::memchr2;
 use std::ffi::OsString;
 use std::fs::{File, metadata};
 use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
-use uucore::display::Quotable;
 use uucore::error::{UResult, strip_errno};
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 use uucore::{fast_inc::fast_inc_one, format_usage};
 
@@ -101,11 +101,11 @@ enum CatError {
 type CatResult<T> = Result<T, CatError>;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-impl From<uucore::pipes::PipeError> for CatError {
-    fn from(error: uucore::pipes::PipeError) -> Self {
+impl From<uucore::io::ReadWriteError> for CatError {
+    fn from(error: uucore::io::ReadWriteError) -> Self {
         match error {
-            uucore::pipes::PipeError::Read(error) => Self::Io(error),
-            uucore::pipes::PipeError::Write(error) => Self::Write(error),
+            uucore::io::ReadWriteError::Read(error) => Self::Io(error),
+            uucore::io::ReadWriteError::Write(error) => Self::Write(error),
         }
     }
 }
@@ -170,14 +170,14 @@ struct OutputState {
     one_blank_kept: bool,
 }
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 trait FdReadable: Read + AsFd {}
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 trait FdReadable: Read {}
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 impl<T> FdReadable for T where T: Read + AsFd {}
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 impl<T> FdReadable for T where T: Read {}
 
 /// Represents an open file handle, stream, or other device
@@ -372,17 +372,13 @@ fn cat_handle<R: FdReadable>(
 fn cat_path(path: &OsString, options: &OutputOptions, state: &mut OutputState) -> CatResult<()> {
     match get_input_type(path)? {
         InputType::StdIn => {
-            // A closed stdin is reopened as /dev/null before `uumain` runs, so
-            // reading it would succeed silently instead of failing with EBADF.
-            #[cfg(unix)]
-            if uucore::signals::stdin_was_closed() {
-                return Err(io::Error::from(rustix::io::Errno::BADF).into());
-            }
             let stdin = io::stdin();
             let is_interactive = stdin.is_terminal();
             if !is_safe_overwrite(&stdin, &io::stdout()) {
                 return Err(CatError::OutputIsInput);
             }
+            #[cfg(not(windows))]
+            let stdin = uucore::io::StdinRaw::new();
             let mut handle = InputHandle {
                 reader: stdin,
                 is_interactive,
@@ -425,7 +421,7 @@ where
                 error_messages.push(err.to_string());
                 break;
             }
-            error_messages.push(format!("{}: {err}", path.maybe_quote()));
+            error_messages.push(format!("{}: {err}", locale_aware_shell_escape(path)));
         }
     }
     if state.skipped_carriage_return {
@@ -457,12 +453,10 @@ fn get_input_type(path: &OsString) -> CatResult<InputType> {
         Ok(md) => md.file_type(),
         Err(e) => {
             if let Some(raw_error) = e.raw_os_error() {
-                // On Unix-like systems, the error code for "Too many levels of symbolic links" is 40 (ELOOP).
-                // we want to provide a proper error message in this case.
-                #[cfg(not(any(target_vendor = "apple", target_os = "freebsd")))]
+                #[cfg(not(windows))]
+                let too_many_symlink_code = rustix::io::Errno::LOOP.raw_os_error();
+                #[cfg(windows)]
                 let too_many_symlink_code = 40;
-                #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
-                let too_many_symlink_code = 62;
                 if raw_error == too_many_symlink_code {
                     return Err(CatError::TooManySymlinks);
                 }
@@ -496,7 +490,7 @@ fn print_fast<R: FdReadable>(handle: &mut InputHandle<R>) -> CatResult<()> {
     let mut stdout = stdout;
     // Try to use the splice() system call for faster writing. If it works, we're done.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if uucore::pipes::splice_unbounded_auto(&handle.reader, &mut stdout)?.is_ok() {
+    if uucore::pipes::splice_unbounded_auto::<true>(&handle.reader, &mut stdout)?.is_ok() {
         return Ok(());
     }
 
@@ -510,9 +504,9 @@ fn print_unbuffered<R: FdReadable>(
     handle: &mut InputHandle<R>,
     stdout: io::Stdout,
 ) -> CatResult<()> {
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     let mut stdout = uucore::io::RawWriter(stdout); // use raw syscall to remove buffering
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     let mut stdout = stdout.lock();
     let mut buf = [0; 1024 * 64];
     loop {
@@ -520,9 +514,8 @@ fn print_unbuffered<R: FdReadable>(
             Ok(0) => return Ok(()),
             Ok(n) => {
                 stdout.write_all(&buf[..n]).map_err(CatError::Write)?;
-                // cannot use rustix::io on Windows
-                // really bad workaround for unbuffered write <https://github.com/uutils/coreutils/issues/12188>
-                #[cfg(not(any(unix, target_os = "wasi")))]
+                #[cfg(windows)]
+                // stdout is buffered on Windows.
                 stdout.flush().map_err(CatError::Write)?;
             }
             Err(e) if e.kind() != ErrorKind::Interrupted => return Err(e.into()),
@@ -633,7 +626,8 @@ fn write_new_line<W: Write>(
         return Ok(());
     }
     if !state.at_line_start || !options.squeeze_blank || !state.one_blank_kept {
-        state.one_blank_kept = true;
+        // A newline that only finishes a line begun in an earlier read or file is not a blank line.
+        state.one_blank_kept = state.at_line_start;
         if state.at_line_start && options.number == NumberingMode::All {
             state.line_number.write(writer)?;
             state.line_number.increment();

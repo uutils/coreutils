@@ -6,7 +6,7 @@
 //! CPU hardware capability detection for performance-sensitive utilities
 //!
 //! This module provides a unified interface for detecting CPU features and
-//! respecting environment-based SIMD policies (e.g., GLIBC_TUNABLES).
+//! respecting environment-based SIMD policies (e.g., `GLIBC_TUNABLES`).
 //!
 //! It provides 2 structures, from which we can get capabilities:
 //! - [`CpuFeatures`], which contains the raw available CPU features;
@@ -16,7 +16,7 @@
 //! # Use Cases
 //!
 //! - `cksum --debug`: Report hardware acceleration capabilities
-//! - `wc --debug`: Report SIMD usage and GLIBC_TUNABLES restrictions
+//! - `wc --debug`: Report SIMD usage and `GLIBC_TUNABLES` restrictions
 //! - Runtime decisions: Enable/disable SIMD paths based on environment
 //!
 //! # Examples
@@ -48,15 +48,17 @@ use std::sync::OnceLock;
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 pub enum HardwareFeature {
-    /// AVX-512 support (x86/x86_64 only)
+    /// AVX-512 support (`x86/x86_64` only)
     Avx512,
-    /// AVX2 support (x86/x86_64 only)
+    /// AVX2 support (`x86/x86_64` only)
     Avx2,
-    /// PCLMULQDQ support for CRC acceleration (x86/x86_64 only)
+    /// AVX support (`x86/x86_64` only)
+    Avx,
+    /// PCLMULQDQ support for CRC acceleration (`x86/x86_64` only)
     Pclmulqdq,
     /// PMULL (polynomial multiply) support for CRC acceleration (aarch64 only)
     Pmull,
-    /// SSE2 support (x86/x86_64 only)
+    /// SSE2 support (`x86/x86_64` only)
     Sse2,
     /// ARM ASIMD/NEON support (aarch64 only)
     Asimd,
@@ -68,12 +70,13 @@ impl TryFrom<&str> for HardwareFeature {
     type Error = InvalidHardwareFeature;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        use HardwareFeature::{Asimd, Avx2, Avx512, Pclmulqdq, Pmull, Sse2};
+        use HardwareFeature::{Asimd, Avx, Avx2, Avx512, Pclmulqdq, Pmull, Sse2};
         // TODO: like GNU, accept `PCLMULQDQ` for `Pclmulqdq` and `PMULL` for
         // `Pmull`.
         match value {
             "AVX512" | "AVX512F" => Ok(Avx512),
             "AVX2" => Ok(Avx2),
+            "AVX" => Ok(Avx),
             "PCLMUL" | "PMULL" => Ok(Pclmulqdq),
             "VMULL" => Ok(Pmull),
             "SSE2" => Ok(Sse2),
@@ -93,19 +96,25 @@ pub trait HasHardwareFeatures {
 
     fn iter_features(&self) -> impl Iterator<Item = HardwareFeature>;
 
-    /// Check if AVX-512 is available (x86/x86_64 only)
+    /// Check if AVX-512 is available (`x86/x86_64` only)
     #[inline]
     fn has_avx512(&self) -> bool {
         self.has_feature(HardwareFeature::Avx512)
     }
 
-    /// Check if AVX2 is available (x86/x86_64 only)
+    /// Check if AVX2 is available (`x86/x86_64` only)
     #[inline]
     fn has_avx2(&self) -> bool {
         self.has_feature(HardwareFeature::Avx2)
     }
 
-    /// Check if PCLMULQDQ is available (x86/x86_64 only)
+    /// Check if AVX is available (`x86/x86_64` only)
+    #[inline]
+    fn has_avx(&self) -> bool {
+        self.has_feature(HardwareFeature::Avx)
+    }
+
+    /// Check if PCLMULQDQ is available (`x86/x86_64` only)
     #[inline]
     fn has_pclmulqdq(&self) -> bool {
         self.has_feature(HardwareFeature::Pclmulqdq)
@@ -117,7 +126,7 @@ pub trait HasHardwareFeatures {
         self.has_feature(HardwareFeature::Pmull)
     }
 
-    /// Check if SSE2 is available (x86/x86_64 only)
+    /// Check if SSE2 is available (`x86/x86_64` only)
     #[inline]
     fn has_sse2(&self) -> bool {
         self.has_feature(HardwareFeature::Sse2)
@@ -145,17 +154,10 @@ impl CpuFeatures {
     }
 
     fn detect_impl() -> Self {
-        let set = [
-            (HardwareFeature::Avx512, detect_avx512 as fn() -> bool),
-            (HardwareFeature::Avx2, detect_avx2),
-            (HardwareFeature::Pclmulqdq, detect_pclmulqdq),
-            (HardwareFeature::Pmull, detect_pmull),
-            (HardwareFeature::Sse2, detect_sse2),
-            (HardwareFeature::Asimd, detect_asimd),
-        ]
-        .into_iter()
-        .filter_map(|(feat, detect)| detect().then_some(feat))
-        .collect();
+        let set = FEATURE_DETECTORS
+            .iter()
+            .filter_map(|(feat, detect)| detect().then_some(*feat))
+            .collect();
 
         Self { set }
     }
@@ -173,11 +175,11 @@ impl HasHardwareFeatures for CpuFeatures {
 
 /// SIMD policy based on environment variables
 ///
-/// Respects GLIBC_TUNABLES environment variable to disable specific CPU features.
+/// Respects `GLIBC_TUNABLES` environment variable to disable specific CPU features.
 /// This is used by GNU utilities to allow users to disable hardware acceleration.
 #[derive(Debug, Clone)]
 pub struct SimdPolicy {
-    /// Features disabled via GLIBC_TUNABLES
+    /// Features disabled via `GLIBC_TUNABLES`
     disabled_by_env: BTreeSet<HardwareFeature>,
     hardware_features: &'static CpuFeatures,
 }
@@ -185,7 +187,7 @@ pub struct SimdPolicy {
 impl SimdPolicy {
     /// Get the global SIMD policy (cached)
     ///
-    /// This checks both hardware capabilities and the GLIBC_TUNABLES environment
+    /// This checks both hardware capabilities and the `GLIBC_TUNABLES` environment
     /// variable. The result is cached for the lifetime of the process.
     ///
     /// # Examples
@@ -216,7 +218,7 @@ impl SimdPolicy {
         }
     }
 
-    /// Returns true if any SIMD feature remains enabled after applying GLIBC_TUNABLES.
+    /// Returns true if any SIMD feature remains enabled after applying `GLIBC_TUNABLES`.
     pub fn allows_simd(&self) -> bool {
         self.iter_features().next().is_some()
     }
@@ -241,111 +243,90 @@ impl HasHardwareFeatures for SimdPolicy {
 
 // Platform-specific feature detection
 
+/// A feature this architecture can have, with its detector.
+type FeatureDetector = (HardwareFeature, fn() -> bool);
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const FEATURE_DETECTORS: &[FeatureDetector] = &[
+    (HardwareFeature::Avx512, detect_avx512),
+    (HardwareFeature::Avx2, detect_avx2),
+    (HardwareFeature::Avx, detect_avx),
+    (HardwareFeature::Pclmulqdq, detect_pclmulqdq),
+    (HardwareFeature::Sse2, detect_sse2),
+];
+
+#[cfg(target_arch = "aarch64")]
+const FEATURE_DETECTORS: &[FeatureDetector] = &[
+    (HardwareFeature::Pmull, detect_pmull),
+    (HardwareFeature::Asimd, detect_asimd),
+];
+
+// No hardware feature detectors are currently supported on this target.
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+const FEATURE_DETECTORS: &[FeatureDetector] = &[];
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_avx512() -> bool {
-    if cfg!(target_os = "android") {
-        false
-    } else {
-        std::arch::is_x86_feature_detected!("avx512f")
-            && std::arch::is_x86_feature_detected!("avx512bw")
-    }
-}
-
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn detect_avx512() -> bool {
-    false
+    std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_avx2() -> bool {
-    if cfg!(target_os = "android") {
-        false
-    } else {
-        std::arch::is_x86_feature_detected!("avx2")
-    }
+    std::arch::is_x86_feature_detected!("avx2")
 }
 
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn detect_avx2() -> bool {
-    false
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn detect_avx() -> bool {
+    std::arch::is_x86_feature_detected!("avx")
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_pclmulqdq() -> bool {
-    if cfg!(target_os = "android") {
-        false
-    } else {
-        std::arch::is_x86_feature_detected!("pclmulqdq")
-    }
-}
-
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn detect_pclmulqdq() -> bool {
-    false
+    std::arch::is_x86_feature_detected!("pclmulqdq")
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_sse2() -> bool {
-    if cfg!(target_os = "android") {
-        false
-    } else {
-        std::arch::is_x86_feature_detected!("sse2")
-    }
+    std::arch::is_x86_feature_detected!("sse2")
 }
 
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn detect_sse2() -> bool {
-    false
-}
-
-#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[cfg(target_arch = "aarch64")]
 fn detect_asimd() -> bool {
-    if cfg!(target_os = "android") {
-        false
-    } else {
-        std::arch::is_aarch64_feature_detected!("asimd")
-    }
-}
-
-#[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
-fn detect_asimd() -> bool {
-    false
+    std::arch::is_aarch64_feature_detected!("asimd")
 }
 
 #[cfg(target_arch = "aarch64")]
 fn detect_pmull() -> bool {
-    // PMULL is an optional extension. ASIMD alone is not enough.
-    if cfg!(target_os = "android") {
-        false
-    } else {
-        std::arch::is_aarch64_feature_detected!("pmull")
-    }
-}
-
-#[cfg(not(target_arch = "aarch64"))]
-fn detect_pmull() -> bool {
-    false
+    std::arch::is_aarch64_feature_detected!("pmull")
 }
 
 // GLIBC_TUNABLES parsing
 
 /// Parse the `glibc.cpu.hwcaps` setting of `GLIBC_TUNABLES` into the set of
-/// disabled features. Only the last setting counts and names are
-/// case-sensitive.
+/// disabled features, with the same rules as glibc: only its last occurrence
+/// counts, names are case-sensitive, and a malformed variable disables nothing.
 fn parse_disabled_features(tunables: &str) -> BTreeSet<HardwareFeature> {
-    let Some(value) = tunables
-        .split(':')
-        .filter_map(|setting| setting.split_once('='))
-        .filter(|(name, _)| name.trim_start() == "glibc.cpu.hwcaps")
-        .map(|(_, value)| value)
-        .next_back()
-    else {
+    // glibc ignores the whole variable when the last setting has no '='.
+    let last = tunables.rsplit(':').next().unwrap_or_default();
+    if !last.contains('=') {
         return BTreeSet::new();
-    };
+    }
 
-    value
+    let mut hwcaps = "";
+    for (name, value) in tunables.split(':').filter_map(|s| s.split_once('=')) {
+        // glibc also ignores the whole variable when a value contains '='.
+        if value.contains('=') {
+            return BTreeSet::new();
+        }
+        if name == "glibc.cpu.hwcaps" {
+            hwcaps = value;
+        }
+    }
+
+    hwcaps
         .split(',')
-        .filter_map(|token| token.trim_start().strip_prefix('-'))
+        .filter_map(|item| item.strip_prefix('-'))
         .filter_map(|name| HardwareFeature::try_from(name).ok())
         .collect()
 }
@@ -389,6 +370,14 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_disabled_features_avx() {
+        assert_eq!(
+            parse_disabled_features("glibc.cpu.hwcaps=-AVX"),
+            BTreeSet::from([HardwareFeature::Avx])
+        );
+    }
+
+    #[test]
     fn test_parse_disabled_features_mixed() {
         let result = parse_disabled_features("glibc.cpu.hwcaps=-AVX2,SSE2,-AVX512F");
         let mut expected = BTreeSet::new();
@@ -415,6 +404,8 @@ mod tests {
     fn test_parse_disabled_features_is_case_sensitive() {
         let result = parse_disabled_features("glibc.cpu.hwcaps=-avx2,-Avx512f");
         assert_eq!(result, BTreeSet::new());
+        let result = parse_disabled_features("glibc.cpu.hwcaps=-AVX2:GLIBC.CPU.HWCAPS=-SSE2");
+        assert_eq!(result, BTreeSet::from([HardwareFeature::Avx2]));
     }
 
     #[test]
@@ -426,23 +417,61 @@ mod tests {
 
     #[test]
     fn test_parse_disabled_features_whole_names_only() {
-        // A space after the name or after the dash is not a name.
-        let result = parse_disabled_features("glibc.cpu.hwcaps=-AVX2 ,- AVX512F");
-        assert_eq!(result, BTreeSet::new());
-        // A space before the dash is tolerated.
-        let result = parse_disabled_features("glibc.cpu.hwcaps= -AVX2, -AVX512F");
-        assert_eq!(
-            result,
-            BTreeSet::from([HardwareFeature::Avx2, HardwareFeature::Avx512])
-        );
+        // A blank anywhere in an item makes it a different, unknown name.
+        for tunables in [
+            "glibc.cpu.hwcaps=-AVX2 ,- AVX512F",
+            "glibc.cpu.hwcaps= -AVX2, -AVX512F",
+            "glibc.cpu.hwcaps=-AVX2\t",
+        ] {
+            assert_eq!(parse_disabled_features(tunables), BTreeSet::new());
+        }
     }
 
     #[test]
-    fn test_parse_disabled_features_ignores_invalid_last_setting() {
-        let result = parse_disabled_features("glibc.cpu.hwcaps=-AVX2:glibc.cpu.hwcaps =");
-        assert_eq!(result, BTreeSet::from([HardwareFeature::Avx2]));
-        let result = parse_disabled_features("glibc.cpu.hwcaps=-AVX2: glibc.cpu.hwcaps=-SSE2");
-        assert_eq!(result, BTreeSet::from([HardwareFeature::Sse2]));
+    fn test_parse_disabled_features_ignores_name_with_blank() {
+        // A blank in a setting name makes it a different, unknown setting.
+        for tunables in [
+            "glibc.cpu.hwcaps=-AVX2:glibc.cpu.hwcaps =",
+            "glibc.cpu.hwcaps=-AVX2: glibc.cpu.hwcaps=-SSE2",
+        ] {
+            assert_eq!(
+                parse_disabled_features(tunables),
+                BTreeSet::from([HardwareFeature::Avx2])
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_disabled_features_rejects_malformed_variable() {
+        // glibc ignores the whole variable when a value contains '=' or when
+        // the last setting has no '='.
+        for tunables in [
+            "glibc.cpu.hwcaps=-AVX2:x=y=z",
+            "glibc.cpu.hwcaps=-AVX2,glibc.cpu.hwcaps=",
+            "glibc.cpu.hwcaps=-AVX512F=x,-AVX2",
+            "x==y:glibc.cpu.hwcaps=-AVX2",
+            "glibc.cpu.hwcaps=-AVX2:x",
+            "glibc.cpu.hwcaps=-AVX2:",
+            "glibc.cpu.hwcaps=-AVX2:x=y:",
+            "glibc.cpu.hwcaps=-AVX2:glibc.cpu.hwcaps",
+        ] {
+            assert_eq!(parse_disabled_features(tunables), BTreeSet::new());
+        }
+    }
+
+    #[test]
+    fn test_parse_disabled_features_skips_setting_without_equal_sign() {
+        for tunables in [
+            ":glibc.cpu.hwcaps=-AVX2",
+            "::glibc.cpu.hwcaps=-AVX2",
+            "x:glibc.cpu.hwcaps=-AVX2",
+            "glibc.cpu.hwcaps=-AVX512F:x:glibc.cpu.hwcaps=-AVX2",
+        ] {
+            assert_eq!(
+                parse_disabled_features(tunables),
+                BTreeSet::from([HardwareFeature::Avx2])
+            );
+        }
     }
 
     #[test]

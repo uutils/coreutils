@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore nopipe
+// spell-checker:ignore BADF nopipe
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;
@@ -78,9 +78,9 @@ fn tee(options: &Options) -> Result<(), ()> {
         0,
         NamedWriter {
             name: translate!("tee-standard-output").into(),
-            #[cfg(any(unix, target_os = "wasi"))]
+            #[cfg(not(windows))]
             inner: Writer::Stdout(uucore::io::RawWriter(rustix::stdio::stdout())),
-            #[cfg(not(any(unix, target_os = "wasi")))]
+            #[cfg(windows)]
             inner: Writer::Stdout(io::stdout()),
         },
     );
@@ -144,26 +144,22 @@ impl MultiWriter {
     /// Copies all bytes from the input buffer to the output buffer
     /// without buffering which is POSIX requirement.
     pub fn copy_unbuffered(&mut self) -> Result<(), ()> {
-        #[cfg(not(any(unix, target_os = "wasi")))]
+        #[cfg(windows)]
         use io::Read as _;
         const BUF_SIZE: usize = 32 * 1024;
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         let input = rustix::stdio::stdin();
-        #[cfg(not(any(unix, target_os = "wasi")))]
+        #[cfg(windows)]
         let mut input = io::stdin();
         // needs 2 pipes to duplicate input multiple times
+        // freeze by max size since system allocates pipe smaller than default size when user has pages more than fs.pipe-user-pages-soft
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if let Ok((mut pipe_read, mut pipe_write)) = io::pipe()
-            && let Ok((mut pipe2_read, mut pipe2_write)) = io::pipe()
+        if let Ok((mut pipe_read, mut pipe_write)) = uucore::pipes::pipe::<true>()
+            && let Ok((mut pipe2_read, mut pipe2_write)) = uucore::pipes::pipe::<true>()
         {
-            use rustix::pipe::fcntl_setpipe_size;
-            use uucore::pipes::{MAX_ROOTLESS_PIPE_SIZE, pipe};
-            // improve throughput. 2nd pipe should not be smaller than 1st one for proper tee() length.
-            let sized = fcntl_setpipe_size(&pipe2_read, MAX_ROOTLESS_PIPE_SIZE).is_ok()
-                && fcntl_setpipe_size(&pipe_read, MAX_ROOTLESS_PIPE_SIZE).is_ok();
-            if sized {
-                let _ = fcntl_setpipe_size(&self.writers[0], MAX_ROOTLESS_PIPE_SIZE); // stdout
-            }
+            use uucore::pipes::MAX_ROOTLESS_PIPE_SIZE;
+            // improve throughput when stdout is pipe, but no needed to be same size with broker.
+            let _ = rustix::pipe::fcntl_setpipe_size(&self.writers[0], MAX_ROOTLESS_PIPE_SIZE);
             macro_rules! splice_or_detach {
                 ($pipe_read:ident, $pipe_write:ident, $writer:expr, $len:expr) => {
                     if let Err(e) = uucore::pipes::drain_pipe(&$pipe_read, &$writer, $len) {
@@ -178,8 +174,7 @@ impl MultiWriter {
                         // Free it first, so that the new one does not need more file descriptors.
                         drop($pipe_read);
                         drop($pipe_write);
-                        // same size as the 1st pipe got, so the 2nd is not smaller than the 1st
-                        match if sized { pipe::<true>() } else { io::pipe() } {
+                        match uucore::pipes::pipe::<true>() {
                             Ok(pipe) => ($pipe_read, $pipe_write) = pipe,
                             Err(e) => {
                                 show_error!("{}", strip_errno(&e));
@@ -212,17 +207,17 @@ impl MultiWriter {
             }
         }
 
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); BUF_SIZE];
         // todo: avoid cost by 0-fill keeping throughput
-        #[cfg(not(any(unix, target_os = "wasi")))]
+        #[cfg(windows)]
         let mut buf = [0u8; BUF_SIZE];
         loop {
-            #[cfg(any(unix, target_os = "wasi"))]
+            #[cfg(not(windows))]
             let res = rustix::io::read(input, &mut buf)
                 .map(|f| f.0)
                 .map_err(Error::from);
-            #[cfg(not(any(unix, target_os = "wasi")))]
+            #[cfg(windows)]
             let res = input.read(&mut buf).map(|n| &buf[..n]);
             match res {
                 Ok([]) => return Ok(()), // end of file
@@ -295,10 +290,10 @@ fn process_error(
 
 enum Writer {
     File(std::fs::File),
-    // remove buffering for posix requirement and improve throughput
-    #[cfg(any(unix, target_os = "wasi"))]
+    // POSIX requires the tee utility not to buffer its output.
+    #[cfg(not(windows))]
     Stdout(uucore::io::RawWriter<rustix::fd::BorrowedFd<'static>>),
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     Stdout(io::Stdout),
 }
 
@@ -307,12 +302,12 @@ impl Writer {
         match self {
             // File does not have line buffering
             Self::File(f) => f.write_all(buf),
-            #[cfg(any(unix, target_os = "wasi"))]
+            #[cfg(not(windows))]
             Self::Stdout(s) => s.write_all(buf),
-            #[cfg(not(any(unix, target_os = "wasi")))]
+            #[cfg(windows)]
             Self::Stdout(s) => {
                 s.write_all(buf)?;
-                // needs unsafe to remove buffering... flush after write_all to keep overhead minimal
+                // TODO: Ensure stdout is unbuffered on Windows.
                 s.flush()
             }
         }

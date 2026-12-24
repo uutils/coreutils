@@ -3,15 +3,15 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) autoformat FILENUM whitespaces nocheck memmem
+// spell-checker:ignore (ToDO) autoformat FILENUM whitespaces nocheck memmem aejotv
 
 use clap::builder::ValueParser;
 use clap::{Arg, ArgAction, Command};
 use memchr::{Memchr3, memchr_iter, memmem::Finder};
 use std::cmp::Ordering;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Split, Stdin, Write, stdin, stdout};
+use std::io::{self, BufRead, BufReader, BufWriter, Stdin, Write, stdin, stdout};
 use std::num::IntErrorKind;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
@@ -19,9 +19,12 @@ use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code};
 use uucore::i18n::collator::{
-    AlternateHandling, CollatorOptions, locale_cmp, should_use_locale_collation, try_init_collator,
+    locale_cmp, locale_collator_options, should_use_locale_collation, try_init_collator,
 };
+use uucore::i18n::{UEncoding, get_ctype_encoding};
 use uucore::line_ending::LineEnding;
+use uucore::numeric_str_cmp::{NumInfo, NumInfoParseSettings, numeric_str_cmp};
+use uucore::quoting_style::{locale_aware_c_single_escape, locale_aware_shell_escape};
 use uucore::{format_usage, show_error, translate};
 
 #[derive(Debug, thiserror::Error)]
@@ -59,8 +62,8 @@ enum SepSetting {
 }
 
 trait Separator: Clone {
-    /// Using this separator, return the start and end index of all fields in the haystack.
-    fn field_ranges(&self, haystack: &[u8], len_guess: usize) -> Vec<(usize, usize)>;
+    /// Using this separator, populate `field_ranges` with the start and end index of all fields in `haystack`.
+    fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>);
     /// The separator as it appears when in the output.
     fn output_separator(&self) -> &[u8];
 }
@@ -72,8 +75,12 @@ struct OneByteSep {
 }
 
 impl Separator for OneByteSep {
-    fn field_ranges(&self, haystack: &[u8], len_guess: usize) -> Vec<(usize, usize)> {
-        let mut field_ranges = Vec::with_capacity(len_guess);
+    fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
+        field_ranges.clear();
+        // A blank line has zero fields, even with an explicit separator.
+        if haystack.is_empty() {
+            return;
+        }
         let mut last_end = 0;
 
         for i in memchr_iter(self.byte[0], haystack) {
@@ -81,7 +88,6 @@ impl Separator for OneByteSep {
             last_end = i + 1;
         }
         field_ranges.push((last_end, haystack.len()));
-        field_ranges
     }
 
     fn output_separator(&self) -> &[u8] {
@@ -96,8 +102,12 @@ struct MultiByteSep<'a> {
 }
 
 impl Separator for MultiByteSep<'_> {
-    fn field_ranges(&self, haystack: &[u8], len_guess: usize) -> Vec<(usize, usize)> {
-        let mut field_ranges = Vec::with_capacity(len_guess);
+    fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
+        field_ranges.clear();
+        // A blank line has zero fields, even with an explicit separator.
+        if haystack.is_empty() {
+            return;
+        }
         let mut last_end = 0;
 
         for i in self.finder.find_iter(haystack) {
@@ -105,7 +115,6 @@ impl Separator for MultiByteSep<'_> {
             last_end = i + self.finder.needle().len();
         }
         field_ranges.push((last_end, haystack.len()));
-        field_ranges
     }
 
     fn output_separator(&self) -> &[u8] {
@@ -118,8 +127,12 @@ impl Separator for MultiByteSep<'_> {
 struct LineSep {}
 
 impl Separator for LineSep {
-    fn field_ranges(&self, haystack: &[u8], _len_guess: usize) -> Vec<(usize, usize)> {
-        vec![(0, haystack.len())]
+    fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
+        field_ranges.clear();
+        // A blank line has zero fields.
+        if !haystack.is_empty() {
+            field_ranges.push((0, haystack.len()));
+        }
     }
 
     fn output_separator(&self) -> &[u8] {
@@ -132,8 +145,8 @@ impl Separator for LineSep {
 struct WhitespaceSep {}
 
 impl Separator for WhitespaceSep {
-    fn field_ranges(&self, haystack: &[u8], len_guess: usize) -> Vec<(usize, usize)> {
-        let mut field_ranges = Vec::with_capacity(len_guess);
+    fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
+        field_ranges.clear();
         let mut last_end = 0;
 
         // GNU join used Bourne shell field splitters by default
@@ -145,8 +158,12 @@ impl Separator for WhitespaceSep {
             }
             last_end = i + 1;
         }
-        field_ranges.push((last_end, haystack.len()));
-        field_ranges
+        // trailing whitespace should be dropped too, rather than ending an empty field.
+        // A blank line therefore has zero fields; a missing join field
+        // still compares as empty, and no extra fields are printed for it.
+        if last_end < haystack.len() {
+            field_ranges.push((last_end, haystack.len()));
+        }
     }
 
     fn output_separator(&self) -> &[u8] {
@@ -168,6 +185,7 @@ struct Settings {
     print_unpaired2: bool,
     print_joined: bool,
     ignore_case: bool,
+    numeric: bool,
     line_ending: LineEnding,
     separator: SepSetting,
     autoformat: bool,
@@ -186,6 +204,7 @@ impl Default for Settings {
             print_unpaired2: false,
             print_joined: true,
             ignore_case: false,
+            numeric: false,
             line_ending: LineEnding::Newline,
             separator: SepSetting::Whitespaces,
             autoformat: false,
@@ -279,9 +298,9 @@ impl Ord for CaseInsensitiveSlice<'_> {
         if let Some((s, o)) =
             std::iter::zip(self.v.iter(), other.v.iter()).find(|(s, o)| !s.eq_ignore_ascii_case(o))
         {
-            // first characters that differ, return the case-insensitive comparison
-            let s = s.to_ascii_lowercase();
-            let o = o.to_ascii_lowercase();
+            // first characters that differ, compared folded to upper case like `sort -f`
+            let s = s.to_ascii_uppercase();
+            let o = o.to_ascii_uppercase();
             s.cmp(&o)
         } else {
             // one of the strings is a substring or equal of the other
@@ -306,39 +325,46 @@ impl PartialEq for CaseInsensitiveSlice<'_> {
 struct Input<Sep: Separator> {
     separator: Sep,
     ignore_case: bool,
+    numeric: Option<NumInfoParseSettings>,
     check_order: CheckOrder,
     use_locale: bool,
 }
 
 impl<Sep: Separator> Input<Sep> {
-    fn new(separator: Sep, ignore_case: bool, check_order: CheckOrder, use_locale: bool) -> Self {
+    fn new(
+        separator: Sep,
+        ignore_case: bool,
+        numeric: Option<NumInfoParseSettings>,
+        check_order: CheckOrder,
+        use_locale: bool,
+    ) -> Self {
         Self {
             separator,
             ignore_case,
+            numeric,
             check_order,
             use_locale,
         }
     }
 
+    /// Compare two join fields. Like `sort -k`, a field missing from a line
+    /// that is too short compares as an empty field.
     fn compare(&self, field1: Option<&[u8]>, field2: Option<&[u8]>) -> Ordering {
-        if let (Some(field1), Some(field2)) = (field1, field2) {
-            if self.ignore_case {
-                let field1 = CaseInsensitiveSlice { v: field1 };
-                let field2 = CaseInsensitiveSlice { v: field2 };
-                field1.cmp(&field2)
-            } else if self.use_locale {
-                locale_cmp(field1, field2)
-            } else {
-                field1.cmp(field2)
-            }
+        let field1 = field1.unwrap_or_default();
+        let field2 = field2.unwrap_or_default();
+
+        if let Some(parse_settings) = &self.numeric {
+            let (info1, range1) = NumInfo::parse(field1, parse_settings);
+            let (info2, range2) = NumInfo::parse(field2, parse_settings);
+            numeric_str_cmp((&field1[range1], &info1), (&field2[range2], &info2))
+        } else if self.ignore_case {
+            let field1 = CaseInsensitiveSlice { v: field1 };
+            let field2 = CaseInsensitiveSlice { v: field2 };
+            field1.cmp(&field2)
+        } else if self.use_locale {
+            locale_cmp(field1, field2)
         } else {
-            match field1 {
-                Some(_) => Ordering::Greater,
-                None => match field2 {
-                    Some(_) => Ordering::Less,
-                    None => Ordering::Equal,
-                },
-            }
+            field1.cmp(field2)
         }
     }
 }
@@ -384,21 +410,13 @@ impl Spec {
     }
 }
 
+#[derive(Default)]
 struct Line {
     field_ranges: Vec<(usize, usize)>,
     string: Vec<u8>,
 }
 
 impl Line {
-    fn new<Sep: Separator>(string: Vec<u8>, separator: &Sep, len_guess: usize) -> Self {
-        let field_ranges = separator.field_ranges(&string, len_guess);
-
-        Self {
-            field_ranges,
-            string,
-        }
-    }
-
     /// Get field at index.
     fn get_field(&self, index: usize) -> Option<&[u8]> {
         if index < self.field_ranges.len() {
@@ -415,9 +433,10 @@ struct State<'a> {
     file_name: &'a OsString,
     file_num: FileNum,
     print_unpaired: bool,
-    lines: Split<Box<dyn BufRead + 'a>>,
-    max_len: usize,
+    reader: Box<dyn BufRead + 'a>,
+    line_ending: u8,
     seq: Vec<Line>,
+    free_lines: Vec<Line>,
     line_num: usize,
     has_failed: bool,
     has_unpaired: bool,
@@ -432,10 +451,10 @@ impl<'a> State<'a> {
         line_ending: LineEnding,
         print_unpaired: bool,
     ) -> UResult<Self> {
-        let file_buf = if name == "-" {
+        let reader = if name == "-" {
             Box::new(stdin.lock()) as Box<dyn BufRead>
         } else {
-            let file = File::open(name).map_err_context(|| format!("{}", name.maybe_quote()))?;
+            let file = File::open(name).map_err_context(|| locale_aware_shell_escape(name))?;
             Box::new(BufReader::new(file)) as Box<dyn BufRead>
         };
 
@@ -444,9 +463,10 @@ impl<'a> State<'a> {
             file_name: name,
             file_num,
             print_unpaired,
-            lines: file_buf.split(line_ending as u8),
-            max_len: 1,
+            reader,
+            line_ending: line_ending as u8,
             seq: Vec::new(),
+            free_lines: Vec::new(),
             line_num: 0,
             has_failed: false,
             has_unpaired: false,
@@ -546,7 +566,7 @@ impl<'a> State<'a> {
 
     /// Reset with the next line.
     fn reset(&mut self, next_line: Option<Line>) {
-        self.seq.clear();
+        self.free_lines.append(&mut self.seq);
 
         if let Some(line) = next_line {
             self.seq.push(line);
@@ -610,17 +630,18 @@ impl<'a> State<'a> {
 
     /// Get the next line without the order check.
     fn read_line<Sep: Separator>(&mut self, sep: &Sep) -> io::Result<Option<Line>> {
-        match self.lines.next() {
-            Some(value) => {
-                self.line_num += 1;
-                let line = Line::new(value?, sep, self.max_len);
-                if line.field_ranges.len() > self.max_len {
-                    self.max_len = line.field_ranges.len();
-                }
-                Ok(Some(line))
-            }
-            None => Ok(None),
+        let mut line = self.free_lines.pop().unwrap_or_default();
+        line.string.clear();
+        if self.reader.read_until(self.line_ending, &mut line.string)? == 0 {
+            self.free_lines.push(line);
+            return Ok(None);
         }
+        if line.string.last() == Some(&self.line_ending) {
+            line.string.pop();
+        }
+        self.line_num += 1;
+        sep.fill_field_ranges(&line.string, &mut line.field_ranges);
+        Ok(Some(line))
     }
 
     /// Get the next line with the order check.
@@ -643,7 +664,7 @@ impl<'a> State<'a> {
                 && (input.check_order == CheckOrder::Enabled
                     || (self.has_unpaired && !self.has_failed))
             {
-                let err_msg = translate!("join-error-not-sorted", "file" => self.file_name.maybe_quote(), "line_num" => self.line_num, "content" => String::from_utf8_lossy(&line.string));
+                let err_msg = translate!("join-error-not-sorted", "file" => locale_aware_shell_escape(self.file_name), "line_num" => self.line_num, "content" => String::from_utf8_lossy(&line.string));
                 // This is fatal if the check is enabled.
                 if input.check_order == CheckOrder::Enabled {
                     return Err(JoinError::UnorderedInput(err_msg));
@@ -730,11 +751,16 @@ fn parse_separator(value_os: &OsString) -> UResult<SepSetting> {
     let mut chars = value.chars();
     let c = chars.next().expect("valid string with at least one byte");
     match chars.next() {
-        None => Ok(SepSetting::Char(value.into())),
+        None if value.len() == 1 || get_ctype_encoding() == UEncoding::Utf8 => {
+            Ok(SepSetting::Char(value.into()))
+        }
         Some('0') if c == '\\' => Ok(SepSetting::Byte(0)),
         _ => Err(USimpleError::new(
             1,
-            translate!("join-error-multi-character-tab", "value" => value),
+            translate!(
+                "join-error-multi-character-tab",
+                "value" => locale_aware_c_single_escape(value)
+            ),
         )),
     }
 }
@@ -767,6 +793,9 @@ fn get_and_parse_field_number(matches: &clap::ArgMatches, key: &str) -> UResult<
     parse_field_number_option(value)
 }
 
+/// What separates the fields of a `-o` list.
+const O_SEPARATORS: [char; 3] = [' ', ',', '\t'];
+
 /// Parses the command-line arguments and constructs a `Settings` struct.
 ///
 /// This function takes the matches from the command-line arguments, processes them,
@@ -786,6 +815,7 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
     settings.print_unpaired2 = print_unpaired2;
 
     settings.ignore_case = matches.get_flag("i");
+    settings.numeric = matches.get_flag("n");
     settings.key1 = get_field_number(keys, key1)?;
     settings.key2 = get_field_number(keys, key2)?;
     if let Some(value_os) = matches.get_one::<OsString>("t") {
@@ -805,9 +835,14 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
                 }
                 // `-o` has no long form.
                 let option = OptionValue::with_names(format, Some('o'), None);
+                // Like GNU, a single separator may end the list.
+                let list = format
+                    .strip_suffix(O_SEPARATORS)
+                    .filter(|rest| !rest.is_empty() && !rest.ends_with(O_SEPARATORS))
+                    .unwrap_or(format);
                 // Each field carries its place in the value, so that the caret can
                 // take the one that is at fault out of a long list.
-                for (part, span) in uucore::diagnostics::list_items(format, &[' ', ',', '\t']) {
+                for (part, span) in uucore::diagnostics::list_items(list, &O_SEPARATORS) {
                     specs.push(Spec::parse(part).map_err(|error| {
                         let message = error.to_string();
                         uucore::diagnostics::error_after_report(diag_args, error, |args, _| {
@@ -826,7 +861,7 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
         }
     }
 
-    if let Some(mut empties) = matches.get_many::<String>("e") {
+    if let Some(mut empties) = matches.get_many::<OsString>("e") {
         // Like GNU join, -e may be repeated, but only with the same string.
         let empty = empties.next().unwrap();
         if empties.any(|e| e != empty) {
@@ -835,7 +870,7 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
                 translate!("join-error-conflicting-empty-field"),
             ));
         }
-        settings.empty = empty.as_bytes().to_vec();
+        settings.empty = empty.as_encoded_bytes().to_vec();
     }
 
     if matches.get_flag("nocheck-order") {
@@ -855,19 +890,95 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
     Ok(settings)
 }
 
+/// Whether `arg` is a GNU `-o` field token (`0`, `N.M`, `auto`, or a
+/// comma/blank-separated list of those), so consecutive operands after `-o`
+/// can be absorbed like GNU join.
+fn looks_like_o_field(arg: &OsStr) -> bool {
+    let Some(s) = arg.to_str() else {
+        return false;
+    };
+    if s.is_empty() {
+        return false;
+    }
+    s.split([' ', ',', '\t'])
+        .filter(|part| !part.is_empty())
+        .all(|part| part == "auto" || Spec::parse(part).is_ok())
+}
+
+/// Count the file operands on the command line (program name excluded), so
+/// that absorbing `-o` fields never steals FILE1 or FILE2.
+fn count_operands(args: &[OsString]) -> usize {
+    // Short options taking a value as the next argument when not attached.
+    const SHORT_WITH_VALUE: &[u8] = b"aejotv12";
+    let mut count = 0;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let bytes = arg.as_encoded_bytes();
+        if bytes == b"--" {
+            count += iter.len();
+            break;
+        }
+        match bytes {
+            [b'-', b'-', ..] | [b'-'] | [] => count += usize::from(!bytes.starts_with(b"--")),
+            [b'-', flags @ ..] => {
+                // In a cluster like `-it`, the first value-taking option eats
+                // the rest of the argument, or the next one if nothing is left.
+                if let Some(pos) = flags.iter().position(|f| SHORT_WITH_VALUE.contains(f))
+                    && pos + 1 == flags.len()
+                {
+                    iter.next();
+                }
+            }
+            _ => count += 1,
+        }
+    }
+    count
+}
+
+/// Merge separate `-o` field operands into one value so clap does not treat
+/// them as file operands (`join -o 1.1 1.2 2.2 f1 f2`), but only while the
+/// missing file operands still follow.
+fn coalesce_o_fields(args: Vec<OsString>) -> Vec<OsString> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+
+    while i < args.len() {
+        let is_o = args[i] == "-o";
+        out.push(args[i].clone());
+        i += 1;
+
+        // if there is at least one o-field, consume and join them
+        if !is_o || !args.get(i).is_some_and(|f| looks_like_o_field(f)) {
+            continue;
+        }
+        let files_needed = 2_usize.saturating_sub(count_operands(&out[1..]));
+        let mut joined = args[i].clone();
+        i += 1;
+        while files_needed > 0
+            && args.get(i).is_some_and(|f| looks_like_o_field(f))
+            && count_operands(&args[i + 1..]) >= files_needed
+        {
+            joined.push(" ");
+            joined.push(&args[i]);
+            i += 1;
+        }
+        out.push(joined);
+    }
+    out
+}
+
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // The command line is kept for the caret in `-o` diagnostics, which needs
-    // the list as typed.
+    // the list as typed. Coalesce separate `-o` field operands first so clap
+    // does not eat them as FILE1/FILE2.
     let (matches, diag_args) = uucore::clap_localization::handle_clap_result_with_diagnostics(
         uu_app(),
-        args.collect(),
+        coalesce_o_fields(args.collect()),
         1,
     )?;
 
-    let mut opts = CollatorOptions::default();
-    opts.alternate_handling = Some(AlternateHandling::Shifted);
-    let _ = try_init_collator(opts);
+    let _ = try_init_collator(locale_collator_options());
 
     let settings = parse_settings(&matches, diag_args.as_deref())?;
 
@@ -947,6 +1058,8 @@ pub fn uu_app() -> Command {
                 .short('e')
                 .action(ArgAction::Append)
                 .num_args(1)
+                .allow_hyphen_values(true)
+                .value_parser(ValueParser::os_string())
                 .value_name("EMPTY")
                 .help(translate!("join-help-e")),
         )
@@ -955,6 +1068,13 @@ pub fn uu_app() -> Command {
                 .short('i')
                 .long("ignore-case")
                 .help(translate!("join-help-i"))
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("n")
+                .short('n')
+                .long("numeric-sort")
+                .help(translate!("join-help-n"))
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -998,13 +1118,15 @@ pub fn uu_app() -> Command {
             Arg::new("check-order")
                 .long("check-order")
                 .help(translate!("join-help-check-order"))
-                .action(ArgAction::SetTrue),
+                .action(ArgAction::SetTrue)
+                .overrides_with("nocheck-order"),
         )
         .arg(
             Arg::new("nocheck-order")
                 .long("nocheck-order")
                 .help(translate!("join-help-nocheck-order"))
-                .action(ArgAction::SetTrue),
+                .action(ArgAction::SetTrue)
+                .overrides_with("check-order"),
         )
         .arg(
             Arg::new("header")
@@ -1070,6 +1192,7 @@ fn exec<Sep: Separator>(
     let input = Input::new(
         sep.clone(),
         settings.ignore_case,
+        settings.numeric.then(NumInfoParseSettings::from_locale),
         settings.check_order,
         should_use_locale_collation(),
     );
@@ -1192,9 +1315,20 @@ fn get_field_number(keys: Option<usize>, key: Option<usize>) -> UResult<usize> {
 /// Parse the specified field string as a natural number and return
 /// the zero-based field number.
 fn parse_field_number(value: &str) -> UResult<usize> {
-    match value.parse::<usize>() {
+    // Like strtoul, skip leading blanks.
+    let digits = value.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+    match digits.parse::<usize>() {
         Ok(result) if result > 0 => Ok(result - 1),
-        Err(e) if e.kind() == &IntErrorKind::PosOverflow => Ok(usize::MAX),
+        // Rust reports an overflow before it sees any trailing garbage.
+        Err(e)
+            if e.kind() == &IntErrorKind::PosOverflow
+                && digits
+                    .trim_start_matches('+')
+                    .bytes()
+                    .all(|b| b.is_ascii_digit()) =>
+        {
+            Ok(usize::MAX)
+        }
         _ => Err(USimpleError::new(
             1,
             translate!("join-error-invalid-field-number", "value" => value.quote()),

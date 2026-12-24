@@ -9,15 +9,12 @@
 
 use bigdecimal::BigDecimal;
 use bigdecimal::num_bigint::ToBigInt;
-use num_traits::Signed;
-use num_traits::Zero;
+use num_traits::{Signed, Zero};
 use std::cmp::min;
 use std::io::Write;
 
-use super::{
-    ExtendedBigDecimal, FormatError, check_precision,
-    spec::{CanAsterisk, Spec},
-};
+use super::spec::{CanAsterisk, Length, Spec};
+use super::{ExtendedBigDecimal, FormatError, check_precision};
 
 pub trait Formatter<T> {
     fn fmt(&self, writer: impl Write, x: T) -> std::io::Result<()>;
@@ -337,10 +334,17 @@ impl Formatter<&ExtendedBigDecimal> for Float {
             alignment,
             precision,
             position: _position,
+            length,
         } = s
         else {
             return Err(FormatError::WrongSpecType);
         };
+
+        // Like GNU seq, take no length modifier or a single `L`: `%Lg` is
+        // fine, `%lg`, `%hg` or `%LLg` is not.
+        if !matches!(length, None | Some(Length::LongDouble)) {
+            return Err(FormatError::WrongSpecType);
+        }
 
         let width = match width {
             Some(CanAsterisk::Fixed(x)) => x,
@@ -865,10 +869,8 @@ mod test {
     use num_traits::FromPrimitive;
     use std::str::FromStr;
 
-    use crate::format::{
-        ExtendedBigDecimal, Format,
-        num_format::{Case, Float, ForceDecimal, UnsignedInt},
-    };
+    use crate::format::num_format::{Case, Float, ForceDecimal, UnsignedInt};
+    use crate::format::{ExtendedBigDecimal, Format};
 
     use super::{Formatter, SignedInt};
 
@@ -1299,7 +1301,7 @@ mod test {
         assert_eq!(f(0.000_001), "1e-06");
     }
 
-    /// Wrapper function to get a string out of Format.fmt()
+    /// Wrapper function to get a string out of `Format.fmt()`
     fn fmt<U, T>(format: &Format<U, T>, n: T) -> String
     where
         U: Formatter<T>,

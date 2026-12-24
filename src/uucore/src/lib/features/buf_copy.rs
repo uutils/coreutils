@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-//! This module provides replacement for std::{io,fs}::copy without specialization for Linux
+//! This module provides replacement for `std::{io,fs}::copy` without specialization for Linux
 //! related with reflink, but with splice syscall for better throughput.
 //! This module is also used as work around for the limitations of Rust's `fs::copy` which
 //! does not handle copying special files (e.g pipes, character/block devices).
@@ -15,7 +15,7 @@ pub fn copy_fast(
     src: &mut (impl std::io::Read + AsFd),
     dest: &mut impl AsFd,
 ) -> std::io::Result<()> {
-    if crate::pipes::splice_unbounded_auto(src, dest)?.is_err() {
+    if crate::pipes::splice_unbounded_auto::<false>(src, dest)?.is_err() {
         // fall back on writing "without buffering", or order of output would be wrong
         // unrelated for cp /dev/stdin since cp does not have multiple input? <https://github.com/uutils/coreutils/issues/5186>
         // RawWriter also removes io::copy's specialization e.g. copy_file_range which might use reflink
@@ -34,13 +34,9 @@ mod tests {
     use std::fs::File;
     use tempfile::tempdir;
 
-    use {
-        std::fs::OpenOptions,
-        std::{
-            io::{Seek, SeekFrom},
-            thread,
-        },
-    };
+    use std::fs::OpenOptions;
+    use std::io::{Seek, SeekFrom};
+    use std::thread;
 
     use std::io::{Read, Write};
 

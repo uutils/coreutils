@@ -26,14 +26,15 @@ ln-help-verbose = print name of each linked file
 ln-error-target-is-not-directory = target {$target} is not a directory
 ln-error-same-file = {$file1} and {$file2} are the same file
 ln-error-missing-destination = missing destination file operand after {$operand}
+ln-error-multiple-target-directories = multiple target directories specified
 ln-error-extra-operand = extra operand {$operand}
   Try '{$program} --help' for more information.
 ln-error-could-not-update = Could not update {$target}: {$error}
 ln-error-will-not-overwrite = will not overwrite just-created {$target} with {$source}
+ln-error-cannot-overwrite-directory = {$dest}: cannot overwrite directory
 ln-prompt-replace = replace {$file}?
 ln-cannot-backup = cannot backup {$file}
 ln-failed-to-access = failed to access {$file}
 ln-failed-to-create-hard-link = failed to create hard link {$dest} => {$source}
 ln-failed-to-create-symbolic-link = failed to create symbolic link {$dest}
 ln-failed-to-create-hard-link-dir = {$source}: hard link not allowed for directory
-ln-backup = backup: {$backup}

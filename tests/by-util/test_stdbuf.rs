@@ -74,14 +74,13 @@ fn test_stdbuf_search_order_exe_dir_first() {
     let lib_name = format!("libstdbuf.{lib_extension}");
 
     // Look for libstdbuf in the build directory deps folder
-    // During build, libstdbuf.so is in target/debug/deps/ or target/release/deps/
+    // During build, libstdbuf.so is in target/debug/ or target/release/
     // This allows running tests without requiring installation to a root-owned path
     // ts.bin_path is the path to the binary file, so we get its parent directory first
     let source_lib = ts
         .bin_path
         .parent()
         .expect("Binary should have a parent directory")
-        .join("deps")
         .join(&lib_name);
 
     // Fail test if the library doesn't exist - it should have been built
@@ -268,6 +267,54 @@ fn test_stdbuf_invalid_mode_fails() {
     }
 }
 
+#[test]
+#[cfg(all(
+    unix,
+    not(target_os = "freebsd"),
+    not(target_os = "openbsd"),
+    not(all(target_arch = "x86_64", target_env = "musl"))
+))]
+fn test_stdbuf_repeated_options() {
+    // Options may be given more than once, and the last value for
+    // each stream wins (visible in the _STDBUF_* variables stdbuf
+    // passes to the command).
+    new_ucmd!()
+        .args(&[
+            "-i",
+            "1",
+            "--input=2",
+            "-oL",
+            "--output=0",
+            "-e",
+            "3",
+            "-e",
+            "4",
+            "sh",
+            "-c",
+            "printf '%s %s %s' \"$_STDBUF_I\" \"$_STDBUF_O\" \"$_STDBUF_E\"",
+        ])
+        .succeeds()
+        .stdout_is("2 0 4");
+    new_ucmd!()
+        .args(&["-o0", "-oL", "sh", "-c", "printf '%s' \"$_STDBUF_O\""])
+        .succeeds()
+        .stdout_is("L");
+
+    // Every value is validated, even one overridden later.
+    new_ucmd!()
+        .args(&["-o", "bogus", "-o", "L", "head"])
+        .fails_with_code(125)
+        .stderr_contains("invalid mode 'bogus'");
+    new_ucmd!()
+        .args(&["-o", "1024R", "-o", "L", "head"])
+        .fails_with_code(125)
+        .stderr_contains("invalid mode '1024R'");
+    new_ucmd!()
+        .args(&["-i", "L", "-i", "0", "head"])
+        .fails_with_code(125)
+        .usage_error("line buffering stdin is meaningless");
+}
+
 // macos uses DYLD_PRINT_LIBRARIES, not LD_DEBUG, so disable on macos at the moment.
 // On modern Android (Bionic, API 37+), LD_DEBUG is supported and behaves similarly to glibc.
 // On older Android versions (Bionic, API < 37), LD_DEBUG uses integer values instead of strings
@@ -447,7 +494,7 @@ fn test_stdbuf_child_execs_command() {
 
 /// Verify that stdbuf does not leak temporary directories.
 /// Each invocation should clean up its own tmpdir.
-/// Regression test for https://github.com/uutils/coreutils/issues/13939
+/// Regression test for <https://github.com/uutils/coreutils/issues/13939>
 #[test]
 #[cfg(all(target_os = "linux", not(feature = "feat_external_libstdbuf")))]
 fn test_stdbuf_no_tmpdir_leak() {
@@ -483,7 +530,7 @@ fn test_stdbuf_no_tmpdir_leak() {
 
 /// Verify that the temporary directory created for libstdbuf.so is private (0700)
 /// and the embedded library file is owner read/write only (0600).
-/// Regression test for https://github.com/uutils/coreutils/issues/13939
+/// Regression test for <https://github.com/uutils/coreutils/issues/13939>
 #[test]
 #[cfg(all(target_os = "linux", not(feature = "feat_external_libstdbuf")))]
 fn test_stdbuf_tmpdir_is_private() {
@@ -549,12 +596,15 @@ fn test_stdbuf_tmpdir_is_private() {
 /// signal must still be reported as `128 + signal`, not as a clean 0.
 #[test]
 #[cfg(unix)]
+#[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_stdbuf_reports_signalled_command() {
-    // SIGQUIT (3) rather than the usual SIGTERM, so the expected 131 cannot be
-    // confused with a status the shell would produce on its own.
+    // SIGKILL (9 on every Unix) because no process can ignore or catch it, so
+    // the shell is guaranteed to die from it. Other signals are not reliable
+    // here: bash, when it is /bin/sh, ignores SIGQUIT for `sh -c`, and any
+    // signal ignored by the parent is inherited as ignored.
     new_ucmd!()
-        .args(&["-o0", "sh", "-c", "kill -QUIT $$"])
-        .fails_with_code(131);
+        .args(&["-o0", "sh", "-c", "kill -KILL $$"])
+        .fails_with_code(137);
 }
 
 #[cfg(unix)]

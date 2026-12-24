@@ -120,9 +120,16 @@ fn show_permission_denied_error(path: &Path) -> bool {
     true
 }
 
+/// Removes an empty directory. On WASI, trailing separators are dropped first.
+fn remove_dir_path(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "wasi")]
+    let path = path.components().as_path();
+    fs::remove_dir(path)
+}
+
 /// Helper function to remove a directory and handle results
 fn remove_dir_with_feedback(path: &Path, options: &Options) -> bool {
-    match fs::remove_dir(path) {
+    match remove_dir_path(path) {
         Ok(_) => {
             report_verbose_write_error(verbose_removed_directory(path, options));
             false
@@ -248,22 +255,26 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let force_flag = matches.get_flag(OPT_FORCE);
 
-    if files.is_empty() && !force_flag {
-        // Still check by hand and not use clap
-        // Because "rm -f" is a thing
-        return Err(RmError::MissingOperand.into());
-    }
-
     // If -f(--force) is before any -i (or variants) we want prompts else no prompts
     let force_prompt_never = force_flag && {
         let force_index = matches.index_of(OPT_FORCE).unwrap_or(0);
-        ![OPT_PROMPT_ALWAYS, OPT_PROMPT_ONCE, OPT_INTERACTIVE]
-            .iter()
-            .any(|flag| {
-                matches.value_source(flag) == Some(ValueSource::CommandLine)
-                    && matches.index_of(flag).unwrap_or(0) > force_index
-            })
+        let is_later = |flag: &str| {
+            matches.value_source(flag) == Some(ValueSource::CommandLine)
+                && matches.index_of(flag).unwrap_or(0) > force_index
+        };
+        // `--interactive=never` does not cancel an earlier `-f`.
+        let interactive_cancels_force = is_later(OPT_INTERACTIVE)
+            && matches
+                .get_one::<String>(OPT_INTERACTIVE)
+                .is_some_and(|mode| mode != "never");
+        !is_later(OPT_PROMPT_ALWAYS) && !is_later(OPT_PROMPT_ONCE) && !interactive_cancels_force
     };
+
+    if files.is_empty() && !force_prompt_never {
+        // Still check by hand and not use clap.
+        // Because "rm -f" is a thing, but a later -i/-I/--interactive cancels it.
+        return Err(RmError::MissingOperand.into());
+    }
 
     let preserve_root = !matches.get_flag(OPT_NO_PRESERVE_ROOT);
     let preserve_root_all = matches
@@ -419,6 +430,7 @@ pub fn uu_app() -> Command {
         .arg(
             Arg::new(OPT_NO_PRESERVE_ROOT)
                 .long(OPT_NO_PRESERVE_ROOT)
+                .overrides_with(OPT_PRESERVE_ROOT)
                 .help(translate!("rm-help-no-preserve-root"))
                 .action(ArgAction::SetTrue),
         )
@@ -561,6 +573,18 @@ pub fn remove(files: &[&OsStr], options: &Options) -> bool {
     for filename in files {
         let file = Path::new(filename);
 
+        // Must run before the root check: on WASI, ".." can fail to stat.
+        if path_is_current_or_parent_directory(file) {
+            show_error!(
+                "{}",
+                RmError::RefusingToRemoveDirectory(
+                    clean_trailing_slashes(file).as_os_str().to_os_string()
+                )
+            );
+            had_err = true;
+            continue;
+        }
+
         // Check if the path (potentially with trailing slash) resolves to root
         // This needs to happen before symlink_metadata to catch cases like "rootlink/"
         // where rootlink is a symlink to root.
@@ -635,9 +659,15 @@ fn is_readable_metadata(metadata: &Metadata) -> bool {
 }
 
 /// Whether the given file or directory is readable.
-#[cfg(any(not(unix), target_os = "redox"))]
+#[cfg(all(any(not(unix), target_os = "redox"), not(target_os = "wasi")))]
 fn is_readable(_path: &Path) -> bool {
     true
+}
+
+/// Checks directory readability on WASI, which has no `PermissionsExt`.
+#[cfg(target_os = "wasi")]
+fn is_readable(path: &Path) -> bool {
+    fs::read_dir(path).is_ok()
 }
 
 #[cfg(unix)]
@@ -737,7 +767,7 @@ fn remove_dir_recursive(
         }
 
         // Try removing the directory itself.
-        match fs::remove_dir(path) {
+        match remove_dir_path(path) {
             Err(_) if !error && !is_readable(path) => {
                 // For compatibility with GNU test case
                 // `tests/rm/unread2.sh`, show "Permission denied" in this
@@ -800,7 +830,7 @@ fn show_preserve_root_error(path: &Path) {
         show_error!(
             "{}",
             translate!("rm-error-dangerous-recursive-operation-same-as-root",
-            "path" => path.display())
+            "path" => path.quote())
         );
     }
     show_error!("{}", RmError::UseNoPreserveRoot);
@@ -810,13 +840,6 @@ fn handle_dir(path: &Path, options: &Options, progress_bar: Option<&ProgressBar>
     let mut had_err = false;
 
     let path = clean_trailing_slashes(path);
-    if path_is_current_or_parent_directory(path) {
-        show_error!(
-            "{}",
-            RmError::RefusingToRemoveDirectory(path.as_os_str().to_os_string())
-        );
-        return true;
-    }
 
     let is_root = is_root_path(path);
     if options.recursive && (!is_root || !options.preserve_root) {
@@ -1072,9 +1095,28 @@ fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata
     }
 }
 
+// WASI has no `PermissionsExt`: use a `read_dir` probe, no write-protected prompt.
+#[cfg(target_os = "wasi")]
+fn handle_writable_directory(path: &Path, options: &Options, _metadata: &Metadata) -> bool {
+    let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
+
+    let is_accessible = is_readable(path);
+
+    match (stdin_ok, is_accessible, options.interactive) {
+        (false, _, InteractiveMode::PromptProtected) | (false, false, InteractiveMode::Never) => {
+            true
+        }
+        (_, false, _) => prompt_yes!(
+            "attempt removal of inaccessible directory {}?",
+            path.quote()
+        ),
+        (_, _, InteractiveMode::Always) => prompt_yes!("remove directory {}?", path.quote()),
+        (_, _, _) => true,
+    }
+}
+
 // I have this here for completeness but it will always return "remove directory {}" because metadata.permissions().readonly() only works for file not directories
-#[cfg(not(windows))]
-#[cfg(not(unix))]
+#[cfg(not(any(windows, unix, target_os = "wasi")))]
 fn handle_writable_directory(path: &Path, options: &Options, _metadata: &Metadata) -> bool {
     if options.interactive == InteractiveMode::Always {
         prompt_yes!("remove directory {}?", path.quote())

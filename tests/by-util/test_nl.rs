@@ -5,11 +5,12 @@
 
 // spell-checker:ignore binvalid finvalid hinvalid iinvalid linvalid nabcabc nabcabcabc ninvalid vinvalid winvalid dabc näää févr
 
+use rstest::rstest;
 use uutests::{at_and_ucmd, new_ucmd, util::TestScenario, util_name};
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_non_utf8_paths() {
     use std::os::unix::ffi::OsStringExt;
     let (at, mut ucmd) = at_and_ucmd!();
@@ -154,6 +155,33 @@ fn test_number_format_rz_with_negative_line_number() {
 }
 
 #[test]
+fn test_number_format_rz_with_minimum_line_number() {
+    new_ucmd!()
+        .arg(format!("--starting-line-number={}", i64::MIN))
+        .args(&["-n", "rz", "-w", "1", "-s", ":"])
+        .pipe_in("a\nb\n")
+        .succeeds()
+        .stdout_is(format!("{}:a\n{}:b\n", i64::MIN, i64::MIN + 1));
+
+    new_ucmd!()
+        .arg(format!("--starting-line-number={}", i64::MIN))
+        .args(&["-n", "rz", "-w", "25", "-s", ":"])
+        .pipe_in("a\nb\n")
+        .succeeds()
+        .stdout_is("-000009223372036854775808:a\n-000009223372036854775807:b\n");
+}
+
+#[test]
+fn test_number_format_rz_decrementing_to_minimum_line_number() {
+    new_ucmd!()
+        .arg(format!("--starting-line-number={}", i64::MIN + 1))
+        .args(&["--line-increment=-1", "-n", "rz", "-w", "1", "-s", ":"])
+        .pipe_in("a\nb\n")
+        .succeeds()
+        .stdout_is(format!("{}:a\n{}:b\n", i64::MIN + 1, i64::MIN));
+}
+
+#[test]
 fn test_invalid_number_format() {
     for arg in ["-ninvalid", "--number-format=invalid"] {
         new_ucmd!()
@@ -179,7 +207,7 @@ fn test_number_width() {
 
 #[test]
 fn test_number_width_zero() {
-    for arg in ["-w0", "--number-width=0"] {
+    for arg in ["-w0", "--number-width=0", "-w 0"] {
         new_ucmd!()
             .arg(arg)
             .fails()
@@ -230,9 +258,22 @@ fn test_number_separator() {
     }
 }
 
+#[rstest]
+#[case(&["-s", ""], concat!("     1a\n", "      \n", "     2b\n"))]
+#[case(&["-s:"], concat!("     1:a\n", "       \n", "     2:b\n"))]
+#[case(&["-s:-:"], concat!("     1:-:a\n", "         \n", "     2:-:b\n"))]
+#[case(&["-s🦀"], concat!("     1🦀a\n", "          \n", "     2🦀b\n"))]
+fn test_number_separator_and_padding_of_empty_lines(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a\n\nb\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(unix)]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_number_separator_non_utf8() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
@@ -467,6 +508,16 @@ fn test_default_body_numbering_multiple_files_with_non_existing_file() {
 }
 
 #[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("nl: {name}: No such file or directory\n"));
+}
+
+#[test]
 fn test_body_numbering_all_lines_without_delimiter() {
     for arg in ["-ba", "--body-numbering=a"] {
         new_ucmd!()
@@ -507,6 +558,47 @@ fn test_body_numbering_matched_lines_without_delimiter() {
             .pipe_in("a\nb\nc")
             .succeeds()
             .stdout_is("     1\ta\n       b\n     2\tc\n");
+    }
+}
+
+#[test]
+fn test_numbering_all_lines_when_coalescing_empties() {
+    let delimiters_and_args = [
+        ("\\:\\:\\:\n", ["-ha", "--header-numbering=a"]),
+        ("\\:\\:\n", ["-ba", "--body-numbering=a"]),
+        ("\\:\n", ["-fa", "--footer-numbering=a"]),
+    ];
+
+    for (delimiter, args) in delimiters_and_args {
+        for arg in args {
+            new_ucmd!()
+                .args(&["-w1", "-s:", "-l2", arg])
+                .pipe_in(format!("{delimiter}a\n\nb\n\n{delimiter}\n\n"))
+                .succeeds()
+                .stdout_is("\n1:a\n  \n2:b\n  \n\n1:\n  \n");
+        }
+    }
+}
+
+#[test]
+fn test_numbering_all_body_lines_skipping_header_footer_empties() {
+    let delimiters_and_args = [
+        ("\\:\\:\\:\n", ["-hn", "--header-numbering=n"]),
+        ("\\:\n", ["-fn", "--footer-numbering=n"]),
+    ];
+
+    let body_delimiter = "\\:\\:\n";
+
+    for (delimiter, args) in delimiters_and_args {
+        for arg in args {
+            new_ucmd!()
+                .args(&["-ba", "-w1", "-s:", "-l2", arg])
+                .pipe_in(format!(
+                    "{body_delimiter}a\n\n{delimiter}S\n{body_delimiter}b\n"
+                ))
+                .succeeds()
+                .stdout_is("\n1:a\n  \n\n  S\n\n1:b\n");
+        }
     }
 }
 
@@ -624,6 +716,19 @@ fn test_invalid_regex_numbering() {
     }
 }
 
+#[rstest]
+#[case::body(&["-bx", "-ba"], "invalid numbering style: 'x'")]
+#[case::header(&["-hx", "-hn"], "invalid numbering style: 'x'")]
+#[case::footer(&["-fz", "-fn"], "invalid numbering style: 'z'")]
+#[case::regex(&["-bp[", "-ba"], "invalid regular expression")]
+fn test_invalid_numbering_before_valid_one(#[case] args: &[&str], #[case] err: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(err);
+}
+
 #[test]
 fn test_line_number_overflow() {
     new_ucmd!()
@@ -681,9 +786,9 @@ fn test_section_delimiter() {
     }
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(unix)]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_section_delimiter_non_utf8() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
@@ -748,9 +853,9 @@ fn test_one_char_section_delimiter() {
     }
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(unix)]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_one_byte_section_delimiter() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
@@ -814,15 +919,50 @@ fn test_multi_byte_one_char_section_delimiter() {
     }
 }
 
+#[rstest]
+#[case::short(&["-d", ""], "     1\ta\n\n       b\n\n       c\n")]
+#[case::long(&["--section-delimiter="], "     1\ta\n\n       b\n\n       c\n")]
+#[case::header_numbered(&["-d", "", "-ha"], "     1\ta\n\n     1\tb\n\n     1\tc\n")]
+#[case::no_renumber(&["-d", "", "-ha", "-p"], "     1\ta\n\n     2\tb\n\n     3\tc\n")]
+fn test_empty_section_delimiter(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a\n\nb\n\nc\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[cfg(unix)]
 #[test]
-fn test_empty_section_delimiter() {
-    for arg in ["-d ''", "--section-delimiter=''"] {
-        new_ucmd!()
-            .arg(arg)
-            .pipe_in("a\n\nb")
-            .succeeds()
-            .stdout_is("     1\ta\n       \n     2\tb\n");
+fn test_write_only_stdin_between_files() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("before", "one\n");
+    at.write("after", "two\n");
+    let error = if cfg!(wasip2_runner) {
+        "I/O error"
+    } else {
+        "Bad file descriptor"
+    };
+    ucmd.args(&["-w1", "before", "-", "after"])
+        .set_stdin(std::fs::File::create(at.plus("write-only")).unwrap())
+        .fails_with_code(1)
+        .stdout_is("1\tone\n2\ttwo\n")
+        .stderr_is(format!("nl: -: {error}\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_search_only_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("blocked");
+    at.set_mode("blocked", 0o111);
+    // Root can still open the directory, so the permission-denied assertion is skipped.
+    if std::fs::File::open(at.plus("blocked")).is_err() {
+        ucmd.arg("blocked")
+            .fails_with_code(1)
+            .stderr_only("nl: blocked: Permission denied\n");
     }
+    at.set_mode("blocked", 0o755);
 }
 
 #[test]
@@ -1022,6 +1162,8 @@ fn test_join_blank_lines_still_rejects_invalid_numbers() {
         "1K",
         "99999999999999999999x",
         "-99999999999999999999",
+        " -1",
+        "2 ",
     ] {
         new_ucmd!()
             .arg(format!("--join-blank-lines={value}"))
@@ -1038,4 +1180,89 @@ fn test_other_numeric_options_still_reject_values_above_the_limit() {
             .fails_with_code(1)
             .stderr_contains("invalid value '18446744073709551616'");
     }
+}
+
+#[test]
+fn test_negative_starting_line_as_a_separate_argument() {
+    for arg in ["-v", "--starting-line-number"] {
+        new_ucmd!()
+            .args(&[arg, "-1"])
+            .pipe_in("a\nb\n")
+            .succeeds()
+            .stdout_is("    -1\ta\n     0\tb\n");
+    }
+}
+
+#[test]
+fn test_negative_line_increment_as_a_separate_argument() {
+    for arg in ["-i", "--line-increment"] {
+        new_ucmd!()
+            .args(&[arg, "-1"])
+            .pipe_in("a\nb\nc\n")
+            .succeeds()
+            .stdout_is("     1\ta\n     0\tb\n    -1\tc\n");
+    }
+}
+
+#[test]
+fn test_number_width_still_rejects_invalid_numbers() {
+    for value in ["3 ", " -3", " "] {
+        new_ucmd!()
+            .arg(format!("--number-width={value}"))
+            .fails_with_code(1)
+            .stderr_contains("invalid value");
+    }
+}
+
+#[rstest]
+#[case::starting_line_number(&["-v", " 2"], "     2\ta\n       \n       \n     3\tb\n")]
+#[case::starting_line_number_tab(&["-v", "\t-2"], "    -2\ta\n       \n       \n    -1\tb\n")]
+#[case::long_starting_line_number(&["--starting-line-number= +2"], "     2\ta\n       \n       \n     3\tb\n")]
+#[case::line_increment(&["-ba", "-i", " 2"], "     1\ta\n     3\t\n     5\t\n     7\tb\n")]
+#[case::line_increment_newline(&["-ba", "-i", "\n3"], "     1\ta\n     4\t\n     7\t\n    10\tb\n")]
+#[case::long_line_increment(&["-ba", "--line-increment=\x0C2"], "     1\ta\n     3\t\n     5\t\n     7\tb\n")]
+#[case::join_blank_lines(&["-ba", "-l", "\x0B2"], "     1\ta\n       \n     2\t\n     3\tb\n")]
+#[case::long_join_blank_lines(&["-ba", "--join-blank-lines= 2"], "     1\ta\n       \n     2\t\n     3\tb\n")]
+#[case::join_blank_lines_saturates(&["-ba", "-l", " 99999999999999999999"], "     1\ta\n       \n       \n     2\tb\n")]
+#[case::number_width(&["-w", " 3"], "  1\ta\n    \n    \n  2\tb\n")]
+#[case::long_number_width(&["--number-width=\t+3"], "  1\ta\n    \n    \n  2\tb\n")]
+fn test_numeric_value_with_leading_whitespace(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a\n\n\nb\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::separator(&["-s", "-z"], "a\n", "     1-za\n")]
+#[case::separator_double_dash(&["-s", "--"], "a\n", "     1--a\n")]
+#[case::long_separator(&["--number-separator", "-x"], "a\n", "     1-xa\n")]
+#[case::footer_delimiter(&["-d", "-z"], "a\n-z\nb\n", "     1\ta\n\n       b\n")]
+#[case::body_delimiter(&["-d", "--"], "a\n----\nb\n", "     1\ta\n\n     1\tb\n")]
+fn test_hyphen_leading_string_value(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[rstest]
+#[case::width(&["-w", "-2"])]
+#[case::join_blank_lines(&["-l", "-1"])]
+#[case::body_numbering(&["-b", "-x"])]
+#[case::header_numbering(&["-h", "-x"])]
+#[case::footer_numbering(&["-f", "-x"])]
+#[case::number_format(&["-n", "-x"])]
+fn test_hyphen_leading_value_is_checked_as_a_value(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(1)
+        .stderr_does_not_contain("unexpected argument")
+        .stderr_contains(format!("'{}'", args[1]));
 }

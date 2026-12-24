@@ -3,8 +3,9 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) autoformat nocheck FILENUM
+// spell-checker:ignore (words) autoformat nocheck FILENUM svcabc
 
+use rstest::rstest;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
 use std::fs::OpenOptions;
 #[cfg(unix)]
@@ -14,6 +15,8 @@ use std::{ffi::OsString, os::windows::ffi::OsStringExt};
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::util::TestScenario;
+#[cfg(unix)]
+use uutests::util::is_locale_available;
 use uutests::util_name;
 
 #[test]
@@ -69,7 +72,7 @@ fn only_whitespace_separators_merge() {
         .arg("-")
         .pipe_in(" a  ,c ")
         .succeeds()
-        .stdout_only("a ,,,b ,c \n");
+        .stdout_only("a ,,,b ,c\n");
 
     new_ucmd!()
         .arg("contiguous_separators.txt")
@@ -219,6 +222,105 @@ fn case_insensitive_prints_each_lines_own_key() {
         .pipe_in("B\nb\n")
         .succeeds()
         .stdout_only("B\nb\n");
+}
+
+#[test]
+fn case_insensitive_matches_sort_f_order() {
+    // `sort -f` folds to upper case, so `_` sorts after letters.
+    let scene = TestScenario::new(util_name!());
+    scene
+        .fixtures
+        .write("requested", "svcabc mallory\nsvc_backup mallory\n");
+    scene.fixtures.write("reserved", "SVC_BACKUP\n");
+    scene
+        .ucmd()
+        .args(&["-i", "-v", "1", "requested", "reserved"])
+        .succeeds()
+        .stdout_only("svcabc mallory\n");
+    scene
+        .ucmd()
+        .args(&["-i", "requested", "reserved"])
+        .succeeds()
+        .stdout_only("svc_backup mallory\n");
+}
+
+#[test]
+fn numeric_sort() {
+    // Input sorted with `sort -n`: keys are compared by value, so `01` pairs with `1`.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "-3.5 w\n01 x\n2 y\n10 z\n");
+    ucmd.args(&["--numeric-sort", "--check-order", "-", "f"])
+        .pipe_in("-3.50 v\n1 a\n2 b\n9 c\n10 d\n")
+        .succeeds()
+        .stdout_only("-3.50 v w\n1 a x\n2 b y\n10 d z\n");
+}
+
+#[test]
+fn numeric_sort_missing_and_empty_fields_are_zero() {
+    // `sort -n -k2` puts a missing or empty key between -1 and 1, like 0.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "x -1\ny 0\nz 1\n");
+    ucmd.args(&["-n", "-1", "2", "-2", "2", "--check-order", "-", "f"])
+        .pipe_in("a -1\nb\nc 1\n")
+        .succeeds()
+        .stdout_only("-1 a x\n b y\n1 c z\n");
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "x,-1\ny,0\nz,1\n");
+    ucmd.args(&[
+        "-n",
+        "-t",
+        ",",
+        "-1",
+        "2",
+        "-2",
+        "2",
+        "--check-order",
+        "-",
+        "f",
+    ])
+    .pipe_in("a,-1\nb,\nc\nd,1\n")
+    .succeeds()
+    .stdout_only("-1,a,x\n,b,y\n,c,y\n1,d,z\n");
+}
+
+#[test]
+fn numeric_sort_non_numeric_keys_are_zero() {
+    // Like `sort -n`, keys that are not numbers compare equal to each other and to 0.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "0 p\nfoo q\n");
+    ucmd.args(&["-n", "-", "f"])
+        .pipe_in("abc x\n")
+        .succeeds()
+        .stdout_only("abc x p\nabc x q\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn numeric_sort_locale_decimal_point() {
+    let locale = "fr_FR.UTF-8";
+    if !is_locale_available(locale) {
+        return;
+    }
+    // With ',' as the decimal point, 1,5 and 1,7 differ; in the C locale both would be 1.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "1,7 x\n2,50 y\n");
+    ucmd.env("LC_ALL", locale)
+        .args(&["-n", "--check-order", "-", "f"])
+        .pipe_in("1,5 a\n2,5 b\n")
+        .succeeds()
+        .stdout_only("2,5 b y\n");
+}
+
+#[test]
+fn numeric_sort_lexicographic_input_is_unsorted() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "1\n10\n2\n");
+    ucmd.args(&["-n", "--check-order", "-", "f"])
+        .pipe_in("1\n2\n10\n")
+        .fails_with_code(1)
+        .stdout_is("1\n")
+        .stderr_is("join: f:3: is not sorted: 2\n");
 }
 
 #[test]
@@ -389,6 +491,30 @@ fn empty_format() {
         .stderr_is("join: invalid file number in field spec: ''\n");
 }
 
+#[rstest]
+#[case::space("1.1,2.2 ")]
+#[case::comma("1.1,2.2,")]
+#[case::tab("1.1 2.2\t")]
+fn format_with_a_trailing_separator(#[case] format: &str) {
+    new_ucmd!()
+        .args(&["-o", format, "fields_1.txt", "fields_2.txt"])
+        .succeeds()
+        .stdout_only("1 a\n2 b\n3 c\n5 e\n8 h\n");
+}
+
+#[rstest]
+#[case::two_trailing("1.1  ")]
+#[case::comma_and_space("1.1, ")]
+#[case::leading(" 1.1")]
+#[case::doubled_inside("1.1,,2.2")]
+#[case::separator_only(",")]
+fn format_with_an_empty_field(#[case] format: &str) {
+    new_ucmd!()
+        .args(&["-o", format, "fields_1.txt", "fields_2.txt"])
+        .fails_with_code(1)
+        .stderr_contains("join: invalid file number in field spec: ''");
+}
+
 #[test]
 fn empty_key() {
     new_ucmd!()
@@ -422,8 +548,8 @@ fn empty_fields_use_empty_filler() {
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
-    // A blank line splits into a single empty field, so the join field is
-    // present but zero length rather than missing.
+    // A blank line has zero fields, so the join field is missing and
+    // compares as empty.
     at.write("blank", "hello\n\n\n");
 
     ts.ucmd()
@@ -460,6 +586,30 @@ fn empty_fields_use_empty_filler() {
         .args(&["-t", ",", "-e", "EMPTY", "gap", "gap"])
         .succeeds()
         .stdout_only("a,EMPTY,b,EMPTY,b\n");
+
+    // Joining on a later field of blank lines prints only the join
+    // field: the blank records have no other fields to fill with -e.
+    at.write("one_blank", "\n");
+
+    ts.ucmd()
+        .args(&["-j", "2", "-e", "X", "one_blank", "one_blank"])
+        .succeeds()
+        .stdout_only("X\n");
+
+    // The same holds with an explicit separator: a blank line still
+    // has zero fields.
+    ts.ucmd()
+        .args(&["-t", ",", "-j", "2", "-e", "X", "one_blank", "one_blank"])
+        .succeeds()
+        .stdout_only("X\n");
+
+    // A line containing only the separator has two empty fields.
+    at.write("comma", ",\n");
+
+    ts.ucmd()
+        .args(&["-t", ",", "-j", "2", "-e", "X", "comma", "comma"])
+        .succeeds()
+        .stdout_only("X,X,X\n");
 }
 
 #[test]
@@ -480,6 +630,35 @@ fn empty_fields_kept_without_empty_filler() {
         .args(&["-t", ",", "-e", "", "-o", "0,1.1,1.2,1.3", "gap", "gap"])
         .succeeds()
         .stdout_only("a,a,,b\n");
+}
+
+#[test]
+fn trailing_blanks_do_not_end_a_field() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    // Like leading blanks, trailing blanks are not followed by an empty field.
+    at.write("a", "1 a \n2 b\t\n");
+    at.write("b", "1 x\n2 y  \n");
+
+    ts.ucmd()
+        .args(&["a", "b"])
+        .succeeds()
+        .stdout_only("1 a x\n2 b y\n");
+
+    ts.ucmd()
+        .args(&["-o", "auto", "-e", "X", "a", "b"])
+        .succeeds()
+        .stdout_only("1 a x\n2 b y\n");
+
+    // With -z, newline is a blank too, so one at the end of a line is dropped.
+    at.write("z1", "1 a\n\x002 b\n");
+    at.write("z2", "1 x\x002 y\n");
+
+    ts.ucmd()
+        .args(&["-z", "-o", "auto", "-e", "X", "z1", "z2"])
+        .succeeds()
+        .stdout_only("1 a x\x002 b y\x00");
 }
 
 #[test]
@@ -611,8 +790,8 @@ fn non_line_feeds() {
         .stdout_only_fixture("non-line_feeds.expected");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv must be valid UTF-8")]
 fn non_unicode() {
     new_ucmd!()
         .arg("non-unicode_1.bin")
@@ -658,11 +837,22 @@ fn non_unicode() {
 #[test]
 fn multibyte_sep() {
     new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
         .arg("-t§")
         .arg("multibyte_sep_1.txt")
         .arg("multibyte_sep_2.txt")
         .succeeds()
         .stdout_only_fixture("multibyte_sep.expected");
+}
+
+#[test]
+fn multibyte_sep_in_c_locale() {
+    new_ucmd!()
+        .arg("-t§")
+        .arg("multibyte_sep_1.txt")
+        .arg("multibyte_sep_2.txt")
+        .fails_with_code(1)
+        .stderr_is("join: multi-character tab '\\302\\247'\n");
 }
 
 #[test]
@@ -686,9 +876,9 @@ fn null_line_endings() {
         .stdout_only_fixture("z.expected");
 }
 
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
-#[cfg_attr(wasip2_runner, ignore = "WASI P2: /dev/full filesystem not available")]
 fn test_full() {
     let dev_full = OpenOptions::new().write(true).open("/dev/full").unwrap();
     new_ucmd!()
@@ -699,9 +889,9 @@ fn test_full() {
         .stderr_contains("No space left on device");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_join_non_utf8_paths() {
     use std::fs::File;
     use std::io::Write;
@@ -742,14 +932,15 @@ fn join_emoji_delim_inner_key() {
     at.write("file2", "u🗿b\n");
 
     ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
         .args(&["-t🗿", "-1", "2", "-2", "2", "file1", "file2"])
         .succeeds()
         .stdout_only("b🗿a🗿u\n");
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
 #[cfg(unix)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: locale database not visible")]
 fn test_locale_collation() {
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
@@ -767,12 +958,52 @@ fn test_locale_collation() {
         .stdout_contains("ab:d 1 x");
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
+#[cfg(unix)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: usize::MAX is computed for the 64-bit host test binary, \
-              but the wasm32 target binary saturates at the 32-bit usize::MAX"
-)]
+fn test_locale_collation_does_not_pair_punctuation_variants() {
+    // The collator gives no weight to `-`, but the keys differ.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.write("accounts", "admin:1\n");
+    at.write("requests", "ad-min:2\n");
+
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["-t:", "accounts", "requests"])
+        .succeeds()
+        .no_stdout();
+}
+
+#[uutests::wasi_ignore(NoLocaleData)]
+#[cfg(unix)]
+#[test]
+fn test_locale_collation_keeps_punctuation_apart() {
+    // Like GNU in a UTF-8 locale, "a-b" and "ab" are different keys,
+    // and "a-b" sorts first.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.write("f1", "a-b 1\nab 3\n");
+    at.write("f2", "a-b 2\nab 4\n");
+    at.write("dash", "a-b 1\n");
+    at.write("nodash", "ab 2\n");
+
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["--check-order", "f1", "f2"])
+        .succeeds()
+        .stdout_only("a-b 1 2\nab 3 4\n");
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["dash", "nodash"])
+        .succeeds()
+        .no_output();
+}
+
+#[uutests::wasi_ignore(Usize32BitOverflow)]
+#[test]
 fn test_incompatible_fields_reports_exact_field_number() {
     // An out-of-range field clamps to usize::MAX, which used to overflow the
     // one-based increment. Field numbers past 2^53 also used to be rounded on
@@ -885,6 +1116,36 @@ fn test_hyphen_leading_field_number_is_reported_as_invalid() {
 }
 
 #[test]
+fn test_field_numbers_take_leading_blanks() {
+    // GNU skips blanks before a field number, as strtoul does.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("f1", "x a b\n");
+    ts.fixtures.write("f2", "y a z\n");
+    for (args, expected) in [
+        (&["-1", " 2", "-2", "\t+2"][..], "a x b y z\n"),
+        (&["-j", "\x0B2"][..], "a x b y z\n"),
+        (&["-j", "2", "-o", "1.\x0B3,2.\x0C1"][..], "b y\n"),
+    ] {
+        ts.ucmd()
+            .args(args)
+            .args(&["f1", "f2"])
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_overflowing_field_number_with_garbage_is_invalid() {
+    let field = "99999999999999999999x";
+    for (opt, value) in [("-1", field), ("-j", field), ("-o", &format!("1.{field}"))] {
+        new_ucmd!()
+            .args(&[opt, value, "empty.txt", "empty.txt"])
+            .fails_with_code(1)
+            .stderr_is(format!("join: invalid field number: '{field}'\n"));
+    }
+}
+
+#[test]
 fn test_invalid_file_number() {
     for (option, value) in [("-a", "3"), ("-a", "x"), ("-v", "0")] {
         new_ucmd!()
@@ -910,4 +1171,148 @@ fn test_operand_count() {
         .fails_with_code(1)
         .stderr_contains("join: extra operand 'fields_3.txt'\n")
         .stderr_contains("--help");
+}
+
+#[test]
+fn test_missing_key_is_empty_key() {
+    // Like `sort -k`, a line too short to have the join field has an empty key.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.write("short", "x,\ny\nbob,1002\n");
+    at.write("keys", "1002\n");
+    ts.ucmd()
+        .args(&["-t", ",", "-1", "2", "--check-order", "short", "keys"])
+        .succeeds()
+        .stdout_only("1002,bob\n");
+
+    // ...and pairs with lines whose join field is empty.
+    ts.ucmd()
+        .args(&["-t", ",", "-j", "2", "short", "short"])
+        .succeeds()
+        .stdout_only(",x,x\n,x,y\n,y,x\n,y,y\n1002,bob,bob\n");
+
+    // Same with the default blank separator and a trailing blank.
+    at.write("blank", "a \nb\nbob 1002\n");
+    ts.ucmd()
+        .args(&["-1", "2", "--check-order", "blank", "keys"])
+        .succeeds()
+        .stdout_only("1002 bob\n");
+}
+
+#[test]
+fn test_last_of_check_order_nocheck_order_wins() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("a.txt", "b\na\n");
+    scene
+        .ucmd()
+        .args(&["--check-order", "--nocheck-order", "a.txt", "a.txt"])
+        .succeeds()
+        .stdout_is("b\na\n");
+
+    // The other order: --check-order wins and the unsorted input is reported.
+    scene
+        .ucmd()
+        .args(&["--nocheck-order", "--check-order", "a.txt", "a.txt"])
+        .fails_with_code(1)
+        .stderr_is("join: a.txt:2: is not sorted: a\n");
+}
+
+#[test]
+fn test_o_separate_field_operands() {
+    // GNU accepts -o fields as separate argv words when they follow -o.
+    new_ucmd!()
+        .args(&["-o", "1.1", "1.2", "2.2", "fields_1.txt", "fields_2.txt"])
+        .succeeds()
+        .stdout_only("1  a\n2  b\n3  c\n5  e\n8  h\n");
+}
+
+#[test]
+fn test_o_separate_fields_leave_two_files() {
+    // Files whose names look like field specs are still FILE1 and FILE2.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("2.1", "id lhs\n");
+    at.write("1.3", "id rhs\n");
+    ucmd.args(&["-o", "1.1", "2.2", "1.2", "2.1", "1.3"])
+        .succeeds()
+        .stdout_only("id rhs lhs\n");
+
+    new_ucmd!()
+        .args(&["-o", "0", "1.2", "1.3", "9.9"])
+        .fails_with_code(1)
+        .no_stdout()
+        // Windows quotes the name differently, so only check the operand is reported.
+        .stderr_contains("1.3")
+        .stderr_contains("No such file or directory");
+}
+
+#[test]
+fn test_o_separate_fields_only_before_a_file() {
+    // A separate field is only taken while a file operand still follows it.
+    for args in [
+        &["fields_1.txt", "fields_2.txt", "-o", "1.1", "1.2"][..],
+        &["fields_1.txt", "fields_2.txt", "-o", "1.1", "2.2", "1.2"],
+    ] {
+        new_ucmd!()
+            .args(args)
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!("join: extra operand '{}'", args[4]));
+    }
+
+    new_ucmd!()
+        .args(&["fields_1.txt", "-o", "1.1", "2.2", "fields_2.txt"])
+        .succeeds()
+        .stdout_only("1 a\n2 b\n3 c\n5 e\n8 h\n");
+}
+
+#[test]
+fn test_empty_value_may_look_like_an_option() {
+    // GNU takes the next argument as the value of -e, even if it is "-a1".
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "1 a\n2 b\n");
+    at.write("b", "2 x\n3 y\n");
+    ucmd.args(&["-e", "-a1", "-a1", "-o", "0,1.2,2.2", "a", "b"])
+        .succeeds()
+        .stdout_only("1 a -a1\n2 b x\n");
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_empty_filler_non_utf8() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a", "a 1\nb 2\n");
+    at.write("b", "a 3\n");
+    scene
+        .ucmd()
+        .arg("-e")
+        .arg(OsStr::from_bytes(b"\xff"))
+        .args(&["-a", "1", "-o", "0,1.2,2.2", "a", "b"])
+        .succeeds()
+        .stdout_only_bytes(b"a 1 3\nb 2 \xff\n");
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .arg("b")
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("join: {name}: "));
+}
+
+#[test]
+fn test_bidi_filename_not_sorted() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "\u{2066}";
+    at.write(name, "b\na\n");
+    at.write("b", "a\n");
+    ucmd.arg("--check-order")
+        .arg(name)
+        .arg("b")
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("join: {name}:2: is not sorted: a\n"));
 }

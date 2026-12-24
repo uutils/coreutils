@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) bogusfile emptyfile abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstu
+// spell-checker:ignore (words) bogusfile emptyfile abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstu EOVERFLOW
 
 #[cfg(all(
     not(target_vendor = "apple"),
@@ -12,7 +12,7 @@
     not(target_os = "openbsd"),
     not(windows)
 ))]
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use uutests::new_ucmd;
 use uutests::util::TestScenario;
 use uutests::util_name;
@@ -316,6 +316,49 @@ fn test_obsolete_extras() {
 }
 
 #[test]
+fn test_obsolete_lines_suffix() {
+    // `l` selects lines and keeps the multiplier of an earlier suffix.
+    for (arg, expected) in [
+        ("-2l", "a\nb\n"),
+        ("-2cl", "a\nb\n"),
+        ("-2lc", "a\n"),
+        ("-3lq", "a\nb\nc\n"),
+    ] {
+        new_ucmd!()
+            .arg(arg)
+            .pipe_in("a\nb\nc\nd\n")
+            .succeeds()
+            .stdout_only(expected);
+    }
+    new_ucmd!()
+        .args(&["-0l", "lorem_ipsum.txt"])
+        .succeeds()
+        .no_output();
+
+    let input = "x\n".repeat(600);
+    new_ucmd!()
+        .arg("-1bl")
+        .pipe_in(input.as_str())
+        .succeeds()
+        .stdout_only("x\n".repeat(512));
+    new_ucmd!()
+        .arg("-1lb")
+        .pipe_in(input.as_str())
+        .succeeds()
+        .stdout_only("x\n".repeat(256));
+}
+
+#[test]
+fn test_obsolete_bad_format_names_the_argument() {
+    for arg in ["-5x", "-5c3"] {
+        new_ucmd!()
+            .arg(arg)
+            .fails_with_code(1)
+            .stderr_is(format!("head: parse error: bad argument format: '{arg}'\n"));
+    }
+}
+
+#[test]
 fn test_multiple_files() {
     new_ucmd!()
         .args(&["emptyfile.txt", "emptyfile.txt"])
@@ -440,8 +483,8 @@ fn test_presume_input_pipe_5_chars() {
         .stdout_is_fixture("lorem_ipsum_5_chars.expected");
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: no subprocess spawning")]
 fn test_all_but_last_bytes_large_file_piped() {
     // Validate print-all-but-last-n-bytes with a large piped-in (i.e. non-seekable) file.
     let scene = TestScenario::new(util_name!());
@@ -509,8 +552,8 @@ fn test_all_but_last_lines_large_file_presume_input_pipe() {
         .stdout_only_fixture(expected_output_file_name);
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: no subprocess spawning")]
 fn test_all_but_last_lines_large_file() {
     // Create our fixtures on the fly. We need the input file to be at least double
     // the size of BUF_SIZE as specified in head.rs. Go for something a bit bigger
@@ -583,11 +626,8 @@ fn test_all_but_last_lines_large_file() {
     not(target_os = "openbsd"),
     not(windows)
 ))]
+#[uutests::wasi_ignore(StdinPositionNotPreserved)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: stdin file position not preserved through wasmtime"
-)]
 fn test_validate_stdin_offset_lines() {
     // A handful of unix-only tests to validate behavior when reading from stdin on a seekable
     // file. GNU-compatibility requires that the stdin file be left such that if another
@@ -678,6 +718,30 @@ fn test_validate_stdin_offset_lines() {
         .set_stdin(file_shadow)
         .succeeds()
         .stdout_only_fixture(seq_1001_20000_file_name);
+
+    // Test 4 - All but the last n lines of a large file whose stdin offset is
+    // already past the first line.
+    scene
+        .cmd("seq")
+        .args(&["2", "1000"])
+        .set_stdout(fixtures.make_file("seq_2_1000"))
+        .succeeds();
+    let file = fixtures.open(seq_20000_file_name);
+    let mut file_shadow = file.try_clone().unwrap();
+    let mut first_line = [0u8; 2];
+    file_shadow.read_exact(&mut first_line).unwrap();
+    assert_eq!(&first_line, b"1\n");
+    scene
+        .ucmd()
+        .args(&["-n", "-19000"])
+        .set_stdin(file)
+        .succeeds()
+        .stdout_only_fixture("seq_2_1000");
+    scene
+        .cmd("cat")
+        .set_stdin(file_shadow)
+        .succeeds()
+        .stdout_only_fixture(seq_1001_20000_file_name);
 }
 
 #[cfg(all(
@@ -692,6 +756,36 @@ fn test_validate_stdin_offset_lines() {
     wasi_runner,
     ignore = "WASI: stdin file position not preserved through wasmtime"
 )]
+fn test_stdin_offset_past_eof() {
+    let scene = TestScenario::new(util_name!());
+    let fixtures = &scene.fixtures;
+    scene
+        .cmd("seq")
+        .arg("20000")
+        .set_stdout(fixtures.make_file("seq_20000"))
+        .succeeds();
+
+    for args in [["-n", "-1"], ["-c", "-1"]] {
+        let mut file = fixtures.open("seq_20000");
+        file.seek(SeekFrom::End(100)).unwrap();
+        scene
+            .ucmd()
+            .args(&args)
+            .set_stdin(file)
+            .succeeds()
+            .no_output();
+    }
+}
+
+#[cfg(all(
+    not(target_vendor = "apple"),
+    not(target_os = "android"),
+    not(target_os = "freebsd"),
+    not(target_os = "openbsd"),
+    not(windows)
+))]
+#[uutests::wasi_ignore(StdinPositionNotPreserved)]
+#[test]
 fn test_validate_stdin_offset_bytes() {
     // A handful of unix-only tests to validate behavior when reading from stdin on a seekable
     // file. GNU-compatibility requires that the stdin file be left such that if another
@@ -807,6 +901,36 @@ fn test_validate_stdin_offset_bytes() {
         .set_stdin(file_shadow)
         .succeeds()
         .stdout_only_fixture(seq_19001_20000_file_name);
+
+    // Test 5 - All but the last n bytes of a large file whose stdin offset is
+    // already past the first line.
+    scene
+        .cmd("seq")
+        .args(&["2", "10000"])
+        .set_stdout(fixtures.make_file("seq_2_10000"))
+        .succeeds();
+    scene
+        .cmd("seq")
+        .args(&["10001", "20000"])
+        .set_stdout(fixtures.make_file("seq_10001_20000"))
+        .succeeds();
+    let file = fixtures.open(seq_20000_file_name);
+    let mut file_shadow = file.try_clone().unwrap();
+    let mut first_line = [0u8; 2];
+    file_shadow.read_exact(&mut first_line).unwrap();
+    assert_eq!(&first_line, b"1\n");
+    let suffix_length = fixtures.open("seq_10001_20000").metadata().unwrap().len();
+    scene
+        .ucmd()
+        .args(&["-c", &format!("-{suffix_length}")])
+        .set_stdin(file)
+        .succeeds()
+        .stdout_only_fixture("seq_2_10000");
+    scene
+        .cmd("cat")
+        .set_stdin(file_shadow)
+        .succeeds()
+        .stdout_only_fixture("seq_10001_20000");
 }
 
 #[cfg(all(
@@ -816,8 +940,8 @@ fn test_validate_stdin_offset_bytes() {
     not(target_os = "openbsd"),
     not(windows)
 ))]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths (/proc) not visible")]
 fn test_read_backwards_bytes_proc_fs_version() {
     let ts = TestScenario::new(util_name!());
 
@@ -833,13 +957,21 @@ fn test_read_backwards_bytes_proc_fs_version() {
     not(target_os = "openbsd"),
     not(windows)
 ))]
-#[test]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths (/proc) not visible")]
-fn test_read_backwards_bytes_proc_fs_modules() {
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest::rstest]
+#[case::bytes("-c")]
+#[case::lines("--lines")]
+fn test_read_backwards_proc_fs_modules(#[case] count_option: &str) {
+    // Kernels built without module support have no /proc/modules.
+    if !std::path::Path::new("/proc/modules").exists() {
+        return;
+    }
     let ts = TestScenario::new(util_name!());
 
-    let args = ["-c", "-1", "/proc/modules"];
-    let result = ts.ucmd().args(&args).succeeds();
+    let result = ts
+        .ucmd()
+        .args(&[count_option, "-1", "/proc/modules"])
+        .succeeds();
 
     // Only expect output if the file is not empty, e.g. it is empty in default WSL2.
     if !ts.fixtures.read("/proc/modules").is_empty() {
@@ -854,29 +986,8 @@ fn test_read_backwards_bytes_proc_fs_modules() {
     not(target_os = "openbsd"),
     not(windows)
 ))]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths (/proc) not visible")]
-fn test_read_backwards_lines_proc_fs_modules() {
-    let ts = TestScenario::new(util_name!());
-
-    let args = ["--lines", "-1", "/proc/modules"];
-    let result = ts.ucmd().args(&args).succeeds();
-
-    // Only expect output if the file is not empty, e.g. it is empty in default WSL2.
-    if !ts.fixtures.read("/proc/modules").is_empty() {
-        assert!(!result.stdout().is_empty());
-    }
-}
-
-#[cfg(all(
-    not(target_vendor = "apple"),
-    not(target_os = "android"),
-    not(target_os = "freebsd"),
-    not(target_os = "openbsd"),
-    not(windows)
-))]
-#[test]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths (/sys) not visible")]
 fn test_read_backwards_bytes_sys_kernel_profiling() {
     let ts = TestScenario::new(util_name!());
     // in case the kernel was not built with profiling support, e.g. WSL
@@ -948,9 +1059,24 @@ fn test_write_to_dev_full() {
     }
 }
 
+/// The output of several files is written at the end, and its error must still be reported.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
+#[test]
+fn test_write_to_dev_full_multiple_files() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("a", "a\n");
+    ts.fixtures.write("b", "b\n");
+    let dev_full = std::fs::File::create("/dev/full").unwrap();
+    ts.ucmd()
+        .args(&["a", "b"])
+        .set_stdout(dev_full)
+        .fails_with_code(1)
+        .stderr_is("head: error writing 'standard output': No space left on device\n");
+}
+
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI: argv/filenames must be valid UTF-8")]
 fn test_head_non_utf8_paths() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
@@ -981,7 +1107,7 @@ fn test_do_not_attempt_to_read_a_directory() {
         .stderr_contains("error reading '.'");
 }
 
-/// Regression test for https://github.com/uutils/coreutils/issues/12215
+/// Regression test for <https://github.com/uutils/coreutils/issues/12215>
 /// `head -c0 <directory>` should succeed (nothing to read), matching GNU.
 #[test]
 fn test_zero_bytes_on_directory_succeeds() {
@@ -1012,6 +1138,28 @@ fn test_directory_header_with_multiple_files() {
         .stderr_contains("Is a directory");
 }
 
+/// Errors come after the output of the files before them, as with GNU.
+#[cfg(not(windows))]
+#[test]
+fn test_errors_after_earlier_output() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.write("a", "a1\na2\n");
+    at.mkdir("d");
+    at.write("b", "b1\n");
+    ts.ucmd()
+        .args(&["-n1", "a", "missing", "d", "b"])
+        .stderr_to_stdout()
+        .fails_with_code(1)
+        .stdout_is(
+            "==> a <==\na1\n\
+             head: cannot open 'missing' for reading: No such file or directory\n\
+             \n==> d <==\n\
+             head: error reading 'd': Is a directory\n\
+             \n==> b <==\nb1\n",
+        );
+}
+
 /// With `-c 0` (zero output), the directory header is still printed but no
 /// error is emitted.
 #[cfg(not(windows))]
@@ -1026,6 +1174,78 @@ fn test_directory_header_with_multiple_files_zero_output() {
         .succeeds()
         .stdout_is("==> d <==\n\n==> f <==\n")
         .no_stderr();
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(StdioHandlesOpaque)]
+#[rstest::rstest]
+#[case::first_bytes("-c1", "x")]
+#[case::first_lines("-n1", "x\n")]
+#[case::all_but_last_bytes("-c-1", "x\ny")]
+#[case::all_but_last_lines("-n-1", "x\n")]
+#[case::all_but_zero("-n-0", "x\ny\n")]
+fn test_directory_stdin_and_next_operand(#[case] mode: &str, #[case] next: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("next", "x\ny\n");
+    scene
+        .ucmd()
+        .args(&[mode, "-", "next"])
+        .set_stdin(std::fs::File::open(".").unwrap())
+        .fails_with_code(1)
+        .stderr_is("head: error reading 'standard input': Is a directory\n")
+        .stdout_is(format!("==> 'standard input' <==\n\n==> next <==\n{next}"));
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::bytes("-c1", Some("a"))]
+#[case::lines("-n1", Some("abc\n"))]
+#[case::zero("-c0", Some(""))]
+// A negative count needs metadata, so this also checks that injection works.
+#[case::all_but_last_line("-n-1", None)]
+fn test_fstat_failure(#[case] mode: &str, #[case] expected: Option<&str>) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("data", "abc\ndef\n");
+    let out = match std::process::Command::new("strace")
+        .args([
+            "-o",
+            "/dev/null",
+            "-e",
+            "inject=%%stat:error=EOVERFLOW",
+            "-P",
+        ])
+        .arg(scene.fixtures.plus("data"))
+        .arg(&scene.bin_path)
+        .args(["head", "-v", mode, "data"])
+        .current_dir(scene.fixtures.as_string())
+        .env("LC_ALL", "C")
+        .output()
+    {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping: strace is not installed");
+            return;
+        }
+        result => result.expect("failed to run strace"),
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("ptrace") {
+        eprintln!("skipping: {stderr}");
+        return;
+    }
+
+    if let Some(data) = expected {
+        assert!(out.status.success(), "{stderr}");
+        assert!(stderr.is_empty(), "{stderr}");
+        assert_eq!(out.stdout, format!("==> data <==\n{data}").as_bytes());
+    } else {
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.starts_with("head: cannot fstat 'data': "),
+            "{stderr}"
+        );
+        assert_eq!(out.stdout, b"==> data <==\n");
+    }
 }
 
 /// GNU `head` prints the `==> name <==` header only after the file is
@@ -1058,9 +1278,9 @@ fn test_unreadable_file_prints_no_header() {
 /// `print_verbatim(...).unwrap()`. A filename longer than the stdout buffer
 /// forces the header write to flush mid-write so the failure surfaces inside
 /// the filename write rather than at the next checked one.
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths (/dev) not visible")]
 fn test_verbose_header_write_error_long_filename() {
     use std::fs::File;
 
@@ -1179,6 +1399,20 @@ head: invalid number of bytes: '1fb'
             .args(&["-c", "1fb", "/dev/null"])
             .fails_with_code(1)
             .stderr_is("head: invalid number of bytes: '1fb'\n");
+    }
+}
+
+#[rstest::rstest]
+#[case::empty("", "''")]
+#[case::minus_only("-", "''")]
+#[case::plus_only("+", "'+'")]
+#[case::blank(" ", "' '")]
+fn test_invalid_empty_count_is_quoted(#[case] count: &str, #[case] reported: &str) {
+    for (option, what) in [("-c", "bytes"), ("-n", "lines")] {
+        new_ucmd!()
+            .args(&[option, count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("head: invalid number of {what}: {reported}\n"));
     }
 }
 

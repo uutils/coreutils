@@ -39,16 +39,8 @@ mod mods; // core cross-platform modules
 pub use uucore_procs::*;
 
 // * cross-platform modules
-pub use crate::mods::clap_localization;
-pub use crate::mods::display;
-pub use crate::mods::error;
-#[cfg(all(feature = "fs", any(unix, windows, target_os = "wasi")))]
 pub use crate::mods::io;
-pub use crate::mods::line_ending;
-pub use crate::mods::locale;
-pub use crate::mods::os;
-pub use crate::mods::panic;
-pub use crate::mods::posix;
+pub use crate::mods::{clap_localization, display, error, line_ending, locale, panic, posix};
 
 // * feature-gated modules
 #[cfg(feature = "backup-control")]
@@ -57,12 +49,10 @@ pub use crate::features::backup_control;
 pub use crate::features::benchmark;
 #[cfg(feature = "buf-copy")]
 pub use crate::features::buf_copy;
-pub use crate::features::char_width;
 #[cfg(feature = "checksum")]
 pub use crate::features::checksum;
 #[cfg(feature = "colors")]
 pub use crate::features::colors;
-pub use crate::features::diagnostics;
 #[cfg(feature = "encoding")]
 pub use crate::features::encoding;
 #[cfg(feature = "extendedbigdecimal")]
@@ -79,6 +69,8 @@ pub use crate::features::hardware;
 pub use crate::features::i18n;
 #[cfg(feature = "lines")]
 pub use crate::features::lines;
+#[cfg(feature = "numeric-str-cmp")]
+pub use crate::features::numeric_str_cmp;
 #[cfg(any(
     feature = "parser",
     feature = "parser-num",
@@ -104,6 +96,9 @@ pub use crate::features::update_control;
 pub use crate::features::uptime;
 #[cfg(feature = "version-cmp")]
 pub use crate::features::version_cmp;
+#[cfg(feature = "zeroed-alloc")]
+pub use crate::features::zeroed_alloc;
+pub use crate::features::{char_width, diagnostics};
 
 // * (platform-specific) feature-gated modules
 // ** non-windows (i.e. Unix + Fuchsia)
@@ -122,25 +117,7 @@ pub use crate::features::process;
 pub use crate::features::safe_copy;
 #[cfg(all(feature = "safe-traversal", unix, not(target_os = "redox")))]
 pub use crate::features::safe_traversal;
-#[cfg(all(
-    feature = "signals",
-    any(
-        windows,
-        target_vendor = "apple",
-        target_os = "aix",
-        target_os = "android",
-        target_os = "cygwin",
-        target_os = "freebsd",
-        target_os = "haiku",
-        target_os = "hurd",
-        target_os = "illumos",
-        target_os = "linux",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "redox",
-        target_os = "solaris"
-    )
-))]
+#[cfg(all(feature = "signals", has_signals))]
 pub use crate::features::signals;
 #[cfg(all(
     feature = "utmpx",
@@ -159,6 +136,8 @@ pub use crate::features::wide;
 
 #[cfg(feature = "fsext")]
 pub use crate::features::fsext;
+#[cfg(feature = "json")]
+pub use crate::features::json;
 
 #[cfg(all(
     feature = "fsxattr",
@@ -181,42 +160,16 @@ pub use crate::features::smack;
 
 //## core functions
 
-#[cfg(unix)]
-use nix::errno::Errno;
-#[cfg(unix)]
-use nix::sys::signal::{
-    SaFlags, SigAction, SigHandler::SigDfl, SigSet, Signal::SIGBUS, Signal::SIGSEGV, sigaction,
-};
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader};
-use std::iter;
 #[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 #[cfg(all(target_os = "wasi", target_env = "p1"))]
 use std::os::wasi::ffi::{OsStrExt, OsStringExt};
-use std::str;
 use std::str::Utf8Chunk;
-use std::sync::{LazyLock, atomic::Ordering};
-
-/// Disables the custom signal handlers installed by Rust for stack-overflow handling. With those custom signal handlers processes ignore the first SIGBUS and SIGSEGV signal they receive.
-/// See <https://github.com/rust-lang/rust/blob/8ac1525e091d3db28e67adcbbd6db1e1deaa37fb/src/libstd/sys/unix/stack_overflow.rs#L71-L92> for details.
-#[cfg(unix)]
-pub fn disable_rust_signal_handlers() -> Result<(), Errno> {
-    unsafe {
-        sigaction(
-            SIGSEGV,
-            &SigAction::new(SigDfl, SaFlags::empty(), SigSet::all()),
-        )
-    }?;
-    unsafe {
-        sigaction(
-            SIGBUS,
-            &SigAction::new(SigDfl, SaFlags::empty(), SigSet::all()),
-        )
-    }?;
-    Ok(())
-}
+use std::sync::{LazyLock, OnceLock, atomic::Ordering};
+use std::{iter, str};
 
 pub fn get_canonical_util_name(util_name: &str) -> &str {
     // remove the "uu_" prefix
@@ -238,6 +191,7 @@ macro_rules! bin_inner {
             use uucore::locale;
 
             // Preserve inherited SIGPIPE settings (e.g., from env --default-signal=PIPE)
+            #[cfg(unix)]
             uucore::panic::preserve_inherited_sigpipe();
 
             // suppress extraneous error output for SIGPIPE failures/panics
@@ -258,6 +212,9 @@ macro_rules! bin_inner {
             let code = $util::uumain(uucore::args_os());
             $post
 
+            // WASI's proc_exit traps on exit statuses outside [0, 126); remap first.
+            #[cfg(target_os = "wasi")]
+            let code = uucore::error::wasi_safe_exit_code(code);
             std::process::exit(code);
         }
     };
@@ -412,9 +369,19 @@ static UTIL_NAME: LazyLock<String> = LazyLock::new(|| {
         .into_owned()
 });
 
+static UTILITY_NAME_OVERRIDE: OnceLock<String> = OnceLock::new();
+
+/// Set the name used in diagnostics before dispatching a utility.
+/// The first explicit name is retained for the lifetime of the process.
+pub fn set_utility_name(name: String) {
+    let _ = UTILITY_NAME_OVERRIDE.set(name);
+}
+
 /// Derive the utility name.
 pub fn util_name() -> &'static str {
-    &UTIL_NAME
+    UTILITY_NAME_OVERRIDE
+        .get()
+        .map_or_else(|| &*UTIL_NAME, String::as_str)
 }
 
 static EXECUTION_PHRASE: LazyLock<String> = LazyLock::new(|| {
@@ -453,14 +420,14 @@ pub trait Args: Iterator<Item = OsString> + Sized {
 impl<T: Iterator<Item = OsString> + Sized> Args for T {}
 
 /// Returns an iterator over the command line arguments as `OsString`s.
-/// args_os() can be expensive to call
+/// [`args_os()`] can be expensive to call
 pub fn args_os() -> impl Iterator<Item = OsString> {
     ARGV.iter().cloned()
 }
 
 /// Returns an iterator over the command line arguments as `OsString`s, filtering out empty arguments.
 /// This is useful for handling cases where extra whitespace or empty arguments are present.
-/// args_os_filtered() can be expensive to call
+/// [`args_os_filtered()`] can be expensive to call
 pub fn args_os_filtered() -> impl Iterator<Item = OsString> {
     ARGV.iter().filter(|arg| !arg.is_empty()).cloned()
 }
@@ -471,34 +438,27 @@ pub fn read_yes() -> bool {
     std::io::stdin().read_line(&mut s).is_ok() && matches!(s.chars().next(), Some('y' | 'Y'))
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{}", translate!(
+    "error-non-utf8-os-str",
+    "input" => os_display::Quotable::quote(.input_lossy_string.as_str())
+))]
 pub struct NonUtf8OsStrError {
     input_lossy_string: String,
 }
 
-impl std::fmt::Display for NonUtf8OsStrError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use os_display::Quotable;
-        let quoted = self.input_lossy_string.quote();
-        f.write_fmt(format_args!(
-            "invalid UTF-8 input {quoted} encountered when converting to bytes on a platform that doesn't expose byte arguments",
-        ))
-    }
-}
-
-impl std::error::Error for NonUtf8OsStrError {}
 impl error::UError for NonUtf8OsStrError {}
 
 /// Converts an `OsStr` to a UTF-8 `&[u8]`.
 ///
-/// This always succeeds on unix platforms,
-/// and fails on other platforms if the string can't be coerced to UTF-8.
-#[cfg_attr(any(unix, target_os = "wasi"), expect(clippy::unnecessary_wraps))]
+/// This conversion is infallible on non-Windows platforms.
+/// On Windows, it fails if the string cannot be represented as UTF-8.
+#[cfg_attr(not(windows), expect(clippy::unnecessary_wraps))]
 pub fn os_str_as_bytes(os_string: &OsStr) -> Result<&[u8], NonUtf8OsStrError> {
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     return Ok(os_string.as_encoded_bytes());
 
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     os_string
         .to_str()
         .ok_or_else(|| NonUtf8OsStrError {
@@ -509,13 +469,13 @@ pub fn os_str_as_bytes(os_string: &OsStr) -> Result<&[u8], NonUtf8OsStrError> {
 
 /// Performs a potentially lossy conversion from `OsStr` to UTF-8 bytes.
 ///
-/// This is always lossless on unix platforms,
-/// and wraps [`OsStr::to_string_lossy`] on non-unix platforms.
+/// This conversion is lossless on non-Windows platforms.
+/// On Windows, it uses [`OsStr::to_string_lossy`] to handle non-UTF-8 strings.
 pub fn os_str_as_bytes_lossy(os_string: &OsStr) -> Cow<'_, [u8]> {
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     return Cow::from(os_string.as_encoded_bytes());
 
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     match os_string.to_string_lossy() {
         Cow::Borrowed(slice) => Cow::from(slice.as_bytes()),
         Cow::Owned(owned) => Cow::from(owned.into_bytes()),
@@ -580,8 +540,9 @@ pub fn os_string_to_vec(s: OsString) -> error::UResult<Vec<u8>> {
     Ok(v)
 }
 
-/// Equivalent to `std::BufRead::lines` which outputs each line as a `Vec<u8>`,
-/// which avoids panicking on non UTF-8 input.
+/// Like `std::io::BufRead::lines`, but outputs each line as a `Vec<u8>`, so a
+/// line that is not UTF-8 is not an error. It also removes a `\r` that ends
+/// a last line with no `\n`.
 fn read_byte_lines<R: std::io::Read>(
     mut buf_reader: BufReader<R>,
 ) -> impl Iterator<Item = error::UResult<Vec<u8>>> {
@@ -592,12 +553,11 @@ fn read_byte_lines<R: std::io::Read>(
             Ok(0) => None,
             Err(e) => Some(Err(e.into())),
             Ok(_) => {
-                // Trim (\r)\n
                 if buf.ends_with(b"\n") {
                     buf.pop();
-                    if buf.ends_with(b"\r") {
-                        buf.pop();
-                    }
+                }
+                if buf.ends_with(b"\r") {
+                    buf.pop();
                 }
 
                 Some(Ok(buf))
@@ -730,6 +690,30 @@ pub trait IntoCharByteIterator<'a> {
 impl<'a> IntoCharByteIterator<'a> for &'a [u8] {
     fn iter_char_bytes(self) -> CharByteIterator<'a> {
         CharByteIterator::new(self)
+    }
+}
+
+// setup clap with `--help/--version` without short `-h/-V` aliases.
+pub trait HelpVersion {
+    fn help_version(self) -> Self;
+}
+
+impl HelpVersion for clap::Command {
+    fn help_version(self) -> Self {
+        self.disable_help_flag(true)
+            .disable_version_flag(true)
+            .arg(
+                clap::Arg::new("help")
+                    .long("help")
+                    .help(translate!("help-flag-help"))
+                    .action(clap::ArgAction::Help),
+            )
+            .arg(
+                clap::Arg::new("version")
+                    .long("version")
+                    .help(translate!("help-flag-version"))
+                    .action(clap::ArgAction::Version),
+            )
     }
 }
 

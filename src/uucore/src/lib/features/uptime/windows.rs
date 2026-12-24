@@ -24,11 +24,11 @@ use windows_sys::Win32::System::RemoteDesktop::{
 ///
 /// # Arguments
 ///
-/// boot_time will be ignored, pass None.
+/// `boot_time` will be ignored, pass None.
 ///
 /// # Returns
 ///
-/// Returns a UResult with the elapsed duration since boot if successful, otherwise an UptimeError.
+/// Returns a `UResult` with the elapsed duration since boot if successful, otherwise an `UptimeError`.
 #[allow(clippy::unnecessary_wraps, reason = "needed on some platforms")]
 pub fn get_uptime(_boot_time: Option<i64>) -> UResult<Duration> {
     // GetTickCount64 (unlike GetTickCount) does not wrap after 49.7 days.
@@ -139,7 +139,7 @@ pub fn get_nusers() -> usize {
 
 /// Get the number of users from the default system source, for
 /// [`super::get_formatted_nusers`].
-pub(crate) fn default_nusers() -> usize {
+pub fn default_nusers() -> usize {
     get_nusers()
 }
 
@@ -148,7 +148,7 @@ pub(crate) fn default_nusers() -> usize {
 ///
 /// # Returns
 ///
-/// Returns a UResult with an UptimeError.
+/// Returns a `UResult` with an `UptimeError`.
 pub fn get_loadavg() -> UResult<(f64, f64, f64)> {
     Err(UptimeError::WindowsLoadavg)?
 }

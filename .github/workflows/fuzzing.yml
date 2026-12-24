@@ -1,11 +1,12 @@
 name: Fuzzing
 
-# spell-checker:ignore (people) bamf taiki-e
+# spell-checker:ignore (people) taiki-e
 # spell-checker:ignore (misc) fuzzer PIPESTATUS
 
 env:
   CARGO_INCREMENTAL: "0"
-
+  GNU_COREUTILS_DEB_URL: "https://github.com/uutils/thirdparty-artifacts/releases/download/coreutils-uutils-9.13-0ubuntu1-uutils1/gnu-coreutils_9.13-0ubuntu1.uutils1_amd64.deb"
+  GNU_COREUTILS_DEB_SHA256: "4e645176560f820fa01608d39089be493fb5d7ca7dc94b5ba41aa860b6c239a3"
 on:
   pull_request:
     paths: &fuzz_paths
@@ -26,7 +27,7 @@ permissions:
 
 # End the current execution if there is a new changeset in the PR.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -121,13 +122,16 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         workspaces: "fuzz -> target"
-    - name: Update GNU coreutils
+    - name: fetch gnu-coreutils .deb
       run: |
-        sudo add-apt-repository -y ppa:bamf0/coreutils-reference
-        sudo apt-get update
-        apt-cache policy gnu-coreutils
-        sudo apt-get install -y gnu-coreutils=9.12-0ubuntu1~ppa1 coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
-        stty --version | grep 9.12
+        curl -fsSL --retry 2 -o coreutils.deb ${GNU_COREUTILS_DEB_URL}
+        echo $GNU_COREUTILS_DEB_SHA256 coreutils.deb | sha256sum -c
+    - name: Use latest GNU coreutils as system coreutils
+      run: |
+        sudo dpkg -i coreutils.deb
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
+        stty --version | grep 9.13
     - name: Build uufuzz library
       run: |
         cd fuzz/uufuzz
@@ -193,12 +197,16 @@ jobs:
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Update GNU coreutils
+    - name: fetch gnu-coreutils .deb
       run: |
-        sudo add-apt-repository -y ppa:bamf0/coreutils-reference
-        sudo apt-get update
-        sudo apt-get install -y gnu-coreutils=9.12-0ubuntu1~ppa1 coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
-        stty --version
+        curl -fsSL --retry 2 -o coreutils.deb ${GNU_COREUTILS_DEB_URL}
+        echo ${GNU_COREUTILS_DEB_SHA256} coreutils.deb | sha256sum -c
+    - name: Use latest GNU coreutils as system coreutils
+      run: |
+        sudo dpkg -i coreutils.deb
+        sudo rm -vf /etc/apt/sources.list.d/*.list
+        sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
+        stty --version | grep 9.13
     - name: Install `cargo-fuzz`
       uses: taiki-e/install-action@v2
       with:

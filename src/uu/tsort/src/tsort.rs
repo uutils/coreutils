@@ -15,12 +15,11 @@ use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::ffi::OsString;
-use std::fmt;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
-use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError};
+use uucore::quoting_style::{locale_aware_shell_escape, locale_aware_shell_escape_always};
 use uucore::{format_usage, show, translate};
 
 use crate::error::{Error, ReadError};
@@ -46,7 +45,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             1,
             translate!(
                 "tsort-error-extra-operand",
-                "operand" => extra.quote()
+                "operand" => locale_aware_shell_escape_always(extra)
             ),
         ));
     }
@@ -58,18 +57,16 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         process_input(io::stdin().lock(), &mut g)?;
     } else {
         let mut options: OpenOptions;
-        // some platforms cannot catch this as read error. Needs additional cost by stat
+        // Windows and WASI do not report a directory as a read error.
+        #[cfg(any(windows, target_os = "wasi"))]
+        if std::path::Path::new(input).is_dir() {
+            return Err(Error::Read(ReadError::IsDir(input.to_string_lossy().to_string())).into());
+        }
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
             use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_SEQUENTIAL_SCAN;
-            let input = std::path::Path::new(input);
-            if input.is_dir() {
-                return Err(
-                    Error::Read(ReadError::IsDir(input.to_string_lossy().to_string())).into(),
-                );
-            }
-            // advise the OS we will access the data sequentially if possible (windows)
+            // advise the OS we will access the data sequentially
             options = File::options()
                 .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
                 .clone();
@@ -81,24 +78,22 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         let file = options
             .read(true)
             .open(input)
-            .map_err_context(|| input.maybe_quote().to_string())?;
+            .map_err_context(|| locale_aware_shell_escape(input))?;
 
-        // advise the OS we will access the data sequentially if possible (unix)
-        #[cfg(all(
-            any(unix, target_os = "wasi"),
-            not(any(
-                target_vendor = "apple",
-                target_os = "netbsd",
-                target_os = "openbsd",
-                target_os = "dragonfly",
-                target_os = "espidf",
-                target_os = "haiku",
-                target_os = "horizon",
-                target_os = "redox",
-                target_os = "solaris",
-                target_os = "vita",
-            ))
-        ))]
+        // advise the OS we will access the data sequentially
+        #[cfg(not(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly",
+            target_os = "espidf",
+            target_os = "haiku",
+            target_os = "horizon",
+            target_os = "redox",
+            target_os = "solaris",
+            target_os = "vita",
+        )))]
         let _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::Sequential);
 
         let reader = BufReader::new(file);
@@ -121,6 +116,7 @@ pub fn uu_app() -> Command {
             Arg::new("warn")
                 .short('w')
                 .action(ArgAction::SetTrue)
+                .overrides_with("warn")
                 .hide(true),
         )
         .arg(
@@ -138,16 +134,9 @@ pub fn uu_app() -> Command {
 //
 // Diagnostics go through Display, so invalid UTF-8 bytes are represented
 // lossily here.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{}", String::from_utf8_lossy(.0))]
 struct LoopNode<'a>(&'a [u8]);
-
-impl fmt::Display for LoopNode<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", String::from_utf8_lossy(self.0))
-    }
-}
-
-impl std::error::Error for LoopNode<'_> {}
 
 impl UError for Error {}
 impl UError for LoopNode<'_> {}

@@ -13,6 +13,8 @@
 
 use std::ffi::OsString;
 #[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
+#[cfg(unix)]
 use std::path::Path;
 
 use uucore::fsext::{FsUsage, MountInfo};
@@ -42,11 +44,18 @@ pub struct Filesystem {
     pub usage: FsUsage,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) enum FsError {
     #[cfg(not(windows))]
     OverMounted,
-    InvalidPath,
+    /// `statfs` failed on the mount point at `path` with `error`.
+    #[cfg(not(windows))]
+    StatFailed {
+        path: OsString,
+        error: String,
+    },
+    /// The path could not be resolved; holds the OS error saying why.
+    InvalidPath(std::io::Error),
     MountMissing,
 }
 
@@ -77,25 +86,37 @@ where
     // TODO Refactor this function with `Stater::find_mount_point()`
     // in the `stat` crate.
     let path = if canonicalize {
-        path.as_ref()
-            .canonicalize()
-            .map_err(|_| FsError::InvalidPath)?
+        path.as_ref().canonicalize().map_err(FsError::InvalidPath)?
     } else {
         path.as_ref().to_path_buf()
     };
 
-    // Find the potential mount point that matches entered path
-    let maybe_mount_point = mounts
-        .iter()
-        // Create pair MountInfo, canonicalized device name
-        // TODO Abstract from accessing real filesystem to
-        // make code more testable
-        .map(|m| (m, std::fs::canonicalize(&m.dev_name)))
-        // Ignore non existing paths
-        .filter_map(|m| m.1.ok().map(|m1| (m.0, m1)))
-        // Try to find canonicalized device name corresponding to entered path
-        .find(|m| m.1.eq(&path))
-        .map(|m| m.0);
+    // Match on the device only when the operand is one (`df /dev/sda1`).
+    // For any other file the mount directory decides: a mount whose source is
+    // `/` or a symlink to a directory must not capture `df /`.
+    let is_device = std::fs::metadata(&path).is_ok_and(|m| {
+        let file_type = m.file_type();
+        file_type.is_block_device() || file_type.is_char_device()
+    });
+    let maybe_mount_point = if is_device {
+        mounts
+            .iter()
+            // Only absolute sources are device paths. Others, like "tmpfs" or
+            // "proc", are labels, and canonicalizing them would resolve a file
+            // of that name in the working directory.
+            .filter(|m| Path::new(&m.dev_name).is_absolute())
+            // Create pair MountInfo, canonicalized device name
+            // TODO Abstract from accessing real filesystem to
+            // make code more testable
+            .map(|m| (m, std::fs::canonicalize(&m.dev_name)))
+            // Ignore non existing paths
+            .filter_map(|m| m.1.ok().map(|m1| (m.0, m1)))
+            // Try to find canonicalized device name corresponding to entered path
+            .find(|m| m.1.eq(&path))
+            .map(|m| m.0)
+    } else {
+        None
+    };
 
     maybe_mount_point
         .or_else(|| {
@@ -109,6 +130,7 @@ where
 
 impl Filesystem {
     // TODO: resolve uuid in `mount_info.dev_name` if exists
+    #[cfg(windows)]
     pub(crate) fn new(mount_info: MountInfo, file: Option<OsString>) -> Option<Self> {
         let usage = platform::fs_usage(&mount_info)?;
         Some(Self {
@@ -122,9 +144,11 @@ impl Filesystem {
     ///
     /// This function returns a new `Filesystem` derived from the
     /// element of `mounts` on which `path` is mounted. If there are
-    /// no matches, this function returns [`None`]. If there are two
-    /// or more matches, then the single [`Filesystem`] with the
-    /// longest mount directory is returned.
+    /// two or more matches, then the single [`Filesystem`] with the
+    /// longest mount directory is returned. If no element of `mounts`
+    /// covers `path`, the filesystem is looked up through `statfs`
+    /// instead. An error about the mount that was found, such as
+    /// [`FsError::OverMounted`], is returned as is.
     ///
     /// The `path` is canonicalized before checking whether it matches
     /// any mount directories.
@@ -142,9 +166,13 @@ impl Filesystem {
         let file = path.as_ref().as_os_str().to_owned();
         let canonicalize = true;
 
-        let result = mount_info_from_path(mounts, path, canonicalize);
-        result
-            .and_then(|mount_info| platform::filesystem_from_mount(mounts, mount_info, Some(file)))
+        match mount_info_from_path(mounts, &path, canonicalize) {
+            Ok(mount_info) => platform::filesystem_from_mount(mounts, mount_info, Some(file)),
+            // Only an empty lookup may fall back to `statfs`: an error about
+            // the mount that was found is the answer for `path`.
+            Err(FsError::MountMissing) => platform::from_path_direct_with_mounts(mounts, path),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -187,19 +215,19 @@ mod tests {
 
         #[test]
         fn test_empty_mounts() {
-            assert_eq!(
+            assert!(matches!(
                 mount_info_from_path(&[], "/", false).unwrap_err(),
                 FsError::MountMissing
-            );
+            ));
         }
 
         #[test]
         fn test_bad_path() {
-            assert_eq!(
+            assert!(matches!(
                 // This path better not exist....
                 mount_info_from_path(&[], "/non-existent-path", true).unwrap_err(),
-                FsError::InvalidPath
-            );
+                FsError::InvalidPath(e) if e.kind() == std::io::ErrorKind::NotFound
+            ));
         }
 
         #[test]
@@ -226,33 +254,39 @@ mod tests {
         #[test]
         fn test_no_match() {
             let mounts = [mount_info("/foo")];
-            assert_eq!(
+            assert!(matches!(
                 mount_info_from_path(&mounts, "/bar", false).unwrap_err(),
                 FsError::MountMissing
-            );
+            ));
         }
 
         #[test]
         fn test_partial_match() {
             let mounts = [mount_info("/foo/bar")];
-            assert_eq!(
+            assert!(matches!(
                 mount_info_from_path(&mounts, "/foo/baz", false).unwrap_err(),
                 FsError::MountMissing
-            );
+            ));
         }
 
         #[test]
         fn test_dev_name_match() {
-            let tmp = tempfile::TempDir::new().expect("Failed to create temp dir");
-            let dev_name = std::fs::canonicalize(tmp.path())
-                .expect("Failed to canonicalize tmp path")
-                .to_string_lossy()
-                .to_string();
-
+            // /dev/null is a character device on every unix we build for.
             let mut mount_info = mount_info("/foo");
-            mount_info.dev_name = dev_name.clone();
+            mount_info.dev_name = "/dev/null".to_string();
             let mounts = [mount_info];
-            let actual = mount_info_from_path(&mounts, dev_name, false).unwrap();
+            let actual = mount_info_from_path(&mounts, "/dev/null", false).unwrap();
+            assert!(mount_info_eq(actual, &mounts[0]));
+        }
+
+        #[test]
+        fn test_directory_operand_ignores_dev_name() {
+            // A mount whose source is "/" (a bind mount or a btrfs subvolume)
+            // must not capture a directory operand through its device name.
+            let mut bound = mount_info("/mnt/bound");
+            bound.dev_name = "/".to_string();
+            let mounts = [mount_info("/"), bound];
+            let actual = mount_info_from_path(&mounts, "/", false).unwrap();
             assert!(mount_info_eq(actual, &mounts[0]));
         }
     }

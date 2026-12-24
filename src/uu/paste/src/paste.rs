@@ -7,12 +7,13 @@ use clap::{Arg, ArgAction, Command};
 use std::cell::{OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Stdin, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Read, Stdin, Write, stdin, stdout};
 use std::iter::Cycle;
 use std::path::Path;
 use std::rc::Rc;
 use std::slice::Iter;
-use uucore::error::{UResult, USimpleError};
+use uucore::display::Quotable;
+use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
 use uucore::i18n::charmap::mb_char_len;
 use uucore::line_ending::LineEnding;
@@ -107,8 +108,8 @@ fn paste(
             )
         } else {
             let path = Path::new(&filename);
-            let file = File::open(path)?;
-            InputSource::File(BufReader::new(file))
+            let file = File::open(path).map_err_context(|| path.maybe_quote().to_string())?;
+            InputSource::File(BufReader::new(file), filename)
         };
 
         input_source_vec.push(input_source);
@@ -138,17 +139,19 @@ fn paste(
     let mut output = Vec::new();
 
     if serial {
+        let mut stdout = BufWriter::new(&mut stdout);
         for input_source in &mut input_source_vec {
             output.clear();
 
             while let read @ 1.. = input_source.read_until(line_ending_byte, &mut output)? {
                 remove_trailing_line_ending_byte(line_ending_byte, read, &mut output);
+                stdout.write_all(&output)?;
+                output.clear();
+                // The next line is read in after this delimiter; after the last line,
+                // the delimiter is never written.
                 delimiter_state.write_delimiter(&mut output);
             }
 
-            delimiter_state.remove_trailing_delimiter(&mut output);
-
-            stdout.write_all(&output)?;
             stdout.write_all(line_ending_byte_array_ref)?;
 
             // In serial mode each input file is concatenated onto its own
@@ -156,6 +159,7 @@ fn paste(
             // element for the next file rather than carrying the cycle over.
             delimiter_state.reset_to_first_delimiter();
         }
+        stdout.flush()?;
     } else {
         let mut eof = vec![false; input_source_vec_len];
 
@@ -376,14 +380,17 @@ impl<'a> DelimiterState<'a> {
 }
 
 enum InputSource {
-    File(BufReader<File>),
+    /// An opened file and the name it was given as, for error messages.
+    File(BufReader<File>, OsString),
     StandardInput(Rc<RefCell<Stdin>>),
 }
 
 impl InputSource {
     fn read(&mut self, buf: &mut [u8]) -> UResult<usize> {
         let us = match self {
-            Self::File(bu) => bu.read(buf)?,
+            Self::File(bu, name) => bu
+                .read(buf)
+                .map_err_context(|| name.maybe_quote().to_string())?,
             Self::StandardInput(rc) => rc
                 .try_borrow()
                 .map_err(|bo| {
@@ -398,7 +405,9 @@ impl InputSource {
 
     fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> UResult<usize> {
         let us = match self {
-            Self::File(bu) => bu.read_until(byte, buf)?,
+            Self::File(bu, name) => bu
+                .read_until(byte, buf)
+                .map_err_context(|| name.maybe_quote().to_string())?,
             Self::StandardInput(rc) => rc
                 .try_borrow()
                 .map_err(|bo| {

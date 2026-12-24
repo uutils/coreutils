@@ -69,8 +69,6 @@ pub const IEC_BASES: [u128; 11] = [
     1_267_650_600_228_229_401_496_703_205_376,
 ];
 
-use std::error::Error;
-use std::fmt;
 use std::num::{IntErrorKind, ParseIntError};
 use std::ops::Range;
 
@@ -207,25 +205,25 @@ fn numeric_prefix(size: &str, number_system: NumberSystem) -> &str {
 }
 
 impl<'parser> Parser<'parser> {
-    /// Change allow_list of the parser - whitelist for the suffix
+    /// Change `allow_list` of the parser - whitelist for the suffix
     pub fn with_allow_list(&mut self, allow_list: &'parser [&str]) -> &mut Self {
         self.allow_list = Some(allow_list);
         self
     }
 
-    /// Change default_unit of the parser - when no suffix is provided
+    /// Change `default_unit` of the parser - when no suffix is provided
     pub fn with_default_unit(&mut self, default_unit: &'parser str) -> &mut Self {
         self.default_unit = Some(default_unit);
         self
     }
 
-    /// Change b_byte_count of the parser - to treat "b" as a "byte count" instead of "block"
+    /// Change `b_byte_count` of the parser - to treat "b" as a "byte count" instead of "block"
     pub fn with_b_byte_count(&mut self, value: bool) -> &mut Self {
         self.b_byte_count = value;
         self
     }
 
-    /// Change no_empty_numeric of the parser - to allow empty numeric strings
+    /// Change `no_empty_numeric` of the parser - to allow empty numeric strings
     pub fn with_allow_empty_numeric(&mut self, value: bool) -> &mut Self {
         self.no_empty_numeric = value;
         self
@@ -261,11 +259,17 @@ impl<'parser> Parser<'parser> {
     /// assert_eq!(Ok(44251 * 1024 * 1024), parser.parse("0b1010110011011011")); // 0b1010110011011011 is 44251 in decimal, default M
     /// ```
     pub fn parse(&self, size: &str) -> Result<u128, ParseSizeError> {
+        self.parse_with_number_system(size, Self::determine_number_system(size))
+    }
+
+    fn parse_with_number_system(
+        &self,
+        size: &str,
+        number_system: NumberSystem,
+    ) -> Result<u128, ParseSizeError> {
         if size.is_empty() {
             return Err(ParseSizeError::parse_failure(size));
         }
-
-        let number_system = Self::determine_number_system(size);
 
         // Split the size argument into numeric and unit parts
         // For example, if the argument is "123K", the numeric part is "123", and
@@ -393,9 +397,25 @@ impl<'parser> Parser<'parser> {
 
     /// Same as `parse()` but tries to return u64
     pub fn parse_u64(&self, size: &str) -> Result<u64, ParseSizeError> {
-        self.parse(size).and_then(|num_u128| {
-            u64::try_from(num_u128).map_err(|_| ParseSizeError::size_too_big(size))
-        })
+        self.parse_u64_with_number_system(size, Self::determine_number_system(size))
+    }
+
+    /// Like [`Self::parse_u64`], but a leading zero is decimal padding.
+    pub fn parse_u64_with_decimal_leading_zeros(&self, size: &str) -> Result<u64, ParseSizeError> {
+        let system = match Self::determine_number_system(size) {
+            NumberSystem::Octal => NumberSystem::Decimal,
+            system => system,
+        };
+        self.parse_u64_with_number_system(size, system)
+    }
+
+    fn parse_u64_with_number_system(
+        &self,
+        size: &str,
+        number_system: NumberSystem,
+    ) -> Result<u64, ParseSizeError> {
+        let value = self.parse_with_number_system(size, number_system)?;
+        u64::try_from(value).map_err(|_| ParseSizeError::size_too_big(size))
     }
 
     /// Same as `parse_u64()`, except returns `u64::MAX` on overflow
@@ -533,43 +553,24 @@ pub fn parse_size_u128_max(size: &str) -> Result<u128, ParseSizeError> {
     Parser::default().parse_u128_max(size)
 }
 
-/// Error type for parse_size
-#[derive(Debug, PartialEq, Eq)]
+/// Error type for [`parse_size`]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ParseSizeError {
     /// Suffix
+    #[error("{0}")]
     InvalidSuffix(String),
 
     /// Syntax
+    #[error("{0}")]
     ParseFailure(String),
 
     /// Overflow
+    #[error("{0}")]
     SizeTooBig(String),
 
     /// Could not determine total physical memory size.
+    #[error("{0}")]
     PhysicalMem(String),
-}
-
-impl Error for ParseSizeError {
-    fn description(&self) -> &str {
-        match *self {
-            Self::InvalidSuffix(ref s)
-            | Self::ParseFailure(ref s)
-            | Self::SizeTooBig(ref s)
-            | Self::PhysicalMem(ref s) => s,
-        }
-    }
-}
-
-impl fmt::Display for ParseSizeError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
-        let s = match self {
-            Self::InvalidSuffix(s)
-            | Self::ParseFailure(s)
-            | Self::SizeTooBig(s)
-            | Self::PhysicalMem(s) => s,
-        };
-        write!(f, "{s}")
-    }
 }
 
 // FIXME: It's more idiomatic to move the formatting into the Display impl,
@@ -711,6 +712,15 @@ impl ParseSizeError {
         crate::diagnostics::error_after_report(diag_args, error, |args, _| {
             self.render_size_value(args, option, size_at, message)
         })
+    }
+
+    pub fn with_operand(self, operand: &str) -> Self {
+        match self {
+            Self::InvalidSuffix(_) => Self::invalid_suffix(operand),
+            Self::ParseFailure(_) => Self::parse_failure(operand),
+            Self::SizeTooBig(_) => Self::size_too_big(operand),
+            Self::PhysicalMem(_) => self,
+        }
     }
 
     fn size_too_big(s: &str) -> Self {
@@ -997,6 +1007,18 @@ mod tests {
         assert_eq!(Ok(63), parse_size_u64("077"));
         assert_eq!(Ok(528), parse_size_u64("01020"));
         assert_eq!(Ok(668 * 1024), parse_size_u128("01234K"));
+    }
+
+    #[test]
+    fn parse_size_with_decimal_leading_zeros() {
+        let parser = Parser::default();
+        for (size, expected) in [("010", 10), ("009K", 9 * 1024), ("0x10", 16), ("0b10", 2)] {
+            assert_eq!(
+                parser.parse_u64_with_decimal_leading_zeros(size),
+                Ok(expected),
+                "{size}"
+            );
+        }
     }
 
     #[test]

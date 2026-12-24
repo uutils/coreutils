@@ -15,12 +15,12 @@ use uucore::display::Quotable;
 use uucore::error::UError;
 use uucore::parser::parse_size::{ParseSizeError, Parser as SizeParser};
 use uucore::show_warning;
-use uucore::translate;
+use uucore::{translate, translate_text};
 
 /// Parser Errors describe errors with parser input
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ParseError {
-    #[error("{}", translate!("dd-error-unrecognized-operand", "operand" => .0))]
+    #[error("{}", translate_text!("dd-error-unrecognized-operand", "operand" => .0))]
     UnrecognizedOperand(String),
     #[error("{}", translate!("dd-error-multiple-format-table"))]
     MultipleFmtTable,
@@ -30,23 +30,23 @@ pub enum ParseError {
     MultipleBlockUnblock,
     #[error("{}", translate!("dd-error-multiple-excl"))]
     MultipleExclNoCreate,
-    #[error("{}", translate!("dd-error-invalid-flag", "flag" => .0))]
+    #[error("{}", translate_text!("dd-error-invalid-flag", "flag" => .0))]
     FlagNoMatch(String),
-    #[error("{}", translate!("dd-error-invalid-output-flag", "flag" => .0))]
+    #[error("{}", translate_text!("dd-error-invalid-output-flag", "flag" => .0))]
     OutputFlagNoMatch(String),
-    #[error("{}", translate!("dd-error-conv-flag-no-match", "flag" => .0))]
+    #[error("{}", translate_text!("dd-error-conv-flag-no-match", "flag" => .0))]
     ConvFlagNoMatch(String),
-    #[error("{}", translate!("dd-error-multiplier-parse-failure", "input" => .0))]
+    #[error("{}", translate_text!("dd-error-multiplier-parse-failure", "input" => .0))]
     MultiplierStringParseFailure(String),
-    #[error("{}", translate!("dd-error-multiplier-overflow", "input" => .0))]
+    #[error("{}", translate_text!("dd-error-multiplier-overflow", "input" => .0))]
     MultiplierStringOverflow(String),
-    #[error("{}", translate!("dd-error-status-not-recognized", "level" => .0))]
+    #[error("{}", translate_text!("dd-error-status-not-recognized", "level" => .0))]
     StatusLevelNotRecognized(String),
-    #[error("{}", translate!("dd-error-unimplemented", "feature" => .0))]
+    #[error("{}", translate_text!("dd-error-unimplemented", "feature" => .0))]
     Unimplemented(String),
-    #[error("{}", translate!("dd-error-bs-out-of-range", "param" => .0))]
+    #[error("{}", translate_text!("dd-error-bs-out-of-range", "param" => .0))]
     BsOutOfRange(String),
-    #[error("{}", translate!("dd-error-invalid-number", "input" => .0))]
+    #[error("{}", translate_text!("dd-error-invalid-number", "input" => .0))]
     InvalidNumber(String),
     #[error("invalid number: '{0}': {1}")]
     InvalidNumberWithErrMsg(String, String),
@@ -346,13 +346,15 @@ impl Parser {
             .map_err(|_| ParseError::BsOutOfRange(arg.to_string()))
     }
 
+    /// Parse a comma-separated list of levels, of which the last one wins.
     fn parse_status_level(val: &str) -> Result<StatusLevel, ParseError> {
-        match val {
-            "none" => Ok(StatusLevel::None),
-            "noxfer" => Ok(StatusLevel::Noxfer),
-            "progress" => Ok(StatusLevel::Progress),
-            _ => Err(ParseError::StatusLevelNotRecognized(val.to_string())),
-        }
+        val.split(',')
+            .try_fold(StatusLevel::None, |_, level| match level {
+                "none" => Ok(StatusLevel::None),
+                "noxfer" => Ok(StatusLevel::Noxfer),
+                "progress" => Ok(StatusLevel::Progress),
+                _ => Err(ParseError::StatusLevelNotRecognized(level.to_string())),
+            })
     }
 
     #[allow(clippy::cognitive_complexity)]
@@ -408,8 +410,9 @@ impl Parser {
                 // Output-only flags
                 "append" => o.append = true,
                 "seek_bytes" => o.seek_bytes = true,
-                // GNU silently ignores iflags given as oflag.
-                "fullblock" | "count_bytes" | "skip_bytes" => {}
+                // GNU silently ignores these iflags given as oflag, but not
+                // fullblock.
+                "count_bytes" | "skip_bytes" => {}
                 _ => return Err(ParseError::OutputFlagNoMatch(f.to_string())),
             }
         }

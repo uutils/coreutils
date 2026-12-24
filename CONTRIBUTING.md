@@ -101,7 +101,7 @@ We can't fix bugs we don't know about, so good issues are super helpful! Here
 are some tips for writing good issues:
 
 - Confirm the bug is in coreutils; some tools (e.g., `find`, `sed`) are maintained in separate repositories under the uutils project.
-- If you find a bug, make sure it's still a problem on the [`main` branch](https://github.com/uutils/coreutils/releases/tag/latest-commit).
+- If you find a bug, make sure it's still a problem on the `main` branch.
 - Search through the existing issues to see whether it has already been
   reported.
 - Make sure to include all relevant information, such as:
@@ -109,6 +109,7 @@ are some tips for writing good issues:
   - Which version of GNU coreutils are you comparing with?
   - Did you test against the latest version of GNU coreutils?
   - What platform are you on?
+  - The output of `rustc -Vv`.
 - Provide a way to reliably reproduce the issue.
 - Be as specific as possible!
 - Please provide the output with LANG=C, except for locale-related bugs.
@@ -185,6 +186,8 @@ UTF-8! Whenever we are dealing with paths, we should therefore stick with
 `OsStr` and `Path`. Make sure that you only convert to `str`/`String` if you
 know that something is always valid UTF-8. If you need more operations on
 `OsStr`, you can use the [`bstr`](https://docs.rs/bstr/latest/bstr/) crate.
+For environment variables, prefer `OsStr`-based APIs such as `env::var_os` to
+preserve non-UTF-8 values.
 
 ### Doc-comments
 
@@ -214,6 +217,13 @@ naming of variables and functions.
 If you edit a piece of code, make sure to update any comments that need to
 change as a result. The only thing worse than having no comments is having
 outdated comments!
+
+### Tests use `#[rstest]`
+
+Tests use [`rstest`](https://crates.io/crates/rstest) with `#[case(...)]` for
+parameterized test cases. Prefer `#[rstest]` over writing multiple near-identical
+`#[test]` functions when a test has multiple cases. Plain `#[test]` is fine for
+single-case tests; there is no need to convert existing tests.
 
 ## AI policy
 
@@ -291,6 +301,10 @@ gitignore: add temporary files
   - Feel free to ask for help with merge conflicts.
 - You do not need to ping maintainers to request a review immediately after submission. If you do not get a response to your patch within a few days, it is fine to request a review.
   - If after a week your patch has still not been reviewed, we recommend that you ping the maintainers on our Discord channel in `#coreutils-chat`.
+- If a CI job fails and you believe it is a flaky or intermittent failure, you
+  can comment `/rerun` on the PR to re-run the failed jobs of every failed
+  workflow, or `/rerun <workflow name>` (e.g. `/rerun GnuTests`) to re-run only
+  one of them. This works even without write access to the repository.
 
 ## Platforms
 

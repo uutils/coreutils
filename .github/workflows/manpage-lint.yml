@@ -25,6 +25,11 @@ on:
 permissions:
   contents: read
 
+# End the current execution if there is a new changeset in the PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   manpage-lint:
     name: Validate manpages with mandoc
@@ -42,6 +47,7 @@ jobs:
       - name: Install prerequisites
         shell: bash
         run: |
+          sudo rm -vf /etc/apt/sources.list.d/*.list
           sudo apt-get update
           sudo apt-get install -y mandoc locales-all
           sudo apt-get install -y libselinux1-dev libsystemd-dev libacl1-dev libattr1-dev libcap-dev

@@ -7,14 +7,18 @@
 
 use divan::{Bencher, black_box};
 use uu_factor::uumain;
-use uucore::benchmark::run_util_function;
+use uucore::benchmark::get_bench_args;
 
 /// Benchmark multiple u64 digits.
 #[divan::bench(args = [(2)])]
 fn factor_multiple_u64s(bencher: Bencher, start_num: u64) {
-    bencher.bench(|| {
-        for n in start_num..=start_num + 2500 {
-            black_box(run_util_function(uumain, &[&n.to_string()]));
+    let args = (start_num..=start_num + 2500)
+        .map(|number| get_bench_args([&number.to_string()]).into_iter())
+        .collect::<Vec<_>>();
+
+    bencher.with_inputs(|| args.clone()).bench_values(|args| {
+        for args in args {
+            black_box(uumain(args));
         }
     });
 }
@@ -22,17 +26,79 @@ fn factor_multiple_u64s(bencher: Bencher, start_num: u64) {
 /// Benchmark a large u64 prime.
 #[divan::bench]
 fn factor_large_u64_prime(bencher: Bencher) {
-    bencher.bench(|| {
-        black_box(run_util_function(uumain, &["18446744073709551557"]));
-    });
+    let args = get_bench_args(["18446744073709551557"]);
+    bencher
+        .with_inputs(|| args.clone().into_iter())
+        .bench_values(|args| black_box(uumain(args)));
 }
 
 /// Benchmark a 64-bit semiprime made from two 32-bit primes.
 #[divan::bench]
 fn factor_64bit_semiprime(bencher: Bencher) {
-    bencher.bench(|| {
-        black_box(run_util_function(uumain, &["18446743979220271189"]));
-    });
+    let args = get_bench_args(["18446743979220271189"]);
+    bencher
+        .with_inputs(|| args.clone().into_iter())
+        .bench_values(|args| black_box(uumain(args)));
+}
+
+/// Many numbers in a single invocation, so that parsing, factoring and
+/// writing the results outweigh the startup cost.
+mod batch {
+    use super::{Bencher, black_box, get_bench_args, uumain};
+
+    fn factor_all<T: ToString>(bencher: Bencher, numbers: impl Iterator<Item = T>) {
+        let args = get_bench_args(numbers.map(|n| n.to_string()));
+        bencher
+            .with_inputs(|| args.clone().into_iter())
+            .bench_values(|args| black_box(uumain(args)));
+    }
+
+    /// Every number from 2 to 20001: trial division alone factors them.
+    #[divan::bench]
+    fn factor_batch_of_small_numbers(bencher: Bencher) {
+        factor_all(bencher, 2..20_002);
+    }
+
+    /// The 2000 largest `u64` values, most of which have a large cofactor
+    /// left once their small factors are removed.
+    #[divan::bench(sample_count = 10, sample_size = 1)]
+    fn factor_batch_of_largest_u64s(bencher: Bencher) {
+        factor_all(bencher, u64::MAX - 1999..=u64::MAX);
+    }
+
+    /// The 2000 values that follow 2^64, the first ones too large for a
+    /// `u64`. Their second largest prime factor is below 2^33.
+    #[divan::bench(sample_count = 10, sample_size = 1)]
+    fn factor_batch_of_smallest_u128s(bencher: Bencher) {
+        factor_all(bencher, (1u128 << 64)..(1u128 << 64) + 2000);
+    }
+
+    /// The 496 products of two distinct primes taken among 32 primes just
+    /// above 2^31, where all the time goes into Pollard's rho.
+    #[divan::bench(sample_count = 10, sample_size = 1)]
+    fn factor_batch_of_semiprimes(bencher: Bencher) {
+        // The first primes above 2^31, 2^31 + 2^20, 2^31 + 2^21, ...
+        let primes: Vec<u64> = (0..32)
+            .map(|i| {
+                let start = (1 << 31) + (i << 20) + 1;
+                (start..)
+                    .step_by(2)
+                    .find(|&n| {
+                        (3..)
+                            .step_by(2)
+                            .take_while(|d| d * d <= n)
+                            .all(|d| n % d != 0)
+                    })
+                    .unwrap()
+            })
+            .collect();
+        // Each pair once, with p < q: the primes are in increasing order.
+        let products = primes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &p)| primes[i + 1..].iter().map(move |&q| p * q));
+        factor_all(bencher, products);
+    }
 }
 
 /// Products of several primes of similar, moderate size.
@@ -42,10 +108,13 @@ fn factor_64bit_semiprime(bencher: Bencher) {
 /// splits anything, and any O(n^(1/4)) fallback never finishes. Each of them
 /// is an input GNU factor handles in well under a second.
 mod hard {
-    use super::{Bencher, black_box, run_util_function, uumain};
+    use super::{Bencher, black_box, get_bench_args, uumain};
 
     fn factor(bencher: Bencher, number: &str) {
-        bencher.bench(|| black_box(run_util_function(uumain, &[number])));
+        let args = get_bench_args([&number]);
+        bencher
+            .with_inputs(|| args.clone().into_iter())
+            .bench_values(|args| black_box(uumain(args)));
     }
 
     /// 529341446939 * 529341447079 * 529341447139

@@ -1,5 +1,16 @@
 {
 	"extends": [
 		"config:recommended"
+	],
+	"customManagers": [
+		{
+			"customType": "regex",
+			"managerFilePatterns": ["/^\\.github\\/workflows\\/CheckScripts\\.yml$/"],
+			"matchStrings": [
+				"# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\s+version: (?<currentValue>v\\S+)"
+			],
+			"packageNameTemplate": "{{{depName}}}",
+			"versioningTemplate": "semver"
+		}
 	]
 }

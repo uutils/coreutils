@@ -62,6 +62,55 @@ fn test_rmdir_empty_directory_with_parents() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn test_rmdir_verbose_write_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all(NESTED_DIR);
+    at.mkdir("other");
+    at.mkdir_all("nonempty/child");
+    let dev_full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+
+    ucmd.args(&[
+        "-pv",
+        "--ignore-fail-on-non-empty",
+        "nonempty",
+        NESTED_DIR,
+        "other",
+    ])
+    .set_stdout(dev_full)
+    .fails_with_code(1)
+    .stderr_is("rmdir: write error: No space left on device\n");
+
+    assert!(!at.dir_exists(DIR));
+    assert!(!at.dir_exists("other"));
+    assert!(at.dir_exists("nonempty/child"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_rmdir_verbose_write_error_with_removal_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir(DIR);
+    let dev_full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+
+    ucmd.args(&["-v", "missing", DIR])
+        .set_stdout(dev_full)
+        .fails_with_code(1)
+        .stderr_is(
+            "rmdir: failed to remove 'missing': No such file or directory\n\
+             rmdir: write error: No space left on device\n",
+        );
+
+    assert!(!at.dir_exists(DIR));
+}
+
+#[test]
 fn test_rmdir_nonempty_directory_no_parents() {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -181,7 +230,9 @@ fn test_verbose_nested_failure() {
             "rmdir: removing directory, 'dir/ect/ory'\n\
              rmdir: removing directory, 'dir/ect'\n",
         )
-        .stderr_is(format!("rmdir: failed to remove 'dir/ect': {NOT_EMPTY}\n"));
+        .stderr_is(format!(
+            "rmdir: failed to remove directory 'dir/ect': {NOT_EMPTY}\n"
+        ));
 }
 
 #[cfg(unix)]
@@ -207,8 +258,8 @@ fn test_rmdir_ignore_nonempty_no_permissions() {
     at.set_mode("dir/ect", 0o755);
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: read_link() not supported for symlinks")]
 fn test_rmdir_remove_symlink_file() {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -220,10 +271,27 @@ fn test_rmdir_remove_symlink_file() {
     ));
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+fn test_rmdir_parents_symlink_ancestor() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.mkdir_all("dir/sub");
+    at.symlink_dir("dir", "dl");
+
+    ucmd.arg("-p")
+        .arg("dl/sub")
+        .fails()
+        .stderr_is(format!("rmdir: failed to remove 'dl': {NOT_A_DIRECTORY}\n"));
+
+    assert!(!at.dir_exists("dir/sub"));
+}
+
 // This behavior is known to happen on Linux but not all Unixes
 #[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: read_link() not supported for symlinks")]
 fn test_rmdir_remove_symlink_dir() {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -236,8 +304,8 @@ fn test_rmdir_remove_symlink_dir() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: read_link() not supported for symlinks")]
 fn test_rmdir_remove_symlink_dangling() {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -249,8 +317,8 @@ fn test_rmdir_remove_symlink_dangling() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
-#[cfg_attr(wasi_runner, ignore = "WASI: read_link() not supported for symlinks")]
 fn test_rmdir_remove_symlink_dir_with_trailing_slashes() {
     // a symlink with trailing slashes should still be printing the 'Symbolic link not followed'
     // message
@@ -262,4 +330,14 @@ fn test_rmdir_remove_symlink_dir_with_trailing_slashes() {
     ucmd.arg("dl////")
         .fails()
         .stderr_is("rmdir: failed to remove 'dl////': Symbolic link not followed\n");
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("rmdir: failed to remove '{name}': "));
 }

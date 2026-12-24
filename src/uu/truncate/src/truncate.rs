@@ -7,10 +7,10 @@
 
 use clap::{Arg, ArgAction, Command};
 use std::ffi::OsString;
-use std::fs::{OpenOptions, metadata};
-use std::io::ErrorKind;
+use std::fs::{Metadata, OpenOptions, metadata};
+use std::io::{self, ErrorKind, Seek, SeekFrom};
 #[cfg(unix)]
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::Path;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
@@ -135,7 +135,7 @@ impl TruncateMode {
     ///
     /// # Returns
     ///
-    /// `true` is self matches Self::Absolute(_), `false` otherwise.
+    /// `true` is self matches `Self::Absolute(_)`, `false` otherwise.
     fn is_absolute(&self) -> bool {
         matches!(self, Self::Absolute(_))
     }
@@ -163,10 +163,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let io_blocks = matches.get_flag(options::IO_BLOCKS);
     let no_create = matches.get_flag(options::NO_CREATE);
-    let reference = matches
-        .get_one::<OsString>(options::REFERENCE)
-        .map(OsString::from);
-    let size = matches.get_one::<String>(options::SIZE).map(String::from);
+    let reference = matches.get_one::<OsString>(options::REFERENCE).cloned();
+    let size = matches.get_one::<String>(options::SIZE).cloned();
 
     truncate(
         &files,
@@ -257,7 +255,7 @@ fn do_file_truncate(filename: &Path, create: bool, size: u64) -> UResult<()> {
 
 /// Block size for file in question, or if file does not yet exist, for the
 /// parent directory of the file.
-fn io_block_size(path: &Path, metadata: Option<&std::fs::Metadata>) -> u64 {
+fn io_block_size(path: &Path, metadata: Option<&Metadata>) -> u64 {
     metadata.map_or_else(
         || {
             let parent = path
@@ -268,6 +266,23 @@ fn io_block_size(path: &Path, metadata: Option<&std::fs::Metadata>) -> u64 {
         },
         uucore::fs::sane_blksize::sane_blksize_from_metadata,
     )
+}
+
+/// Size of the `--reference` file. Only a regular file has its length in the
+/// metadata; for anything else, seek to its end like GNU. A directory cannot
+/// be opened this way on Windows, so there it keeps its metadata length.
+fn reference_file_size(path: &Path, metadata: &Metadata) -> io::Result<u64> {
+    if metadata.is_file() || (cfg!(not(unix)) && metadata.is_dir()) {
+        return Ok(metadata.len());
+    }
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    // Do not wait for a writer if this is a FIFO.
+    #[cfg(unix)]
+    options.custom_flags(uucore::libc::O_NONBLOCK);
+
+    options.open(path)?.seek(SeekFrom::End(0))
 }
 
 fn file_truncate(
@@ -375,7 +390,13 @@ fn truncate(
                 _ => error.map_err_context(String::new),
             })?;
 
-            Some(reference_metadata.len())
+            let reference_size =
+                reference_file_size(Path::new(&reference_path), &reference_metadata)
+                    .map_err_context(|| {
+                        translate!("truncate-error-cannot-get-size", "filename" => reference_path.quote())
+                    })?;
+
+            Some(reference_size)
         }
         None => None,
     };
@@ -433,7 +454,7 @@ fn is_modifier(c: char) -> bool {
 
 /// Parse a size string with optional modifier symbol as its first character.
 ///
-/// A size string is as described in [`Parser::parse_u64`]. The first character
+/// Leading zeros in the size are decimal padding. The first character
 /// of `size_string` might be a modifier symbol, like `'+'` or
 /// `'<'`. The first element of the pair returned by this function
 /// indicates which modifier symbol was present, or
@@ -449,37 +470,41 @@ fn is_modifier(c: char) -> bool {
 /// assert_eq!(parse_mode_and_size("+123"), Ok(TruncateMode::Extend(123)));
 /// ```
 fn parse_mode_and_size(size_string: &str) -> Result<TruncateMode, ParseSizeError> {
-    // Trim any whitespace.
-    let mut size_string = size_string.trim();
+    let size_string = size_string.trim_start();
 
-    // Get the modifier character from the size string, if any. For
-    // example, if the argument is "+123", then the modifier is '+'.
-    if let Some(c) = size_string.chars().next() {
-        // Check if there's a non-numerical string after the positive/negative sign
-        if (matches!(c, '+' | '-')) && !size_string.chars().nth(1).unwrap_or(c).is_ascii_digit() {
-            return Err(ParseSizeError::ParseFailure(format!("'{size_string}'")));
-        }
+    let Some(first) = size_string.chars().next() else {
+        return Err(ParseSizeError::ParseFailure("''".to_string()));
+    };
 
-        if is_modifier(c) {
-            size_string = &size_string[1..];
-        }
-        let allow_list = allow_list_with_all_suffixes("EgGkKmMPQRtTYZ");
-        let allow_list_ref = allow_list.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
-        Parser::default()
-            .with_allow_list(&allow_list_ref)
-            .parse_u64(size_string)
-            .map(match c {
-                '+' => TruncateMode::Extend,
-                '-' => TruncateMode::Reduce,
-                '<' => TruncateMode::AtMost,
-                '>' => TruncateMode::AtLeast,
-                '/' => TruncateMode::RoundDown,
-                '%' => TruncateMode::RoundUp,
-                _ => TruncateMode::Absolute,
-            })
-    } else {
-        Err(ParseSizeError::ParseFailure("''".to_string()))
+    let is_sign = matches!(first, '+' | '-');
+    if is_sign && !size_string[1..].starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(ParseSizeError::ParseFailure(format!("'{size_string}'")));
     }
+
+    let numeric_part = if is_modifier(first) {
+        &size_string[first.len_utf8()..]
+    } else {
+        size_string
+    };
+
+    // signed values report the full input in errors
+    let operand = if is_sign { size_string } else { numeric_part };
+
+    let allow_list = allow_list_with_all_suffixes("EgGkKmMPQRtTYZ");
+    let allow_list_ref = allow_list.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
+    Parser::default()
+        .with_allow_list(&allow_list_ref)
+        .parse_u64_with_decimal_leading_zeros(numeric_part)
+        .map_err(|error| error.with_operand(operand))
+        .map(match first {
+            '+' => TruncateMode::Extend,
+            '-' => TruncateMode::Reduce,
+            '<' => TruncateMode::AtMost,
+            '>' => TruncateMode::AtLeast,
+            '/' => TruncateMode::RoundDown,
+            '%' => TruncateMode::RoundUp,
+            _ => TruncateMode::Absolute,
+        })
 }
 
 #[cfg(test)]

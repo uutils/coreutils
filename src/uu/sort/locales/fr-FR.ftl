@@ -24,6 +24,8 @@ sort-file-operands-combined = opérande supplémentaire {$file}
     les opérandes de fichier ne peuvent pas être combinées avec --files0-from
     Essayez '{$help} --help' pour plus d'informations.
 sort-multiple-output-files = plusieurs fichiers de sortie spécifiés
+sort-multiple-compress-programs = plusieurs programmes de compression spécifiés
+sort-incompatible-tabs = tabulations incompatibles
 sort-minus-in-stdin = lors de la lecture des noms de fichiers depuis l'entrée standard, aucun nom de fichier '-' n'est autorisé
 sort-no-input-from = aucune entrée depuis {$file}
 sort-invalid-zero-length-filename = {$file}:{$line_num} : nom de fichier de longueur zéro invalide
@@ -66,8 +68,6 @@ sort-failed-to-delete-temporary-directory = échec de suppression du répertoire
 sort-failed-to-set-up-signal-handler = échec de configuration du gestionnaire de signal : {$error}
 
 # Messages d'aide
-sort-help-help = Affiche les informations d'aide.
-sort-help-version = Affiche les informations de version.
 sort-help-human-numeric = compare selon les tailles lisibles par l'humain, par ex. 1M > 100k
 sort-help-month = compare selon l'abréviation du nom du mois
 sort-help-numeric = compare selon la valeur numérique de la chaîne

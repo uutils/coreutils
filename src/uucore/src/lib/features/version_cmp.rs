@@ -10,9 +10,16 @@ use std::cmp::Ordering;
 /// Compares the non-digit parts of a version.
 /// Special cases: ~ are before everything else, even ends ("a~" < "a")
 /// Letters are before non-letters
-fn version_non_digit_cmp(a: &[u8], b: &[u8]) -> Ordering {
-    let mut a_chars = a.iter();
-    let mut b_chars = b.iter();
+fn version_non_digit_cmp(a: &[u8], b: &[u8], ignore_case: bool) -> Ordering {
+    let fold = |c: &u8| {
+        if ignore_case {
+            c.to_ascii_uppercase()
+        } else {
+            *c
+        }
+    };
+    let mut a_chars = a.iter().map(fold);
+    let mut b_chars = b.iter().map(fold);
     loop {
         match (a_chars.next(), b_chars.next()) {
             (Some(c1), Some(c2)) if c1 == c2 => {}
@@ -26,7 +33,7 @@ fn version_non_digit_cmp(a: &[u8], b: &[u8]) -> Ordering {
             (Some(c1), Some(c2)) if !c1.is_ascii_alphabetic() && c2.is_ascii_alphabetic() => {
                 return Ordering::Greater;
             }
-            (Some(c1), Some(c2)) => return c1.cmp(c2),
+            (Some(c1), Some(c2)) => return c1.cmp(&c2),
         }
     }
 }
@@ -61,10 +68,26 @@ fn remove_file_ending(a: &[u8]) -> &[u8] {
 }
 
 /// Compare two version strings.
-pub fn version_cmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
-    let str_cmp = a.cmp(b);
-    if str_cmp == Ordering::Equal {
-        return str_cmp;
+pub fn version_cmp(a: &[u8], b: &[u8]) -> Ordering {
+    version_cmp_impl(a, b, false)
+}
+
+/// Compare two version strings, treating ASCII lowercase letters as
+/// their uppercase equivalents.
+pub fn version_cmp_ignore_case(a: &[u8], b: &[u8]) -> Ordering {
+    version_cmp_impl(a, b, true)
+}
+
+fn version_cmp_impl(mut a: &[u8], mut b: &[u8], ignore_case: bool) -> Ordering {
+    let same = |a: &[u8], b: &[u8]| {
+        if ignore_case {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    if same(a, b) {
+        return Ordering::Equal;
     }
 
     // Special cases:
@@ -101,18 +124,16 @@ pub fn version_cmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
         _ => {}
     }
 
-    // Try to strip file extensions
-    let (mut a, mut b) = match (remove_file_ending(a), remove_file_ending(b)) {
-        (a_stripped, b_stripped) if a_stripped == b_stripped => {
-            // If both would be the same after stripping file extensions, don't strip them.
-            (a, b)
-        }
-        stripped => stripped,
-    };
+    // If the stems tie, the endings decide.
+    let (stem_a, stem_b) = (remove_file_ending(a), remove_file_ending(b));
+    version_parts_cmp(stem_a, stem_b, ignore_case)
+        .then_with(|| version_parts_cmp(a, b, ignore_case))
+}
 
-    // 1. Compare leading non-numerical part
-    // 2. Compare leading numerical part
-    // 3. Repeat
+/// 1. Compare leading non-numerical part
+/// 2. Compare leading numerical part
+/// 3. Repeat
+fn version_parts_cmp(mut a: &[u8], mut b: &[u8], ignore_case: bool) -> Ordering {
     while !a.is_empty() || !b.is_empty() {
         let a_numerical_start = a.iter().position(u8::is_ascii_digit).unwrap_or(a.len());
         let b_numerical_start = b.iter().position(u8::is_ascii_digit).unwrap_or(b.len());
@@ -120,7 +141,7 @@ pub fn version_cmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
         let a_str = &a[..a_numerical_start];
         let b_str = &b[..b_numerical_start];
 
-        match version_non_digit_cmp(a_str, b_str) {
+        match version_non_digit_cmp(a_str, b_str, ignore_case) {
             Ordering::Equal => {}
             ord => return ord,
         }
@@ -159,7 +180,7 @@ pub fn version_cmp(mut a: &[u8], mut b: &[u8]) -> Ordering {
 
 #[cfg(test)]
 mod tests {
-    use crate::version_cmp::version_cmp;
+    use crate::version_cmp::{version_cmp, version_cmp_ignore_case};
     use std::cmp::Ordering;
     #[test]
     fn test_version_cmp() {
@@ -366,6 +387,45 @@ mod tests {
             version_cmp(b"a\0a", b"a"),
             Ordering::Greater,
             "NULL bytes are handled comparison"
+        );
+    }
+
+    #[test]
+    fn test_version_cmp_endings_decide_version_equal_stems() {
+        // The stems only differ in leading zeros, so they tie as versions and the
+        // endings must decide. Equal here makes `sort -V -u` drop one of the lines.
+        for (a, b) in [
+            (&b"tool-1.00.txt"[..], &b"tool-1.0.exe"[..]),
+            (b"tool-1.00", b"tool-1.0.exe"),
+            (b"01.txt", b"1.log"),
+            (b"setup0.txt", b"setup.exe"),
+            (b"lib-2.010.so", b"lib-2.10.a"),
+            (b"app-1.00.zip", b"app-1.0.tar.gz"),
+        ] {
+            assert_ne!(version_cmp(a, b), Ordering::Equal);
+            assert_eq!(version_cmp(a, b), version_cmp(b, a).reverse());
+        }
+        assert_eq!(
+            version_cmp(b"tool-1.00.txt", b"tool-1.0.exe"),
+            Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn test_version_cmp_ignore_case() {
+        assert_eq!(version_cmp_ignore_case(b"Beef", b"beef"), Ordering::Equal);
+        assert_eq!(
+            version_cmp_ignore_case(b"Beef", b"apple"),
+            Ordering::Greater
+        );
+        assert_eq!(version_cmp_ignore_case(b"a2", b"A10"), Ordering::Less);
+        assert_eq!(
+            version_cmp_ignore_case(b"A1.TXT", b"a1.txt"),
+            Ordering::Equal
+        );
+        assert_eq!(
+            version_cmp_ignore_case(b"file-B2", b"file-a10"),
+            Ordering::Greater
         );
     }
 }
