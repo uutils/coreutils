@@ -105,6 +105,8 @@ fn test_default_wrap_with_newlines() {
 #[case::fold_after_tab_as_word_boundary(&["-w10", "-s"], "a\tbbb\n", "a\t\nbbb\n")]
 #[case::fold_at_word_boundary_only_whitespace(&["-w2", "-s"], "    ", "  \n  ")]
 #[case::fold_at_word_boundary_only_whitespace_preserve_final_newline(&["-w2", "-s"], "    \n", "  \n  \n")]
+#[case::printable_ascii_boundaries(&["-w2"], " ~\x08~~\r~ x", " ~\x08~\n~\r~ \nx")]
+#[case::characters_around_ascii_controls(&["-c", "-w2"], " \x1F~\x7Fx", " \x1F\n~\x7F\nx")]
 #[case::backspace_should_decrease_column_count(&["-w2"], "1\x08345", "1\x0834\n5")]
 #[case::backspace_should_not_decrease_column_count_past_zero(&["-w2"], "1\x08\x083456", "1\x08\x0834\n56")]
 #[case::carriage_return_should_reset_column_count(&["-w6"], "12345\r123456789abcdef", "12345\r123456\n789abc\ndef")]
@@ -434,12 +436,67 @@ fn test_zero_width_data_line_counts() {
     );
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" fold - <&-"#)]
+#[case::write_only(r#"exec "$0" fold 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("fold: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" fold short >&-"#)]
+#[case::read_only(r#"exec "$0" fold short 1</dev/null"#)]
+#[case::columns(r#"exec "$0" fold long missing >&-"#)]
+#[case::bytes(r#"exec "$0" fold -b long missing >&-"#)]
+#[case::characters(r#"exec "$0" fold -c long missing >&-"#)]
+fn test_unwritable_stdout(#[case] command: &str) {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("short", "x\n");
+    // Force a write before fold opens the next operand.
+    at.write("long", &"x".repeat(io_buf_size_times_two()));
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("fold: write error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_unused_closed_streams() {
+    let (at, scene) = uutests::at_and_ts!();
+    at.touch("empty");
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" fold empty <&- >&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .no_output();
+}
+
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
 #[test]
-fn test_fold_reports_no_space_left_on_dev_full() {
+fn test_fold_reports_write_error_on_dev_full() {
     use std::fs::OpenOptions;
     use std::process::Stdio;
 
+    let error = if cfg!(wasip2_runner) {
+        "I/O error"
+    } else {
+        "No space left on device"
+    };
     for &byte in &[b'\n', b'\0', 0xC3u8] {
         let dev_full = OpenOptions::new()
             .write(true)
@@ -449,8 +506,8 @@ fn test_fold_reports_no_space_left_on_dev_full() {
         new_ucmd!()
             .pipe_in(vec![byte; 1024])
             .set_stdout(Stdio::from(dev_full))
-            .fails()
-            .stderr_contains("No space left");
+            .fails_with_code(1)
+            .stderr_only(format!("fold: write error: {error}\n"));
     }
 }
 
