@@ -1068,7 +1068,7 @@ fn test_fast_copy_resizes_pipe_for_large_file() {
         eprintln!("TEST SKIPPED: pipe size ({pipe_sz}) < 64 KiB");
         return;
     }
-    
+
     let Ok(output) = std::process::Command::new("strace")
         .args(["-qq", "-o", "trace"])
         .args(["-e", "trace=?pipe,pipe2,?fcntl,?fcntl64"])
