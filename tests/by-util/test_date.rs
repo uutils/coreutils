@@ -3,9 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore AEDT AEST EEST NZDT NZST Kolkata Iseconds févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros Wednes Ihours uppercases xffx
-
-use std::cmp::Ordering;
+// spell-checker:ignore AEDT AEST EEST CET EET NZDT NZST Kolkata Iseconds Shanghai Taipei Dublin Havana févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros Wednes Ihours uppercases xffx
 
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
@@ -140,6 +138,15 @@ fn test_large_year_custom_formats_match_gnu() {
 }
 
 #[test]
+fn test_extended_year_iso_week_year_padding() {
+    // December 31, 10002 is in the first ISO week of 10003.
+    new_ucmd!()
+        .args(&["-u", "-d", "10002-12-31", "+%g|%_g|%-g|%+3g"])
+        .succeeds()
+        .stdout_only("03| 3|3|+03\n");
+}
+
+#[test]
 fn test_date_rejects_input_that_cannot_take_a_timezone() {
     // A trailing timezone abbreviation must not rescue an input that already
     // carries zone information, or that cannot take a zone at all. GNU date
@@ -174,6 +181,14 @@ fn test_date_accepts_gnu_timezone_abbreviations() {
         ("2024-01-15 12:00 KST", "03:00\n"),
         ("2024-01-15 12:00 EST", "17:00\n"),
         ("2024-01-15 12:00 IST", "06:30\n"),
+        // A standard-time abbreviation keeps its offset in summer too.
+        ("2020-06-01 12:00 WET", "12:00\n"),
+        ("2020-06-01 12:00 WEST", "11:00\n"),
+        ("2020-01-01 12:00 WEST", "11:00\n"),
+        ("2020-06-01 12:00 CET", "11:00\n"),
+        ("2020-06-01 12:00 MET", "11:00\n"),
+        ("2020-06-01 12:00 EET", "10:00\n"),
+        ("2020-01-01 12:00 CET", "11:00\n"),
     ] {
         new_ucmd!()
             .env("LC_ALL", "C")
@@ -182,6 +197,34 @@ fn test_date_accepts_gnu_timezone_abbreviations() {
             .succeeds()
             .stdout_is(expected);
     }
+}
+
+/// A zone abbreviation names several zones: `CST` is US Central, China and
+/// Cuba, `IST` is India, Israel and Ireland. GNU reads a trailing one as the
+/// current zone whenever the current zone goes by it, and only otherwise from
+/// its own table.
+#[rstest]
+// The current zone goes by the abbreviation, so it wins.
+#[case::shanghai_cst("Asia/Shanghai", "2024-06-01 12:00:00 CST", "1717214400\n")]
+#[case::taipei_cst("Asia/Taipei", "2024-06-01 12:00:00 CST", "1717214400\n")]
+#[case::dublin_ist("Europe/Dublin", "2024-06-01 05:00:00 IST", "1717214400\n")]
+#[case::havana_cdt("America/Havana", "2024-06-01 08:00:00 CDT", "1717243200\n")]
+// It does not, so the table decides: CST is US Central (UTC-6), IST is India
+// (UTC+5:30).
+#[case::utc_cst("UTC0", "2024-06-01 12:00:00 CST", "1717264800\n")]
+#[case::dublin_cst("Europe/Dublin", "2024-06-01 12:00:00 CST", "1717264800\n")]
+#[case::utc_ist("UTC0", "2024-01-15 12:00:00 IST", "1705300200\n")]
+fn test_date_trailing_abbreviation_resolved_against_current_zone(
+    #[case] tz: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .env("TZ", tz)
+        .args(&["-d", input, "+%s"])
+        .succeeds()
+        .stdout_is(expected);
 }
 
 #[test]
@@ -461,6 +504,20 @@ fn test_date_utc_output_formats() {
     }
 }
 
+#[rstest]
+#[case::iso_then_email(&["-I", "-R"], "Thu, 01 Jan 1970 00:00:01 +0000\n")]
+#[case::iso_then_rfc_3339(&["-Iseconds", "--rfc-3339=ns"], "1970-01-01 00:00:01.000000000+00:00\n")]
+#[case::email_then_rfc_3339(&["-R", "--rfc-3339=seconds"], "1970-01-01 00:00:01+00:00\n")]
+#[case::rfc_3339_twice(&["--rfc-3339=ns", "--rfc-3339=date"], "1970-01-01\n")]
+fn test_date_last_output_format_wins(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .env("TZ", "UTC")
+        .args(&["-d", "@1"])
+        .args(args)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_date_rejects_multiple_output_formats() {
     new_ucmd!()
@@ -557,6 +614,9 @@ fn test_date_relative_plus_after_today() {
         ("2024-06-15 12:00:00 +1 hour today", "2024-06-15 12:00:00\n"),
         ("2024-06-15 12:00:00 +1 day", "2024-06-16 11:00:00\n"),
         ("2024-06-15 12:00:00 +2 minutes", "2024-06-15 10:01:00\n"),
+        ("2025-01-15 12:00:00 EST +7 days", "2025-01-22 17:00:00\n"),
+        ("2025-01-15 12:00:00 CET +2 hours", "2025-01-15 13:00:00\n"),
+        ("2025-01-15 12:00:00 +7 days", "2025-01-16 05:00:00\n"),
     ] {
         new_ucmd!()
             .env("LANG", "C")
@@ -712,7 +772,7 @@ fn test_date_error_echoes_input_verbatim() {
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_date_set_permissions_error() {
-    if !(geteuid().is_root() || uucore::os::is_wsl_1()) {
+    if !(geteuid().is_root() || uutests::util::is_wsl_1()) {
         let result = new_ucmd!()
             .arg("--set")
             .arg("2020-03-11 21:45:00+08:00")
@@ -730,7 +790,7 @@ fn test_date_set_permissions_error() {
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_date_set_hyphen_prefixed_values() {
     // test -s flag accepts hyphen-prefixed values like "-3 days"
-    if !(geteuid().is_root() || uucore::os::is_wsl_1()) {
+    if !(geteuid().is_root() || uutests::util::is_wsl_1()) {
         let test_cases = vec!["-1 hour", "-2 days", "-3 weeks", "-1 month"];
         // The echoed date is relative to "now", so match its shape only.
         let re = Regex::new(r"^\w{3} \w{3} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} UTC \d{4}\n$").unwrap();
@@ -783,7 +843,7 @@ fn test_date_set_valid_2() {
 fn test_date_set_echo_honors_format_and_utc() {
     // The echo is printed even when the set fails (GNU does the same), so
     // the format and `-u` handling can be checked without privileges.
-    if !(geteuid().is_root() || uucore::os::is_wsl_1()) {
+    if !(geteuid().is_root() || uutests::util::is_wsl_1()) {
         // The echo goes through the user's format string.
         new_ucmd!()
             .args(&["--set", "2020-03-12 13:30:00+08:00", "+%F %T %Z"])
@@ -1121,7 +1181,7 @@ fn test_negative_offset() {
                 let date = out.trim().parse::<Timestamp>().unwrap();
                 // Is the resulting date roughly what is expected?
                 let expected_date = Timestamp::now() - offset;
-                (date - expected_date).abs().compare(10.minutes()).unwrap() == Ordering::Less
+                (date - expected_date).abs() < jiff::SignedDuration::from_secs(10 * 60)
             });
     }
 }
@@ -1133,7 +1193,7 @@ fn test_relative_weekdays() {
         for direction in ["last", "this", "next"] {
             // `date` reads the clock itself; run it again if UTC midnight passed meanwhile
             for _ in 0..2 {
-                let today = Timestamp::now().to_zoned(TimeZone::UTC).date();
+                let today = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
                 let weekday = today
                     .checked_add(offset.days())
                     .unwrap()
@@ -1145,7 +1205,7 @@ fn test_relative_weekdays() {
                     .arg("--rfc-3339=seconds")
                     .arg("--utc")
                     .succeeds();
-                if Timestamp::now().to_zoned(TimeZone::UTC).date() != today {
+                if Timestamp::now().to_zoned_datetime(TimeZone::UTC).date() != today {
                     continue;
                 }
                 let expected = match (direction, offset) {
@@ -1154,7 +1214,10 @@ fn test_relative_weekdays() {
                     ("next", 0) => today.checked_add(7.days()).unwrap(),
                     _ => today.checked_add(offset.days()).unwrap(),
                 };
-                let expected_ts = expected.to_zoned(TimeZone::UTC).unwrap().timestamp();
+                let expected_ts = expected
+                    .to_zoned_datetime(TimeZone::UTC)
+                    .unwrap()
+                    .timestamp();
                 let got = result.stdout_str().trim().parse::<Timestamp>().unwrap();
                 assert_eq!(got, expected_ts);
                 break;
@@ -1515,7 +1578,7 @@ fn test_date_numeric_d_basic_utc() {
     // Verify GNU-compatible pure-digit parsing for -d STRING under UTC
     // 0/00 -> today at 00:00; 7/07 -> today at 07:00; 0700 -> today at 07:00
     for (input, hour, minute) in [("0", 0, 0), ("7", 7, 0), ("0700", 7, 0)] {
-        let before = Timestamp::now().to_zoned(TimeZone::UTC).date();
+        let before = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
         let out = new_ucmd!()
             .env("TZ", "UTC0")
             .arg("-d")
@@ -1523,7 +1586,7 @@ fn test_date_numeric_d_basic_utc() {
             .arg("+%F %T %Z")
             .succeeds();
 
-        let after = Timestamp::now().to_zoned(TimeZone::UTC).date();
+        let after = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
         let expected = |day: jiff::civil::Date| {
             format!(
                 "{:04}-{:02}-{:02} {hour:02}:{minute:02}:00 UTC\n",
@@ -1947,6 +2010,23 @@ fn test_date_military_timezone_with_offset_variations() {
 }
 
 #[test]
+fn test_date_military_timezone_hour_out_of_range() {
+    new_ucmd!()
+        .env("TZ", "UTC")
+        .args(&["-d", "z23", "+%T"])
+        .succeeds()
+        .stdout_is("23:00:00\n");
+
+    for input in ["z24", "m24", "A25", "z99"] {
+        new_ucmd!()
+            .env("TZ", "UTC")
+            .args(&["-d", input])
+            .fails_with_code(1)
+            .stderr_is(format!("date: invalid date '{input}'\n"));
+    }
+}
+
+#[test]
 fn test_date_military_timezone_with_offset_and_date() {
     let test_cases = vec![
         ("m", -1), // M = UTC+12
@@ -1968,7 +2048,7 @@ fn test_date_military_timezone_with_offset_and_date() {
     ];
 
     for (input, day_delta) in test_cases {
-        let before = Timestamp::now().to_zoned(TimeZone::UTC).date();
+        let before = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
         let out = new_ucmd!()
             .env("TZ", "UTC")
             .arg("-d")
@@ -1976,7 +2056,7 @@ fn test_date_military_timezone_with_offset_and_date() {
             .arg("+%F")
             .succeeds();
 
-        let after = Timestamp::now().to_zoned(TimeZone::UTC).date();
+        let after = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
         let expected = |day: jiff::civil::Date| {
             format!(
                 "{}\n",
@@ -2607,6 +2687,8 @@ fn test_date_negative_fractional_epoch_flooring() {
         ("@-100.5", "+%s", "-101\n"),
         ("@-0.5", "+%5s", "-0001\n"),
         ("@-0.5", "+%_5s", "   -1\n"),
+        // Case flags do not override the padding flag.
+        ("@-0.5", "+%_#5s|%-^5s", "   -1|-1\n"),
         // Positive fractions and whole seconds are unaffected.
         ("@42.9", "+%s", "42\n"),
         ("@-7", "+%s", "-7\n"),
@@ -3409,6 +3491,14 @@ fn test_date_format_modifier_underscore_padding() {
 }
 
 #[test]
+fn test_date_format_modifier_width_on_newline_and_tab() {
+    new_ucmd!()
+        .args(&["-d", "2026-03-04", "+[%5n|%5t|%^5n|%05t]"])
+        .succeeds()
+        .stdout_is("[    \n|    \t|    \n|0000\t]\n");
+}
+
+#[test]
 fn test_date_format_modifier_no_pad() {
     // Test no-pad flag: %-10Y suppresses all padding (width ignored)
     new_ucmd!()
@@ -4004,6 +4094,17 @@ fn test_write_error() {
         .stderr_is("date: write error: No space left on device\n");
 }
 
+#[cfg(all(unix, not(wasi_runner), not(target_os = "android")))]
+#[test]
+fn test_date_closed_stdout() {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", r#""$0" date >&-"#])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_is("date: write error: Bad file descriptor\n");
+}
+
 #[test]
 fn test_date_allow_missing_year() {
     new_ucmd!().arg("-d").arg("01.01. 03:00 p.m.").succeeds();
@@ -4161,4 +4262,81 @@ fn test_invalid_date_escaping_depends_on_locale() {
             .fails_with_code(1)
             .stderr_is(expected);
     }
+}
+
+#[cfg(feature = "json")]
+fn parse_json_date(stdout: &str) -> serde_json::Value {
+    serde_json::from_str(stdout).unwrap()
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_date_json_record() {
+    let result = new_ucmd!()
+        .env("TZ", "Pacific/Auckland")
+        .args(&["--output-format=json", "-d", "2019-11-30 21:47:13"])
+        .succeeds();
+    assert_eq!(
+        parse_json_date(result.stdout_str()),
+        serde_json::json!({
+            "year": 2019,
+            "month": "Nov",
+            "month_num": 11,
+            "day": 30,
+            "weekday": "Sat",
+            "weekday_num": 6,
+            "hour": 9,
+            "hour_24": 21,
+            "minute": 47,
+            "second": 13,
+            "period": "PM",
+            "timezone": "NZDT",
+            "utc_offset": "+1300",
+            "day_of_year": 334,
+            "week_of_year": 47,
+            "iso": "2019-11-30T21:47:13+13:00",
+            "epoch": 1_575_103_633,
+            "epoch_utc": 1_575_103_633,
+            "timezone_aware": true,
+        })
+    );
+}
+
+#[cfg(feature = "json")]
+#[rstest]
+#[case::local(&[], "NZDT", 21)]
+#[case::universal(&["-u"], "UTC", 8)]
+fn test_date_json_time_zone(#[case] args: &[&str], #[case] timezone: &str, #[case] hour_24: u8) {
+    let result = new_ucmd!()
+        .env("TZ", "Pacific/Auckland")
+        .args(&["--output-format=json", "-d", "@1575103633"])
+        .args(args)
+        .succeeds();
+    let value = parse_json_date(result.stdout_str());
+    assert_eq!(value["timezone"], timezone);
+    assert_eq!(value["hour_24"], hour_24);
+    assert_eq!(value["epoch"], 1_575_103_633);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_date_json_file_gives_array() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("when", "1999-06-07 05:04\nnot a date\n2031-12-25 18:00\n");
+    let result = ucmd
+        .env("TZ", "UTC0")
+        .args(&["--output-format=json", "-f", "when"])
+        .fails_with_code(1);
+    result.stderr_is("date: invalid date 'not a date'\n");
+    let value = parse_json_date(result.stdout_str());
+    let days: Vec<_> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["iso"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        days,
+        ["1999-06-07T05:04:00+00:00", "2031-12-25T18:00:00+00:00"]
+    );
 }

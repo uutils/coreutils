@@ -3,12 +3,29 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore readelf
+// spell-checker:ignore readelf xffcoreutils FFFD xffecho
 
 use uutests::util::TestScenario;
 
 #[cfg(unix)]
 use std::os::unix::fs::symlink as symlink_file;
+
+fn hard_link_or_copy(src: &std::path::Path, dest: &std::path::Path) {
+    if std::fs::hard_link(src, dest).is_err() {
+        // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
+        #[cfg(unix)]
+        {
+            let res = std::process::Command::new("cp")
+                .arg(src)
+                .arg(dest)
+                .status()
+                .unwrap();
+            assert!(res.success(), "{res:?}");
+        }
+        #[cfg(not(unix))]
+        std::fs::copy(src, dest).unwrap();
+    }
+}
 
 // Use the ctor attribute to run this function before any tests
 #[ctor::ctor(unsafe)]
@@ -21,52 +38,83 @@ fn init() {
     );
 }
 
-#[test]
+#[rstest::rstest]
+#[case("true.false", 1)]
+#[case("false.true", 0)]
 #[cfg(all(
-    feature = "env",
-    any(target_os = "linux", target_os = "android"),
-    not(target_env = "musl")
+    any(unix, windows),
+    not(wasi_runner),
+    feature = "true",
+    feature = "false"
 ))]
-fn binary_name_protection() {
-    let ts = TestScenario::new("env");
-    let bin = ts.bin_path.clone();
-    ts.ucmd()
-        .arg("-a")
-        .arg("hijacked")
-        .arg(&bin)
-        .arg("--version")
-        .succeeds()
-        .stdout_contains("coreutils");
+fn test_util_name_with_dot(#[case] name: &str, #[case] exit_code: i32) {
+    let ts = TestScenario::new(name);
+    #[cfg(unix)]
+    let name = ts.fixtures.plus(name);
+    #[cfg(windows)]
+    let name = ts.fixtures.plus(format!("{name}.exe"));
+    hard_link_or_copy(&ts.bin_path, &name);
+
+    ts.cmd(&name).run().code_is(exit_code).no_output();
 }
 
-// missing /proc/self/fd on Android?
+// The multicall `coreutils` binary already has the strongest AppArmor
+// profile, so argv0 may safely select the utility.
 #[test]
+#[cfg(all(feature = "env", unix))]
+fn binary_name_argv0_coreutils() {
+    let ts = TestScenario::new("env");
+    let coreutils = uutests::util::get_tests_binary();
+    ts.ucmd()
+        .arg("-a")
+        .arg("env")
+        .arg(coreutils)
+        .arg("--version")
+        .succeeds()
+        .stdout_contains("env (uutils ");
+}
+
+#[rstest::rstest]
+#[case::memfd(true, "/proc/self/fd")] // /proc/self/exe points /memfd:
+#[case::dev_fd_pointing_file(false, "/dev/fd")] // /proc/self/exe points a real file
 #[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_execfn_fallback() {
+fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     use std::process::Command;
-    let ts = TestScenario::new("true");
-    let fd = rustix::fs::memfd_create("a", rustix::fs::MemfdFlags::empty()).unwrap();
-    let mut file = std::fs::File::from(fd);
-    let mut source = std::fs::File::open(&ts.bin_path).unwrap();
-    std::io::copy(&mut source, &mut file).unwrap();
+    let file = if use_memfd {
+        let ts = TestScenario::new("true");
+        let fd = rustix::fs::memfd_create("a", rustix::fs::MemfdFlags::empty()).unwrap();
+        let mut file = std::fs::File::from(fd);
+        let mut source = std::fs::File::open(&ts.bin_path).unwrap();
+        std::io::copy(&mut source, &mut file).unwrap();
+        file
+    } else {
+        let coreutils = uutests::util::get_tests_binary();
+        std::fs::File::open(coreutils).unwrap()
+    };
     let raw_fd = file.as_raw_fd();
+    assert!(
+        Command::new(format!("{at_execfn_dir}/{raw_fd}"))
+            .arg0("true")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
 
-    // memfd has AT_EXECFN as below. Fallback to argv[0]
-    let res1 = Command::new(format!("/proc/self/fd/{raw_fd}"))
-        .arg0("true")
-        .output()
-        .unwrap()
-        .status
-        .success();
-    // fexecve uses /dev/fd which is symlink to /proc/self/fd/N
-    let res2 = Command::new(format!("/dev/fd/{raw_fd}"))
-        .arg0("true")
-        .output()
-        .unwrap()
-        .status
-        .success();
-    assert!(res1 && res2);
+#[test]
+#[cfg(all(unix, feature = "env"))]
+fn binary_name_argv0_slash() {
+    let ts = TestScenario::new("env");
+    ts.ucmd()
+        .arg("-a")
+        .arg("/")
+        .arg(&ts.bin_path)
+        .arg("env")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("coreutils: unknown program ''''\n");
 }
 
 #[rstest::rstest]
@@ -120,10 +168,6 @@ fn execution_phrase_double() {
     use std::process::Command;
 
     let scenario = TestScenario::new("ls");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     let output = Command::new(&scenario.bin_path)
         .arg("ls")
         .arg("--some-invalid-arg")
@@ -147,10 +191,6 @@ fn util_name_double() {
     };
 
     let scenario = TestScenario::new("sort");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     let mut child = Command::new(&scenario.bin_path)
         .arg("sort")
         .stdin(Stdio::piped())
@@ -174,10 +214,6 @@ fn util_name_single() {
     };
 
     let scenario = TestScenario::new("sort");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
 
     symlink_file(&scenario.bin_path, scenario.fixtures.plus("uu-sort")).unwrap();
     let mut child = Command::new(scenario.fixtures.plus("uu-sort"))
@@ -195,16 +231,11 @@ fn util_name_single() {
 }
 
 #[test]
-#[cfg(unix)]
 fn util_invalid_name_help() {
     use std::process::Command;
 
     let scenario = TestScenario::new("invalid_name");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
-    symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
+    hard_link_or_copy(&scenario.bin_path, &scenario.fixtures.plus("invalid_name"));
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .arg("--help")
         .status()
@@ -213,56 +244,70 @@ fn util_invalid_name_help() {
     assert_eq!(code, Some(1));
 }
 
-#[test]
-// The exact set of permitted filenames depends on many factors. Non-UTF-8 strings
-// work on very few platforms, but linux works, especially because it also increases
-// the likelihood that a filesystem is being used that supports non-UTF-8 filenames.
 #[cfg(target_os = "linux")]
-fn util_non_utf8_name_help() {
-    // Make sure we don't crash even if the util name is invalid UTF-8.
-    use std::{
-        ffi::OsStr,
-        os::unix::ffi::OsStrExt,
-        process::{Command, Stdio},
-    };
+fn non_utf_with(name: &[u8], arg: &[u8]) -> std::process::Output {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    let ts = TestScenario::new("invalid_name");
+    let path = ts.fixtures.plus(OsStr::from_bytes(name));
+    symlink_file(&ts.bin_path, &path).unwrap();
+    std::process::Command::new(&path)
+        .arg(OsStr::from_bytes(arg))
+        .output()
+        .unwrap()
+}
 
-    let scenario = TestScenario::new("invalid_name");
-    let non_utf8_path = scenario.fixtures.plus(OsStr::from_bytes(b"\xff"));
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
+#[test]
+#[cfg(target_os = "linux")]
+fn util_non_utf8_option() {
+    let output = non_utf_with(b"coreutils", b"--\xFFflag");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        "coreutils: unrecognized option '--\u{FFFD}flag'\n".as_bytes()
+    );
+}
 
-    symlink_file(&scenario.bin_path, &non_utf8_path).unwrap();
-    let child = Command::new(&non_utf8_path)
-        .arg("--help")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
+#[test]
+#[cfg(target_os = "linux")]
+fn util_non_utf8_not_found() {
+    let output = non_utf_with(b"\xff", b"--help");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, b"coreutils: unknown program '$'\\xFF''\n");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn util_non_utf8_prefix_help() {
+    let output = non_utf_with(b"\xffcoreutils", b"--help");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stderr, b"");
     let output_str = String::from_utf8(output.stdout).unwrap();
     assert!(output_str.contains("(multi-call binary)"), "{output_str:?}");
     assert!(
-        output_str.contains("Usage: <unknown binary name> [function "),
+        output_str.contains("Usage: \u{FFFD}coreutils [function [arguments...]]"),
         "{output_str:?}"
     );
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(all(target_os = "linux", feature = "echo"))]
+fn util_non_utf8_dispatch() {
+    let output = non_utf_with(b"\xffecho", b"hello");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout, "hello\n");
+}
+
+#[test]
 fn util_invalid_name_invalid_command() {
     use std::process::Command;
 
     let scenario = TestScenario::new("invalid_name");
-    symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
+    hard_link_or_copy(&scenario.bin_path, &scenario.fixtures.plus("invalid_name"));
 
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .status()
@@ -276,10 +321,6 @@ fn util_version() {
     use std::process::{Command, Stdio};
 
     let scenario = TestScenario::new("--version");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
     for arg in ["-V", "--version"] {
         let child = Command::new(&scenario.bin_path)
             .arg(arg)
@@ -303,10 +344,6 @@ fn test_musl_no_dynamic_deps() {
     use std::process::Command;
 
     let scenario = TestScenario::new("test_musl_no_dynamic_deps");
-    if !scenario.bin_path.exists() {
-        println!("Skipping test: Binary not found at {:?}", scenario.bin_path);
-        return;
-    }
 
     let output = Command::new("readelf")
         .arg("-d")
@@ -338,24 +375,30 @@ fn test_sorted_utils() {
     assert!(out.lines().filter(|s| !s.is_empty()).is_sorted());
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu", feature = "echo"))]
+#[cfg(all(target_os = "linux", feature = "echo"))]
 #[rstest::rstest]
-#[case::relative_target_absolute_alias(false, false, false)]
-#[case::relative_target_path_lookup(false, true, false)]
-#[case::absolute_target_absolute_alias(true, false, false)]
-#[case::absolute_target_path_lookup(true, true, false)]
-#[case::relative_target_without_path(false, false, true)]
+#[case::relative_target_absolute_alias(false, false, false, true)]
+#[case::relative_target_path_lookup(false, true, false, true)]
+#[case::absolute_target_absolute_alias(true, false, false, true)]
+#[case::absolute_target_path_lookup(true, true, false, true)]
+#[case::relative_target_without_path(false, false, true, true)]
+#[case::reject_symlink_chain(false, false, false, false)]
 fn test_utility_alias_symlink_chain(
     #[case] absolute_target: bool,
     #[case] path_lookup: bool,
     #[case] unset_path: bool,
+    #[case] real_binary_target: bool,
 ) {
     use std::os::unix::process::CommandExt;
     use std::process::Command;
     let scene = TestScenario::new("alias");
     let at = &scene.fixtures;
     at.mkdir("bin");
-    symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
+    if real_binary_target {
+        hard_link_or_copy(&scene.bin_path, &at.plus("bin/echo"));
+    } else {
+        symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
+    }
     let target = if absolute_target {
         at.plus("bin/echo")
     } else {
@@ -375,9 +418,15 @@ fn test_utility_alias_symlink_chain(
         command.env("PATH", at.root_dir_resolved());
     }
     let output = command.output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"hello world\n");
-    assert!(output.stderr.is_empty());
+    if real_binary_target {
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"hello world\n");
+        assert!(output.stderr.is_empty());
+    } else {
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty());
+        // no check for stderr since we could improve error message
+    }
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -400,4 +449,127 @@ fn test_utility_alias_rejects_unknown_target(#[case] chain: bool) {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(output.stderr, b"coreutils: unknown program 'dummy'\n");
+}
+
+#[test]
+#[cfg(all(feature = "echo", feature = "true", feature = "false"))]
+fn coreutils_prog_option() {
+    use std::process::Command;
+    let scene = TestScenario::new("dispatch");
+    let output = Command::new(&scene.bin_path)
+        .args(["--coreutils-prog=echo", "hello", "world"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"hello world\n");
+    assert!(output.stderr.is_empty());
+    for (name, expected) in [("true", 0), ("false", 1)] {
+        let output = Command::new(&scene.bin_path)
+            .arg(format!("--coreutils-prog={name}"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{name}: {output:?}");
+    }
+    for name in ["missing_program", "", "--list", "--version"] {
+        let output = Command::new(&scene.bin_path)
+            .arg(format!("--coreutils-prog={name}"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        assert!(output.stdout.is_empty());
+        let expected = if name.is_empty() {
+            "coreutils: unknown program ''''\n".to_owned()
+        } else {
+            format!("coreutils: unknown program '{name}'\n")
+        };
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    }
+}
+
+#[test]
+#[cfg(all(feature = "true", feature = "ls"))]
+fn recognized_name_takes_precedence_over_coreutils_prog() {
+    let scene = TestScenario::new("dispatch");
+    let true_path = scene.fixtures.plus("true");
+    hard_link_or_copy(&scene.bin_path, &true_path);
+
+    scene
+        .cmd(true_path)
+        .arg("--coreutils-prog=ls")
+        .succeeds()
+        .no_output();
+}
+
+#[rstest::rstest]
+#[case(&[])]
+#[case(&["--help"])]
+#[cfg(feature = "true")]
+fn coreutils_prog_option_under_unknown_name(#[case] extra_args: &[&str]) {
+    let scene = TestScenario::new("dispatch");
+    let alias = scene.fixtures.plus("invalid_name");
+    hard_link_or_copy(&scene.bin_path, &alias);
+    let output = std::process::Command::new(&alias)
+        .arg("--coreutils-prog=true")
+        .args(extra_args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        b"coreutils: unknown program 'invalid_name'\n"
+    );
+}
+
+#[test]
+#[cfg(feature = "ls")]
+fn coreutils_prog_diagnostics_use_selected_name() {
+    let scene = TestScenario::new("dispatch");
+    let output = std::process::Command::new(&scene.bin_path)
+        .args([
+            "--coreutils-prog=ls",
+            "/coreutils-nonexistent-diagnostic-path",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("ls:"));
+}
+
+// keep this test even if we dropped support of legacy kernel to avoid unnecessary syscall
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn coreutils_kernel_6_3_lacks_prctl_no_proc() {
+    use std::process::Command;
+    let template =
+        "mount -t tmpfs tmpfs /proc && strace -e trace=prctl -e fault=prctl {cmd} --version";
+    if !Command::new("unshare")
+        .args(["-rm", "sh", "-c"])
+        .arg(template.replace("{cmd}", "strace"))
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        eprintln!("TEST SKIPPED: strace did not work under unshare");
+        return;
+    }
+    let ts = TestScenario::new("coreutils");
+    ts.cmd("unshare")
+        .args(&["-rm", "sh", "-c"])
+        .arg(template.replace("{cmd}", &ts.bin_path.display().to_string()))
+        .succeeds()
+        .stdout_contains("(multi-call binary)");
+}
+
+#[test]
+#[cfg(all(unix, not(wasi_runner), feature = "true"))]
+fn coreutils_use_argv0_when_real_name_is_broken() {
+    let ts = TestScenario::new("coreutils");
+    // When VM accidentally saw host's /proc/self/exe, we misunderstand that the binary has
+    // an invalid name e.g. /usr/bin/qemu-system-x86_64 which is not an utility.
+    let real = ts.fixtures.plus("qemu-system-x86_64");
+    let symlink = ts.fixtures.plus("true");
+    hard_link_or_copy(&ts.bin_path, &real);
+    symlink_file(&real, &symlink).unwrap();
+    // Fallback to argv0
+    ts.cmd(&symlink).succeeds().no_output();
 }

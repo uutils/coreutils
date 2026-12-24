@@ -11,8 +11,8 @@ use std::ffi::OsString;
 use std::fs::{read_dir, remove_dir};
 use std::io::{self, Write};
 use std::path::Path;
-use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, set_exit_code, strip_errno};
+use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::translate;
 
 use uucore::{format_usage, show_error};
@@ -40,6 +40,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .map(Path::new)
     {
         if let Err(error) = remove(path, opts, &mut verbose_result) {
+            let ancestor = error.path != path;
             let Error { error, path } = error;
 
             if opts.ignore && dir_not_empty(&error, path) {
@@ -75,17 +76,25 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     if no_slash.is_symlink() && points_to_directory(no_slash).unwrap_or(true) {
                         show_error!(
                             "{}",
-                            translate!("rmdir-error-symbolic-link-not-followed", "path" => path.quote())
+                            translate!("rmdir-error-symbolic-link-not-followed", "path" => locale_aware_shell_escape_always(path))
                         );
                         continue;
                     }
                 }
             }
 
-            show_error!(
-                "{}",
-                translate!("rmdir-error-failed-to-remove", "path" => path.quote(), "err" => strip_errno(&error))
-            );
+            // A symlink ancestor fails with ENOTDIR and is reported like an operand.
+            if ancestor && error.kind() != io::ErrorKind::NotADirectory {
+                show_error!(
+                    "{}",
+                    translate!("rmdir-error-failed-to-remove-directory", "path" => locale_aware_shell_escape_always(path), "err" => strip_errno(&error))
+                );
+            } else {
+                show_error!(
+                    "{}",
+                    translate!("rmdir-error-failed-to-remove", "path" => locale_aware_shell_escape_always(path), "err" => strip_errno(&error))
+                );
+            }
         }
     }
 
@@ -125,7 +134,7 @@ fn remove_single<'a>(
         *verbose_result = writeln!(
             io::stdout(),
             "{}",
-            translate!("rmdir-verbose-removing-directory", "util_name" => "rmdir", "path" => path.quote())
+            translate!("rmdir-verbose-removing-directory", "util_name" => "rmdir", "path" => locale_aware_shell_escape_always(path))
         );
     }
     remove_dir(path).map_err(|error| Error { error, path })

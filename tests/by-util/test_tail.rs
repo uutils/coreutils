@@ -3,8 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) abcdefghijklmnopqrstuvwxyz efghijklmnopqrstuvwxyz vwxyz emptyfile file siette ocho nueve diez MULT watchme nofile wxyz cdefghijkl hijklmnop retargeted
-// spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE setrlimit SIGXFSZ
+// spell-checker:ignore (ToDO) abcdefghijklmnopqrstuvwxyz efghijklmnopqrstuvwxyz vwxyz emptyfile file siette ocho nueve diez MULT watchme nofile wxyz cdefghijkl hijklmnop retargeted fdinfo
+// spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE SIGXFSZ
 // spell-checker:ignore (jargon) tailable untailable datasame runneradmin tmpi
 // spell-checker:ignore (cmd) taskkill
 
@@ -79,6 +79,29 @@ const INVALID_UTF16: u16 = 0xD800;
 #[test]
 fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg(not(wasi_runner))]
+fn test_tail_getrandom_eagain() {
+    use std::process::Command;
+    // `getrandom(2)` returns `EAGAIN` when the OS cannot provide random data immediately
+    let Ok(out) = Command::new("strace")
+        .args([
+            "-o",
+            "/dev/null",
+            "-e",
+            "inject=getrandom:error=EAGAIN",
+            uutests::util::get_tests_binary(),
+            "tail",
+            "/dev/null",
+        ])
+        .output()
+    else {
+        return; // missing strace
+    };
+    assert!(out.status.success());
 }
 
 #[test]
@@ -936,8 +959,11 @@ fn test_follow_with_pid() {
         .unwrap();
     let pid = dummy.id();
 
+    // A short sleep interval makes tail check the pid well within the delay
+    // below, so it is gone before the last append arrives.
     let mut child = ucmd
         .arg("-f")
+        .arg("-s.1")
         .arg(format!("--pid={pid}"))
         .arg(FOOBAR_TXT)
         .arg(FOOBAR_2_TXT)
@@ -979,12 +1005,7 @@ fn test_follow_with_pid() {
     let third_append = "should\nbe\nignored\n";
     at.append(FOOBAR_TXT, third_append);
 
-    child
-        .make_assertion_with_delay(DEFAULT_SLEEP_INTERVAL_MILLIS)
-        .is_not_alive()
-        .with_current_output()
-        .no_output()
-        .success();
+    child.wait().unwrap().no_output().success();
 }
 
 #[test]
@@ -1701,10 +1722,10 @@ fn test_retry_descriptor_detects_truncation() {
     let at = &ts.fixtures;
     let missing = "watchme";
 
-    let expected_stderr = "tail: warning: --retry only effective for the initial open\n\
-        tail: cannot open 'watchme' for reading: No such file or directory\n\
-        tail: 'watchme' has appeared;  following new file\n\
-        tail: watchme: file truncated\n";
+    let initial_stderr = "tail: warning: --retry only effective for the initial open\n\
+        tail: cannot open 'watchme' for reading: No such file or directory\n";
+    let appeared = format!("{initial_stderr}tail: 'watchme' has appeared;  following new file\n");
+    let expected_stderr = format!("{appeared}tail: watchme: file truncated\n");
     let expected_stdout = "greetings\nhi\n";
     let mut args = vec![
         "-s.1",
@@ -1714,32 +1735,30 @@ fn test_retry_descriptor_detects_truncation() {
         missing,
         "---disable-inotify",
     ];
-    let mut delay = 150;
     for _ in 0..2 {
         let mut p = ts.ucmd().args(&args).run_no_wait();
 
-        p.make_assertion_with_delay(delay).is_alive();
+        wait_for_output(&mut p, "", initial_stderr);
 
         at.touch(missing);
-        p.delay(delay);
+        wait_for_output(&mut p, "", &appeared);
 
         at.truncate(missing, "greetings\n");
-        p.delay(delay);
+        wait_for_output(&mut p, "greetings\n", &appeared);
 
         // shorter than the previous content, so tail sees the shrink as a truncation
         at.truncate(missing, "hi\n");
-        p.delay(delay);
+        wait_for_output(&mut p, expected_stdout, &expected_stderr);
 
         p.make_assertion().is_alive();
         p.kill()
             .make_assertion()
             .with_all_output()
-            .stderr_is(expected_stderr)
+            .stderr_is(&expected_stderr)
             .stdout_is(expected_stdout);
 
         at.remove(missing);
         args.pop();
-        delay /= 3;
     }
 }
 
@@ -2121,6 +2140,49 @@ fn test_retry9() {
         .stdout_is(expected_stdout);
 }
 
+/// The removal of the followed file can be handled while its directory still
+/// exists; the later removal of the directory must still switch to polling,
+/// so the file is picked up again once the directory is recreated.
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_follow_name_dir_removed_after_file_event() {
+    use text::BACKEND;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.mkdir("dir");
+    at.write("dir/file", "foo\n");
+    let mut p = ts
+        .ucmd()
+        .args(&["-F", "-s.1", "--max-unchanged-stats=1", "dir/file"])
+        .run_no_wait();
+    p.make_assertion_with_delay(500).is_alive();
+
+    at.remove("dir/file");
+    // Leave tail time to handle the file removal before the directory goes.
+    p.delay(500);
+    at.rmdir("dir");
+    p.delay(500);
+
+    at.mkdir("dir");
+    at.write("dir/file", "bar\n");
+    p.delay(1000);
+
+    p.make_assertion().is_alive();
+    p.kill()
+        .make_assertion()
+        .with_all_output()
+        .stderr_is(format!(
+            "tail: 'dir/file' has become inaccessible: No such file or directory\n\
+             tail: directory containing watched file was removed\n\
+             tail: {BACKEND} cannot be used, reverting to polling\n\
+             tail: 'dir/file' has appeared;  following new file\n"
+        ))
+        .stdout_is("foo\nbar\n");
+}
+
 #[uutests::wasi_ignore(TailFollowDisabled)]
 #[test]
 #[cfg(all(
@@ -2281,35 +2343,33 @@ fn test_follow_name_shows_headers_on_creation() {
         "---disable-inotify",
     ];
 
-    let mut delay = 150;
+    let initial_stderr = "tail: cannot open 'log1' for reading: No such file or directory\n\
+        tail: cannot open 'log2' for reading: No such file or directory\n";
+    let first_stderr = format!("{initial_stderr}tail: 'log1' has appeared;  following new file\n");
+    let expected_stderr = format!("{first_stderr}tail: 'log2' has appeared;  following new file\n");
+    let expected_stdout = "\n==> log1 <==\nping\n\n==> log2 <==\npong\n";
+
     for _ in 0..2 {
         let mut p = ts.ucmd().args(&args).run_no_wait();
 
-        p.make_assertion_with_delay(delay).is_alive();
+        wait_for_output(&mut p, "", initial_stderr);
 
         at.truncate(file_a, "ping\n");
-        p.delay(delay);
+        wait_for_output(&mut p, "\n==> log1 <==\nping\n", &first_stderr);
 
         at.truncate(file_b, "pong\n");
-        p.delay(delay);
-
-        let expected_stderr = "tail: cannot open 'log1' for reading: No such file or directory\n\
-                tail: cannot open 'log2' for reading: No such file or directory\n\
-                tail: 'log1' has appeared;  following new file\n\
-                tail: 'log2' has appeared;  following new file\n";
-        let expected_stdout = "\n==> log1 <==\nping\n\n==> log2 <==\npong\n";
+        wait_for_output(&mut p, expected_stdout, &expected_stderr);
 
         p.make_assertion().is_alive();
         p.kill()
             .make_assertion()
             .with_all_output()
             .stdout_is(expected_stdout)
-            .stderr_is(expected_stderr);
+            .stderr_is(&expected_stderr);
 
         at.remove(file_a);
         at.remove(file_b);
         args.pop();
-        delay /= 3;
     }
 }
 
@@ -2403,53 +2463,51 @@ fn test_follow_name_remove(
     .stderr_is(follow_name_gone_stderr(&ts.util_name, file, retry));
 }
 
+/// Polls a running tail until its output matches, for up to 5 s, then asserts it.
+fn wait_for_output(
+    child: &mut uutests::util::UChild,
+    expected_stdout: &str,
+    expected_stderr: &str,
+) {
+    for _ in 0..500 {
+        if child.stdout_all() == expected_stdout && child.stderr_all() == expected_stderr {
+            return;
+        }
+        child.delay(10);
+    }
+    child
+        .make_assertion()
+        .with_all_output()
+        .stdout_is(expected_stdout)
+        .stderr_is(expected_stderr);
+}
+
 #[uutests::wasi_ignore(TailFollowDisabled)]
 #[test]
 #[cfg(all(not(target_os = "android"), not(target_os = "freebsd")))] // FIXME: for currently not working platforms
 fn test_follow_name_truncate1() {
     // This test triggers a truncate event while `tail --follow=name file` is running.
-    // $ cp file backup && head file > file && sleep 1 && cp backup file
 
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
     let source = FOLLOW_NAME_TXT;
-    let backup = "backup";
-
+    let contents = at.read(source);
+    let initial_stdout = at.read(FOLLOW_NAME_SHORT_EXP);
     let expected_stdout = at.read(FOLLOW_NAME_EXP);
-    // `expected_stdout` starts with tail's initial static output (the last 10 lines);
-    // everything after that only appears once the truncate/restore below are observed.
-    let initial_stdout = &expected_stdout[..expected_stdout.find("END(25)\n").unwrap() + 8];
     let expected_stderr = format!("{}: {source}: file truncated\n", ts.util_name);
 
-    let args = ["--follow=name", source];
-    let mut p = ts.ucmd().args(&args).run_no_wait();
-    let delay = 1000;
-    p.make_assertion().is_alive();
+    let mut p = ts.ucmd().args(&["--follow=name", source]).run_no_wait();
+    wait_for_output(&mut p, &initial_stdout, "");
 
-    // Wait for tail's initial read of `source` to finish before mutating it below.
-    // Watch registration happens before this initial output is printed, so once it
-    // appears the truncate/restore below are guaranteed to be observed as events.
-    // A fixed delay isn't enough here: a slow-starting child process (observed on
-    // macOS CI, see #12335) can otherwise race ahead of tail's own startup.
-    for _ in 0..500 {
-        if p.stdout_all() == initial_stdout {
-            break;
-        }
-        p.delay(10);
-    }
-
-    at.copy(source, backup);
-    p.delay(delay);
-
-    at.touch(source); // trigger truncate
-    p.delay(delay);
+    at.touch(source);
+    wait_for_output(&mut p, &initial_stdout, &expected_stderr);
 
     // Restore in a single write. On Windows, copying sets the final size
     // before writing the data, so tail could read zeros there and then wait
     // for more data after them.
-    at.write(source, &at.read(backup));
-    p.delay(delay);
+    at.write(source, &contents);
+    wait_for_output(&mut p, &expected_stdout, &expected_stderr);
 
     p.make_assertion().is_alive();
     p.kill()
@@ -2463,24 +2521,6 @@ fn test_follow_name_truncate1() {
 #[test]
 #[cfg(all(not(target_os = "android"), not(target_os = "freebsd")))] // FIXME: for currently not working platforms
 fn test_follow_name_truncate2() {
-    fn wait_for_output(
-        child: &mut uutests::util::UChild,
-        expected_stdout: &str,
-        expected_stderr: &str,
-    ) {
-        for _ in 0..500 {
-            if child.stdout_all() == expected_stdout && child.stderr_all() == expected_stderr {
-                return;
-            }
-            child.delay(10);
-        }
-        child
-            .make_assertion()
-            .with_all_output()
-            .stdout_is(expected_stdout)
-            .stderr_is(expected_stderr);
-    }
-
     // This test triggers a truncate event while `tail --follow=name file` is running.
     // $ ((sleep 1 && echo -n "x\nx\nx\n" >> file && sleep 1 && \
     // echo -n "x\n" > file &)>/dev/null 2>&1 &) ; tail --follow=name file
@@ -2543,7 +2583,7 @@ fn test_follow_name_truncate3() {
     p.make_assertion_with_delay(delay).is_alive();
 
     at.truncate(source, "x\n");
-    p.delay(delay);
+    wait_for_output(&mut p, expected_stdout, "");
 
     p.make_assertion().is_alive();
     p.kill()
@@ -4161,6 +4201,63 @@ fn test_when_argument_file_is_a_directory() {
         .stderr_only(expected);
 }
 
+#[cfg(unix)]
+#[test]
+fn test_unreadable_directory_is_an_open_error() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("dir");
+    at.write("next", "one\ntwo\n");
+    at.set_mode("dir", 0o111);
+    // Privileged users can still open this directory.
+    if File::open(at.plus("dir")).is_err() {
+        ts.ucmd()
+            .args(&["-n1", "dir", "next"])
+            .fails_with_code(1)
+            .stdout_is("==> next <==\ntwo\n")
+            .stderr_is("tail: cannot open 'dir' for reading: Permission denied\n");
+    }
+    at.set_mode("dir", 0o755);
+}
+
+// strace runs the native binary directly. The WASI test harness also builds on Linux.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case("-n1")]
+#[case("-c1")]
+#[case("-n+1")]
+#[case("-c+1")]
+fn test_directory_read_error(#[case] count: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("dir");
+    let Ok(output) = std::process::Command::new("strace")
+        .args([
+            "-qq",
+            "-o",
+            "/dev/null",
+            "-e",
+            "inject=read,splice:error=EIO",
+            "-P",
+        ])
+        .arg(ts.fixtures.plus("dir"))
+        .arg(&ts.bin_path)
+        .args(["tail", count, "dir"])
+        .current_dir(ts.fixtures.as_string())
+        .env("LC_ALL", "C")
+        .output()
+    else {
+        return; // strace is unavailable
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("ptrace") {
+        return; // tracing is restricted
+    }
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(stderr, format!("tail: error reading 'dir': {error}\n"));
+}
+
 // TODO: make this work on windows
 #[test]
 #[cfg(unix)]
@@ -5120,10 +5217,6 @@ fn test_follow_when_files_are_pointing_to_same_relative_file_and_file_stays_same
         ])
         .run_no_wait();
 
-    child.delay(500);
-    let same_data = "same data"; // equal size to file_data
-    at.write(relative_path_name, same_data);
-
     let expected_stdout = format!(
         "==> {0} <==\n\
         {1}\n\
@@ -5134,11 +5227,17 @@ fn test_follow_when_files_are_pointing_to_same_relative_file_and_file_stays_same
         absolute_path.to_str().unwrap(), // 2
     );
 
+    wait_for_output(&mut child, &expected_stdout, "");
+    let same_data = "same data"; // equal size to file_data
+    // Overwrite in place: at.write() briefly truncates the file to zero bytes.
+    let mut file = File::options().write(true).open(&absolute_path).unwrap();
+    file.write_all(same_data.as_bytes()).unwrap();
+
     child.make_assertion_with_delay(500).is_alive();
     child
         .kill()
         .make_assertion()
-        .with_current_output()
+        .with_all_output()
         .stdout_only(expected_stdout);
 }
 
@@ -5593,7 +5692,6 @@ fn test_when_piped_input_then_no_broken_pipe() {
     }
 }
 
-#[uutests::wasi_ignore(ClosedStdoutGenericIoError)]
 #[test]
 #[cfg(unix)]
 fn test_when_output_closed_then_no_broken_pipe() {
@@ -5607,6 +5705,38 @@ fn test_when_output_closed_then_no_broken_pipe() {
     // Dropping the stdout should not lead to an error.
     // The "Broken pipe" error should be silently ignored.
     child.close_stdout();
+    child.wait().unwrap().fails_silently();
+}
+
+#[test]
+fn test_when_output_closed_then_no_broken_pipe_with_verbose_header() {
+    let (at, mut cmd) = at_and_ucmd!();
+    at.make_file("input").set_len(10_000_000).unwrap();
+
+    let mut child = cmd
+        .args(&["-v", "-c", "10000000", "input"])
+        .set_stdout(Stdio::piped())
+        .run_no_wait();
+    // Dropping the stdout should not lead to an error, even when the first
+    // write is the "==> input <==" header rather than file content.
+    child.close_stdout();
+    child.wait().unwrap().fails_silently();
+}
+
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
+fn test_when_output_closed_then_no_broken_pipe_while_following() {
+    let (at, mut cmd) = at_and_ucmd!();
+    at.write("input", "line1\n");
+
+    let mut child = cmd
+        .args(&["-f", "input"])
+        .set_stdout(Stdio::piped())
+        .run_no_wait();
+    // Dropping the stdout should not lead to an error once new data
+    // arrives for the followed file to write out.
+    child.close_stdout();
+    at.append("input", "line2\n");
     child.wait().unwrap().fails_silently();
 }
 
@@ -5628,6 +5758,7 @@ fn test_child_when_run_with_stderr_to_stdout() {
 }
 
 #[cfg(target_os = "linux")]
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 fn test_failed_write_is_reported() {
     new_ucmd!()
@@ -5638,6 +5769,7 @@ fn test_failed_write_is_reported() {
 }
 
 #[cfg(target_os = "linux")]
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 fn test_multiple_input_files_failed_write_is_reported() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -5662,6 +5794,7 @@ fn test_failed_warning_write_is_reported() {
 }
 
 #[cfg(target_os = "linux")]
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 fn test_failed_write_is_reported_on_seekable_input() {
     let ts = TestScenario::new("tail");
@@ -5977,6 +6110,8 @@ fn test_follow_symlink_appends() {
     // Appends to the target of a symlink reach tail through the link, by
     // descriptor and by name alike: under --follow=name a symlink given on
     // the command line is not a file that was replaced by a symlink.
+    // Wait for output, not a fixed delay: on macOS tail can take over a second to start.
+    // It watches the file before its first read, so later appends must arrive via the watch.
     for follow in ["-f", "-F"] {
         let (at, mut ucmd) = at_and_ucmd!();
         at.write("2026-09-01.log", "a\n");
@@ -5984,12 +6119,11 @@ fn test_follow_symlink_appends() {
         let mut p = ucmd
             .args(&["-s.1", "--max-unchanged-stats=1", follow, "latest.log"])
             .run_no_wait();
-        p.delay(500);
+        wait_for_output(&mut p, "a\n", "");
         at.append("2026-09-01.log", "b\n");
-        // macOS reports changes late (FSEvents), so wait the platform default
-        p.delay(DEFAULT_SLEEP_INTERVAL_MILLIS);
+        wait_for_output(&mut p, "a\nb\n", "");
         at.append("2026-09-01.log", "c\n");
-        p.delay(DEFAULT_SLEEP_INTERVAL_MILLIS);
+        wait_for_output(&mut p, "a\nb\nc\n", "");
         p.kill()
             .make_assertion()
             .with_all_output()
@@ -6150,6 +6284,18 @@ fn test_invalid_count_keeps_its_leading_zeros() {
         .stderr_is("tail: invalid number of bytes: '0fb'\n");
 }
 
+#[rstest]
+#[case::empty("", "''")]
+#[case::minus_only("-", "''")]
+#[case::plus_only("+", "'+'")]
+#[case::blank(" ", "' '")]
+fn test_invalid_empty_count_is_quoted(#[case] count: &str, #[case] reported: &str) {
+    new_ucmd!()
+        .args(&["-c", count, "/dev/null"])
+        .fails_with_code(1)
+        .stderr_is(format!("tail: invalid number of bytes: {reported}\n"));
+}
+
 #[test]
 fn test_header_quotes_names_needing_it() {
     // Same quoting rules as head: only names that need it are quoted.
@@ -6194,7 +6340,6 @@ fn test_invalid_max_unchanged_stats_is_rejected() {
     for value in ["-1", "abc"] {
         new_ucmd!()
             .arg(format!("--max-unchanged-stats={value}"))
-            .pipe_in("a\n")
             .fails_with_code(1)
             .stderr_contains("invalid maximum number of unchanged stats between opens: '")
             .stderr_contains(value);

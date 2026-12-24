@@ -31,6 +31,9 @@ fn test_invalid_arg() {
 #[case::invalid_arg_number_with_ignore_returns_status_0(&["--invalid=ignore", "4Q"], "4Q\n")]
 #[case::from_unit(&["--from-unit=512", "4"], "2048\n")]
 #[case::to_unit(&["--to-unit=512", "2048"], "4\n")]
+#[case::from_unit_with_plus_and_lowercase_k(&["--from-unit=+2k", "4"], "8000\n")]
+#[case::from_unit_with_lowercase_ki(&["--from-unit=2ki", "4"], "8192\n")]
+#[case::to_unit_with_leading_blanks(&["--to-unit= \t\x0B512", "2048"], "4\n")]
 #[case::format(&["--format=--%f--", "50"], "--50--\n")]
 #[case::format_with_separate_value(&["--format", "--%f--", "50"], "--50--\n")]
 #[case::format_padding_with_prefix_and_suffix(&["--format=--%6f--", "50"], "--    50--\n")]
@@ -114,6 +117,38 @@ fn test_numfmt_stdin(#[case] args: &[&str], #[case] input: &str, #[case] expecte
         .stdout_only(expected);
 }
 
+// A carriage return, vertical tab, form feed or no-break space does not
+// separate fields: it belongs to the number, which is then invalid.
+#[rstest]
+#[case::carriage_return("1000\r\n")]
+#[case::vertical_tab("1000\x0b\n")]
+#[case::form_feed("1000\x0c\n")]
+#[case::no_break_space("1000\u{a0}\n")]
+fn test_only_space_and_tab_are_blanks(#[case] input: &str) {
+    new_ucmd!()
+        .arg("--to=si")
+        .pipe_in(input)
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("invalid suffix in input");
+}
+
+#[rstest]
+#[case::vertical_tab(&["--to=si", "--field=2"], "1000\x0b2000\n", "1000\x0b2000\n")]
+#[case::carriage_return(&["--to=si", "--field=2"], "1000\r2000\n", "1000\r2000\n")]
+#[case::ignored(&["--to=si", "--invalid=ignore"], "1000\r\n", "1000\r\n")]
+fn test_other_whitespace_stays_in_the_field(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_from_iec_i_requires_suffix() {
     new_ucmd!()
@@ -184,6 +219,111 @@ fn test_unit_hyphen_leading_as_separate_arg() {
             .args(&[opt, "-x"])
             .fails()
             .stderr_contains("invalid argument '-x' for '--");
+    }
+}
+
+#[test]
+fn test_unambiguous_abbreviations_for_from_and_to() {
+    // `--from=a` is `--from=auto`, `--from=s` is `--from=si`, and
+    // `--from=iec-` is `--from=iec-i`.
+    new_ucmd!()
+        .args(&["--from=a", "1K", "1Ki"])
+        .succeeds()
+        .stdout_only("1000\n1024\n");
+    new_ucmd!()
+        .args(&["--from=s", "1K"])
+        .succeeds()
+        .stdout_only("1000\n");
+    new_ucmd!()
+        .args(&["--from=iec-", "1Ki"])
+        .succeeds()
+        .stdout_only("1024\n");
+    new_ucmd!()
+        .args(&["--from=n", "5"])
+        .succeeds()
+        .stdout_only("5\n");
+    // `--to` accepts the same abbreviations, except `auto`, which it never takes.
+    new_ucmd!()
+        .args(&["--to=s", "1000"])
+        .succeeds()
+        .stdout_only("1.0k\n");
+    new_ucmd!()
+        .args(&["--to=iec-", "1024"])
+        .succeeds()
+        .stdout_only("1.0Ki\n");
+    // An exact value that is a prefix of another still wins: `iec`, not `iec-i`.
+    new_ucmd!()
+        .args(&["--from=iec", "1K"])
+        .succeeds()
+        .stdout_only("1024\n");
+}
+
+#[test]
+fn test_unambiguous_abbreviations_for_invalid() {
+    // `a` is abort, `f` is fail, `w` is warn and `i` is ignore.
+    new_ucmd!()
+        .args(&["--invalid=a", "4Q"])
+        .fails_with_code(2)
+        .stderr_only("numfmt: rejecting suffix in input: '4Q' (consider using --from)\n");
+    new_ucmd!()
+        .args(&["--invalid=f", "4Q"])
+        .fails_with_code(2)
+        .stdout_is("4Q\n")
+        .stderr_is("numfmt: rejecting suffix in input: '4Q' (consider using --from)\n");
+    new_ucmd!()
+        .args(&["--invalid=w", "4Q"])
+        .succeeds()
+        .stdout_is("4Q\n")
+        .stderr_is("numfmt: rejecting suffix in input: '4Q' (consider using --from)\n");
+    new_ucmd!()
+        .args(&["--invalid=i", "4Q"])
+        .succeeds()
+        .stdout_only("4Q\n");
+}
+
+#[test]
+fn test_ambiguous_abbreviations() {
+    // `i` and `ie` could be `iec` or `iec-i`, and the empty string could be
+    // anything, so all of them are rejected rather than guessed at.
+    for (opt, value) in [
+        ("--from", "i"),
+        ("--from", "ie"),
+        ("--from", ""),
+        ("--to", "i"),
+        ("--to", "ie"),
+        ("--to", ""),
+    ] {
+        new_ucmd!()
+            .args(&[&format!("{opt}={value}")])
+            .fails_with_code(1)
+            .stderr_is(format!(
+                "numfmt: ambiguous argument '{value}' for '{opt}'\n"
+            ));
+    }
+    // `--invalid` has no ambiguous non-empty prefix; the empty string
+    // matches every mode. Clap reports `--invalid=` as a missing value,
+    // as it does for `--round=`, but it is still rejected with status 1.
+    new_ucmd!()
+        .args(&["--invalid="])
+        .fails_with_code(1)
+        .stderr_contains("a value is required for '--invalid <INVALID>' but none was supplied");
+}
+
+#[test]
+fn test_abbreviation_case_and_invalid_values() {
+    // Abbreviations are case-sensitive, like the exact values.
+    for (arg, expected) in [
+        ("--from=A", "invalid argument 'A' for '--from'"),
+        ("--from=auX", "invalid argument 'auX' for '--from'"),
+        ("--to=a", "invalid argument 'a' for '--to'"),
+        ("--to=auto", "invalid argument 'auto' for '--to'"),
+        ("--invalid=A", "invalid value 'A' for '--invalid"),
+        ("--invalid=ABORT", "invalid value 'ABORT' for '--invalid"),
+    ] {
+        new_ucmd!()
+            .args(&[arg])
+            .fails_with_code(1)
+            .stderr_contains(expected);
     }
 }
 
@@ -398,6 +538,26 @@ fn test_leading_whitespace_should_imply_padding() {
 }
 
 #[test]
+fn test_rounding_past_top_suffix() {
+    new_ucmd!()
+        .args(&["--to=si", "999500000000000000000000000000000"])
+        .fails_with_code(2)
+        .stderr_only("numfmt: Number is too big and unsupported\n");
+    new_ucmd!()
+        .args(&["--to=iec", "999500000000000000000000000000000"])
+        .succeeds()
+        .stdout_only("789Q\n");
+    new_ucmd!()
+        .args(&[
+            "--to=si",
+            "--round=down",
+            "999500000000000000000000000000000",
+        ])
+        .succeeds()
+        .stdout_only("999Q\n");
+}
+
+#[test]
 fn test_to_si_should_truncate_output() {
     new_ucmd!()
         .args(&["--to=si"])
@@ -499,6 +659,11 @@ fn test_format_selected_fields() {
 
     new_ucmd!()
         .args(&["--from=auto", "--field", "1,4 3", "1K 2K 3K 4K 5K 6K"])
+        .succeeds()
+        .stdout_only("1000 2K 3000 4000 5K 6K\n");
+
+    new_ucmd!()
+        .args(&["--from=auto", "--field", "1,4\t3", "1K 2K 3K 4K 5K 6K"])
         .succeeds()
         .stdout_only("1000 2K 3000 4000 5K 6K\n");
 }
@@ -730,6 +895,10 @@ fn test_invalid_unit_size() {
     let invalid_sizes = vec![
         "A",
         "0",
+        "",
+        "+K",
+        " K",
+        "++5",
         "18446744073709551616",
         "18446744073709551615K",
         "18014398509481984Ki",
@@ -1098,6 +1267,21 @@ fn test_unit_separator() {
     ] {
         new_ucmd!().args(args).succeeds().stdout_only(expected);
     }
+}
+
+#[test]
+fn test_unit_separator_does_not_shift_fields() {
+    // "R" is a valid suffix, but it is a field of its own, not the unit of "42"
+    new_ucmd!()
+        .args(&[
+            "--field=3",
+            "--from-unit=1024",
+            "--to=iec-i",
+            "--unit-separator= ",
+        ])
+        .pipe_in("41 S 8192 2048\n42 R 8192 2048\n")
+        .succeeds()
+        .stdout_only("41 S 8.0 Mi 2048\n42 R 8.0 Mi 2048\n");
 }
 
 #[test]
@@ -2169,4 +2353,34 @@ fn test_repeated_field_is_an_error() {
         .args(&["--field=1", "--field=1", "1000"])
         .fails_with_code(1)
         .stderr_only("numfmt: multiple field specifications\n");
+}
+
+#[rstest]
+#[case::leading_zero(&["01K"], "01K")]
+#[case::trailing_zero(&["1.50K"], "1.50K")]
+#[case::leading_dot(&[".5K"], ".5K")]
+#[case::from_unit(&["--from-unit=512", "1K"], "1K")]
+#[case::from_unit_negative(&["--from-unit=3", "--", "-0.5K"], "-0.5K")]
+#[case::unit_separator(&["--unit-separator=:", "--from-unit=2", "1:K"], "1:K")]
+#[case::with_i(&["1.0Ki"], "1.0Ki")]
+#[case::unit_separator_no_separator(&["--unit-separator=:", "01K"], "01K")]
+fn test_rejecting_suffix_shows_input_as_given(#[case] args: &[&str], #[case] input: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(2)
+        .stderr_only(format!(
+            "numfmt: rejecting suffix in input: '{input}' (consider using --from)\n"
+        ));
+}
+
+#[rstest]
+#[case::trailing_zero(&["--from=iec-i", "1.50K"], "1.50K")]
+#[case::from_unit(&["--from=iec-i", "--from-unit=2", "1K"], "1K")]
+fn test_missing_i_suffix_shows_input_as_given(#[case] args: &[&str], #[case] input: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(2)
+        .stderr_only(format!(
+            "numfmt: missing 'i' suffix in input: '{input}' (e.g Ki/Mi/Gi)\n"
+        ));
 }

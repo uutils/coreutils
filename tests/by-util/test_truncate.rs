@@ -39,6 +39,21 @@ fn test_increase_file_size_kb() {
 }
 
 #[test]
+fn test_zero_padded_decimal_size() {
+    for (size, original, expected) in [
+        ("010", "ABCDEFGHIJKL", "ABCDEFGHIJ"),
+        ("<010", "ABCDEFGHIJ", "ABCDEFGHIJ"),
+        ("009", "ABCDEFGHIJ", "ABCDEFGHI"),
+        ("00K", "ABCDEFGHIJ", ""),
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write(FILE1, original);
+        ucmd.args(&["-s", size, FILE1]).succeeds().no_output();
+        assert_eq!(at.read(FILE1), expected, "size {size}");
+    }
+}
+
+#[test]
 fn test_size_above_i64_max_is_rejected_without_creating_file() {
     // A size above i64::MAX is rejected up front and the file is not created.
     let (at, mut ucmd) = at_and_ucmd!();
@@ -118,6 +133,16 @@ fn test_space_in_size() {
     file.seek(SeekFrom::End(0)).unwrap();
     let actual = file.stream_position().unwrap();
     assert_eq!(expected, actual, "expected '{expected}' got '{actual}'");
+}
+
+#[test]
+fn test_trailing_whitespace_in_size_is_rejected() {
+    for invalid_num in ["5 ", "+5 "] {
+        new_ucmd!()
+            .args(&["-s", invalid_num, FILE1])
+            .fails()
+            .stderr_contains(format!("Invalid number: '{invalid_num}'"));
+    }
 }
 
 #[test]
@@ -288,6 +313,14 @@ fn test_invalid_numbers() {
         .args(&["-s", "1b", "file"])
         .fails()
         .stderr_contains("Invalid number: '1b'");
+    new_ucmd!()
+        .args(&["-s", "+5f", "file"])
+        .fails()
+        .stderr_contains("Invalid number: '+5f'");
+    new_ucmd!()
+        .args(&["-s", "-5f", "file"])
+        .fails()
+        .stderr_contains("Invalid number: '-5f'");
 }
 
 #[test]

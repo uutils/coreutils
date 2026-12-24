@@ -3,12 +3,18 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-#[cfg(not(target_os = "openbsd"))]
+#![cfg(any(
+    target_vendor = "apple",
+    target_os = "cygwin",
+    target_os = "freebsd",
+    target_os = "linux",
+    target_os = "netbsd",
+))]
+
+use rstest::rstest;
 use uucore::entries::{Locate, Passwd};
 use uutests::new_ucmd;
-#[cfg(not(target_os = "openbsd"))]
 use uutests::util::{TestScenario, expected_result};
-#[cfg(not(target_os = "openbsd"))]
 use uutests::{unwrap_or_return, util_name};
 
 #[test]
@@ -17,7 +23,6 @@ fn test_invalid_arg() {
 }
 
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_long_format() {
     use pinky::capitalize;
 
@@ -43,7 +48,6 @@ fn test_long_format() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_long_format_multiple_users() {
     // multiple instances of one account we know exists,
     // the account of the test runner,
@@ -61,7 +65,6 @@ fn test_long_format_multiple_users() {
 }
 
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_long_format_numeric_operand_is_not_a_uid() {
     // No account is named "+0", so it must not be looked up as uid 0.
     new_ucmd!()
@@ -78,7 +81,6 @@ fn test_long_format_wo_user() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_short_format_i() {
     // allow whitespace variation
     // * minor whitespace differences occur between platform built-in outputs; specifically, the number of trailing TABs may be variant
@@ -98,7 +100,6 @@ fn test_short_format_i() {
 /// Remove the `Idle` header and every `HH:MM`-looking token so only the stable
 /// fields are compared.
 #[cfg(unix)]
-#[cfg(not(target_os = "openbsd"))]
 fn strip_volatile_fields(fields: &[&str]) -> Vec<String> {
     fn is_clock_value(s: &str) -> bool {
         let bytes = s.as_bytes();
@@ -116,7 +117,6 @@ fn strip_volatile_fields(fields: &[&str]) -> Vec<String> {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_lookup() {
     let args = ["--lookup"];
     let ts = TestScenario::new(util_name!());
@@ -132,7 +132,6 @@ fn test_lookup() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_short_format_q() {
     // allow whitespace variation
     // * minor whitespace differences occur between platform built-in outputs; specifically, the number of trailing TABs may be variant
@@ -150,7 +149,6 @@ fn test_short_format_q() {
 
 #[cfg(unix)]
 #[test]
-#[cfg(not(target_os = "openbsd"))]
 fn test_no_flag() {
     let ts = TestScenario::new(util_name!());
     let actual = ts.ucmd().succeeds().stdout_move_str();
@@ -161,4 +159,23 @@ fn test_no_flag() {
         strip_volatile_fields(&v_actual),
         strip_volatile_fields(&v_expect)
     );
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::short_c(
+    "-s",
+    "C",
+    "Login    Name                 TTY      Idle   When         Where"
+)]
+#[case::short_utf8(
+    "-s",
+    "C.UTF-8",
+    "Login    Name                 TTY      Idle   When             Where"
+)]
+#[case::q_c("-q", "C", "Login     TTY      When        ")]
+#[case::q_utf8("-q", "C.UTF-8", "Login     TTY      When            ")]
+fn test_heading_matches_columns(#[case] arg: &str, #[case] locale: &str, #[case] heading: &str) {
+    let result = new_ucmd!().arg(arg).env("LC_ALL", locale).succeeds();
+    assert_eq!(result.stdout_str().lines().next(), Some(heading));
 }

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore abcdefghijklmnopqrstuvwxyz Anone fdbb littl bfloat doxn
+// spell-checker:ignore abcdefghijklmnopqrstuvwxyz Anone fdbb littl bfloat doxn draftfinal wxyz
 
 #[cfg(unix)]
 use std::io::Read;
@@ -105,7 +105,17 @@ fn test_non_utf8_filename_errors(
         .args(&files)
         .fails_with_code(1)
         .stdout_is(" 61 62\n")
-        .stderr_is(format!("od: $'invalid-\\xFF': {error}\n"));
+        .stderr_is(format!("od: 'invalid-'$'\\377': {error}\n"));
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("od: {name}: No such file or directory\n"));
 }
 
 // Test that od can read one file and dump with default format
@@ -328,6 +338,33 @@ fn test_tf_explicit_float_still_uses_4_bytes() {
         .run_piped_stdin(&input[..])
         .success()
         .stdout_only("               1               2\n");
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", not(target_env = "msvc"), not(wasi_runner)))]
+fn test_long_double_x86_extended() {
+    // 1.0 and -2.5 as x87 80-bit values, each padded to 16 bytes
+    let little: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    let big: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0xa0, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    for (endian, input) in [("--endian=little", little), ("--endian=big", big)] {
+        new_ucmd!()
+            .arg(endian)
+            .arg("-An")
+            .arg("-tfL")
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(
+                "               1.000000000000000000000e0\n              -2.500000000000000000000e0\n",
+            );
+    }
 }
 
 #[test]
@@ -1080,6 +1117,22 @@ fn test_skip_bytes_proc_file_without_seeking() {
         .stdout_only("   e\n");
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_skip_past_u32_max_across_inputs() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("header", "HEAD:");
+    let mut payload = at.make_file("payload");
+    payload.seek(SeekFrom::Start(4_294_967_291)).unwrap();
+    payload.write_all(b"DRAFTFINAL").unwrap();
+
+    ucmd.args(&["-Ad", "-tc", "-j4G", "-N5", "header", "payload"])
+        .succeeds()
+        .stdout_only("4294967296   D   R   A   F   T\n4294967301\n");
+}
+
 #[test]
 fn test_skip_bytes_error() {
     let input = "12345";
@@ -1131,6 +1184,27 @@ fn test_strings_skip_bytes_within_input() {
         .pipe_in("xxx\0abcd\0")
         .succeeds()
         .stdout_only("abcd\n");
+}
+
+// Like -j or -N, -S turns off the old `od FILE OFFSET` form, so `+4` is a file.
+#[test]
+fn test_strings_operand_is_not_an_offset() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("f", "hello\n");
+    at.write("+4", "wxyz\0");
+    scene
+        .ucmd()
+        .args(&["-S", "4", "f", "+4"])
+        .succeeds()
+        .stdout_only("0000006 wxyz\n");
+
+    at.remove("+4");
+    scene
+        .ucmd()
+        .args(&["-S", "4", "f", "+4"])
+        .fails_with_code(1)
+        .stderr_only("od: +4: No such file or directory\n");
 }
 
 // A seekable special file such as /dev/null can be skipped past its (empty)
@@ -1201,6 +1275,37 @@ fn test_read_bytes_large_suffix_with_radix_prefix() {
         .pipe_in("ab")
         .succeeds()
         .stdout_only(" 61 62\n");
+}
+
+// GNU's -j/-N number parser accepts a leading '+' and leading blanks; a blank
+// between the sign and the number, a doubled sign, or a '-' stays an error.
+#[test]
+fn test_skip_and_read_bytes_leading_plus() {
+    let input = "abcdefghijklmnopq";
+
+    for skip in ["+5", " +5", "  5"] {
+        new_ucmd!()
+            .args(&["-An", "-c", "-j", skip])
+            .run_piped_stdin(input.as_bytes())
+            .success()
+            .stdout_only("   f   g   h   i   j   k   l   m   n   o   p   q\n");
+    }
+
+    new_ucmd!()
+        .args(&["-An", "-tx1", "-N", "+4"])
+        .run_piped_stdin(input.as_bytes())
+        .success()
+        .stdout_only(" 61 62 63 64\n");
+}
+
+#[test]
+fn test_skip_bytes_sign_errors() {
+    for skip in ["+ 5", "++5", "+-5"] {
+        new_ucmd!()
+            .args(&["-c", "-j", skip])
+            .fails_with_code(1)
+            .stderr_only(format!("od: invalid -j argument '{skip}'\n"));
+    }
 }
 
 #[test]
@@ -1398,6 +1503,7 @@ fn test_od_invalid_bytes() {
     const INVALID_SIZE: &str = "x";
     const INVALID_SUFFIX: &str = "1fb4t";
     const BIG_SIZE: &str = "1Y";
+    const TOO_LARGE: &str = "9223372036854775808";
 
     let options = [
         "--read-bytes",
@@ -1424,7 +1530,40 @@ fn test_od_invalid_bytes() {
             .arg("file")
             .fails_with_code(1)
             .stderr_only(format!("od: {option} argument '{BIG_SIZE}' too large\n"));
+
+        new_ucmd!()
+            .arg(format!("{option}={TOO_LARGE}"))
+            .arg("file")
+            .fails_with_code(1)
+            .stderr_only(format!("od: {option} argument '{TOO_LARGE}' too large\n"));
     }
+}
+
+// The flag actually given is echoed, short or long.
+#[rstest::rstest]
+#[case("-j")]
+#[case("-N")]
+#[case("-S")]
+fn test_od_too_large_short_flag(#[case] flag: &str) {
+    const TOO_LARGE: &str = "9223372036854775808";
+    new_ucmd!()
+        .args(&[flag, TOO_LARGE])
+        .arg("file")
+        .fails_with_code(1)
+        .stderr_only(format!("od: {flag} argument '{TOO_LARGE}' too large\n"));
+}
+
+// A hex, decimal or octal number past u64::MAX is too large, not invalid.
+#[rstest::rstest]
+#[case("0x10000000000000000")]
+#[case("18446744073709551616")]
+#[case("02000000000000000000000")]
+fn test_od_too_large_past_u64(#[case] value: &str) {
+    new_ucmd!()
+        .arg(format!("--skip-bytes={value}"))
+        .arg("file")
+        .fails_with_code(1)
+        .stderr_only(format!("od: --skip-bytes argument '{value}' too large\n"));
 }
 
 #[test]

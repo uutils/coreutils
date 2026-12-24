@@ -74,6 +74,31 @@ fn run_tests(tests: Vec<TestCase>) {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn test_chmod_fakeroot() {
+    if !uutests::util::has_fakeroot_support() {
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let dir = "dir";
+    let file = "dir/file";
+    at.mkdir(dir);
+    at.touch(file);
+    let coreutils = uutests::util::get_tests_binary();
+    scene
+        .cmd("fakeroot")
+        .current_dir(at.plus(dir))
+        .args(&[
+            "sh",
+            "-c",
+            &format!("chown -R 7:11 . && {coreutils} chmod -R 2751 . && stat -c %a ."),
+        ])
+        .succeeds()
+        .stdout_only("2751\n");
+}
+
+#[test]
 #[allow(clippy::unreadable_literal)]
 fn test_chmod_octal() {
     let tests = vec![
@@ -354,19 +379,13 @@ fn test_chmod_permissions_too_large() {
         .ucmd()
         .args(&["10777", "file"])
         .fails_with_code(1)
-        .stderr_is(
-            // spell-checker:disable-next-line
-            "chmod: mode is too large (10777 > 7777)\n",
-        );
+        .usage_error("invalid mode: '10777'");
     // test around the boundary of the acceptable octal mode
     scenario
         .ucmd()
         .args(&["10000", "file"])
         .fails_with_code(1)
-        .stderr_is(
-            // spell-checker:disable-next-line
-            "chmod: mode is too large (10000 > 7777)\n",
-        );
+        .usage_error("invalid mode: '10000'");
     at.mkdir("dir");
     scenario.ucmd().args(&["7777", "dir"]).succeeds();
 }
@@ -1405,7 +1424,31 @@ fn test_chmod_invalid_mode_checked_before_any_file() {
     // The mode is checked once, up front: one message, and no walk.
     ucmd.args(&["-R", "g+rw?x", "d"])
         .fails_with_code(1)
-        .stderr_only("chmod: invalid operator (expected +, -, or =, but found ?)\n");
+        .usage_error("invalid mode: 'g+rw?x'");
+}
+
+#[rstest::rstest]
+#[case::not_octal(&["08", "file"], "08")]
+#[case::not_octal_with_op(&["u=0x", "file"], "u=0x")]
+#[case::overflow(&["0777777777777", "file"], "0777777777777")]
+#[case::too_large(&["1777777", "file"], "1777777")]
+#[case::bad_operator(&["1,x", "file"], "1,x")]
+#[case::no_operator(&["a", "file"], "a")]
+#[case::second_clause(&["u+rwx,z+r", "file"], "u+rwx,z+r")]
+#[case::empty(&["", "file"], "")]
+#[case::after_dashes(&["--", "-8", "file"], "-8")]
+#[case::option_like(&["-0x", "file"], "-0x")]
+#[case::option_like_joined(&["-w,8", "file"], "-w,8")]
+#[case::recursive(&["-R", "08", "file"], "08")]
+fn test_chmod_invalid_mode_is_named(#[case] args: &[&str], #[case] mode: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    set_permissions(at.plus("file"), Permissions::from_mode(0o600)).unwrap();
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .usage_error(format!("invalid mode: '{mode}'"));
+    assert_eq!(at.metadata("file").permissions().mode() & 0o7777, 0o600);
 }
 
 #[test]
@@ -2228,15 +2271,20 @@ fn test_chmod_colored_output() {
         .stderr_contains("\x1b[31merror\x1b[0m") // Red "error"
         .stderr_contains("\x1b[33m--invalid-option\x1b[0m"); // Yellow invalid option
 
-    // Test French localized colored error message
-    new_ucmd!()
-        .arg("--invalid-option")
-        .env("CLICOLOR_FORCE", "1")
-        .env("LANG", "fr_FR.UTF-8")
-        .fails()
-        .code_is(1)
-        .stderr_contains("\x1b[31merreur\x1b[0m") // Red "erreur" in French
-        .stderr_contains("\x1b[33m--invalid-option\x1b[0m"); // Yellow invalid option
+    // Test French localized colored error message (needs the locale installed
+    // on the system)
+    if uutests::util::is_locale_available("fr_FR.UTF-8") {
+        new_ucmd!()
+            .arg("--invalid-option")
+            .env("CLICOLOR_FORCE", "1")
+            .env("LANG", "fr_FR.UTF-8")
+            .fails()
+            .code_is(1)
+            .stderr_contains("\x1b[31merreur\x1b[0m") // Red "erreur" in French
+            .stderr_contains("\x1b[33m--invalid-option\x1b[0m"); // Yellow invalid option
+    } else {
+        println!("Skipping French case: locale fr_FR.UTF-8 is not available");
+    }
 }
 
 #[test]
@@ -2428,7 +2476,7 @@ mod diagnostics {
         // The test harness pipes stderr, so the report must not appear.
         ucmd.args(&["g+rw?x", "probe"])
             .fails_with_code(1)
-            .stderr_only("chmod: invalid operator (expected +, -, or =, but found ?)\n");
+            .usage_error("invalid mode: 'g+rw?x'");
     }
 
     #[cfg(unix)]
@@ -2529,4 +2577,57 @@ fn test_recursive_dereference_changes_link_targets() {
         .succeeds()
         .no_output();
     assert_eq!(at.metadata("target").permissions().mode() & 0o777, 0o640);
+}
+
+#[cfg(target_os = "linux")]
+#[rstest::rstest]
+#[case::verbose(&["-v"], &["first", "dir/second"])]
+#[case::changes(&["-c"], &["first", "dir/second"])]
+#[case::recursive_verbose(&["-R", "-v"], &["first", "dir"])]
+#[case::recursive_changes(&["-R", "-c"], &["first", "dir"])]
+fn test_chmod_reports_stdout_write_error_once(#[case] flags: &[&str], #[case] operands: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("first");
+    at.touch("dir/second");
+    for path in ["first", "dir/second"] {
+        set_permissions(at.plus(path), Permissions::from_mode(0o600)).unwrap();
+    }
+    let dev_full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+
+    ucmd.args(flags)
+        .arg("755")
+        .args(operands)
+        .set_stdout(dev_full)
+        .fails_with_code(1)
+        .stderr_is("chmod: write error: No space left on device\n");
+
+    // Modes are still changed after the first failed write.
+    assert_eq!(at.metadata("first").permissions().mode() & 0o777, 0o755);
+    assert_eq!(
+        at.metadata("dir/second").permissions().mode() & 0o777,
+        0o755
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chmod_reports_stdout_write_error_after_other_errors() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.touch("b");
+    set_permissions(at.plus("a"), Permissions::from_mode(0o600)).unwrap();
+    set_permissions(at.plus("b"), Permissions::from_mode(0o600)).unwrap();
+    let dev_full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+
+    ucmd.args(&["-v", "755", "a", "missing", "b"])
+        .set_stdout(dev_full)
+        .fails_with_code(1)
+        .stderr_is(
+            "chmod: cannot access 'missing': No such file or directory\n\
+             chmod: write error: No space left on device\n",
+        );
+
+    assert_eq!(at.metadata("a").permissions().mode() & 0o777, 0o755);
+    assert_eq!(at.metadata("b").permissions().mode() & 0o777, 0o755);
 }

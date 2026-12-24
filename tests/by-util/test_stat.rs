@@ -45,6 +45,18 @@ fn test_format_hyphen_leading_as_separate_arg() {
         .stdout_is("-/\n");
 }
 
+#[rstest]
+#[case::format(&["-c", "%n", "-c", "%s"], "12\n")]
+#[case::printf(&["--printf", "%n", "--printf", "%s"], "12")]
+#[case::dereference(&["-L", "-L", "-c", "%s"], "12\n")]
+#[case::terse(&["-t", "-t", "-c", "%s"], "12\n")]
+#[case::file_system(&["-f", "-f", "-c", "%n"], "f\n")]
+fn test_repeated_option(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    ucmd.args(args).arg("f").succeeds().stdout_only(expected);
+}
+
 #[cfg(unix)]
 const NORMAL_FORMAT_STR: &str =
     "%a %A %b %B %d %D %f %F %g %G %h %i %m %n %o %s %u %U %x %X %y %Y %z %Z"; // avoid "%w %W" (birth/creation) due to `stat` limitations and linux kernel & rust version capability variations
@@ -769,6 +781,27 @@ fn test_quoting_style_invalid_env() {
         .no_stderr();
 }
 
+// Like printf, an integer conversion with a precision ignores the 0 flag.
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest]
+#[case::size("%08.4s", "    0012")]
+#[case::size_no_precision("%08s", "00000012")]
+#[case::size_precision_zero("%08.0s", "      12")]
+#[case::size_precision_dot("%08.s", "      12")]
+#[case::octal_mode("%08.4a", "    0644")]
+#[case::hex_mode("%08.4f", "    81a4")]
+#[case::links("%08.4h", "    0001")]
+fn test_printf_zero_flag_with_precision(#[case] format: &str, #[case] expected: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "hello world\n");
+    std::fs::set_permissions(at.plus("f"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    ucmd.args(&["--printf", format, "f"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_printf_octal_1() {
     let ts = TestScenario::new(util_name!());
@@ -881,6 +914,24 @@ fn test_format_adds_newline_after_trailing_newline() {
         .stdout_only(".\n");
 }
 
+#[rstest]
+#[case::format_short(&["-c", "", "."], "\n")]
+#[case::format_long(&["--format=", "."], "\n")]
+#[case::format_two_files(&["-c", "", ".", "."], "\n\n")]
+#[case::format_terse(&["-t", "-c", "", "."], "\n")]
+#[case::printf(&["--printf=", "."], "")]
+fn test_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[rstest]
+#[case::format(&["-f", "-c", "", "."], "\n")]
+#[case::printf(&["-f", "--printf=", "."], "")]
+fn test_fs_empty_format_is_used(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
 #[test]
 fn test_default_formats_end_with_a_single_newline() {
     let ts = TestScenario::new(util_name!());
@@ -970,6 +1021,27 @@ fn test_stat_selinux() {
     let result = ts.ucmd().arg("--printf='%C'").arg("/bin/").succeeds();
     let s: Vec<_> = result.stdout_str().split(':').collect();
     assert_eq!(s.len(), 4);
+}
+
+#[test]
+#[cfg(not(feature = "selinux"))]
+fn test_context_without_selinux() {
+    // A context that cannot be read is printed as "?" and reported, and the
+    // rest of the format is still used.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    let result = ucmd
+        .args(&["-c", "%n %3C|%-3C| %s", "f"])
+        .fails_with_code(1);
+    result.stdout_is("f   ?|?  | 0\n");
+    let stderr = result.stderr_str();
+    assert_eq!(stderr.lines().count(), 2, "{stderr}");
+    for line in stderr.lines() {
+        assert!(
+            line.starts_with("stat: failed to get security context of 'f': "),
+            "{line}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -1197,4 +1269,72 @@ fn test_alternate_octal_adds_a_single_zero(#[case] format: &str, #[case] expecte
     ucmd.args(&["-c", format, "f", "z"])
         .succeeds()
         .stdout_is(expected);
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_default_format_device_type_label() {
+    new_ucmd!()
+        .arg("/dev/null")
+        .succeeds()
+        .stdout_contains(" Device type: ");
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json_matches_text_fields() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("payload", "eleven char");
+    at.set_mode("payload", 0o2640);
+    at.relative_symlink_file("payload", "pointer");
+    let format = "%s|%b|%o|%F|%Hd,%Ld|%i|%h|%a|%A|%u|%U|%g|%G|%x|%X|%y|%Y|%z|%Z|%w|%W";
+    let text = new_ucmd!()
+        .current_dir(at.as_string())
+        .args(&["-c", format, "payload"])
+        .succeeds()
+        .stdout_move_str();
+    let fields: Vec<&str> = text.trim_end().split('|').collect();
+    let number = |field: &str| field.parse::<u64>().unwrap();
+    let time = |text: &str, epoch: &str| match text {
+        "-" => (serde_json::Value::Null, serde_json::Value::Null),
+        _ => (text.into(), number(epoch).into()),
+    };
+    let (access, access_epoch) = time(fields[13], fields[14]);
+    let (modify, modify_epoch) = time(fields[15], fields[16]);
+    let (change, change_epoch) = time(fields[17], fields[18]);
+    let (birth, birth_epoch) = time(fields[19], fields[20]);
+
+    let result = ucmd
+        .args(&["--output-format=json", "payload", "pointer"])
+        .succeeds();
+    let records: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(
+        records[0],
+        serde_json::json!({
+            "file": "payload",
+            "size": number(fields[0]),
+            "blocks": number(fields[1]),
+            "io_blocks": number(fields[2]),
+            "type": fields[3],
+            "device": fields[4],
+            "inode": number(fields[5]),
+            "links": number(fields[6]),
+            "access": "2640",
+            "flags": "-rw-r-S---",
+            "uid": number(fields[9]),
+            "user": fields[10],
+            "gid": number(fields[11]),
+            "group": fields[12],
+            "access_time": access,
+            "access_time_epoch": access_epoch,
+            "modify_time": modify,
+            "modify_time_epoch": modify_epoch,
+            "change_time": change,
+            "change_time_epoch": change_epoch,
+            "birth_time": birth,
+            "birth_time_epoch": birth_epoch,
+        })
+    );
+    assert_eq!(records[1]["link_to"], "payload");
 }

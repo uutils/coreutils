@@ -15,6 +15,7 @@ use std::thread;
 
 use itertools::Itertools;
 use uucore::error::{UResult, strip_errno};
+use uucore::io::DEFAULT_BUF_SIZE;
 
 use crate::Output;
 use crate::chunks::RecycledChunk;
@@ -27,10 +28,6 @@ use crate::{
     chunks::{self, Chunk},
     compare_by, merge, print_sorted, sort_by,
 };
-
-// Note: update `test_sort::test_start_buffer` if this size is changed
-// Fixed to 8 KiB (equivalent to `std::sys::io::DEFAULT_BUF_SIZE` on most targets)
-const DEFAULT_BUF_SIZE: usize = 8 * 1024;
 
 /// Sort files by using auxiliary files for storing intermediate chunks (if needed), and output the result.
 ///

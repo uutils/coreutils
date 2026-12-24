@@ -3,8 +3,9 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore plass samp FFFD
+// spell-checker:ignore plass samp FFFD pignored nmixedhello nddd
 
+use rstest::rstest;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
 use uutests::{at_and_ucmd, new_ucmd};
@@ -301,6 +302,42 @@ fn test_fmt_continues_after_directory() {
         );
 }
 
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_fmt_reads_input_when_stat_fails() {
+    use std::process::Command;
+
+    let (at, scene) = uutests::at_and_ts!();
+    let input = at.plus_as_string("one-word-per-line.txt");
+    let trace_args = [
+        "-o",
+        "/dev/null",
+        "-e",
+        "inject=%%stat:error=EOVERFLOW",
+        "-P",
+        &input,
+    ];
+
+    if !Command::new("strace")
+        .args(trace_args)
+        .arg("true")
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("skipping: strace fault injection is unavailable");
+        return;
+    }
+
+    scene
+        .cmd("strace")
+        .args(&trace_args)
+        .arg(&scene.bin_path)
+        .args(&["fmt", &input])
+        .succeeds()
+        .stdout_only("this is a file with one word per line\n");
+}
+
 #[test]
 fn test_fmt_continues_after_missing_file() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -569,6 +606,19 @@ fn test_fmt_unicode_whitespace_handling() {
     }
 }
 
+#[rstest]
+#[case::crlf(&[], "a b\r\nc d\r\n", "a b\r c d\r\n")]
+#[case::crlf_split_only(&["-s"], "a b\r\nc d\r\n", "a b\r\nc d\r\n")]
+#[case::cr_line_is_not_blank(&[], "a\n\r\nb\n", "a \r b\n")]
+#[case::cr_vt_ff_end_a_word(&["-w1"], "a\rb\x0Bc\x0Cd e\n", "a\n\rb\n\x0Bc\n\x0Cd\ne\n")]
+fn test_fmt_keeps_cr_vt_ff(#[case] args: &[&str], #[case] input: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
 #[test]
 fn test_fmt_knuth_plass_line_breaking() {
     // Line breaking algorithm improvements: Test the enhanced Knuth-Plass optimal line breaking
@@ -702,6 +752,22 @@ fn test_fmt_prefix_copies_unprefixed_last_line_without_adding_newline() {
 }
 
 #[test]
+fn test_fmt_prefix_starting_with_hyphen() {
+    for (prefix, input, expected) in [
+        ("--", "-- a\n-- b\n", "-- a b\n"),
+        ("-x", "-x a\n-x b\n", "-x a b\n"),
+        ("---", "--- a\n--- b\n", "--- a b\n"),
+        ("-x", "-- a\n-- b\n", "-- a\n-- b\n"),
+    ] {
+        new_ucmd!()
+            .args(&["-p", prefix])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
 fn test_fmt_prefix_unprefixed_last_line_runs_into_next_file() {
     use uutests::at_and_ucmd;
 
@@ -807,4 +873,135 @@ fn test_fmt_tagged_one_line_paragraph_indent() {
             .succeeds()
             .stdout_only(expected);
     }
+}
+
+#[test]
+fn test_fmt_balances_lines_before_a_lone_last_word() {
+    for (width, input, expected) in [
+        (
+            "20",
+            "The quick brown fox jumps over the lazy dog.\n",
+            "The quick brown\nfox jumps over the\nlazy dog.\n",
+        ),
+        (
+            "15",
+            "one two three four five six seven\n",
+            "one two three\nfour five\nsix seven\n",
+        ),
+        ("10", "aaa bbb ccc ddd eee\n", "aaa\nbbb ccc\nddd eee\n"),
+        // already balanced, must stay as is
+        ("8", "aa bb cc dd ee\n", "aa bb cc\ndd ee\n"),
+        (
+            "10",
+            "aaa bbb ccc ddd eee fff\n",
+            "aaa bbb\nccc ddd\neee fff\n",
+        ),
+        (
+            "25",
+            "The quick brown fox jumps over the lazy dog.\n",
+            "The quick brown fox jumps\nover the lazy dog.\n",
+        ),
+    ] {
+        new_ucmd!()
+            .args(&["-w", width])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_fmt_tab_between_words_keeps_input_width() {
+    for (args, input, expected) in [
+        (vec!["-c"], "hello\nworld\tbye\n", "hello world   bye\n"),
+        (vec!["-c"], "a\tb\n\tc\td\n", "a\tb c\t  d\n"),
+        (vec![], "a\tb\na\tc\n", "a\tb a\t  c\n"),
+        (vec!["-q"], "a\tb\na\tc\n", "a\tb a\t  c\n"),
+        (vec![], "aaaaaaaaaaa\na\t\tb\n", "aaaaaaaaaaa a\t\t    b\n"),
+        (vec![], "a  \t  b\n", "a\t  b\n"),
+        (vec!["-s"], "x \tb\n", "x\tb\n"),
+        (vec!["-t"], "aaaaaaaaaa\n  b\tc\n", "aaaaaaaaaa b\t c\n"),
+        // a lone tab that would only advance one column is written as a space
+        (
+            vec![],
+            "aaaaaaaaaaaaa\na \tb\n",
+            "aaaaaaaaaaaaa a       b\n",
+        ),
+        (
+            vec![],
+            "aaaaaaaaaaaaa\na\t\t\tb\n",
+            "aaaaaaaaaaaaa a\t\t\t      b\n",
+        ),
+        (vec!["-w10"], "aaaaaaa bbbbbbb\tc\n", "aaaaaaa\nbbbbbbb c\n"),
+        (vec!["-w10"], "aaaaaaa b\tc\n", "aaaaaaa\nb\tc\n"),
+        (vec!["-p", ">"], "> a\tb\n> c\td\n", "> a\tb c\td\n"),
+        (vec!["-u"], "a\tb\nc\td\n", "a b c d\n"),
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_fmt_default_width_sentence_end_mid_paragraph() {
+    // Only the last word of the paragraph is kept off a line of its own. A
+    // sentence that ends mid-paragraph may start a line, as in GNU fmt.
+    new_ucmd!()
+        .pipe_in(
+            "The coreutils should be very reliable.  This means that we should never panic.  \
+             Therefore, you should avoid using unwrap and expect in the code.  \
+             Sometimes the use of unreachable can be justified with a comment.\n",
+        )
+        .succeeds()
+        .stdout_only(
+            "The coreutils should be very reliable.  This means that we should never\n\
+             panic.  Therefore, you should avoid using unwrap and expect in the code.\n\
+             Sometimes the use of unreachable can be justified with a comment.\n",
+        );
+}
+
+#[rstest]
+#[case::ordinary(&[], "\talpha\n        beta\n", "\talpha beta\n")]
+#[case::crown(&["-c"], "alpha\n\tbeta\n        gamma\n", "alpha beta gamma\n")]
+#[case::tagged_equal(&["-t"], "\talpha\n        beta\n", "\talpha\n\tbeta\n")]
+#[case::tagged_body(&["-t"], "alpha\n\tbeta\n        gamma\n", "alpha beta gamma\n")]
+#[case::different_columns(&[], "\talpha\n       beta\n", "\talpha\n       beta\n")]
+#[case::spaces_first(&[], "        alpha\n\tb\n", "\talpha b\n")]
+#[case::mixed(&[], "  \talpha\n        beta\n", "\talpha beta\n")]
+#[case::prefix(&["-p", ">"], "\t> one\n        > two\n", "\t> one two\n")]
+#[case::after_prefix(&["-p", ">"], ">       a\n>\tb\n", ">\ta b\n")]
+#[case::split_only(&["-s"], "\talpha\n        beta\n", "\talpha\n\tbeta\n")]
+#[case::split_spaces_first(&["-s"], "        alpha\n\tbeta\n", "\talpha\n\tbeta\n")]
+#[case::wrap(&["-w15"], "        alpha\n\tbeta\n", "\talpha\n\tbeta\n")]
+#[case::spaces_only(&[], "        alpha\n        beta\n", "        alpha beta\n")]
+#[case::no_final_newline(&[], "        é\n\tz", "\té z\n")]
+#[case::later_paragraph(&[], "a\tb\n\n        c\n", "a\tb\n\n\tc\n")]
+#[case::tab_width(&["-T4"], "\talpha\n    beta\n", "\talpha beta\n")]
+fn test_fmt_paragraph_indentation_columns(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_fmt_prefix_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    new_ucmd!()
+        .arg("-p")
+        .arg(OsStr::from_bytes(b"\xff"))
+        .pipe_in(b"\xff a\n\xff b\n".as_slice())
+        .succeeds()
+        .stdout_only_bytes(b"\xff a b\n");
 }

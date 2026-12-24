@@ -101,7 +101,7 @@ We can't fix bugs we don't know about, so good issues are super helpful! Here
 are some tips for writing good issues:
 
 - Confirm the bug is in coreutils; some tools (e.g., `find`, `sed`) are maintained in separate repositories under the uutils project.
-- If you find a bug, make sure it's still a problem on the [`main` branch](https://github.com/uutils/coreutils/releases/tag/latest-commit).
+- If you find a bug, make sure it's still a problem on the `main` branch.
 - Search through the existing issues to see whether it has already been
   reported.
 - Make sure to include all relevant information, such as:
@@ -109,6 +109,7 @@ are some tips for writing good issues:
   - Which version of GNU coreutils are you comparing with?
   - Did you test against the latest version of GNU coreutils?
   - What platform are you on?
+  - The output of `rustc -Vv`.
 - Provide a way to reliably reproduce the issue.
 - Be as specific as possible!
 - Please provide the output with LANG=C, except for locale-related bugs.
@@ -185,6 +186,8 @@ UTF-8! Whenever we are dealing with paths, we should therefore stick with
 `OsStr` and `Path`. Make sure that you only convert to `str`/`String` if you
 know that something is always valid UTF-8. If you need more operations on
 `OsStr`, you can use the [`bstr`](https://docs.rs/bstr/latest/bstr/) crate.
+For environment variables, prefer `OsStr`-based APIs such as `env::var_os` to
+preserve non-UTF-8 values.
 
 ### Doc-comments
 

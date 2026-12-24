@@ -68,12 +68,20 @@ pub fn init_locale_collation() -> bool {
         return false;
     }
 
-    // UTF-8 locale - initialize collator with Shifted mode to match GNU behavior
+    try_init_collator(locale_collator_options())
+}
+
+/// Collator options used for locale-aware comparison, so that every utility
+/// orders lines the same way as `sort`.
+pub fn locale_collator_options() -> CollatorOptions {
+    // Shifted mode to match GNU behavior
     let mut opts = CollatorOptions::default();
     opts.alternate_handling = Some(AlternateHandling::Shifted);
+    // Like glibc, also ignore symbols such as `+`, `|` and `~` at the first level, not
+    // only spaces and punctuation
+    opts.max_variable = Some(MaxVariable::Symbol);
     opts.strength = Some(Strength::Quaternary);
-
-    try_init_collator(opts)
+    opts
 }
 
 /// Compute the ICU collation sort key for the given input bytes and append it to `buf`.
@@ -88,14 +96,18 @@ pub fn compute_sort_key_utf8(input: &[u8], buf: &mut Vec<u8>) {
 }
 
 /// Compare both strings with regard to the current locale.
+///
+/// Collator ties are broken by reversed bytes, as `sort` does for whole lines,
+/// so `Equal` means identical bytes.
 pub fn locale_cmp(left: &[u8], right: &[u8]) -> Ordering {
     // If the detected locale is 'C', just do byte-wise comparison
     if get_collating_locale().0 == DEFAULT_LOCALE {
         left.cmp(right)
     } else {
         // Fall back to byte comparison if collator is not available
-        COLLATOR
-            .get()
-            .map_or_else(|| left.cmp(right), |c| c.compare_utf8(left, right))
+        COLLATOR.get().map_or_else(
+            || left.cmp(right),
+            |c| c.compare_utf8(left, right).then_with(|| right.cmp(left)),
+        )
     }
 }

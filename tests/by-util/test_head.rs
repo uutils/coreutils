@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) bogusfile emptyfile abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstu
+// spell-checker:ignore (words) bogusfile emptyfile abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstu EOVERFLOW
 
 #[cfg(all(
     not(target_vendor = "apple"),
@@ -346,6 +346,16 @@ fn test_obsolete_lines_suffix() {
         .pipe_in(input.as_str())
         .succeeds()
         .stdout_only("x\n".repeat(256));
+}
+
+#[test]
+fn test_obsolete_bad_format_names_the_argument() {
+    for arg in ["-5x", "-5c3"] {
+        new_ucmd!()
+            .arg(arg)
+            .fails_with_code(1)
+            .stderr_is(format!("head: parse error: bad argument format: '{arg}'\n"));
+    }
 }
 
 #[test]
@@ -948,33 +958,20 @@ fn test_read_backwards_bytes_proc_fs_version() {
     not(windows)
 ))]
 #[uutests::wasi_ignore(HostPathsNotVisible)]
-#[test]
-fn test_read_backwards_bytes_proc_fs_modules() {
-    let ts = TestScenario::new(util_name!());
-
-    let args = ["-c", "-1", "/proc/modules"];
-    let result = ts.ucmd().args(&args).succeeds();
-
-    // Only expect output if the file is not empty, e.g. it is empty in default WSL2.
-    if !ts.fixtures.read("/proc/modules").is_empty() {
-        assert!(!result.stdout().is_empty());
+#[rstest::rstest]
+#[case::bytes("-c")]
+#[case::lines("--lines")]
+fn test_read_backwards_proc_fs_modules(#[case] count_option: &str) {
+    // Kernels built without module support have no /proc/modules.
+    if !std::path::Path::new("/proc/modules").exists() {
+        return;
     }
-}
-
-#[cfg(all(
-    not(target_vendor = "apple"),
-    not(target_os = "android"),
-    not(target_os = "freebsd"),
-    not(target_os = "openbsd"),
-    not(windows)
-))]
-#[uutests::wasi_ignore(HostPathsNotVisible)]
-#[test]
-fn test_read_backwards_lines_proc_fs_modules() {
     let ts = TestScenario::new(util_name!());
 
-    let args = ["--lines", "-1", "/proc/modules"];
-    let result = ts.ucmd().args(&args).succeeds();
+    let result = ts
+        .ucmd()
+        .args(&[count_option, "-1", "/proc/modules"])
+        .succeeds();
 
     // Only expect output if the file is not empty, e.g. it is empty in default WSL2.
     if !ts.fixtures.read("/proc/modules").is_empty() {
@@ -1179,6 +1176,78 @@ fn test_directory_header_with_multiple_files_zero_output() {
         .no_stderr();
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(StdioHandlesOpaque)]
+#[rstest::rstest]
+#[case::first_bytes("-c1", "x")]
+#[case::first_lines("-n1", "x\n")]
+#[case::all_but_last_bytes("-c-1", "x\ny")]
+#[case::all_but_last_lines("-n-1", "x\n")]
+#[case::all_but_zero("-n-0", "x\ny\n")]
+fn test_directory_stdin_and_next_operand(#[case] mode: &str, #[case] next: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("next", "x\ny\n");
+    scene
+        .ucmd()
+        .args(&[mode, "-", "next"])
+        .set_stdin(std::fs::File::open(".").unwrap())
+        .fails_with_code(1)
+        .stderr_is("head: error reading 'standard input': Is a directory\n")
+        .stdout_is(format!("==> 'standard input' <==\n\n==> next <==\n{next}"));
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::bytes("-c1", Some("a"))]
+#[case::lines("-n1", Some("abc\n"))]
+#[case::zero("-c0", Some(""))]
+// A negative count needs metadata, so this also checks that injection works.
+#[case::all_but_last_line("-n-1", None)]
+fn test_fstat_failure(#[case] mode: &str, #[case] expected: Option<&str>) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("data", "abc\ndef\n");
+    let out = match std::process::Command::new("strace")
+        .args([
+            "-o",
+            "/dev/null",
+            "-e",
+            "inject=%%stat:error=EOVERFLOW",
+            "-P",
+        ])
+        .arg(scene.fixtures.plus("data"))
+        .arg(&scene.bin_path)
+        .args(["head", "-v", mode, "data"])
+        .current_dir(scene.fixtures.as_string())
+        .env("LC_ALL", "C")
+        .output()
+    {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping: strace is not installed");
+            return;
+        }
+        result => result.expect("failed to run strace"),
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("ptrace") {
+        eprintln!("skipping: {stderr}");
+        return;
+    }
+
+    if let Some(data) = expected {
+        assert!(out.status.success(), "{stderr}");
+        assert!(stderr.is_empty(), "{stderr}");
+        assert_eq!(out.stdout, format!("==> data <==\n{data}").as_bytes());
+    } else {
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.starts_with("head: cannot fstat 'data': "),
+            "{stderr}"
+        );
+        assert_eq!(out.stdout, b"==> data <==\n");
+    }
+}
+
 /// GNU `head` prints the `==> name <==` header only after the file is
 /// successfully opened. A file that exists but cannot be opened (e.g. no read
 /// permission) must therefore produce only an error and no header.
@@ -1330,6 +1399,20 @@ head: invalid number of bytes: '1fb'
             .args(&["-c", "1fb", "/dev/null"])
             .fails_with_code(1)
             .stderr_is("head: invalid number of bytes: '1fb'\n");
+    }
+}
+
+#[rstest::rstest]
+#[case::empty("", "''")]
+#[case::minus_only("-", "''")]
+#[case::plus_only("+", "'+'")]
+#[case::blank(" ", "' '")]
+fn test_invalid_empty_count_is_quoted(#[case] count: &str, #[case] reported: &str) {
+    for (option, what) in [("-c", "bytes"), ("-n", "lines")] {
+        new_ucmd!()
+            .args(&[option, count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("head: invalid number of {what}: {reported}\n"));
     }
 }
 

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (vars) Passwd cstr fnam gecos ngroups egid rgid
+// spell-checker:ignore (vars) Passwd cstr fnam gecos ngroups egid rgid jürgen xfcrgen FFFD rgen
 
 //! Get password/group file entry
 //!
@@ -37,8 +37,9 @@ use core::ffi::{CStr, c_char, c_int};
 use libc::time_t;
 use libc::{getgrgid, getgrnam, getpwnam, getpwuid, gid_t, group, passwd, uid_t};
 
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::io::{Error as IOError, ErrorKind, Result as IOResult};
+use std::os::unix::ffi::OsStrExt;
 use std::ptr;
 use std::sync::Mutex;
 
@@ -62,6 +63,8 @@ unsafe extern "C" {
 /// group id (egid) to the first entry in the returned Vector.
 /// If `arg_id` is `Some(x)`, `get_groups_gnu` moves the id with value `x`
 /// to the first entry in the returned Vector.
+/// The chosen ID appears only once, followed by the supplementary IDs
+/// with consecutive duplicates removed.
 ///
 /// From: `<https://www.man7.org/linux/man-pages/man3/getgroups.3p.html>`
 /// > As implied by the definition of supplementary groups, the
@@ -111,11 +114,9 @@ fn sort_real_gid_first(rgid: gid_t, egid: gid_t, supplementary: Vec<gid_t>) -> V
 
 #[cfg(all(unix, not(target_os = "redox"), feature = "process"))]
 fn sort_groups(mut groups: Vec<gid_t>, egid: gid_t) -> Vec<gid_t> {
-    if let Some(index) = groups.iter().position(|&x| x == egid) {
-        groups[..=index].rotate_right(1);
-    } else {
-        groups.insert(0, egid);
-    }
+    groups.retain(|&gid| gid != egid);
+    groups.dedup();
+    groups.insert(0, egid);
     groups
 }
 
@@ -306,28 +307,43 @@ macro_rules! f {
             /// Look up an entry by name only, without falling back to
             /// parsing `k` as a numeric ID like [`Locate::locate`] does.
             pub fn locate_name(k: &str) -> IOResult<Self> {
-                let cstring = CString::new(k)?;
+                Self::locate(CString::new(k)?.as_c_str())
+            }
+        }
+
+        impl Locate<&CStr> for $st {
+            fn locate(k: &CStr) -> IOResult<Self> {
                 let _guard = PW_LOCK.lock();
-                // SAFETY: We're holding PW_LOCK.
+                // SAFETY: We're holding PW_LOCK and k is NUL-terminated.
                 unsafe {
-                    let data = $fnam(cstring.as_ptr());
-                    if data.is_null() {
-                        Err(IOError::new(ErrorKind::NotFound, format!("Not found: {k}")))
-                    } else {
+                    let data = $fnam(k.as_ptr());
+                    if !data.is_null() {
                         Ok($st::from_raw(ptr::read(data.cast_const())))
+                    } else {
+                        Err(IOError::new(
+                            ErrorKind::NotFound,
+                            format!("Not found: {}", k.to_string_lossy()),
+                        ))
                     }
                 }
             }
         }
 
-        impl<'a> Locate<&'a str> for $st {
-            /// Look up an entry by name, or by ID if no entry has that name
-            /// and `k` parses as a number.
-            fn locate(k: &'a str) -> IOResult<Self> {
-                Self::locate_name(k).or_else(|e| match k.parse::<$t>() {
-                    Ok(id) => Self::locate(id),
-                    Err(_) => Err(e),
+        impl Locate<&OsStr> for $st {
+            fn locate(k: &OsStr) -> IOResult<Self> {
+                let name = CString::new(k.as_bytes())?;
+                Self::locate(name.as_c_str()).or_else(|error| {
+                    match k.to_str().and_then(|s| s.parse::<$t>().ok()) {
+                        Some(id) => Self::locate(id),
+                        None => Err(error),
+                    }
                 })
+            }
+        }
+
+        impl Locate<&str> for $st {
+            fn locate(k: &str) -> IOResult<Self> {
+                Self::locate(OsStr::new(k))
             }
         }
     };
@@ -397,16 +413,15 @@ mod test {
 
     #[test]
     #[cfg(all(unix, not(target_os = "redox"), feature = "process"))]
-    fn test_entries_get_groups_gnu() {
-        if let Ok(mut groups) = rustix::process::getgroups().map(|g| {
-            g.into_iter()
-                .map(rustix::fs::Gid::as_raw)
-                .collect::<Vec<_>>()
-        }) && let Some(last) = groups.pop()
-        {
-            groups.insert(0, last);
-            assert_eq!(get_groups_gnu(Some(last)).unwrap(), groups);
-        }
+    fn test_sort_groups_duplicates() {
+        // Unmapped groups in a user namespace share the overflow group ID.
+        assert_eq!(sort_groups(vec![65534; 5], 65534), vec![65534]);
+        assert_eq!(sort_groups(vec![1, 1, 2, 2, 3, 3], 4), vec![4, 1, 2, 3]);
+        assert_eq!(sort_groups(vec![1, 2, 2, 3], 2), vec![2, 1, 3]);
+        assert_eq!(sort_groups(vec![1, 2, 1, 2], 2), vec![2, 1]);
+        // GNU preserves nonconsecutive supplementary group duplicates.
+        assert_eq!(sort_groups(vec![1, 2, 1, 2], 3), vec![3, 1, 2, 1, 2]);
+        assert_eq!(sort_groups(vec![], 42), vec![42]);
     }
 
     #[test]

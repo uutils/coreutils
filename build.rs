@@ -41,6 +41,7 @@ pub fn main() {
     let out_dir = env::var("OUT_DIR").unwrap();
 
     let target_os = env::var_os("CARGO_CFG_TARGET_OS").unwrap();
+    let target_vendor = env::var_os("CARGO_CFG_TARGET_VENDOR").unwrap();
     for (key, val) in env::vars() {
         if val == "1" && key.starts_with(ENV_FEATURE_PREFIX) {
             let krate = key[ENV_FEATURE_PREFIX.len()..].to_lowercase();
@@ -50,8 +51,19 @@ pub fn main() {
                 "chcon" | "runcon" if !(target_os == "linux" || target_os == "android") => {
                     continue;
                 }
-                "default" | "macos" | "unix" | "windows" | "selinux" | "zip" | "clap_complete"
-                | "clap_mangen" | "fluent_syntax" | "openssl" => continue, // common/standard feature names
+                "pinky" | "who"
+                    if !(target_vendor == "apple"
+                        || target_os == "cygwin"
+                        || target_os == "freebsd"
+                        || target_os == "linux"
+                        || target_os == "netbsd") =>
+                {
+                    continue;
+                }
+                "default" | "macos" | "unix" | "windows" | "selinux" | "smack" | "zip"
+                | "clap_complete" | "clap_mangen" | "fluent_syntax" | "json" | "openssl" => {
+                    continue;
+                }
                 "nightly" | "test_unimplemented" | "expensive_tests" | "test_risky_names" => {
                     continue;
                 } // crate-local custom features

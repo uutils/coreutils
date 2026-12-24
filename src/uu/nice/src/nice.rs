@@ -24,7 +24,7 @@ use windows_sys::Win32::System::Threading::{
 use uucore::translate;
 use uucore::{
     display::Quotable,
-    error::{UResult, UUsageError, set_exit_code},
+    error::{UResult, UUsageError, set_exit_code, strip_errno},
     format_usage, show_error,
 };
 
@@ -129,14 +129,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let adjustment = match matches.get_one::<String>(options::ADJUSTMENT) {
         None => 10,
-        Some(nstr) => match nstr.parse::<i32>() {
+        // A leading run of blanks is skipped before the number
+        Some(nstr) => match nstr
+            .trim_start_matches(|c| matches!(c, ' ' | '\t'..='\r'))
+            .parse::<i32>()
+        {
             Ok(num) => num,
             Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => i32::MAX,
             Err(e) if *e.kind() == std::num::IntErrorKind::NegOverflow => i32::MIN,
-            Err(e) => {
+            Err(_) => {
                 return Err(uucore::error::USimpleError::new(
                     125,
-                    translate!("nice-error-invalid-number", "value" => nstr, "error" => e),
+                    translate!("nice-error-invalid-number", "value" => nstr),
                 ));
             }
         },
@@ -149,7 +153,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // will produce an exit code of 101 when it panics.
     #[cfg(unix)]
     if let Err(e) = rustix::process::setpriority_process(None, new_niceness) {
-        let warning_msg = translate!("nice-warning-setpriority", "util_name" => "nice", "error" => uucore::error::strip_errno(&e.into()) );
+        let warning_msg = translate!("nice-warning-setpriority", "util_name" => "nice", "error" => strip_errno(&e.into()) );
 
         if writeln!(std::io::stderr(), "{warning_msg}").is_err() {
             set_exit_code(125);
@@ -178,7 +182,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         return Ok(());
     };
 
-    show_error!("{}: {err}", cmd.quote());
+    show_error!("{}: {}", cmd.quote(), strip_errno(&err));
 
     let exit_code = if err.kind() == ErrorKind::NotFound {
         127

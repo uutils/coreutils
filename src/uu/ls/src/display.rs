@@ -48,6 +48,7 @@ use uucore::{
     format::human::human_readable,
     fs::display_permissions,
     fsext::metadata_get_time,
+    i18n::decimal::locale_grouping_separator,
     line_ending::LineEnding,
     os_str_as_bytes_lossy, os_string_from_vec,
     quoting_style::{QuotingStyle, locale_aware_escape_dir_name, locale_aware_escape_name},
@@ -139,6 +140,7 @@ pub enum Format {
     OneLine,
     Across,
     Commas,
+    Json,
 }
 
 #[allow(dead_code)]
@@ -217,9 +219,9 @@ fn escape_name_with_locale(name: &OsStr, config: &Config) -> OsString {
     escaped
 }
 
-pub fn should_display(entry: &DirEntry, config: &Config) -> bool {
+pub fn should_display(entry: &DirEntry, file_name: &OsStr, config: &Config) -> bool {
     // check if hidden
-    if config.files == Files::Normal && is_hidden(entry) {
+    if config.files == Files::Normal && is_hidden(entry, file_name) {
         return false;
     }
 
@@ -231,7 +233,6 @@ pub fn should_display(entry: &DirEntry, config: &Config) -> bool {
         case_sensitive: true,
     };
 
-    let file_name = entry.file_name();
     // If the decoding fails, still match best we can
     // FIXME: use OsStrings or Paths once we have a glob crate that supports it:
     // https://github.com/rust-lang/glob/issues/23
@@ -260,7 +261,7 @@ fn display_dir_entry_size(
             SizeOrDeviceId::Device(major, minor) => {
                 (major.len() + minor.len() + 2usize, major.len(), minor.len())
             }
-            SizeOrDeviceId::Size(size) => (size.len(), 0usize, 0usize),
+            SizeOrDeviceId::Size(size) => (size.chars().count(), 0usize, 0usize),
         };
         #[cfg(unix)]
         let nlink_len = digits(md.nlink());
@@ -332,6 +333,12 @@ fn alt_access_indicator(item: &PathData, config: &Config, is_acl_set: bool) -> u
 
 /// Checks if any item names will be displayed with quotes.
 fn has_quoted_names(items: &[PathData], config: &Config) -> bool {
+    // This style escapes a name to an unchanged copy, so check the name itself.
+    if config.quoting_style == (QuotingStyle::Literal { show_control: true }) {
+        return items
+            .iter()
+            .any(|item| os_str_starts_with(item.display_name(), b"'"));
+    }
     items.iter().any(|item| {
         let name = escape_name_with_locale(item.display_name(), config);
         os_str_starts_with(&name, b"'")
@@ -604,7 +611,7 @@ fn display_additional_leading_info(
 // Currently getpwuid is `linux` target only. If it's broken state.out into
 // a posix-compliant attribute this can be updated...
 #[cfg(unix)]
-fn display_uname<'a>(
+pub(crate) fn display_uname<'a>(
     metadata: &Metadata,
     config: &Config,
     uid_cache: &'a mut FxHashMap<u32, String>,
@@ -621,7 +628,7 @@ fn display_uname<'a>(
 }
 
 #[cfg(unix)]
-fn display_group<'a>(
+pub(crate) fn display_group<'a>(
     metadata: &Metadata,
     config: &Config,
     gid_cache: &'a mut FxHashMap<u32, String>,
@@ -655,7 +662,7 @@ fn display_group(_metadata: &Metadata, config: &Config, _gid_cache: &mut ()) -> 
     "somegroup"
 }
 
-fn display_date(
+pub(crate) fn display_date(
     metadata: &Metadata,
     config: &Config,
     recent_time_range: &RangeInclusive<SystemTime>,
@@ -697,7 +704,24 @@ fn display_len_or_rdev(metadata: &Metadata, config: &Config) -> SizeOrDeviceId {
 }
 
 pub fn display_size(size: u64, config: &Config) -> String {
+    if config.digit_grouping {
+        return group_digits(size);
+    }
     human_readable(size, config.size_format)
+}
+
+/// Add the locale grouping requested by a leading apostrophe in `--block-size`.
+fn group_digits(size: u64) -> String {
+    let digits = size.to_string();
+    let separator = locale_grouping_separator();
+    let mut grouped = String::with_capacity(digits.len() * 2);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push_str(separator);
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 /// Takes a [`PathData`] struct and returns a cell with a name ready for displaying.
@@ -1017,7 +1041,11 @@ fn display_item_long(
         match display_len_or_rdev(md, config) {
             SizeOrDeviceId::Size(size) => {
                 state.display_buf.push(b' ');
-                state.display_buf.extend_pad_left(&size, padding.size);
+                let width = size.chars().count();
+                state
+                    .display_buf
+                    .extend(iter::repeat_n(b' ', padding.size.saturating_sub(width)));
+                state.display_buf.extend(size.as_bytes());
             }
             SizeOrDeviceId::Device(major, minor) => {
                 state.display_buf.push(b' ');
@@ -1270,17 +1298,16 @@ fn create_hyperlink(name: &OsStr, path: &PathData) -> OsString {
     ret
 }
 
-fn is_hidden(file_path: &DirEntry) -> bool {
-    #[cfg(windows)]
-    {
-        let metadata = file_path.metadata().unwrap();
-        let attr = metadata.file_attributes();
-        (attr & 0x2) > 0
-    }
-    #[cfg(not(windows))]
-    {
-        file_path.file_name().as_encoded_bytes().starts_with(b".")
-    }
+#[cfg(windows)]
+fn is_hidden(entry: &DirEntry, _file_name: &OsStr) -> bool {
+    let metadata = entry.metadata().unwrap();
+    let attr = metadata.file_attributes();
+    (attr & 0x2) > 0
+}
+
+#[cfg(not(windows))]
+fn is_hidden(_entry: &DirEntry, file_name: &OsStr) -> bool {
+    file_name.as_encoded_bytes().starts_with(b".")
 }
 
 fn update_dired_for_item(
@@ -1350,7 +1377,9 @@ fn calculate_padding_collection(
         if config.alloc_size
             && let Some(md) = item.metadata()
         {
-            let block_size_len = display_size(get_block_size(md, config), config).len();
+            let block_size_len = display_size(get_block_size(md, config), config)
+                .chars()
+                .count();
             padding_collections.block_size = block_size_len.max(padding_collections.block_size);
         }
 

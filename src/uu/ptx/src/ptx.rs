@@ -5,22 +5,24 @@
 
 // spell-checker:ignore (ToDOs) corasick memchr Roff trunc oset iset CHARCLASS rescanning
 
+use std::borrow::Cow;
 use std::cmp;
 use std::cmp::PartialEq;
-use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as FmtWrite;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdin, stdout};
+use std::num::{NonZeroUsize, ParseIntError};
 use std::ops::Range;
 use std::path::Path;
 
-use clap::{Arg, ArgAction, Command, value_parser};
+use clap::{Arg, ArgAction, Command};
 use regex::Regex;
 use rustc_hash::FxHashSet;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::format_usage;
+use uucore::parser::shortcut_value_parser::ShortcutValueParser;
 use uucore::translate;
 
 /// GNU's regex engine treats a trailing lone backslash as a literal backslash,
@@ -200,13 +202,34 @@ impl WordFilter {
 }
 
 #[derive(Debug, PartialOrd, PartialEq, Eq, Ord)]
-struct WordRef {
-    word: String,
+struct WordRef<'a> {
+    word: Cow<'a, str>,
     file_index: usize,
     local_line_nr: usize,
     position: usize,
     position_end: usize,
     char_start: usize,
+}
+
+/// Value parser for a line width or gap size, read as a positive C integer:
+/// leading blanks and a `+` are skipped, `0x` starts a hexadecimal number and
+/// `0` an octal one.
+fn parse_positive_size(s: &str) -> Result<usize, ParseIntError> {
+    let s = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    let unsigned = s.strip_prefix('+').unwrap_or(s);
+    // `from_str_radix` takes a sign of its own, which must not follow the prefix.
+    let (digits, radix) = match unsigned.strip_prefix('0') {
+        Some(rest) if rest.starts_with(['x', 'X']) && !rest[1..].starts_with('+') => {
+            (&rest[1..], 16)
+        }
+        Some(rest) if !rest.is_empty() && !rest.starts_with('+') => (rest, 8),
+        _ => (s, 10),
+    };
+    match NonZeroUsize::new(usize::from_str_radix(digits, radix)?) {
+        Some(n) => Ok(n.get()),
+        // A `ParseIntError` of kind `IntErrorKind::Zero` cannot be built directly.
+        None => "0".parse::<NonZeroUsize>().map(NonZeroUsize::get),
+    }
 }
 
 fn get_config(matches: &mut clap::ArgMatches) -> UResult<Config> {
@@ -246,13 +269,13 @@ fn get_config(matches: &mut clap::ArgMatches) -> UResult<Config> {
             .expect(err_msg)
             .clone_into(&mut config.trunc_str);
     }
-    if matches.contains_id(options::WIDTH) {
-        config.line_width = *matches.get_one::<u64>(options::WIDTH).unwrap() as usize;
+    if let Some(width) = matches.get_one::<usize>(options::WIDTH) {
+        config.line_width = *width;
     } else if matches.get_flag(options::TYPESET_MODE) {
         config.line_width = 100;
     }
-    if matches.contains_id(options::GAP_SIZE) {
-        config.gap_size = *matches.get_one::<u64>(options::GAP_SIZE).unwrap() as usize;
+    if let Some(gap) = matches.get_one::<usize>(options::GAP_SIZE) {
+        config.gap_size = *gap;
     }
     if let Some(format) = matches.get_one::<String>(options::FORMAT) {
         config.format = match format.as_str() {
@@ -301,7 +324,8 @@ fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
 
         // Indexing UTF-8 string requires walking from the beginning, which can hurts performance badly when the line is long.
         // Since we will be jumping around the line a lot, we dump the content into a Vec<char>, which can be indexed in constant time.
-        let chars_lines: Vec<Vec<char>> = lines.iter().map(|x| x.chars().collect()).collect();
+        // Whitespace is mapped to the space it is printed as here, once per line, rather than in every field cut from it.
+        let chars_lines: Vec<Vec<char>> = lines.iter().map(|x| output_chars(x)).collect();
         file_map.push((filename.clone(), FileContent { lines, chars_lines }));
     }
     Ok(file_map)
@@ -329,15 +353,19 @@ fn read_lines(
 }
 
 /// Go through every lines in the input files and record each match occurrence as a `WordRef`.
-fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> BTreeSet<WordRef> {
+fn create_word_refs<'a>(
+    config: &Config,
+    filter: &WordFilter,
+    file_map: &'a FileMap,
+) -> Vec<WordRef<'a>> {
     let Some(reg) = Regex::new(&filter.word_regex).ok() else {
-        return BTreeSet::new();
+        return Vec::new();
     };
     let Some(ref_reg) = Regex::new(&config.context_regex).ok() else {
-        return BTreeSet::new();
+        return Vec::new();
     };
 
-    let mut word_set: BTreeSet<WordRef> = BTreeSet::new();
+    let mut word_refs = Vec::new();
     for (file_index, (_, lines)) in file_map.iter().enumerate() {
         let mut count: usize = 0;
         for line in &lines.lines {
@@ -369,21 +397,21 @@ fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> 
                 if config.input_ref && ((beg, end) == (ref_beg, ref_end)) {
                     continue;
                 }
-                let mut word = line[beg..end].to_owned();
-                if filter.only_specified && !filter.only_set.contains(&word) {
+                let mut word = Cow::Borrowed(&line[beg..end]);
+                if filter.only_specified && !filter.only_set.contains(&*word) {
                     continue;
                 }
-                if filter.ignore_specified && filter.ignore_set.contains(&word) {
+                if filter.ignore_specified && filter.ignore_set.contains(&*word) {
                     continue;
                 }
                 if config.ignore_case {
-                    word = word.to_uppercase();
+                    word = Cow::Owned(word.to_uppercase());
                 }
 
                 // Count from the previous match to avoid rescanning the line prefix.
                 char_start += line[last_counted_byte..beg].chars().count();
                 last_counted_byte = beg;
-                word_set.insert(WordRef {
+                word_refs.push(WordRef {
                     word,
                     file_index,
                     local_line_nr: count,
@@ -395,7 +423,8 @@ fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> 
             count += 1;
         }
     }
-    word_set
+    word_refs.sort_unstable();
+    word_refs
 }
 
 fn get_reference(
@@ -419,6 +448,45 @@ fn get_reference(
         line[beg..end].to_string()
     } else {
         String::new()
+    }
+}
+
+/// How `c` appears in an output field: like GNU, every ASCII whitespace
+/// character is printed as a plain space, so a tab, form feed or carriage
+/// return in the input cannot break up the output layout.
+///
+/// Each of these characters is a single byte and still whitespace once mapped,
+/// so byte lengths and whitespace trimming are the same either way.
+fn output_char(c: char) -> char {
+    if c.is_ascii_whitespace() || c == '\x0b' {
+        ' '
+    } else {
+        c
+    }
+}
+
+/// Whether `s` holds whitespace other than a space, which [`output_char`]
+/// changes. Usually it does not, and the text can be taken as is.
+fn has_output_whitespace(s: &str) -> bool {
+    s.bytes()
+        .any(|b| matches!(b, b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
+}
+
+/// `s` as it appears in an output field; see [`output_char`].
+fn output_text(s: &str) -> String {
+    if has_output_whitespace(s) {
+        s.chars().map(output_char).collect()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// The characters of `s` as they appear in an output field; see [`output_char`].
+fn output_chars(s: &str) -> Vec<char> {
+    if has_output_whitespace(s) {
+        s.chars().map(output_char).collect()
+    } else {
+        s.chars().collect()
     }
 }
 
@@ -588,17 +656,20 @@ impl Chunks {
         if config.format != OutFormat::Tex {
             // A mark goes on the outermost field that actually lost text, so
             // that it appears at the edge of the line rather than in its middle.
-            if after.end != after_text.len() {
+            // Whitespace at either end of the line is not text.
+            let text = before_text.trim(0..before_text.len()).start
+                ..after_text.trim(0..after_text.len()).end;
+            if after.end != text.end {
                 if tail.is_empty() {
                     chunks.after.push_str(&config.trunc_str);
-                } else if tail.end != after_text.len() {
+                } else if tail.end != text.end {
                     chunks.tail.push_str(&config.trunc_str);
                 }
             }
-            if before.start != 0 {
+            if before.start != text.start {
                 if head.is_empty() {
                     chunks.before.insert_str(0, &config.trunc_str);
-                } else if head.start != 0 {
+                } else if head.start != text.start {
                     chunks.head.insert_str(0, &config.trunc_str);
                 }
             }
@@ -779,7 +850,7 @@ fn prepare_line_chunks(
     };
 
     // Extract the keyword and text after it
-    let keyword = line[word_ref.position..word_ref.position_end].to_string();
+    let keyword = output_text(&line[word_ref.position..word_ref.position_end]);
     let all_after = &chars_line[char_position_end..];
 
     Chunks::new(config, all_before, keyword, all_after)
@@ -788,7 +859,7 @@ fn prepare_line_chunks(
 fn write_traditional_output(
     config: &mut Config,
     file_map: &FileMap,
-    words: &BTreeSet<WordRef>,
+    words: &[WordRef],
     output_filename: &OsStr,
 ) -> UResult<()> {
     let mut writer: BufWriter<Box<dyn Write>> =
@@ -857,7 +928,7 @@ fn write_traditional_output(
     Ok(())
 }
 
-fn get_auto_max_reference_len(words: &BTreeSet<WordRef>, file_map: &FileMap) -> usize {
+fn get_auto_max_reference_len(words: &[WordRef], file_map: &FileMap) -> usize {
     //Get the maximum length of the reference field
     let line_num = words
         .iter()
@@ -944,8 +1015,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let word_filter = WordFilter::new(&matches, &config)?;
     let file_map = read_input(&input_files, &config)?;
-    let word_set = create_word_set(&config, &word_filter, &file_map);
-    write_traditional_output(&mut config, &file_map, &word_set, &output_file)
+    let word_refs = create_word_refs(&config, &word_filter, &file_map);
+    write_traditional_output(&mut config, &file_map, &word_refs, &output_file)
 }
 
 pub fn uu_app() -> Command {
@@ -995,7 +1066,7 @@ pub fn uu_app() -> Command {
             Arg::new(options::FORMAT)
                 .long(options::FORMAT)
                 .hide(true)
-                .value_parser(["roff", "tex"])
+                .value_parser(ShortcutValueParser::new(["roff", "tex"]))
                 .overrides_with_all([options::FORMAT, options::format::ROFF, options::format::TEX]),
         )
         .arg(
@@ -1053,7 +1124,8 @@ pub fn uu_app() -> Command {
             Arg::new(options::GAP_SIZE)
                 .short('g')
                 .long(options::GAP_SIZE)
-                .value_parser(value_parser!(u64).range(1..))
+                .allow_hyphen_values(true)
+                .value_parser(parse_positive_size)
                 .help(translate!("ptx-help-gap-size"))
                 .value_name("NUMBER"),
         )
@@ -1094,7 +1166,8 @@ pub fn uu_app() -> Command {
             Arg::new(options::WIDTH)
                 .short('w')
                 .long(options::WIDTH)
-                .value_parser(value_parser!(u64).range(1..))
+                .allow_hyphen_values(true)
+                .value_parser(parse_positive_size)
                 .help(translate!("ptx-help-width"))
                 .value_name("NUMBER"),
         )
@@ -1185,6 +1258,20 @@ mod tests {
         assert_eq!(chunks.keyword, "nut");
         assert_eq!(chunks.after, " cake tart pie");
         // Nothing wrapped around the ends of the line.
+        assert!(chunks.head.is_empty());
+        assert!(chunks.tail.is_empty());
+    }
+
+    #[test]
+    fn whitespace_at_the_ends_of_the_line_is_not_marked() {
+        let chunks = Chunks::new(
+            &Config::default(),
+            &chars("  pear "),
+            "nut".to_owned(),
+            &chars(" cake \t"),
+        );
+        assert_eq!(chunks.before, "pear");
+        assert_eq!(chunks.after, " cake");
         assert!(chunks.head.is_empty());
         assert!(chunks.tail.is_empty());
     }

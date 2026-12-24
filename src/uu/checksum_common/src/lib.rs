@@ -7,22 +7,26 @@
 
 use std::borrow::Borrow;
 use std::ffi::OsString;
-use std::io;
 
 use clap::builder::ValueParser;
 use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgMatches, Command, ValueHint};
 
+#[cfg(feature = "json")]
+use uucore::checksum::compute::DigestFormat;
 use uucore::checksum::compute::{
     ChecksumComputeOptions, OutputFormat, perform_checksum_computation,
 };
-use uucore::checksum::validate::{self, ChecksumValidateOptions, ChecksumVerbose};
+use uucore::checksum::validate::{self, ChecksumTool, ChecksumValidateOptions, ChecksumVerbose};
 use uucore::checksum::{AlgoKind, ChecksumError, HashLength, SizedAlgoKind};
 use uucore::error::UResult;
+use uucore::io::stdout_line;
 use uucore::line_ending::LineEnding;
 use uucore::{crate_version, format_usage, localized_help_template, util_name};
 
 mod cli;
+#[cfg(feature = "json")]
+mod json;
 pub use cli::ChecksumCommand;
 pub use cli::options;
 
@@ -66,7 +70,7 @@ pub fn standalone_with_length_main(
     cmd: Command,
     args: impl uucore::Args,
     validate_len: fn(&str) -> UResult<HashLength>,
-    allow_empty_filename: bool,
+    tool: ChecksumTool,
 ) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(cmd, args)?;
     let algo = Some(algo);
@@ -82,7 +86,7 @@ pub fn standalone_with_length_main(
     let tag = matches.get_flag(options::TAG);
     let format = OutputFormat::from_standalone(text, tag);
 
-    checksum_main(algo, length, matches, format, allow_empty_filename)
+    checksum_main(algo, length, matches, format, tool)
 }
 
 /// Entrypoint for standalone checksums *NOT* accepting the `--length` argument
@@ -94,8 +98,7 @@ pub fn standalone_main(algo: AlgoKind, cmd: Command, args: impl uucore::Args) ->
     let tag = matches.get_flag(options::TAG);
     let format = OutputFormat::from_standalone(text, tag);
 
-    // md5sum and sha*sum report an untagged line with no file name as improperly formatted.
-    checksum_main(algo, None, matches, format, false)
+    checksum_main(algo, None, matches, format, ChecksumTool::Other)
 }
 
 /// Base command processing for all the checksum executables.
@@ -148,7 +151,7 @@ pub fn checksum_main(
     length: Option<HashLength>,
     matches: ArgMatches,
     output_format: OutputFormat,
-    allow_empty_filename: bool,
+    tool: ChecksumTool,
 ) -> UResult<()> {
     let check = matches.get_flag("check");
 
@@ -184,6 +187,9 @@ pub fn checksum_main(
         if algo.is_some_and(AlgoKind::is_legacy) {
             return Err(ChecksumError::AlgorithmNotSupportedWithCheck.into());
         }
+        if matches.get_flag(options::ZERO) {
+            return Err(ChecksumError::ZeroCheck.into());
+        }
         // Maybe, we should just use clap
         if tag {
             return Err(ChecksumError::TagCheck.into());
@@ -196,7 +202,7 @@ pub fn checksum_main(
 
         let verbose = ChecksumVerbose::new(status, quiet, warn);
         let opts = ChecksumValidateOptions {
-            allow_empty_filename,
+            tool,
             ignore_missing,
             strict,
             verbose,
@@ -211,6 +217,16 @@ pub fn checksum_main(
     let algo_kind = algo.unwrap_or(AlgoKind::Crc);
 
     let algo = SizedAlgoKind::from_unsized(algo_kind, length)?;
+
+    #[cfg(feature = "json")]
+    if uucore::json::is_json(&matches) {
+        let digest_format = match output_format {
+            OutputFormat::Tagged(format) | OutputFormat::Untagged(format, _) => format,
+            // Raw conflicts with --output-format; legacy sums are numbers.
+            OutputFormat::Raw | OutputFormat::Legacy => DigestFormat::Hexadecimal,
+        };
+        return json::print_checksums(algo, digest_format, files);
+    }
     let line_ending = LineEnding::from_zero_flag(matches.get_flag(options::ZERO));
 
     let has_file_operands = matches.value_source(options::FILE) == Some(ValueSource::CommandLine);
@@ -222,7 +238,7 @@ pub fn checksum_main(
         has_file_operands,
     };
 
-    perform_checksum_computation(io::stdout(), opts, files)?;
+    perform_checksum_computation(stdout_line(), opts, files)?;
 
     Ok(())
 }

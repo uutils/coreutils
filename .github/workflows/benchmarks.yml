@@ -11,6 +11,8 @@ on:
       - 'src/uucore_procs/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '.cargo/config.toml'
+      - '.github/workflows/benchmarks.yml'
   push:
     branches:
       - main
@@ -48,7 +50,7 @@ jobs:
 
           changed=$(git diff --name-only "$base" "${{ github.sha }}")
 
-          if echo "$changed" | grep -qE '^(Cargo\.(toml|lock)|src/(uucore|uucore_procs)/)'; then
+          if echo "$changed" | grep -qE '^(Cargo\.(toml|lock)|\.cargo/config\.toml|\.github/workflows/benchmarks\.yml)$|^src/(uucore|uucore_procs)/'; then
             candidates=$(ls src/uu)
           else
             candidates=$(echo "$changed" | awk -F'/' '/^src\/uu\// {print $3}' | sort -u)
@@ -89,11 +91,19 @@ jobs:
         id: sccache-setup
         uses: mozilla-actions/sccache-action@v0.0.11
         continue-on-error: true
-      - name: Export sccache
+      - name: Enable sccache if the remote cache is available
         if: steps.sccache-setup.outcome == 'success'
         run: |
-          echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
-          echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
+          if SCCACHE_GHA_ENABLED=true sccache rustc -vV; then
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::sccache startup failed. Building benchmarks without the compiler cache."
+          fi
+
+      - name: Avoid network error of unused repository
+        shell: bash
+        run: sudo rm -vf /etc/apt/sources.list.d/*.list
 
       - name: Install locales
         shell: bash

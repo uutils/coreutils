@@ -11,7 +11,7 @@ use std::io;
 #[cfg(unix)]
 use std::io::{Seek, SeekFrom};
 
-use uucore::{display::Quotable, error::strip_errno, show_error, translate};
+use uucore::{error::strip_errno, quoting_style::locale_aware_shell_escape, show_error, translate};
 
 /// Buffer size used when skipping bytes by reading and discarding them.
 const SKIP_BUFFER_SIZE: usize = 16 * 1024;
@@ -26,9 +26,9 @@ pub enum InputSource<'a> {
 /// can only be advanced by reading.
 enum CurrentReader {
     File(File),
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(not(windows))]
     Stdin(uucore::io::RawReader<rustix::fd::BorrowedFd<'static>>),
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     Stdin(io::Stdin),
 }
 
@@ -90,7 +90,7 @@ impl MultifileReader<'_> {
                     // For performance reasons we do still do buffered reads from stdin, but
                     // the buffering is done elsewhere and in a way that is aware of the `-N`
                     // limit.
-                    #[cfg(any(unix, target_os = "wasi"))]
+                    #[cfg(not(windows))]
                     {
                         let stdin = uucore::io::RawReader(rustix::stdio::stdin());
                         self.curr_file = Some(CurrentReader::Stdin(stdin));
@@ -100,7 +100,7 @@ impl MultifileReader<'_> {
                     // we don't need to prevent stdin buffering. This is sub-optimal (since
                     // there will still be additional buffering further up the stack), but
                     // doesn't seem worth worrying about at this time.
-                    #[cfg(not(any(unix, target_os = "wasi")))]
+                    #[cfg(windows)]
                     {
                         self.curr_file = Some(CurrentReader::Stdin(io::stdin()));
                     }
@@ -124,7 +124,7 @@ impl MultifileReader<'_> {
                                 io::ErrorKind::NotFound => "No such file or directory",
                                 _ => &strip_errno(&e),
                             };
-                            show_error!("{}: {error_msg}", fname.maybe_quote().external(true),);
+                            show_error!("{}: {error_msg}", locale_aware_shell_escape(fname));
                             self.any_err = true;
                         }
                     }
@@ -195,12 +195,11 @@ fn skip_in_file(curr: &mut CurrentReader, n_skip: u64) -> io::Result<u64> {
         }
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    match uucore::pipes::discard_n_bytes(&curr, n_skip as usize) {
-        Ok(spliced) => Ok(n_skip - spliced as u64),
+    match uucore::pipes::discard_n_bytes(&curr, n_skip) {
+        Ok(spliced) => Ok(n_skip - spliced),
         Err(spliced) => {
-            let read =
-                uucore::io::read_and_discard(curr, n_skip - spliced as u64, SKIP_BUFFER_SIZE)?;
-            Ok(n_skip - spliced as u64 - read)
+            let read = uucore::io::read_and_discard(curr, n_skip - spliced, SKIP_BUFFER_SIZE)?;
+            Ok(n_skip - spliced - read)
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -239,10 +238,9 @@ impl io::Read for MultifileReader<'_> {
                             Err(e) => {
                                 show_error!(
                                     "{}: {}",
-                                    self.file_name
-                                        .unwrap_or(OsStr::new("I/O"))
-                                        .maybe_quote()
-                                        .external(true),
+                                    locale_aware_shell_escape(
+                                        self.file_name.unwrap_or(OsStr::new("I/O"))
+                                    ),
                                     strip_errno(&e)
                                 );
                                 self.any_err = true;

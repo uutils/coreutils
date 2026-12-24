@@ -3,6 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore filestat
+
 //! A collection of procedural macros for the uutests integration test harness.
 
 #![deny(missing_docs)]
@@ -29,9 +31,6 @@ fn wasi_reason(key: &str) -> Option<&'static str> {
         "CannotDetectUnsafeOverwrite" => "WASI: cannot detect unsafe overwrite",
         "CannotExecShellFromDeletedCwd" => {
             "WASI: wasmtime cannot exec the binary via a raw shell from a deleted cwd"
-        }
-        "ClosedStdoutGenericIoError" => {
-            "WASI: closed stdout reports a generic I/O error rather than BrokenPipe"
         }
         "CompressProgramBypassed" => {
             "WASI: ext_sort bypasses --compress-program entirely (single-threaded in-memory path)"
@@ -77,7 +76,7 @@ fn wasi_reason(key: &str) -> Option<&'static str> {
             "WASI: no locale data; every locale (even one requested via LC_ALL or other locale env vars) behaves as C"
         }
         "NoPermissionBits" => {
-            "WASI: no permission bits/chmod syscall, so file mode cannot be restricted or observed, and explicit mode/ownership preservation always fails"
+            "WASI: no permission bits/chmod syscall and no mkdir mode parameter, so file and directory modes cannot be restricted or observed, and explicit mode/ownership preservation always fails"
         }
         "NoPipeSignalSupport" => "WASI: no pipe/signal support",
         "NoRlimitSetrlimitSupport" => "WASI: rlimit/setrlimit not supported",
@@ -87,15 +86,12 @@ fn wasi_reason(key: &str) -> Option<&'static str> {
             "WASI: sort -m spawns real OS threads for multi-file merge, unsupported under wasmtime's default config"
         }
         "NoTzdb" => {
-            "WASI: no tzdb; TZ env var is not honoured, so timezone-dependent behaviour (DST validation, timestamps) differs from the host"
+            "WASI: no tzdb; TZ env var is not honored, so timezone-dependent behavior (DST validation, timestamps) differs from the host"
         }
         "NoUidGid" => "WASI: no uid/gid",
         "NoUnixDomainSockets" => "WASI: no Unix domain socket support",
         "NonUtf8ArgsUnsupported" => {
             "WASI: argv, env values, and paths must be valid UTF-8; wasmtime cannot pass non-UTF-8 data through the sandboxed binary or the spawned test harness"
-        }
-        "PathCreateDirectoryNoModeParam" => {
-            "WASI: path_create_directory has no mode parameter and chmod returns ENOSYS, so directories can't be created with restricted permissions"
         }
         "PermissionErrorsSurfaceAsEnoent" => {
             "WASI: filesystem permission errors surface as ENOENT rather than EACCES"

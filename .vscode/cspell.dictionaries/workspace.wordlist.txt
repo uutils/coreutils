@@ -113,25 +113,36 @@ whoami
 # * vars/errno
 errno
 EACCES
+EAGAIN
 EBADF
 EBUSY
 EEXIST
 EINVAL
 EISDIR
 EMFILE
+ENAMETOOLONG
 ENFILE
 ENODATA
+ENODEV
 ENOENT
 ENOSPC
 ENOSYS
+ENOTDIR
 ENOTEMPTY
+ENXIO
 EOPNOTSUPP
+EOVERFLOW
 EPERM
 EPIPE
 EROFS
+ESPIPE
+ETXTBSY
 
 # * vars/fcntl
+CREAT
 F_GETFL
+RDONLY
+WRONLY
 fcntl
 
 # * vars/libc
@@ -202,10 +213,13 @@ getuid
 inode
 inodes
 isatty
+isspace
+iswblank
 lchown
 pathlen
 setgid
 setgroups
+setrlimit
 settime
 setuid
 socketpair
@@ -216,9 +230,14 @@ statvfs
 strcmp
 strerror
 strlen
+strtod
+strtol
 syncfs
+tcgetattr
+tcsetattr
 umask
 waitpid
+wcwidth
 
 # * vars/nix
 unistd
@@ -270,6 +289,7 @@ nsecs
 strftime
 strptime
 subsec
+tzdb
 usec
 usecs
 utcoff

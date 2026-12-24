@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 use uucore::diagnostics::OptionValue;
-use uucore::error::{UError, UResult, USimpleError};
+use uucore::error::{UError, UResult, USimpleError, set_exit_code};
 use uucore::i18n::get_ctype_encoding;
 use uucore::quoting_style::{QuotingStyle, escape_name, quoting_style_from_env};
 use uucore::translate;
@@ -15,7 +15,7 @@ use uucore::translate;
 use clap::builder::ValueParser;
 use uucore::display::Quotable;
 use uucore::error::strip_errno;
-use uucore::fs::{display_permissions, major, minor};
+use uucore::fs::{display_permissions, get_metadata, major, minor};
 use uucore::fsext::{
     FsMeta, MetadataTimeField, StatFs, metadata_get_time, pretty_filetype, pretty_fstype,
     read_fs_list, statfs,
@@ -35,6 +35,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 use uucore::time::{FormatSystemTimeFallback, format_system_time};
+
+#[cfg(feature = "json")]
+mod json;
 
 #[derive(Debug, thiserror::Error)]
 enum StatError {
@@ -167,6 +170,7 @@ impl DirectiveError {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Padding {
     Zero,
     Space,
@@ -355,6 +359,9 @@ struct Stater {
     /// What the caret needs: the format as typed, and the command line.
     format_option: Option<OptionValue>,
     diag_args: Option<Vec<OsString>>,
+    /// With `--output-format=json`, the records of the files stat'ed so far.
+    #[cfg(feature = "json")]
+    json_records: Option<std::cell::RefCell<Vec<uucore::json::Value>>>,
 }
 
 /// Prints a formatted output based on the provided output type, flags, width, and precision.
@@ -398,17 +405,25 @@ fn print_it(output: &OutputType, flags: Flags, width: usize, precision: Precisio
     // By default, a sign  is  used only for negative numbers.
     // A + overrides a space if both are used.
     let padding_char = determine_padding_char(flags);
+    // With a precision, an integer conversion ignores the 0 flag.
+    let integer_padding = if precision == Precision::NotSpecified {
+        padding_char
+    } else {
+        Padding::Space
+    };
 
     match output {
         OutputType::Str(s) => print_str(s, flags, width, precision),
         OutputType::OsStr(s) => print_os_str(s, flags, width, precision),
-        OutputType::Integer(num) => print_integer(*num, flags, width, precision, padding_char),
-        OutputType::Unsigned(num) => print_unsigned(*num, flags, width, precision, padding_char),
+        OutputType::Integer(num) => print_integer(*num, flags, width, precision, integer_padding),
+        OutputType::Unsigned(num) => {
+            print_unsigned(*num, flags, width, precision, integer_padding);
+        }
         OutputType::UnsignedOct(num) => {
-            print_unsigned_oct(*num, flags, width, precision, padding_char);
+            print_unsigned_oct(*num, flags, width, precision, integer_padding);
         }
         OutputType::UnsignedHex(num) => {
-            print_unsigned_hex(*num, flags, width, precision, padding_char);
+            print_unsigned_hex(*num, flags, width, precision, integer_padding);
         }
         OutputType::Timestamp(seconds, nanoseconds) => {
             print_timestamp(
@@ -483,6 +498,32 @@ fn print_os_str(s: &OsString, flags: Flags, width: usize, precision: Precision) 
         let lossy_string = s.to_string_lossy();
         print_str(&lossy_string, flags, width, precision);
     }
+}
+
+/// The SELinux security context of `file`, or why it cannot be read.
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn security_context(file: &OsStr, follow_symbolic_links: bool) -> Result<String, String> {
+    use uucore::selinux::{SeLinuxError, get_selinux_security_context};
+
+    match get_selinux_security_context(Path::new(file), follow_symbolic_links) {
+        Ok(context) => Ok(context),
+        Err(SeLinuxError::SELinuxNotEnabled) => Err(context_not_supported()),
+        // These wrap the cause in a sentence of their own; the caller
+        // already says what failed.
+        Err(
+            SeLinuxError::FileOpenFailure(cause) | SeLinuxError::ContextRetrievalFailure(cause),
+        ) => Err(cause),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))))]
+fn security_context(_file: &OsStr, _follow_symbolic_links: bool) -> Result<String, String> {
+    Err(context_not_supported())
+}
+
+fn context_not_supported() -> String {
+    strip_errno(&io::Error::from_raw_os_error(uucore::libc::ENOTSUP))
 }
 
 fn quote_file_name(file_name: &OsStr, quoting_style: QuotingStyle) -> String {
@@ -1016,17 +1057,15 @@ impl Stater {
             .get_many::<OsString>(options::FILES)
             .map(|v| v.cloned().collect())
             .unwrap();
-        let format_str = if matches.contains_id(options::PRINTF) {
-            matches
-                .get_one::<String>(options::PRINTF)
-                .expect("Invalid format string")
-        } else {
-            matches
-                .get_one::<String>(options::FORMAT)
-                .map_or("", |s| s.as_str())
-        };
-
         let use_printf = matches.contains_id(options::PRINTF);
+        let format_option = if use_printf {
+            options::PRINTF
+        } else {
+            options::FORMAT
+        };
+        // An empty format given by the user is still used instead of the default.
+        let user_format = matches.get_one::<String>(format_option).map(String::as_str);
+        let format_str = user_format.unwrap_or_default();
         let terse = matches.get_flag(options::TERSE);
         let show_fs = matches.get_flag(options::FILE_SYSTEM);
 
@@ -1037,17 +1076,13 @@ impl Stater {
             OptionValue::with_names(
                 format_str,
                 if use_printf { None } else { Some('c') },
-                Some(if use_printf {
-                    options::PRINTF
-                } else {
-                    options::FORMAT
-                }),
+                Some(format_option),
             )
         };
         // A format stat built itself cannot hold an unknown directive, so an
         // error there is our bug, has nothing to point at, and is raised now.
         let mut format_error = None;
-        let default_tokens = if format_str.is_empty() {
+        let default_tokens = if user_format.is_none() {
             let (tokens, error) =
                 Self::generate_tokens(&Self::default_format(show_fs, terse, false), use_printf);
             if let Some(error) = error {
@@ -1080,7 +1115,7 @@ impl Stater {
         Ok(Self {
             follow: matches.get_flag(options::DEREFERENCE),
             show_fs,
-            from_user: !format_str.is_empty(),
+            from_user: user_format.is_some(),
             files,
             mount_list: OnceCell::new(),
             mount_list_needed,
@@ -1090,6 +1125,8 @@ impl Stater {
             format_option: format_error.is_some().then(given_option),
             format_error,
             diag_args: diag_args.map(<[OsString]>::to_vec),
+            #[cfg(feature = "json")]
+            json_records: uucore::json::is_json(matches).then(Default::default),
         })
     }
 
@@ -1135,6 +1172,10 @@ impl Stater {
         for f in &self.files {
             ret |= self.do_stat(f, stdin_is_fifo)?;
         }
+        #[cfg(feature = "json")]
+        if let Some(records) = &self.json_records {
+            uucore::json::print_json(&uucore::json::Value::Array(records.take()))?;
+        }
         Ok(ret)
     }
 
@@ -1146,10 +1187,7 @@ impl Stater {
         display_name: &str,
         file: &OsString,
         file_type: FileType,
-        #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
         follow_symbolic_links: bool,
-        #[cfg(not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))))]
-        _: bool,
     ) -> Result<(), i32> {
         match *t {
             Token::Byte(byte) => print_raw_byte(byte),
@@ -1176,34 +1214,24 @@ impl Stater {
                     // See coreutils/gnulib/lib/stat-size.h ST_NBLOCKSIZE // spell-checker:disable-line
                     'B' => OutputType::Unsigned(512),
                     // SELinux security context string
-                    'C' => {
-                        #[cfg(all(
-                            feature = "selinux",
-                            any(target_os = "linux", target_os = "android")
-                        ))]
-                        {
-                            if uucore::selinux::is_selinux_enabled() {
-                                match uucore::selinux::get_selinux_security_context(
-                                    Path::new(file),
-                                    follow_symbolic_links,
-                                ) {
-                                    Ok(ctx) => OutputType::Str(ctx),
-                                    Err(_) => OutputType::Str(translate!(
-                                        "stat-selinux-failed-get-context"
-                                    )),
-                                }
-                            } else {
-                                OutputType::Str(translate!("stat-selinux-unsupported-system"))
-                            }
+                    'C' => match security_context(file, follow_symbolic_links) {
+                        Ok(context) => OutputType::Str(context),
+                        Err(error) => {
+                            show_error!(
+                                "{}",
+                                translate!(
+                                    "stat-selinux-failed-get-context",
+                                    "file" => quote_file_name(
+                                        OsStr::new(display_name),
+                                        QuotingStyle::SHELL_ESCAPE_ALWAYS
+                                    ),
+                                    "error" => error
+                                )
+                            );
+                            set_exit_code(1);
+                            OutputType::Str("?".to_string())
                         }
-                        #[cfg(not(all(
-                            feature = "selinux",
-                            any(target_os = "linux", target_os = "android")
-                        )))]
-                        {
-                            OutputType::Str(translate!("stat-selinux-unsupported-os"))
-                        }
-                    }
+                    },
                     // device number in decimal
                     'd' if flag.major => OutputType::Unsigned(major(meta.dev() as _) as u64),
                     'd' if flag.minor => OutputType::Unsigned(minor(meta.dev() as _) as u64),
@@ -1367,13 +1395,16 @@ impl Stater {
             }
         } else {
             let follow_symbolic_links = self.follow || stdin_is_fifo && display_name == "-";
-            let result = if follow_symbolic_links {
-                fs::metadata(&file)
-            } else {
-                fs::symlink_metadata(&file)
-            };
+            let result = get_metadata(&file, follow_symbolic_links);
             match result {
                 Ok(meta) => {
+                    #[cfg(feature = "json")]
+                    if let Some(records) = &self.json_records {
+                        records
+                            .borrow_mut()
+                            .push(json::file_record(&display_name, &file, &meta));
+                        return Ok(0);
+                    }
                     let file_type = meta.file_type();
                     let tokens = if self.from_user
                         || !(file_type.is_char_device() || file_type.is_block_device())
@@ -1444,12 +1475,11 @@ impl Stater {
         } else {
             let device_line = if show_dev_type {
                 format!(
-                    "{}: %Hd,%Ld\t{}: %-10i  {}: %-5h {} {}: %t,%T\n",
+                    "{}: %Hd,%Ld\t{}: %-10i  {}: %-5h {}: %t,%T\n",
                     translate!("stat-word-device"),
                     translate!("stat-word-inode"),
                     translate!("stat-word-links"),
-                    translate!("stat-word-device"),
-                    translate!("stat-word-type")
+                    translate!("stat-word-device-type")
                 )
             } else {
                 format!(
@@ -1499,13 +1529,14 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 }
 
 pub fn uu_app() -> Command {
-    Command::new("stat")
+    let cmd = Command::new("stat")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template("stat"))
         .about(translate!("stat-about"))
         .after_help(translate!("stat-after-help"))
         .override_usage(format_usage(&translate!("stat-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::DEREFERENCE)
                 .short('L')
@@ -1550,7 +1581,15 @@ pub fn uu_app() -> Command {
                 .value_parser(ValueParser::os_string())
                 .required(true)
                 .value_hint(clap::ValueHint::FilePath),
-        )
+        );
+    #[cfg(feature = "json")]
+    // The JSON has the fields of the default output, which a custom format
+    // or the file system information do not have.
+    let cmd = cmd.arg(
+        uucore::json::output_format_arg(translate!("stat-help-output-format"))
+            .conflicts_with_all([options::FORMAT, options::PRINTF, options::FILE_SYSTEM]),
+    );
+    cmd
 }
 
 const PRETTY_DATETIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S.%N %z";

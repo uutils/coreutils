@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) bamf chdir rlimit prlimit COMSPEC cout cerr FFFD winsize xpixel ypixel Secho Sprintf Cdata iCdata uFOOa sighandler putenv
+// spell-checker:ignore (words) bamf chdir rlimit prlimit COMSPEC cout cerr FFFD winsize xpixel ypixel Secho Sprintf Cdata iCdata uFOOa sighandler putenv NOEQUAL STARTEQUAL
 
 #![allow(clippy::missing_errors_doc)]
 
@@ -493,14 +493,22 @@ fn test_fail_change_directory() {
     let some_non_existing_path = "some_nonexistent_path";
     assert!(!Path::new(some_non_existing_path).is_dir());
 
-    let out = scene
+    let result = scene
         .ucmd()
         .arg("--chdir")
         .arg(some_non_existing_path)
         .arg("pwd")
-        .fails()
-        .stderr_move_str();
-    assert!(out.contains("env: cannot change directory to "));
+        .fails_with_code(125);
+    let err = result.no_stdout().stderr_str();
+    assert!(err.starts_with("env: cannot change directory to 'some_nonexistent_path': "));
+    assert!(!err.contains("os error"));
+    // The error text itself is platform specific
+    if cfg!(unix) {
+        assert_eq!(
+            err,
+            "env: cannot change directory to 'some_nonexistent_path': No such file or directory\n"
+        );
+    }
 }
 
 #[test]
@@ -2075,8 +2083,6 @@ fn test_simulation_of_terminal_for_stdin_only() {
         .arg("is_a_tty.sh")
         .terminal_sim_stdio(TerminalSimulation {
             stdin: true,
-            stdout: false,
-            stderr: false,
             ..Default::default()
         })
         .succeeds();
@@ -2100,9 +2106,7 @@ fn test_simulation_of_terminal_for_stdout_only() {
         .arg("sh")
         .arg("is_a_tty.sh")
         .terminal_sim_stdio(TerminalSimulation {
-            stdin: false,
             stdout: true,
-            stderr: false,
             ..Default::default()
         })
         .succeeds();
@@ -2126,8 +2130,6 @@ fn test_simulation_of_terminal_for_stderr_only() {
         .arg("sh")
         .arg("is_a_tty.sh")
         .terminal_sim_stdio(TerminalSimulation {
-            stdin: false,
-            stdout: false,
             stderr: true,
             ..Default::default()
         })
@@ -2259,6 +2261,7 @@ fn test_simulation_of_terminal_pty_write_in_data_and_sends_eot_automatically() {
 
 #[test]
 fn test_env_french() {
+    uutests::skip_if_locale_unavailable!("fr_FR");
     new_ucmd!()
         .arg("--verbo")
         .env("LANG", "fr_FR")
@@ -2679,4 +2682,32 @@ fn test_env0_from_hyphen_value_not_split() {
         .args(&["-i", "--env0-from", "-S env"])
         .succeeds()
         .stdout_is("A=1\n");
+}
+
+#[cfg(feature = "json")]
+#[rstest]
+// One variable per case: the order of the environment depends on the libc.
+#[case::json(
+    &["--output-format=json", "-i", "PAIR=k=v"],
+    "[{\"name\":\"PAIR\",\"value\":\"k=v\"}]\n"
+)]
+#[case::json_empty_value(
+    &["--output-format=json", "-i", "BLANK="],
+    "[{\"name\":\"BLANK\",\"value\":\"\"}]\n"
+)]
+#[case::text_last(&["--output-format=json", "--output-format=text", "-i", "LONE=1"], "LONE=1\n")]
+fn test_env_json(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_env_json_after_assignment() {
+    // After a NAME=VALUE, an argument with `=` is one more assignment, not an option.
+    let result = new_ucmd!()
+        .args(&["-i", "LONE=1", "--output-format=json"])
+        .succeeds();
+    let mut lines: Vec<&str> = result.stdout_str().lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["--output-format=json", "LONE=1"]);
 }
