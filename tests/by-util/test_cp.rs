@@ -982,11 +982,11 @@ fn test_cp_arg_update_long_after_short(#[case] args: &[&str]) {
 }
 
 #[rstest]
-#[case::update(&["-u", "src", "dest"], "dest", 0)]
-#[case::update_older(&["--update=older", "src", "dest"], "dest", 0)]
-#[case::update_into_dir(&["-u", "src", "dir/"], "dir/src", 0)]
-#[case::interactive_no(&["-i", "src", "dest"], "dest", 0)]
-fn test_cp_debug_skipped(#[case] args: &[&str], #[case] skipped: &str, #[case] code: i32) {
+#[case::update(&["-u", "src", "dest"], "dest")]
+#[case::update_older(&["--update=older", "src", "dest"], "dest")]
+#[case::update_into_dir(&["-u", "src", "dir/"], "dir/src")]
+#[case::interactive_no(&["-i", "src", "dest"], "dest")]
+fn test_cp_debug_skipped(#[case] args: &[&str], #[case] skipped: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.make_file("src")
         .set_modified(std::time::UNIX_EPOCH)
@@ -1000,8 +1000,7 @@ fn test_cp_debug_skipped(#[case] args: &[&str], #[case] skipped: &str, #[case] c
         .args(args)
         .pipe_in("n\n")
         .ignore_stdin_write_error()
-        .run()
-        .code_is(code)
+        .succeeds()
         .stdout_is(format!("skipped '{skipped}'\n"));
 
     assert_eq!(at.read(skipped), "dest\n");
