@@ -159,9 +159,11 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
     }
 
     // A specifier without a number, or with a zero, leaves the list as given.
-    if is_size_zero || used_specifier == RemainingMode::None {
-        remaining_mode = RemainingMode::None;
-    }
+    remaining_mode = if is_size_zero {
+        RemainingMode::None
+    } else {
+        used_specifier
+    };
     // If no numbers could be parsed (for example, if `s` were "+,+,+"),
     // then just use the default tabstops.
     if nums.is_empty() {
