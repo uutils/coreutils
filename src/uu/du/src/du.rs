@@ -1077,7 +1077,7 @@ impl StatPrinter {
 fn read_files_from(file_name: &OsStr) -> io::Result<Vec<PathBuf>> {
     let reader: Box<dyn BufRead> = if file_name == "-" {
         // Read from standard input
-        Box::new(BufReader::new(io::stdin()))
+        Box::new(io::stdin().lock())
     } else {
         // First, check if the file_name is a directory
         let path = PathBuf::from(file_name);
