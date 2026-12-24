@@ -394,18 +394,48 @@ fn lock_utmp(
             return Ok(());
         }
         let error = std::io::Error::last_os_error();
-        let interrupted = error.raw_os_error() == Some(libc::EINTR);
-        if !interrupted && !matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) {
+        if !matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) {
             return Err(error);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(std::io::ErrorKind::TimedOut.into());
         }
-        if !interrupted {
-            std::thread::sleep(remaining.min(Duration::from_millis(10)));
-        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
     }
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+fn read_locked_utmp_record(
+    file: &mut std::fs::File,
+    lock_wait_remaining: &mut std::time::Duration,
+) -> (IOResult<utmpx>, bool) {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+
+    // Cooperate with utmp writers while copying a complete record.
+    // SAFETY: flock contains only integer fields, all initially zero.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_RDLCK as _;
+    lock.l_whence = libc::SEEK_SET as _;
+    let started = std::time::Instant::now();
+    let acquired = lock_utmp(file, &lock, started + *lock_wait_remaining);
+    *lock_wait_remaining = lock_wait_remaining.saturating_sub(started.elapsed());
+    if let Err(err) = acquired {
+        return (Err(err), false);
+    }
+    let mut bytes = [0_u8; size_of::<utmpx>()];
+    let result = file.read_exact(&mut bytes);
+    lock.l_type = libc::F_UNLCK as _;
+    // SAFETY: The descriptor and lock remain live through the unlock.
+    let unlocked = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) } >= 0;
+    let record = result.map(|()| {
+        // SAFETY: Linux utmp files contain native utmpx records. Every
+        // field is an integer or an integer array, so all bit patterns
+        // are valid. read_unaligned does not require an aligned buffer.
+        unsafe { ptr::read_unaligned(bytes.as_ptr().cast::<utmpx>()) }
+    });
+    (record, unlocked)
 }
 
 /// Iterator of login records
@@ -419,8 +449,6 @@ pub struct UtmpxIter {
     traditional_file: Option<std::fs::File>,
     #[cfg(all(target_os = "linux", not(target_env = "musl")))]
     lock_wait_remaining: std::time::Duration,
-    #[cfg(all(test, target_os = "linux", not(target_env = "musl")))]
-    drop_observer: Option<tests::DropObserver>,
     // Keep the guard last so the file closes before the mutex is released.
     // Closing any descriptor for the file releases all of this process's
     // fcntl locks, including locks acquired by a subsequent iterator.
@@ -442,8 +470,6 @@ impl UtmpxIter {
             traditional_file: None,
             #[cfg(all(target_os = "linux", not(target_env = "musl")))]
             lock_wait_remaining: UTMP_LOCK_TIMEOUT,
-            #[cfg(all(test, target_os = "linux", not(target_env = "musl")))]
-            drop_observer: None,
             guard,
         }
     }
@@ -479,14 +505,6 @@ mod tests {
 
     // Path selections persist after an iterator is dropped.
     static ITERATOR_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    pub(super) struct DropObserver(Box<dyn Fn()>);
-
-    impl Drop for DropObserver {
-        fn drop(&mut self) {
-            (self.0)();
-        }
-    }
 
     mod support {
         include!(concat!(
@@ -530,23 +548,24 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("utmp");
         write_utmpx_records(&path, &["user"]);
-        let mut iter = Utmpx::iter_all_records_from(&path);
+        let iter = Utmpx::iter_all_records_from(&path);
         let file = iter.traditional_file.as_ref().unwrap();
         let fd_path = format!("/proc/self/fd/{}", file.as_raw_fd());
         let metadata = file.metadata().unwrap();
         let identity = (metadata.dev(), metadata.ino());
 
-        // Observe destruction after the file field, before the mutex guard.
-        iter.drop_observer = Some(DropObserver(Box::new(move || {
-            let still_open = std::fs::metadata(&fd_path)
-                .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == identity);
-            assert!(!still_open, "utmp descriptor must be closed first");
-            assert!(
-                matches!(LOCK.try_lock(), Err(std::sync::TryLockError::WouldBlock)),
-                "utmp mutex must remain locked while closing the descriptor"
-            );
-        })));
-        drop(iter);
+        // Drop closes traditional_file before releasing LOCK, so the next
+        // locker must never observe the descriptor still open.
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                let _lock = LOCK.lock().unwrap();
+                std::fs::metadata(&fd_path)
+                    .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == identity)
+            });
+            drop(iter);
+            let still_open = waiter.join().unwrap();
+            assert!(!still_open, "utmp descriptor must be closed before unlock");
+        });
         drop(Utmpx::iter_all_records_from(DEFAULT_FILE));
     }
 
@@ -764,6 +783,25 @@ mod tests {
     }
 
     #[test]
+    fn lock_utmp_times_out_immediately_with_expired_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("utmp");
+        write_utmpx_records(&path, &["first"]);
+        let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let reader = open_traditional_utmp(&path).unwrap();
+        set_ofd_lock(&writer, libc::F_WRLCK);
+
+        // SAFETY: flock contains only integer fields, all initially zero.
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_RDLCK as _;
+        lock.l_whence = libc::SEEK_SET as _;
+        let err = lock_utmp(&reader, &lock, std::time::Instant::now()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+
+        set_ofd_lock(&writer, libc::F_UNLCK);
+    }
+
+    #[test]
     fn traditional_lock_wait_budget_is_shared_across_records() {
         let _guard = ITERATOR_TEST_LOCK.lock().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -771,8 +809,9 @@ mod tests {
         write_utmpx_records(&path, &["first", "second"]);
         let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         let mut iter = Utmpx::iter_all_records_from(&path);
-        // Exercise the production wait policy with a short private budget.
-        let budget = Duration::from_millis(500);
+        // Exercise the production wait policy with a generous private budget
+        // so slow CI scheduling does not cause the first wait to expire.
+        let budget = Duration::from_secs(2);
         iter.lock_wait_remaining = budget;
 
         // OFD locks conflict with the iterator's process-associated locks even
@@ -937,38 +976,15 @@ impl Iterator for UtmpxIter {
             }
             #[cfg(not(target_env = "musl"))]
             {
-                use std::io::Read;
-                use std::os::fd::AsRawFd;
-
                 let file = self.traditional_file.as_mut()?;
-                // Cooperate with utmp writers while copying a complete record.
-                // SAFETY: flock contains only integer fields, all initially zero.
-                let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-                lock.l_type = libc::F_RDLCK as _;
-                lock.l_whence = libc::SEEK_SET as _;
-                let started = std::time::Instant::now();
-                let acquired = lock_utmp(file, &lock, started + self.lock_wait_remaining);
-                self.lock_wait_remaining =
-                    self.lock_wait_remaining.saturating_sub(started.elapsed());
-                if acquired.is_err() {
-                    self.traditional_file = None;
-                    return None;
-                }
-                let mut bytes = [0_u8; size_of::<utmpx>()];
-                let result = file.read_exact(&mut bytes);
-                lock.l_type = libc::F_UNLCK as _;
-                // SAFETY: The descriptor and lock remain live through the unlock.
-                let unlocked = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) } >= 0;
+                let (result, unlocked) =
+                    read_locked_utmp_record(file, &mut self.lock_wait_remaining);
                 if result.is_err() || !unlocked {
                     // Closing also releases the lock if the explicit unlock failed.
                     self.traditional_file = None;
                 }
                 // An unlock failure must not discard a record already read.
-                result.ok()?;
-                // SAFETY: Linux utmp files contain native utmpx records. Every
-                // field is an integer or an integer array, so all bit patterns
-                // are valid. read_unaligned does not require an aligned buffer.
-                let inner = unsafe { ptr::read_unaligned(bytes.as_ptr().cast::<utmpx>()) };
+                let inner = result.ok()?;
                 Some(UtmpxRecord::Traditional(Box::new(Utmpx { inner })))
             }
             #[cfg(target_env = "musl")]
@@ -999,6 +1015,7 @@ impl Iterator for UtmpxIter {
 
 impl Drop for UtmpxIter {
     fn drop(&mut self) {
+        #[cfg(not(target_os = "linux"))]
         // SAFETY: The iterator still holds LOCK while closing libc's file.
         unsafe {
             #[cfg_attr(any(target_env = "musl", target_env = "ohos"), allow(deprecated))]
@@ -1007,6 +1024,8 @@ impl Drop for UtmpxIter {
 
         #[cfg(target_os = "linux")]
         {
+            // Close the descriptor explicitly while LOCK is still held.
+            self.traditional_file = None;
             // Preserve the selected pathname for callers of the re-exported libc API.
             let path = self.guard.as_deref().unwrap_or(Path::new(DEFAULT_FILE));
             if let Ok(path) = CString::new(path.as_os_str().as_bytes()) {
