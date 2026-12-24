@@ -420,6 +420,7 @@ fn display_items_non_long(
             &mut state.out,
             quoted,
             config.tab_size,
+            config.line_ending,
         ),
         Format::Across => display_grid(
             names.into_iter(),
@@ -428,6 +429,7 @@ fn display_items_non_long(
             &mut state.out,
             quoted,
             config.tab_size,
+            config.line_ending,
         ),
         Format::Commas => display_commas_format(
             names.into_iter(),
@@ -472,7 +474,7 @@ fn display_commas_format(
         // If the width is 0 we print one single line
         if width != 0 && current_col + name_width + u16::from(names.peek().is_some()) > width {
             current_col = name_width + 2;
-            writeln!(out, ",")?;
+            write!(out, ",{line_ending}")?;
         } else {
             current_col += name_width + 2;
             write!(out, ", ")?;
@@ -507,6 +509,7 @@ fn display_grid(
     out: &mut BufWriter<Stdout>,
     quoted: bool,
     tab_size: usize,
+    line_ending: LineEnding,
 ) -> UResult<()> {
     if width == 0 {
         // If the width is 0 we print one single line
@@ -519,7 +522,7 @@ fn display_grid(
             write_os_str(out, &name.displayed)?;
         }
         if printed_something {
-            writeln!(out)?;
+            write!(out, "{line_ending}")?;
         }
     } else {
         let names: Vec<String> = {
@@ -564,6 +567,7 @@ fn display_grid(
                 filling,
                 direction,
                 width: width as usize,
+                line_separator: line_ending.to_string().into(),
             },
         );
         write!(out, "{grid}")?;

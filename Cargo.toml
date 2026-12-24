@@ -764,6 +764,10 @@ name = "uudoc"
 path = "src/bin/uudoc.rs"
 required-features = ["uudoc"]
 
+# TODO: drop once a uutils_term_grid release has `GridOptions::line_separator`
+[patch.crates-io]
+uutils_term_grid = { git = "https://github.com/uutils/uutils-term-grid", rev = "5ea2fbd301b3b9a222d4ca13c928ab2ba9a9330e" }
+
 [profile.release]
 lto = "fat"
 panic = "abort"
