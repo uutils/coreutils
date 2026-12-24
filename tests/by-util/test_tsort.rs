@@ -52,6 +52,15 @@ fn test_sort_floating_nodes() {
         .stdout_only("a\nb\nc\nd\n");
 }
 
+#[rstest]
+#[case::empty("", "")]
+#[case::duplicate_edges("a b a c a b a a c c z z", "a\nz\nc\nb\n")]
+#[case::interleaved_sources("z b a d z c a c z b d d", "a\nz\nd\nc\nb\n")]
+#[case::shared_successor("a c a b c d b d", "a\nb\nc\nd\n")]
+fn test_successor_order(#[case] input: &str, #[case] output: &str) {
+    new_ucmd!().pipe_in(input).succeeds().stdout_only(output);
+}
+
 #[test]
 fn test_no_such_file() {
     new_ucmd!()
@@ -122,11 +131,86 @@ fn test_file_with_closed_stdin() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+fn test_read_error() {
+    use uucore::error::strip_errno;
+
+    // Reading from offset zero of /proc/self/mem fails with EIO.
+    let expected = format!(
+        "tsort: /proc/self/mem: read error: {}\n",
+        strip_errno(&std::io::Error::from_raw_os_error(libc::EIO))
+    );
+    new_ucmd!()
+        .arg("/proc/self/mem")
+        .fails_with_code(1)
+        .stderr_only(expected);
+}
+
+#[test]
 fn test_split_on_any_whitespace() {
     new_ucmd!()
         .pipe_in("a\nb\n")
         .succeeds()
         .stdout_only("a\nb\n");
+}
+
+#[test]
+fn test_tokens_spanning_buffers() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let first = "a".repeat(64 * 1024 + 1);
+    let second = "b".repeat(64 * 1024 + 1);
+    // Exercise both a delimiter-terminated token and an EOF-terminated token.
+    at.write("input", &format!("start {first}\n{first} {second}"));
+
+    ucmd.arg("input")
+        .succeeds()
+        .stdout_only(format!("start\n{first}\n{second}\n"));
+}
+
+#[rstest]
+#[case::before(8191)]
+#[case::at(8192)]
+#[case::after(8193)]
+fn test_byte_token_at_buffer_boundary(#[case] offset: usize) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let mut input = vec![b' '; offset];
+    input.extend_from_slice(b"\xff a a b");
+    std::fs::write(at.plus("input"), input).unwrap();
+
+    ucmd.arg("input")
+        .succeeds()
+        .stdout_only_bytes(b"\xff\na\nb\n");
+}
+
+#[rstest]
+#[case::before(8191)]
+#[case::at(8192)]
+#[case::after(8193)]
+#[case::several_buffers(32769)]
+fn test_mixed_token_lengths(#[case] length: usize) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let token = "x".repeat(length);
+    at.write("input", &format!("a b b {token}\t \n{token} c"));
+
+    ucmd.arg("input")
+        .succeeds()
+        .stdout_only(format!("a\nb\n{token}\nc\n"));
+}
+
+#[test]
+fn test_whitespace_only() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input", &" \t\n".repeat(32 * 1024));
+    ucmd.arg("input").succeeds().no_output();
+}
+
+#[test]
+fn test_other_ascii_whitespace_is_part_of_tokens() {
+    new_ucmd!()
+        .pipe_in(b"a \r \r \x0b \x0b \x0c \x0c b")
+        .succeeds()
+        .stdout_only_bytes(b"a\n\r\n\x0b\n\x0c\nb\n");
 }
 
 #[test]
@@ -153,6 +237,42 @@ fn test_two_cycles() {
         .fails_with_code(1)
         .stdout_is("a\nb\nd\nc\n")
         .stderr_is("tsort: -: input contains a loop:\ntsort: b\ntsort: c\ntsort: -: input contains a loop:\ntsort: b\ntsort: d\n");
+}
+
+#[test]
+fn test_disjoint_cycles_after_acyclic_nodes() {
+    new_ucmd!()
+        .pipe_in("z z a a c d d c b c e f f e")
+        .fails_with_code(1)
+        .stdout_is("a\nb\nz\nc\nd\ne\nf\n")
+        .stderr_is(concat!(
+            "tsort: -: input contains a loop:\ntsort: c\ntsort: d\n",
+            "tsort: -: input contains a loop:\ntsort: e\ntsort: f\n",
+        ));
+}
+
+#[rstest]
+#[case::first("a b b a b c b d")]
+#[case::middle("a b b c b a b d")]
+#[case::last("a b b c b d b a")]
+fn test_cycle_edge_removal_preserves_successor_order(#[case] input: &str) {
+    new_ucmd!()
+        .pipe_in(input)
+        .fails_with_code(1)
+        .stdout_is("a\nb\nd\nc\n")
+        .stderr_is("tsort: -: input contains a loop:\ntsort: a\ntsort: b\n");
+}
+
+#[test]
+fn test_duplicate_cycle_edges() {
+    new_ucmd!()
+        .pipe_in("a b b c b a a b b d b a")
+        .fails_with_code(1)
+        .stdout_is("a\nb\nd\nc\n")
+        .stderr_is(concat!(
+            "tsort: -: input contains a loop:\ntsort: a\ntsort: b\n",
+            "tsort: -: input contains a loop:\ntsort: a\ntsort: b\n",
+        ));
 }
 
 #[test]
