@@ -194,6 +194,8 @@ enum VisitedState {
 struct Node {
     successor_tokens: Vec<Sym>,
     predecessor_count: usize,
+    /// Set once the node has been emitted by `run_tsort`.
+    removed: bool,
 }
 
 impl Node {
@@ -204,7 +206,9 @@ impl Node {
 
 struct Graph {
     name: String,
-    nodes: FxHashMap<Sym, Node>,
+    /// Indexed by [`Sym`]: the interner hands out consecutive symbols, so the
+    /// node set is dense and needs no hashing.
+    nodes: Vec<Node>,
     interner: ByteInterner,
 }
 
@@ -212,7 +216,7 @@ impl Graph {
     fn new(name: String) -> Self {
         Self {
             name,
-            nodes: FxHashMap::default(),
+            nodes: Vec::new(),
             interner: ByteInterner::default(),
         }
     }
@@ -227,31 +231,26 @@ impl Graph {
             .expect("symbol should be interned")
     }
 
+    /// Make sure `sym` can be used as an index into `nodes`.
+    fn ensure_node(&mut self, sym: Sym) {
+        if sym >= self.nodes.len() {
+            self.nodes.resize_with(sym + 1, Node::default);
+        }
+    }
+
     fn add_edge(&mut self, from: Sym, to: Sym) {
-        let from_node = self.nodes.entry(from).or_default();
+        self.ensure_node(from.max(to));
 
         if from != to {
-            from_node.add_successor(to);
-
-            let to_node = self.nodes.entry(to).or_default();
-            to_node.predecessor_count += 1;
+            self.nodes[from].add_successor(to);
+            self.nodes[to].predecessor_count += 1;
         }
     }
 
     fn remove_edge(&mut self, u: Sym, v: Sym) {
-        remove(
-            &mut self
-                .nodes
-                .get_mut(&u)
-                .expect("node is part of the graph")
-                .successor_tokens,
-            v,
-        );
+        remove(&mut self.nodes[u].successor_tokens, v);
 
-        self.nodes
-            .get_mut(&v)
-            .expect("node is part of the graph")
-            .predecessor_count -= 1;
+        self.nodes[v].predecessor_count -= 1;
     }
 
     /// Implementation of algorithm T from TAOCP (Don. Knuth), vol. 1.
@@ -259,7 +258,8 @@ impl Graph {
         let mut independent_nodes_queue: VecDeque<Sym> = self
             .nodes
             .iter()
-            .filter_map(|(&sym, node)| {
+            .enumerate()
+            .filter_map(|(sym, node)| {
                 if node.predecessor_count == 0 {
                     Some(sym)
                 } else {
@@ -275,26 +275,28 @@ impl Graph {
 
         let mut out = BufWriter::new(io::stdout().lock());
 
-        while !self.nodes.is_empty() {
+        let mut remaining = self.nodes.len();
+
+        while remaining > 0 {
             let v = self.find_next_node(&mut independent_nodes_queue);
 
             // Write the node exactly as it appeared in the input, followed by a newline
             out.write_all(self.get_node_name(v)).map_err(Error::Write)?;
             writeln!(out).map_err(Error::Write)?;
 
-            if let Some(node_to_process) = self.nodes.remove(&v) {
-                for successor_name in node_to_process.successor_tokens.into_iter().rev() {
-                    // we reverse to match GNU tsort order
-                    let successor_node = self
-                        .nodes
-                        .get_mut(&successor_name)
-                        .expect("node is part of the graph");
+            let node_to_process = &mut self.nodes[v];
+            node_to_process.removed = true;
+            let successors = std::mem::take(&mut node_to_process.successor_tokens);
+            remaining -= 1;
 
-                    successor_node.predecessor_count -= 1;
+            for successor_name in successors.into_iter().rev() {
+                // we reverse to match GNU tsort order
+                let successor_node = &mut self.nodes[successor_name];
 
-                    if successor_node.predecessor_count == 0 {
-                        independent_nodes_queue.push_back(successor_name);
-                    }
+                successor_node.predecessor_count -= 1;
+
+                if successor_node.predecessor_count == 0 {
+                    independent_nodes_queue.push_back(successor_name);
                 }
             }
         }
@@ -304,7 +306,7 @@ impl Graph {
     }
 
     pub fn indegree(&self, sym: Sym) -> Option<usize> {
-        self.nodes.get(&sym).map(|data| data.predecessor_count)
+        self.nodes.get(sym).map(|data| data.predecessor_count)
     }
 
     fn find_next_node(&mut self, frontier: &mut VecDeque<Sym>) -> Sym {
@@ -350,7 +352,12 @@ impl Graph {
 
     fn detect_cycle(&self) -> Vec<Sym> {
         // Sort by name for deterministic output.
-        let mut nodes: Vec<_> = self.nodes.keys().copied().collect();
+        let mut nodes: Vec<_> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(sym, node)| if node.removed { None } else { Some(sym) })
+            .collect();
 
         nodes.sort_unstable_by(|a, b| self.get_node_name(*a).cmp(self.get_node_name(*b)));
 
@@ -381,7 +388,7 @@ impl Graph {
         stack.push((
             node,
             self.nodes
-                .get(&node)
+                .get(node)
                 .map_or(&[], |n: &Node| &n.successor_tokens),
         ));
 
@@ -409,7 +416,7 @@ impl Graph {
                     stack.push((
                         next_node,
                         self.nodes
-                            .get(&next_node)
+                            .get(next_node)
                             .map_or(&[], |n| &n.successor_tokens),
                     ));
                 }
