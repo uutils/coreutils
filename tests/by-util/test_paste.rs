@@ -678,7 +678,13 @@ fn test_closed_stdin() {
     for (command, stdout, stderr) in [
         ("in - <&-", "", "paste: standard input is closed\n"),
         ("- in <&-", "", "paste: standard input is closed\n"),
+        (
+            "- missing <&-",
+            "",
+            "paste: missing: No such file or directory\n",
+        ),
         ("- <&-", "", bad_descriptor),
+        ("- - <&-", "", bad_descriptor),
         ("-s in - <&-", "a\n", bad_descriptor),
         // A write-only stdin cannot be read either.
         ("- 0>out", "", bad_descriptor),

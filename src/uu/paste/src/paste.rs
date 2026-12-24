@@ -101,18 +101,15 @@ fn paste(
 ) -> UResult<()> {
     let unescaped_and_encoded_delimiters = parse_delimiters(delimiters)?;
 
-    // Only when merging lines, GNU checks this before it writes anything.
-    if !serial
-        && filenames.len() > 1
-        && filenames.iter().any(|filename| filename == "-")
-        && uucore::signals::stdin_was_closed()
-    {
-        return Err(USimpleError::new(1, translate!("paste-error-stdin-closed")));
-    }
-
     let stdin_once_cell = OnceCell::<Rc<RefCell<BufReader<StdinReader>>>>::new();
 
     let mut input_source_vec = Vec::with_capacity(filenames.len());
+    // GNU checks this only when it merges stdin with files, once these are open.
+    #[cfg(all(unix, not(target_os = "fuchsia")))]
+    let is_merged_stdin_closed = !serial
+        && filenames.iter().any(|filename| filename == "-")
+        && filenames.iter().any(|filename| filename != "-")
+        && uucore::signals::stdin_was_closed();
 
     for filename in filenames {
         let input_source = if filename == "-" {
@@ -128,6 +125,11 @@ fn paste(
         };
 
         input_source_vec.push(input_source);
+    }
+
+    #[cfg(all(unix, not(target_os = "fuchsia")))]
+    if is_merged_stdin_closed {
+        return Err(USimpleError::new(1, translate!("paste-error-stdin-closed")));
     }
 
     let line_ending_byte = u8::from(line_ending);
