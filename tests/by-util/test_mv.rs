@@ -2239,6 +2239,48 @@ mod inter_partition_copying {
     use uutests::util::TestScenario;
     use uutests::util_name;
 
+    // A cross-device move must not need space for the holes in a disk image.
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[rstest]
+    #[case::empty_image("image", "image", &[])]
+    #[case::image_in_directory("dir", "dir/image", &[123, 4 * 1024 * 1024])]
+    fn test_mv_sparse_across_partitions(
+        #[case] source: &str,
+        #[case] image: &str,
+        #[case] offsets: &[u64],
+    ) {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+
+        const SIZE: u64 = 8 * 1024 * 1024;
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        let other_fs = TempDir::new_in("/dev/shm").unwrap();
+        if source != image {
+            at.mkdir(source);
+        }
+        let file = fs::File::create(at.plus(image)).unwrap();
+        file.set_len(SIZE).unwrap();
+        for &offset in offsets {
+            file.write_all_at(&offset.to_le_bytes(), offset).unwrap();
+        }
+        drop(file);
+        let expected = at.read_bytes(image);
+
+        scene
+            .ucmd()
+            .arg(source)
+            .arg(other_fs.path())
+            .succeeds()
+            .no_output();
+
+        assert!(!at.plus(source).exists());
+        let moved = other_fs.path().join(image);
+        let meta = moved.metadata().unwrap();
+        assert_eq!(meta.len(), SIZE);
+        assert!(meta.blocks() * 512 < SIZE / 2, "holes were filled in");
+        assert!(fs::read(moved).unwrap() == expected);
+    }
+
     // setuid/setgid must survive a cross-device move when ownership is
     // preserved. The mover owns the file here, so the chown is a no-op and the
     // bits are legitimate; only a failed chown justifies stripping them, and

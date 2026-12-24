@@ -1640,8 +1640,8 @@ fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
         // Reading a device could never end.
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut dst_file = create_dest_restrictive(to, /* nofollow */ true)?;
-    uucore::buf_copy::copy_fast(&mut &src_file, &mut dst_file)?;
+    let dst_file = create_dest_restrictive(to, /* nofollow */ true)?;
+    uucore::buf_copy::copy_regular(&src_file, &dst_file, &src_meta)?;
 
     #[cfg(any(
         target_os = "freebsd",
