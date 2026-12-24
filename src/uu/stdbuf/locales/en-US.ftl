@@ -28,4 +28,5 @@ stdbuf-error-external-libstdbuf-not-found = External libstdbuf not found at conf
 stdbuf-error-preload-path-separator = libstdbuf path {$path} contains ':', which cannot be represented in {$var}
   stdbuf: set TMPDIR to a directory whose path has no ':'
 stdbuf-error-failed-to-execute = failed to execute process: {$error}
+stdbuf-error-failed-to-run-command = failed to run command {$command}: {$error}
 stdbuf-error-killed-by-signal = process killed by signal {$signal}

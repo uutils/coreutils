@@ -42,7 +42,18 @@ fn test_permission() {
         .arg("-o1")
         .arg(".")
         .fails_with_code(126)
-        .stderr_contains("Permission denied");
+        .stderr_is("stdbuf: failed to run command '.': Permission denied\n");
+}
+
+/// Only a missing command exits with 127, any other failure to start it with 126.
+#[cfg(all(unix, not(feature = "feat_external_libstdbuf")))]
+#[test]
+fn test_command_path_through_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    ucmd.args(&["-o1", "file/command"])
+        .fails_with_code(126)
+        .stderr_is("stdbuf: failed to run command 'file/command': Not a directory\n");
 }
 
 // LD_DEBUG is not available on macOS, OpenBSD, Android, or musl
@@ -147,7 +158,7 @@ fn test_no_such() {
         .arg("-o1")
         .arg("no_such")
         .fails_with_code(127)
-        .stderr_contains("No such file or directory");
+        .stderr_is("stdbuf: failed to run command 'no_such': No such file or directory\n");
 }
 
 // Disabled on x86_64-unknown-linux-musl because the cross-rs Docker image for this target
