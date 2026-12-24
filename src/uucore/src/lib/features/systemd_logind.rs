@@ -13,10 +13,13 @@
 //! this will be used instead of traditional utmp files.
 
 use core::ffi::CStr;
+use std::cell::OnceCell;
 use std::mem::MaybeUninit;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{UResult, USimpleError};
+
+mod session_tty;
 
 /// FFI bindings for libsystemd login and D-Bus functions
 mod ffi {
@@ -28,6 +31,11 @@ mod ffi {
         pub fn sd_session_get_uid(session: *const c_char, uid: *mut c_uint) -> c_int;
         pub fn sd_session_get_start_time(session: *const c_char, usec: *mut u64) -> c_int;
         pub fn sd_session_get_tty(session: *const c_char, tty: *mut *mut c_char) -> c_int;
+        pub fn sd_session_get_type(session: *const c_char, session_type: *mut *mut c_char)
+        -> c_int;
+        pub fn sd_session_get_service(session: *const c_char, service: *mut *mut c_char) -> c_int;
+        pub fn sd_session_get_leader(session: *const c_char, leader: *mut libc::pid_t) -> c_int;
+        pub fn sd_pid_get_session(pid: libc::pid_t, session: *mut *mut c_char) -> c_int;
         pub fn sd_session_get_remote_host(
             session: *const c_char,
             remote_host: *mut *mut c_char,
@@ -35,6 +43,39 @@ mod ffi {
         pub fn sd_session_get_display(session: *const c_char, display: *mut *mut c_char) -> c_int;
         pub fn sd_session_get_seat(session: *const c_char, seat: *mut *mut c_char) -> c_int;
 
+    }
+}
+
+fn combine_service_and_tty(service: &str, tty: &str) -> String {
+    if service.is_empty() {
+        tty.to_owned()
+    } else if tty.is_empty() {
+        service.to_owned()
+    } else {
+        format!("{service} {tty}")
+    }
+}
+
+/// Return the displayed terminal label and, when available, its device name.
+///
+/// A `tty` session without a TTY property can acquire the device from its
+/// process tree, falling back to the service name when recovery fails.
+fn session_terminal(
+    session_type: &str,
+    service: &str,
+    recorded_tty: &str,
+    recovered_tty: Option<&str>,
+) -> (String, String) {
+    if !recorded_tty.is_empty() {
+        return (recorded_tty.to_owned(), recorded_tty.to_owned());
+    }
+
+    match session_type {
+        "tty" => recovered_tty.map_or_else(
+            || (service.to_owned(), String::new()),
+            |tty| (combine_service_and_tty(service, tty), tty.to_owned()),
+        ),
+        _ => (String::new(), String::new()),
     }
 }
 
@@ -122,13 +163,20 @@ mod login {
         let Ok(session_cstring) = CString::new(session_id) else {
             return String::new();
         };
+        get_string(session_cstring.as_ptr(), getter).unwrap_or_default()
+    }
+
+    fn get_string<T>(
+        id: T,
+        getter: unsafe extern "C" fn(T, *mut *mut c_char) -> c_int,
+    ) -> Option<String> {
         let mut value_ptr: *mut c_char = ptr::null_mut();
 
-        // SAFETY: `session_cstring` is NUL-terminated and outlives the call; the
-        // getter only stores a pointer in `value_ptr`.
-        let result = unsafe { getter(session_cstring.as_ptr(), &raw mut value_ptr) };
+        // SAFETY: callers pair each getter with the ID type it requires, and
+        // provide a valid output pointer.
+        let result = unsafe { getter(id, &raw mut value_ptr) };
         if result < 0 || value_ptr.is_null() {
-            return String::new();
+            return None;
         }
 
         // SAFETY: on success `value_ptr` is a NUL-terminated string allocated by
@@ -136,8 +184,21 @@ mod login {
         let value = unsafe { CStr::from_ptr(value_ptr) }
             .to_string_lossy()
             .into_owned();
+        // SAFETY: libsystemd requires the caller to free this allocation once.
         unsafe { libc::free(value_ptr.cast()) };
-        value
+        Some(value)
+    }
+
+    pub fn get_session_leader(session_id: &str) -> Option<libc::pid_t> {
+        let session = CString::new(session_id).ok()?;
+        let mut leader = 0;
+        // SAFETY: the session string and output pointer are valid for the call.
+        let result = unsafe { ffi::sd_session_get_leader(session.as_ptr(), &raw mut leader) };
+        (result >= 0 && leader > 0).then_some(leader)
+    }
+
+    pub fn get_process_session(pid: libc::pid_t) -> Option<String> {
+        get_string(pid, ffi::sd_pid_get_session)
     }
 
     /// Get system boot time using systemd random-seed file fallback
@@ -208,9 +269,9 @@ impl SystemdLoginRecord {
 }
 
 /// Read login records from systemd-logind using safe wrapper functions
-/// This matches the approach used by GNU coreutils `read_utmp_from_systemd()`
 pub fn read_login_records() -> UResult<Vec<SystemdLoginRecord>> {
     let mut records = Vec::new();
+    let process_terminals = OnceCell::new();
 
     // Add boot time record first
     if let Ok(boot_time) = login::get_boot_time() {
@@ -282,16 +343,33 @@ pub fn read_login_records() -> UResult<Vec<SystemdLoginRecord>> {
             UNIX_EPOCH + std::time::Duration::from_micros(usec)
         });
 
-        // Get TTY using safe wrapper
+        // Get TTY using safe wrapper.
         let mut tty = login::get_session_string(&session_id, ffi::sd_session_get_tty);
+        if tty.starts_with('?') {
+            tty = tty[1..].to_string();
+        }
+        let mut tty_device = tty.clone();
+
+        if tty.is_empty() {
+            let session_type = login::get_session_string(&session_id, ffi::sd_session_get_type);
+            let service = login::get_session_string(&session_id, ffi::sd_session_get_service);
+            let recovered = if session_type == "tty" {
+                login::get_session_leader(&session_id).and_then(|leader| {
+                    process_terminals
+                        .get_or_init(session_tty::ProcessTerminals::read)
+                        .find(leader, &session_id, login::get_process_session)
+                })
+            } else {
+                None
+            };
+            (tty, tty_device) =
+                session_terminal(&session_type, &service, &tty, recovered.as_deref());
+        }
 
         // Get seat using safe wrapper
         let mut seat = login::get_session_string(&session_id, ffi::sd_session_get_seat);
 
         // Strip any existing prefixes from systemd values (if any)
-        if tty.starts_with('?') {
-            tty = tty[1..].to_string();
-        }
         if seat.starts_with('?') {
             seat = seat[1..].to_string();
         }
@@ -333,7 +411,7 @@ pub fn read_login_records() -> UResult<Vec<SystemdLoginRecord>> {
                 raw_device,
                 host,
                 login_time: start_time,
-                pid: 0, // systemd doesn't directly provide session leader PID in this context
+                pid: 0,
                 session_leader_pid: 0,
                 record_type: SystemdRecordType::UserProcess,
             }
@@ -342,34 +420,21 @@ pub fn read_login_records() -> UResult<Vec<SystemdLoginRecord>> {
         // Create records based on available seat/tty/display
         if !seat.is_empty() && !tty.is_empty() {
             // Both seat and tty - need 2 records, clone for first.
-            // The seat is prefixed with '?' to match GNU's output.
-            let seat_formatted = format!("?{seat}");
             records.push(create_record(
-                seat_formatted,
+                seat.clone(),
                 seat,
                 user.clone(),
                 session_id.clone(),
                 host.clone(),
             ));
 
-            let tty_formatted = if tty.starts_with("tty") {
-                format!("*{tty}")
-            } else {
-                tty.clone()
-            };
-            records.push(create_record(tty_formatted, tty, user, session_id, host)); // Move for second (and last) record
+            records.push(create_record(tty, tty_device, user, session_id, host));
         } else if !seat.is_empty() {
             // Only seat
-            let seat_formatted = format!("?{seat}");
-            records.push(create_record(seat_formatted, seat, user, session_id, host));
+            records.push(create_record(seat.clone(), seat, user, session_id, host));
         } else if !tty.is_empty() {
             // Only tty
-            let tty_formatted = if tty.starts_with("tty") {
-                format!("*{tty}")
-            } else {
-                tty.clone()
-            };
-            records.push(create_record(tty_formatted, tty, user, session_id, host));
+            records.push(create_record(tty, tty_device, user, session_id, host));
         } else if !display.is_empty() {
             // Only display
             // No raw device for display sessions
@@ -425,12 +490,13 @@ impl SystemdUtmpxCompat {
 
     /// A.K.A. `ut.ut_line`
     pub fn tty_device(&self) -> String {
-        // Return raw device name for device access if available, otherwise formatted seat_or_tty
-        if self.record.raw_device.is_empty() {
-            self.record.seat_or_tty.clone()
-        } else {
-            self.record.raw_device.clone()
-        }
+        // A service label or display name is not a device path.
+        self.record.raw_device.clone()
+    }
+
+    /// Terminal label for display, including the service for recovered terminals.
+    pub fn tty_display(&self) -> String {
+        self.record.seat_or_tty.clone()
     }
 
     /// Login time
@@ -632,6 +698,70 @@ mod tests {
         // Test the actual conversion logic
         assert_eq!(compat.user(), "testuser");
         assert_eq!(compat.tty_device().as_str(), "seat0");
+        assert_eq!(compat.tty_display(), "seat0");
         assert_eq!(compat.host(), "localhost");
+    }
+
+    #[rstest::rstest]
+    #[case("tty", "sshd", "", Some("pts/7"), "sshd pts/7", "pts/7")]
+    #[case("tty", "sshd", "", None, "sshd", "")]
+    #[case("tty", "", "", Some("pts/7"), "pts/7", "pts/7")]
+    #[case("unspecified", "manager", "", None, "", "")]
+    #[case("tty", "ignored", "pts/3", None, "pts/3", "pts/3")]
+    fn test_session_terminal_labels(
+        #[case] session_type: &str,
+        #[case] service: &str,
+        #[case] recorded: &str,
+        #[case] recovered: Option<&str>,
+        #[case] label: &str,
+        #[case] device: &str,
+    ) {
+        assert_eq!(
+            session_terminal(session_type, service, recorded, recovered),
+            (label.to_owned(), device.to_owned())
+        );
+    }
+
+    #[test]
+    fn test_recovered_terminal_display_and_device() {
+        let record = SystemdLoginRecord {
+            session_id: "ssh-session".into(),
+            user: "testuser".into(),
+            seat_or_tty: "sshd pts/17".into(),
+            raw_device: "pts/17".into(),
+            host: "192.0.2.10".into(),
+            login_time: UNIX_EPOCH,
+            pid: 1234,
+            session_leader_pid: 1234,
+            record_type: SystemdRecordType::UserProcess,
+        };
+        let compat = SystemdUtmpxCompat::new(record);
+        assert_eq!(compat.tty_display(), "sshd pts/17");
+        // Device access and `who -m` must keep using the real terminal path.
+        assert_eq!(compat.tty_device(), "pts/17");
+        assert_eq!(compat.pid(), 1234);
+    }
+
+    #[test]
+    fn test_service_label_has_no_device() {
+        let record = SystemdLoginRecord {
+            session_id: "ssh-session".into(),
+            user: "testuser".into(),
+            seat_or_tty: "sshd".into(),
+            raw_device: String::new(),
+            host: String::new(),
+            login_time: UNIX_EPOCH,
+            pid: 0,
+            session_leader_pid: 0,
+            record_type: SystemdRecordType::UserProcess,
+        };
+        for label in ["sshd", "?sshd", "*sshd"] {
+            let compat = SystemdUtmpxCompat::new(SystemdLoginRecord {
+                seat_or_tty: label.into(),
+                ..record.clone()
+            });
+            assert_eq!(compat.tty_display(), label);
+            assert!(compat.tty_device().is_empty());
+        }
     }
 }

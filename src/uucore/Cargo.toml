@@ -95,6 +95,7 @@ cfg_aliases = { workspace = true }
 fluent-syntax = { workspace = true }
 
 [dev-dependencies]
+rstest = { workspace = true }
 tempfile = { workspace = true }
 temp-env = { workspace = true }
 
@@ -249,7 +250,7 @@ sum = [
   "data-encoding",
   "zeroed-alloc",
 ]
-systemd_logind = ["utmpx", "libc"]
+systemd_logind = ["utmpx", "libc", "procfs"]
 update-control = ["parser"]
 utf8 = []
 utmpx = ["time", "time/macros", "libc", "dns-lookup"]
