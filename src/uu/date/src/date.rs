@@ -31,6 +31,7 @@ use uucore::error::{UError, UResult, strip_errno};
 use uucore::i18n::datetime::{localize_format_string, should_use_icu_locale};
 use uucore::i18n::get_ctype_encoding;
 use uucore::quoting_style::{QuotingStyle, escape_bytes};
+use uucore::time::PosixTimeFormat;
 use uucore::translate;
 use uucore::translate_text;
 use uucore::{format_usage, show, show_if_err};
@@ -422,32 +423,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         DateSource::Now
     };
 
-    // Check for extra operands (multiple positional arguments)
-    if let Some(formats) = matches.get_many::<OsString>(OPT_FORMAT) {
-        let format_args: Vec<&OsString> = formats.collect();
-        if format_args.len() > 1 {
-            return Err(Box::new(DateError::ExtraOperand {
-                operand: operand_for_error(format_args[1]),
-            }));
-        }
-    }
-
-    let format = if let Some(fmt) = matches.get_one::<OsString>(OPT_FORMAT) {
-        let bytes = uucore::os_str_as_bytes_lossy(fmt);
-        let Some(rest) = bytes.strip_prefix(b"+") else {
-            let arg = operand_for_error(fmt);
-            // if an optional Format String was found but the user has not provided an input date
-            // GNU prints an invalid date Error
-            if matches!(date_source, DateSource::Now) {
-                return Err(Box::new(DateError::InvalidDate { date: arg }));
-            }
-            // If the user did provide an input date with the --date flag and the Format String is
-            // not starting with '+' GNU prints the missing '+' error message
-
-            return Err(Box::new(DateError::FormatMissingPlus { arg }));
-        };
-        Format::Custom(rest.to_vec())
-    } else if let Some(fmt) = matches
+    let format = if let Some(fmt) = matches
         .get_many::<String>(OPT_ISO_8601)
         .and_then(|mut iter| iter.next_back())
         .map(|fmt| fmt.as_str().into())
@@ -466,14 +442,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         Format::Default
     };
 
-    let has_custom_format = matches.get_one::<OsString>(OPT_FORMAT).is_some();
-    let has_option_format = matches.get_many::<String>(OPT_ISO_8601).is_some()
-        || matches.get_flag(OPT_RFC_EMAIL)
-        || matches.get_one::<String>(OPT_RFC_3339).is_some();
-    if has_custom_format && has_option_format {
-        return Err(Box::new(DateError::MultipleOutputFormats));
-    }
-
     let utc = matches.get_flag(OPT_UNIVERSAL);
     let debug_mode = matches.get_flag(OPT_DEBUG);
 
@@ -491,15 +459,51 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
     };
 
-    let settings = Settings {
+    let mut settings = Settings {
         utc,
         format,
         date_source,
         debug: debug_mode,
     };
 
-    if let Some(input) = matches.get_one::<String>(OPT_SET) {
-        return set_and_echo(input, &now, &settings);
+    let mut operands = matches.get_many::<OsString>(OPT_FORMAT).unwrap_or_default();
+    let operand = operands.next();
+    if let Some(extra) = operands.next() {
+        return Err(Box::new(DateError::ExtraOperand {
+            operand: operand_for_error(extra),
+        }));
+    }
+
+    let set = matches.get_one::<String>(OPT_SET);
+    if let Some(arg) = operand {
+        if let Some(fmt) = uucore::os_str_as_bytes_lossy(arg).strip_prefix(b"+") {
+            if !matches!(settings.format, Format::Default | Format::Resolution) {
+                return Err(Box::new(DateError::MultipleOutputFormats));
+            }
+            settings.format = Format::Custom(fmt.to_vec());
+        } else if matches!(settings.date_source, DateSource::Now) && set.is_none() {
+            let date = arg
+                .to_str()
+                .and_then(|input| PosixTimeFormat::Date.parse(input, &now))
+                .ok_or_else(|| DateError::InvalidDate {
+                    date: operand_for_error(arg),
+                })?;
+            return set_and_echo(date, &settings);
+        } else {
+            return Err(Box::new(DateError::FormatMissingPlus {
+                arg: operand_for_error(arg),
+            }));
+        }
+    }
+
+    if let Some(input) = set {
+        let date = parse_date(input, &now, DebugOptions::new(settings.debug, true))
+            .map_err(|(date, _)| DateError::InvalidDate { date })?
+            .into_zoned()
+            .ok_or_else(|| DateError::InvalidDate {
+                date: escape_for_error(input.as_bytes()),
+            })?;
+        return set_and_echo(date, &settings);
     }
 
     let output_time_zone = now.time_zone().clone();
@@ -1110,25 +1114,17 @@ fn write_formatted_bytes<W: Write>(
 
 /// Set the clock, then echo the resulting date like GNU does (issue #14677).
 /// Report a set failure first, so it isn't lost when the echo write fails.
-fn set_and_echo(input: &str, now: &ZonedDateTime, settings: &Settings) -> UResult<()> {
-    match parse_date(input, now, DebugOptions::new(settings.debug, true)) {
-        Ok(ParsedDateTime::InRange(date)) => {
-            show_if_err!(set_system_datetime(convert_for_set(
-                date.clone(),
-                settings.utc
-            )));
+fn set_and_echo(date: ZonedDateTime, settings: &Settings) -> UResult<()> {
+    show_if_err!(set_system_datetime(convert_for_set(
+        date.clone(),
+        settings.utc
+    )));
 
-            let output = OutputContext::new(settings);
-            let mut stdout = BufWriter::new(uucore::io::stdout_line());
-            write_formatted_date(&mut stdout, date, &output, settings)?;
-            stdout.flush().map_err(DateError::Write)?;
-            Ok(())
-        }
-        Ok(ParsedDateTime::Extended(_)) => Err(Box::new(DateError::InvalidDate {
-            date: escape_for_error(input.as_bytes()),
-        })),
-        Err((input, _)) => Err(Box::new(DateError::InvalidDate { date: input })),
-    }
+    let output = OutputContext::new(settings);
+    let mut stdout = BufWriter::new(uucore::io::stdout_line());
+    write_formatted_date(&mut stdout, date, &output, settings)?;
+    stdout.flush().map_err(DateError::Write)?;
+    Ok(())
 }
 
 fn format_extended_default(
@@ -2268,7 +2264,8 @@ fn set_system_datetime(_date: ZonedDateTime) -> UResult<()> {
 
 /// Convert a parsed date for the system clock.
 fn convert_for_set(date: ZonedDateTime, utc: bool) -> ZonedDateTime {
-    if utc {
+    // Windows SetSystemTime takes UTC calendar fields even for local input.
+    if utc || cfg!(windows) {
         date.timestamp().to_zoned_datetime(TimeZone::UTC)
     } else {
         date

@@ -19,7 +19,7 @@ use filetime::set_symlink_file_times;
 use jiff::civil::Time;
 use jiff::fmt::strtime;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan, ZonedDateTime};
+use jiff::{Timestamp, ZonedDateTime};
 #[cfg(unix)]
 use libc::O_NONBLOCK;
 #[cfg(unix)]
@@ -40,6 +40,7 @@ use uucore::error::{FromIo, UResult, USimpleError};
 #[cfg(unix)]
 use uucore::libc;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
+use uucore::time::PosixTimeFormat;
 use uucore::translate;
 use uucore::{format_usage, show};
 
@@ -127,14 +128,10 @@ static ARG_FILES: &str = "files";
 mod format {
     pub(crate) const POSIX_LOCALE: &str = "%a %b %e %H:%M:%S %Y";
     pub(crate) const ISO_8601: &str = "%Y-%m-%d";
-    // "%Y%m%d%H%M.%S" 15 chars
-    pub(crate) const YYYYMMDDHHMM_DOT_SS: &str = "%Y%m%d%H%M.%S";
     // "%Y-%m-%d %H:%M:%S.%SS" 12 chars
     pub(crate) const YYYYMMDDHHMMSS: &str = "%Y-%m-%d %H:%M:%S.%f";
     // "%Y-%m-%d %H:%M:%S" 12 chars
     pub(crate) const YYYYMMDDHHMMS: &str = "%Y-%m-%d %H:%M:%S";
-    // "%Y%m%d%H%M" 12 chars
-    pub(crate) const YYYYMMDDHHMM: &str = "%Y%m%d%H%M";
     // "%Y-%m-%d %H:%M +offset"
     // Used for example in tests/touch/relative.sh
     pub(crate) const YYYYMMDDHHMM_OFFSET: &str = "%Y-%m-%d %H:%M %z";
@@ -861,97 +858,11 @@ fn parse_date(ref_zoned: ZonedDateTime, s: &str) -> Result<FileTime, TouchError>
     Err(TouchError::InvalidDateFormat(s.to_owned()))
 }
 
-/// Prepends 19 or 20 to the year if it is a 2 digit year
-///
-/// GNU `touch` behavior:
-///
-/// - 68 and before is interpreted as 20xx
-/// - 69 and after is interpreted as 19xx
-fn prepend_century(s: &str) -> UResult<String> {
-    // Take the first two chars rather than byte-slicing `s[..2]`: a leading
-    // multibyte char would otherwise split a UTF-8 boundary and panic.
-    let first_two: String = s.chars().take(2).collect();
-    let first_two_digits = first_two.parse::<u32>().map_err(|_| {
-        USimpleError::new(
-            1,
-            translate!("touch-error-invalid-date-format", "date" => s.quote()),
-        )
-    })?;
-    Ok(format!(
-        "{}{s}",
-        if first_two_digits > 68 { 19 } else { 20 }
-    ))
-}
-
-/// Parses a timestamp string into a [`FileTime`].
-///
-/// This function attempts to parse a string into a [`FileTime`]
-/// As expected by gnu touch -t : `[[cc]yy]mmddhhmm[.ss]`
-///
-/// Note that  If the year is specified with only two digits,
-/// then cc is 20 for years in the range 0 … 68, and 19 for years in 69 … 99.
-/// in order to be compatible with GNU `touch`.
 fn parse_timestamp(s: &str) -> UResult<FileTime> {
-    use format::{YYYYMMDDHHMM, YYYYMMDDHHMM_DOT_SS};
-
-    let current_year = || {
-        Timestamp::now()
-            .to_zoned_datetime(TimeZone::system())
-            .year()
-    };
-
-    let (format, ts) = match s.chars().count() {
-        15 => (YYYYMMDDHHMM_DOT_SS, s.to_owned()),
-        12 => (YYYYMMDDHHMM, s.to_owned()),
-        // If we don't add "19" or "20", we have insufficient information to parse
-        13 => (YYYYMMDDHHMM_DOT_SS, prepend_century(s)?),
-        10 => (YYYYMMDDHHMM, prepend_century(s)?),
-        11 => (YYYYMMDDHHMM_DOT_SS, format!("{}{s}", current_year())),
-        8 => (YYYYMMDDHHMM, format!("{}{s}", current_year())),
-        _ => {
-            return Err(USimpleError::new(
-                1,
-                translate!("touch-error-invalid-date-format", "date" => s.quote()),
-            ));
-        }
-    };
-
-    let mut dt = strtime::parse(format, &ts)
-        .and_then(|parsed| parsed.to_datetime())
-        .map_err(|_| {
-            USimpleError::new(
-                1,
-                translate!("touch-error-invalid-date-format", "date" => s.quote()),
-            )
-        })?;
-
-    // Jiff caps seconds at 59, but 60 is valid. It might be a leap second
-    // or wrap to the next minute. But that doesn't really matter, because we
-    // only care about the timestamp anyway.
-    // Tested in gnu/tests/touch/60-seconds
-    if dt.second() == 59 && ts.ends_with(".60") {
-        dt = dt.checked_add(1.second()).map_err(|_| {
-            USimpleError::new(
-                1,
-                translate!("touch-error-invalid-date-format", "date" => s.quote()),
-            )
-        })?;
-    }
-
-    // Due to daylight saving time switch, local time can jump from 1:59 AM to
-    // 3:00 AM, in which case any time between 2:00 AM and 2:59 AM is not valid.
-    // Jiff's `to_ambiguous_zoned_datetime(...).unambiguous()` handles this case.
-    let local = TimeZone::system()
-        .to_ambiguous_zoned_datetime(dt)
-        .unambiguous()
-        .map_err(|_| {
-            USimpleError::new(
-                1,
-                translate!("touch-error-invalid-date-format", "date" => s.quote()),
-            )
-        })?;
-
-    Ok(timestamp_to_filetime(local.timestamp()))
+    let date = PosixTimeFormat::Touch
+        .parse(s, &ZonedDateTime::now())
+        .ok_or_else(|| TouchError::InvalidDateFormat(s.to_owned()))?;
+    Ok(timestamp_to_filetime(date.timestamp()))
 }
 
 /// Returns a [`PathBuf`] to stdout.
