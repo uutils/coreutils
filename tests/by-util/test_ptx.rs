@@ -540,6 +540,58 @@ fn test_missing_file_error_contains_filename() {
         .stderr_is("ptx: zxc: No such file or directory\n");
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" ptx - <&-"#)]
+#[case::write_only(r#"exec "$0" ptx 0>/dev/null"#)]
+#[case::after_file(r#"exec "$0" ptx one_word - <&-"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("ptx: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::ignore("-i")]
+#[case::only("-o")]
+#[case::word_breaks("-b")]
+fn test_unreadable_filter_stdin(#[case] option: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" ptx "$1" - one_word <&-"#])
+        .arg(&scene.bin_path)
+        .arg(option)
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("Bad file descriptor");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" ptx -G one_word <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_only(".xx \"\" \"\" \"rust\" \"\"\n");
+}
+
+#[test]
+fn test_empty_stdin() {
+    new_ucmd!().pipe_in("").succeeds().no_output();
+}
+
 #[test]
 fn test_file_errors_quote_names_only_when_needed() {
     // File names are quoted only when they need it, so plain names stay bare.
