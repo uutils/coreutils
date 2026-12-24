@@ -339,53 +339,59 @@ fn test_du_invalid_block_size_env_fallback() {
 }
 
 #[rstest]
-#[case(Some("-BK"), None, "1K")]
-#[case(Some("-Bk"), None, "1K")]
-#[case(Some("-BKiB"), None, "1KiB")]
-#[case(Some("-BkiB"), None, "1KiB")]
-#[case(Some("-BM"), None, "1M")]
-#[case(Some("-Bm"), None, "1M")]
-#[case(Some("-B1M"), None, "1")]
-#[case(Some("-B'M"), None, "1M")]
-#[case(Some("-B'1M"), None, "1")]
-#[case(Some("-BMiB"), None, "1MiB")]
-#[case(Some("-BmiB"), None, "1MiB")]
-#[case(Some("-BkB"), None, "1kB")]
-#[case(Some("-BKB"), None, "1kB")]
-#[case(Some("-BMB"), None, "1MB")]
-#[case(Some("-BmB"), None, "1MB")]
+#[case("-BK", "1K")]
+#[case("-Bk", "1K")]
+#[case("-BKiB", "1KiB")]
+#[case("-BkiB", "1KiB")]
+#[case("-BM", "1M")]
+#[case("-Bm", "1M")]
+#[case("-B1M", "1")]
+#[case("-B'M", "1M")]
+#[case("-B'1M", "1")]
+#[case("-BMiB", "1MiB")]
+#[case("-BmiB", "1MiB")]
+#[case("-BkB", "1kB")]
+#[case("-BKB", "1kB")]
+#[case("-BMB", "1MB")]
+#[case("-BmB", "1MB")]
 // 'D' selects powers of 1000 like 'B', but displays only the unit letter ('K'), not "kB".
-#[case(Some("-BkD"), None, "1K")]
-#[case(Some("-BKD"), None, "1K")]
-#[case(Some("-BmD"), None, "1M")]
-#[case(Some("--block-size=KiB"), None, "1KiB")]
-#[case(Some("--block-size=1KiB"), None, "1")]
-#[case(None, Some(("DU_BLOCK_SIZE", "M")), "1M")]
-#[case(None, Some(("BLOCK_SIZE", "KB")), "1kB")]
-#[case(None, Some(("BLOCKSIZE", "MiB")), "1MiB")]
-#[case(None, Some(("DU_BLOCK_SIZE", "'KiB")), "1KiB")]
-#[case(None, Some(("DU_BLOCK_SIZE", "'1KiB")), "1")]
-#[case(None, Some(("DU_BLOCK_SIZE", "1M")), "1")]
-#[case(None, Some(("BLOCK_SIZE", "1KB")), "1")]
-#[case(None, Some(("BLOCKSIZE", "1MiB")), "1")]
-fn test_du_suffix_only_block_size(
-    #[case] arg: Option<&str>,
-    #[case] env: Option<(&str, &str)>,
+#[case("-BkD", "1K")]
+#[case("-BKD", "1K")]
+#[case("-BmD", "1M")]
+#[case("--block-size=KiB", "1KiB")]
+#[case("--block-size=1KiB", "1")]
+fn test_du_suffix_only_block_size(#[case] arg: &str, #[case] expected: &str) {
+    let ts = TestScenario::new(util_name!());
+    let file = "file";
+    ts.fixtures.write(file, "x");
+
+    ts.ucmd()
+        .args(&[arg, "--apparent-size", file])
+        .succeeds()
+        .stdout_only(format!("{expected}\t{file}\n"));
+}
+
+#[rstest]
+#[case("DU_BLOCK_SIZE", "M", "1M")]
+#[case("BLOCK_SIZE", "KB", "1kB")]
+#[case("BLOCKSIZE", "MiB", "1MiB")]
+#[case("DU_BLOCK_SIZE", "'KiB", "1KiB")]
+#[case("DU_BLOCK_SIZE", "'1KiB", "1")]
+#[case("DU_BLOCK_SIZE", "1M", "1")]
+#[case("BLOCK_SIZE", "1KB", "1")]
+#[case("BLOCKSIZE", "1MiB", "1")]
+fn test_du_suffix_only_block_size_env(
+    #[case] var: &str,
+    #[case] value: &str,
     #[case] expected: &str,
 ) {
     let ts = TestScenario::new(util_name!());
     let file = "file";
     ts.fixtures.write(file, "x");
 
-    let mut cmd = ts.ucmd();
-    if let Some(arg) = arg {
-        cmd.arg(arg);
-    }
-    if let Some((var, value)) = env {
-        cmd.env(var, value);
-    }
-    cmd.arg("--apparent-size")
-        .arg(file)
+    ts.ucmd()
+        .env(var, value)
+        .args(&["--apparent-size", file])
         .succeeds()
         .stdout_only(format!("{expected}\t{file}\n"));
 }
