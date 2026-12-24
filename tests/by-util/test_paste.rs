@@ -674,12 +674,21 @@ fn test_read_error_names_the_file() {
 fn test_closed_stdin() {
     let scene = TestScenario::new(util_name!());
     scene.fixtures.write("in", "a\n");
-    for files in ["in -", "- in", "-s in -", "-"] {
+    let bad_descriptor = "paste: -: Bad file descriptor\n";
+    for (command, stdout, stderr) in [
+        ("in - <&-", "", "paste: standard input is closed\n"),
+        ("- in <&-", "", "paste: standard input is closed\n"),
+        ("- <&-", "", bad_descriptor),
+        ("-s in - <&-", "a\n", bad_descriptor),
+        // A write-only stdin cannot be read either.
+        ("- 0>out", "", bad_descriptor),
+    ] {
         scene
-            .cmd_shell(format!("\"$BIN\" paste {files} <&-"))
+            .cmd_shell(format!("\"$BIN\" paste {command}"))
             .env("BIN", &scene.bin_path)
             .fails_with_code(1)
-            .stderr_only("paste: standard input is closed\n");
+            .stdout_is(stdout)
+            .stderr_is(stderr);
     }
     // It does not matter when stdin is not read.
     scene
