@@ -722,12 +722,11 @@ impl DirFd {
 /// Change the mode of `path` without following a symlink at its final component.
 ///
 /// The `AT_FDCWD` counterpart of [`DirFd::chmod_at`]: the whole path goes to a
-/// no-follow `fchmodat`, so the parent directory is not opened first. That is a
-/// single syscall only where the kernel has `fchmodat2` (Linux 6.6+) or a native
-/// no-follow `fchmodat` (the BSDs, macOS). On older Linux kernels it becomes an
-/// `O_PATH` open, an `fstat`, a chmod through `/proc/self/fd` and a close, done
-/// by glibc's `fchmodat` or, where the libc cannot, by the same fallback as
-/// [`DirFd::chmod_at`].
+/// no-follow `fchmodat`, so the parent directory is not opened first. This can
+/// cost more than a plain `chmod`: on Linux it is a single syscall only when both
+/// the kernel (6.6+) and the libc support `fchmodat2`. Otherwise the libc or the
+/// fallback of [`DirFd::chmod_at`] may need several, going through an `O_PATH`
+/// descriptor and `/proc/self/fd`.
 pub fn chmod_nofollow(path: &Path, mode: u32) -> io::Result<()> {
     let path_cstr = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| SafeTraversalError::PathContainsNull)?;
