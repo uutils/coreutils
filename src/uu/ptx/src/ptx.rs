@@ -135,6 +135,8 @@ struct WordFilter {
     only_set: FxHashSet<String>,
     ignore_set: FxHashSet<String>,
     word_regex: String,
+    /// `-f` applies to the `-W` regexp, but not to the characters of `-b`.
+    word_regex_ignore_case: bool,
 }
 
 impl WordFilter {
@@ -176,6 +178,7 @@ impl WordFilter {
             .map(|v| compile_user_regex(v))
             .transpose()?
             .map(|re| re.as_str().to_owned());
+        let word_regex_ignore_case = config.ignore_case && arg_reg.is_some();
         let reg = match arg_reg {
             Some(arg_reg) => arg_reg,
             None => {
@@ -197,6 +200,7 @@ impl WordFilter {
             only_set: oset,
             ignore_set: iset,
             word_regex: reg,
+            word_regex_ignore_case,
         })
     }
 }
@@ -303,10 +307,12 @@ type FileMap = Vec<(OsString, FileContent)>;
 fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
     let mut file_map: FileMap = FileMap::new();
 
-    let sentence_splitter = config
-        .sentence_regex
-        .as_ref()
-        .and_then(|re_str| Regex::new(re_str).ok());
+    let sentence_splitter = config.sentence_regex.as_ref().and_then(|re_str| {
+        RegexBuilder::new(re_str)
+            .case_insensitive(config.ignore_case)
+            .build()
+            .ok()
+    });
 
     for filename in input_files {
         let mut reader: BufReader<Box<dyn Read>> = BufReader::new(if filename == "-" {
@@ -359,7 +365,7 @@ fn create_word_refs<'a>(
     file_map: &'a FileMap,
 ) -> Vec<WordRef<'a>> {
     let Some(reg) = RegexBuilder::new(&filter.word_regex)
-        .case_insensitive(config.ignore_case)
+        .case_insensitive(filter.word_regex_ignore_case)
         .build()
         .ok()
     else {

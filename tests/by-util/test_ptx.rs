@@ -7,7 +7,7 @@
 // spell-checker:ignore funnnnnnnnnnnnnnnnn
 
 use rstest::rstest;
-use uutests::new_ucmd;
+use uutests::{at_and_ucmd, new_ucmd};
 
 #[test]
 fn test_invalid_arg() {
@@ -655,4 +655,30 @@ fn test_ignore_case_applies_to_word_regexp() {
         .pipe_in("BaR\n")
         .succeeds()
         .no_output();
+}
+
+#[test]
+fn test_ignore_case_does_not_apply_to_break_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("break", "x \n");
+    ucmd.args(&["-f", "-w20", "-b", "break"])
+        .pipe_in("aXb\n")
+        .succeeds()
+        .stdout_only("             aXb\n");
+}
+
+#[test]
+fn test_ignore_case_applies_to_sentence_regexp() {
+    let sentences = |args: &[&str]| {
+        new_ucmd!()
+            .args(args)
+            .args(&["-w20", "-S", "x"])
+            .pipe_in("aXb")
+            .succeeds()
+            .stdout_str()
+            .lines()
+            .count()
+    };
+    assert_eq!(sentences(&["-f"]), 2);
+    assert_eq!(sentences(&[]), 1);
 }
