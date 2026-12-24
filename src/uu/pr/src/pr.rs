@@ -6,7 +6,6 @@
 // spell-checker:ignore (ToDO) adFfmprt, kmerge Ffabm
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use itertools::Itertools;
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, metadata};
@@ -437,29 +436,34 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         };
 
         // A file that cannot be opened is reported and skipped, and the
-        // remaining files are still printed.
-        let file_group: Vec<_> = file_group
-            .into_iter()
-            .filter(|&path| {
-                path == FILE_STDIN
-                    || File::open(path)
-                        .map_err(|error| {
-                            let path = PathBuf::from(path);
-                            print_error(&matches, &PrError::ReadPath { path, error });
-                            set_exit_code(1);
-                        })
-                        .is_ok()
-            })
-            .collect();
-        if file_group.is_empty() {
+        // remaining files are still printed. Keep each handle so FIFOs and
+        // other non-regular inputs are not opened twice.
+        let mut opened_files = Vec::with_capacity(file_group.len());
+        for path in file_group {
+            if path == FILE_STDIN {
+                opened_files.push((path, None));
+            } else {
+                match File::open(path) {
+                    Ok(file) => opened_files.push((path, Some(file))),
+                    Err(error) => {
+                        let path = PathBuf::from(path);
+                        print_error(&matches, &PrError::ReadPath { path, error });
+                        set_exit_code(1);
+                    }
+                }
+            }
+        }
+        if opened_files.is_empty() {
             continue;
         }
-        options.merge_files_open = file_group.len();
+        options.merge_files_open = opened_files.len();
 
-        let cmd_result = file_group
-            .iter()
-            .exactly_one()
-            .map_or_else(|_| mpr(&file_group, &options), |group| pr(group, &options));
+        let cmd_result = if opened_files.len() == 1 {
+            let (path, file) = opened_files.pop().unwrap();
+            pr(path, file, &options)
+        } else {
+            mpr(opened_files, &options)
+        };
 
         if let Err(e) = cmd_result {
             print_error(&matches, &e);
@@ -1142,22 +1146,26 @@ fn build_options(
     })
 }
 
-/// Read the entire contents of the given path into memory.
+/// Read the entire contents of the given input into memory.
 ///
-/// If `name` is `"-"`, then read from stdin.
-fn read_to_end(name: &OsStr) -> Result<Vec<u8>, PrError> {
-    if name == "-" {
-        let mut f = stdin();
-        let mut buf = vec![];
-        f.read_to_end(&mut buf).map_err(PrError::Read)?;
-        Ok(buf)
-    } else {
-        let path = PathBuf::from(name);
-        std::fs::read(&path).map_err(|error| PrError::ReadPath { path, error })
+/// If `file` is `None`, then read from stdin.
+fn read_to_end(name: &OsStr, file: Option<File>) -> Result<Vec<u8>, PrError> {
+    let mut buf = vec![];
+    match file {
+        Some(mut f) => {
+            f.read_to_end(&mut buf).map_err(|error| PrError::ReadPath {
+                path: PathBuf::from(name),
+                error,
+            })?;
+        }
+        None => {
+            stdin().read_to_end(&mut buf).map_err(PrError::Read)?;
+        }
     }
+    Ok(buf)
 }
 
-fn should_use_streaming_pr(path: &OsStr, options: &OutputOptions) -> bool {
+fn should_use_streaming_pr(file: Option<&File>, options: &OutputOptions) -> bool {
     let is_simple_layout = options.number.is_none()
         && options.expand_tabs.is_none()
         && options.column_mode_options.is_none()
@@ -1169,11 +1177,10 @@ fn should_use_streaming_pr(path: &OsStr, options: &OutputOptions) -> bool {
         return false;
     }
 
-    if path == FILE_STDIN {
-        return should_stream_stdin();
+    match file {
+        Some(file) => file.metadata().is_ok_and(|meta| !meta.file_type().is_file()),
+        None => should_stream_stdin(),
     }
-
-    metadata(path).is_ok_and(|meta| !meta.file_type().is_file())
 }
 
 #[cfg(any(unix, target_os = "wasi"))]
@@ -1233,6 +1240,7 @@ fn write_stream_page(
     options: &OutputOptions,
     page: &InputPage,
     streamed_lines: Option<usize>,
+    line_column: &mut u64,
 ) -> io::Result<()> {
     if streamed_lines.is_none() {
         write_page_header(out, options, page.page_number + 1)?;
@@ -1250,7 +1258,12 @@ fn write_stream_page(
             })
     };
     if print_columns {
-        write_stream_lines(out, options, &page.lines[streamed_lines.unwrap_or(0)..])?;
+        write_stream_lines(
+            out,
+            options,
+            &page.lines[streamed_lines.unwrap_or(0)..],
+            line_column,
+        )?;
     }
 
     if options.display_header_and_trailer && !options.form_feed_used {
@@ -1262,16 +1275,49 @@ fn write_stream_page(
     write_page_trailer(out, options, print_form_feed)
 }
 
+/// Write streaming line bytes while dropping backspaces at column 0.
+fn write_stream_bytes(out: &mut impl Write, bytes: &[u8], column: &mut u64) -> io::Result<()> {
+    let has_backspace = memchr::memchr(BACKSPACE, bytes).is_some();
+    if !has_backspace {
+        for &byte in bytes {
+            if byte == TAB as u8 {
+                *column += 8 - *column % 8;
+            } else if byte.is_ascii_graphic() || byte == b' ' {
+                *column += 1;
+            }
+        }
+        return out.write_all(bytes);
+    }
+
+    let mut filtered = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        if byte == TAB as u8 {
+            *column += 8 - *column % 8;
+        } else if byte == BACKSPACE {
+            if *column == 0 {
+                continue;
+            }
+            *column -= 1;
+        } else if byte.is_ascii_graphic() || byte == b' ' {
+            *column += 1;
+        }
+        filtered.push(byte);
+    }
+    out.write_all(&filtered)
+}
+
 fn write_stream_lines(
     out: &mut impl Write,
     options: &OutputOptions,
     lines: &[PageLine],
+    line_column: &mut u64,
 ) -> io::Result<()> {
     for line in lines {
         if line.line_number.is_none() {
             continue;
         }
-        out.write_all(&line.content)?;
+        write_stream_bytes(out, &line.content, line_column)?;
+        *line_column = 0;
         out.write_all(content_line_ending(options, line.unterminated))?;
     }
     Ok(())
@@ -1286,6 +1332,7 @@ fn pr_stream_simple_with_reader<R: Read>(
     let mut page_builder = PageBuilder::new(options);
     // Some means the header and this many complete lines have been written.
     let mut streamed_lines = None;
+    let mut line_column = 0_u64;
 
     let mut buf = [0_u8; 8192];
     loop {
@@ -1295,8 +1342,14 @@ fn pr_stream_simple_with_reader<R: Read>(
         }
 
         for page in page_builder.push_chunk(&buf[..n]) {
-            write_stream_page(&mut out, options, &page, streamed_lines.take())
-                .map_err(PrError::Write)?;
+            write_stream_page(
+                &mut out,
+                options,
+                &page,
+                streamed_lines.take(),
+                &mut line_column,
+            )
+            .map_err(PrError::Write)?;
         }
 
         if let Some(pending) = page_builder.take_pending_for_streaming()
@@ -1311,10 +1364,11 @@ fn pr_stream_simple_with_reader<R: Read>(
                 &mut out,
                 options,
                 &page_builder.page[streamed_lines.unwrap_or(0)..],
+                &mut line_column,
             )
             .map_err(PrError::Write)?;
             streamed_lines = Some(page_builder.page.len());
-            out.write_all(&pending).map_err(PrError::Write)?;
+            write_stream_bytes(&mut out, &pending, &mut line_column).map_err(PrError::Write)?;
         }
 
         if page_builder.should_stop() {
@@ -1325,21 +1379,20 @@ fn pr_stream_simple_with_reader<R: Read>(
     if !page_builder.should_stop()
         && let Some(page) = page_builder.finish()
     {
-        write_stream_page(&mut out, options, &page, streamed_lines).map_err(PrError::Write)?;
+        write_stream_page(&mut out, options, &page, streamed_lines, &mut line_column)
+            .map_err(PrError::Write)?;
     }
 
     out.flush().map_err(PrError::Write)?;
     Ok(0)
 }
 
-fn pr_stream_simple(path: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
-    let read_error = |error| PrError::ReadPath {
-        path: PathBuf::from(path),
-        error,
-    };
-    let file = File::open(path).map_err(read_error)?;
+fn pr_stream_simple(path: &OsStr, file: File, options: &OutputOptions) -> Result<i32, PrError> {
     pr_stream_simple_with_reader(file, options).map_err(|error| match error {
-        PrError::Read(error) => read_error(error),
+        PrError::Read(error) => PrError::ReadPath {
+            path: PathBuf::from(path),
+            error,
+        },
         other => other,
     })
 }
@@ -1393,18 +1446,18 @@ fn prepare_line(buf: &[u8], tabs: Option<&ExpandTabsOptions>) -> Result<Vec<u8>,
     Ok(result)
 }
 
-fn pr(path: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
-    if should_use_streaming_pr(path, options) {
-        if path == FILE_STDIN {
-            return pr_stream_simple_with_reader(stdin(), options);
-        }
-        return pr_stream_simple(path, options);
+fn pr(path: &OsStr, file: Option<File>, options: &OutputOptions) -> Result<i32, PrError> {
+    if should_use_streaming_pr(file.as_ref(), options) {
+        return match file {
+            Some(file) => pr_stream_simple(path, file, options),
+            None => pr_stream_simple_with_reader(stdin(), options),
+        };
     }
 
     // Read the entire contents of the file into a buffer.
     //
     // TODO Read incrementally.
-    let buf = read_to_end(path)?;
+    let buf = read_to_end(path, file)?;
 
     let mut writer = stdout().lock();
     let (pages, page_count) = get_pages(options, 0, &buf)?;
@@ -1697,15 +1750,15 @@ fn group_lines(num_files: usize, lines: Vec<FileLine>) -> Vec<(usize, Vec<FileLi
 /// Each group can then be merged into columns of a single page.
 fn get_file_line_groups(
     options: &OutputOptions,
-    paths: &[&OsStr],
+    inputs: Vec<(&OsStr, Option<File>)>,
 ) -> Result<Vec<(usize, Vec<FileLine>)>, PrError> {
-    let num_files = paths.len();
+    let num_files = inputs.len();
     let mut all_lines = vec![];
-    for (file_id, path) in paths.iter().enumerate() {
+    for (file_id, (path, file)) in inputs.into_iter().enumerate() {
         // Read the entire contents of the file into a buffer.
         //
         // TODO Read incrementally.
-        let buf = read_to_end(path)?;
+        let buf = read_to_end(path, file)?;
 
         // Split the text into pages and collect each line for
         // subsequent grouping.
@@ -1720,8 +1773,8 @@ fn get_file_line_groups(
     Ok(group_lines(num_files, all_lines))
 }
 
-fn mpr(paths: &[&OsStr], options: &OutputOptions) -> Result<i32, PrError> {
-    let file_line_groups = get_file_line_groups(options, paths)?;
+fn mpr(inputs: Vec<(&OsStr, Option<File>)>, options: &OutputOptions) -> Result<i32, PrError> {
+    let file_line_groups = get_file_line_groups(options, inputs)?;
 
     if file_line_groups.is_empty() {
         return Ok(0);
