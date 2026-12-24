@@ -486,7 +486,7 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
         if opts.no_target_dir {
             if source.is_dir() {
                 rename(source, target, opts, None, None, None).map_err(|e| {
-                    if e.to_string().is_empty() {
+                    if is_declined_prompt(&e) {
                         e.into()
                     } else {
                         cannot_move_error(e, source, target)
@@ -670,16 +670,18 @@ pub fn mv(files: &[OsString], opts: &Options) -> UResult<()> {
     }
 }
 
-/// A declined prompt, which [`prompt_overwrite`] reports as an empty error, is
-/// not a failure.
+/// Whether the user declined the prompt, which [`prompt_overwrite`] reports as an
+/// empty error.
+fn is_declined_prompt(error: &impl ToString) -> bool {
+    error.to_string().is_empty()
+}
+
+/// A declined prompt is not a failure.
 fn ignore_declined_prompt(result: UResult<()>) -> UResult<()> {
-    result.or_else(|e| {
-        if e.to_string().is_empty() {
-            Ok(())
-        } else {
-            Err(e)
-        }
-    })
+    match result {
+        Err(e) if is_declined_prompt(&e) => Ok(()),
+        result => result,
+    }
 }
 
 /// Atomically exchange two paths with `--exchange` (renameat2 `RENAME_EXCHANGE`).
@@ -859,8 +861,7 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
             hardlink_params.0,
             hardlink_params.1,
         ) {
-            // The user declined the prompt.
-            Err(e) if e.to_string().is_empty() => {}
+            Err(e) if is_declined_prompt(&e) => {}
             Err(e) => {
                 let e = cannot_move_error(e, sourcepath, &targetpath);
                 if let Some(ref pb) = display_manager {
