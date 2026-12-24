@@ -11,7 +11,7 @@ use std::cmp::PartialEq;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as FmtWrite;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdout};
 use std::num::{NonZeroUsize, ParseIntError};
 use std::ops::Range;
 use std::path::Path;
@@ -97,7 +97,7 @@ fn read_word_filter_file(
         .get_one::<OsString>(option)
         .expect("parsing options failed!");
     let reader: BufReader<Box<dyn Read>> = BufReader::new(if filename == "-" {
-        Box::new(stdin())
+        stdin_reader()
     } else {
         let file = File::open(Path::new(filename))?;
         Box::new(file)
@@ -118,7 +118,7 @@ fn read_char_filter_file(
         .get_one::<OsString>(option)
         .expect("parsing options failed!");
     let mut reader: Box<dyn Read> = if filename == "-" {
-        Box::new(stdin())
+        stdin_reader()
     } else {
         let file = File::open(Path::new(filename))?;
         Box::new(file)
@@ -304,6 +304,14 @@ struct FileContent {
 
 type FileMap = Vec<(OsString, FileContent)>;
 
+fn stdin_reader() -> Box<dyn Read> {
+    #[cfg(not(windows))]
+    let stdin = uucore::io::StdinRaw::new();
+    #[cfg(windows)]
+    let stdin = std::io::stdin();
+    Box::new(stdin)
+}
+
 fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
     let mut file_map: FileMap = FileMap::new();
 
@@ -316,7 +324,7 @@ fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
 
     for filename in input_files {
         let mut reader: BufReader<Box<dyn Read>> = BufReader::new(if filename == "-" {
-            Box::new(stdin())
+            stdin_reader()
         } else {
             // Attach the quoted filename to the error context if opening fails
             let file = File::open(Path::new(filename))
