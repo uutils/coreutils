@@ -279,10 +279,6 @@ impl<'a, E: Evaluator> Parser<'a, E> {
             return Ok(result);
         }
 
-        if token_is(self.arg(self.pos + 1), b">") || token_is(self.arg(self.pos + 1), b"<") {
-            return self.eval_expr();
-        }
-
         let index = self.pos + 1;
         Err(ParseError::at_token(
             ParseErrorKind::BinaryOperatorExpected(self.arg(index).quote().to_string()),
