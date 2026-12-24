@@ -1215,6 +1215,78 @@ fn test_ls_zero() {
 }
 
 #[test]
+fn test_ls_zero_grid() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    for name in ["a", "b", "c", "d"] {
+        at.touch(name);
+    }
+
+    for (format, width, expected) in [
+        ("-C", "80", "a  b  c  d\0"),
+        ("-x", "80", "a  b  c  d\0"),
+        ("-C", "5", "a  c\0b  d\0"),
+        ("-x", "5", "a  b\0c  d\0"),
+        ("-C", "0", "a  b  c  d\0"),
+        ("-x", "0", "a  b  c  d\0"),
+    ] {
+        scene
+            .ucmd()
+            .args(&["--zero", format, "-T0", "-w", width])
+            .succeeds()
+            .stdout_only(expected);
+    }
+
+    for format in ["-C", "-x"] {
+        // the default tab size pads with tabs
+        scene
+            .ucmd()
+            .args(&["--zero", format, "-w", "80"])
+            .succeeds()
+            .stdout_only("a  b  c\t d\0");
+
+        // a later --zero overrides the format
+        scene
+            .ucmd()
+            .args(&[format, "--zero"])
+            .succeeds()
+            .stdout_only("a\0b\0c\0d\0");
+    }
+}
+
+#[test]
+fn test_ls_zero_commas_wrapped() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    for name in ["a", "b", "c", "d"] {
+        at.touch(name);
+    }
+
+    scene
+        .ucmd()
+        .args(&["--zero", "-m", "-w", "5"])
+        .succeeds()
+        .stdout_only("a, b,\0c, d\0");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_ls_zero_grid_embedded_newline() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("\n");
+    at.touch("nl\nname");
+
+    for format in ["-C", "-x"] {
+        scene
+            .ucmd()
+            .args(&["--zero", format, "-w", "5"])
+            .succeeds()
+            .stdout_only("\n\0nl\nname\0");
+    }
+}
+
+#[test]
 fn test_ls_commas_trailing() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
