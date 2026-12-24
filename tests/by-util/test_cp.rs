@@ -717,12 +717,12 @@ fn test_cp_multiple_target_directories(#[case] args: &[&str]) {
 }
 
 #[test]
-fn test_cp_arg_update_interactive_error() {
+fn test_cp_arg_interactive_no_answer() {
     new_ucmd!()
         .arg(TEST_HELLO_WORLD_SOURCE)
         .arg(TEST_HOW_ARE_YOU_SOURCE)
         .arg("-i")
-        .fails()
+        .succeeds()
         .no_stdout();
 }
 
@@ -740,11 +740,11 @@ fn test_cp_arg_update_none() {
 #[uutests::wasi_ignore(NoPermissionBits)]
 #[cfg(unix)]
 #[rstest]
-#[case::no_clobber("-n", true)]
-#[case::update_none("--update=none", true)]
-#[case::archive_no_clobber("-an", true)]
-#[case::declined_prompt("-i", false)]
-fn test_cp_recursive_continues_after_skipped_file(#[case] arg: &str, #[case] succeeds: bool) {
+#[case::no_clobber("-n", false)]
+#[case::update_none("--update=none", false)]
+#[case::archive_no_clobber("-an", false)]
+#[case::declined_prompt("-i", true)]
+fn test_cp_recursive_continues_after_skipped_file(#[case] arg: &str, #[case] prompts: bool) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("source");
     at.mkdir_all("destination/source");
@@ -761,16 +761,12 @@ fn test_cp_recursive_continues_after_skipped_file(#[case] arg: &str, #[case] suc
 
     ucmd.args(&["-R", arg, "source", "destination"]);
     // Only the prompt reads stdin; writing to a cp that never reads it can fail.
-    if !succeeds {
-        ucmd.pipe_in("n\n");
-    }
-    let result = ucmd.run();
-    if succeeds {
-        result.success().no_output();
+    if prompts {
+        ucmd.pipe_in("n\n")
+            .succeeds()
+            .stderr_only(format!("cp: overwrite 'destination/source/{skipped}'? "));
     } else {
-        result
-            .code_is(1)
-            .stderr_is(format!("cp: overwrite 'destination/source/{skipped}'? "));
+        ucmd.succeeds().no_output();
     }
 
     assert_eq!(
@@ -989,7 +985,7 @@ fn test_cp_arg_update_long_after_short(#[case] args: &[&str]) {
 #[case::update(&["-u", "src", "dest"], "dest", 0)]
 #[case::update_older(&["--update=older", "src", "dest"], "dest", 0)]
 #[case::update_into_dir(&["-u", "src", "dir/"], "dir/src", 0)]
-#[case::interactive_no(&["-i", "src", "dest"], "dest", 1)]
+#[case::interactive_no(&["-i", "src", "dest"], "dest", 0)]
 fn test_cp_debug_skipped(#[case] args: &[&str], #[case] skipped: &str, #[case] code: i32) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.make_file("src")
@@ -1072,7 +1068,7 @@ fn test_cp_arg_interactive() {
     at.touch("b");
     ucmd.args(&["-i", "a", "b"])
         .pipe_in("N\n")
-        .fails()
+        .succeeds()
         .no_stdout()
         .stderr_is("cp: overwrite 'b'? ");
 }
@@ -1100,7 +1096,7 @@ fn test_cp_arg_interactive_update_overwrite_newer() {
 #[cfg(not(any(target_os = "android", target_os = "freebsd")))]
 fn test_cp_arg_interactive_update_overwrite_older() {
     // -u -i *WILL* show the prompt to validate the override.
-    // Therefore, the error code depends on the prompt response.
+    // The exit code is 0 whatever the response is.
     // Option N
     let (at, mut ucmd) = at_and_ucmd!();
     at.touch("b");
@@ -1108,7 +1104,7 @@ fn test_cp_arg_interactive_update_overwrite_older() {
     at.touch("a");
     ucmd.args(&["-i", "-u", "a", "b"])
         .pipe_in("N\n")
-        .fails_with_code(1)
+        .succeeds()
         .no_stdout()
         .stderr_is("cp: overwrite 'b'? ");
 
@@ -1131,7 +1127,7 @@ fn test_cp_arg_interactive_verbose() {
     at.touch("b");
     ucmd.args(&["-vi", "a", "b"])
         .pipe_in("N\n")
-        .fails()
+        .succeeds()
         .stderr_is("cp: overwrite 'b'? ")
         .no_stdout();
 }
@@ -1180,7 +1176,7 @@ fn test_cp_f_i_verbose_non_writeable_destination_empty() {
 
     ucmd.args(&["-f", "-i", "--verbose", "a", "b"])
         .pipe_in("")
-        .fails()
+        .succeeds()
         .stderr_only("cp: replace 'b', overriding mode 0000 (---------)? ");
 }
 
@@ -8174,7 +8170,7 @@ fn test_cp_update_older_interactive_prompt_no() {
     ucmd.args(&["-i", "-v", "--update=older", new_file, old_file])
         .pipe_in("N\n")
         .stderr_to_stdout()
-        .fails()
+        .succeeds()
         .stdout_is("cp: overwrite 'old'? ");
 }
 

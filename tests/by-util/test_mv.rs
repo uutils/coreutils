@@ -271,7 +271,7 @@ fn test_mv_interactive() {
         .arg(file_a)
         .arg(file_b)
         .pipe_in("n")
-        .fails()
+        .succeeds()
         .no_stdout();
 
     assert!(at.file_exists(file_a));
@@ -305,7 +305,7 @@ fn test_mv_interactive_with_dir_as_target() {
         .arg(target_dir)
         .arg("-i")
         .pipe_in("n")
-        .fails()
+        .succeeds()
         .stderr_does_not_contain("cannot move")
         .no_stdout();
 }
@@ -324,7 +324,7 @@ fn test_mv_interactive_dir_to_file_not_affirmative() {
         .arg(file)
         .arg("-i")
         .pipe_in("n")
-        .fails()
+        .succeeds()
         .no_stdout();
 
     assert!(at.dir_exists(dir));
@@ -350,7 +350,7 @@ fn test_mv_interactive_no_clobber_force_last_arg_wins() {
     scene
         .ucmd()
         .args(&[file_a, file_b, "-n", "-f", "-i"])
-        .fails()
+        .succeeds()
         .stderr_only(format!("mv: overwrite '{file_b}'? "));
 
     at.write(file_a, "aa");
@@ -557,7 +557,7 @@ fn test_mv_file_to_broken_symlink_file() {
 #[case::update_none(&["--update=none"], true)]
 #[case::update_none_fail(&["--update=none-fail"], false)]
 #[case::update_older(&["-u"], true)]
-#[case::interactive(&["-i"], false)]
+#[case::interactive(&["-i"], true)]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_file_keeps_broken_symlink(#[case] args: &[&str], #[case] succeeds: bool) {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1451,7 +1451,7 @@ fn test_mv_arg_update_older_dest_older_interactive() {
         .arg(old)
         .arg("--interactive")
         .arg("--update=older")
-        .fails()
+        .succeeds()
         .stderr_contains("overwrite 'old'?")
         .no_stdout();
 }
@@ -1855,8 +1855,38 @@ fn test_mv_arg_interactive_skipped() {
     ucmd.args(&["-vi", "a", "b"])
         .pipe_in("N\n")
         .ignore_stdin_write_error()
-        .fails()
+        .succeeds()
         .stderr_only("mv: overwrite 'b'? ");
+}
+
+#[test]
+fn test_mv_interactive_declined_among_several_files() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    for name in ["a", "b"] {
+        at.write(name, "new");
+        at.write(format!("dir/{name}"), "old");
+    }
+    ucmd.args(&["-i", "a", "b", "dir"])
+        .pipe_in("n\ny\n")
+        .succeeds()
+        .no_stdout();
+    assert_eq!(at.read("a"), "new");
+    assert_eq!(at.read("dir/a"), "old");
+    assert!(!at.file_exists("b"));
+    assert_eq!(at.read("dir/b"), "new");
+}
+
+#[test]
+fn test_mv_interactive_declined_directory_onto_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("a");
+    at.mkdir("b");
+    ucmd.args(&["-i", "-T", "a", "b"])
+        .pipe_in("n\n")
+        .succeeds()
+        .stderr_only("mv: overwrite 'b'? ");
+    assert!(at.dir_exists("a"));
 }
 
 #[test]
@@ -3633,7 +3663,7 @@ fn test_mv_prompt_unwriteable_file_when_using_tty() {
             ..Default::default()
         })
         .pipe_in("n\n")
-        .fails()
+        .succeeds()
         .stderr_contains("replace 'target', overriding mode 0000");
 
     assert!(at.file_exists("source"));
@@ -4430,7 +4460,7 @@ fn test_mv_exchange_interactive() {
         .ucmd()
         .args(&["--exchange", "-i", "a", "b"])
         .pipe_in("n\n")
-        .fails_with_code(1)
+        .succeeds()
         .stderr_only("mv: overwrite 'b'? ");
     assert_eq!(at.read("a"), "source");
     assert_eq!(at.read("b"), "destination");
@@ -4555,7 +4585,7 @@ fn test_mv_exchange_explicit_target_directory_interactive() {
 
     ucmd.args(&["--exchange", "-i", "-t", "dir", "a", "b"])
         .pipe_in("n\ny\n")
-        .fails_with_code(1)
+        .succeeds()
         .stderr_only("mv: overwrite 'dir/a'? mv: overwrite 'dir/b'? ");
     assert_eq!(at.read("a"), "source");
     assert_eq!(at.read("dir/a"), "destination");

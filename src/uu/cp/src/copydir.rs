@@ -298,11 +298,8 @@ fn copy_direntry(
         )
     {
         // A file left alone by --no-clobber, --update=none or a declined prompt
-        // does not stop the traversal; only a declined prompt is a failure.
-        if let CpError::Skipped(exit_with_error) = err {
-            if exit_with_error {
-                set_exit_code(crate::EXIT_ERR);
-            }
+        // does not stop the traversal, and is not a failure.
+        if matches!(err, CpError::Skipped) {
             return Ok(false);
         }
         if preserve_hard_links {
