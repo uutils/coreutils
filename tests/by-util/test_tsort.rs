@@ -105,8 +105,7 @@ fn test_unreadable_stdin(#[case] command: &str) {
         .args(&["-c", command])
         .arg(&ts.bin_path)
         .fails_with_code(1)
-        .no_stdout()
-        .stderr_contains("read error: Bad file descriptor");
+        .stderr_only("tsort: -: read error: Bad file descriptor\n");
 }
 
 #[cfg(unix)]
