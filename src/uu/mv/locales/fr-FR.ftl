@@ -41,6 +41,7 @@ mv-error-directory-not-empty = Répertoire non vide
 mv-error-dangling-symlink = impossible de déterminer le type de lien symbolique, car il est suspendu
 mv-error-no-symlink-support = votre système d'exploitation ne prend pas en charge les liens symboliques
 mv-error-permission-denied = Permission refusée
+mv-error-cannot-create-regular-file = impossible de créer le fichier régulier {$path} : {$err}
 mv-error-inter-device-move-failed = échec du déplacement inter-périphérique : {$from} vers {$to} ; impossible de supprimer la cible : {$err}
 mv-error-setting-attribute = définition de l'attribut {$name} : {$err}
 mv-error-setting-attributes = définition des attributs pour {$path} : {$err}

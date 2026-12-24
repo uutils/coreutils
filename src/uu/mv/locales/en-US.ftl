@@ -41,6 +41,7 @@ mv-error-directory-not-empty = Directory not empty
 mv-error-dangling-symlink = can't determine symlink type, since it is dangling
 mv-error-no-symlink-support = your operating system does not support symlinks
 mv-error-permission-denied = Permission denied
+mv-error-cannot-create-regular-file = cannot create regular file {$path}: {$err}
 mv-error-inter-device-move-failed = inter-device move failed: {$from} to {$to}; unable to remove target: {$err}
 mv-error-setting-attribute = setting attribute {$name}: {$err}
 mv-error-setting-attributes = setting attributes for {$path}: {$err}

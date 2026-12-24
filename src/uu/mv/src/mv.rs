@@ -44,6 +44,8 @@ use crate::hardlink::{
 };
 use uucore::backup_control::{self, backup_would_destroy_source};
 use uucore::display::Quotable;
+#[cfg(unix)]
+use uucore::error::strip_errno;
 use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code};
 #[cfg(unix)]
 use uucore::fs::display_permissions_unix;
@@ -472,6 +474,16 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
         Err(_) => false,
     };
 
+    // As GNU: a target that cannot be looked up because one of its components
+    // is not a directory, such as "file/" or "file/x", is reported up front.
+    // Any other problem is left to the move, which reports its own error.
+    // `symlink_metadata` keeps a symlink named as the target, such as "l" for
+    // "file2/x", from being followed: like GNU, mv replaces the link itself.
+    #[cfg(unix)]
+    if fs::symlink_metadata(target).is_err_and(|e| e.kind() == io::ErrorKind::NotADirectory) {
+        return Err(MvError::CannotStatNotADirectory(target.quote().to_string()).into());
+    }
+    #[cfg(not(unix))]
     if path_ends_with_terminator(target)
         && (!target_is_dir && !source_is_dir)
         && !opts.no_target_dir
@@ -1631,17 +1643,35 @@ fn copy_file_with_hardlinks_helper(
 /// different inode.
 #[cfg(unix)]
 fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    use uucore::safe_copy::{create_dest_restrictive, open_source};
+    let (src_file, src_meta) = open_regular_source(from)?;
+    let dst_file = uucore::safe_copy::create_dest_restrictive(to, /* nofollow */ true)?;
+    copy_to_new_file(from, to, &src_file, &src_meta, dst_file)
+}
 
-    let src_file = open_source(from, /* nofollow */ true)?;
+/// Open a regular file to copy, without following a symlink.
+#[cfg(unix)]
+fn open_regular_source(from: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    let src_file = uucore::safe_copy::open_source(from, /* nofollow */ true)?;
     let src_meta = src_file.metadata()?;
     if !src_meta.is_file() {
         // Reading a device could never end.
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut dst_file = create_dest_restrictive(to, /* nofollow */ true)?;
-    uucore::buf_copy::copy_fast(&mut &src_file, &mut dst_file)?;
+    Ok((src_file, src_meta))
+}
+
+/// Copy the contents and attributes of an open file to a newly created one.
+#[cfg(unix)]
+fn copy_to_new_file(
+    from: &Path,
+    to: &Path,
+    src_file: &fs::File,
+    src_meta: &fs::Metadata,
+    mut dst_file: fs::File,
+) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    uucore::buf_copy::copy_fast(&mut &*src_file, &mut dst_file)?;
 
     #[cfg(any(
         target_os = "freebsd",
@@ -1650,7 +1680,7 @@ fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
         target_os = "android",
         target_os = "netbsd"
     ))]
-    if let Ok(failed) = fsxattr::copy_xattrs_fd(&src_file, &dst_file) {
+    if let Ok(failed) = fsxattr::copy_xattrs_fd(src_file, &dst_file) {
         show_xattr_failures(Some(to), failed);
     }
 
@@ -1659,7 +1689,7 @@ fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
     let ownership_preserved = preserve_ownership(from, to).unwrap_or(false);
     let dest_mode = preserved_mode(src_meta.mode(), ownership_preserved);
     let _ = dst_file.set_permissions(fs::Permissions::from_mode(dest_mode));
-    preserve_times(&src_meta, &dst_file);
+    preserve_times(src_meta, &dst_file);
     Ok(())
 }
 
@@ -1698,8 +1728,29 @@ fn rename_file_fallback(
     }
 
     #[cfg(unix)]
-    copy_regular_file(from, to)
-        .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
+    {
+        let permission_denied =
+            |err: io::Error| io::Error::new(err.kind(), translate!("mv-error-permission-denied"));
+        let (src_file, src_meta) = open_regular_source(from).map_err(permission_denied)?;
+        // As GNU: name the destination and the reason it cannot be created,
+        // such as a missing "dir/" on another file system.
+        let dst_file = uucore::safe_copy::create_dest_restrictive(to, /* nofollow */ true)
+            .map_err(|err| {
+                // A name ending in "/" can only be a directory, which a file is not.
+                let err =
+                    if path_ends_with_terminator(to) && err.kind() == io::ErrorKind::IsADirectory {
+                        io::Error::from_raw_os_error(uucore::libc::ENOTDIR)
+                    } else {
+                        err
+                    };
+                io::Error::new(
+                    err.kind(),
+                    translate!("mv-error-cannot-create-regular-file",
+                        "path" => to.quote(), "err" => strip_errno(&err)),
+                )
+            })?;
+        copy_to_new_file(from, to, &src_file, &src_meta, dst_file).map_err(permission_denied)?;
+    }
 
     #[cfg(not(unix))]
     {
@@ -1723,7 +1774,6 @@ fn rename_file_fallback(
     target_os = "netbsd"
 ))]
 fn show_xattr_failures(to: Option<&Path>, failed: Vec<(OsString, io::Error)>) {
-    use uucore::error::strip_errno;
     use uucore::show_error;
 
     let failed = if let Some(to) = to {
