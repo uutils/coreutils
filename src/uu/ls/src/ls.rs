@@ -34,7 +34,7 @@ use uucore::{
     display::Quotable,
     error::{UError, UResult, set_exit_code, strip_errno},
     format_usage,
-    fs::FileInformation,
+    fs::{FileInformation, get_metadata},
     fsext::metadata_get_time,
     os_str_as_bytes_lossy,
     parser::shortcut_value_parser::ShortcutValueParser,
@@ -46,6 +46,8 @@ mod colors;
 mod config;
 mod dired;
 mod display;
+#[cfg(feature = "json")]
+mod json;
 
 pub mod output;
 pub use config::{Config, options};
@@ -135,7 +137,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 }
 
 pub fn uu_app() -> Command {
-    uucore::clap_localization::configure_localized_command(
+    let cmd = uucore::clap_localization::configure_localized_command(
         Command::new("ls")
             .version(uucore::crate_version!())
             .override_usage(format_usage(&translate!("ls-usage")))
@@ -769,7 +771,12 @@ pub fn uu_app() -> Command {
             .value_hint(clap::ValueHint::AnyPath)
             .value_parser(ValueParser::os_string()),
     )
-    .after_help(translate!("ls-after-help"))
+    .after_help(translate!("ls-after-help"));
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "ls-help-output-format"
+    )));
+    cmd
 }
 
 /// Represents the possible values of [`PathData::display_name`]. The reason this is a
@@ -909,7 +916,7 @@ impl<'a> PathData<'a> {
                 {
                     dir_entry.metadata()
                 } else {
-                    get_metadata_with_deref_opt(self.path(), self.must_dereference)
+                    get_metadata(self.path(), self.must_dereference)
                 };
 
                 match md {
@@ -1538,11 +1545,16 @@ fn enter_directory<O: LsOutput>(
     Ok(())
 }
 
-/// Lists files and directories with text output to stdout.
+/// Lists files and directories to stdout.
 ///
-/// This is the standard ls entry point that formats output as text.
+/// This is the standard ls entry point that formats output as text, or as
+/// JSON with `--output-format=json`.
 /// It uses [`list_with_output`] internally with a text formatter.
 pub fn list(locs: Vec<&Path>, config: &Config) -> UResult<()> {
+    #[cfg(feature = "json")]
+    if config.format == Format::Json {
+        return json::list_json(locs, config);
+    }
     let mut output = TextOutput::new(config);
     list_with_output(locs, config, &mut output)
 }
@@ -1626,20 +1638,11 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             !match ft {
                 None => {
                     // If it metadata cannot be determined, treat as a file.
-                    get_metadata_with_deref_opt(&p.p_buf, true)
-                        .map_or_else(|_| false, |m| m.is_dir())
+                    get_metadata(&p.p_buf, true).map_or_else(|_| false, |m| m.is_dir())
                 }
                 Some(ft) => ft.is_dir(),
             }
         });
-    }
-}
-
-fn get_metadata_with_deref_opt(p_buf: &Path, dereference: bool) -> std::io::Result<Metadata> {
-    if dereference {
-        p_buf.metadata()
-    } else {
-        p_buf.symlink_metadata()
     }
 }
 

@@ -61,7 +61,9 @@ pub fn main() {
                     continue;
                 }
                 "default" | "macos" | "unix" | "windows" | "selinux" | "smack" | "zip"
-                | "clap_complete" | "clap_mangen" | "fluent_syntax" | "openssl" => continue,
+                | "clap_complete" | "clap_mangen" | "fluent_syntax" | "json" | "openssl" => {
+                    continue;
+                }
                 "nightly" | "test_unimplemented" | "expensive_tests" | "test_risky_names" => {
                     continue;
                 } // crate-local custom features

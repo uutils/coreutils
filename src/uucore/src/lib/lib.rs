@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore sigaction SIGBUS SIGSEGV extendedbigdecimal myutil logind ohos
+// spell-checker:ignore sigaction SIGBUS SIGSEGV extendedbigdecimal myutil logind
 
 //! library ~ (core/bundler file)
 
@@ -136,6 +136,8 @@ pub use crate::features::wide;
 
 #[cfg(feature = "fsext")]
 pub use crate::features::fsext;
+#[cfg(feature = "json")]
+pub use crate::features::json;
 
 #[cfg(all(
     feature = "fsxattr",

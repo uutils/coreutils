@@ -7,6 +7,7 @@
 
 use std::fmt::Write;
 
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
@@ -548,7 +549,7 @@ fn test_zero_head_count_file_touch_output_positive_new() {
     ucmd.args(&["-n0", "-o", "file"]).succeeds().no_output();
     assert_eq!(
         at.read_bytes("file"),
-        Vec::new(),
+        Vec::<u8>::new(),
         "Output file must exist and be completely empty"
     );
 }
@@ -560,7 +561,7 @@ fn test_zero_head_count_file_touch_output_positive_existing() {
     ucmd.args(&["-n0", "-o", "file"]).succeeds().no_output();
     assert_eq!(
         at.read_bytes("file"),
-        Vec::new(),
+        Vec::<u8>::new(),
         "Output file must exist and be completely empty"
     );
 }
@@ -782,16 +783,30 @@ fn test_shuf_input_range_and_file_not_allowed() {
 
 /// Whatever is wrong with the LO-HI of -i, GNU names the range as a whole
 /// and exits 1, and adds a detail only when a bound overflows.
-#[test]
-fn test_shuf_invalid_input_range_message() {
-    for range in ["0", "a-9", "0-b", "5-1", "abc", "1-", "1-2-3", ""] {
-        new_ucmd!()
-            .args(&["-i", range])
-            .fails_with_code(1)
-            .no_stdout()
-            .stderr_only(format!("shuf: invalid input range: '{range}'\n"));
-    }
+#[rstest]
+#[case("0")]
+#[case("a-9")]
+#[case("0-b")]
+#[case("5-1")]
+#[case("abc")]
+#[case("1-")]
+#[case("1-2-3")]
+#[case("")]
+// Blanks are skipped only before a bound, and a minus after them is still rejected.
+#[case("1 -3")]
+#[case("1-3 ")]
+#[case("1- -3")]
+#[case("1- ")]
+fn test_shuf_invalid_input_range_message(#[case] range: &str) {
+    new_ucmd!()
+        .args(&["-i", range])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_only(format!("shuf: invalid input range: '{range}'\n"));
+}
 
+#[test]
+fn test_shuf_input_range_overflow_message() {
     new_ucmd!()
         .args(&["-i", "99999999999999999999999-1"])
         .fails_with_code(1)
@@ -893,6 +908,15 @@ fn test_range_one_elem() {
         .arg("-i5-5")
         .succeeds()
         .no_stderr()
+        .stdout_only("5\n");
+}
+
+#[test]
+fn test_range_bounds_take_leading_blanks() {
+    // GNU skips blanks before each bound, as strtoul does.
+    new_ucmd!()
+        .args(&["-i", " 5-\t\x0B+5"])
+        .succeeds()
         .stdout_only("5\n");
 }
 

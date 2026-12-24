@@ -1,4 +1,4 @@
-# spell-checker:ignore (features) extendedbigdecimal tzdb zoneinfo logind libcrypto xxhash
+# spell-checker:ignore (features) extendedbigdecimal zoneinfo logind libcrypto xxhash
 
 [package]
 name = "uucore"
@@ -204,9 +204,10 @@ i18n-datetime = [
   "jiff",
   "libc",
 ]
+json = []
 mode = ["libc", "quoting-style", "rustix/process"]
 numeric-str-cmp = ["i18n-decimal"]
-perms = ["entries", "safe-traversal", "walkdir"]
+perms = ["entries", "fs", "safe-traversal", "walkdir"]
 buf-copy = ["pipes"]
 parser-num = ["extendedbigdecimal", "num-traits"]
 parser-size = ["parser-num", "procfs"]

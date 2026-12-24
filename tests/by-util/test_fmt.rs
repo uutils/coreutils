@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore plass samp FFFD
+// spell-checker:ignore plass samp FFFD pignored nmixedhello nddd
 
 use rstest::rstest;
 #[cfg(target_os = "linux")]
