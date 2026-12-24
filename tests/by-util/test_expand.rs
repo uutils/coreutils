@@ -580,6 +580,9 @@ fn test_zero_increment_after_a_tab_list() {
         ("2,6,/0", "a b   c d e\n"),
         // A trailing `+` without a number sets no tab size either.
         ("2,6,+", "a b   c d e\n"),
+        // Nor does it replace the specifier of the last number.
+        ("1,2,+5,/", "a b    c    d    e\n"),
+        ("1,2,/5,+", "a b  c    d    e\n"),
     ] {
         new_ucmd!()
             .args(&["-t", list])
