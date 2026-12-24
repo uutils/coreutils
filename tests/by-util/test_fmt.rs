@@ -209,19 +209,178 @@ fn test_fmt_width_not_valid_number() {
         .stderr_contains("fmt: invalid width: '25x'");
 }
 
-#[ignore = "our 'goal' algorithm is very different from GNU; fix this!"]
-#[test]
-fn test_fmt_goal() {
-    for param in ["-g", "--goal"] {
-        new_ucmd!()
-            .args(&["one-word-per-line.txt", param, "7"])
-            .succeeds()
-            .stdout_is("this is a\nfile with one\nword per line\n");
-    }
+// Regression for #5162. At goal 7 the last 17 columns fit exactly
+// with GNU fmt 9.12. Reducing the width by one moves a word up a line.
+#[rstest]
+#[case::short(&["-g", "7"], "this is a\nfile with\none word per line\n")]
+#[case::long(&["--goal=7"], "this is a\nfile with\none word per line\n")]
+#[case::narrower(&["-g7", "-w16"], "this is a\nfile with one\nword per line\n")]
+#[case::smaller_goal(&["-g6"], "this is\na file\nwith one\nword per line\n")]
+#[case::larger_goal(&["-g8"], "this is a\nfile with\none word per line\n")]
+fn test_fmt_goal(#[case] args: &[&str], #[case] expected: &str) {
     new_ucmd!()
-        .args(&["one-word-per-line.txt", "-g40", "-g7"])
+        .arg("one-word-per-line.txt")
+        .args(args)
         .succeeds()
-        .stdout_is("this is a\nfile with one\nword per line\n");
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::implicit_goal(&["-w15"], "The early train\nleft on time.\nI slept all the\nway home.\n")]
+#[case::explicit_goal(&["-w15", "-g13"], "The early train\nleft on time.\nI slept all\nthe way home.\n")]
+#[case::sentence_break(&["-g16"], "The early train\nleft on time.\nI slept all the way home.\n")]
+fn test_fmt_goal_across_sentences(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("The early train left on time.  I slept all the way home.\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_fmt_goal_equal_to_width() {
+    new_ucmd!()
+        .args(&["-g15", "-w15"])
+        .pipe_in("The cat sat on the mat and fell asleep.\n")
+        .succeeds()
+        .stdout_only("The cat sat\non the mat and\nfell asleep.\n");
+}
+
+#[test]
+fn test_fmt_goal_keeps_abbreviation_with_name() {
+    new_ucmd!()
+        .arg("-g14")
+        .pipe_in("We spoke to Dr. Green, the new head of the school.  She starts next week.\n")
+        .succeeds()
+        .stdout_only(
+            "We spoke to\nDr. Green, the new\nhead of the school.\nShe starts next week.\n",
+        );
+}
+
+#[rstest]
+#[case::quoted(
+    "She said \"Go!\"  I took the train home.\n",
+    "-g11",
+    "She said \"Go!\"\nI took the\ntrain home.\n"
+)]
+#[case::parenthesized(
+    "Go now.  (Why?)  She knows the way.\n",
+    "-g7",
+    "Go now.\n(Why?)\nShe knows\nthe way.\n"
+)]
+fn test_fmt_goal_after_closing_punctuation(
+    #[case] input: &str,
+    #[case] goal: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .arg(goal)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_fmt_goal_prefers_earlier_break_on_tie() {
+    // The first three lines can be 4, 7, 8 or 8, 7, 4 columns. The
+    // fractional penalty for the final word is common to both layouts.
+    new_ucmd!()
+        .arg("-w10")
+        .pipe_in("What if? No? Try this again.  We can help.\n")
+        .succeeds()
+        .stdout_only("What\nif? No?\nTry this\nagain.\nWe can\nhelp.\n");
+}
+
+#[test]
+fn test_fmt_goal_preserves_nul() {
+    new_ucmd!()
+        .arg("-w5")
+        .pipe_in(b"bit \0 bit bit bit\n")
+        .succeeds()
+        .stdout_is_bytes(b"bit\n\0 bit\nbit\nbit\n");
+}
+
+// Reconsider the last line of a full window with the next words. Even
+// when they all fit, the width of the preceding line can favor a break.
+#[rstest]
+#[case::byte_limit(&["-g15"], "watermelon", 501, 250, "watermelon watermelon\n", "watermelon\n")]
+#[case::word_limit(&["-g15"], "cat", 1013, 252, "cat cat cat cat\n", "cat cat cat cat cat\n")]
+#[case::wide(
+    &["-g45", "-w75"],
+    "watermelon",
+    502,
+    125,
+    "watermelon watermelon watermelon watermelon\n",
+    "watermelon watermelon\n"
+)]
+fn test_fmt_goal_long_paragraph(
+    #[case] args: &[&str],
+    #[case] word: &str,
+    #[case] count: usize,
+    #[case] lines: usize,
+    #[case] line: &str,
+    #[case] tail: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(vec![word; count].join(" "))
+        .succeeds()
+        .stdout_only(line.repeat(lines) + tail);
+}
+
+#[test]
+fn test_fmt_goal_sentence_across_windows() {
+    // "People" fills the 5000-byte window. The break before it is already
+    // fixed when we reconsider the rest of the sentence.
+    let word = "x".repeat(4985);
+    new_ucmd!()
+        .arg("-g6")
+        .pipe_in(format!(
+            "{word} finished!  People started collecting samples yesterday.\n"
+        ))
+        .succeeds()
+        .stdout_only(format!(
+            "{word}\nfinished!\nPeople\nstarted\ncollecting\nsamples\nyesterday.\n"
+        ));
+}
+
+#[test]
+fn test_fmt_word_larger_than_window() {
+    let word = "x".repeat(6000);
+    new_ucmd!()
+        .arg("-g15")
+        .pipe_in(format!("before {word} after"))
+        .succeeds()
+        .stdout_only(format!("before\n{word}\nafter\n"));
+}
+
+#[test]
+fn test_fmt_split_only_long_indented_line() {
+    // Regression from #5269. The input crosses the word limit in the
+    // middle of a line. Preserve the indent and keep the next line separate.
+    let input = format!("{}\n end\n", " x".repeat(1015));
+    let line = format!("{}\n", " x".repeat(35));
+    new_ucmd!()
+        .arg("-s")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(line.repeat(29) + " end\n");
+}
+
+#[test]
+fn test_fmt_crown_keeps_second_indent_across_windows() {
+    let input = format!("   Start\n  {}\n", "a b c d ".repeat(300));
+    let output = new_ucmd!()
+        .args(&["-c", "-w20"])
+        .pipe_in(input.as_str())
+        .succeeds()
+        .stdout_move_str();
+    assert!(output.starts_with("   Start"));
+    for line in output.lines().skip(1) {
+        assert!(line.starts_with("  ") && !line.starts_with("   "));
+        assert!(line.len() <= 20);
+    }
+    assert!(output.split_whitespace().eq(input.split_whitespace()));
 }
 
 #[test]
@@ -244,17 +403,15 @@ fn test_fmt_goal_bigger_than_default_width_of_75() {
     }
 }
 
-#[ignore = "our 'goal' algorithm is very different from GNU; fix this!"]
-#[test]
-fn test_fmt_too_big_goal_sometimes_okay() {
+#[rstest]
+#[case::explicit_width(&["--width=75", "-g76", "-g10"], "this is a file with one word per line\n")]
+#[case::implicit_width(&["-g76", "-g10"], "this is a\nfile with\none word per line\n")]
+fn test_fmt_last_goal_wins(#[case] args: &[&str], #[case] expected: &str) {
     new_ucmd!()
-        .args(&["one-word-per-line.txt", "--width=75", "-g76", "-g10"])
+        .arg("one-word-per-line.txt")
+        .args(args)
         .succeeds()
-        .stdout_is("this is a\nfile with one\nword per line\n");
-    new_ucmd!()
-        .args(&["one-word-per-line.txt", "-g76", "-g10"])
-        .succeeds()
-        .stdout_is("this is a\nfile with one\nword per line\n");
+        .stdout_only(expected);
 }
 
 #[test]
@@ -694,11 +851,19 @@ fn test_fmt_invalid_utf8() {
 }
 
 #[test]
-fn test_fmt_width_multiplication_overflow() {
+fn test_fmt_width_out_of_range_before_goal_calculation() {
+    // The host runs this test, but the WASI binary parses widths as a 32-bit usize.
+    let width = if cfg!(wasi_runner) {
+        u32::MAX.to_string()
+    } else {
+        usize::MAX.to_string()
+    };
     new_ucmd!()
-        .args(&["-w", "267672676527678256"])
+        .args(&["-w", &width])
         .fails_with_code(1)
-        .stderr_is("fmt: invalid width: '267672676527678256'\n");
+        .stderr_is(format!(
+            "fmt: invalid width: '{width}': Numerical result out of range\n"
+        ));
 }
 
 #[test]
@@ -908,6 +1073,38 @@ fn test_fmt_balances_lines_before_a_lone_last_word() {
             .succeeds()
             .stdout_only(expected);
     }
+}
+
+#[rstest]
+#[case::quick(&["-q"], "to an   you\tz\n", "to an   you\tz\n")]
+#[case::same_paragraph(&[], "to an   you\tz\n", "to an\tyou\tz\n")]
+#[case::after_reflow(&[], "a\tb\n\nto\nan   you\n", "a\tb\n\nto an\tyou\n")]
+#[case::sentence(&["-u"], "12345.\nnext\tx\n", "12345.\tnext x\n")]
+#[case::one_column(&["-u"], "xxxxxx.\tHi\n", "xxxxxx. Hi\n")]
+#[case::one_column_wrap(&["-w12"], "wait...\tto you\n", "wait... to\nyou\n")]
+#[case::no_tab_yet(&[], "to an   you\n\nx\ty\n", "to an   you\n\nx\ty\n")]
+fn test_fmt_tabs_use_output_columns(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_fmt_tab_beyond_lookahead() {
+    // The first window has already printed 332 lines when the tab is read.
+    let input = "        to an   you\n".repeat(400) + "        a\tb\n";
+    let expected = "        to an   you\n".repeat(332) + &"\tto an\tyou\n".repeat(68) + "\ta\tb\n";
+    new_ucmd!()
+        .arg("-w20")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
