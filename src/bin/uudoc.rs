@@ -10,6 +10,7 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{self, Read, Seek, Write},
+    path::Path,
     process,
 };
 
@@ -101,6 +102,7 @@ fn usage<T: Args>(utils: &UtilityMap<T>) {
     println!();
     println!("Commands:");
     println!("  (no command)                   Generate mdbook documentation (default)");
+    println!("                                 (requires the coreutils source tree)");
     println!("  manpage <utility>              Generate manpage for a utility");
     println!("  completion <utility> <shell>   Generate shell completions for a utility");
     println!();
@@ -271,6 +273,15 @@ fn main() -> io::Result<()> {
                 process::exit(1);
             }
         }
+    }
+    // The pages are built from the locale files and the output of `cargo tree`
+    if !["Cargo.toml", "docs/src", "src/uu"]
+        .iter()
+        .all(|path| Path::new(path).exists())
+    {
+        eprintln!("uudoc: this command must be run from the root of the coreutils source tree");
+        eprintln!("Use 'uudoc --help' for usage information.");
+        process::exit(1);
     }
     let utils = util_map::<Box<dyn Iterator<Item = OsString>>>();
     // Initialize localization for uucore common strings (used by tldr example attribution)

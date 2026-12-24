@@ -121,3 +121,26 @@ fn uudoc_check_sums() {
         );
     }
 }
+
+#[test]
+fn uudoc_outside_source_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    // A `docs/src` directory alone does not make a source tree
+    std::fs::create_dir_all(dir.path().join("docs/src")).unwrap();
+
+    let scenario = uutests::util::TestScenario::new("");
+    let output = std::process::Command::new(&scenario.bin_path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("must be run from the root of the coreutils source tree"),
+        "{stderr}"
+    );
+    // Nothing is written when the check fails
+    let docs = dir.path().join("docs/src");
+    assert_eq!(std::fs::read_dir(docs).unwrap().count(), 0);
+}
