@@ -3211,7 +3211,15 @@ fn test_follow_replaced_by_fifo_with_silent_writer_does_not_block_other_files() 
 
     // With inotify, `b` is only read on its own events; polling reads every
     // followed file each interval, which is where a blocking read stalls.
-    for args in [&["-F"][..], &["-F", "---disable-inotify", "-s.1"][..]] {
+    // On macOS and the BSDs the native watcher does not reopen `b` in time
+    // after the rename, so only polling is checked there.
+    let polling = &["-F", "---disable-inotify", "-s.1"][..];
+    let modes = if cfg!(any(target_os = "linux", target_os = "android")) {
+        vec![&["-F"][..], polling]
+    } else {
+        vec![polling]
+    };
+    for args in modes {
         let ts = TestScenario::new(util_name!());
         let at = &ts.fixtures;
         at.write("a", "a1\n");

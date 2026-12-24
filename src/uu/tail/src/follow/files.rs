@@ -244,5 +244,7 @@ fn open_follow_file(path: &Path, nonblocking: bool) -> std::io::Result<std::fs::
             crate::set_nonblocking(&file, false)?;
         }
     }
+    #[cfg(not(unix))]
+    let _ = nonblocking;
     Ok(file)
 }
