@@ -1709,7 +1709,7 @@ mod tests {
             result
                 .unwrap_err()
                 .to_string()
-                .contains("only ${VARNAME} expansion is supported, error at: '${FOO")
+                .contains("only ${VARNAME} expansion is supported, error at: '${FOO'")
         );
 
         let result = parse_args_from_str(&NCvt::convert(r"echo ${FOO:-value}"));
