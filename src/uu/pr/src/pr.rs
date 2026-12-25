@@ -819,7 +819,7 @@ fn build_options(
             return Err(PrError::EncounteredErrors {
                 msg: format!(
                     "{}\n{}",
-                    translate!("pr-error-empty-argument", "option" => option, "arg" => "".quote()),
+                    translate!("pr-error-invalid-argument", "option" => option, "arg" => "".quote()),
                     translate!("pr-try-help-message")
                 ),
             });
