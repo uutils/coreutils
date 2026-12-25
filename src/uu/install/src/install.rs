@@ -91,6 +91,9 @@ enum InstallError {
     #[error("{}", translate!("install-error-create-regular-file", "path" => .0.quote(), "error" => strip_errno(.1)))]
     CreateRegularFileFailed(PathBuf, #[source] std::io::Error),
 
+    #[error("{}", translate!("install-error-cannot-open-for-reading", "path" => .0.quote(), "error" => strip_errno(.1)))]
+    OpenForReadingFailed(PathBuf, #[source] std::io::Error),
+
     #[error("{}", translate!("install-error-backup-failed", "from" => .0.quote(), "error" => strip_errno(.1)))]
     BackupFailed(PathBuf, #[source] std::io::Error),
 
@@ -858,7 +861,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                     );
                 }
 
-                copy_file_safe(source, parent_fd, filename.as_os_str())?;
+                copy_file_safe(source, &target, parent_fd, filename.as_os_str())?;
 
                 finalize_installed_file(source, &target, b, backup_path)
             } else {
@@ -1042,6 +1045,16 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
     }
 }
 
+/// Name the file that could not be read, the way GNU does.
+fn open_for_reading_error(from: &Path) -> impl Fn(std::io::Error) -> InstallError + '_ {
+    move |err| InstallError::OpenForReadingFailed(from.to_path_buf(), err)
+}
+
+/// Name the file that could not be created, the way GNU does.
+fn create_regular_file_error(to: &Path) -> impl Fn(std::io::Error) -> InstallError + '_ {
+    move |err| InstallError::CreateRegularFileFailed(to.to_path_buf(), err)
+}
+
 /// Copy a file using directory file descriptor for safe traversal.
 ///
 /// This is the fd-based counterpart to `copy_file`. It prevents symlink race
@@ -1053,9 +1066,16 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
 /// - `copy_file_safe` uses fd-based `DirFd::open_file_at()` (openat syscall)
 /// - `copy_file` uses path-based `OpenOptions::new().create_new().open()`
 #[cfg(not(target_os = "redox"))]
-fn copy_file_safe(from: &Path, to_parent_fd: &DirFd, to_filename: &std::ffi::OsStr) -> UResult<()> {
-    let mut src = File::open(from)?;
-    let mut dst = to_parent_fd.open_file_at(to_filename)?;
+fn copy_file_safe(
+    from: &Path,
+    to: &Path,
+    to_parent_fd: &DirFd,
+    to_filename: &std::ffi::OsStr,
+) -> UResult<()> {
+    let mut src = File::open(from).map_err(open_for_reading_error(from))?;
+    let mut dst = to_parent_fd
+        .open_file_at(to_filename)
+        .map_err(create_regular_file_error(to))?;
     copy_fast(&mut src, &mut dst)?;
 
     Ok(())
@@ -1109,13 +1129,14 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
         }
     }
 
-    let mut handle = File::open(from)?;
+    let mut handle = File::open(from).map_err(open_for_reading_error(from))?;
     // create_new provides TOCTOU protection
     let mut dest = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(to)?;
+        .open(to)
+        .map_err(create_regular_file_error(to))?;
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if rustix::fs::ioctl_ficlone(&dest, &handle).is_ok() {
@@ -1123,7 +1144,7 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
     }
 
     copy_fast(&mut handle, &mut dest).map_err(|err| {
-        InstallError::InstallFailed(from.to_path_buf(), to.to_path_buf(), err.to_string())
+        InstallError::InstallFailed(from.to_path_buf(), to.to_path_buf(), strip_errno(&err))
     })?;
 
     Ok(())
