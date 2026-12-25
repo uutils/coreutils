@@ -1823,6 +1823,7 @@ fn test_od_strings_with_n_flag() {
 fn test_od_strings_zero_length_with_limit(#[case] args: &[&str], #[case] expected: &str) {
     new_ucmd!()
         .args(args)
+        .ignore_stdin_write_error() // -N0 exits without reading stdin
         .run_piped_stdin(&b"ab\0cd\0ef"[..])
         .success()
         .stdout_only(expected);
