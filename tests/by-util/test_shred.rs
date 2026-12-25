@@ -887,3 +887,48 @@ fn test_shred_verbose_quotes_new_name() {
              shred: 'a b/cd': removed\n",
         );
 }
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(not(wasi_runner))]
+#[rstest::rstest]
+#[case::keep(&[])]
+#[case::remove(&["-u"])]
+fn test_shred_reports_close_failure(#[case] extra_args: &[&str]) {
+    use std::process::Command;
+
+    let (at, _ucmd) = at_and_ucmd!();
+    at.write("draft.txt", "overwrite me\n");
+    at.write("other.txt", "second file\n");
+
+    // -P limits the injection to draft.txt, sparing other files and coverage writes.
+    let Ok(out) = Command::new("strace")
+        .current_dir(at.as_string())
+        .args(["-o", "/dev/null", "-e", "inject=close:error=EIO", "-P"])
+        .arg(at.plus("draft.txt"))
+        .arg(uutests::util::get_tests_binary())
+        .arg("shred")
+        .args(extra_args)
+        .args(["draft.txt", "other.txt"])
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .output()
+    else {
+        return; // missing strace
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("ptrace") {
+        return; // tracing not permitted here
+    }
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr,
+        format!("shred: draft.txt: failed to close: {error}\n")
+    );
+    assert!(at.file_exists("draft.txt"));
+    if extra_args.contains(&"-u") {
+        assert!(!at.file_exists("other.txt"));
+    } else {
+        assert_ne!(at.read_bytes("other.txt"), b"second file\n");
+    }
+}
