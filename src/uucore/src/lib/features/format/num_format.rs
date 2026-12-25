@@ -11,6 +11,7 @@ use bigdecimal::BigDecimal;
 use bigdecimal::num_bigint::ToBigInt;
 use num_traits::{Signed, Zero};
 use std::cmp::min;
+use std::fmt::Write as _;
 use std::io::Write;
 
 use super::spec::{CanAsterisk, Length, Spec};
@@ -374,6 +375,35 @@ impl Formatter<&ExtendedBigDecimal> for Float {
     }
 }
 
+/// Rounds the exact binary value, ties to even, like C.
+impl Formatter<f64> for Float {
+    fn fmt(&self, writer: impl Write, x: f64) -> std::io::Result<()> {
+        let abs = x.abs();
+        let s = match self.variant {
+            _ if !x.is_finite() => return self.fmt(writer, &ExtendedBigDecimal::from(x)),
+            FloatVariant::Hexadecimal => return self.fmt(writer, &ExtendedBigDecimal::from(x)),
+            // `format!` is the slower one for long integers.
+            FloatVariant::Decimal if abs >= EXP2_128 => {
+                return self.fmt(writer, &ExtendedBigDecimal::from(x));
+            }
+            FloatVariant::Decimal => format_f64_decimal(abs, self.precision, self.force_decimal),
+            FloatVariant::Scientific => {
+                format_f64_scientific(abs, self.precision, self.case, self.force_decimal)
+            }
+            FloatVariant::Shortest => {
+                format_f64_shortest(abs, self.precision, self.case, self.force_decimal)
+            }
+        };
+        let sign_indicator = get_sign_indicator(self.positive_sign, x.is_sign_negative());
+
+        write_output(writer, sign_indicator, s, self.width, self.alignment)
+    }
+
+    fn try_from_spec(s: Spec) -> Result<Self, FormatError> {
+        <Self as Formatter<&ExtendedBigDecimal>>::try_from_spec(s)
+    }
+}
+
 /// Left-pad `s` with `'0'` until it is at least `width` characters long.
 ///
 /// Unlike `format!("{s:0>width$}")`, this does not feed `width` into the
@@ -429,6 +459,8 @@ fn format_float_non_finite(e: &ExtendedBigDecimal, case: Case) -> String {
     s
 }
 
+const EXP2_128: f64 = u128::MAX as f64;
+
 /// Largest precision `format!` accepts; beyond it the formatter panics.
 const MAX_FMT_PRECISION: usize = u16::MAX as usize;
 
@@ -483,6 +515,98 @@ fn format_float_decimal(
     }
 
     format!("{bd:.precision$}")
+}
+
+/// Only for `x < EXP2_128`.
+fn format_f64_decimal(x: f64, precision: Option<usize>, force_decimal: ForceDecimal) -> String {
+    let precision = precision.unwrap_or(6);
+    // There is nothing to round in a whole number, and an integer is faster to write.
+    let whole = x.fract() == 0.0;
+    let written = if whole {
+        0
+    } else {
+        precision.min(MAX_FMT_PRECISION)
+    };
+    let mut s = String::with_capacity(written + 24);
+    let _ = if whole {
+        write!(s, "{}", x as u128)
+    } else {
+        write!(s, "{x:.written$}")
+    };
+    if written == 0 && (precision > 0 || force_decimal == ForceDecimal::Yes) {
+        s.push('.');
+    }
+    s.extend(std::iter::repeat_n('0', precision - written));
+    s
+}
+
+fn format_f64_scientific(
+    x: f64,
+    precision: Option<usize>,
+    case: Case,
+    force_decimal: ForceDecimal,
+) -> String {
+    let precision = precision.unwrap_or(6);
+    let (mut s, exponent) = f64_mantissa_and_exponent(x, precision);
+    if precision == 0 && force_decimal == ForceDecimal::Yes {
+        s.push('.');
+    }
+    push_exponent(&mut s, exponent, case);
+    s
+}
+
+fn format_f64_shortest(
+    x: f64,
+    precision: Option<usize>,
+    case: Case,
+    force_decimal: ForceDecimal,
+) -> String {
+    // Precision 0 is equivalent to precision 1.
+    let precision = precision.unwrap_or(6).max(1);
+    let (mut s, exponent) = f64_mantissa_and_exponent(x, precision - 1);
+    let scientific = exponent < -4 || exponent >= precision as i64;
+
+    // Make sure there is a `.`, and that it is in the right place.
+    if precision == 1 {
+        s.push('.');
+    }
+    if !scientific && exponent != 0 {
+        s.remove(1);
+        if exponent < 0 {
+            s.insert_str(0, &"0.000"[..=exponent.unsigned_abs() as usize]);
+        } else {
+            s.insert(1 + exponent as usize, '.');
+        }
+    }
+    if force_decimal == ForceDecimal::No {
+        strip_fractional_zeroes_and_dot(&mut s);
+    }
+    if scientific {
+        push_exponent(&mut s, exponent, case);
+    }
+    s
+}
+
+/// Splits `x` into `X.XX`, with `precision` digits after the `.`, and the
+/// exponent of 10.
+fn f64_mantissa_and_exponent(x: f64, precision: usize) -> (String, i64) {
+    // With `e`, Rust 1.89 also panics at the maximum itself.
+    let written = precision.min(MAX_FMT_PRECISION - 1);
+    let mut s = String::with_capacity(written + 24);
+    let _ = write!(s, "{x:.written$e}");
+    let e = s.rfind('e').unwrap_or(s.len());
+    let exponent = s.get(e + 1..).and_then(|s| s.parse().ok()).unwrap_or(0);
+    s.truncate(e);
+    s.extend(std::iter::repeat_n('0', precision - written));
+    (s, exponent)
+}
+
+fn push_exponent(s: &mut String, exponent: i64, case: Case) {
+    s.push(match case {
+        Case::Lowercase => 'e',
+        Case::Uppercase => 'E',
+    });
+    let _ = write!(s, "{exponent:+03}");
 }
 
 /// Converts a `&BigDecimal` to a scientific-like `X.XX * 10^e`.
@@ -867,12 +991,14 @@ fn write_output(
 mod test {
     use bigdecimal::BigDecimal;
     use num_traits::FromPrimitive;
+    use rstest::rstest;
     use std::str::FromStr;
 
     use crate::format::num_format::{Case, Float, ForceDecimal, UnsignedInt};
     use crate::format::{ExtendedBigDecimal, Format};
 
-    use super::{Formatter, SignedInt};
+    use super::FloatVariant::{self, Decimal, Scientific, Shortest};
+    use super::{EXP2_128, Formatter, SignedInt};
 
     #[test]
     fn unsigned_octal() {
@@ -1474,5 +1600,133 @@ mod test {
         assert_eq!(f("% 12.2A", &(-100.0).into()), "  -0XC.80P+3");
         assert_eq!(f("%012.2a", &(-100.0).into()), "-0x00c.80p+3");
         assert_eq!(f("%012.2A", &(-100.0).into()), "-0X00C.80P+3");
+    }
+
+    fn f64_formatter(variant: FloatVariant, precision: Option<usize>) -> Float {
+        Float {
+            variant,
+            precision,
+            ..Float::default()
+        }
+    }
+
+    fn fmt_f64(float: &Float, x: f64) -> String {
+        let mut s = Vec::new();
+        float.fmt(&mut s, x).unwrap();
+        String::from_utf8(s).unwrap()
+    }
+
+    #[rstest]
+    #[case::scientific_tie_rounds_down_to_even(Scientific, Some(0), 2.5, "2e+00")]
+    #[case::scientific_tie_carries_into_exponent(Scientific, Some(0), 9.5, "1e+01")]
+    #[case::scientific_tie_after_point(Scientific, Some(1), 0.125, "1.2e-01")]
+    #[case::scientific_three_digit_exponent(Scientific, None, 1e-200, "1.000000e-200")]
+    #[case::scientific_zero(Scientific, Some(3), 0.0, "0.000e+00")]
+    #[case::scientific_default_precision_carries(Scientific, None, 9_999_999.5, "1.000000e+07")]
+    #[case::shortest_exponent_equals_precision(Shortest, None, 1e6, "1e+06")]
+    #[case::shortest_exponent_below_precision(Shortest, None, 123_456.0, "123456")]
+    #[case::shortest_rounds_up_to_scientific(Shortest, None, 999_999.5, "1e+06")]
+    #[case::shortest_smallest_decimal_exponent(Shortest, Some(3), 0.0001, "0.0001")]
+    #[case::shortest_small_uses_scientific(Shortest, None, 0.00001, "1e-05")]
+    #[case::shortest_tie_rounds_to_even(Shortest, Some(1), 0.25, "0.2")]
+    #[case::shortest_precision_zero_means_one(Shortest, Some(0), 15.0, "2e+01")]
+    #[case::shortest_seventeen_digits(Shortest, Some(17), 0.1, "0.10000000000000001")]
+    #[case::shortest_zero(Shortest, None, 0.0, "0")]
+    #[case::decimal_half_rounds_to_zero(Decimal, Some(0), 0.5, "0")]
+    #[case::decimal_tie_rounds_to_even(Decimal, Some(1), 0.25, "0.2")]
+    #[case::decimal_tiny(Decimal, None, 1e-200, "0.000000")]
+    #[case::decimal_rounds_up(Decimal, Some(3), 1234.5678, "1234.568")]
+    #[case::decimal_large_whole(Decimal, Some(0), 1e23, "99999999999999991611392")]
+    #[case::decimal_whole(Decimal, Some(2), 3.0, "3.00")]
+    #[case::decimal_whole_without_point(Decimal, Some(0), 3.0, "3")]
+    #[case::decimal_zero(Decimal, Some(1), 0.0, "0.0")]
+    #[case::decimal_below_2_pow_128(Decimal, Some(1), EXP2_128.next_down(), "340282366920938425684442744474606501888.0")]
+    #[case::decimal_at_2_pow_128(
+        Decimal,
+        Some(1),
+        EXP2_128,
+        "340282366920938463463374607431768211456.0"
+    )]
+    fn f64_matches_c(
+        #[case] variant: FloatVariant,
+        #[case] precision: Option<usize>,
+        #[case] x: f64,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(fmt_f64(&f64_formatter(variant, precision), x), expected);
+    }
+
+    #[test]
+    fn f64_flags_match_c() {
+        let alternate = |variant, precision| Float {
+            force_decimal: ForceDecimal::Yes,
+            ..f64_formatter(variant, Some(precision))
+        };
+        assert_eq!(fmt_f64(&alternate(Scientific, 0), 3.0), "3.e+00");
+        assert_eq!(fmt_f64(&alternate(Shortest, 3), 1.0), "1.00");
+        assert_eq!(fmt_f64(&alternate(Shortest, 6), 0.0), "0.00000");
+        assert_eq!(fmt_f64(&alternate(Shortest, 1), 0.0), "0.");
+        assert_eq!(fmt_f64(&alternate(Decimal, 0), 3.0), "3.");
+        assert_eq!(fmt_f64(&alternate(Decimal, 0), 0.5), "0.");
+        assert_eq!(
+            fmt_f64(&alternate(Decimal, 0), EXP2_128),
+            "340282366920938463463374607431768211456."
+        );
+
+        let padded = |alignment| Float {
+            width: 10,
+            alignment,
+            ..f64_formatter(Decimal, Some(2))
+        };
+        assert_eq!(
+            fmt_f64(&padded(super::NumberAlignment::RightZero), -2.71),
+            "-000002.71"
+        );
+        assert_eq!(
+            fmt_f64(&padded(super::NumberAlignment::RightZero), f64::NAN),
+            "       nan"
+        );
+        assert_eq!(
+            fmt_f64(&padded(super::NumberAlignment::Left), -0.0),
+            "-0.00     "
+        );
+        let plus = Float {
+            positive_sign: super::PositiveSign::Plus,
+            case: Case::Uppercase,
+            ..f64_formatter(Scientific, Some(2))
+        };
+        assert_eq!(fmt_f64(&plus, 123_456.0), "+1.23E+05");
+        assert_eq!(fmt_f64(&plus, f64::INFINITY), "+INF");
+    }
+
+    #[test]
+    fn f64_precision_beyond_formatter_limit() {
+        let s = fmt_f64(&f64_formatter(Decimal, Some(70_000)), 1.5);
+        assert_eq!(s.trim_end_matches('0'), "1.5");
+        let whole = fmt_f64(&f64_formatter(Decimal, Some(70_000)), 1.0);
+        assert_eq!(whole.trim_end_matches('0'), "1.");
+        assert_eq!(whole.len(), 70_002);
+        assert_eq!(s.len(), 70_002);
+        let s = fmt_f64(&f64_formatter(Scientific, Some(70_000)), 1.5);
+        assert!(s.starts_with("1.50") && s.ends_with("0e+00"));
+        assert_eq!(s.len(), 70_006);
+        assert_eq!(fmt_f64(&f64_formatter(Shortest, Some(70_000)), 1.5), "1.5");
+    }
+
+    #[test]
+    fn f64_agrees_with_big_decimal() {
+        use super::FloatVariant::Hexadecimal;
+        let mut bits = 1u64;
+        for i in 0..20_000 {
+            bits ^= bits << 13;
+            bits ^= bits >> 7;
+            bits ^= bits << 17;
+            let x = f64::from_bits(bits);
+            let variant = [Decimal, Scientific, Shortest, Hexadecimal][i % 4];
+            let float = f64_formatter(variant, Some(i % 19));
+            let mut s = Vec::new();
+            float.fmt(&mut s, &ExtendedBigDecimal::from(x)).unwrap();
+            assert_eq!(fmt_f64(&float, x).as_bytes(), s, "{variant:?} {x:e}");
+        }
     }
 }
