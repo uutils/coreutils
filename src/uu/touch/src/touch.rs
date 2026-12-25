@@ -655,29 +655,45 @@ fn update_times(
                 );
         }
 
-        // Open write-only and use futimens to trigger IN_CLOSE_WRITE on Linux.
-        let write_error = match try_futimens_via_write_fd(path, atime, mtime) {
-            Ok(()) => return Ok(()),
-            Err(e) => e,
+        // Opening a FIFO is not free of side effects: closing the write end
+        // gives its reader an EOF, and opening a device can have side effects
+        // of its own, so only a regular file is opened here.
+        let open_write_fd = match path.metadata() {
+            Ok(metadata) => metadata.is_file(),
+            // Not knowing is no reason to skip the open: it is the open that
+            // reports the usual errors for the path.
+            Err(_) => true,
         };
-        // The write-FD approach fails on special files such as FIFOs (the
-        // write-only open returns ENXIO when there is no reader). Set the times
-        // by path with utimensat, which never opens the file and so never
-        // blocks — unlike filetime::set_file_times, which opens O_RDONLY and
-        // would hang on a reader-less FIFO.
+
+        // Open write-only and use futimens to trigger IN_CLOSE_WRITE on Linux.
+        let write_error = if open_write_fd {
+            match try_futimens_via_write_fd(path, atime, mtime) {
+                Ok(()) => return Ok(()),
+                Err(e) => Some(e),
+            }
+        } else {
+            None
+        };
+        // The write-FD approach also fails on special files (the write-only
+        // open returns ENXIO for a FIFO with no reader). Set the times by path
+        // with utimensat, which never opens the file and so never blocks —
+        // unlike filetime::set_file_times, which opens O_RDONLY and would hang
+        // on a reader-less FIFO.
         match set_times_by_path(path, atime, mtime) {
             Ok(()) => Ok(()),
-            Err(e)
+            Err(e) => {
                 if e.kind() == ErrorKind::PermissionDenied
-                    && cannot_touch_on_access_error(opts, &write_error) =>
-            {
-                Err(write_error.map_err_context(
-                    || translate!("touch-error-cannot-touch", "filename" => path.quote()),
+                    && let Some(write_error) = write_error
+                    && cannot_touch_on_access_error(opts, &write_error)
+                {
+                    return Err(write_error.map_err_context(
+                        || translate!("touch-error-cannot-touch", "filename" => path.quote()),
+                    ));
+                }
+                Err(e.map_err_context(
+                    || translate!("touch-error-setting-times-of-path", "path" => path.quote()),
                 ))
             }
-            Err(e) => Err(e.map_err_context(
-                || translate!("touch-error-setting-times-of-path", "path" => path.quote()),
-            )),
         }
     }
 
