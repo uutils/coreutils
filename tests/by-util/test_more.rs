@@ -199,7 +199,7 @@ fn test_invalid_file_perms() {
         .set_stdout(File::create(&path).unwrap())
         .arg("invalid-perms.txt")
         .succeeds()
-        .stderr_contains("cannot open 'invalid-perms.txt': Permission denied");
+        .stderr_contains("cannot open invalid-perms.txt: Permission denied");
 }
 
 #[test]
@@ -312,6 +312,18 @@ fn test_pipe_output_multiple_files() {
         .stderr_contains("missing.txt");
 }
 
+#[rstest::rstest]
+#[case("missing.txt")]
+#[case("missing file.txt")]
+#[case("missing'file.txt")]
+#[case("missing-é.txt")]
+fn test_pipe_output_missing_file_error(#[case] file: &str) {
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::ENOENT));
+    more_to_pipe(&[file])
+        .success()
+        .stderr_only(format!("more: cannot open {file}: {error}\n"));
+}
+
 #[test]
 #[cfg(unix)]
 fn test_pipe_output_from_line() {
@@ -420,6 +432,23 @@ fn test_pipe_output_read_error_continues() {
     ucmd.args(&["/proc/self/mem", "a.txt"])
         .succeeds()
         .stderr_is(format!("more: /proc/self/mem: {eio}\n"))
+        .stdout_contains("a.txt\n::::::::::::::\na\n");
+}
+
+#[rstest::rstest]
+#[cfg(target_os = "linux")]
+#[case("unreadable")]
+#[case("read error")]
+#[case("read'error")]
+#[case("erreur-é")]
+fn test_pipe_output_read_error_filename(#[case] file: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("/proc/self/mem", file);
+    at.write("a.txt", "a\n");
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
+    ucmd.args(&[file, "a.txt"])
+        .succeeds()
+        .stderr_is(format!("more: {file}: {error}\n"))
         .stdout_contains("a.txt\n::::::::::::::\na\n");
 }
 
