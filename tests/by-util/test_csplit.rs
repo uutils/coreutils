@@ -2007,3 +2007,52 @@ fn test_match_offset_overflow() {
         .fails_with_code(1)
         .stderr_is("csplit: '/9$/-2147483649': line number out of range\n");
 }
+
+#[test]
+fn test_refuses_to_overwrite_input() {
+    // Repro for #17777's sibling #17855: the split named after the input used
+    // to truncate it while it was still being read, losing the data.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("xx01", &generate(1, 51));
+    ucmd.args(&["xx01", "2"])
+        .fails()
+        .stderr_contains("'xx01' would overwrite input; aborting");
+    assert_eq!(at.read("xx01"), generate(1, 51));
+    // The split written before the abort is removed, as for any other error.
+    assert!(!at.file_exists("xx00"));
+}
+
+#[test]
+fn test_refuses_to_overwrite_input_read_from_stdin() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("xx01", &generate(1, 51));
+    ucmd.args(&["-", "2"])
+        .set_stdin(std::fs::File::open(at.plus("xx01")).unwrap())
+        .fails()
+        .stderr_contains("'xx01' would overwrite input; aborting");
+    assert_eq!(at.read("xx01"), generate(1, 51));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_refuses_to_overwrite_a_link_to_the_input() {
+    // The names differ, so only the file identity catches this one.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input.txt", &generate(1, 51));
+    at.hard_link("input.txt", "xx01");
+    ucmd.args(&["input.txt", "2"])
+        .fails()
+        .stderr_contains("'xx01' would overwrite input; aborting");
+    assert_eq!(at.read("input.txt"), generate(1, 51));
+}
+
+#[test]
+fn test_keep_files_keeps_splits_when_input_would_be_overwritten() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("xx01", &generate(1, 51));
+    ucmd.args(&["-k", "xx01", "2"])
+        .fails()
+        .stderr_contains("'xx01' would overwrite input; aborting");
+    assert_eq!(at.read("xx01"), generate(1, 51));
+    assert!(at.file_exists("xx00"));
+}
