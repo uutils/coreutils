@@ -2002,7 +2002,110 @@ fn test_mv_file_into_dir_where_both_are_files() {
         .arg("a")
         .arg("b/")
         .fails()
-        .stderr_contains("mv: failed to access 'b/': Not a directory");
+        .stderr_contains(if cfg!(all(unix, not(wasi_runner))) {
+            "mv: cannot stat 'b/': Not a directory"
+        } else {
+            "mv: failed to access 'b/': Not a directory"
+        });
+}
+
+/// As GNU: a target that cannot be looked up because one of its components is
+/// not a directory is reported as such, and any other failure as the move's.
+/// WASI keeps the older message.
+#[cfg(all(unix, not(wasi_runner)))]
+#[rstest]
+#[case::missing_dir(
+    "file",
+    "missing/",
+    // The move's own error: Linux reports ENOTDIR here, the BSDs ENOENT.
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        "cannot move 'file' to 'missing/': Not a directory"
+    } else {
+        "cannot move 'file' to 'missing/': No such file or directory"
+    }
+)]
+#[case::missing_parent(
+    "file",
+    "missing/x/",
+    "cannot move 'file' to 'missing/x/': No such file or directory"
+)]
+#[case::file_slash("file", "file2/", "cannot stat 'file2/': Not a directory")]
+#[case::file_child("file", "file2/x", "cannot stat 'file2/x': Not a directory")]
+#[case::dir_to_file_slash("dir", "file2/", "cannot stat 'file2/': Not a directory")]
+#[case::dir_to_file_child("dir", "file2/x", "cannot stat 'file2/x': Not a directory")]
+fn test_mv_target_not_a_directory(
+    #[case] source: &str,
+    #[case] target: &str,
+    #[case] message: &str,
+    #[values(None, Some("-T"), Some("-f"))] flag: Option<&str>,
+) {
+    check_mv_target_not_a_directory(source, target, message, flag);
+}
+
+/// Same as above, through a symlink to a file. macOS does not consistently
+/// report ENOTDIR for such a symlink with a trailing slash.
+#[cfg(all(unix, not(target_os = "macos"), not(wasi_runner)))]
+#[rstest]
+#[case::link_to_file_slash("file", "link/")]
+#[case::dir_to_link_slash("dir", "link/")]
+fn test_mv_target_not_a_directory_through_link(
+    #[case] source: &str,
+    #[case] target: &str,
+    #[values(None, Some("-T"), Some("-f"))] flag: Option<&str>,
+) {
+    check_mv_target_not_a_directory(source, target, "cannot stat 'link/': Not a directory", flag);
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+fn check_mv_target_not_a_directory(source: &str, target: &str, message: &str, flag: Option<&str>) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    at.touch("file2");
+    at.mkdir("dir");
+    at.symlink_file("file2", "link");
+    if let Some(flag) = flag {
+        ucmd.arg(flag);
+    }
+    ucmd.args(&[source, target])
+        .fails_with_code(1)
+        .stderr_only(format!("mv: {message}\n"));
+    assert!(at.file_exists(source) || at.dir_exists(source));
+    assert!(!at.file_exists("missing") && !at.dir_exists("missing"));
+}
+
+// As GNU: a symlink named as the target is replaced, even when it points
+// through a file.
+#[cfg(all(unix, not(wasi_runner)))]
+#[rstest]
+fn test_mv_onto_symlink_through_file(#[values(None, Some("-T"), Some("-f"))] flag: Option<&str>) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.touch("file2");
+    at.symlink_file("file2/x", "link");
+    if let Some(flag) = flag {
+        ucmd.arg(flag);
+    }
+    ucmd.args(&["file", "link"]).succeeds().no_output();
+    assert!(!at.is_symlink("link"));
+    assert_eq!(at.read("link"), "content");
+}
+
+// On another file system, rename fails with EXDEV before it can see that
+// "missing/" does not exist, so the copy fallback reports it, like GNU.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_mv_to_missing_dir_on_other_file_system() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    let other_fs = tempfile::TempDir::new_in("/dev/shm/").expect("Unable to create temp directory");
+    let target = format!("{}/missing/", other_fs.path().display());
+    ucmd.args(&["file", &target])
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "mv: cannot create regular file '{target}': Not a directory\n"
+        ));
+    assert!(at.file_exists("file"));
 }
 
 #[test]
