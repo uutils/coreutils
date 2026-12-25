@@ -377,10 +377,7 @@ fn resolve_id(value: &str, lookup: impl Fn(&str) -> std::io::Result<u32>) -> Opt
     // Fall back to a raw numeric id, except for `u32::MAX`. That is
     // `(uid_t) -1`, which chown(2) reads as "leave this id alone", so taking
     // it would silently ignore the option instead of applying it.
-    match value.parse::<u32>() {
-        Ok(id) if id != u32::MAX => Some(id),
-        _ => None,
-    }
+    value.parse::<u32>().ok().filter(|&id| id != u32::MAX)
 }
 
 /// Determine behavior, given command line arguments.
