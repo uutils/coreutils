@@ -394,6 +394,9 @@ fn head_backwards_without_seek_file(
 ) -> io::Result<u64> {
     match options.mode {
         Mode::AllButLastBytes(n) => print_but_last_n_bytes(input, n, out),
+        // std's io::copy(input, out) can pick splice or copy_file_range here, which can overwrite
+        // what others write to stdout at the same time
+        Mode::AllButLastLines(0) => print_n_bytes(input, u64::MAX, out),
         Mode::AllButLastLines(n) => {
             print_but_last_n_lines(input, n, options.line_ending.into(), out)
         }
