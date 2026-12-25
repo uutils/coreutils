@@ -95,6 +95,7 @@ cfg_aliases = { workspace = true }
 fluent-syntax = { workspace = true }
 
 [dev-dependencies]
+rstest = { workspace = true }
 tempfile = { workspace = true }
 temp-env = { workspace = true }
 
