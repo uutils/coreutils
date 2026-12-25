@@ -1923,6 +1923,23 @@ fn test_cp_backup_simple_allows_hardlink_under_another_name() {
     assert_eq!(at.read(TEST_HELLO_WORLD_SOURCE), "backup content");
 }
 
+#[rstest]
+#[case::hard_link(&["--update=all", "--backup=simple"], "b")]
+#[case::same_name(&["-f", "--update=all", "--backup=simple"], "a")]
+// Hard links aren't recognized on Windows; Android denies creating them.
+#[cfg(all(not(windows), not(target_os = "android")))]
+fn test_cp_update_all_backup_keeps_same_file(#[case] args: &[&str], #[case] dest: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "content");
+    at.hard_link("a", "b");
+
+    ucmd.args(args).args(&["a", dest]).succeeds().no_output();
+
+    assert_eq!(at.read("a"), "content");
+    assert_eq!(at.read("b"), "content");
+    assert_eq!(at.read(format!("{dest}~")), "content");
+}
+
 #[test]
 fn test_cp_backup_simple_protect_source_regardless_of_spelling() {
     // The guard compares files, not the strings naming them.
