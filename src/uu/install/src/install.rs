@@ -371,7 +371,16 @@ pub fn uu_app() -> Command {
 /// id directly. This matches GNU, which accepts unused numeric ids such as
 /// `install -o 1100`. Returns `None` when the value is neither known nor numeric.
 fn resolve_id(value: &str, lookup: impl Fn(&str) -> std::io::Result<u32>) -> Option<u32> {
-    lookup(value).ok().or_else(|| value.parse::<u32>().ok())
+    if let Ok(id) = lookup(value) {
+        return Some(id);
+    }
+    // Fall back to a raw numeric id, except for `u32::MAX`. That is
+    // `(uid_t) -1`, which chown(2) reads as "leave this id alone", so taking
+    // it would silently ignore the option instead of applying it.
+    match value.parse::<u32>() {
+        Ok(id) if id != u32::MAX => Some(id),
+        _ => None,
+    }
 }
 
 /// Determine behavior, given command line arguments.
@@ -1627,6 +1636,24 @@ fn create_dir_with<G>(
 mod tests {
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     use super::derive_context_from_parent;
+    use super::resolve_id;
+
+    #[test]
+    fn test_resolve_id_rejects_minus_one() {
+        let no_names = |_: &str| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        // `(uid_t) -1` means "leave unchanged" to chown(2), so it is not a
+        // usable id; everything below it still resolves.
+        assert_eq!(resolve_id("4294967295", no_names), None);
+        assert_eq!(resolve_id("4294967294", no_names), Some(4_294_967_294));
+        assert_eq!(resolve_id("0", no_names), Some(0));
+        assert_eq!(resolve_id("not-a-number", no_names), None);
+    }
+
+    #[test]
+    fn test_resolve_id_prefers_a_name() {
+        // A name that resolves wins over parsing, as before.
+        assert_eq!(resolve_id("anything", |_| Ok(42)), Some(42));
+    }
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     #[test]
