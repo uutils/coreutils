@@ -346,9 +346,9 @@ impl LineFormat {
         if !is_valid_algo {
             return None;
         }
-        // SAFETY: we just validated the contents of algo, we can unsafely make a
-        // String from it
-        let algo_utf8 = unsafe { String::from_utf8_unchecked(algo.to_vec()) };
+        // The check above leaves only ASCII, so this never rejects an
+        // algorithm name the parser has accepted.
+        let algo_utf8 = String::from_utf8(algo.to_vec()).ok()?;
         // stripping '(' not ' (' since we matched on ( not whitespace because of openssl.
         let after_paren = rest.get(par_idx + 1..)?;
         let (filename, checksum) = if algo_substring.iter().all(u8::is_ascii_hexdigit) {
@@ -489,9 +489,9 @@ impl LineFormat {
             return None;
         }
 
-        // SAFETY: we just validated the contents of checksum, we can unsafely make a
-        // String from it
-        Some(unsafe { String::from_utf8_unchecked(checksum.to_vec()) })
+        // The loop above leaves only ASCII, so this never rejects a checksum
+        // the loop has accepted.
+        String::from_utf8(checksum.to_vec()).ok()
     }
 }
 
@@ -1250,6 +1250,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Non-ASCII bytes never reach the strings the parsers return, which is
+    /// what lets those be built straight from the line.
+    #[test]
+    fn test_non_ascii_is_rejected() {
+        // spell-checker:disable
+        let digest = b"d41d8cd98f00b204e9800998ecf8427e";
+
+        let mut line = b"MD\xff (f) = ".to_vec();
+        line.extend_from_slice(digest);
+        assert!(LineFormat::parse_algo_based(&line).is_none());
+
+        let mut line = b"MD5 (f) = ".to_vec();
+        line.extend_from_slice(b"d41d8cd98f00b204e9800998ecf842\xff");
+        assert!(LineFormat::parse_algo_based(&line).is_none());
+
+        assert!(LineFormat::validate_checksum_format(b"abc\xff").is_none());
+        // Valid UTF-8 outside ASCII goes the same way.
+        assert!(LineFormat::validate_checksum_format(b"\xc3\xa9bc").is_none());
+        assert_eq!(
+            LineFormat::validate_checksum_format(digest).as_deref(),
+            Some("d41d8cd98f00b204e9800998ecf8427e")
+        );
+        // spell-checker:enable
     }
 
     #[test]
