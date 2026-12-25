@@ -1842,11 +1842,8 @@ fn test_failed_truncate_is_reported_and_copy_does_not_go_on() {
     assert_eq!(contents, vec![0; 2048]);
 }
 
-/// Under injected `ftruncate`/`fstat` failures (Linux, via `strace`):
-/// with no seek offset the open truncates the output, so an injected
-/// `ftruncate` failure is irrelevant and the run succeeds; with a positive
-/// seek the truncate failure is reported, the exit status is 1, and the
-/// output file is left untouched.
+/// Under injected `ftruncate`/`fstat` failures (strace, Linux): zero seek
+/// succeeds via `O_TRUNC`; positive seek reports the failure without writing.
 #[cfg(target_os = "linux")]
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]

@@ -887,18 +887,10 @@ impl<'a> Output<'a> {
             opts.open(path)
         }
 
-        /// Whether `dst` is a regular file, via an `fstat` call on Unix
-        /// (as GNU makes) so that an `fstat` failure is reported as such.
+        // Uses the descriptor's own metadata (fstat on Unix) rather than a
+        // path lookup, whose statx error would not surface as an fstat failure.
         fn is_regular_file(dst: &File) -> io::Result<bool> {
-            #[cfg(unix)]
-            {
-                let stat = rustix::fs::fstat(dst)?;
-                Ok(rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file())
-            }
-            #[cfg(not(unix))]
-            {
-                Ok(dst.metadata()?.is_file())
-            }
+            Ok(dst.metadata()?.is_file())
         }
 
         // With no seek offset, truncation is done by the open itself
