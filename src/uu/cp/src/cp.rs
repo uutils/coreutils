@@ -2864,7 +2864,11 @@ fn copy_file(
         backup_path =
             handle_existing_dest(source, dest, options, source_in_command_line, copied_files)?;
         if are_hardlinks_to_same_file(source, dest) {
-            if options.copy_mode == CopyMode::Copy {
+            // `--update=all` copies like no `--update` at all. Copying the file
+            // onto itself would empty it.
+            if options.copy_mode == CopyMode::Copy
+                || (options.copy_mode == CopyMode::Update && options.update == UpdateMode::All)
+            {
                 return Ok(());
             }
             if options.copy_mode == CopyMode::Link && (!source_is_symlink || !dest_is_symlink) {
