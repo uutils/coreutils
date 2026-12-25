@@ -2662,7 +2662,13 @@ fn handle_copy_mode(
                     backup_dest(dest, &backup_path, dest.is_symlink())?;
                     fs::remove_file(dest)?;
                 }
-                force = options.overwrite == OverwriteMode::Clobber(ClobberMode::Force);
+                force = match options.overwrite {
+                    OverwriteMode::Clobber(mode) => mode == ClobberMode::Force,
+                    // The user agreed to replace `dest`. Not so with `--update`: its
+                    // checks, including the prompt for `older`, don't cover `--link`.
+                    OverwriteMode::Interactive(_) => options.update == UpdateMode::All,
+                    OverwriteMode::NoClobber => false,
+                };
             }
             let src = if options.dereference(source_in_command_line) && source.is_symlink() {
                 canonicalize(source, MissingHandling::Missing, ResolveMode::Physical).unwrap()

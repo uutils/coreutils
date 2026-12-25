@@ -5296,6 +5296,43 @@ fn test_hard_link_file() {
     assert_eq!(at.metadata("src").ino(), at.metadata("dest").ino());
 }
 
+#[rstest]
+#[case::accepted(&["-il"], "y\n", true)]
+#[case::accepted_force(&["-ilf"], "y\n", true)]
+#[case::declined(&["-il"], "n\n", false)]
+#[cfg(not(any(windows, target_os = "android")))]
+fn test_cp_interactive_link(#[case] args: &[&str], #[case] answer: &str, #[case] replaced: bool) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("src", "new");
+    at.write("dest", "old");
+    ucmd.args(args)
+        .args(&["src", "dest"])
+        .pipe_in(answer)
+        .run()
+        .code_is(i32::from(!replaced))
+        .no_stdout()
+        .stderr_is("cp: overwrite 'dest'? ");
+    assert_eq!(at.read("dest"), if replaced { "new" } else { "old" });
+    #[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
+    assert_eq!(
+        at.metadata("src").ino() == at.metadata("dest").ino(),
+        replaced
+    );
+}
+
+// `--link` doesn't prompt with `--update=older`, so it must not replace `dest`.
+#[test]
+#[cfg(not(any(windows, target_os = "android")))]
+fn test_cp_interactive_link_update_never_replaces_unprompted() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("src", "new");
+    at.write("dest", "old");
+    ucmd.args(&["-il", "--update=older", "src", "dest"])
+        .pipe_in("n\n")
+        .run();
+    assert_eq!(at.read("dest"), "old");
+}
+
 #[test]
 #[cfg(not(windows))]
 fn test_symbolic_link_file() {
