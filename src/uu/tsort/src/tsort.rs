@@ -194,8 +194,6 @@ enum VisitedState {
 struct Node {
     successor_tokens: Vec<Sym>,
     predecessor_count: usize,
-    /// Set once the node has been emitted by `run_tsort`.
-    removed: bool,
 }
 
 impl Node {
@@ -284,9 +282,7 @@ impl Graph {
             out.write_all(self.get_node_name(v)).map_err(Error::Write)?;
             writeln!(out).map_err(Error::Write)?;
 
-            let node_to_process = &mut self.nodes[v];
-            node_to_process.removed = true;
-            let successors = std::mem::take(&mut node_to_process.successor_tokens);
+            let successors = std::mem::take(&mut self.nodes[v].successor_tokens);
             remaining -= 1;
 
             for successor_name in successors.into_iter().rev() {
@@ -351,12 +347,15 @@ impl Graph {
     }
 
     fn detect_cycle(&self) -> Vec<Sym> {
+        // Only called when the frontier is empty: every node whose in-degree
+        // reached zero has already been emitted, so the nodes still in the
+        // graph are exactly those with a non-zero in-degree.
         // Sort by name for deterministic output.
         let mut nodes: Vec<_> = self
             .nodes
             .iter()
             .enumerate()
-            .filter_map(|(sym, node)| if node.removed { None } else { Some(sym) })
+            .filter_map(|(sym, node)| (node.predecessor_count > 0).then_some(sym))
             .collect();
 
         nodes.sort_unstable_by(|a, b| self.get_node_name(*a).cmp(self.get_node_name(*b)));
