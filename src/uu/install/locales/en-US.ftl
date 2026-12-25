@@ -31,6 +31,7 @@ install-error-invalid-target = invalid target { $path }: No such file or directo
 install-error-target-not-dir = target { $path }: { $error }
 install-error-target-stat = cannot stat { $path }: { $error }
 install-error-create-regular-file = cannot create regular file { $path }: { $error }
+install-error-cannot-open-for-reading = cannot open { $path } for reading: { $error }
 install-error-backup-failed = cannot backup { $from }: { $error }
 install-error-install-failed = cannot install { $from } to { $to }: { $error }
 install-error-strip-failed = strip program failed: { $error }

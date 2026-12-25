@@ -2940,6 +2940,51 @@ fn test_install_non_utf8_paths() {
     ucmd.arg("-D").arg(source_file).arg(&target_path).succeeds();
 }
 
+/// GNU names the file it could not read, instead of just the reason.
+#[test]
+fn test_install_unreadable_source_names_the_file() {
+    // Only meaningful when the read can actually fail.
+    if geteuid().is_root() {
+        return;
+    }
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("src", "x");
+    at.set_mode("src", 0o000);
+    at.touch("dst");
+    at.mkdir("dir");
+
+    for args in [&["src", "dst2"][..], &["-C", "src", "dst"], &["src", "dir"]] {
+        scene
+            .ucmd()
+            .args(args)
+            .fails_with_code(1)
+            .stderr_is("install: cannot open 'src' for reading: Permission denied\n");
+    }
+}
+
+/// GNU names the file it could not create, instead of just the reason.
+#[test]
+fn test_install_unwritable_target_dir_names_the_file() {
+    // Only meaningful when the write can actually fail.
+    if geteuid().is_root() {
+        return;
+    }
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("src", "x");
+    at.mkdir("ro");
+    at.set_mode("ro", 0o500);
+
+    scene
+        .ucmd()
+        .args(&["src", "ro/dst"])
+        .fails_with_code(1)
+        .stderr_is("install: cannot create regular file 'ro/dst': Permission denied\n");
+}
+
 /// A failed ownership change must not leave the setuid/setgid mode applied.
 #[test]
 fn test_install_failed_chown_does_not_leave_setuid() {
