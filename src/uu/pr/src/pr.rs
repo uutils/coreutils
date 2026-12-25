@@ -859,9 +859,9 @@ fn build_options(
                     let digits = i.get(1..).unwrap_or_default();
                     match digits.parse::<usize>() {
                         Ok(res @ ..=MAX_INT_VALUE) => res,
-                        Ok(_) => return Err(invalid_too_large(i)),
+                        Ok(_) => return Err(invalid_too_large(digits)),
                         Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
-                            return Err(invalid_too_large(i));
+                            return Err(invalid_too_large(digits));
                         }
                         Err(_) => NumberingMode::default().width,
                     }
@@ -915,9 +915,17 @@ fn build_options(
                     } else if !c.is_ascii() {
                         Err(invalid(s))
                     } else if s.len() > 1 {
-                        let width: i32 = s[1..].parse().map_err(|_e| invalid(s))?;
-                        if width <= 0 {
+                        let digits = &s[1..];
+                        // The leading character is the input tab character
+                        // only when a width follows it. Without one there is
+                        // nothing to strip, and the whole argument is what is
+                        // wrong with the option.
+                        if !digits.starts_with(|c: char| c.is_ascii_digit()) {
                             return Err(invalid(s));
+                        }
+                        let width: i32 = digits.parse().map_err(|_e| invalid(digits))?;
+                        if width <= 0 {
+                            return Err(invalid(digits));
                         }
                         Ok(ExpandTabsOptions {
                             input_char: c,

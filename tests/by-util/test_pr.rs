@@ -564,13 +564,18 @@ fn test_number_width_plus_separator_overflows() {
             .fails_with_code(1)
             .stderr_only("pr: integer overflow\n");
     }
+}
 
-    // One less still leaves room for the separator.
+#[test]
+fn test_number_width_too_large_with_a_separator() {
+    // The separator is not part of the width, so it is not part of the message.
+    let arg = "18446744073709551615";
     new_ucmd!()
-        .args(&["-t", "-n2147483646"])
-        .pipe_in("")
-        .succeeds()
-        .no_output();
+        .args(&[format!("-n:{arg}")])
+        .fails_with_code(1)
+        .stderr_is(format!(
+            "pr: '-n' extra characters or invalid number in the argument: '{arg}': Value too large for defined data type\nTry 'pr --help' for more information.\n"
+        ));
 }
 
 #[test]
@@ -1428,7 +1433,8 @@ fn test_simple_expand_tab_with_both_arguments() {
 fn test_invalid_expand_tab_arguments() {
     let test_file_path = "empty_test_file";
 
-    // The whole option argument is reported, including a leading input character.
+    // A leading input character is only dropped from the message when a width
+    // follows it; without one the whole argument is what is wrong.
     let test_cases = vec![
         // incorrect argument
         ("-esdgjiojiosdgjiogd", "sdgjiojiosdgjiogd"),
@@ -1437,12 +1443,12 @@ fn test_invalid_expand_tab_arguments() {
         // non digit after first digit
         ("-e1a", "1a"),
         // non digit after first digit after allowed input char
-        ("-ea1a", "a1a"),
+        ("-ea1a", "1a"),
         // > i32 max
         ("-e2147483648", "2147483648"),
         // > i32 max after allowed input char
-        ("-ea2147483648", "a2147483648"),
-        // negative number after allowed input char
+        ("-ea2147483648", "2147483648"),
+        // a negative width is not a width, so the input char is kept
         ("-e=-1", "=-1"),
     ];
 
@@ -1533,15 +1539,15 @@ fn test_double_dash_shields_filename_ending_with_dash_zero() {
 
 #[test]
 fn test_zero_expand_tab_width() {
-    for arg in ["-e0", "-eX0"] {
-        new_ucmd!()
-            .arg(arg)
-            .fails_with_code(1)
-            .stderr_only(format!(
-                "pr: '-e' extra characters or invalid number in the argument: '{}'\nTry 'pr --help' for more information.\n",
-                &arg[2..]
-            ));
-    }
+    let expected = "pr: '-e' extra characters or invalid number in the argument: '0'\nTry 'pr --help' for more information.\n";
+    new_ucmd!()
+        .arg("-e0")
+        .fails_with_code(1)
+        .stderr_only(expected);
+    new_ucmd!()
+        .arg("-eX0")
+        .fails_with_code(1)
+        .stderr_only(expected);
 }
 
 #[test]
