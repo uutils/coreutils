@@ -10,7 +10,7 @@ use itertools::Itertools;
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, metadata};
-use std::io::{self, Read, Write, stderr, stdin, stdout};
+use std::io::{self, BufWriter, Read, Write, stderr, stdin};
 use std::num::IntErrorKind;
 use std::path::PathBuf;
 use std::str::Utf8Error;
@@ -169,7 +169,7 @@ enum PrError {
     #[error("pr: {}", strip_errno(.0))]
     Read(io::Error),
 
-    #[error("pr: {}", strip_errno(.0))]
+    #[error("pr: {}", translate!("pr-error-write-error", "error" => strip_errno(.0)))]
     Write(io::Error),
 
     #[error("pr: {path}: {}", strip_errno(error))]
@@ -1199,7 +1199,7 @@ fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
     // TODO Read incrementally.
     let buf = read_to_end(name)?;
 
-    let mut writer = stdout().lock();
+    let mut writer = BufWriter::new(uucore::io::stdout_line());
     let (pages, page_count) = get_pages(options, 0, &buf)?;
     if options.start_page > page_count {
         show_error!(
@@ -1424,7 +1424,7 @@ fn mpr(paths: &[&OsStr], options: &OutputOptions) -> Result<i32, PrError> {
         return Ok(0);
     }
 
-    let mut writer = stdout().lock();
+    let mut writer = BufWriter::new(uucore::io::stdout_line());
     let start_page = options.start_page;
     let mut lines = Vec::new();
     let mut page_counter = start_page;
