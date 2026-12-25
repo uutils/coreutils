@@ -2622,7 +2622,9 @@ fn handle_copy_mode(
     source_in_command_line: bool,
     created_parent_dirs: &mut HashSet<PathBuf>,
 ) -> CopyResult<PerformedAction> {
-    if options.copy_mode == CopyMode::Update && dest.exists() {
+    if options.copy_mode == CopyMode::Update
+        && (dest.exists() || source_metadata.is_symlink() && dest.is_symlink())
+    {
         match options.update {
             UpdateMode::All => {}
             UpdateMode::None => {

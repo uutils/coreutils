@@ -4230,6 +4230,22 @@ fn test_cp_recursive_force_over_dangling_symlink() {
 
 #[test]
 #[cfg(unix)]
+fn test_cp_update_keeps_newer_dangling_symlink() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.relative_symlink_file("new", "older");
+    at.relative_symlink_file("old", "newer");
+    let epoch = filetime::FileTime::zero();
+    filetime::set_symlink_file_times(at.plus("older"), epoch, epoch).unwrap();
+
+    scene.ucmd().args(&["-duf", "older", "newer"]).succeeds();
+    assert_eq!(at.read_symlink("newer"), "old");
+    scene.ucmd().args(&["-duf", "newer", "older"]).succeeds();
+    assert_eq!(at.read_symlink("older"), "old");
+}
+
+#[test]
+#[cfg(unix)]
 fn test_cp_archive_on_nonexistent_file() {
     new_ucmd!()
         .arg("-a")
