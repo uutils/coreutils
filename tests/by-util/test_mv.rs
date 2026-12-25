@@ -4688,12 +4688,29 @@ fn test_mv_exchange_missing_target() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("present", "data");
 
+    // `--exchange` swaps the two paths, so neither is moved onto the other.
     ucmd.arg("--exchange")
         .arg("present")
         .arg("absent")
         .fails()
         .code_is(1)
-        .stderr_contains("cannot move")
-        .stderr_contains("present")
-        .stderr_contains("absent");
+        .stderr_is("mv: cannot exchange 'present' and 'absent': No such file or directory\n");
+
+    assert_eq!(at.read("present"), "data");
+    assert!(!at.plus("absent").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_missing_source_reports_stat() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("d2");
+
+    ucmd.args(&["--exchange", "d", "d2"])
+        .fails()
+        .code_is(1)
+        .stderr_is("mv: cannot stat 'd': No such file or directory\n");
+
+    assert!(at.file_exists("d2"));
 }
