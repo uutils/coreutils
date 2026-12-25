@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
+use uucore::fs::close_file;
 use uucore::parser::parse_size::parse_size_u64;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
 #[cfg(all(unix, not(target_os = "redox")))]
@@ -839,11 +840,29 @@ fn wipe_file(
         file.set_len(0).map_err_context(
             || translate_text!("shred-error-truncating", "file" => display_path.maybe_quote()),
         )?;
-        if let Some(parent) = parent {
-            parent.and_then(|parent| do_remove(&file, &parent, path, verbose, remove_method)).map_err_context(
-                || translate_text!("shred-failed-to-remove-file", "file" => display_path.maybe_quote()),
-            )?;
-        }
+    }
+
+    // A close error must be known before the file is removed, but its renames
+    // still have to be synced after that.
+    let sync_file = (parent.is_some() && remove_method == RemoveMethod::WipeSync)
+        .then(|| {
+            // WASI cannot duplicate a descriptor.
+            if cfg!(target_os = "wasi") {
+                OpenOptions::new().write(true).open(path)
+            } else {
+                file.try_clone()
+            }
+        })
+        .transpose()
+        .map_err_context(|| translate!("shred-failed-to-clone-file-handle"))?;
+    close_file(file).map_err_context(
+        || translate_text!("shred-failed-to-close", "file" => display_path.maybe_quote()),
+    )?;
+
+    if let Some(parent) = parent {
+        parent.and_then(|parent| do_remove(sync_file.as_ref(), &parent, path, verbose, remove_method)).map_err_context(
+            || translate_text!("shred-failed-to-remove-file", "file" => display_path.maybe_quote()),
+        )?;
     }
     Ok(())
 }
@@ -951,13 +970,12 @@ impl Parent {
 
 /// Repeatedly renames the file with strings of decreasing length (most likely all 0s)
 /// Return the path of the file after its last successful renaming.
-/// Stops at the first failed rename.
+/// Stops at the first failed rename. Every rename is synced through `sync_file`, if given.
 fn wipe_name(
-    file: &File,
+    sync_file: Option<&File>,
     parent: &Parent,
     orig_path: &Path,
     verbose: bool,
-    remove_method: RemoveMethod,
 ) -> io::Result<PathBuf> {
     let file_name_len = orig_path.file_name().unwrap().len();
 
@@ -984,7 +1002,7 @@ fn wipe_name(
                         );
                     }
 
-                    if remove_method == RemoveMethod::WipeSync {
+                    if let Some(file) = sync_file {
                         // Sync every file rename
                         file.sync_all()?;
                     }
@@ -1002,7 +1020,7 @@ fn wipe_name(
 }
 
 fn do_remove(
-    file: &File,
+    sync_file: Option<&File>,
     parent: &Parent,
     path: &Path,
     verbose: bool,
@@ -1018,7 +1036,7 @@ fn do_remove(
     let remove_path = if remove_method == RemoveMethod::Unlink {
         path.to_path_buf()
     } else {
-        wipe_name(file, parent, path, verbose, remove_method)?
+        wipe_name(sync_file, parent, path, verbose)?
     };
 
     parent.remove(&remove_path)?;
