@@ -1,6 +1,8 @@
 # * cargo
 cdylib
 doctest
+libloading
+nocapture
 
 # * uutils project
 uutils
@@ -11,6 +13,8 @@ ucmd
 uumain
 rlimit
 mkfifo
+logind
+dbus
 urandom
 uchild
 ello
@@ -216,6 +220,8 @@ isatty
 isspace
 iswblank
 lchown
+libsystemd
+ohos
 pathlen
 setgid
 setgroups

@@ -95,6 +95,7 @@ cfg_aliases = { workspace = true }
 fluent-syntax = { workspace = true }
 
 [dev-dependencies]
+rstest = { workspace = true }
 tempfile = { workspace = true }
 temp-env = { workspace = true }
 
@@ -127,7 +128,12 @@ libc = { workspace = true }
 nix = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libloading = { workspace = true, optional = true }
 procfs = { workspace = true, optional = true }
+
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+zbus = { workspace = true, optional = true }
+zruntime = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 wild = { workspace = true }
@@ -249,10 +255,10 @@ sum = [
   "data-encoding",
   "zeroed-alloc",
 ]
-systemd_logind = ["utmpx", "libc"]
 update-control = ["parser"]
 utf8 = []
 utmpx = ["time", "time/macros", "libc", "dns-lookup"]
+systemd-logind = ["utmpx", "dep:libloading", "dep:zbus", "dep:zruntime"]
 version-cmp = []
 wide = []
 zeroed-alloc = ["dep:zerocopy"]
