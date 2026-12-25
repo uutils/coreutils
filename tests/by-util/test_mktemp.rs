@@ -12,7 +12,6 @@ use uutests::util_name;
 
 use uucore::display::Quotable;
 
-#[cfg(not(windows))]
 use std::path::MAIN_SEPARATOR;
 use std::path::PathBuf;
 use tempfile::tempdir;
@@ -1334,34 +1333,38 @@ fn test_non_utf8_tmpdir_directory_creation() {
     ucmd.arg("-d").arg("-p").arg(at.plus(dir_name)).succeeds();
 }
 
-#[uutests::wasi_ignore(HostPathsNotVisible)]
-#[test]
+/// A "." or ".." before the Xs is part of the file name.
+#[rstest::rstest]
+#[case(".")]
+#[case("..")]
+fn test_dot_prefix(#[case] prefix: &str, #[values(false, true)] use_tmpdir: bool) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("d");
+    let name = format!("{prefix}XXXXXX");
+    let expected = format!("d{MAIN_SEPARATOR}{name}");
+    if use_tmpdir {
+        ucmd.args(&["-p", "d", &name]);
+    } else {
+        ucmd.arg(&expected);
+    }
+    let result = ucmd.succeeds();
+    let filename = result.no_stderr().stdout_str().trim_end();
+    assert_matches_template!(&expected, filename);
+    assert!(at.file_exists(filename));
+}
+
 #[cfg(unix)]
-fn test_mktemp_hidden_file_single_dot() {
-    let scene = TestScenario::new(util_name!());
-    let dir = tempdir().unwrap();
-    let template_name = ".XXXXXX";
-    let template = dir.path().join(template_name);
-
-    let result = scene.ucmd().arg(template.to_str().unwrap()).succeeds();
-
-    let path = result.stdout_str().trim();
-    let filename = std::path::Path::new(path)
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap();
-
-    assert!(
-        filename.starts_with('.'),
-        "expected hidden file, got {path}"
-    );
-    assert_eq!(
-        filename.len(),
-        template_name.len(),
-        "expected filename of length {}, got {filename}",
-        template_name.len()
-    );
+#[rstest::rstest]
+#[case(&["d//aXXX"], "d//aXXX")]
+#[case(&["d/./aXXX"], "d/./aXXX")]
+#[case(&["-p", "d//", "aXXX"], "d/aXXX")]
+fn test_printed_directory(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("d");
+    let result = ucmd.args(args).succeeds();
+    let filename = result.no_stderr().stdout_str().trim_end();
+    assert_matches_template!(expected, filename);
+    assert!(at.file_exists(filename));
 }
 
 // When the name cannot be printed the caller never learns it, so the file must
