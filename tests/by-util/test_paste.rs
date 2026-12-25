@@ -669,6 +669,7 @@ fn test_read_error_names_the_file() {
         .stderr_only("paste: sub: Is a directory\n");
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
 fn test_closed_stdin() {
