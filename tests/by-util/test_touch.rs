@@ -926,6 +926,51 @@ fn test_touch_fifo() {
     assert!(at.is_fifo("fifo"));
 }
 
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+#[cfg(unix)]
+fn test_touch_fifo_does_not_open_it() {
+    // Opening a FIFO write-only and closing it hands its reader an EOF, so
+    // touch must set the times by path instead. A blocking read-only open is
+    // released by the first writer, so a reader that is still waiting
+    // afterwards proves that touch never opened the FIFO.
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkfifo("fifo");
+    let fifo = at.plus("fifo");
+
+    let released = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let (fifo, released) = (fifo.clone(), released.clone());
+        std::thread::spawn(move || {
+            let file = std::fs::File::open(fifo);
+            released.store(true, Ordering::SeqCst);
+            file
+        })
+    };
+    // Give the reader time to reach the open it is meant to block in. Being
+    // late only makes this test weaker, never wrong: the reader cannot be
+    // released by anything but a writer.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    ucmd.args(&["-d", "2020-01-01 00:00:00", "fifo"])
+        .succeeds()
+        .no_output();
+
+    let opened = released.load(Ordering::SeqCst);
+
+    // Release the reader so the thread can be joined either way.
+    drop(std::fs::OpenOptions::new().write(true).open(&fifo));
+    reader.join().unwrap().unwrap();
+
+    assert!(
+        !opened,
+        "touch opened the FIFO, which hands its reader an EOF"
+    );
+}
+
 #[uutests::wasi_ignore(NoStdoutFileRedirection)]
 #[test]
 #[cfg(unix)]
