@@ -555,6 +555,25 @@ fn test_number_width_too_large() {
 }
 
 #[test]
+fn test_number_width_plus_separator_overflows() {
+    // The number and its separator together must fit in a C int.
+    for arg in ["-n2147483647", "-n:2147483647"] {
+        new_ucmd!()
+            .args(&[arg])
+            .pipe_in("")
+            .fails_with_code(1)
+            .stderr_only("pr: integer overflow\n");
+    }
+
+    // One less still leaves room for the separator.
+    new_ucmd!()
+        .args(&["-t", "-n2147483646"])
+        .pipe_in("")
+        .succeeds()
+        .no_output();
+}
+
+#[test]
 fn test_page_width_too_large() {
     let arg = "18446744073709551615";
     new_ucmd!()
@@ -1409,19 +1428,22 @@ fn test_simple_expand_tab_with_both_arguments() {
 fn test_invalid_expand_tab_arguments() {
     let test_file_path = "empty_test_file";
 
+    // The whole option argument is reported, including a leading input character.
     let test_cases = vec![
         // incorrect argument
-        ("-esdgjiojiosdgjiogd", "dgjiojiosdgjiogd"),
+        ("-esdgjiojiosdgjiogd", "sdgjiojiosdgjiogd"),
         // 2 non digit parameter
-        ("-eab", "b"),
+        ("-eab", "ab"),
         // non digit after first digit
         ("-e1a", "1a"),
         // non digit after first digit after allowed input char
-        ("-ea1a", "1a"),
+        ("-ea1a", "a1a"),
         // > i32 max
         ("-e2147483648", "2147483648"),
         // > i32 max after allowed input char
-        ("-ea2147483648", "2147483648"),
+        ("-ea2147483648", "a2147483648"),
+        // negative number after allowed input char
+        ("-e=-1", "=-1"),
     ];
 
     for (arg, error_msg_field) in test_cases {
@@ -1511,15 +1533,15 @@ fn test_double_dash_shields_filename_ending_with_dash_zero() {
 
 #[test]
 fn test_zero_expand_tab_width() {
-    let expected = "pr: '-e' extra characters or invalid number in the argument: '0'\nTry 'pr --help' for more information.\n";
-    new_ucmd!()
-        .arg("-e0")
-        .fails_with_code(1)
-        .stderr_only(expected);
-    new_ucmd!()
-        .arg("-eX0")
-        .fails_with_code(1)
-        .stderr_only(expected);
+    for arg in ["-e0", "-eX0"] {
+        new_ucmd!()
+            .arg(arg)
+            .fails_with_code(1)
+            .stderr_only(format!(
+                "pr: '-e' extra characters or invalid number in the argument: '{}'\nTry 'pr --help' for more information.\n",
+                &arg[2..]
+            ));
+    }
 }
 
 #[test]
@@ -1863,7 +1885,7 @@ fn test_expand_tabs_equals_is_the_char() {
         .args(&["-t", "-e=-7"])
         .fails_with_code(1)
         .stderr_is(
-            "pr: '-e' extra characters or invalid number in the argument: '-7'\n\
+            "pr: '-e' extra characters or invalid number in the argument: '=-7'\n\
              Try 'pr --help' for more information.\n",
         );
 }

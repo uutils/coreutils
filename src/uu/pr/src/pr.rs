@@ -859,14 +859,20 @@ fn build_options(
                     let digits = i.get(1..).unwrap_or_default();
                     match digits.parse::<usize>() {
                         Ok(res @ ..=MAX_INT_VALUE) => res,
-                        Ok(_) => return Err(invalid_too_large(digits)),
+                        Ok(_) => return Err(invalid_too_large(i)),
                         Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
-                            return Err(invalid_too_large(digits));
+                            return Err(invalid_too_large(i));
                         }
                         Err(_) => NumberingMode::default().width,
                     }
                 }
             };
+
+            // Each numbered line is the number followed by the separator, so it
+            // is their combined width that has to stay within an `int`.
+            if width + separator.len() > MAX_INT_VALUE {
+                return Err(PrError::IntegerOverflow);
+            }
 
             Ok(NumberingMode {
                 width,
@@ -909,9 +915,9 @@ fn build_options(
                     } else if !c.is_ascii() {
                         Err(invalid(s))
                     } else if s.len() > 1 {
-                        let width: i32 = s[1..].parse().map_err(|_e| invalid(&s[1..]))?;
+                        let width: i32 = s[1..].parse().map_err(|_e| invalid(s))?;
                         if width <= 0 {
-                            return Err(invalid(&s[1..]));
+                            return Err(invalid(s));
                         }
                         Ok(ExpandTabsOptions {
                             input_char: c,
