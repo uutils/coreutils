@@ -557,6 +557,7 @@ fn test_specifier_in_two_tabs_values() {
 }
 
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 fn test_multibyte_char_split_across_reads() {
     let scene = TestScenario::new(util_name!());
