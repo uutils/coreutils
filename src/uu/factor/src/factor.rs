@@ -33,6 +33,28 @@ const DELIM_SPACE: u8 = b' ';
 const DELIM_TAB: u8 = b'\t';
 const DELIM_NULL: u8 = b'\0';
 
+#[cfg(not(any(
+    not(unix),
+    target_env = "newlib",
+    target_os = "haiku",
+    target_os = "hurd",
+    target_os = "nuttx",
+    target_os = "redox",
+    target_os = "vxworks",
+)))]
+const PIPE_BUF: usize = libc::PIPE_BUF as _;
+
+#[cfg(any(
+    not(unix),
+    target_env = "newlib",
+    target_os = "haiku",
+    target_os = "hurd",
+    target_os = "nuttx",
+    target_os = "redox",
+    target_os = "vxworks",
+))]
+const PIPE_BUF: usize = 4 * 1024;
+
 #[derive(Debug, PartialEq, Eq)]
 enum Number {
     U64(u64),
@@ -180,8 +202,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let values = matches.get_many::<String>(options::NUMBER);
     // Show each result while typing, including when output is piped elsewhere.
     let flush_each = stdout.is_terminal() || (values.is_none() && stdin().is_terminal());
-    // use a smaller buffer here to pass a GNU test.
-    let mut w = io::BufWriter::with_capacity(4 * 1024, stdout.lock());
+    // Keep batches of short lines within the atomic write limit for a shared pipe.
+    let mut w = io::BufWriter::with_capacity(PIPE_BUF, stdout.lock());
     let mut out = Vec::new();
 
     if let Some(values) = values {

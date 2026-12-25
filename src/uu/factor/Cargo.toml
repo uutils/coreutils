@@ -19,6 +19,9 @@ num-bigint = { workspace = true }
 num-prime = { workspace = true }
 uucore = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [[bin]]
 name = "factor"
 path = "src/main.rs"
