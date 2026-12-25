@@ -175,6 +175,23 @@ fn unexpand_ideographic_space_preserved_when_not_converted() {
 }
 
 #[test]
+fn unexpand_single_ideographic_space_before_tab_stop() {
+    // A single blank before a tab stop is kept, even when it is two columns
+    // wide. A longer run ending at the same tab stop is still converted.
+    for (input, expected) in [
+        ("xxxxxx\u{3000}|\n", "xxxxxx\u{3000}|\n"),
+        ("xxxx\u{3000}\u{3000}|\n", "xxxx\t|\n"),
+        ("xxxxx \u{3000}|\n", "xxxxx\t|\n"),
+    ] {
+        new_ucmd!()
+            .arg("-a")
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
 fn unexpand_read_from_file() {
     new_ucmd!().arg("with_spaces.txt").arg("-t4").succeeds();
 }
