@@ -32,6 +32,7 @@ pub mod options {
     pub static KILL_AFTER: &str = "kill-after";
     pub static SIGNAL: &str = "signal";
     pub static PRESERVE_STATUS: &str = "preserve-status";
+    pub static QUIET: &str = "quiet";
     pub static VERBOSE: &str = "verbose";
 
     // Positional args.
@@ -45,6 +46,7 @@ struct Config {
     signal: usize,
     duration: Duration,
     preserve_status: bool,
+    quiet: bool,
     verbose: bool,
 
     command: Vec<OsString>,
@@ -82,6 +84,7 @@ impl Config {
 
         let preserve_status: bool = options.get_flag(options::PRESERVE_STATUS);
         let foreground = options.get_flag(options::FOREGROUND);
+        let quiet = options.get_flag(options::QUIET);
         let verbose = options.get_flag(options::VERBOSE);
 
         let command = options
@@ -96,6 +99,7 @@ impl Config {
             signal,
             duration,
             preserve_status,
+            quiet,
             verbose,
             command,
         })
@@ -108,15 +112,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         uucore::clap_localization::handle_clap_result_with_exit_code(uu_app(), args, 125)?;
 
     let config = Config::from(&matches)?;
-    timeout(
-        &config.command,
-        config.duration,
-        config.signal,
-        config.kill_after,
-        config.foreground,
-        config.preserve_status,
-        config.verbose,
-    )
+    timeout(&config)
 }
 
 pub fn uu_app() -> Command {
@@ -125,6 +121,7 @@ pub fn uu_app() -> Command {
         .help_template(uucore::localized_help_template("timeout"))
         .about(translate!("timeout-about"))
         .override_usage(format_usage(&translate!("timeout-usage")))
+        .args_override_self(true)
         .arg(
             Arg::new(options::FOREGROUND)
                 .long(options::FOREGROUND)
@@ -146,6 +143,14 @@ pub fn uu_app() -> Command {
                 .action(ArgAction::SetTrue),
         )
         .arg(
+            Arg::new(options::QUIET)
+                .short('q')
+                .long(options::QUIET)
+                .help(translate!("timeout-help-quiet"))
+                .overrides_with(options::VERBOSE)
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
             Arg::new(options::SIGNAL)
                 .short('s')
                 .long(options::SIGNAL)
@@ -157,6 +162,7 @@ pub fn uu_app() -> Command {
                 .short('v')
                 .long(options::VERBOSE)
                 .help(translate!("timeout-help-verbose"))
+                .overrides_with(options::QUIET)
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -257,15 +263,18 @@ fn wait_or_kill_process(
     }
 }
 
-fn timeout(
-    cmd: &[OsString],
-    duration: Duration,
-    signal: usize,
-    kill_after: Option<Duration>,
-    foreground: bool,
-    preserve_status: bool,
-    verbose: bool,
-) -> UResult<()> {
+fn timeout(config: &Config) -> UResult<()> {
+    let Config {
+        foreground,
+        kill_after,
+        signal,
+        duration,
+        preserve_status,
+        quiet,
+        verbose,
+        command: ref cmd,
+    } = *config;
+
     let mut cmd_builder = process::Command::new(&cmd[0]);
     cmd_builder
         .args(&cmd[1..])
@@ -277,10 +286,13 @@ fn timeout(
         .map_err(|err| USimpleError::new(ExitStatus::TimeoutFailed.into(), err.to_string()))?;
 
     let process = &mut cmd_builder.spawn().map_err(|err| {
-        let status_code = match err.kind() {
+        let status_code: i32 = match err.kind() {
             ErrorKind::NotFound => ExitStatus::CommandNotFound.into(),
             _ => ExitStatus::CannotInvoke.into(),
         };
+        if quiet {
+            return status_code.into();
+        }
         USimpleError::new(
             status_code,
             translate!(
