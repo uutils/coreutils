@@ -842,6 +842,9 @@ enum DuError {
     #[error("{}", translate!("du-error-invalid-time-style", "style" => _0.quote(), "help" => uucore::execution_phrase()))]
     InvalidTimeStyleArg(String),
 
+    #[error("{}", translate!("du-error-ambiguous-time-style", "style" => _0.quote()))]
+    AmbiguousTimeStyleArg(String),
+
     #[error("{}", translate!("du-error-invalid-glob", "error" => _0))]
     InvalidGlob(PatternError),
 
@@ -1442,17 +1445,25 @@ fn parse_time_style(s: Option<&String>) -> UResult<String> {
             }
         }
     };
-    match s {
-        Some(s) => match s.as_ref() {
-            "full-iso" => Ok(format::FULL_ISO.to_string()),
-            "long-iso" => Ok(format::LONG_ISO.to_string()),
-            "iso" => Ok(format::ISO.to_string()),
-            _ => match s.strip_prefix('+') {
-                Some(rest) => Ok(rest.to_string()),
-                None => Err(DuError::InvalidTimeStyleArg(s).into()),
-            },
-        },
-        None => Ok(format::LONG_ISO.to_string()),
+    let Some(s) = s else {
+        return Ok(format::LONG_ISO.to_string());
+    };
+    if let Some(rest) = s.strip_prefix('+') {
+        return Ok(rest.to_string());
+    }
+    // Like GNU, accept a style or any prefix of only one of them, so `long` and `l` are
+    // `long-iso`. The empty style is a prefix of all three.
+    let mut styles = [
+        ("full-iso", format::FULL_ISO),
+        ("long-iso", format::LONG_ISO),
+        ("iso", format::ISO),
+    ]
+    .into_iter()
+    .filter(|(name, _)| name.starts_with(s.as_str()));
+    match (styles.next(), styles.next()) {
+        (Some((_, style)), None) => Ok(style.to_string()),
+        (Some(_), Some(_)) => Err(DuError::AmbiguousTimeStyleArg(s).into()),
+        (None, _) => Err(DuError::InvalidTimeStyleArg(s).into()),
     }
 }
 

@@ -71,6 +71,12 @@ du-error-invalid-suffix = invalid suffix in --{ $option } argument { $value }
 du-error-invalid-argument = invalid --{ $option } argument { $value }
 du-error-argument-too-large = --{ $option } argument { $value } too large
 du-error-hyphen-file-name-not-allowed = when reading file names from standard input, no file name of '-' allowed
+du-error-ambiguous-time-style = ambiguous argument { $style } for 'time style'
+  Valid arguments are:
+    - 'full-iso'
+    - 'long-iso'
+    - 'iso'
+    - +FORMAT (e.g., +%H:%M) for a 'date'-style format
 
 # Verbose/status messages
 du-verbose-ignored = { $path } ignored
