@@ -620,8 +620,6 @@ pub fn apply_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<String, F
         return Ok(strip_default_padding(&result));
     }
 
-    let unmodified_width = result.len();
-
     // Handle padding flag without explicit width: use default width.
     // This applies when _ or 0 flag overrides the default padding character
     // and no explicit width is specified (e.g., %_m, %0e).
@@ -665,10 +663,9 @@ pub fn apply_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<String, F
     {
         // `%F` applies the sign to its year only when the width can expand the
         // complete composite; narrower widths leave the existing date intact.
-        // `result` is never longer than `unmodified_width`, so for `%F` only
-        // the width check below can add the sign.
+        // A year of more than four digits makes `%F` longer than that.
         let natural_width = if specifier == "F" {
-            unmodified_width
+            "YYYY-MM-DD".len()
         } else {
             get_default_width(specifier)
         };
