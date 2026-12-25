@@ -812,6 +812,20 @@ fn build_options(
     )
     .transpose()?;
 
+    // `--expand-tabs=` and `--number-lines=` give an empty value, which is not
+    // the same as giving the option without one.
+    for (id, option) in [(options::EXPAND_TABS, "-e"), (options::NUMBER_LINES, "-n")] {
+        if matches.get_one::<String>(id).is_some_and(String::is_empty) {
+            return Err(PrError::EncounteredErrors {
+                msg: format!(
+                    "{}\n{}",
+                    translate!("pr-error-empty-argument", "option" => option, "arg" => "".quote()),
+                    translate!("pr-try-help-message")
+                ),
+            });
+        }
+    }
+
     let number = matches
         .get_one::<String>(options::NUMBER_LINES)
         .map(|i| {
