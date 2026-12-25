@@ -635,3 +635,15 @@ fn test_id_json_given_users() {
     assert_eq!(value[1]["gid"]["id"], 0);
     assert!(value[1]["groups"].is_array());
 }
+
+#[test]
+#[cfg(all(target_os = "linux", feature = "feat_selinux", feature = "smack"))]
+fn test_security_contexts_disabled() {
+    if !uutests::util::security_contexts_disabled() {
+        return;
+    }
+    new_ucmd!()
+        .arg("-Z")
+        .fails_with_code(1)
+        .stderr_only("id: --context (-Z) works only on an SELinux/SMACK-enabled kernel\n");
+}

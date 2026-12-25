@@ -9030,3 +9030,18 @@ fn test_ls_output_format_text(#[case] args: &[&str], #[case] plain: &str) {
     let expected = scene.ucmd().arg(plain).succeeds().stdout_move_str();
     scene.ucmd().args(args).succeeds().stdout_only(expected);
 }
+
+#[test]
+#[cfg(all(target_os = "linux", feature = "feat_selinux", feature = "smack"))]
+fn test_security_contexts_disabled() {
+    if !uutests::util::security_contexts_disabled() {
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("file");
+    scene
+        .ucmd()
+        .args(&["-Z", "file"])
+        .succeeds()
+        .stdout_only("? file\n");
+}
