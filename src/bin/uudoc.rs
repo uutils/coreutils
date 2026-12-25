@@ -10,7 +10,6 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{self, Read, Seek, Write},
-    path::Path,
     process,
 };
 
@@ -31,9 +30,10 @@ use zip::ZipArchive;
 
 use coreutils::validation;
 use uucore::Args;
-use uucore::locale::get_message;
+use uucore::locale::{get_embedded_locale, get_message};
 
 include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
+include!(concat!(env!("OUT_DIR"), "/utils_per_platform.rs"));
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -102,7 +102,6 @@ fn usage<T: Args>(utils: &UtilityMap<T>) {
     println!();
     println!("Commands:");
     println!("  (no command)                   Generate mdbook documentation (default)");
-    println!("                                 (requires the coreutils source tree)");
     println!("  manpage <utility>              Generate manpage for a utility");
     println!("  completion <utility> <shell>   Generate shell completions for a utility");
     println!();
@@ -274,22 +273,15 @@ fn main() -> io::Result<()> {
             }
         }
     }
-    // The pages are built from the locale files and the output of `cargo tree`
-    if !["Cargo.toml", "docs/src", "src/uu"]
-        .iter()
-        .all(|path| Path::new(path).exists())
-    {
-        eprintln!("uudoc: this command must be run from the root of the coreutils source tree");
-        eprintln!("Use 'uudoc --help' for usage information.");
-        process::exit(1);
-    }
     let utils = util_map::<Box<dyn Iterator<Item = OsString>>>();
     // Initialize localization for uucore common strings (used by tldr example attribution)
     let _ = uucore::locale::setup_localization("uudoc");
-    match std::fs::create_dir("docs/src/utils/") {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        x => x,
-    }?;
+    let utils_per_platform: HashMap<_, _> = UTILS_PER_PLATFORM
+        .map_err(io::Error::other)?
+        .iter()
+        .copied()
+        .collect();
+    std::fs::create_dir_all("docs/src/utils/")?;
 
     println!("Writing initial info to SUMMARY.md");
     let mut summary = File::create("docs/src/SUMMARY.md")?;
@@ -315,42 +307,6 @@ fn main() -> io::Result<()> {
         * [Multi-call binary](multicall.md)\n",
     );
 
-    println!("Gathering utils per platform");
-    let utils_per_platform = {
-        let mut map = HashMap::new();
-        for (platform, features) in [
-            ("unix", "feat_os_unix"),
-            ("windows", "feat_os_windows"),
-            ("unix_android", "feat_os_unix_android"),
-            ("linux", "feat_os_unix,feat_selinux"),
-        ] {
-            let output = process::Command::new("cargo")
-                .args([
-                    "tree",
-                    "--depth",
-                    "1",
-                    "--format",
-                    "{lib}",
-                    "--features",
-                    features,
-                    "--prefix",
-                    "none",
-                ])
-                .output()?;
-            if !output.status.success() {
-                return Err(io::Error::other(String::from_utf8_lossy(&output.stderr)));
-            }
-            let platform_utils: Vec<String> = String::from_utf8(output.stdout)
-                .unwrap()
-                .lines()
-                .filter_map(|l| l.trim().strip_prefix("uu_").map(ToString::to_string))
-                .collect();
-            map.insert(platform, platform_utils);
-        }
-
-        map
-    };
-
     let mut utils = utils.entries().collect::<Vec<_>>();
     utils.sort();
 
@@ -361,7 +317,7 @@ fn main() -> io::Result<()> {
         // sum, cksum, b2sum, etc. are all available on all platforms, but not in the data structure
         // otherwise, we check the map for the util name.
         let check_supported = |name: &str, platform: &str| {
-            if name.ends_with("sum") || utils_per_platform[platform].iter().any(|u| u == name) {
+            if name.ends_with("sum") || utils_per_platform[platform].contains(&name) {
                 "✓"
             } else {
                 " "
@@ -401,13 +357,7 @@ fn main() -> io::Result<()> {
         };
         let p = format!("docs/src/utils/{usage_name}.md");
 
-        let fluent = File::open(format!("src/uu/{utils_name}/locales/en-US.ftl"))
-            .and_then(|mut f: File| {
-                let mut s = String::new();
-                f.read_to_string(&mut s)?;
-                Ok(s)
-            })
-            .ok();
+        let fluent = get_embedded_locale(&format!("{utils_name}/en-US.ftl")).map(str::to_owned);
 
         if let Ok(f) = File::create(&p) {
             MDWriter {
@@ -455,7 +405,7 @@ struct MDWriter<'a, 'b> {
     command: Command,
     name: &'a str,
     tldr_zip: &'b mut Option<ZipArchive<File>>,
-    utils_per_platform: &'b HashMap<&'b str, Vec<String>>,
+    utils_per_platform: &'b HashMap<&'b str, &'b [&'b str]>,
     fluent: Option<String>,
     fluent_key: String,
 }
@@ -527,11 +477,7 @@ impl MDWriter<'_, '_> {
             ("unix", "apple"),
             ("windows", "windows"),
         ] {
-            if self.name.contains("sum")
-                || self.utils_per_platform[feature]
-                    .iter()
-                    .any(|u| u == self.name)
-            {
+            if self.name.contains("sum") || self.utils_per_platform[feature].contains(&self.name) {
                 writeln!(self.w, "<i class=\"fa-brands fa-{icon}\"></i>")?;
             }
         }
