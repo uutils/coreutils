@@ -276,9 +276,18 @@ fn reference_file_size(path: &Path, metadata: &Metadata) -> io::Result<u64> {
         return Ok(metadata.len());
     }
 
+    // A FIFO is never seekable, and opening one is not free of side effects:
+    // it releases a writer that is waiting for a reader, which is then left
+    // with a SIGPIPE once this end is closed again. Report the error the seek
+    // would have produced instead of opening it.
+    #[cfg(unix)]
+    if metadata.file_type().is_fifo() {
+        return Err(io::Error::from_raw_os_error(uucore::libc::ESPIPE));
+    }
+
     let mut options = OpenOptions::new();
     options.read(true);
-    // Do not wait for a writer if this is a FIFO.
+    // Do not wait on a device whose open would otherwise block.
     #[cfg(unix)]
     options.custom_flags(uucore::libc::O_NONBLOCK);
 
