@@ -130,9 +130,9 @@ impl From<std::io::Error> for SparseCopyError {
 
 /// Perform a sparse copy from the open `src_file` to `dest`.
 ///
-/// The destination is flagged sparse, sized to match the source, and only the
-/// blocks of the source that contain at least one non-zero byte are written;
-/// runs of zeros are left as holes. This mirrors the Linux `sparse_copy` path.
+/// The destination is flagged sparse, and only the blocks of the source that
+/// contain at least one non-zero byte are written; runs of zeros are left as
+/// holes. This mirrors the Linux `sparse_copy` path.
 ///
 /// If the destination filesystem does not support sparse files (e.g. FAT), the
 /// `FSCTL_SET_SPARSE` call fails with `ERROR_INVALID_FUNCTION` or
@@ -149,8 +149,6 @@ fn sparse_copy(src_file: &mut File, dest: &Path) -> Result<(), SparseCopyError> 
         .share_mode(FILE_SHARE_READ)
         .open(dest)?;
 
-    let size = src_file.metadata()?.len();
-
     // Only the `FSCTL_SET_SPARSE` failure maps to `Unsupported`; the same os
     // error codes from any later call are ordinary I/O errors.
     uucore::fs::set_file_sparse(&dst_file).map_err(|e| {
@@ -163,8 +161,6 @@ fn sparse_copy(src_file: &mut File, dest: &Path) -> Result<(), SparseCopyError> 
         }
     })?;
 
-    dst_file.set_len(size)?;
-
     // Detect holes at the destination volume's sparse allocation granularity.
     let mut buf = vec![0u8; sparse_block_size(dest)];
     let mut offset: u64 = 0;
@@ -176,6 +172,9 @@ fn sparse_copy(src_file: &mut File, dest: &Path) -> Result<(), SparseCopyError> 
         }
         offset += read as u64;
     }
+    // For a hole at the end. Not earlier, or the target would look complete if
+    // the copy fails or is killed.
+    dst_file.set_len(offset)?;
     Ok(())
 }
 
@@ -330,5 +329,21 @@ mod tests {
         drop(file);
         let contents = std::fs::read(&path).unwrap();
         assert_eq!(contents, b"\0\0\0\0\0\0\0\0data");
+    }
+
+    #[test]
+    fn sparse_copy_sets_the_size_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, target) = (dir.path().join("source"), dir.path().join("target"));
+        // Zeros at both ends
+        let mut data = vec![0; 1 << 20];
+        data[1 << 19] = b'x';
+        std::fs::write(&source, &data).unwrap();
+        assert!(sparse_copy(&mut File::open(&source).unwrap(), &target).is_ok());
+        assert!(std::fs::read(&target).unwrap() == data);
+        // Without permission to read it, the copy fails.
+        let mut src = OpenOptions::new().write(true).open(&source).unwrap();
+        assert!(sparse_copy(&mut src, &target).is_err());
+        assert_eq!(target.metadata().unwrap().len(), 0);
     }
 }

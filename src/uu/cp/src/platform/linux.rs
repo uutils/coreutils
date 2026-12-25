@@ -3,10 +3,11 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore reflink fiemap lseek nofollow
+// spell-checker:ignore reflink fiemap lseek nofollow fallocate NOSYS OPNOTSUPP
 
-use rustix::fs::{SeekFrom, ioctl_ficlone, seek};
-use std::fs::File;
+use rustix::fs::{FallocateFlags, SeekFrom, fallocate, ioctl_ficlone, seek};
+use rustix::io::{Errno, retry_on_intr};
+use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
 use std::os::unix::fs::FileTypeExt;
@@ -99,9 +100,9 @@ fn clone(
             }
             CloneFallback::FSCopy => buf_copy::copy_fast(src_file, &mut dst_file)
                 .map_err(|e| CpError::IoErrContext(e, context.to_owned())),
-            CloneFallback::SparseCopy => sparse_copy_fd(src_file, &dst_file, context),
+            CloneFallback::SparseCopy => sparse_copy_fd(src_file, &dst_file, dest, context),
             CloneFallback::SparseCopyWithoutHole => {
-                sparse_copy_without_hole_fd(src_file, &dst_file, context)
+                sparse_copy_without_hole_fd(src_file, &dst_file, dest, context)
             }
         };
     }
@@ -150,13 +151,66 @@ fn check_sparse_detection(src_file: &File) -> io::Result<bool> {
     Ok(blocks < size / 512)
 }
 
+/// Fails for a device, as holes would keep its old data. `set_len(0)` fails too,
+/// but it makes some file systems (ext4) write a regular file to the disk on close.
+fn regular_file_metadata(dst_file: &File) -> io::Result<Metadata> {
+    let metadata = dst_file.metadata()?;
+    if metadata.is_file() {
+        Ok(metadata)
+    } else {
+        Err(Errno::INVAL.into())
+    }
+}
+
+/// Ends a sparse copy with a hole from `data_end` to `size`. If the size was set
+/// earlier, a copy that fails or is killed would look complete.
+fn set_final_size(
+    dst_file: &File,
+    dest: &Path,
+    data_end: u64,
+    size: u64,
+    context: &str,
+) -> CopyResult<()> {
+    // Setting the same size again makes some file systems (XFS) write the copy
+    // to the disk first.
+    if data_end < size {
+        dst_file
+            .set_len(size)
+            .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+        punch_hole(dst_file, dest, data_end, size)?;
+    }
+    Ok(())
+}
+
+/// Frees the hole from `start` to `end`, if the file system supports that. Some
+/// (XFS) allocate more than a write needs, and would keep it in the hole.
+fn punch_hole(dst_file: &File, dest: &Path, start: u64, end: u64) -> CopyResult<()> {
+    if start >= end {
+        return Ok(());
+    }
+    let flags = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
+    match retry_on_intr(|| fallocate(dst_file, flags, start, end - start)) {
+        // OCFS2 returns EINVAL if the file is still tiny (stored in its inode).
+        Ok(()) | Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => Ok(()),
+        Err(e) => Err(CpError::IoErrContext(
+            e.into(),
+            translate!("cp-error-deallocating", "path" => dest.quote()),
+        )),
+    }
+}
+
 /// Optimized [`sparse_copy_fd`] doesn't create holes for large sequences of zeros in non `sparse_files`
 /// Used when `--sparse=auto`
-fn sparse_copy_without_hole_fd(src_file: &File, dst_file: &File, context: &str) -> CopyResult<()> {
+fn sparse_copy_without_hole_fd(
+    src_file: &File,
+    dst_file: &File,
+    dest: &Path,
+    context: &str,
+) -> CopyResult<()> {
     let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_owned());
 
     let size = src_file.metadata().map_err(ctx_err)?.size();
-    dst_file.set_len(size).map_err(ctx_err)?;
+    regular_file_metadata(dst_file).map_err(ctx_err)?;
     let mut current_offset = 0;
     // Maximize the data read at once to 16 MiB to avoid memory hogging with large files
     // 16 MiB chunks should saturate an SSD
@@ -165,6 +219,7 @@ fn sparse_copy_without_hole_fd(src_file: &File, dst_file: &File, context: &str) 
     let step = size.clamp(1, 16 * 1024 * 1024) as usize;
     let mut buf = uucore::zeroed_alloc::try_new_vec(step).map_err(ctx_err)?;
     while let Ok(data) = seek(src_file, SeekFrom::Data(current_offset)) {
+        punch_hole(dst_file, dest, current_offset, data)?;
         current_offset = data;
         let Ok(hole) = seek(src_file, SeekFrom::Hole(current_offset)) else {
             break;
@@ -186,21 +241,25 @@ fn sparse_copy_without_hole_fd(src_file: &File, dst_file: &File, context: &str) 
         }
         current_offset = hole;
     }
-    Ok(())
+    set_final_size(dst_file, dest, current_offset, size, context)
 }
 /// Perform a sparse copy from one file to another.
 /// Creates a holes for large sequences of zeros in `non_sparse_files`, used for `--sparse=always`
-fn sparse_copy_fd(src_file: &mut File, dst_file: &File, context: &str) -> CopyResult<()> {
+fn sparse_copy_fd(
+    src_file: &mut File,
+    dst_file: &File,
+    dest: &Path,
+    context: &str,
+) -> CopyResult<()> {
     let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_owned());
 
     // Keep the size as u64: on 32-bit targets a usize conversion would
     // panic for sources of 4 GiB and more.
     let size = src_file.metadata().map_err(ctx_err)?.size();
-    dst_file.set_len(size).map_err(ctx_err)?;
-
-    let blksize = dst_file.metadata().map_err(ctx_err)?.blksize();
+    let blksize = regular_file_metadata(dst_file).map_err(ctx_err)?.blksize();
     let mut buf: Vec<u8> = vec![0; blksize as usize];
     let mut current_offset: u64 = 0;
+    let mut data_end = 0;
 
     // TODO Perhaps we can employ the "fiemap ioctl" API to get the
     // file extent mappings:
@@ -208,21 +267,21 @@ fn sparse_copy_fd(src_file: &mut File, dst_file: &File, context: &str) -> CopyRe
     while current_offset < size {
         let this_read = src_file.read(&mut buf).map_err(ctx_err)?;
         if this_read == 0 {
-            // EOF before the size seen at fstat time (source truncated
-            // concurrently): shrink the dest to the bytes actually copied
-            // instead of leaving a zero-filled tail up to the stale size.
-            dst_file.set_len(current_offset).map_err(ctx_err)?;
+            // EOF before the size seen at fstat time: the source was
+            // truncated concurrently.
             break;
         }
         let buf = &buf[..this_read];
         if buf.iter().any(|&x| x != 0) {
+            punch_hole(dst_file, dest, data_end, current_offset)?;
             dst_file
                 .write_all_at(buf, current_offset)
                 .map_err(ctx_err)?;
+            data_end = current_offset + this_read as u64;
         }
         current_offset += this_read as u64;
     }
-    Ok(())
+    set_final_size(dst_file, dest, data_end, current_offset, context)
 }
 
 /// Checks whether an existing destination is a fifo
@@ -325,7 +384,7 @@ pub(crate) fn copy_on_write(
                 match copy_method {
                     CopyMethod::FSCopy => buf_copy::copy_fast(&mut src_file, &mut dst_file)
                         .map_err(|e| CpError::IoErrContext(e, context.to_owned())),
-                    _ => sparse_copy_fd(&mut src_file, &dst_file, context),
+                    _ => sparse_copy_fd(&mut src_file, &dst_file, dest, context),
                 }
             }
         }
@@ -366,7 +425,7 @@ pub(crate) fn copy_on_write(
                 let mut dst_file = create_dest(dest)?;
                 match copy_method {
                     CopyMethod::SparseCopyWithoutHole => {
-                        sparse_copy_without_hole_fd(&src_file, &dst_file, context)
+                        sparse_copy_without_hole_fd(&src_file, &dst_file, dest, context)
                     }
                     _ => buf_copy::copy_fast(&mut src_file, &mut dst_file)
                         .map_err(|e| CpError::IoErrContext(e, context.to_owned())),
@@ -635,4 +694,53 @@ fn handle_reflink_never_sparse_always(
     }
 
     Ok((copy_debug, copy_method))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{punch_hole, sparse_copy_fd, sparse_copy_without_hole_fd};
+    use std::fs::{File, OpenOptions, read, write};
+    use std::os::unix::fs::FileExt;
+    use std::path::Path;
+
+    #[test]
+    fn test_sparse_copy_sets_the_size_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, target) = (dir.path().join("source"), dir.path().join("target"));
+        // Data, a hole, data, a hole
+        let file = File::create(&source).unwrap();
+        file.write_all_at(b"data", 0).unwrap();
+        file.write_all_at(b"data", 1 << 19).unwrap();
+        file.set_len(1 << 20).unwrap();
+        let no_hole = dir.path().join("no_hole");
+        write(&no_hole, b"data").unwrap();
+        for copy in [
+            |src: &mut File, dst: &File| sparse_copy_fd(src, dst, Path::new(""), ""),
+            |src: &mut File, dst: &File| sparse_copy_without_hole_fd(src, dst, Path::new(""), ""),
+        ] {
+            let mut src = File::open(&source).unwrap();
+            copy(&mut src, &File::create(&target).unwrap()).unwrap();
+            assert!(read(&target).unwrap() == read(&source).unwrap());
+            // Without permission to read it, the copy fails.
+            let mut src = OpenOptions::new().write(true).open(&source).unwrap();
+            assert!(copy(&mut src, &File::create(&target).unwrap()).is_err());
+            assert_eq!(target.metadata().unwrap().len(), 0);
+            // A device is refused, even if the source has no hole at the end.
+            let mut src = File::open(&no_hole).unwrap();
+            assert!(copy(&mut src, &File::create("/dev/null").unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn test_punch_hole_fails_unless_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        write(&path, b"data").unwrap();
+        // Not open for writing
+        assert!(punch_hole(&File::open(&path).unwrap(), &path, 0, 4).is_err());
+        // procfs has no holes.
+        let path = Path::new("/proc/self/comm");
+        let file = OpenOptions::new().write(true).open(path).unwrap();
+        assert!(punch_hole(&file, path, 0, 4).is_ok());
+    }
 }
