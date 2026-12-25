@@ -7632,6 +7632,21 @@ fn test_ls_color_empty_style() {
 }
 
 #[test]
+fn test_ls_colors_del_caret_escape() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("img.jpg");
+
+    scene
+        .ucmd()
+        .env("LS_COLORS", "*.jpg=^?")
+        .arg("--color=always")
+        .arg("img.jpg")
+        .succeeds()
+        .stdout_only("\u{1b}[0m\u{1b}[\x7fmimg.jpg\u{1b}[0m\n");
+}
+
+#[test]
 fn test_ls_bad_ls_colors_is_an_error_not_a_warning() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
