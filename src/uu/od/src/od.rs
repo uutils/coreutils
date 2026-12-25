@@ -725,7 +725,7 @@ fn extract_strings_from_input(
         if read_bytes.is_some_and(|l| bytes_read >= l) {
             // Special case: when -N limit is reached with a pending string
             // that meets min_length, output it even without null terminator
-            if current_string.len() >= min_length {
+            if !current_string.is_empty() && current_string.len() >= min_length {
                 print_string(string_start_offset, &current_string)?;
             }
             break;
