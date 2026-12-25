@@ -364,7 +364,15 @@ fn write_tabs(
     // We never turn a single space before a non-blank into
     // a tab, unless it's at the start of the line.
     let ai = print_state.leading || amode;
-    if (ai && print_state.pctype != CharType::Tab && print_state.col > print_state.scol + 1)
+    // A blank wider than one column is still a single blank.
+    let single_wide_blank = matches!(
+        print_state.pending_wide[..],
+        [(start, width, _)] if start == print_state.scol && start + width == print_state.col
+    );
+    if (ai
+        && print_state.pctype != CharType::Tab
+        && print_state.col > print_state.scol + 1
+        && !single_wide_blank)
         || (print_state.col > print_state.scol
             && (print_state.leading || ai && print_state.pctype == CharType::Tab))
     {
