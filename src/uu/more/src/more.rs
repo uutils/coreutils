@@ -34,9 +34,9 @@ use uucore::translate;
 enum MoreError<'a> {
     #[error("{}", translate!("more-error-is-directory", "path" => .0.quote()))]
     IsDirectory(PathBuf),
-    #[error("{}", translate!("more-error-cannot-open", "path" => .0.quote(), "error" => strip_errno(.1)))]
+    #[error("{}", translate!("more-error-cannot-open", "path" => .0.display(), "error" => strip_errno(.1)))]
     CannotOpen(PathBuf, std::io::Error),
-    #[error("{}", translate!("more-error-cannot-read", "path" => .0.maybe_quote(), "error" => strip_errno(.1)))]
+    #[error("{}", translate!("more-error-cannot-read", "path" => .0.to_string_lossy(), "error" => strip_errno(.1)))]
     CannotRead(&'a OsStr, std::io::Error),
     #[error("{}", translate!("more-error-cannot-read", "path" => "standard input", "error" => strip_errno(.0)))]
     CannotReadStdin(std::io::Error),
