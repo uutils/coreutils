@@ -685,9 +685,11 @@ fn wipe_file(
     #[cfg(not(unix))]
     let path = display_path;
 
-    // On OpenBSD, /dev/fd/1 is a character device rather than a symlink.
-    // Get the metadata from stdout's file descriptor to inspect the actual file.
-    #[cfg(target_os = "openbsd")]
+    // `/dev/fd/1` is not a reliable description of stdout. On OpenBSD it is a
+    // character device rather than a symlink, and on macOS a pipe can be
+    // classified as a writable file, so `shred -` succeeds when stdout is a
+    // pipe. The descriptor itself says whether stdout is a regular file.
+    #[cfg(unix)]
     let get_metadata = || {
         if is_stdout {
             use std::{io::stdout, os::fd::AsFd};
@@ -701,7 +703,7 @@ fn wipe_file(
         }
     };
 
-    #[cfg(not(target_os = "openbsd"))]
+    #[cfg(not(unix))]
     let get_metadata = || fs::metadata(path);
 
     // One stat classifies the file and later gives its size and mode. A FIFO

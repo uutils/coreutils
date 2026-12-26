@@ -1076,6 +1076,21 @@ fn cannot_move_error(e: io::Error, source: &Path, target: &Path) -> Box<dyn UErr
     e.map_err_context(|| message)
 }
 
+/// Drop a trailing separator so a Windows rename sees the directory name.
+/// A root such as `C:\` stays unchanged, because `components` keeps that separator.
+#[cfg(windows)]
+fn strip_trailing_separator<'a>(path: &'a Path, storage: &'a mut PathBuf) -> &'a Path {
+    if path_ends_with_terminator(path) {
+        let trimmed = path.components().as_path();
+        // `Path` equality ignores a trailing separator, so compare the raw bytes.
+        if !trimmed.as_os_str().is_empty() && trimmed.as_os_str() != path.as_os_str() {
+            *storage = trimmed.to_path_buf();
+            return storage.as_path();
+        }
+    }
+    path
+}
+
 fn rename_with_fallback(
     from: &Path,
     to: &Path,
@@ -1087,6 +1102,19 @@ fn rename_with_fallback(
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
 ) -> io::Result<()> {
+    // `MoveFileExW` rejects a trailing separator with ERROR_INVALID_NAME, which
+    // Rust reports as "Invalid input". `mv dir dest/` still has to rename when
+    // `dest` does not exist, and the separator is not part of the destination
+    // name. Diagnostics keep the original path from the caller.
+    #[cfg(windows)]
+    let mut from_without_separator = PathBuf::new();
+    #[cfg(windows)]
+    let mut to_without_separator = PathBuf::new();
+    #[cfg(windows)]
+    let from = strip_trailing_separator(from, &mut from_without_separator);
+    #[cfg(windows)]
+    let to = strip_trailing_separator(to, &mut to_without_separator);
+
     fs::rename(from, to).or_else(|err| {
         // We will only copy if:
         // 1. Files are on different devices (CrossesDevices / EXDEV error)
