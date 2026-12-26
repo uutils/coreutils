@@ -944,7 +944,13 @@ fn rename(
 
     // The destination entry itself is replaced, so look at it without
     // following symlinks: a dangling symlink is still there to protect.
-    if to.symlink_metadata().is_ok() {
+    let to_exists = match to.symlink_metadata() {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        // It may exist: on Windows, the lookup of `file/` fails, but a rename replaces `file`.
+        Err(e) => return Err(e),
+    };
+    if to_exists {
         if !should_replace(from, to, opts)? {
             return Ok(());
         }
@@ -1184,7 +1190,8 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
     // destination is replaced rather than the call failing.
     match unix::fs::symlink(&path_symlink_points_to, to) {
         Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+        // `replace_link` ignores a slash at the end, so it would replace the symlink `link/`.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !path_ends_with_terminator(to) => {
             #[cfg(not(target_os = "redox"))]
             uucore::fs::replace_link(&path_symlink_points_to, to, true)?;
             #[cfg(target_os = "redox")]

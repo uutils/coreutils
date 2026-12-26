@@ -2035,6 +2035,69 @@ fn test_mv_file_into_dir_where_both_are_files() {
         .stderr_contains("mv: failed to access 'b/': Not a directory");
 }
 
+#[rstest]
+#[case::directory(&["dir", "file/"])]
+#[case::no_target_directory(&["-T", "other", "file/"])]
+#[case::no_clobber(&["-n", "-T", "other", "file/"])]
+#[case::backup(&["--backup", "-T", "other", "file/"])]
+#[case::update(&["-u", "other", "file/"])]
+#[cfg_attr(windows, case::space_after_slash(&["-T", "other", "file/ "]))]
+#[cfg_attr(windows, case::dots_after_slash(&["dir", "file/..."]))]
+fn test_mv_keeps_target_file_with_trailing_slash(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("file", "content");
+    at.write("other", "new");
+
+    let result = ucmd.args(args).run();
+    // GNU mv exits with 0 if nothing should be replaced.
+    if !args.contains(&"-n") {
+        result.code_is(1).stderr_contains("mv: ");
+    }
+    assert_eq!(at.read("file"), "content");
+    assert_eq!(at.read("other"), "new");
+    assert!(at.dir_exists("dir"));
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::file("-T", false)]
+#[case::file_update("-u", false)]
+#[case::dangling_symlink("-T", true)]
+#[case::dangling_symlink_update("-u", true)]
+fn test_mv_symlink_across_devices_keeps_target_with_trailing_slash(
+    #[case] option: &str,
+    #[case] dangling_symlink: bool,
+) {
+    use std::os::unix::fs::symlink;
+    use tempfile::TempDir;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.relative_symlink_file("missing", "link");
+    let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+    let target = other_fs_tempdir.path().join("target");
+    if dangling_symlink {
+        symlink("old", &target).unwrap();
+    } else {
+        std::fs::write(&target, "old").unwrap();
+    }
+
+    ucmd.args(&[option, "link"])
+        .arg(format!("{}/", target.display()))
+        .fails_with_code(1)
+        .stderr_contains(if dangling_symlink {
+            "File exists"
+        } else {
+            "Not a directory"
+        });
+    if dangling_symlink {
+        assert_eq!(target.read_link().unwrap(), Path::new("old"));
+    } else {
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+    }
+    assert!(at.is_symlink("link"));
+}
+
 #[test]
 fn test_mv_seen_file() {
     let ts = TestScenario::new(util_name!());
