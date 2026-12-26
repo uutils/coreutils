@@ -939,6 +939,7 @@ fn rename(
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
 ) -> io::Result<()> {
     let mut backup_path = None;
+    let mut renamed = false;
 
     // The destination entry itself is replaced, so look at it without
     // following symlinks: a dangling symlink is still there to protect.
@@ -979,7 +980,21 @@ fn rename(
             .is_ok_and(|metadata| metadata.is_dir())
         {
             if is_empty_dir(to) {
-                fs::remove_dir(to)?;
+                if let Err(e) = fs::rename(from, to) {
+                    match e.kind() {
+                        // It fails without the target as well, e.g. for `dir/.`, so keep that.
+                        io::ErrorKind::ResourceBusy | io::ErrorKind::InvalidInput => return Err(e),
+                        io::ErrorKind::CrossesDevices if opts.no_copy => return Err(e),
+                        // Not on macOS, where the target can cause it. SFTP servers report EPERM
+                        // for that, so EPERM isn't enough to stop.
+                        #[cfg(any(target_os = "linux", target_os = "android"))]
+                        _ if e.raw_os_error() == Some(nix::libc::EACCES) => return Err(e),
+                        // Not every file system can replace an empty directory.
+                        _ => fs::remove_dir(to)?,
+                    }
+                } else {
+                    renamed = true;
+                }
             } else {
                 return Err(io::Error::new(
                     io::ErrorKind::DirectoryNotEmpty,
@@ -990,7 +1005,7 @@ fn rename(
     }
 
     #[cfg(unix)]
-    {
+    if !renamed {
         rename_with_fallback(
             from,
             to,
@@ -1002,7 +1017,7 @@ fn rename(
         )?;
     }
     #[cfg(not(unix))]
-    {
+    if !renamed {
         rename_with_fallback(
             from,
             to,
