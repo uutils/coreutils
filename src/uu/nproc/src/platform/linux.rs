@@ -38,15 +38,14 @@ fn cgroups2_quota() -> Option<usize> {
     let cgroups = read_to_string("/proc/self/cgroup").ok()?;
     // the path is everything after `0::`, so it may contain `:`
     let path = cgroups.lines().find_map(|line| line.strip_prefix("0::"))?;
-    min_cgroup_quota(path)
+    min_cgroup_quota_at(Path::new("/sys/fs/cgroup"), path)
 }
 
 /// Return the smallest CPU quota of the cgroup at `path` and its ancestors.
 ///
 /// A quota set on any ancestor also limits the process, and a cgroup
 /// whose `cpu.max` is missing or `max` sets no limit of its own.
-fn min_cgroup_quota(path: &str) -> Option<usize> {
-    let root = Path::new("/sys/fs/cgroup");
+fn min_cgroup_quota_at(root: &Path, path: &str) -> Option<usize> {
     let full = root.join(path.trim_start_matches('/'));
     full.ancestors()
         .take_while(|p| p.starts_with(root))
@@ -75,4 +74,64 @@ fn parse_cpu_max(cpu_max: &str) -> Option<usize> {
 fn failed_scheduler_query_skips_quota() {
     assert!(!uses_cpu_quota(-1));
     assert!(uses_cpu_quota(libc::SCHED_OTHER));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{create_dir_all, write};
+
+    fn write_cpu_max(root: &Path, rel: &str, contents: &str) {
+        let dir = root.join(rel);
+        create_dir_all(&dir).unwrap();
+        write(dir.join("cpu.max"), contents).unwrap();
+    }
+
+    #[test]
+    fn parse_cpu_max_unlimited() {
+        assert_eq!(parse_cpu_max("max 100000"), None);
+    }
+
+    #[test]
+    fn parse_cpu_max_rounds_like_gnu() {
+        assert_eq!(parse_cpu_max("200000 100000"), Some(2));
+        assert_eq!(parse_cpu_max("150000 100000"), Some(2));
+        assert_eq!(parse_cpu_max("149999 100000"), Some(1));
+        assert_eq!(parse_cpu_max("100000 100000"), Some(1));
+    }
+
+    #[test]
+    fn parse_cpu_max_rejects_bad_input() {
+        assert_eq!(parse_cpu_max("100000 0"), None);
+        assert_eq!(parse_cpu_max("100000"), None);
+        assert_eq!(parse_cpu_max(""), None);
+        assert_eq!(parse_cpu_max("bogus 100000"), None);
+    }
+
+    #[test]
+    fn min_quota_takes_ancestor_minimum() {
+        let root = tempfile::tempdir().unwrap();
+        write_cpu_max(root.path(), "", "400000 100000");
+        write_cpu_max(root.path(), "a", "100000 100000");
+        write_cpu_max(root.path(), "a/b", "200000 100000");
+        assert_eq!(min_cgroup_quota_at(root.path(), "a/b"), Some(1));
+        assert_eq!(min_cgroup_quota_at(root.path(), "a"), Some(1));
+    }
+
+    #[test]
+    fn min_quota_skips_missing_and_unlimited() {
+        let root = tempfile::tempdir().unwrap();
+        write_cpu_max(root.path(), "", "max 100000");
+        write_cpu_max(root.path(), "a/b", "200000 100000");
+        assert_eq!(min_cgroup_quota_at(root.path(), "a/b"), Some(2));
+    }
+
+    #[test]
+    fn min_quota_none_without_any_quota() {
+        let root = tempfile::tempdir().unwrap();
+        write_cpu_max(root.path(), "", "max 100000");
+        assert_eq!(min_cgroup_quota_at(root.path(), "a/b"), None);
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(min_cgroup_quota_at(empty.path(), "a/b"), None);
+    }
 }
