@@ -53,7 +53,8 @@ pub(crate) fn copy_on_write(
     let clonefile = CString::new("clonefile").unwrap();
     let raw_pfn = unsafe { libc::dlsym(libc::RTLD_NEXT, clonefile.as_ptr()) };
 
-    let mut error = 0;
+    // Used as is when clonefile(2) is not available.
+    let mut clone_result = Err(std::io::Error::from_raw_os_error(libc::ENOTSUP));
     // `--reflink=never` must not clone: clonefile(2) COW-shares the source's blocks and copies
     // its metadata (including mtime), so skip it here and fall through to a normal byte copy
     // below, matching GNU/BSD `cp` (and the Linux path's ReflinkMode::Never handling).
@@ -68,8 +69,13 @@ pub(crate) fn copy_on_write(
                 dst: *const core::ffi::c_char,
                 flags: u32,
             ) -> core::ffi::c_int = std::mem::transmute(raw_pfn);
-            error = pfn(src.as_ptr(), dst.as_ptr(), 0);
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists
+            // Read errno right after the call, before another call can change it.
+            let clone = || match pfn(src.as_ptr(), dst.as_ptr(), 0) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            };
+            clone_result = clone();
+            if matches!(&clone_result, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists)
                 // Only remove the `dest` if the `source` and `dest` are not the same
                 && source != dest
             {
@@ -81,7 +87,7 @@ pub(crate) fn copy_on_write(
                 // the target rather than replacing the link itself. Removing
                 // dest here would unlink the symlink and the retry would
                 // clonefile a regular file in its place. Skip the retry — the
-                // AlreadyExists error stays in `error` and we fall through to
+                // AlreadyExists error stays in `clone_result` and we fall through to
                 // fs::copy below, which follows the symlink via O_TRUNC.
                 let dest_is_symlink =
                     fs::symlink_metadata(dest).is_ok_and(|md| md.file_type().is_symlink());
@@ -93,18 +99,20 @@ pub(crate) fn copy_on_write(
                     // linux first opens the source file and destination file then uses the file
                     // descriptors to do the clone.
                     let _ = fs::remove_file(dest);
-                    error = pfn(src.as_ptr(), dst.as_ptr(), 0);
+                    clone_result = clone();
                 }
             }
         }
     }
 
-    if !attempt_clone || error != 0 {
+    if let Err(error) = clone_result {
         // clonefile(2) is either not supported or it errored out (possibly because the FS does not
         // support COW).
         if reflink_mode == ReflinkMode::Always {
-            return Err(translate!("cp-error-failed-to-clone", "source" => source.quote(), "dest" => dest.quote(), "error" => error)
-                .into());
+            return Err(CpError::IoErrContext(
+                error,
+                translate!("cp-error-failed-to-clone", "source" => source.quote(), "dest" => dest.quote()),
+            ));
         }
         copy_debug.reflink = OffloadReflinkDebug::Yes;
         if source_is_stream {
