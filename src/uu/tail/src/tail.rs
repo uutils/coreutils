@@ -32,6 +32,7 @@ use read::ReadAvailable;
 use std::cmp::Ordering;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write, stdin, stdout};
+use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, set_exit_code};
@@ -434,32 +435,33 @@ fn forwards_thru_file(
     num_delimiters: u64,
     delimiter: u8,
 ) -> io::Result<usize> {
+    use uucore::io::ReadUninit as _;
+
     // If num_delimiters == 0, always return 0.
     if num_delimiters == 0 {
         return Ok(0);
     }
-    // Use a 32K buffer.
-    let mut buf = [0; 32 * 1024];
+    let mut buf = [MaybeUninit::<u8>::uninit(); 32 * 1024];
     let mut total = 0;
     let mut count = 0;
     // Iterate through the input, using `count` to record the number of times `delimiter`
     // is seen. Once we find `num_delimiters` instances, return the offset of the byte
     // immediately following that delimiter.
     loop {
-        match reader.read(&mut buf) {
-            // Ok(0) => EoF before we found `num_delimiters` instance of `delimiter`.
+        match reader.read_uninit(&mut buf) {
+            // Ok([]) => EoF before we found `num_delimiters` instance of `delimiter`.
             // Return the total number of bytes read in that case.
-            Ok(0) => return Ok(total),
-            Ok(n) => {
+            Ok([]) => return Ok(total),
+            Ok(filled) => {
                 // Use memchr_iter since it greatly improves search performance.
-                for offset in memchr_iter(delimiter, &buf[..n]) {
+                for offset in memchr_iter(delimiter, filled) {
                     count += 1;
                     if count == num_delimiters {
                         // Return offset of the byte after the `delimiter` instance.
                         return Ok(total + offset + 1);
                     }
                 }
-                total += n;
+                total += filled.len();
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => (),
             Err(e) => return Err(e),
