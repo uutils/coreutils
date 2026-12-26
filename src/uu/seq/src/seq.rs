@@ -149,7 +149,7 @@ fn select_precision(
     }
 }
 
-#[uucore::main]
+#[uucore::main(no_flush)]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let raw_args: Vec<OsString> = args.collect();
     // Captured before `-f%q` is split into two arguments, so that the caret
