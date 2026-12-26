@@ -256,9 +256,7 @@ fn parse_join_blank_lines(s: &str) -> Result<u64, ParseIntError> {
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
-    let mut settings = Settings::default();
-
-    helper::parse_options(&mut settings, &matches);
+    let settings = helper::parse_options(&matches);
 
     let files: Vec<OsString> = match matches.get_many::<OsString>(options::FILE) {
         Some(v) => v.cloned().collect(),
