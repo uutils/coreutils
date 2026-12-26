@@ -9,7 +9,7 @@ mod platform;
 
 use crate::platform::is_safe_overwrite;
 use clap::{Arg, ArgAction, Command};
-use memchr::memchr2;
+use memchr::{memchr, memchr2};
 use std::ffi::OsString;
 use std::fs::{File, metadata};
 use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
@@ -689,25 +689,51 @@ fn write_tab_to_end<W: Write>(mut in_buf: &[u8], writer: &mut W) -> io::Result<u
     Ok(in_buf.len() + count)
 }
 
-fn write_nonprint_to_end<W: Write>(in_buf: &[u8], writer: &mut W, tab: &[u8]) -> io::Result<usize> {
-    let mut count = 0;
+/// Longest notation of a byte, as in `M-^?`
+const MAX_NOTATION_LEN: usize = 4;
 
-    for byte in in_buf.iter().copied() {
-        if byte == b'\n' {
-            break;
-        }
-        match byte {
-            9 => writer.write_all(tab),
-            0..=8 | 10..=31 => writer.write_all(&[b'^', byte + 64]),
-            32..=126 => writer.write_all(&[byte]),
-            127 => writer.write_all(b"^?"),
-            128..=159 => writer.write_all(&[b'M', b'-', b'^', byte - 64]),
-            160..=254 => writer.write_all(&[b'M', b'-', byte - 128]),
-            _ => writer.write_all(b"M-^?"),
-        }?;
-        count += 1;
+/// How each byte is shown by `-v`, and the length of that notation.
+const NONPRINT_NOTATION: [([u8; MAX_NOTATION_LEN], u8); 256] = {
+    let mut table = [([0; MAX_NOTATION_LEN], 0); 256];
+    let mut byte = 0u8;
+    let mut remaining: &mut [_] = &mut table;
+    while let Some((entry, rest)) = remaining.split_first_mut() {
+        *entry = match byte {
+            0..=31 => ([b'^', byte + 64, 0, 0], 2),
+            32..=126 => ([byte, 0, 0, 0], 1),
+            127 => (*b"^?\0\0", 2),
+            128..=159 => ([b'M', b'-', b'^', byte - 64], 4),
+            160..=254 => ([b'M', b'-', byte - 128, 0], 3),
+            255 => (*b"M-^?", 4),
+        };
+        byte = byte.wrapping_add(1);
+        remaining = rest;
     }
-    Ok(count)
+    table
+};
+
+fn write_nonprint_to_end<W: Write>(in_buf: &[u8], writer: &mut W, tab: &[u8]) -> io::Result<usize> {
+    const CHUNK_LEN: usize = 128;
+
+    let line = memchr(b'\n', in_buf).map_or(in_buf, |end| &in_buf[..end]);
+    let mut out = [0; CHUNK_LEN * MAX_NOTATION_LEN];
+
+    for chunk in line.chunks(CHUNK_LEN) {
+        let mut out_len = 0;
+        for &byte in chunk {
+            if byte == b'\t' {
+                out[out_len..out_len + tab.len()].copy_from_slice(tab);
+                out_len += tab.len();
+            } else {
+                // Copying the whole array is faster than just the part in use.
+                let (notation, len) = NONPRINT_NOTATION[usize::from(byte)];
+                out[out_len..out_len + MAX_NOTATION_LEN].copy_from_slice(&notation);
+                out_len += usize::from(len);
+            }
+        }
+        writer.write_all(&out[..out_len])?;
+    }
+    Ok(line.len())
 }
 
 fn write_end_of_line<W: Write>(

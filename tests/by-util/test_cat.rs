@@ -351,6 +351,22 @@ fn test_stdin_show_nonprinting() {
 }
 
 #[test]
+fn test_show_nonprinting_long_line_without_newline() {
+    // Mixes notations of every length, on a line long enough to need several writes.
+    let input = b"a\t\x01\x7f\x80\xe9\xff".repeat(1000);
+    new_ucmd!()
+        .arg("-v")
+        .pipe_in(input.clone())
+        .succeeds()
+        .stdout_only("a\t^A^?M-^@M-iM-^?".repeat(1000));
+    new_ucmd!()
+        .arg("-vT")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only("a^I^A^?M-^@M-iM-^?".repeat(1000));
+}
+
+#[test]
 fn test_stdin_show_tabs() {
     for same_param in ["-T", "-TT", "--show-tabs", "--show-ta"] {
         new_ucmd!()
