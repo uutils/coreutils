@@ -159,6 +159,7 @@ fn gen_manpage<T: Args>(
         .get_matches_from(std::iter::once(OsString::from("manpage")).chain(args));
 
     let utility = matches.get_one::<String>("utility").unwrap();
+    uucore::set_utility_name(utility.clone());
     let command = if utility == "coreutils" {
         gen_coreutils_app(util_map)
     } else {
