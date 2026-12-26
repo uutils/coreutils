@@ -119,7 +119,8 @@ impl FileInformation {
             }
             custom_flags |= windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
             open_options.custom_flags(custom_flags);
-            let file = open_options.read(true).open(path.as_ref())?;
+            // Works without the right to read, and if another program has locked the file.
+            let file = open_options.access_mode(0).open(path.as_ref())?;
             Self::from_file(&file)
         }
     }
@@ -161,6 +162,15 @@ impl FileInformation {
         #[cfg(not(target_os = "haiku"))]
         #[allow(clippy::useless_conversion)]
         return self.0.st_ino.into();
+    }
+
+    /// Whether the inode or file index identifies the file. Some network drives report 0
+    /// for every file, e.g. `WebDAV` on Windows.
+    pub fn has_id(&self) -> bool {
+        #[cfg(not(windows))]
+        return self.0.st_ino != 0;
+        #[cfg(windows)]
+        return self.file_index() != 0;
     }
 
     pub fn dev(&self) -> u64 {

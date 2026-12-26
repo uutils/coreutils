@@ -26,7 +26,7 @@ use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, IsTerminal};
 #[cfg(unix)]
@@ -532,6 +532,78 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
     }
 }
 
+/// Whether replacing `target` would remove `source` itself. One entry can have two
+/// paths, e.g. through a bind mount or on a case-insensitive filesystem.
+fn is_same_entry(source: &Path, target: &Path) -> bool {
+    use uucore::fs::FileInformation;
+
+    let is_same = |a: &Path, b: &Path, dereference| {
+        // The target often doesn't exist, so look it up first.
+        let b = FileInformation::from_path(b, dereference).ok()?;
+        if !b.has_id() {
+            return None;
+        }
+        let a = FileInformation::from_path(a, dereference).ok()?;
+        (a == b).then_some(a)
+    };
+    is_same(source, target, false).is_some_and(|info| {
+        info.number_of_links() < 2
+            // A directory has several links, but only one entry.
+            || source.symlink_metadata().is_ok_and(|m| m.is_dir())
+            || (is_same(
+                &source.with_file_name("."),
+                &target.with_file_name("."),
+                true,
+            )
+            .is_some()
+                && !has_both_names(source, target))
+    })
+}
+
+/// Whether two names of one file are two entries of its folder. If only the case differs, the
+/// folder is listed to know. If that fails, the answer is no: `mv` then refuses to be safe.
+fn has_both_names(source: &Path, target: &Path) -> bool {
+    let (Some(a), Some(b)) = (source.file_name(), target.file_name()) else {
+        return false;
+    };
+    if a == b {
+        return false;
+    }
+    // Both, as e.g. "ß" & "ss" are only equal in uppercase.
+    let fold = |name: &OsStr| name.to_string_lossy().to_lowercase().to_uppercase();
+    if fold(a) != fold(b) {
+        return true;
+    }
+    fs::read_dir(source.with_file_name(".")).is_ok_and(|entries| {
+        let names = entries.flatten().map(|entry| entry.file_name());
+        names.filter(|name| name == a || name == b).count() == 2
+    })
+}
+
+/// Whether `mv source target` only changes the case of the name, e.g. `a` to `A`.
+fn is_change_of_case(source: &Path, target: &Path) -> bool {
+    // With two paths of one folder, the move could fall back to copying.
+    let folder = |path: &Path| fs::canonicalize(path.with_file_name(".")).ok();
+    source.file_name() != target.file_name()
+        && (source.parent() == target.parent()
+            || folder(source).is_some_and(|f| Some(f) == folder(target)))
+        // An empty target folder gets removed first, and it's the source.
+        && !source.symlink_metadata().is_ok_and(|m| m.is_dir())
+}
+
+/// Whether `target`, the folder behind the symlink `source`, isn't older than it.
+fn is_newer_folder_behind(source: &Path, target: &Path) -> bool {
+    // With a trailing slash, as in `l/`, this follows the symlink `l`.
+    let (Ok(link), Ok(folder)) = (source.symlink_metadata(), target.symlink_metadata()) else {
+        return false;
+    };
+    link.is_symlink()
+        && folder.is_dir()
+        && link
+            .modified()
+            .is_ok_and(|link| folder.modified().is_ok_and(|folder| link <= folder))
+}
+
 fn assert_not_same_file(
     source: &Path,
     target: &Path,
@@ -574,7 +646,8 @@ fn assert_not_same_file(
 
     // Allow moving a symlink onto another hard link of its referent; replacing
     // the symlink's target name or the file's only link is still refused below.
-    let symlink_onto_other_link = source.is_symlink()
+    let source_is_symlink = source.is_symlink();
+    let symlink_onto_other_link = source_is_symlink
         && canonicalized_source != canonicalized_target
         && uucore::fs::FileInformation::from_path(target, false)
             .is_ok_and(|info| info.number_of_links() > 1);
@@ -582,7 +655,9 @@ fn assert_not_same_file(
     let same_file = opts.backup == BackupMode::None
         && (canonicalized_source.eq(&canonicalized_target)
             || are_hardlinks_to_same_file(source, target)
-            || (!symlink_onto_other_link
+            // Without a symlink, this would repeat the lookups of the line above.
+            || (source_is_symlink
+                && !symlink_onto_other_link
                 && are_hardlinks_or_one_way_symlink_to_same_file(source, target)));
 
     // get the expected target path to show in errors
@@ -627,6 +702,38 @@ fn assert_not_same_file(
         return Err(
             MvError::SelfTargetSubdirectory(source.quote().to_string(), target_display()).into(),
         );
+    }
+
+    // With a trailing slash, the lookup follows a symlink, but the symlink gets replaced.
+    let entry = source.components().as_path();
+    let replaced = match source.file_name() {
+        Some(name) if target_is_dir => Some(target.join(name)),
+        None if target_is_dir => None,
+        _ => Some(target.components().as_path().to_path_buf()),
+    };
+    if let Some(replaced) = replaced.filter(|replaced| is_same_entry(entry, replaced)) {
+        let nothing_to_replace = if opts.backup == BackupMode::None {
+            is_change_of_case(entry, &replaced)
+        } else {
+            // With -u, it's only an error under the same name. A directory is never skipped.
+            opts.update == UpdateMode::IfOlder
+                && source.file_name() != replaced.file_name()
+                && !path_ends_with_terminator(source)
+                && !source.symlink_metadata().is_ok_and(|m| m.is_dir())
+        };
+        // As above, it's no error here if the target stays anyway (`rename` reports none-fail).
+        // `rename` would replace a broken symlink with a trailing slash: it doesn't see it.
+        if (nothing_to_replace
+            || (opts.update == UpdateMode::IfOlder
+                && opts.no_target_dir
+                && is_newer_folder_behind(source, target))
+            || opts.overwrite == OverwriteMode::NoClobber
+            || matches!(opts.update, UpdateMode::None | UpdateMode::NoneFail))
+            && target.symlink_metadata().is_ok()
+        {
+            return Ok(());
+        }
+        return Err(MvError::SameFile(source.quote().to_string(), target_display()).into());
     }
     Ok(())
 }
@@ -1095,7 +1202,9 @@ fn rename_with_fallback(
         let should_fallback = err.kind() == io::ErrorKind::CrossesDevices
             || (err.kind() == io::ErrorKind::PermissionDenied
                 && from.is_file()
-                && can_delete_file(from));
+                && can_delete_file(from)
+                // The copy would first remove `to`, e.g. `A` if `a` is renamed to it.
+                && !is_same_entry(from, to));
         if !should_fallback || no_copy {
             return Err(err);
         }
