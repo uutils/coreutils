@@ -1445,3 +1445,26 @@ fn test_output_prefix_is_not_ambiguous_with_output_format(#[case] arg: &str) {
         .succeeds()
         .stdout_str_check(|out| out.starts_with("Mounted on\n"));
 }
+
+#[cfg(unix)]
+#[test]
+fn test_df_unreadable_directory_and_fifo() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("unreadable");
+    at.set_mode("unreadable", 0o111);
+    at.mkfifo("fifo");
+
+    ucmd.arg("unreadable").succeeds();
+
+    let res = new_ucmd!().current_dir(&at.plus("")).arg("fifo").succeeds();
+    assert!(!res.stdout_str().is_empty());
+
+    // Restore permissions so the temp directory can be cleaned up cleanly.
+    std::fs::set_permissions(
+        at.plus("unreadable"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+}
