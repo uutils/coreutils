@@ -72,14 +72,12 @@ impl FromStr for HardwareFeature {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         use HardwareFeature::{Asimd, Avx, Avx2, Avx512, Pclmulqdq, Pmull, Sse2};
-        // TODO: like GNU, accept `PCLMULQDQ` for `Pclmulqdq` and `PMULL` for
-        // `Pmull`.
         match value {
             "AVX512" | "AVX512F" => Ok(Avx512),
             "AVX2" => Ok(Avx2),
             "AVX" => Ok(Avx),
-            "PCLMUL" | "PMULL" => Ok(Pclmulqdq),
-            "VMULL" => Ok(Pmull),
+            "PCLMUL" | "PCLMULQDQ" => Ok(Pclmulqdq),
+            "PMULL" | "VMULL" => Ok(Pmull),
             "SSE2" => Ok(Sse2),
             "ASIMD" => Ok(Asimd),
             _ => Err(InvalidHardwareFeature),
@@ -375,6 +373,15 @@ mod tests {
         assert_eq!(
             parse_disabled_features("glibc.cpu.hwcaps=-AVX"),
             BTreeSet::from([HardwareFeature::Avx])
+        );
+    }
+
+    #[test]
+    fn test_parse_disabled_features_polynomial_multiply_names() {
+        let result = parse_disabled_features("glibc.cpu.hwcaps=-PCLMULQDQ,-PMULL");
+        assert_eq!(
+            result,
+            BTreeSet::from([HardwareFeature::Pclmulqdq, HardwareFeature::Pmull])
         );
     }
 
