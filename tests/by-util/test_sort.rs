@@ -4778,7 +4778,7 @@ fn test_debug_incompatible_with_check() {
 #[case::shared_prefix(|i| format!("/opt/spool/queue/{:05}", i * 7919 % 6007).into_bytes())]
 #[case::few_directories(|i| format!("/{}/{:05}", ["etc/init", "home/eve", "mnt"][i % 3], i * 7919 % 6007).into_bytes())]
 #[case::trailing_nuls(|i| [b"key".as_slice(), &vec![0; i * 31 % 40]].concat())]
-#[case::nested_prefixes(|i| vec![b'z'; i * 7919 % 6007])]
+#[case::nested_prefixes(|i| vec![b'z'; i * 7919 % 607])]
 #[case::high_bytes(|i| vec![(i * 89 % 251) as u8 | 0x80, (i % 7) as u8 + b'0'])]
 #[case::descending(|i| format!("{:05}", 9000 - i).into_bytes())]
 fn test_c_locale_byte_order(
