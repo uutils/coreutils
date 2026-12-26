@@ -8,7 +8,7 @@ vdir-about = Liste le contenu des répertoires.
   Les arguments obligatoires pour les options longues le sont aussi pour les options courtes.
 ls-usage = ls [OPTION]... [FICHIER]...
 dir-usage = dir [OPTION]... [FICHIER]...
-vdir-usage = vdir [OPTION]... [FICHIER]...fv
+vdir-usage = vdir [OPTION]... [FICHIER]...
 ls-after-help = L'argument TIME_STYLE peut être full-iso, long-iso, iso, locale ou +FORMAT. FORMAT est interprété comme dans date. De plus, la variable d'environnement TIME_STYLE définit le style par défaut à utiliser.
 
 # Messages d'erreur
@@ -128,6 +128,7 @@ ls-help-full-time = comme -l --time-style=full-iso
 ls-help-context = afficher tout contexte de sécurité de chaque fichier
 ls-help-group-directories-first = grouper les répertoires avant les fichiers ; peut être augmenté avec
   une option --sort, mais toute utilisation de --sort=none (-U) désactive le groupement
+ls-invalid-env-tab-size = taille de tabulation invalide ignorée dans la variable d'environnement TABSIZE : {$size}
 ls-invalid-columns-width = ignorer la largeur invalide dans la variable d'environnement COLUMNS : {$width}
 ls-invalid-ignore-pattern = Motif invalide pour ignore : {$pattern}
 ls-invalid-hide-pattern = Motif invalide pour hide : {$pattern}

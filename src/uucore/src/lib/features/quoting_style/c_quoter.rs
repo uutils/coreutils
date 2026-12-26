@@ -60,14 +60,6 @@ impl CQuotes {
             CQuotesEnforce::Maybe(self)
         }
     }
-
-    pub(super) fn opening_as_utf8(self, buf: &mut [u8]) -> &[u8] {
-        self.opening.encode_utf8(buf).as_bytes()
-    }
-
-    pub(super) fn closing_as_utf8(self, buf: &mut [u8]) -> &[u8] {
-        self.closing.encode_utf8(buf).as_bytes()
-    }
 }
 
 /// Decides whether the given quotes MUST be printed in all cases.
@@ -112,16 +104,15 @@ pub(super) struct CQuoter {
     /// Passed to `EscapeChar`, changes the set of escaped characters.
     dirname: bool,
 
-    buffer: Vec<u8>,
+    buffer: String,
 }
 
 impl CQuoter {
     pub(super) fn new(quotes: CQuotesEnforce, dirname: bool, size_hint: usize) -> Self {
-        let mut buffer = Vec::with_capacity(size_hint);
-
+        let mut buffer =
+            String::with_capacity(size_hint + quotes.as_cquotes().map_or(0, CQuotes::size_hint));
         if let CQuotesEnforce::Always(quotes) = quotes {
-            let mut quote_buf = [0; 4];
-            buffer.extend_from_slice(quotes.opening_as_utf8(&mut quote_buf));
+            buffer.push(quotes.opening);
         }
 
         Self {
@@ -137,49 +128,35 @@ impl Quoter for CQuoter {
     fn push_char(&mut self, input: char) {
         let escaped =
             EscapedChar::new_c(input, self.quotes.as_cquotes(), self.dirname).hide_control();
-        if escaped.is_escaping() {
-            self.must_quote = true;
-        }
-        self.buffer.extend(escaped.collect::<String>().into_bytes());
+        // A backslash needs escaping inside quotes, but does not by
+        // itself force a c-maybe name into quotes.
+        self.must_quote |= input != '\\' && escaped.is_escaping();
+        self.buffer.extend(escaped);
     }
 
     fn push_invalid(&mut self, input: &[u8]) {
         for b in input {
-            let escaped: String = EscapedChar::new_octal(*b).hide_control().collect();
-            self.buffer.extend_from_slice(escaped.as_bytes());
+            self.buffer
+                .extend(EscapedChar::new_octal(*b).hide_control());
         }
-        if !input.is_empty() {
-            self.must_quote = true;
-        }
+        self.must_quote |= !input.is_empty();
     }
 
-    fn finalize(self: Box<Self>) -> Vec<u8> {
-        use CQuotesEnforce::{Always, Maybe};
+    fn finalize(mut self: Box<Self>) -> Vec<u8> {
+        use CQuotesEnforce::{Always, Maybe, None};
 
-        let Self {
-            quotes,
-            must_quote,
-            mut buffer,
-            ..
-        } = *self;
-        let mut quote_buf = [0; 4];
-
-        match (quotes, must_quote) {
-            (Always(quotes), _) => {
-                buffer.extend_from_slice(quotes.closing_as_utf8(&mut quote_buf));
+        match self.quotes {
+            Always(quotes) => self.buffer.push(quotes.closing),
+            Maybe(quotes) if self.must_quote => {
+                self.buffer.insert(0, quotes.opening);
+                self.buffer.push(quotes.closing);
             }
-            (Maybe(quotes), true) => {
-                // Need to insert the opening quote at the beginning
-                let mut tmp = Vec::with_capacity(buffer.len() + quotes.size_hint());
-                tmp.extend_from_slice(quotes.opening_as_utf8(&mut quote_buf));
-                tmp.extend_from_slice(&buffer);
-                tmp.extend_from_slice(quotes.closing_as_utf8(&mut quote_buf));
-
-                buffer = tmp;
+            Maybe(_) if self.buffer.contains('\\') => {
+                // No other characters were escaped. Restore literal backslashes.
+                return self.buffer.replace("\\\\", "\\").into_bytes();
             }
-            _ => {}
+            Maybe(_) | None => {}
         }
-
-        buffer
+        self.buffer.into_bytes()
     }
 }

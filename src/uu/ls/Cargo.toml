@@ -34,6 +34,7 @@ uucore = { workspace = true, features = [
   "fsext",
   "i18n-collator",
   "i18n-decimal",
+  "parser-args",
   "parser-size",
   "parser-glob",
   "quoting-style",
@@ -46,6 +47,7 @@ uutils_term_grid = { workspace = true }
 uucore = { workspace = true, features = ["fsxattr"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
 selinux = { workspace = true, optional = true }
 
 # hostname crate does not support WASI (no OS-level hostname API)

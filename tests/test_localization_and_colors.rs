@@ -81,6 +81,68 @@ fn create_utility_command(utility_name: &str) -> Command {
     cmd
 }
 
+/// Native parser diagnostics retain translation and usage for all entry points,
+/// and `NO_COLOR` takes precedence over a forced color setting.
+// spell-checker:ignore reconnue
+#[test]
+fn test_native_parser_error_presentation() {
+    let enabled = get_all_enabled_utilities();
+    for utility in ["cat", "rm", "ls", "dir", "vdir"] {
+        if !enabled.iter().any(|name| name == utility) {
+            continue;
+        }
+        for (locale, diagnostic, usage) in [
+            ("en_US.UTF-8", "unrecognized option", "Usage:"),
+            ("fr_FR.UTF-8", "option non reconnue", "Utilisation:"),
+        ] {
+            for color in [false, true] {
+                // Exercise the alias entry points too. create_utility_command
+                // canonicalizes dir and vdir to ls before execution.
+                let mut command = Command::new(uutests::util::get_tests_binary());
+                command
+                    .arg(utility)
+                    .arg("--invalid-option-that-should-not-exist")
+                    .env("LANG", locale)
+                    .env("LC_ALL", locale)
+                    .env("CLICOLOR_FORCE", "1");
+                if color {
+                    command.env_remove("NO_COLOR");
+                } else {
+                    command.env("NO_COLOR", "1");
+                }
+                let result = command.output().unwrap();
+                assert_eq!(
+                    result.status.code(),
+                    Some(if utility == "cat" || utility == "rm" {
+                        1
+                    } else {
+                        2
+                    })
+                );
+                assert!(result.stdout.is_empty());
+                let stderr = str::from_utf8(&result.stderr).unwrap();
+                assert!(stderr.contains(diagnostic), "{utility}: {stderr}");
+                if matches!(utility, "ls" | "dir" | "vdir") {
+                    let file = if locale == "fr_FR.UTF-8" {
+                        "FICHIER"
+                    } else {
+                        "FILE"
+                    };
+                    let expected = format!("{usage} {utility} [OPTION]... [{file}]...");
+                    assert!(
+                        stderr.lines().any(|line| line == expected),
+                        "{utility}: {stderr}"
+                    );
+                } else {
+                    assert!(stderr.contains(usage), "{utility}: {stderr}");
+                }
+                assert!(!stderr.contains("parser-error-"), "{utility}: {stderr}");
+                assert_eq!(stderr.contains("\x1b["), color, "{utility}: {stderr}");
+            }
+        }
+    }
+}
+
 /// Test that help messages contain color codes when `CLICOLOR_FORCE=1`
 #[test]
 fn test_help_messages_have_colors() {
@@ -95,6 +157,7 @@ fn test_help_messages_have_colors() {
 
         let output = create_utility_command(utility)
             .arg("--help")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "en_US.UTF-8")
             .output();
@@ -139,6 +202,7 @@ fn test_error_messages_have_colors() {
 
         let output = cmd
             .arg("--invalid-option-that-should-not-exist")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "en_US.UTF-8")
             .output();
@@ -188,6 +252,7 @@ fn test_help_messages_french_translation() {
 
         let output = create_utility_command(utility)
             .arg("--help")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "fr_FR.UTF-8")
             .env("LC_ALL", "fr_FR.UTF-8")
@@ -234,6 +299,7 @@ fn test_error_messages_french_translation() {
 
         let output = cmd
             .arg("--invalid-option-that-should-not-exist")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "fr_FR.UTF-8")
             .env("LC_ALL", "fr_FR.UTF-8")
@@ -280,6 +346,7 @@ fn test_french_colored_error_messages() {
 
         let output = cmd
             .arg("--invalid-option-that-should-not-exist")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "fr_FR.UTF-8")
             .env("LC_ALL", "fr_FR.UTF-8")

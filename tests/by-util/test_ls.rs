@@ -111,14 +111,37 @@ fn test_invalid_flag() {
 }
 
 #[rstest::rstest]
-#[case::missing_value("-w", 2)]
-#[case::empty_choice("--sort=", 1)]
-fn test_missing_option_value(#[case] arg: &str, #[case] code: i32) {
+#[case::missing_value(
+    "-w",
+    2,
+    "option '-w' requires an argument",
+    "option requires an argument -- 'w'"
+)]
+#[case::empty_choice(
+    "--sort=",
+    1,
+    "invalid value '' for '--sort'",
+    "ambiguous argument '' for '--sort'"
+)]
+fn test_missing_option_value(
+    #[case] arg: &str,
+    #[case] code: i32,
+    #[case] message: &str,
+    #[case] plain: &str,
+) {
     new_ucmd!()
+        .env("LC_ALL", "C")
         .arg(arg)
         .fails_with_code(code)
         .no_stdout()
-        .stderr_contains("a value is required for '--");
+        .stderr_contains(plain)
+        .stderr_contains("Try 'ls --help' for more information.");
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg(arg)
+        .fails_with_code(code)
+        .no_stdout()
+        .stderr_contains(message);
 }
 
 #[test]
@@ -199,6 +222,11 @@ fn test_invalid_numeric_value_is_verbatim() {
         .env("LC_ALL", "C")
         .arg("--format=007")
         .fails()
+        .stderr_contains("invalid argument '007' for '--format'");
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("--format=007")
+        .fails_with_code(1)
         .stderr_contains("invalid value '007' for '--format");
 }
 
@@ -211,6 +239,7 @@ fn test_invalid_value_time_style() {
         .no_stderr();
     // If it is used, error:
     new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
         .arg("-g")
         .arg("--time-style=definitely_invalid_value")
         .fails_with_code(2)
@@ -228,6 +257,7 @@ fn test_invalid_value_time_style() {
 #[test]
 fn test_time_style_empty_after_posix_prefix() {
     new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-")
         .fails_with_code(2)
@@ -2338,20 +2368,21 @@ fn test_ls_long_ctime() {
 }
 
 #[test]
-#[ignore = ""]
+#[ignore = "requires filesystem support for distinct file creation times"]
 fn test_ls_order_birthtime() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
 
-    /*
-        Here we make 2 files with a timeout in between.
-        After creating the first file try to sync it.
-        This ensures the file gets created immediately instead of being saved
-        inside the OS's IO operation buffer.
-        Without this, both files might accidentally be created at the same time.
-    */
-    at.make_file("test-birthtime-1").sync_all().unwrap();
-    at.make_file("test-birthtime-2").sync_all().unwrap();
+    // sync_all does not advance the filesystem clock. A tie would exercise
+    // the name tiebreaker instead of ordering by birth time.
+    let first = at.make_file("test-birthtime-1");
+    sleep(Duration::from_millis(100));
+    let second = at.make_file("test-birthtime-2");
+    let earlier = first.metadata().unwrap().created().unwrap();
+    let later = second.metadata().unwrap().created().unwrap();
+    assert!(later > earlier, "fixture needs distinct birth times");
+    // Make modification time disagree with birth time.
+    first.set_modified(later + Duration::from_secs(60)).unwrap();
     at.open("test-birthtime-1");
 
     let result = scene.ucmd().arg("--time=birth").arg("-t").succeeds();
@@ -3271,7 +3302,7 @@ mod quoting {
                 ("c", "\"dir\\nname\"", "\"./dir\\nname\""),
                 ("escape", "dir\\nname", "./dir\\nname"),
             ],
-            &[],
+            &["--show-control-chars"],
         );
 
         check_quoting_dirname(
@@ -4325,6 +4356,7 @@ fn test_ls_quoting_style() {
             ("--quoting-style=literal", "one\\two"),
             ("-N", "one\\two"),
             ("--quoting-style=c", "\"one\\\\two\""),
+            ("--quoting-style=c-maybe", "one\\two"),
             ("-Q", "\"one\\\\two\""),
             ("--quote-name", "\"one\\\\two\""),
             ("--quoting-style=escape", "one\\\\two"),
@@ -5795,6 +5827,64 @@ fn test_symlink_target_extension_color() {
 }
 
 #[test]
+fn test_layout_numbers_use_the_same_radix_for_width_and_tab_size() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["a", "b", "c", "d"] {
+        scene.fixtures.touch(name);
+    }
+    for eight in ["8", "010", "0x8", "0X8", " +0x8", "+010", "0b1000"] {
+        scene
+            .ucmd()
+            .args(&["-C", "-w", eight, "-T0"])
+            .succeeds()
+            .stdout_only("a  c\nb  d\n");
+    }
+    for option in ["--width", "--tabsize"] {
+        for invalid in ["08", "0x", "0x+8", "++1", "8 ", "999999999999x"] {
+            scene
+                .ucmd()
+                .args(&[option, invalid])
+                .fails_with_code(2)
+                .no_stdout()
+                .stderr_contains(invalid);
+        }
+    }
+    scene.fixtures.touch("aaaaaaaa");
+    for eight in ["8", "010", "0x8", "+010", " 8"] {
+        scene
+            .ucmd()
+            .args(&["-C", "-w18", "-T", eight])
+            .succeeds()
+            .stdout_only("a\t  b  d\naaaaaaaa  c\n");
+    }
+}
+
+#[test]
+fn test_layout_environment_only_applies_to_width_dependent_formats() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["a", "b", "c", "d"] {
+        scene.fixtures.touch(name);
+    }
+    scene
+        .ucmd()
+        .env("COLUMNS", "0x8")
+        .env("TABSIZE", "08")
+        .arg("-C")
+        .succeeds()
+        .stdout_is("a  c\nb  d\n")
+        .stderr_is("ls: ignoring invalid tab size in environment variable TABSIZE: '08'\n");
+    for args in [&["-1"][..], &["-l"], &["-C", "-w8", "-T4"]] {
+        scene
+            .ucmd()
+            .env("COLUMNS", "bad")
+            .env("TABSIZE", "bad")
+            .args(args)
+            .succeeds()
+            .no_stderr();
+    }
+}
+
+#[test]
 fn test_tabsize_option() {
     let scene = TestScenario::new(util_name!());
 
@@ -5810,6 +5900,42 @@ fn test_tabsize_option() {
             .stderr_is(format!("ls: invalid tab size: '{invalid}'\n"));
     }
     scene.ucmd().arg("-T").fails();
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_grid_preserves_native_names_and_literal_replacement_characters() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let scene = TestScenario::new(util_name!());
+    for name in [b"a\xff".as_slice(), b"bx", b"c\xef\xbf\xbd", b"dx"] {
+        scene.fixtures.touch(OsStr::from_bytes(name));
+    }
+    for (direction, tabs, expected) in [
+        ("-C", "-T0", b"a\xff  c\xef\xbf\xbd\nbx  dx\n".as_slice()),
+        ("-x", "-T0", b"a\xff  bx\nc\xef\xbf\xbd  dx\n"),
+        ("-C", "-T4", b"a\xff\tc\xef\xbf\xbd\nbx\tdx\n"),
+        ("-x", "-T4", b"a\xff\tbx\nc\xef\xbf\xbd\tdx\n"),
+    ] {
+        scene
+            .ucmd()
+            .env("LC_ALL", "C.UTF-8")
+            .args(&[direction, "-N", "-w6", tabs])
+            .succeeds()
+            .stdout_only_bytes(expected);
+    }
+    // An invalid byte must not force a new row at the C locale width limit.
+    for locale in ["C", "POSIX"] {
+        scene
+            .ucmd()
+            .env("LC_ALL", locale)
+            .args(&["-CN", "-w5", "-T0"])
+            .arg(OsStr::from_bytes(b"a\xff"))
+            .arg("bx")
+            .succeeds()
+            .stdout_only_bytes(b"a\xff  bx\n");
+    }
 }
 
 #[test]
@@ -7179,6 +7305,9 @@ fn test_ls_hyperlink_symlink_target_handling() {
         .unwrap();
     assert!(file_link_line.contains(" -> "));
     let target_part = file_link_line.split(" -> ").nth(1).unwrap();
+    assert!(target_part.starts_with("\x1b]8;;file://"));
+    assert!(target_part.contains("target_file.txt\x1b\\"));
+    assert!(target_part.ends_with("target_file.txt\x1b]8;;\x1b\\"));
     assert!(!target_part.contains("\x1b["));
     assert!(!target_part.ends_with("\x1b[K"));
 
@@ -7197,6 +7326,8 @@ fn test_ls_hyperlink_symlink_target_handling() {
     assert!(missing_link_line.contains(" -> "));
     let missing_target_part = missing_link_line.split(" -> ").nth(1).unwrap();
     assert!(missing_target_part.contains("\x1b["));
+    #[cfg(unix)]
+    assert!(missing_target_part.contains("/nonexistent\x1b\\"));
 }
 
 #[test]
@@ -8320,10 +8451,13 @@ fn test_f_overrides_sort_flags() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
 
-    // Create files with different sizes for predictable sort order
-    at.write("small.txt", "a"); // 1 byte
-    at.write("medium.txt", "bb"); // 2 bytes
-    at.write("large.txt", "ccc"); // 3 bytes
+    // Both '.' and '..' are sorted by size with -a. Keep the parent
+    // private so parallel tests creating temporary directories cannot
+    // change its size between the baseline and the -f invocation.
+    at.mkdir("files");
+    at.write("files/small.txt", "a"); // 1 byte
+    at.write("files/medium.txt", "bb"); // 2 bytes
+    at.write("files/large.txt", "ccc"); // 3 bytes
 
     // Get baseline outputs (include -a to match -f behavior which shows all files)
     let out_s = scene
@@ -8331,6 +8465,7 @@ fn test_f_overrides_sort_flags() {
         .arg("-S")
         .arg("-a")
         .arg("-1")
+        .arg("files")
         .succeeds()
         .stdout_move_str();
     let out_u = scene
@@ -8338,6 +8473,7 @@ fn test_f_overrides_sort_flags() {
         .arg("-U")
         .arg("-a")
         .arg("-1")
+        .arg("files")
         .succeeds()
         .stdout_move_str();
 
@@ -8347,6 +8483,7 @@ fn test_f_overrides_sort_flags() {
         .arg("-f")
         .arg("-S")
         .arg("-1")
+        .arg("files")
         .succeeds()
         .stdout_move_str();
     assert_eq!(
@@ -8360,6 +8497,7 @@ fn test_f_overrides_sort_flags() {
         .arg("-S")
         .arg("-f")
         .arg("-1")
+        .arg("files")
         .succeeds()
         .stdout_move_str();
     assert_eq!(
@@ -8807,11 +8945,13 @@ fn test_time_style_ambiguous_and_invalid_prefixes() {
         "Locale",
     ] {
         new_ucmd!()
+            .env("LC_ALL", "en_US.UTF-8")
             .args(&["-l", "--time-style", value])
             .fails()
             .code_is(2)
             .stderr_contains("invalid --time-style argument");
         new_ucmd!()
+            .env("LC_ALL", "en_US.UTF-8")
             .env("TIME_STYLE", value)
             .arg("-l")
             .fails()
@@ -9029,4 +9169,821 @@ fn test_ls_output_format_text(#[case] args: &[&str], #[case] plain: &str) {
     scene.fixtures.touch("lone");
     let expected = scene.ucmd().arg(plain).succeeds().stdout_move_str();
     scene.ucmd().args(args).succeeds().stdout_only(expected);
+}
+
+#[test]
+fn test_parser_posix_ordering_after_required_value() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("first");
+    scene.fixtures.touch("--reverse");
+    scene.fixtures.touch("--help");
+    scene.fixtures.touch("--");
+    let prefix = ["--width", "80", "-d1", "first"];
+    scene
+        .ucmd()
+        .args(&prefix)
+        .arg("--reverse")
+        .succeeds()
+        .stdout_only("first\n");
+    for value in ["1", ""] {
+        scene
+            .ucmd()
+            .env("POSIXLY_CORRECT", value)
+            .args(&prefix)
+            .arg("--reverse")
+            .succeeds()
+            .stdout_only("--reverse\nfirst\n");
+        scene
+            .ucmd()
+            .env("POSIXLY_CORRECT", value)
+            .args(&prefix)
+            .arg("--help")
+            .succeeds()
+            .stdout_only("--help\nfirst\n");
+        scene
+            .ucmd()
+            .env("POSIXLY_CORRECT", value)
+            .args(&["-d1", "first", "--", "--help"])
+            .succeeds()
+            .stdout_only("--\n--help\nfirst\n");
+    }
+    scene
+        .ucmd()
+        .args(&["-d1", "--", "first", "--reverse"])
+        .succeeds()
+        .stdout_only("--reverse\nfirst\n");
+}
+
+#[test]
+fn test_parser_optional_values_leave_following_operand() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("never");
+    scene.fixtures.touch("auto");
+    // These optional values are only recognized with '=', so the following
+    // word is a filename even when it is also a valid value.
+    for option in ["--color", "--hyperlink", "--classify"] {
+        for operand in ["never", "auto"] {
+            scene
+                .ucmd()
+                .args(&[option, operand])
+                .succeeds()
+                .stdout_contains(operand);
+        }
+    }
+    scene.fixtures.mkdir("dir");
+    scene
+        .ucmd()
+        .args(&["-Fd", "dir"])
+        .succeeds()
+        .stdout_only("dir/\n");
+    // Preserve the existing uutils short-form extension while allowing -Fl
+    // to be scanned as two flags.
+    scene
+        .ucmd()
+        .args(&["-F=never", "-d", "dir"])
+        .succeeds()
+        .stdout_only("dir\n");
+    scene
+        .ucmd()
+        .args(&["-Fdl", "dir"])
+        .succeeds()
+        .stdout_contains(" dir/\n");
+}
+
+#[test]
+fn test_parser_help_and_version_terminate_in_order() {
+    for display in ["--help", "--version"] {
+        for (invalid, code) in [
+            ("--format=invalid", 1),
+            ("--color=invalid", 1),
+            ("--sort=invalid", 1),
+            ("--time=invalid", 1),
+            ("--block-size=invalid", 2),
+            ("--width=invalid", 2),
+            ("--tabsize=invalid", 2),
+        ] {
+            new_ucmd!()
+                .args(&[invalid, display])
+                .fails_with_code(code)
+                .no_stdout();
+            new_ucmd!().args(&[display, invalid]).succeeds().no_stderr();
+        }
+        new_ucmd!()
+            .args(&["--time-style=invalid", display])
+            .succeeds()
+            .no_stderr();
+    }
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("file");
+    // A required option value can begin with '-', including a literal '--'.
+    scene
+        .ucmd()
+        .args(&["--ignore", "--help", "file"])
+        .succeeds()
+        .stdout_only("file\n");
+    scene
+        .ucmd()
+        .args(&["--ignore", "--", "--help"])
+        .succeeds()
+        .stdout_contains("Usage:");
+    scene
+        .ucmd()
+        .args(&["--format", "--", "--help"])
+        .fails_with_code(1)
+        .no_stdout();
+}
+
+#[test]
+fn test_parser_required_patterns_consume_option_looking_values() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("a");
+    scene.fixtures.touch("b");
+    for option in ["--ignore", "--hide", "-I"] {
+        for value in ["--help", "--version", "--"] {
+            // A consumed '--' must not terminate scanning: -r still reverses
+            // the listing. Consumed display flags must not produce help.
+            scene
+                .ucmd()
+                .args(&["-1", option, value, "-r", "a", "b"])
+                .succeeds()
+                .stdout_only("b\na\n");
+        }
+    }
+    for attached in ["-I--help", "-I--version", "-I--"] {
+        scene
+            .ucmd()
+            .args(&["-1", attached, "-r", "a", "b"])
+            .succeeds()
+            .stdout_only("b\na\n");
+    }
+}
+
+#[test]
+fn test_successful_listing_does_not_construct_help() {
+    use ls::ProgramMode;
+    use std::ffi::OsString;
+
+    fn unexpected_presentation() -> clap::Command {
+        panic!("a successful runtime parse constructed presentation metadata");
+    }
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.mkdir("empty");
+    for mode in [ProgramMode::Ls, ProgramMode::Dir, ProgramMode::Vdir] {
+        let arguments = vec![
+            OsString::from("ls"),
+            OsString::from("--format=single-column"),
+            OsString::from("--color=never"),
+            scene.fixtures.plus("empty").into_os_string(),
+        ];
+        ls::run(arguments.into_iter(), mode, unexpected_presentation).unwrap();
+    }
+}
+
+#[test]
+fn test_parser_format_interactions_within_clusters() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("a");
+    scene.fixtures.touch("b");
+    for cluster in ["-lC1", "-gC1", "-oC1", "-nC1", "-ClC1"] {
+        scene.ucmd().arg(cluster).succeeds().stdout_only("a\nb\n");
+    }
+    for cluster in ["-l1C", "-g1C", "-o1C", "-n1C"] {
+        scene
+            .ucmd()
+            .args(&[cluster, "--tabsize=0", "--width=80"])
+            .succeeds()
+            .stdout_only("a  b\n");
+    }
+    for cluster in ["-l1", "-1l1", "-g1", "-o1", "-n1"] {
+        scene
+            .ucmd()
+            .arg(cluster)
+            .succeeds()
+            .stdout_contains("total ")
+            .stdout_contains(" a\n");
+    }
+}
+
+#[test]
+fn test_parser_repeated_size_formats_validate_each_value() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write_bytes("file", &[0; 2048]);
+    for options in [
+        vec!["--block-size=512", "-h", "--si", "--block-size=1024"],
+        vec!["-h", "--block-size=512", "--si", "--block-size=1024", "-k"],
+    ] {
+        scene
+            .ucmd()
+            .arg("-l")
+            .args(&options)
+            .arg("file")
+            .succeeds()
+            .stdout_contains(" 2 ");
+    }
+    scene
+        .ucmd()
+        .args(&["-l", "--block-size=512", "--si", "-h", "file"])
+        .succeeds()
+        .stdout_contains("2.0K");
+    scene
+        .ucmd()
+        .args(&["--block-size=invalid", "--block-size=1"])
+        .fails_with_code(2)
+        .no_stdout();
+}
+
+#[test]
+fn test_parser_time_sort_depends_on_final_format_and_explicit_sort() {
+    use filetime::{FileTime, set_file_times};
+    let scene = TestScenario::new(util_name!());
+    for (name, access) in [("a", 1_600_000_000), ("b", 1_700_000_000)] {
+        scene.fixtures.touch(name);
+        set_file_times(
+            scene.fixtures.plus(name),
+            FileTime::from_unix_time(access, 0),
+            FileTime::from_unix_time(1_600_000_000, 0),
+        )
+        .unwrap();
+    }
+    scene.ucmd().arg("-u").succeeds().stdout_only("b\na\n");
+    scene
+        .ucmd()
+        .args(&["-u", "--sort=name"])
+        .succeeds()
+        .stdout_only("a\nb\n");
+    for options in [["-lu", "--sort=time"], ["-u", "-lt"]] {
+        let result = scene.ucmd().args(&options).succeeds();
+        let names: Vec<_> = result
+            .stdout_str()
+            .lines()
+            .skip(1)
+            .map(|line| line.split_whitespace().last().unwrap())
+            .collect();
+        assert_eq!(names, ["b", "a"]);
+    }
+    for options in [["-ul", "--sort=name"], ["-u", "-l"]] {
+        let result = scene.ucmd().args(&options).succeeds();
+        let names: Vec<_> = result
+            .stdout_str()
+            .lines()
+            .skip(1)
+            .map(|line| line.split_whitespace().last().unwrap())
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+    }
+    // Both time selectors use the same ordering rule; -u after -c restores
+    // access time instead of making the two flags independently sticky.
+    scene.ucmd().arg("-cu").succeeds().stdout_only("b\na\n");
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))] // Apple filesystems require UTF-8 names.
+#[test]
+#[cfg_attr(wasi_runner, ignore = "WASI argument strings must be valid UTF-8")]
+fn test_parser_posix_non_utf8_operands() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStringExt;
+    let scene = TestScenario::new(util_name!());
+    let raw = OsString::from_vec(b"raw_\xff".to_vec());
+    std::fs::write(scene.fixtures.plus(&raw), b"").unwrap();
+    scene.fixtures.touch("--reverse");
+    for value in ["1", ""] {
+        scene
+            .ucmd()
+            .env("POSIXLY_CORRECT", value)
+            .args(&[
+                OsStr::new("--width"),
+                OsStr::new("80"),
+                OsStr::new("-d1"),
+                &raw,
+                OsStr::new("--reverse"),
+            ])
+            .succeeds()
+            .stdout_only_bytes(b"--reverse\nraw_\xff\n");
+    }
+    scene
+        .ucmd()
+        .args(&[OsStr::new("-d1"), OsStr::new("--"), raw.as_os_str()])
+        .succeeds()
+        .stdout_only_bytes(b"raw_\xff\n");
+}
+
+#[test]
+fn test_short_version_is_preserved() {
+    new_ucmd!()
+        .arg("-V")
+        .succeeds()
+        .stdout_only(format!("ls {}\n", uucore::crate_version!()));
+}
+
+#[test]
+fn test_parser_existing_short_value_equals_extension() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["a", "=a", "plain"] {
+        scene.fixtures.touch(name);
+    }
+    scene
+        .ucmd()
+        .args(&["-w=80", "-T=4", "-I=a"])
+        .succeeds()
+        .stdout_only("=a\nplain\n");
+    scene
+        .ucmd()
+        .arg("-I==a")
+        .succeeds()
+        .stdout_only("a\nplain\n");
+    // A separate value keeps its leading '=', so both spellings can express
+    // the literal ignore pattern '=a'.
+    scene
+        .ucmd()
+        .args(&["-I", "=a"])
+        .succeeds()
+        .stdout_only("a\nplain\n");
+}
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(wasi_runner, ignore = "WASI argument strings must be valid UTF-8")]
+fn test_parser_rejects_unsupported_non_utf8_patterns_in_order() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStringExt;
+    let pattern = OsString::from_vec(b"raw_\xff".to_vec());
+    for option in ["--ignore", "--hide", "-I"] {
+        new_ucmd!()
+            .args(&[OsStr::new(option), &pattern])
+            .fails_with_code(2)
+            .no_stdout();
+        new_ucmd!()
+            .args(&[OsStr::new(option), &pattern, OsStr::new("--help")])
+            .fails_with_code(2)
+            .no_stdout();
+        new_ucmd!()
+            .args(&[OsStr::new("--help"), OsStr::new(option), &pattern])
+            .succeeds()
+            .no_stderr();
+    }
+}
+
+#[test]
+fn test_plain_choice_aliases_and_message_locale() {
+    let expected = "ls: ambiguous argument 'a' for '--color'\nValid arguments are:\n  - 'always', 'yes', 'force'\n  - 'never', 'no', 'none'\n  - 'auto', 'tty', 'if-tty'\nTry 'ls --help' for more information.\n";
+    for locale in ["C", "POSIX"] {
+        new_ucmd!()
+            .env("LC_ALL", locale)
+            .env("LC_MESSAGES", "en_US.UTF-8")
+            .arg("--col=a")
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(expected);
+    }
+    new_ucmd!()
+        .env("LC_ALL", "")
+        .env("LC_MESSAGES", "en_US.UTF-8")
+        .env("LANG", "C")
+        .arg("--color=a")
+        .fails_with_code(1)
+        .stderr_contains("invalid value 'a'");
+}
+
+#[test]
+fn test_plain_time_style_errors() {
+    let choices = concat!(
+        "Valid arguments are:\n",
+        "  - [posix-]full-iso\n",
+        "  - [posix-]long-iso\n",
+        "  - [posix-]iso\n",
+        "  - [posix-]locale\n",
+        "  - +FORMAT (e.g., +%H:%M) for a 'date'-style format\n",
+        "Try 'ls --help' for more information.\n",
+    );
+    for (value, kind) in [("", "ambiguous"), ("lo", "ambiguous"), ("xyz", "invalid")] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .args(&["-l", "--time-style", value])
+            .fails_with_code(2)
+            .no_stdout()
+            .stderr_is(format!(
+                "ls: {kind} argument '{value}' for 'time style'\n{choices}"
+            ));
+    }
+}
+
+#[test]
+fn test_grid_skips_a_single_column_tab() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["abc", "def"] {
+        scene.fixtures.touch(name);
+    }
+    for direction in ["-C", "-x"] {
+        for (tabs, expected) in [("-T4", "abc  def\n"), ("-T1", "abc\t def\n")] {
+            scene
+                .ucmd()
+                .args(&[direction, "-w20", tabs])
+                .succeeds()
+                .stdout_only(expected);
+        }
+    }
+}
+
+#[test]
+fn test_literal_names_and_rendered_names_keep_their_separators() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["a,b", "two words"] {
+        scene.fixtures.touch(name);
+    }
+    for (args, expected) in [
+        (vec!["--zero"], "a,b\0two words\0"),
+        (vec!["-1N"], "a,b\ntwo words\n"),
+        (vec!["-1Q"], "\"a,b\"\n\"two words\"\n"),
+        (vec!["-CN", "-w0"], "a,b  two words\n"),
+        (vec!["-mb", "-w0"], "a\\,b, two\\ words\n"),
+    ] {
+        scene
+            .ucmd()
+            .args(&args)
+            .succeeds()
+            .stdout_only_bytes(expected.as_bytes());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_comma_wrapping_reserves_only_nonfinal_separators() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["a\nb", "c,d", "end"] {
+        scene.fixtures.touch(name);
+    }
+    // Width 8 fits the final pair without a trailing comma, but the
+    // first pair needs a ninth column for its comma.
+    for (args, expected) in [
+        (vec!["-mN", "-w8"], "a?b,\nc,d, end\n"),
+        (vec!["-mN", "-w9"], "a?b, c,d,\nend\n"),
+        (vec!["-mN", "-w0"], "a\nb, c,d, end\n"),
+        (vec!["--zero", "-mN", "-w9"], "a\nb, c,d,\0end\0"),
+    ] {
+        scene
+            .ucmd()
+            .env("LC_ALL", "C")
+            .args(&args)
+            .succeeds()
+            .stdout_only_bytes(expected.as_bytes());
+    }
+}
+
+#[test]
+fn test_zero_terminates_every_wrapped_row() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["abc", "def"] {
+        scene.fixtures.touch(name);
+    }
+    for (format, width, expected) in [
+        ("-x", "-w4", "abc\0def\0"),
+        ("-C", "-w4", "abc\0def\0"),
+        ("-C", "-w0", "abc  def\0"),
+        ("-m", "-w4", "abc,\0def\0"),
+    ] {
+        scene
+            .ucmd()
+            .args(&["--zero", format, width])
+            .succeeds()
+            .stdout_only_bytes(expected.as_bytes());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn test_group_directories_first_marks_only_directory_link_targets() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("target");
+    at.touch("file");
+    std::os::unix::fs::symlink("target", at.plus("link")).unwrap();
+    std::os::unix::fs::symlink("file", at.plus("regular")).unwrap();
+    std::os::unix::fs::symlink("missing", at.plus("broken")).unwrap();
+    // Group by target type, preserving reverse order within each group.
+    scene
+        .ucmd()
+        .env("LC_ALL", "C")
+        .args(&["-1r", "--group-directories-first"])
+        .succeeds()
+        .stdout_only("target\nlink\nregular\nfile\nbroken\n");
+    scene
+        .ucmd()
+        .args(&["-lp", "--group-directories-first"])
+        .succeeds()
+        .stdout_contains("link -> target/\n")
+        .stdout_contains("regular -> file\n")
+        .stdout_contains("broken -> missing\n")
+        .no_stderr();
+    scene
+        .ucmd()
+        .arg("-lp")
+        .succeeds()
+        .stdout_contains("link -> target\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tab_size_overflow_distinguishes_invalid_suffix() {
+    let overflow = "18446744073709551616";
+    // The host test is Unix even when the guest lacks the Unix errno suffix.
+    let suffix = if cfg!(wasi_runner) {
+        String::new()
+    } else {
+        let error = std::io::Error::from_raw_os_error(libc::EOVERFLOW);
+        format!(": {}", uucore::error::strip_errno(&error))
+    };
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["-T", overflow])
+        .fails_with_code(2)
+        .stderr_is(format!("ls: invalid tab size: '{overflow}'{suffix}\n"));
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .arg(format!("--tabsize={overflow}x"))
+        .fails_with_code(2)
+        .stderr_is(format!("ls: invalid tab size: '{overflow}x'\n"));
+}
+
+#[test]
+fn test_empty_long_name_lists_canonical_options_in_diagnostic_order() {
+    for argument in ["--=", "--=value"] {
+        new_ucmd!()
+            .arg(argument)
+            .fails_with_code(2)
+            .no_stdout()
+            .stderr_contains(format!(
+                "option '{argument}' is ambiguous; possibilities: '--all' '--escape' '--directory' '--dired'"
+            ))
+            .stderr_contains("'--context' '--author' '--help' '--version'\n")
+            .stderr_does_not_contain("'--long'")
+            .stderr_does_not_contain("'--l'")
+            .stderr_does_not_contain("'--output-format'");
+    }
+    new_ucmd!()
+        .arg("--d")
+        .fails_with_code(2)
+        .stderr_contains(concat!(
+            "'--directory' '--dired' '--dereference-command-line' ",
+            "'--dereference-command-line-symlink-to-dir' '--dereference'"
+        ));
+}
+
+#[test]
+fn test_format_suggests_canonical_vertical_and_explains_ambiguous_alias() {
+    new_ucmd!()
+        .arg("--format=ha")
+        .fails_with_code(1)
+        .stderr_contains("  - 'vertical'\n  - 'single-column'")
+        .stderr_does_not_contain("'columns'");
+    new_ucmd!()
+        .arg("--format=co")
+        .fails_with_code(1)
+        .stderr_contains("ambiguous argument")
+        .stderr_contains("'vertical', 'columns'");
+}
+
+#[test]
+fn test_width_beyond_signed_range_uses_unlimited_layout() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("aaaaaa");
+    scene.fixtures.touch("bb");
+    for (width, expected) in [
+        ("65536", "aaaaaa\tbb\n"),
+        ("18446744073709551616", "aaaaaa  bb\n"),
+    ] {
+        scene
+            .ucmd()
+            .args(&["-C", "-T8", "-w", width])
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_explicit_color_rules_override_dumb_terminal() {
+    let (at, mut command) = at_and_ucmd!();
+    at.mkdir("directory");
+    command
+        .env("TERM", "dumb")
+        .env("LS_COLORS", "di=01;34")
+        .args(&["--color=always", "-1"])
+        .succeeds()
+        .stdout_contains("\x1b[01;34mdirectory\x1b[0m");
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_sort_width_measures_rendered_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch(OsStr::from_bytes(b"z\xff"));
+    scene.fixtures.touch("aa");
+    for (style, expected) in [
+        ("-N", b"z\xff\naa\n".as_slice()),
+        ("-Q", b"\"aa\"\n\"z\\377\"\n"),
+    ] {
+        scene
+            .ucmd()
+            .env("LC_ALL", "C")
+            .args(&["--sort=width", style])
+            .succeeds()
+            .stdout_only_bytes(expected);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_unsorted_dot_positions_match_directory_stream() {
+    use rustix::fs::{Dir, Mode, OFlags, open};
+    let scene = TestScenario::new(util_name!());
+    for name in ["alpha", "beta", "z10", "with space", ".hidden", "child"] {
+        scene.fixtures.touch(name);
+    }
+    let fd = open(
+        scene.fixtures.plus("."),
+        OFlags::RDONLY | OFlags::DIRECTORY,
+        Mode::empty(),
+    )
+    .unwrap();
+    let mut names = Vec::new();
+    for entry in Dir::new(fd).unwrap() {
+        names.push(entry.unwrap().file_name().to_str().unwrap().to_owned());
+    }
+    let expected = format!("{}\n", names.join("\n"));
+    for args in [&["-1f"][..], &["-1aU", "-r"]] {
+        scene.ucmd().args(args).succeeds().stdout_only(&expected);
+    }
+    names.retain(|name| name != "alpha" && name != ".");
+    scene
+        .ucmd()
+        .args(&["-1f", "-Ialpha", "-I."])
+        .succeeds()
+        .stdout_only(format!("{}\n", names.join("\n")));
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+fn test_dot_in_symlink_directory_is_a_directory() {
+    let (at, mut command) = at_and_ucmd!();
+    at.mkdir("target");
+    at.symlink_dir("target", "link");
+    let result = command.args(&["-1fp", "link"]).succeeds();
+    let mut names: Vec<_> = result.stdout_str().lines().collect();
+    names.sort_unstable();
+    assert_eq!(names, ["../", "./"]);
+}
+
+#[test]
+fn test_vertical_grid_resets_first_color_in_output_order() {
+    let (at, mut command) = at_and_ucmd!();
+    at.touch("a");
+    at.mkdir("b");
+    at.mkdir("c");
+    at.touch("d");
+    command
+        .env("TERM", "dumb")
+        .env("LS_COLORS", "di=01;34")
+        .args(&["--color=always", "-C", "-w6"])
+        .succeeds()
+        .stdout_only("a  \x1b[0m\x1b[01;34mc\x1b[0m\n\x1b[01;34mb\x1b[0m  d\n");
+}
+
+#[test]
+fn test_grid_quote_padding_precedes_color_reset() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("a space");
+    scene.fixtures.touch("z.tint");
+    for direction in ["-C", "-x"] {
+        for (width, separator) in [("-w40", "  "), ("-w15", "\n")] {
+            scene
+                .ucmd()
+                .env("LC_ALL", "C")
+                .env("TERM", "xterm")
+                .env("LS_COLORS", "*.tint=35")
+                .args(&[
+                    direction,
+                    width,
+                    "-T0",
+                    "--color=always",
+                    "--quoting-style=shell",
+                ])
+                .succeeds()
+                .stdout_only(format!(
+                    "'a space'{separator} \x1b[0m\x1b[35mz.tint\x1b[0m\n"
+                ));
+        }
+    }
+}
+
+#[test]
+fn test_block_size_env_formats_lengths_and_allocations_independently() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write_bytes("file", &[0; 2048]);
+    for (var, value, flags, length) in [
+        ("BLOCK_SIZE", "human-readable", "-ls", "2.0K"),
+        ("LS_BLOCK_SIZE", "si", "-ls", "2.1k"),
+        ("BLOCKSIZE", "human-readable", "-ls", "2048"),
+        ("BLOCK_SIZE", "human-readable", "-lsk", "2.0K"),
+        ("BLOCK_SIZE", "si", "-lsh", "2.0K"),
+    ] {
+        let result = scene
+            .ucmd()
+            .env(var, value)
+            .args(&[flags, "file"])
+            .succeeds();
+        result.stdout_contains(format!(" {length} "));
+        // WASI exposes the length but no host filesystem block count.
+        #[cfg(all(unix, not(wasi_runner), not(target_os = "openbsd")))]
+        {
+            let bytes = scene.fixtures.metadata("file").blocks() * 512;
+            let blocks = if flags.ends_with('k') {
+                bytes.div_ceil(1024).to_string()
+            } else if value == "si" && !flags.ends_with('h') {
+                human_readable(bytes, SizeFormat::Decimal)
+            } else {
+                human_readable(bytes, SizeFormat::Binary)
+            };
+            assert!(result.stdout_str().starts_with(&format!("{blocks} ")));
+        }
+    }
+}
+
+#[test]
+fn test_conditional_quote_alignment() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("'first");
+    scene.fixtures.touch("plain");
+    scene.fixtures.touch("with'quote");
+    for (style, expected) in [
+        ("literal", "'first  plain  with'quote\n"),
+        ("escape", "'first  plain  with'quote\n"),
+        ("shell", "\"'first\"   plain  \"with'quote\"\n"),
+        ("c-maybe", "'first  plain  with'quote\n"),
+    ] {
+        scene
+            .ucmd()
+            .args(&["-C", "-T0", "-w80", "--quoting-style", style])
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_c_maybe_aligns_only_inserted_quotes() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("'first");
+    scene.fixtures.touch("line\nbreak");
+    scene.fixtures.touch("plain");
+    scene
+        .ucmd()
+        .args(&["-C", "-T0", "-w80", "--quoting-style=c-maybe"])
+        .succeeds()
+        .stdout_only(" 'first  \"line\\nbreak\"   plain\n");
+    let result = scene
+        .ucmd()
+        .args(&["-l", "--quoting-style=c-maybe", "--time-style=+TIME"])
+        .succeeds();
+    result
+        .stdout_contains("TIME  'first\n")
+        .stdout_contains("TIME \"line\\nbreak\"\n")
+        .stdout_contains("TIME  plain\n");
+}
+
+#[test]
+fn test_large_name_sort_preserves_all_entries() {
+    let scene = TestScenario::new(util_name!());
+    let mut names: Vec<_> = (0..257).map(|i| format!("item{i:03}")).collect();
+    for i in 0..names.len() {
+        scene.fixtures.touch(&names[i * 71 % names.len()]);
+    }
+    for flag in ["-1", "-1r"] {
+        scene
+            .ucmd()
+            .arg(flag)
+            .succeeds()
+            .stdout_only(format!("{}\n", names.join("\n")));
+        names.reverse();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_embedded_line_breaks_in_names_and_headers() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.mkdir("line\nbreak");
+    for (args, expected) in [
+        (&["-R"][..], ".:\nline?break\n\n./line?break:\n"),
+        (&["-1", "-w0"], "line?break\n"),
+        (&["-C", "-w0"], "line\nbreak\n"),
+        (&["-C", "-w80"], "line?break\n"),
+        (&["--zero"], "line\nbreak\0"),
+        (&["--quoting-style=shell"], "'line?break'\n"),
+    ] {
+        scene.ucmd().args(args).succeeds().stdout_only(expected);
+    }
 }
