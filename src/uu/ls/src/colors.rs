@@ -47,6 +47,8 @@ pub(crate) struct StyleManager<'a> {
     pub(crate) colors: &'a LsColors,
     /// raw indicator codes as specified in `LS_COLORS` (if available)
     indicator_codes: FxHashMap<Indicator, String>,
+    /// raw extension codes containing `^?` (DEL) decoded from `LS_COLORS`
+    extension_codes: Vec<(String, String)>,
     /// whether ln=target is active
     ln_color_from_target: bool,
     /// Length of the escape sequence the last `apply_*` call prepended to the
@@ -56,12 +58,13 @@ pub(crate) struct StyleManager<'a> {
 
 impl<'a> StyleManager<'a> {
     pub(crate) fn new(colors: &'a LsColors) -> Self {
-        let (indicator_codes, ln_color_from_target) = parse_indicator_codes();
+        let (indicator_codes, extension_codes, ln_color_from_target) = parse_indicator_codes();
         Self {
             initial_reset_is_done: false,
             current_style: None,
             colors,
             indicator_codes,
+            extension_codes,
             ln_color_from_target,
             last_style_prefix_len: 0,
         }
@@ -95,12 +98,25 @@ impl<'a> StyleManager<'a> {
                     return self.apply_empty_style(name, wrap);
                 }
                 Some(RawIndicatorStyle::Code(indicator)) => {
-                    self.append_raw_style_code_for_indicator(indicator, &mut style_code);
+                    if indicator == Indicator::RegularFile
+                        && let Some(raw) = self.raw_extension_code_for_path(path).cloned()
+                    {
+                        style_code.push_str(&self.build_raw_style_code(&raw));
+                    } else {
+                        self.append_raw_style_code_for_indicator(indicator, &mut style_code);
+                    }
                     applied_raw_code = true;
                     self.current_style = None;
                     force_suffix_reset = true;
                 }
-                None => {}
+                None => {
+                    if let Some(raw) = self.raw_extension_code_for_path(path).cloned() {
+                        style_code.push_str(&self.build_raw_style_code(&raw));
+                        applied_raw_code = true;
+                        self.current_style = None;
+                        force_suffix_reset = true;
+                    }
+                }
             }
         }
 
@@ -121,6 +137,22 @@ impl<'a> StyleManager<'a> {
         ret.push(self.reset(force_suffix_reset));
         ret.push(clear_to_eol);
         ret
+    }
+
+    fn raw_extension_code_for_path(&self, path: &PathData) -> Option<&String> {
+        if self.extension_codes.is_empty() {
+            return None;
+        }
+        let is_file = path.file_type().is_some_and(fs::FileType::is_file);
+        if !is_file {
+            return None;
+        }
+        let name = path.p_buf.file_name()?.to_str()?;
+        self.extension_codes
+            .iter()
+            .rev()
+            .find(|(suffix, _)| name.ends_with(suffix.as_str()))
+            .map(|(_, value)| value)
     }
 
     fn raw_indicator_style_for_path(&self, path: &PathData) -> Option<RawIndicatorStyle> {
@@ -734,8 +766,43 @@ fn parse_funky_string(
     }
 }
 
-fn parse_indicator_codes() -> (FxHashMap<Indicator, String>, bool) {
+fn decode_del_escape(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut saw_del = false;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => {
+                out.push(b'\\');
+                out.push(bytes[i + 1]);
+                i += 2;
+            }
+            b'^' if i + 1 < bytes.len() => {
+                let next = bytes[i + 1];
+                if next == b'?' {
+                    out.push(0x7f);
+                    saw_del = true;
+                } else {
+                    out.push(b'^');
+                    out.push(next);
+                }
+                i += 2;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+
+    saw_del.then(|| String::from_utf8(out).ok()).flatten()
+}
+
+fn parse_indicator_codes() -> (FxHashMap<Indicator, String>, Vec<(String, String)>, bool) {
     let mut indicator_codes = FxHashMap::default();
+    let mut extension_codes = Vec::new();
     let mut ln_color_from_target = false;
 
     // LS_COLORS validity is checked before enabling color output, so parse
@@ -748,6 +815,13 @@ fn parse_indicator_codes() -> (FxHashMap<Indicator, String>, bool) {
             let Some((key, value)) = entry.split_once('=') else {
                 continue;
             };
+
+            if let Some(suffix) = key.strip_prefix('*') {
+                if let Some(decoded) = decode_del_escape(value) {
+                    extension_codes.push((suffix.to_string(), decoded));
+                }
+                continue;
+            }
 
             if let Some(indicator) = Indicator::from(key) {
                 if indicator == Indicator::SymbolicLink && value == "target" {
@@ -770,7 +844,7 @@ fn parse_indicator_codes() -> (FxHashMap<Indicator, String>, bool) {
         }
     }
 
-    (indicator_codes, ln_color_from_target)
+    (indicator_codes, extension_codes, ln_color_from_target)
 }
 
 fn canonicalize_indicator_value(value: &str) -> Cow<'_, str> {
@@ -810,9 +884,19 @@ mod tests {
             initial_reset_is_done: false,
             colors,
             indicator_codes,
+            extension_codes: Vec::new(),
             ln_color_from_target: false,
             last_style_prefix_len: 0,
         }
+    }
+
+    #[test]
+    fn decode_del_escape_handles_caret_question_and_escapes() {
+        assert_eq!(decode_del_escape("^?"), Some("\x7f".to_string()));
+        assert_eq!(decode_del_escape("01;^?"), Some("01;\x7f".to_string()));
+        assert_eq!(decode_del_escape(r"\^?"), None);
+        assert_eq!(decode_del_escape("^^?"), None);
+        assert_eq!(decode_del_escape("01;32"), None);
     }
 
     #[test]
