@@ -103,6 +103,13 @@ ln -vf "${UU_BUILD_DIR}/install" "${UU_BUILD_DIR}/ginstall" # The GNU tests use 
 
 cd "${path_GNU}" && echo "[ pwd:'${PWD}' ]"
 
+# Let LANG select character handling and collation, and keep diagnostics in C.
+sed -i \
+    -e '/^BEGIN { delete .*; \$ENV{LC_MESSAGES} = "C"; }$/d' \
+    -e 's/LC_ALL/LANG/g' \
+    -e '1a BEGIN { delete @ENV{grep /^LC_/, keys %ENV}; $ENV{LC_MESSAGES} = "C"; }' \
+    tests/cut/cut.pl tests/expr/expr.pl tests/fold/fold.pl tests/join/join.pl tests/uniq/uniq.pl
+
 # Any binaries that aren't built become `false` to make tests failure
 for binary in $(./build-aux/gen-lists-of-programs.sh --list-progs); do
     bin_path="${UU_BUILD_DIR}/${binary}"

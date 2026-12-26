@@ -36,14 +36,7 @@ const DEFAULT_LOCALE: Locale = locale!("und");
 ///
 /// Or fallback on Posix locale, with ASCII encoding.
 pub fn get_locale_from_env(locale_name: &str) -> (Locale, UEncoding) {
-    let locale_var = ["LC_ALL", locale_name, "LANG"].iter().find_map(|&key| {
-        std::env::var(key)
-            .ok()
-            .filter(|l| !l.is_empty())
-            .map(|val| (key, val))
-    });
-
-    if let Some((key, locale_var_str)) = locale_var {
+    if let Some((key, locale_var_str)) = crate::locale::get_locale_env_var(locale_name) {
         // macOS has a UTF-8 LC_CTYPE locale (/usr/share/locale/UTF-8).
         if cfg!(target_os = "macos") && key == "LC_CTYPE" && locale_var_str == "UTF-8" {
             return (DEFAULT_LOCALE, UEncoding::Utf8);

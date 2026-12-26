@@ -728,13 +728,21 @@ mod tests {
     fn test_french_localization() {
         use crate::locale::{get_message, setup_localization};
 
-        temp_env::with_var("LANG", Some("fr_FR.UTF-8"), || {
-            if setup_localization("test").is_ok() {
-                assert_eq!(get_message("common-error"), "erreur");
-                assert_eq!(get_message("common-usage"), "Utilisation");
-                assert_eq!(get_message("common-tip"), "conseil");
-            }
-        });
+        // LC_ALL and LC_MESSAGES take precedence over LANG
+        temp_env::with_vars(
+            [
+                ("LC_ALL", None),
+                ("LC_MESSAGES", None),
+                ("LANG", Some("fr_FR.UTF-8")),
+            ],
+            || {
+                if setup_localization("test").is_ok() {
+                    assert_eq!(get_message("common-error"), "erreur");
+                    assert_eq!(get_message("common-usage"), "Utilisation");
+                    assert_eq!(get_message("common-tip"), "conseil");
+                }
+            },
+        );
     }
 }
 // spell-checker:enable
