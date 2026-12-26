@@ -2253,6 +2253,13 @@ fn is_forbidden_to_copy_to_same_file(
             return false;
         }
     }
+    // `dest` gets removed before the copy, so it may be another hard link.
+    if options.overwrite == OverwriteMode::Clobber(ClobberMode::RemoveDestination)
+        && are_hardlinks_to_same_file(source, dest)
+        && paths_are_distinct_entries(source, dest)
+    {
+        return false;
+    }
     if options.copy_mode == CopyMode::Link {
         return false;
     }
@@ -2816,21 +2823,10 @@ fn copy_file(
                 OverwriteMode::Clobber(ClobberMode::RemoveDestination)
             )
             && options.backup == BackupMode::None
+            && options.update != UpdateMode::None
         {
             delete_path(dest, options)?;
         }
-    }
-
-    // Path resolution is the last condition checked, only reached in the rare
-    // hardlink `--remove-destination` case rather than on every file `cp` touches.
-    if are_hardlinks_to_same_file(source, dest)
-        && matches!(
-            options.overwrite,
-            OverwriteMode::Clobber(ClobberMode::RemoveDestination)
-        )
-        && paths_are_distinct_entries(source, dest)
-    {
-        delete_path(dest, options)?;
     }
 
     let mut backup_path = None;
