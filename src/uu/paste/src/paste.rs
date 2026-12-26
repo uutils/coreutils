@@ -143,7 +143,9 @@ fn paste(
         for input_source in &mut input_source_vec {
             output.clear();
 
-            while let read @ 1.. = input_source.read_until(line_ending_byte, &mut output)? {
+            while let read @ 1.. =
+                input_source.read_until(line_ending_byte, &mut output, &mut stdout)?
+            {
                 remove_trailing_line_ending_byte(line_ending_byte, read, &mut output);
                 stdout.write_all(&output)?;
                 output.clear();
@@ -172,7 +174,7 @@ fn paste(
                 if eof[i] {
                     eof_count += 1;
                 } else {
-                    match input_source.read_until(line_ending_byte, &mut output)? {
+                    match input_source.read_until(line_ending_byte, &mut output, &mut stdout)? {
                         0 => {
                             eof[i] = true;
                             eof_count += 1;
@@ -403,20 +405,41 @@ impl InputSource {
         Ok(us)
     }
 
-    fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> UResult<usize> {
-        let us = match self {
-            Self::File(bu, name) => bu
-                .read_until(byte, buf)
-                .map_err_context(|| name.maybe_quote().to_string())?,
-            Self::StandardInput(rc) => rc
-                .try_borrow()
-                .map_err(|bo| {
-                    USimpleError::new(1, translate!("paste-error-stdin-borrow", "error" => bo))
-                })?
-                .lock()
-                .read_until(byte, buf)?,
-        };
+    /// Like [`BufRead::read_until`], but a line longer than `LIMIT` is not held
+    /// whole: what has been read of it is written to `writer` and `buf` emptied.
+    fn read_until(
+        &mut self,
+        byte: u8,
+        buf: &mut Vec<u8>,
+        writer: &mut impl Write,
+    ) -> UResult<usize> {
+        const LIMIT: usize = uucore::io::DEFAULT_BUF_SIZE;
 
-        Ok(us)
+        let mut read = 0;
+        loop {
+            let us = match self {
+                Self::File(bu, name) => bu
+                    .take(LIMIT as u64)
+                    .read_until(byte, buf)
+                    .map_err_context(|| name.maybe_quote().to_string())?,
+                Self::StandardInput(rc) => rc
+                    .try_borrow()
+                    .map_err(|bo| {
+                        USimpleError::new(1, translate!("paste-error-stdin-borrow", "error" => bo))
+                    })?
+                    .lock()
+                    .take(LIMIT as u64)
+                    .read_until(byte, buf)?,
+            };
+            read += us;
+
+            if us < LIMIT || buf.last() == Some(&byte) {
+                return Ok(read);
+            }
+            // A `\r` may turn out to be part of the line ending: keep it back.
+            let written = buf.len() - usize::from(buf.last() == Some(&b'\r'));
+            writer.write_all(&buf[..written])?;
+            buf.drain(..written);
+        }
     }
 }

@@ -525,27 +525,28 @@ fn test_dev_zero_closed_pipe() {
         .fails_silently();
 }
 
-#[test]
+/// Writes `chunk` 128 times to the fixture `name`.
 #[cfg(target_os = "linux")]
-fn test_serial_with_limited_memory() {
-    use rlimit::Resource;
+fn write_large_fixture(ts: &uutests::util::TestScenario, name: &str, chunk: &[u8]) {
     use std::io::Write;
-    use std::process::Stdio;
-    use uutests::util::TestScenario;
 
-    let ts = TestScenario::new(uutests::util_name!());
-    // Serial mode joins every line of a file into one output line; the input is
-    // larger than the child's memory limit, so that line must not be held whole.
-    let path = ts.fixtures.plus("many-lines");
+    let path = ts.fixtures.plus(name);
     let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
-    let chunk = b"a\n".repeat(512 * 1024);
     for _ in 0..128 {
-        file.write_all(&chunk).unwrap();
+        file.write_all(chunk).unwrap();
     }
     file.flush().unwrap();
-    drop(file);
+}
+
+/// Runs paste with `args` under a memory limit smaller than the fixture of
+/// `write_large_fixture`.
+#[cfg(target_os = "linux")]
+fn succeeds_with_limited_memory(ts: &uutests::util::TestScenario, args: &[&str]) {
+    use rlimit::Resource;
+    use std::process::Stdio;
+
     let mut cmd = ts.ucmd();
-    cmd.args(&["-s", "many-lines"]).set_stdout(Stdio::null());
+    cmd.args(args).set_stdout(Stdio::null());
     if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
         cmd.env(
             "WASMTIME_WASM_MAX_MEMORY_SIZE",
@@ -560,6 +561,59 @@ fn test_serial_with_limited_memory() {
         cmd.limit(Resource::AS, memory_limit, memory_limit);
     }
     cmd.succeeds().no_stderr();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_serial_with_limited_memory() {
+    use uutests::util::TestScenario;
+
+    let ts = TestScenario::new(uutests::util_name!());
+    // Serial mode joins every line of a file into one output line; the input is
+    // larger than the child's memory limit, so that line must not be held whole.
+    write_large_fixture(&ts, "many-lines", &b"a\n".repeat(512 * 1024));
+    succeeds_with_limited_memory(&ts, &["-s", "many-lines"]);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_long_line_with_limited_memory() {
+    use uutests::util::TestScenario;
+
+    let ts = TestScenario::new(uutests::util_name!());
+    // The line is larger than the child's memory limit, so it must be
+    // written as it is read and not held whole.
+    write_large_fixture(&ts, "one-line", &b"a".repeat(1024 * 1024));
+    for args in [&["-s", "one-line"][..], &["one-line", "/dev/null"]] {
+        succeeds_with_limited_memory(&ts, args);
+    }
+}
+
+#[test]
+fn test_long_line_output() {
+    // The first line of the first file is longer than what paste reads at a
+    // time.
+    let long = "a".repeat(100 * 1024);
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("long", &format!("{long}\nb\n"));
+    at.write("short", "1\n2\n3\n");
+    ucmd.args(&["-d", ":,", "long", "short", "long"])
+        .succeeds()
+        .stdout_only(format!("{long}:1,{long}\nb:2,b\n:3,\n"));
+}
+
+#[test]
+fn test_carriage_return_at_read_boundary() {
+    // Each line's `\r` is the last byte paste reads at a time, so it is held
+    // back until the next byte shows whether it is part of the line ending.
+    let line = "a".repeat(uucore::io::DEFAULT_BUF_SIZE - 1);
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("long", &format!("{line}\r\n{line}\rx\n"));
+    at.write("short", "1\n2\n");
+    let cr = if cfg!(windows) { "" } else { "\r" };
+    ucmd.args(&["-d", ":", "long", "short"])
+        .succeeds()
+        .stdout_only(format!("{line}{cr}:1\n{line}\rx:2\n"));
 }
 
 #[test]
