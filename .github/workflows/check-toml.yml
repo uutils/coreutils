@@ -5,6 +5,8 @@ name: Check TOML files
 
 on:
   push:
+    branches:
+      - main
     paths:
       - "**.toml"
   pull_request:

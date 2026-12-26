@@ -19,7 +19,7 @@ on:
       - '.github/workflows/fuzzing.yml'
   push:
     branches:
-      - '*'
+      - main
     paths: *fuzz_paths
 
 permissions:
