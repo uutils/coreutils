@@ -425,7 +425,7 @@ fn scan_hardlinks(files: &[PathBuf], options: &Options) -> (HardlinkTracker, Har
 
     let (tracker, mut scanner) = create_hardlink_context();
 
-    scanner.scan_files(files, &hardlink_options);
+    scanner.set_sources(files, &hardlink_options);
     (tracker, scanner)
 }
 
