@@ -16,7 +16,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf, is_separator};
 
 use rand::{
     RngExt as _, SeedableRng as _,
@@ -229,13 +229,8 @@ impl Params {
         let prefix_from_template = os_str_from_bytes(&template.as_encoded_bytes()[..i])?;
         let suffix_from_template = os_str_from_bytes(&template.as_encoded_bytes()[j..])?;
 
-        // Combine the directory given as an option and the prefix of the template.
-        //
-        // For example, if `tmpdir` is "a/b" and the template is "c/dXXX",
-        // then `prefix` is "a/b/c/d".
         let tmpdir = options.tmpdir;
         let prefix_from_option = tmpdir.clone().unwrap_or_default();
-        let prefix_path = Path::new(&prefix_from_option).join(prefix_from_template);
         if options.treat_as_template
             && prefix_from_template
                 .as_encoded_bytes()
@@ -247,40 +242,23 @@ impl Params {
             return Err(MkTempError::InvalidTemplate(template.clone()).into());
         }
 
-        // Split the parent directory from the file part of the prefix.
+        // Split the prefix after its last separator (or Windows drive, "C:fooXXX").
+        // `Path` can't do it: it takes a last "." or ".." for a directory.
         //
-        // For example, if `prefix_path` is "a/b/c/d", then `directory` is
-        // "a/b/c" and `prefix` gets reassigned to "d".
-        let (directory, prefix) = {
-            let prefix_bytes = prefix_from_template.as_encoded_bytes();
-            if prefix_path
-                .as_os_str()
-                .as_encoded_bytes()
-                .ends_with(&[MAIN_SEPARATOR as u8])
-            {
-                (prefix_path, OsString::new())
-            } else if prefix_bytes.ends_with(b"/.") || prefix_bytes == b"." {
-                // Path normalizes trailing '.' away, making both parent() and file_name()
-                // return wrong results for hidden files like /tmp/.XXXXXXXX.
-                // Use prefix_from_template directly instead.
-                let directory_prefix = os_str_from_bytes(&prefix_bytes[..prefix_bytes.len() - 1])?;
-                let directory = Path::new(&prefix_from_option).join(directory_prefix);
-
-                let prefix = OsString::from(".");
-
-                (directory, prefix)
-            } else {
-                let directory = match prefix_path.parent() {
-                    None => PathBuf::new(),
-                    Some(d) => d.to_path_buf(),
-                };
-                let prefix = match prefix_path.file_name() {
-                    None => OsString::new(),
-                    Some(f) => f.to_os_string(),
-                };
-                (directory, prefix)
-            }
-        };
+        // For example, if `tmpdir` is "a/b" and the template is "c/dXXX",
+        // then `directory` is "a/b/c/" and `prefix` is "d".
+        let prefix_bytes = prefix_from_template.as_encoded_bytes();
+        let name_start = prefix_bytes
+            .iter()
+            .rposition(|&b| is_separator(char::from(b)) || (cfg!(windows) && b == b':'))
+            .map_or(0, |i| i + 1);
+        let (directory, prefix) = prefix_bytes.split_at(name_start);
+        // `components` removes the trailing separators of `tmpdir`.
+        let directory = prefix_from_option
+            .components()
+            .as_path()
+            .join(os_str_from_bytes(directory)?);
+        let prefix = os_str_from_bytes(prefix)?.to_os_string();
 
         // Combine the suffix from the template with the suffix given as an option.
         //
