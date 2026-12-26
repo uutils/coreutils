@@ -229,7 +229,7 @@ impl Utmpx {
             + 1_000_i64 * self.inner.ut_tv.tv_usec as i64)
             .into();
         let local_offset = time::OffsetDateTime::now_local()
-            .map_or_else(|_| time::UtcOffset::UTC, time::OffsetDateTime::offset);
+            .map_or(time::UtcOffset::UTC, time::OffsetDateTime::offset);
         time::OffsetDateTime::from_unix_timestamp_nanos(ts_nanos)
             .unwrap()
             .to_offset(local_offset)

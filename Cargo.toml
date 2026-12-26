@@ -391,7 +391,7 @@ rstest_reuse.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # raw-backend's linux_execfn is not supported on linux < 6.4 if /proc is not mounted. So use-libc-auxv is needed
-rustix = { workspace = true, features = ["param", "use-libc-auxv"] }
+rustix = { workspace = true, features = ["param", "thread", "use-libc-auxv"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 selinux = { workspace = true, optional = true }

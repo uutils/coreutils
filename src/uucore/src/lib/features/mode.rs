@@ -197,7 +197,7 @@ impl ModeError {
 
 pub fn parse_numeric(fperm: u32, mode: &str, considering_dir: bool) -> Result<u32, ModeError> {
     let original = mode;
-    let (op, pos) = parse_op(mode).map_or_else(|_| (None, 0), |(op, pos)| (Some(op), pos));
+    let (op, pos) = parse_op(mode).map_or((None, 0), |(op, pos)| (Some(op), pos));
     let mode = &mode[pos..];
     let change = if mode.is_empty() {
         0

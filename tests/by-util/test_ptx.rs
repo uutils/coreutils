@@ -7,7 +7,7 @@
 // spell-checker:ignore funnnnnnnnnnnnnnnnn
 
 use rstest::rstest;
-use uutests::new_ucmd;
+use uutests::{at_and_ucmd, new_ucmd};
 
 #[test]
 fn test_invalid_arg() {
@@ -540,6 +540,58 @@ fn test_missing_file_error_contains_filename() {
         .stderr_is("ptx: zxc: No such file or directory\n");
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" ptx - <&-"#)]
+#[case::write_only(r#"exec "$0" ptx 0>/dev/null"#)]
+#[case::after_file(r#"exec "$0" ptx one_word - <&-"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("ptx: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::ignore("-i")]
+#[case::only("-o")]
+#[case::word_breaks("-b")]
+fn test_unreadable_filter_stdin(#[case] option: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" ptx "$1" - one_word <&-"#])
+        .arg(&scene.bin_path)
+        .arg(option)
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("Bad file descriptor");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" ptx -G one_word <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_only(".xx \"\" \"\" \"rust\" \"\"\n");
+}
+
+#[test]
+fn test_empty_stdin() {
+    new_ucmd!().pipe_in("").succeeds().no_output();
+}
+
 #[test]
 fn test_file_errors_quote_names_only_when_needed() {
     // File names are quoted only when they need it, so plain names stay bare.
@@ -641,4 +693,44 @@ fn test_whitespace_in_fields_is_output_as_space() {
             "                                       ab cd ef\n",
             "                               ab cd   ef\n",
         ));
+}
+
+#[test]
+fn test_ignore_case_applies_to_word_regexp() {
+    new_ucmd!()
+        .args(&["-f", "-w10", "-W", "bar"])
+        .pipe_in("BaR\n")
+        .succeeds()
+        .stdout_only("        BaR\n");
+    new_ucmd!()
+        .args(&["-w10", "-W", "bar"])
+        .pipe_in("BaR\n")
+        .succeeds()
+        .no_output();
+}
+
+#[test]
+fn test_ignore_case_does_not_apply_to_break_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("break", "x \n");
+    ucmd.args(&["-f", "-w20", "-b", "break"])
+        .pipe_in("aXb\n")
+        .succeeds()
+        .stdout_only("             aXb\n");
+}
+
+#[test]
+fn test_ignore_case_applies_to_sentence_regexp() {
+    let sentences = |args: &[&str]| {
+        new_ucmd!()
+            .args(args)
+            .args(&["-w20", "-S", "x"])
+            .pipe_in("aXb")
+            .succeeds()
+            .stdout_str()
+            .lines()
+            .count()
+    };
+    assert_eq!(sentences(&["-f"]), 2);
+    assert_eq!(sentences(&[]), 1);
 }

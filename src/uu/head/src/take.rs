@@ -423,7 +423,7 @@ mod tests {
         let mut output_reader = std::io::Cursor::new(vec![0x10; 0]);
         let bytes_written = take_all_buffer.write_all(&mut output_reader).unwrap();
         assert_eq!(bytes_written, 0);
-        assert_eq!(output_reader.get_ref().as_slice().len(), 0);
+        assert_eq!(output_reader.get_ref().len(), 0);
     }
 
     #[test]
@@ -470,7 +470,7 @@ mod tests {
             .write_bytes_limit(&mut output_reader, bytes_to_write)
             .unwrap();
         assert_eq!(bytes_written, 0);
-        assert_eq!(output_reader.get_ref().as_slice().len(), 0);
+        assert_eq!(output_reader.get_ref().len(), 0);
         assert!(take_all_buffer.is_empty());
         assert_eq!(take_all_buffer.remaining_bytes(), 0);
         assert_eq!(take_all_buffer.remaining_buffer(), "".as_bytes());

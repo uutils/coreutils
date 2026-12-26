@@ -680,7 +680,7 @@ fn to_error(text: &NativeIntStr, e: &EnvError) -> Box<dyn UError> {
         let rest = from_native_int_representation(Cow::Borrowed(&text[dollar_pos..]));
         USimpleError::new(
             125,
-            translate!("env-error-only-braced-variable-at", "rest" => rest.to_string_lossy()),
+            translate!("env-error-only-braced-variable-at", "rest" => rest.quote()),
         )
     };
     match e {
@@ -1117,7 +1117,7 @@ impl EnvAppData {
                     }
                 }
                 writer.flush()?;
-            } else if let Some(style) = quoting_style_or_tty_env(opts.quoting_style) {
+            } else if let Some(style) = opts.quoting_style {
                 print_all_env_vars_quoted(
                     io::stdout(),
                     opts.line_ending,
@@ -1332,10 +1332,7 @@ fn make_options<'a>(
     #[cfg(all(unix, not(target_os = "fuchsia")))] signal_apply_all: &BTreeSet<&'static str>,
 ) -> UResult<Options<'a>> {
     let ignore_env = matches.get_flag("ignore-environment");
-    let line_ending = LineEnding::from_zero_flag(matches.get_flag("null"));
-    let quoting_style = matches
-        .get_one::<String>(qs_parser::QUOTING_STYLE)
-        .and_then(QuotingStyle::parse);
+    let line_ending = LineEnding::from_zero_flag(matches.get_flag(options::NULL));
     let running_directory = matches
         .get_one::<OsString>("chdir")
         .map(OsString::as_os_str);
@@ -1358,7 +1355,7 @@ fn make_options<'a>(
     let mut opts = Options {
         ignore_env,
         line_ending,
-        quoting_style,
+        quoting_style: None,
         running_directory,
         env0_from,
         unsets,
@@ -1392,6 +1389,20 @@ fn make_options<'a>(
         for opt in iter {
             parse_program_opt(&mut opts, opt)?;
         }
+    }
+
+    // Like GNU, -0 means literal output unless --quoting-style comes after it.
+    // Otherwise read QUOTING_STYLE now, before -i or -u can unset it, but only
+    // when printing: an invalid value must not warn when running a command.
+    let last_index = |id| matches.indices_of(id).and_then(Iterator::last);
+    let null_wins = line_ending == LineEnding::Nul
+        && last_index(options::NULL) > last_index(qs_parser::QUOTING_STYLE);
+    if opts.program.is_empty() && !null_wins {
+        opts.quoting_style = quoting_style_or_tty_env(
+            matches
+                .get_one::<String>(qs_parser::QUOTING_STYLE)
+                .and_then(QuotingStyle::parse),
+        );
     }
 
     Ok(opts)
@@ -1709,7 +1720,7 @@ mod tests {
             result
                 .unwrap_err()
                 .to_string()
-                .contains("only ${VARNAME} expansion is supported, error at: ${FOO")
+                .contains("only ${VARNAME} expansion is supported, error at: '${FOO'")
         );
 
         let result = parse_args_from_str(&NCvt::convert(r"echo ${FOO:-value}"));
@@ -1735,7 +1746,7 @@ mod tests {
             result
                 .unwrap_err()
                 .to_string()
-                .contains("only ${VARNAME} expansion is supported, error at: ${1FOO}")
+                .contains("only ${VARNAME} expansion is supported, error at: '${1FOO}'")
         );
 
         let result = parse_args_from_str(&NCvt::convert(r"echo ${FOO?}"));

@@ -185,6 +185,15 @@ impl Stat {
         })
     }
 
+    /// Count `entry`, a file or a directory's total, in the total of the directory holding it.
+    fn add_entry(&mut self, entry: &Self) {
+        self.size += entry.size;
+        self.blocks += entry.blocks;
+        self.inodes += entry.inodes;
+        // `None` sorts before any time
+        self.latest_time = self.latest_time.max(entry.latest_time);
+    }
+
     /// Create a Stat using safe traversal methods with `DirFd` for the root directory
     #[cfg(all(unix, not(target_os = "redox")))]
     fn new_from_dirfd(
@@ -614,14 +623,7 @@ fn safe_du(
             )?;
 
             if !options.separate_dirs {
-                my_stat.size += this_stat.size;
-                my_stat.blocks += this_stat.blocks;
-                my_stat.inodes += this_stat.inodes;
-                my_stat.latest_time = match (my_stat.latest_time, this_stat.latest_time) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (a, None) => a,
-                    (None, b) => b,
-                }
+                my_stat.add_entry(&this_stat);
             }
             print_tx.send(Ok(StatPrintInfo {
                 stat: this_stat,
@@ -629,14 +631,7 @@ fn safe_du(
                 is_dir: true,
             }))?;
         } else {
-            my_stat.size += this_stat.size;
-            my_stat.blocks += this_stat.blocks;
-            my_stat.inodes += 1;
-            my_stat.latest_time = match (my_stat.latest_time, this_stat.latest_time) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, None) => a,
-                (None, b) => b,
-            };
+            my_stat.add_entry(&this_stat);
             if options.all {
                 print_tx.send(Ok(StatPrintInfo {
                     stat: this_stat,
@@ -777,15 +772,7 @@ fn du_regular(
                                 )?;
 
                                 if !options.separate_dirs {
-                                    my_stat.size += this_stat.size;
-                                    my_stat.blocks += this_stat.blocks;
-                                    my_stat.inodes += this_stat.inodes;
-                                    my_stat.latest_time =
-                                        match (my_stat.latest_time, this_stat.latest_time) {
-                                            (Some(a), Some(b)) => Some(a.max(b)),
-                                            (a, None) => a,
-                                            (None, b) => b,
-                                        };
+                                    my_stat.add_entry(&this_stat);
                                 }
                                 print_tx.send(Ok(StatPrintInfo {
                                     stat: this_stat,
@@ -793,15 +780,7 @@ fn du_regular(
                                     is_dir: true,
                                 }))?;
                             } else {
-                                my_stat.size += this_stat.size;
-                                my_stat.blocks += this_stat.blocks;
-                                my_stat.inodes += 1;
-                                my_stat.latest_time =
-                                    match (my_stat.latest_time, this_stat.latest_time) {
-                                        (Some(a), Some(b)) => Some(a.max(b)),
-                                        (a, None) => a,
-                                        (None, b) => b,
-                                    };
+                                my_stat.add_entry(&this_stat);
                                 if options.all {
                                     print_tx.send(Ok(StatPrintInfo {
                                         stat: this_stat,
@@ -1077,7 +1056,7 @@ impl StatPrinter {
 fn read_files_from(file_name: &OsStr) -> io::Result<Vec<PathBuf>> {
     let reader: Box<dyn BufRead> = if file_name == "-" {
         // Read from standard input
-        Box::new(BufReader::new(io::stdin()))
+        Box::new(io::stdin().lock())
     } else {
         // First, check if the file_name is a directory
         let path = PathBuf::from(file_name);
