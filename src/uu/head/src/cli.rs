@@ -31,7 +31,10 @@ pub fn uu_app() -> Command {
                 .long("bytes")
                 .value_name("[-]NUM")
                 .help(translate!("head-help-bytes"))
-                .overrides_with_all([options::BYTES, options::LINES])
+                // Collect every occurrence so each value can be validated
+                // even when a later -n/-c overrides it, as GNU does.
+                // The last occurrence still determines the mode.
+                .action(ArgAction::Append)
                 .allow_hyphen_values(true),
         )
         .arg(
@@ -40,7 +43,7 @@ pub fn uu_app() -> Command {
                 .long("lines")
                 .value_name("[-]NUM")
                 .help(translate!("head-help-lines"))
-                .overrides_with_all([options::LINES, options::BYTES])
+                .action(ArgAction::Append)
                 .allow_hyphen_values(true),
         )
         .arg(
