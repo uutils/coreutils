@@ -779,6 +779,224 @@ fn test_mv_same_hardlink() {
         .stderr_only(format!("mv: '{file_a}' and '{file_b}' are the same file\n"));
 }
 
+/// One directory is reachable under two paths through a bind mount.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::file("", "dir/file", "bind")]
+#[case::file_and_target_name("--backup", "dir/file", "bind/file")]
+#[case::backup("--backup", "dir/file", "bind")]
+#[case::numbered_backup("--backup=numbered", "dir/file", "bind")]
+#[case::hard_linked_file("", "dir/linked", "bind")]
+#[case::symlink("", "dir/symlink", "bind")]
+#[case::symlink_with_trailing_slash("", "dir/link_to_sub/", "bind")]
+#[case::target_with_trailing_slash("-T", "dir/link_to_sub", "bind/link_to_sub/")]
+#[case::broken_target_with_trailing_slash("-n -T", "dir/symlink", "bind/symlink/")]
+#[case::update("--update", "dir/file", "bind")]
+#[case::backup_and_update("--backup --update", "dir/file", "bind")]
+#[case::fifo("", "dir/fifo", "bind")]
+#[case::directory("--backup", "dir/sub", "bind")]
+fn test_mv_onto_itself_through_bind_mount(
+    #[case] option: &str,
+    #[case] source: &str,
+    #[case] target: &str,
+) {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("dir");
+    at.mkdir("bind");
+    at.write("dir/file", "content");
+    at.write("dir/linked", "content");
+    at.hard_link("dir/linked", "dir/other");
+    at.symlink_file("missing", "dir/symlink");
+    at.relative_symlink_dir("sub", "dir/link_to_sub");
+    at.mkfifo("dir/fifo");
+    at.mkdir("dir/sub");
+    let entries = || {
+        let mut names: Vec<_> = std::fs::read_dir(at.plus("dir"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = entries();
+    let coreutils = uutests::util::get_tests_binary();
+    // Exit code 99: the mount failed.
+    let script =
+        format!("mount --bind dir bind || exit 99; {coreutils} mv {option} {source} {target}");
+
+    let result = ts.cmd("unshare").args(&["-rm", "sh", "-c", &script]).run();
+    if result.code() == 99 {
+        println!("TEST SKIPPED: bind mount not possible");
+        return;
+    }
+    result
+        .failure()
+        .code_is(1)
+        .stderr_contains("are the same file");
+    assert_eq!(entries(), before);
+    assert_eq!(at.read("dir/file"), "content");
+    assert_eq!(at.read("dir/linked"), "content");
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::no_clobber("--no-clobber", 0)]
+#[case::update_none("--update=none", 0)]
+#[case::update_none_fail("--update=none-fail", 1)]
+fn test_mv_keeps_file_that_would_not_be_replaced_through_bind_mount(
+    #[case] option: &str,
+    #[case] code: i32,
+) {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("dir");
+    at.mkdir("bind");
+    at.write("dir/file", "content");
+    let coreutils = uutests::util::get_tests_binary();
+    // Exit code 99: the mount failed.
+    let script = format!("mount --bind dir bind || exit 99; {coreutils} mv {option} dir/file bind");
+
+    let result = ts.cmd("unshare").args(&["-rm", "sh", "-c", &script]).run();
+    if result.code() == 99 {
+        println!("TEST SKIPPED: bind mount not possible");
+        return;
+    }
+    result.code_is(code);
+    if code == 0 {
+        result.no_output();
+    } else {
+        result.stderr_contains("not replacing");
+    }
+    assert_eq!(at.read("dir/file"), "content");
+}
+
+#[rstest]
+#[case::backup(&["--backup=simple", "a", "A"])]
+#[case::backup_of_linked_file(&["--backup=simple", "linked", "LINKED"])]
+#[case::backup_of_directory(&["--backup=simple", "-T", "d", "D"])]
+#[case::backup_and_update_of_directory(&["--backup=simple", "--update", "-T", "d", "D"])]
+fn test_mv_backup_onto_itself_case_insensitive(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "content");
+    at.mkdir("d");
+    if !at.file_exists("A") {
+        println!("TEST SKIPPED: the file system is case-sensitive");
+        return;
+    }
+
+    at.write("linked", "content");
+    at.hard_link("linked", "other");
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_contains("are the same file");
+    let names: Vec<_> = std::fs::read_dir(at.as_string())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    for name in ["a", "linked", "d"] {
+        assert!(names.contains(&name.into()), "{name} was renamed");
+    }
+    assert_eq!(at.read("a"), "content");
+    assert_eq!(at.read("linked"), "content");
+}
+
+#[test]
+#[cfg(all(unix, not(any(target_os = "android", wasi_runner))))]
+fn test_mv_backup_hard_link_whose_name_differs_in_case() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "content");
+    if at.file_exists("A") {
+        println!("TEST SKIPPED: the file system is case-insensitive");
+        return;
+    }
+    at.hard_link("a", "A");
+
+    ucmd.args(&["--backup=simple", "a", "A"])
+        .succeeds()
+        .no_output();
+    assert!(!at.file_exists("a"));
+    assert!(at.file_exists("A"));
+    assert!(at.file_exists("A~"));
+}
+
+#[test]
+fn test_mv_backup_update_onto_itself_case_insensitive() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "content");
+    if !at.file_exists("A") {
+        println!("TEST SKIPPED: the file system is case-sensitive");
+        return;
+    }
+
+    ucmd.args(&["--backup=simple", "--update", "a", "A"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("a"), "content");
+    assert!(!at.file_exists("A~"));
+}
+
+#[test]
+#[cfg(windows)]
+fn test_mv_onto_itself_through_verbatim_path() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("dir");
+    at.write("dir/file", "content");
+    let dir = format!(r"\\?\{}", at.plus_as_string("dir"));
+    let other_case = format!(r"{dir}\FILE");
+
+    for has_other_link in [false, true] {
+        if has_other_link {
+            at.hard_link("dir/file", "dir/other");
+        }
+        for (option, target) in [
+            ("--force", &dir),
+            ("--backup=simple", &dir),
+            ("--backup=simple", &other_case),
+        ] {
+            ts.ucmd()
+                .args(&[option, "dir/file", target])
+                .fails_with_code(1)
+                .stderr_contains("are the same file");
+            assert_eq!(at.read("dir/file"), "content");
+        }
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn test_mv_keeps_empty_directory_moved_onto_itself() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("d");
+
+    ucmd.args(&["-T", "d", "D"])
+        .fails_with_code(1)
+        .stderr_contains("are the same file");
+    assert!(at.dir_exists("d"));
+}
+
+#[test]
+#[cfg(windows)]
+fn test_mv_changes_case() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "content");
+
+    ucmd.args(&["a", "A"]).succeeds().no_output();
+    let entry = std::fs::read_dir(at.as_string()).unwrap().next().unwrap();
+    assert_eq!(entry.unwrap().file_name(), "A");
+    assert_eq!(at.read("A"), "content");
+}
+
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_dangling_symlink_to_folder() {
@@ -790,6 +1008,68 @@ fn test_mv_dangling_symlink_to_folder() {
     ucmd.arg("abc").arg("x").succeeds();
 
     assert!(at.symlink_exists("x/abc"));
+}
+
+#[rstest]
+#[case::newer_folder(&["--update"], true)]
+#[case::newer_folder_and_backup(&["--update", "--backup"], true)]
+#[case::older_folder(&["--update"], false)]
+#[case::older_folder_and_backup(&["--update", "--backup"], false)]
+#[cfg(all(unix, not(any(target_os = "android", wasi_runner))))]
+fn test_mv_update_symlink_onto_folder_behind_it(#[case] args: &[&str], #[case] is_newer: bool) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("folder");
+    at.relative_symlink_dir("folder", "link");
+    let time = if is_newer {
+        std::time::SystemTime::now() + std::time::Duration::from_secs(3600)
+    } else {
+        std::time::UNIX_EPOCH
+    };
+    std::fs::File::open(at.plus("folder"))
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+
+    let result = ucmd.args(args).args(&["-T", "link", "link/"]).run();
+    if is_newer {
+        result.success().no_output();
+    } else {
+        result
+            .failure()
+            .stderr_contains("'link' and 'link/' are the same file");
+    }
+    assert!(at.is_symlink("link"));
+    assert!(at.dir_exists("folder"));
+}
+
+#[rstest]
+#[case::readable(false)]
+#[case::locked_by_another_program(true)]
+#[cfg(windows)]
+fn test_mv_change_of_case_keeps_file_if_rename_is_denied(#[case] is_locked: bool) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use uucore::windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "content");
+    // Without the right to create files (WD), the file can be deleted, but not renamed.
+    let icacls = std::process::Command::new("icacls")
+        .args([&at.as_string(), "/deny", "*S-1-1-0:(WD)"])
+        .output()
+        .unwrap();
+    assert!(icacls.status.success());
+
+    let lock = is_locked.then(|| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_DELETE)
+            .open(at.plus("a"))
+            .unwrap()
+    });
+    // Administrators may still be allowed to rename it.
+    ucmd.args(&["a", "A"]).run();
+    drop(lock);
+    assert_eq!(at.read("a"), "content");
 }
 
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
