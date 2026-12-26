@@ -463,18 +463,40 @@ fn recreate_arguments(args: &[OsString], cmd: &Command) -> (Vec<OsString>, Colum
     // `-e` ends a cluster of short flags that take no value of their own, as in `-tre`.
     // Options that do take a value are excluded so that `-se` keeps meaning `-s e`.
     let e_regex = Regex::new(r"^-[dtTrFfabmJ]*e$").unwrap();
-    let mut arguments = args.to_owned();
-    let num_option = args
-        .iter()
-        .take_while(|arg| *arg != "--")
-        .position(|x| x.to_str().is_some_and(|x| x.trim() == "-n"));
-    if let Some(pos) = num_option
-        && let Some(num_val_opt) = args.get(pos + 1)
-        && !num_val_opt.to_str().is_some_and(|s| num_regex.is_match(s))
-    {
-        let could_be_file = arguments.remove(pos + 1);
-        arguments.insert(pos + 1, NumberingMode::default().width.to_string().into());
-        arguments.insert(pos + 2, could_be_file);
+    // `-n`'s value is optional, and clap only takes it attached, but GNU keeps a
+    // leading `=` in `-n=WIDTH` as the separator. Hand clap `-n` and `=WIDTH` as
+    // two arguments so the `=` is not eaten. A bare `-n` followed by a token that
+    // is not a numbering argument is followed by a file name, so give it the
+    // default width and leave that token to the operand pass. The value of a
+    // preceding option, and everything after `--`, is left alone.
+    let mut arguments: Vec<OsString> = Vec::with_capacity(args.len());
+    let mut value_follows = false;
+    for (index, arg) in args.iter().enumerate() {
+        if arg == "--" {
+            arguments.push(arg.clone());
+            arguments.extend(args[index + 1..].iter().cloned());
+            break;
+        }
+        let is_value = value_follows;
+        let text = arg.to_str();
+        value_follows = !is_value && text.is_some_and(|text| takes_next_argument(cmd, text));
+        if is_value {
+            arguments.push(arg.clone());
+        } else if let Some(value) = text.and_then(|s| s.strip_prefix("-n=")) {
+            arguments.push("-n".into());
+            arguments.push(format!("={value}").into());
+        } else if text.is_some_and(|s| s.trim() == "-n") {
+            arguments.push(arg.clone());
+            let next = args.get(index + 1);
+            let next_is_numbering = next
+                .and_then(|next| next.to_str())
+                .is_some_and(|next| num_regex.is_match(next));
+            if next.is_some() && !next_is_numbering {
+                arguments.push(NumberingMode::default().width.to_string().into());
+            }
+        } else {
+            arguments.push(arg.clone());
+        }
     }
 
     // `-e` takes an optional attached argument, which clap cannot express, so it is filled in
@@ -857,13 +879,13 @@ fn build_options(
                 Ok(_) => return Err(invalid_too_large(i)),
                 Err(_) => {
                     let digits = i.get(1..).unwrap_or_default();
-                    match digits.parse::<usize>() {
-                        Ok(res @ ..=MAX_INT_VALUE) => res,
-                        Ok(_) => return Err(invalid_too_large(digits)),
-                        Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
-                            return Err(invalid_too_large(digits));
+                    if digits.is_empty() {
+                        NumberingMode::default().width
+                    } else {
+                        match digits.parse::<usize>() {
+                            Ok(res @ ..=MAX_INT_VALUE) => res,
+                            _ => return Err(invalid_too_large(digits)),
                         }
-                        Err(_) => NumberingMode::default().width,
                     }
                 }
             };

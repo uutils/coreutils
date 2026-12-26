@@ -83,6 +83,62 @@ fn test_number_lines_empty_value_is_rejected() {
         .stderr_contains("pr: '-n' extra characters or invalid number in the argument");
 }
 
+#[rstest]
+#[case::width_after_equals(&["-t", "-n=3"], "  1=abc\n")]
+#[case::default_width_after_equals(&["-t", "-n="], "    1=abc\n")]
+fn test_number_lines_short_option_keeps_separator_before_equals(
+    #[case] args: &[&str],
+    #[case] expected: &str,
+) {
+    // GNU reads `-n=3` as separator '=' with width 3, and `-n=` as separator
+    // '=' with the default width; `=` stays the separator rather than being
+    // eaten by the option parser.
+    new_ucmd!()
+        .args(args)
+        .pipe_in("abc\n")
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[test]
+fn test_number_lines_invalid_width_after_equals() {
+    new_ucmd!()
+        .args(&["-t", "-n==5", "test_one_page.log"])
+        .fails_with_code(1)
+        .stderr_contains("pr: '-n' extra characters or invalid number in the argument: '=5'");
+}
+
+#[test]
+fn test_number_lines_equals_is_not_an_option_after_double_dash_or_as_option_value() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("-n=x", "abc\n");
+
+    // After `--`, `-n=x` is a file name, not an option.
+    ucmd.args(&["-t", "--", "-n=x"])
+        .succeeds()
+        .stdout_is("abc\n");
+
+    // As the value of `-h`, `-n=x` is the header string, not an option.
+    new_ucmd!()
+        .args(&["-h", "-n=x"])
+        .pipe_in("abc\n")
+        .succeeds()
+        .stdout_contains("-n=x");
+}
+
+#[test]
+fn test_number_lines_split_does_not_shift_later_operands() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file.txt", "abc\n");
+
+    // The earlier `-n=3` becomes two arguments; the file name after the bare
+    // `-n` must still be read as a file, not shift where the default width is
+    // placed. clap keeps the last `-n`, so the bare one numbers with width 5.
+    ucmd.args(&["-n=3", "-t", "-n", "file.txt"])
+        .succeeds()
+        .stdout_is("    1\tabc\n");
+}
+
 #[test]
 fn test_number_lines_without_value_numbers_lines() {
     // A bare -n/--number-lines numbers lines with the default 5-wide, tab format.
