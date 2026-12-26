@@ -514,9 +514,7 @@ fn touch_file(
 
     let metadata_result = uucore::fs::get_metadata(path, !opts.no_deref);
     // A file that does not exist yet is created as a regular one.
-    let is_regular = metadata_result
-        .as_ref()
-        .map_or(true, std::fs::Metadata::is_file);
+    let is_regular = metadata_result.as_ref().map_or(true, fs::Metadata::is_file);
 
     if let Err(e) = metadata_result {
         if e.kind() != ErrorKind::NotFound {
