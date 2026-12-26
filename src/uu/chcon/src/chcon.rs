@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (vars) RFILE RDONLY CLOEXEC ENODATA relabeler readlinkat
+// spell-checker:ignore (vars) RFILE RDONLY CLOEXEC ENODATA ENOTSUP relabeler readlinkat
 
 #![cfg(any(target_os = "linux", target_os = "android"))]
 #![allow(clippy::upper_case_acronyms)]
@@ -92,8 +92,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             };
             let text = context
                 .to_c_str()
-                .map_err(|e| fatal(Error::from_selinux(getting, e)))?;
-            Target::Whole(text.to_owned())
+                .map_err(|e| fatal(Error::from_selinux(&getting, e)))?;
+            let text = reference_context(text)
+                .map_err(|e| fatal(Error::from_io1(getting, reference, e)))?;
+            Target::Whole(text)
         }
 
         CommandLineMode::ContextBased { context } => {
@@ -155,6 +157,14 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         Err(libc::EXIT_FAILURE.into())
     } else {
         Ok(())
+    }
+}
+
+fn reference_context(text: &CStr) -> io::Result<CString> {
+    match text.to_bytes() {
+        b"" => Err(io::Error::from_raw_os_error(libc::ENOTSUP)),
+        b"unlabeled" => Err(io::Error::from_raw_os_error(libc::ENODATA)),
+        _ => Ok(text.to_owned()),
     }
 }
 
@@ -735,4 +745,27 @@ fn warn_directory_cycle(file_name: &Path) {
         "{}",
         translate!("chcon-warning-circular-directory", "file" => file_name.quote())
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_context_rejects_missing_labels() {
+        assert_eq!(
+            reference_context(c"unlabeled").unwrap_err().raw_os_error(),
+            Some(libc::ENODATA)
+        );
+        assert_eq!(
+            reference_context(c"").unwrap_err().raw_os_error(),
+            Some(libc::ENOTSUP)
+        );
+        for text in [
+            c"system_u:object_r:etc_t:s0",
+            c"system_u:object_r:unlabeled:s0",
+        ] {
+            assert_eq!(reference_context(text).unwrap().as_c_str(), text);
+        }
+    }
 }
