@@ -12,9 +12,9 @@ use rstest::rstest;
 
 #[cfg(not(windows))]
 use uutests::unwrap_or_return;
-use uutests::util::TestScenario;
 #[cfg(not(windows))]
 use uutests::util::expected_result;
+use uutests::util::{TestScenario, can_create_symlinks};
 use uutests::{at_and_ucmd, new_ucmd, util_name};
 
 #[cfg(not(target_os = "openbsd"))]
@@ -653,6 +653,10 @@ fn test_du_non_existing_files() {
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_du_soft_link() {
+    if !can_create_symlinks() {
+        println!("Skipping test: this process cannot create symbolic links");
+        return;
+    }
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
@@ -818,6 +822,10 @@ fn du_d_flag(s: &str) {
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_du_dereference() {
+    if !can_create_symlinks() {
+        println!("Skipping test: this process cannot create symbolic links");
+        return;
+    }
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
@@ -2110,6 +2118,10 @@ fn test_du_bytes() {
 
 #[test]
 fn test_du_exclude() {
+    if !can_create_symlinks() {
+        println!("Skipping test: this process cannot create symbolic links");
+        return;
+    }
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
