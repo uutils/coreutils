@@ -779,6 +779,54 @@ fn test_mv_same_hardlink() {
         .stderr_only(format!("mv: '{file_a}' and '{file_b}' are the same file\n"));
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_same_hardlink_into_dir() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "content");
+    at.mkdir("d");
+    at.hard_link("a", "d/a");
+
+    ucmd.args(&["a", "d"])
+        .fails_with_code(1)
+        .stderr_only("mv: 'a' and 'd/a' are the same file\n");
+    assert_eq!(at.read("a"), "content");
+    assert_eq!(at.read("d/a"), "content");
+}
+
+#[test]
+fn test_mv_backup_onto_same_entry() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a", "content");
+    at.mkdir("d");
+
+    for args in [
+        &["--backup", "a", "a"][..],
+        &["--backup", "a", "."],
+        &["-b", "d", "."],
+    ] {
+        let target = if args[2] == "." {
+            format!("./{}", args[1])
+        } else {
+            args[2].to_string()
+        };
+        scene
+            .ucmd()
+            .args(args)
+            .fails_with_code(1)
+            .stderr_only(format!(
+                "mv: '{}' and '{target}' are the same file\n",
+                args[1]
+            ));
+    }
+    assert_eq!(at.read("a"), "content");
+    assert!(at.dir_exists("d"));
+    assert!(!at.file_exists("a~"));
+    assert!(!at.dir_exists("d~"));
+}
+
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_dangling_symlink_to_folder() {
