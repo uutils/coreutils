@@ -214,17 +214,20 @@ impl From<OwnedFileDescriptorOrHandle> for Stdio {
     }
 }
 
-/// Takes ownership of the stdout descriptor because WASI cannot duplicate descriptors.
+/// Borrows the stdout descriptor because WASI cannot duplicate descriptors.
 ///
-/// The returned value closes file descriptor 1 when dropped. Call this
-/// function only once per process. A second call closes an already-closed
-/// descriptor and corrupts stdout.
+/// No value owns file descriptor 1 for the life of the process.
+/// Wrap the result, or any `File` built from it via
+/// [`OwnedFileDescriptorOrHandle::into_file`], in [`std::mem::ManuallyDrop`].
+/// Leak that wrapper instead of dropping it.
+/// A normal drop closes descriptor 1 and breaks the rest of the program.
 #[cfg(target_os = "wasi")]
 impl TryFrom<io::Stdout> for OwnedFileDescriptorOrHandle {
     type Error = io::Error;
 
     fn try_from(stdout: io::Stdout) -> io::Result<Self> {
-        // SAFETY: `io::Stdout` does not own descriptor 1, so only this handle closes it.
+        // SAFETY: The caller leaks the result instead of dropping it.
+        // This does not create a second owner of descriptor 1.
         let fd = unsafe { OwnedFd::from_raw_fd(stdout.as_raw_fd()) };
         Ok(Self::new(fd))
     }

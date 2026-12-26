@@ -27,11 +27,13 @@ use uucore::translate;
 
 use std::cmp;
 use std::env;
+#[cfg(not(target_os = "wasi"))]
 use std::ffi::OsString;
 #[cfg(any(unix, target_os = "wasi"))]
 use std::fs::Metadata;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::mem::ManuallyDrop;
 #[cfg(any(unix, target_os = "wasi"))]
 use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(unix)]
@@ -663,7 +665,10 @@ enum Density {
 /// Data destinations.
 enum Dest {
     /// Output to stdout.
-    Stdout(File),
+    ///
+    /// `ManuallyDrop` wraps this because the drop behavior is platform-specific.
+    /// See the `Drop` impl below.
+    Stdout(ManuallyDrop<File>),
 
     /// Output to a file.
     ///
@@ -678,6 +683,30 @@ enum Dest {
     /// Output to nothing, dropping each byte written to the output.
     #[cfg(unix)]
     Sink,
+}
+
+impl Drop for Dest {
+    fn drop(&mut self) {
+        let Self::Stdout(stdout) = self else {
+            return;
+        };
+
+        #[cfg(not(target_os = "wasi"))]
+        // SAFETY: Nothing uses `stdout` after this point.
+        // `Dest` drops only once.
+        // On this path, this `File` wraps a duplicated descriptor.
+        // Closing it here is correct.
+        unsafe {
+            ManuallyDrop::drop(stdout);
+        }
+
+        // WASI cannot duplicate descriptors.
+        // This `File` wraps the real file descriptor 1, not a copy.
+        // Closing it closes standard output for the rest of the process.
+        // This code leaks it instead.
+        #[cfg(target_os = "wasi")]
+        let _ = stdout;
+    }
 }
 
 impl Dest {
@@ -718,7 +747,7 @@ impl Dest {
     #[cfg_attr(not(unix), allow(unused_variables))]
     fn seek(&mut self, n: u64, obs: usize) -> io::Result<u64> {
         match self {
-            Self::Stdout(stdout) => io::copy(&mut io::repeat(0).take(n), stdout),
+            Self::Stdout(stdout) => io::copy(&mut io::repeat(0).take(n), &mut **stdout),
             Self::File(f, _) => {
                 #[cfg(unix)]
                 if let Ok(Some(len)) = try_get_len_of_block_device(f)
@@ -907,7 +936,7 @@ impl<'a> Output<'a> {
     /// Instantiate this struct with stdout as a destination.
     fn new_stdout(settings: &'a Settings) -> UResult<Self> {
         let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
-        let mut dst = Dest::Stdout(fx.into_file());
+        let mut dst = Dest::Stdout(ManuallyDrop::new(fx.into_file()));
         dst.seek(settings.seek, settings.obs)
             .map_err_context(|| translate!("dd-error-write-error"))?;
         Ok(Self { dst, settings })
@@ -975,6 +1004,7 @@ impl<'a> Output<'a> {
     /// This is useful e.g. for the case when the file descriptor was
     /// already opened by the system (stdout) and has a state
     /// (current position) that shall be used.
+    #[cfg(not(target_os = "wasi"))]
     fn new_file_from_stdout(settings: &'a Settings) -> UResult<Self> {
         let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1600,6 +1630,7 @@ fn below_count_limit(count: Option<Num>, rstat: &ReadStat) -> bool {
 /// `"/dev/stdout"`. However, if this process were invoked as `dd >
 /// outfile`, then this function returns the canonicalized path to
 /// `outfile`, something like `"/path/to/outfile"`.
+#[cfg(not(target_os = "wasi"))]
 fn stdout_canonicalized() -> OsString {
     match Path::new("/dev/stdout").canonicalize() {
         Ok(p) => p.into_os_string(),
@@ -1623,6 +1654,7 @@ fn stdout_canonicalized() -> OsString {
 /// ```
 ///
 /// then this function would return false.
+#[cfg(not(target_os = "wasi"))]
 fn is_stdout_redirected_to_seekable_file() -> bool {
     let s = stdout_canonicalized();
     let p = Path::new(&s);
@@ -1697,6 +1729,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             Output::new_fifo(Path::new(&outfile), &settings)?
         }
         Some(ref outfile) => Output::new_file(Path::new(&outfile), &settings)?,
+        // WASI has no `/dev/stdout` to check.
+        // Reusing the stdout descriptor as an owned `File` is unsound there.
+        // See `Dest::Stdout`.
+        #[cfg(not(target_os = "wasi"))]
         None if is_stdout_redirected_to_seekable_file() => Output::new_file_from_stdout(&settings)?,
         None => Output::new_stdout(&settings)?,
     };
