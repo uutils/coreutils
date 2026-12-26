@@ -4209,6 +4209,37 @@ fn test_copy_through_dangling_symlink_force() {
 }
 
 #[test]
+#[cfg(not(windows))]
+fn test_cp_recursive_force_over_dangling_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("src");
+    at.write("src/file", "new");
+    at.relative_symlink_file("new-target", "src/link");
+    at.mkdir("dest");
+    at.write("dest/file", "old");
+    at.relative_symlink_file("old-target", "dest/link");
+    ucmd.args(&["-rf", "src/.", "dest"]).succeeds().no_output();
+    assert_eq!(at.read("dest/file"), "new");
+    assert_eq!(at.read_symlink("dest/link"), "new-target");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_cp_update_keeps_newer_dangling_symlink() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.relative_symlink_file("new", "older");
+    at.relative_symlink_file("old", "newer");
+    let epoch = filetime::FileTime::zero();
+    filetime::set_symlink_file_times(at.plus("older"), epoch, epoch).unwrap();
+
+    scene.ucmd().args(&["-duf", "older", "newer"]).succeeds();
+    assert_eq!(at.read_symlink("newer"), "old");
+    scene.ucmd().args(&["-duf", "newer", "older"]).succeeds();
+    assert_eq!(at.read_symlink("older"), "old");
+}
+
+#[test]
 #[cfg(unix)]
 fn test_cp_archive_on_nonexistent_file() {
     new_ucmd!()
