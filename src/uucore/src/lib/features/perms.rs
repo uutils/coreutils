@@ -11,7 +11,7 @@ use crate::display::Quotable;
 use crate::error::{UResult, USimpleError, strip_errno};
 pub use crate::features::entries;
 pub use crate::features::fs::get_metadata;
-use crate::{show_error, translate};
+use crate::{show_error, translate, translate_text};
 
 use clap::{Arg, ArgMatches, Command};
 
@@ -128,15 +128,6 @@ fn owner_name(uid: u32, gid: u32, verbosity: &Verbosity) -> String {
     }
 }
 
-/// What is being changed, as named in the messages.
-fn attribute_name(verbosity: &Verbosity) -> &'static str {
-    if verbosity.groups_only {
-        "group"
-    } else {
-        "ownership"
-    }
-}
-
 /// Describe a successful change of the file `meta` described before it; empty
 /// if `verbosity` does not ask for it.
 fn describe_change(
@@ -149,12 +140,16 @@ fn describe_change(
     let changed = dest_uid != meta.uid() || dest_gid != meta.gid();
     match verbosity.level {
         VerbosityLevel::Changes | VerbosityLevel::Verbose if changed => {
-            format!(
-                "changed {} of {} from {} to {}",
-                attribute_name(verbosity),
-                path.quote(),
-                owner_name(meta.uid(), meta.gid(), verbosity),
-                owner_name(dest_uid, dest_gid, verbosity)
+            let key = if verbosity.groups_only {
+                "perms-group-changed"
+            } else {
+                "perms-ownership-changed"
+            };
+            translate_text!(
+                key,
+                "file" => path.quote(),
+                "from" => owner_name(meta.uid(), meta.gid(), verbosity),
+                "to" => owner_name(dest_uid, dest_gid, verbosity)
             )
         }
         VerbosityLevel::Verbose => {
@@ -165,20 +160,21 @@ fn describe_change(
 }
 
 fn describe_retained(path: &Path, owner: &str, verbosity: &Verbosity) -> String {
-    format!(
-        "{} of {} retained as {owner}",
-        attribute_name(verbosity),
-        path.quote()
-    )
+    let key = if verbosity.groups_only {
+        "perms-group-retained"
+    } else {
+        "perms-ownership-retained"
+    };
+    translate_text!(key, "file" => path.quote(), "owner" => owner)
 }
 
 fn describe_error(path: &Path, error: &std::io::Error, verbosity: &Verbosity) -> String {
-    format!(
-        "changing {} of {}: {}",
-        attribute_name(verbosity),
-        path.quote(),
-        strip_errno(error)
-    )
+    let key = if verbosity.groups_only {
+        "perms-error-changing-group"
+    } else {
+        "perms-error-changing-ownership"
+    };
+    translate_text!(key, "file" => path.quote(), "error" => strip_errno(error))
 }
 
 pub enum IfFrom {
@@ -283,10 +279,10 @@ impl ChownExecutor {
         let path = root.as_ref();
         let Some(meta) = self.obtain_meta(path, self.dereference) else {
             if self.verbosity.level == VerbosityLevel::Verbose {
-                self.write_verbose_line(&format!(
-                    "failed to change ownership of {} to {}",
-                    path.quote(),
-                    self.raw_owner
+                self.write_verbose_line(&translate_text!(
+                    "perms-ownership-change-failed-unknown",
+                    "file" => path.quote(),
+                    "to" => self.raw_owner.as_str()
                 ));
             }
             return 1;
@@ -797,12 +793,16 @@ impl ChownExecutor {
         let (uid, gid) = (meta.uid(), meta.gid());
         let dest_uid = self.dest_uid.unwrap_or(uid);
         let dest_gid = self.dest_gid.unwrap_or(gid);
-        let line = format!(
-            "failed to change {} of {} from {} to {}",
-            attribute_name(&self.verbosity),
-            path.quote(),
-            owner_name(uid, gid, &self.verbosity),
-            owner_name(dest_uid, dest_gid, &self.verbosity)
+        let key = if self.verbosity.groups_only {
+            "perms-group-change-failed"
+        } else {
+            "perms-ownership-change-failed"
+        };
+        let line = translate_text!(
+            key,
+            "file" => path.quote(),
+            "from" => owner_name(uid, gid, &self.verbosity),
+            "to" => owner_name(dest_uid, dest_gid, &self.verbosity)
         );
         self.write_verbose_line(&line);
     }
