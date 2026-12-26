@@ -12,7 +12,7 @@
 //! instead of parsing error strings, providing a more robust solution.
 //!
 
-use crate::error::{UResult, USimpleError};
+use crate::error::{UClapError, UResult, USimpleError};
 use crate::locale::{translate, translate_text};
 
 use clap::error::{ContextKind, ErrorKind};
@@ -439,9 +439,8 @@ pub fn handle_clap_result_with_diagnostics(
 
 /// Handles clap command parsing with a custom exit code for errors.
 ///
-/// Similar to `handle_clap_result` but allows specifying a custom exit code
-/// for error conditions. This is useful for utilities that need specific
-/// exit codes for different error types.
+/// The custom exit code applies to parsing errors and failures to write
+/// the version. If these differ, use [`handle_clap_result_with_exit_codes`].
 ///
 /// # Arguments
 ///
@@ -452,12 +451,8 @@ pub fn handle_clap_result_with_diagnostics(
 /// # Returns
 ///
 /// * `Ok(ArgMatches)` - Successfully parsed command-line arguments
-/// * `Err` - For help/version display (preserves original styling)
-///
-/// # Exit Behavior
-///
-/// This function will call `std::process::exit()` with the specified exit code
-/// when encountering parsing errors (except help/version which use exit code 0).
+/// * `Err` - A parsing error or a request to display help or version.
+///   Successfully printing help or version returns status 0.
 ///
 /// # Examples
 ///
@@ -478,9 +473,24 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    handle_clap_result_with_exit_codes(cmd, itr, exit_code, exit_code)
+}
+
+/// Like [`handle_clap_result_with_exit_code`], for utilities such as `tty`
+/// that distinguish invalid arguments from a failure to print the version.
+pub fn handle_clap_result_with_exit_codes<I, T>(
+    cmd: Command,
+    itr: I,
+    exit_code: i32,
+    write_error_code: i32,
+) -> UResult<ArgMatches>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
     cmd.try_get_matches_from(itr).map_err(|e| {
         if e.exit_code() == 0 {
-            e.into() // Preserve help/version
+            Box::new(e.with_exit_code(write_error_code))
         } else {
             let formatter = ErrorFormatter::new(crate::util_name());
             let code = formatter.print_error(&e, exit_code);

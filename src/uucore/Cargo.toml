@@ -146,7 +146,7 @@ utmp-classic = { workspace = true, optional = true }
 walkdir = { workspace = true, optional = true }
 
 [features]
-default = ["signals"]
+default = ["rustix/std", "signals"]
 # * non-default features
 backup-control = ["fs"]
 colors = []
