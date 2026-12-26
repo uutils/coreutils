@@ -22,9 +22,9 @@ use uucore::show_error;
 use uucore::translate;
 
 use super::super::{
-    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend, remove_file,
-    report_verbose_write_error, show_permission_denied_error, show_removal_error,
-    verbose_removed_directory, verbose_removed_file,
+    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend,
+    prompt_unreadable_dir, remove_file, report_verbose_write_error, show_permission_denied_error,
+    show_removal_error, verbose_removed_directory, verbose_removed_file,
 };
 
 #[inline]
@@ -377,7 +377,7 @@ pub fn safe_remove_dir_recursive(
 
         // Before trying to remove the directory, check if it's actually empty
         // This handles the case where some children weren't removed due to user "no" responses
-        if !is_dir_empty(path) {
+        if !is_dir_empty(path).unwrap_or(false) {
             // Directory is not empty, so we can't/shouldn't remove it
             // In interactive mode, this might be expected if user said "no" to some children
             // In non-interactive mode, this indicates an error (some children couldn't be removed)
@@ -436,13 +436,13 @@ fn path_push(buf: &mut Vec<u8>, name: &OsStr) {
 /// descriptor rather than the path: past `PATH_MAX` a path-based check just
 /// fails, and a failure counts as non-empty, so rm would prompt before
 /// descending into an empty directory and leave it behind when that prompt is
-/// declined. An unreadable directory still counts as non-empty.
+/// declined.
 #[cfg(not(target_os = "redox"))]
-fn is_subdir_empty(dir_fd: &DirFd, name: &OsStr) -> bool {
+fn is_subdir_empty(dir_fd: &DirFd, name: &OsStr) -> std::io::Result<bool> {
     dir_fd
         .open_subdir(name, SymlinkBehavior::NoFollow)
         .and_then(|fd| fd.read_dir())
-        .is_ok_and(|entries| entries.is_empty())
+        .map(|entries| entries.is_empty())
 }
 
 #[cfg(not(target_os = "redox"))]
@@ -562,12 +562,30 @@ pub fn safe_remove_dir_recursive_impl(
                 break 'entry false;
             }
 
-            // Ask user if they want to descend into this directory
-            if options.interactive == InteractiveMode::Always
-                && !is_subdir_empty(&cur_fd, &entry_name)
-                && !prompt_descend(path_of(&path_buf))
-            {
-                break 'entry false;
+            if options.interactive == InteractiveMode::Always {
+                match is_subdir_empty(&cur_fd, &entry_name) {
+                    Ok(true) => {}
+                    // There is no way to descend into this directory, so do not
+                    // offer to. Only -d allows removing it unseen, if empty.
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                        let path = path_of(&path_buf);
+                        if !options.dir {
+                            error |= show_permission_denied_error(path);
+                        } else if prompt_unreadable_dir(
+                            path,
+                            mode_writable(entry_stat.st_mode as libc::mode_t),
+                        ) {
+                            error |= handle_permission_denied(&cur_fd, &entry_name, path, options);
+                        }
+                        break 'entry false;
+                    }
+                    // Ask user if they want to descend into this directory
+                    _ => {
+                        if !prompt_descend(path_of(&path_buf)) {
+                            break 'entry false;
+                        }
+                    }
+                }
             }
 
             // Recursively remove subdirectory using safe traversal. rm never
