@@ -20,10 +20,10 @@ use uucore::line_ending::LineEnding;
 use uucore::translate;
 
 // Unlike `std::io::Stdin`, this does not read EBADF as end of file.
-#[cfg(windows)]
-use std::io::Stdin as StdinReader;
 #[cfg(not(windows))]
-use uucore::io::StdinRaw as StdinReader;
+type StdinReader = BufReader<uucore::io::StdinRaw>;
+#[cfg(windows)]
+type StdinReader = std::io::StdinLock<'static>;
 
 mod options {
     pub const DELIMITER: &str = "delimiters";
@@ -101,7 +101,7 @@ fn paste(
 ) -> UResult<()> {
     let unescaped_and_encoded_delimiters = parse_delimiters(delimiters)?;
 
-    let stdin_once_cell = OnceCell::<Rc<RefCell<BufReader<StdinReader>>>>::new();
+    let stdin_once_cell = OnceCell::<Rc<RefCell<StdinReader>>>::new();
 
     let mut input_source_vec = Vec::with_capacity(filenames.len());
     // GNU checks this only when it merges stdin with files, once these are open.
@@ -115,7 +115,7 @@ fn paste(
         let input_source = if filename == "-" {
             InputSource::StandardInput(
                 stdin_once_cell
-                    .get_or_init(|| Rc::new(RefCell::new(BufReader::new(new_stdin_reader()))))
+                    .get_or_init(|| Rc::new(RefCell::new(new_stdin_reader())))
                     .clone(),
             )
         } else {
@@ -398,15 +398,15 @@ impl<'a> DelimiterState<'a> {
 
 fn new_stdin_reader() -> StdinReader {
     #[cfg(not(windows))]
-    return StdinReader::new();
+    return BufReader::new(uucore::io::StdinRaw::new());
     #[cfg(windows)]
-    return std::io::stdin();
+    return std::io::stdin().lock();
 }
 
 enum InputSource {
     /// An opened file and the name it was given as, for error messages.
     File(BufReader<File>, OsString),
-    StandardInput(Rc<RefCell<BufReader<StdinReader>>>),
+    StandardInput(Rc<RefCell<StdinReader>>),
 }
 
 impl InputSource {
