@@ -481,6 +481,19 @@ pub fn canonicalize<P: AsRef<Path>>(
     // raise Not a directory if required
     match miss_mode {
         MissingHandling::Existing => {
+            // Strip mode resolved nothing, so this is the only chance to find
+            // out whether the path exists at all. `metadata` follows the link,
+            // which is what turns a loop or a dangling target into the error
+            // the walk above would otherwise have raised.
+            if strip {
+                result.metadata().map_err(|err| {
+                    if is_symlink_loop_error(&err) {
+                        too_many_symlink_levels()
+                    } else {
+                        err
+                    }
+                })?;
+            }
             if has_to_be_directory {
                 ensure_is_directory(&result)?;
             }
