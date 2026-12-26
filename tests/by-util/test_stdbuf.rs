@@ -607,6 +607,29 @@ fn test_stdbuf_reports_signalled_command() {
         .fails_with_code(137);
 }
 
+#[test]
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    feature = "feat_external_libstdbuf",
+    not(wasi_runner)
+))]
+fn test_stdbuf_no_proc() {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new("stdbuf");
+    ts.cmd("unshare")
+        .args(&["-rm", "sh", "-c"])
+        .arg(format!(
+            "mount -t tmpfs tmpfs /proc && {} stdbuf -oL true",
+            ts.bin_path.display()
+        ))
+        .succeeds()
+        .no_output();
+}
+
 #[cfg(unix)]
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
 mod diagnostics {
