@@ -167,6 +167,7 @@ fs = [
   "libc",
   "rustix/fs",
   "rustix/std",
+  "safe-traversal",
   "windows-sys/Win32_Storage_FileSystem",
   "windows-sys/Win32_System_IO",
   "windows-sys/Win32_System_Ioctl",
