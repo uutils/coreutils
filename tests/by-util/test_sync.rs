@@ -373,3 +373,27 @@ fn test_sync_fs_write_only_file() {
     at.set_mode("file", 0o200);
     ucmd.arg("--file-system").arg("file").succeeds().no_stderr();
 }
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_sync_continues_after_open_error() {
+    for flag in [None, Some("--data"), Some("--file-system")] {
+        let mut cmd = new_ucmd!();
+        if let Some(f) = flag {
+            cmd.arg(f);
+        }
+        let result = cmd
+            .arg("nonexistent1")
+            .arg("/dev/null")
+            .arg("nonexistent2")
+            .fails_with_code(1);
+        result
+            .stderr_contains("nonexistent1")
+            .stderr_contains("nonexistent2");
+        if flag != Some("--file-system") {
+            result
+                .stderr_contains("error syncing")
+                .stderr_contains("/dev/null");
+        }
+    }
+}
