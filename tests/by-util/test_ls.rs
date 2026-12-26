@@ -8540,6 +8540,76 @@ fn test_ls_non_utf8_hidden() {
     scene.ucmd().succeeds().stdout_does_not_contain(".hidden");
 }
 
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_ls_invalid_utf8_grid_and_commas() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let os = OsStr::new::<str>;
+    let (bad, zero) = (OsStr::from_bytes(b"a\xffb"), OsStr::from_bytes(b"\xff")); // spell-checker:disable-line
+    for name in [bad, os("cc"), os("dd"), os("ee")] {
+        at.touch(name);
+    }
+
+    let check = |args: &[&str], files: &[&OsStr], expected: &[u8]| {
+        scene
+            .ucmd()
+            .env("LC_ALL", "C")
+            .env("LS_COLORS", "fi=32")
+            .args(args)
+            .args(files)
+            .succeeds()
+            .stdout_only_bytes(expected);
+    };
+
+    // spell-checker:disable
+    // Grid alignment (-C/-x), tab sizes (-T0/-T4/default 8), and --color
+    check(&["-CN", "-w12"], &[], b"a\xffb  dd\ncc  ee\n");
+    check(&["-xN", "-w12"], &[], b"a\xffb  cc\tdd\nee\n");
+    check(&["-xN", "-T0", "-w12"], &[], b"a\xffb  cc  dd\nee\n");
+    check(&["-xN", "-T4", "-w12"], &[], b"a\xffb\tcc\tdd\nee\n");
+    check(
+        &["-CN", "-T0", "-w12", "--color=always"],
+        &[],
+        b"\x1b[0m\x1b[32ma\xffb\x1b[0m  \x1b[32mdd\x1b[0m\n\x1b[32mcc\x1b[0m  \x1b[32mee\x1b[0m\n",
+    );
+
+    // Commas (-m) wrapping, quoted alignment, ragged -C tab+space padding, and zero-width entry
+    for name in [os("a b"), zero, os("bb"), os("dddd")] {
+        at.touch(name);
+    }
+    check(&["-mN", "-w6"], &[bad, os("cc")], b"a\xffb, cc\n");
+    check(
+        &["-mN", "-w6"],
+        &[bad, os("cc"), os("dd")],
+        b"a\xffb,\ncc, dd\n",
+    );
+    check(
+        &[
+            "-CT0",
+            "-w16",
+            "--quoting-style=shell",
+            "--show-control-chars",
+        ],
+        &[os("a b"), bad, os("cc"), os("dd")],
+        b"'a b'   cc\n a\xffb     dd\n",
+    );
+    check(
+        &["-CN", "-T4", "-w10"],
+        &[bad, os("dddd"), os("ee")],
+        b"a\xffb\t  ee\ndddd\n",
+    );
+    check(
+        &["-CNr", "-T0", "-w12"],
+        &[zero, os("bb"), os("cc"), os("dddd")],
+        b"\xff      cc\ndddd  bb\n",
+    );
+    // spell-checker:enable
+}
+
 #[test]
 fn test_ls_a_dotdot_no_error_on_wasi() {
     // On WASI the sandbox may block access to ".." at the preopened root.
