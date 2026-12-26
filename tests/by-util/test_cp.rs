@@ -10234,21 +10234,53 @@ fn test_recursive_copy_unwritable_destination_keeps_error_context() {
     assert_eq!(at.read("dest/source/readable"), "copied");
 }
 
-#[test]
+#[rstest]
+#[case::apostrophe("a/it's", "\"a/it's\" -> \"d/a/it's\"")]
+#[case::newline("a/b\nc", "'a/b'$'\\n''c' -> 'd/a/b'$'\\n''c'")]
 #[cfg(unix)]
-fn test_cp_parents_verbose_quotes_directories() {
+fn test_cp_parents_verbose_quotes_directories(#[case] dir: &str, #[case] expected: &str) {
     for recursive in [false, true] {
         let (at, mut ucmd) = at_and_ucmd!();
-        at.mkdir_all("a/it's");
-        at.touch("a/it's/f");
+        at.mkdir_all(format!("{dir}/g"));
+        at.touch(format!("{dir}/f"));
         at.mkdir("d");
         let source = if recursive {
             ucmd.arg("-r");
-            "a/it's"
+            format!("{dir}/g")
         } else {
-            "a/it's/f"
+            format!("{dir}/f")
         };
-        let result = ucmd.args(&["-v", "--parents", source, "d"]).succeeds();
-        result.stdout_contains("'a' -> 'd/a'\n\"a/it's\" -> \"d/a/it's\"\n");
+        ucmd.env("LC_ALL", "C")
+            .args(&["-v", "--parents", &source, "d"])
+            .succeeds()
+            .stdout_contains(format!("'a' -> 'd/a'\n{expected}\n"));
+    }
+}
+
+#[test]
+fn test_cp_filename_quoting() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("q");
+    let run = |locale, args: &[&str]| scene.ucmd().env("LC_ALL", locale).args(args).run();
+    run("C.UTF-8", &["\u{2066}", "q"])
+        .code_is(1)
+        .stderr_contains("cp: cannot stat '\u{2066}': ");
+    #[cfg(unix)]
+    {
+        at.touch("a\nb");
+        at.touch("q/a\nb");
+        run("C", &["-v", "-b", "a\nb", "q"])
+            .success()
+            .stdout_only("'a'$'\\n''b' -> 'q/a'$'\\n''b' (backup: 'q/a'$'\\n''b~')\n");
+        run("C", &["-v", "--remove-destination", "a\nb", "q"])
+            .success()
+            .stdout_only("removed 'q/a'$'\\n''b'\n'a'$'\\n''b' -> 'q/a'$'\\n''b'\n");
+        run("C", &["no\nsuch", "q"])
+            .code_is(1)
+            .stderr_only("cp: cannot stat 'no'$'\\n''such': No such file or directory\n");
+        run("C", &["-s", "a\nb", "q/a\nb"]).code_is(1).stderr_only(
+            "cp: 'q/a'$'\\n''b': can make relative symbolic links only in current directory\n",
+        );
     }
 }

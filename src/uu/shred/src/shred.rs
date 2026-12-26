@@ -19,6 +19,7 @@ use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::parser::parse_size::parse_size_u64;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::{format_usage, show_error, show_if_err};
 use uucore::{translate, translate_text};
 
@@ -284,7 +285,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let random_source = match matches.get_one::<String>(options::RANDOM_SOURCE) {
         Some(filepath) => Some(RefCell::new(
-            File::open(filepath).map_err_context(|| filepath.clone())?,
+            File::open(filepath).map_err_context(|| locale_aware_shell_escape(filepath))?,
         )),
         None => None,
     };
@@ -715,19 +716,19 @@ fn wipe_file(
         Ok(md) if md.is_dir() => {
             return Err(USimpleError::new(
                 1,
-                translate_text!("shred-failed-to-open-for-writing-is-a-directory", "file" => display_path.maybe_quote()),
+                translate_text!("shred-failed-to-open-for-writing-is-a-directory", "file" => locale_aware_shell_escape(display_path)),
             ));
         }
         Ok(md) if is_fifo(&md) => {
             return Err(USimpleError::new(
                 1,
-                translate_text!("shred-invalid-file-type", "file" => display_path.maybe_quote()),
+                translate_text!("shred-invalid-file-type", "file" => locale_aware_shell_escape(display_path)),
             ));
         }
         Ok(md) if is_special_file(&md) => {
             return Err(USimpleError::new(
                 1,
-                translate_text!("shred-not-a-file", "file" => display_path.maybe_quote()),
+                translate_text!("shred-not-a-file", "file" => locale_aware_shell_escape(display_path)),
             ));
         }
         Ok(md) => md,
@@ -737,7 +738,7 @@ fn wipe_file(
         {
             return Err(USimpleError::new(
                 1,
-                translate_text!("shred-failed-to-open-for-writing-not-a-directory", "file" => display_path.maybe_quote()),
+                translate_text!("shred-failed-to-open-for-writing-not-a-directory", "file" => locale_aware_shell_escape(display_path)),
             ));
         }
         Err(err) => {
@@ -750,7 +751,7 @@ fn wipe_file(
             open_options.custom_flags(libc::O_NONBLOCK);
             let err = open_options.open(path).err().unwrap_or(err);
             return Err(err).map_err_context(
-                || translate_text!("shred-failed-to-open-for-writing", "file" => display_path.maybe_quote()),
+                || translate_text!("shred-failed-to-open-for-writing", "file" => locale_aware_shell_escape(display_path)),
             );
         }
     };
@@ -806,7 +807,7 @@ fn wipe_file(
         .truncate(false)
         .open(path)
         .map_err_context(
-            || translate_text!("shred-failed-to-open-for-writing", "file" => display_path.maybe_quote()),
+            || translate_text!("shred-failed-to-open-for-writing", "file" => locale_aware_shell_escape(display_path)),
         )?;
 
     let size = match size {
@@ -817,7 +818,7 @@ fn wipe_file(
     for (i, pass_type) in pass_sequence.into_iter().enumerate() {
         if verbose {
             let pass_name = pass_name(&pass_type);
-            let msg = translate_text!("shred-pass-progress", "file" => display_path.maybe_quote());
+            let msg = translate_text!("shred-pass-progress", "file" => locale_aware_shell_escape(display_path));
             show_error!(
                 "{msg} {}/{total_passes} ({pass_name})...",
                 (i + 1).to_string()
@@ -825,7 +826,7 @@ fn wipe_file(
         }
         // size is an optional argument for exactly how many bytes we want to shred
         do_pass(&mut file, &pass_type, exact, random_source, size).map_err_context(
-            || translate_text!("shred-file-write-pass-failed", "file" => display_path.maybe_quote()),
+            || translate_text!("shred-file-write-pass-failed", "file" => locale_aware_shell_escape(display_path)),
         )?;
     }
 
@@ -834,11 +835,11 @@ fn wipe_file(
         // unlink below fails (e.g. in a read-only directory). For stdout,
         // this is all we do: the descriptor's file is never renamed or unlinked.
         file.set_len(0).map_err_context(
-            || translate_text!("shred-error-truncating", "file" => display_path.maybe_quote()),
+            || translate_text!("shred-error-truncating", "file" => locale_aware_shell_escape(display_path)),
         )?;
         if !is_stdout {
             do_remove(path, verbose, remove_method).map_err_context(
-                || translate_text!("shred-failed-to-remove-file", "file" => display_path.maybe_quote()),
+                || translate_text!("shred-failed-to-remove-file", "file" => locale_aware_shell_escape(display_path)),
             )?;
         }
     }
@@ -913,9 +914,9 @@ fn wipe_name(orig_path: &Path, verbose: bool, remove_method: RemoveMethod) -> io
                     if verbose {
                         show_error!(
                             "{}: {} {}",
-                            last_path.maybe_quote().to_string(),
+                            locale_aware_shell_escape(&last_path),
                             translate!("shred-renamed-to"),
-                            new_path.maybe_quote().to_string()
+                            locale_aware_shell_escape(&new_path)
                         );
                     }
 
@@ -941,7 +942,7 @@ fn do_remove(path: &Path, verbose: bool, remove_method: RemoveMethod) -> Result<
     if verbose {
         show_error!(
             "{}",
-            translate_text!("shred-removing", "file" => path.maybe_quote())
+            translate_text!("shred-removing", "file" => locale_aware_shell_escape(path))
         );
     }
 
@@ -956,7 +957,7 @@ fn do_remove(path: &Path, verbose: bool, remove_method: RemoveMethod) -> Result<
     if verbose {
         show_error!(
             "{}",
-            translate_text!("shred-removed", "file" => path.maybe_quote())
+            translate_text!("shred-removed", "file" => locale_aware_shell_escape(path))
         );
     }
 
