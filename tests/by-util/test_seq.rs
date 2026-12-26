@@ -1125,6 +1125,20 @@ fn test_parse_out_of_bounds_exponents() {
         .stdout_only("-0\n1\n");
 }
 
+// A first value too close to 0 to matter behaves like 0.
+#[rstest]
+#[case::equal_width(&["-w", "1e-2147483648", "2"], "0\n1\n2\n")]
+#[case::equal_width_negative(&["-w", "-1e-2147483648", "2"], "-0\n01\n02\n")]
+#[case::equal_width_min_i64(&["-w", "1e-9223372036854775807", "2"], "0\n1\n2\n")]
+#[case::default_format(&["1e-2147483648", "2"], "0\n1\n2\n")]
+fn test_huge_negative_exponent(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .timeout(std::time::Duration::from_secs(5))
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[ignore = ""]
 #[test]
 fn test_parse_valid_hexadecimal_float_format_issues() {
