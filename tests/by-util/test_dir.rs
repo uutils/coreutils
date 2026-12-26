@@ -73,13 +73,13 @@ fn test_quoting_defaults() {
 #[cfg(unix)]
 fn test_literal_quoting_on_terminal() {
     let scene = TestScenario::new(util_name!());
-    scene.fixtures.touch("a\nb");
+    scene.fixtures.touch("a\tb");
     scene
         .ucmd()
         .env("QUOTING_STYLE", "literal")
         .terminal_simulation(true)
         .succeeds()
-        .stdout_only("a\r\nb\r\n");
+        .stdout_only("a\tb\r\n");
 }
 
 #[test]
