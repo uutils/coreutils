@@ -418,7 +418,7 @@ where
                     && state != ParseState::Global
                 {
                     return Err(
-                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key),
+                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key.quote()),
                     );
                 }
             }
@@ -481,8 +481,9 @@ fn append_entry(
 /// it part of an escape sequence (see `parse_funky_string` in `ls`). So a backslash goes before
 /// every `:` and `=` that is not already taken by such a sequence.
 ///
-/// For csh, "!" is escaped as well, because csh performs history substitution
-/// even inside single quotes.
+/// For csh, "!" is escaped as `'\!'`: csh performs history substitution
+/// even inside single quotes, so the single-quoted string is closed around
+/// the escaped exclamation mark.
 fn escape(s: &str, fmt: OutputFmt) -> String {
     let mut result = String::new();
     let mut in_escape = false;
@@ -494,7 +495,7 @@ fn escape(s: &str, fmt: OutputFmt) -> String {
                 result.push('\\');
                 result.push(c);
             }
-            '!' if fmt == OutputFmt::CShell => result.push_str("\\!"),
+            '!' if fmt == OutputFmt::CShell => result.push_str("'\\!'"),
             _ => result.push(c),
         }
         in_escape = !in_escape && matches!(c, '\\' | '^');
@@ -574,7 +575,7 @@ mod tests {
         assert_eq!("x\\\\\\:y", escape("x\\\\:y", sh));
         assert_eq!("^^\\:", escape("^^:", sh));
         assert_eq!("!", escape("!", sh));
-        assert_eq!("\\!", escape("!", OutputFmt::CShell));
+        assert_eq!("'\\!'", escape("!", OutputFmt::CShell));
     }
 
     #[test]
