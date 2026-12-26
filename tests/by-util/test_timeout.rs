@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore dont SIGBREAK
+// spell-checker:ignore dont SIGBREAK SIGILL SIGTRAP SIGABRT SIGBUS SIGFPE SIGSEGV SIGSTKFLT SIGXCPU SIGXFSZ SIGVTALRM SIGPROF SIGPWR SIGSYS
 
 use rstest::rstest;
 use std::time::Duration;
@@ -447,6 +447,48 @@ fn test_forward_sigint_to_child(#[values("0", "10")] duration: &str) {
         .is_not_alive()
         .with_current_output()
         .stdout_contains("got_int");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_forward_additional_signals_to_child() {
+    use nix::sys::signal::Signal;
+    use std::time::Instant;
+
+    let signals =
+        "SIGILL SIGTRAP SIGABRT SIGBUS SIGFPE SIGSEGV SIGXCPU SIGXFSZ SIGVTALRM SIGPROF SIGSYS"
+            .split_whitespace()
+            .map(|s| s.parse::<Signal>().unwrap())
+            .chain(
+                "SIGSTKFLT SIGPWR"
+                    .split_whitespace()
+                    .filter_map(|s| s.parse().ok()),
+            );
+
+    for signal in signals {
+        let ts = TestScenario::new(util_name!());
+        let sig_num = signal as i32;
+        let script = format!(
+            "trap 'echo caught; kill $! 2>/dev/null; exit 7' {sig_num}; sleep 5 </dev/null >/dev/null 2>&1 & : > ready; wait"
+        );
+        let mut cmd = ts
+            .ucmd()
+            .args(&["5", "sh", "-c", &script])
+            .timeout(Duration::from_secs(10))
+            .run_no_wait();
+
+        let start = Instant::now();
+        while !ts.fixtures.file_exists("ready") && start.elapsed() < Duration::from_secs(10) {
+            cmd.delay(10);
+        }
+        assert!(ts.fixtures.file_exists("ready"), "{signal} not ready");
+
+        cmd.kill_with_custom_signal(signal);
+        cmd.wait()
+            .unwrap()
+            .code_is(128 + sig_num)
+            .stdout_contains("caught");
+    }
 }
 
 #[rstest]
