@@ -137,14 +137,14 @@ fn test_unrecognized_keyword_location() {
         .env("TERM", "xterm")
         .args(&["-b", "-"])
         .fails_with_code(1)
-        .stderr_only("dircolors: -:2: unrecognized keyword BOGUS\n");
+        .stderr_only("dircolors: -:2: unrecognized keyword 'BOGUS'\n");
 
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("db", "DIR 01;34\nTERM xterm\nbogus 01\n");
     ucmd.args(&["-b", "db"])
         .env("TERM", "xterm")
         .fails_with_code(1)
-        .stderr_only("dircolors: db:3: unrecognized keyword bogus\n");
+        .stderr_only("dircolors: db:3: unrecognized keyword 'bogus'\n");
 }
 
 #[rstest]
@@ -395,10 +395,30 @@ fn test_csh_output_escapes_bang() {
         .ucmd()
         .args(&["-c", "db"])
         .succeeds()
-        .stdout_only("setenv LS_COLORS '*.hey\\!=01;33:'\n");
+        .stdout_only("setenv LS_COLORS '*.hey'\\!'=01;33:'\n");
     scene
         .ucmd()
         .args(&["-b", "db"])
         .succeeds()
         .stdout_only("LS_COLORS='*.hey!=01;33:';\nexport LS_COLORS\n");
+}
+
+#[test]
+fn test_csh_output_escapes_bang_inside_entry() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("db", "*.a!b 01\n");
+    ucmd.args(&["-c", "db"])
+        .succeeds()
+        .stdout_only("setenv LS_COLORS '*.a'\\!'b=01:'\n");
+}
+
+#[test]
+fn test_unrecognized_keyword_is_quoted() {
+    let scene = uutests::util::TestScenario::new(uutests::util_name!());
+    scene.fixtures.write("db", "TERM *\nUNRECOGNIZED 1\n");
+    scene
+        .ucmd()
+        .args(&["-b", "db"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: db:2: unrecognized keyword 'UNRECOGNIZED'\n");
 }
