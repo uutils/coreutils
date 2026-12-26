@@ -4466,8 +4466,7 @@ dependencies = [
 [[package]]
 name = "uutils_term_grid"
 version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e70bdc0434ef5f30856fbe0908a7d96568f8b212a28c20b16d44851f753e465f"
+source = "git+https://github.com/uutils/uutils-term-grid?rev=5ea2fbd301b3b9a222d4ca13c928ab2ba9a9330e#5ea2fbd301b3b9a222d4ca13c928ab2ba9a9330e"
 dependencies = [
  "ansi-width",
 ]
