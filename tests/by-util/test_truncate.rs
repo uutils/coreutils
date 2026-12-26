@@ -702,44 +702,28 @@ mod fifo {
 
     #[test]
     fn test_fifo_as_reference_is_not_opened() {
-        // Opening the FIFO releases a writer that is waiting for a reader and
-        // then leaves it with a SIGPIPE, so --reference must not open it. A
-        // blocking write-only open returns as soon as any reader shows up, so
-        // a writer that is still waiting afterwards proves it was not opened.
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
         let (at, mut ucmd) = at_and_ucmd!();
         at.mkfifo("fifo");
         at.write(FILE1, "1234567890");
         let fifo = at.plus("fifo");
 
-        let released = Arc::new(AtomicBool::new(false));
+        // A blocking write-only open returns as soon as a reader shows up, so a
+        // writer still waiting afterwards proves the FIFO was not opened.
         let writer = {
-            let (fifo, released) = (fifo.clone(), released.clone());
-            std::thread::spawn(move || {
-                let file = std::fs::OpenOptions::new().write(true).open(fifo);
-                released.store(true, Ordering::SeqCst);
-                file
-            })
+            let fifo = fifo.clone();
+            std::thread::spawn(move || std::fs::OpenOptions::new().write(true).open(fifo))
         };
-        // Give the writer time to reach the open it is meant to block in.
-        // Being late only makes this test weaker, never wrong: the writer
-        // cannot be released by anything but a reader.
         std::thread::sleep(std::time::Duration::from_millis(500));
 
         ucmd.args(&["-r", "fifo", FILE1]).fails_with_code(1);
 
-        let opened = released.load(Ordering::SeqCst);
+        let opened = writer.is_finished();
 
         // Release the writer so the thread can be joined either way.
         drop(std::fs::File::open(&fifo));
         writer.join().unwrap().unwrap();
 
-        assert!(
-            !opened,
-            "truncate opened the FIFO, which leaves its writer with a SIGPIPE"
-        );
+        assert!(!opened, "truncate opened the FIFO");
     }
 
     #[test]
