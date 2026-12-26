@@ -5,6 +5,7 @@
 
 // spell-checker:ignore incorrectnumber
 
+use rstest::rstest;
 use uutests::new_ucmd;
 use uutests::util::TestScenario;
 use uutests::util_name;
@@ -143,6 +144,13 @@ fn test_nproc_omp_limit() {
     let nproc: u8 = result.stdout_str().trim().parse().unwrap();
     assert_eq!(nproc, 1);
 
+    // --all ignores the limit
+    new_ucmd!()
+        .env("OMP_THREAD_LIMIT", "1")
+        .arg("--all")
+        .succeeds()
+        .stdout_only(format!("{nproc_system}\n"));
+
     let result = TestScenario::new(util_name!())
         .ucmd()
         .env("OMP_NUM_THREADS", "0")
@@ -198,6 +206,23 @@ fn test_nproc_omp_limit() {
         .succeeds();
     let nproc: u8 = result.stdout_str().trim().parse().unwrap();
     assert_eq!(29, nproc);
+}
+
+#[rstest]
+#[case::limit_then_ignore("8", "--ignore=2", "2\n")]
+#[case::ignore_all_of_limit("8", "--ignore=4", "1\n")]
+#[case::threads_below_limit("3", "--ignore=2", "1\n")]
+fn test_nproc_omp_limit_before_ignore(
+    #[case] threads: &str,
+    #[case] ignore: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .env("OMP_NUM_THREADS", threads)
+        .env("OMP_THREAD_LIMIT", "4")
+        .arg(ignore)
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
