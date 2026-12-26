@@ -473,7 +473,23 @@ uudoc = [
   "dep:regex",
   "dep:zip",
 ]
-selinux = ["dep:selinux", "uucore/selinux"]
+# "selinux" == enable support for SELinux Security Context (by using `--features selinux`)
+# NOTE:
+# * The selinux(-sys) crate requires `libselinux` headers and shared library to be accessible in the C toolchain at compile time.
+# * Running a uutils compiled with `selinux` requires an SELinux enabled Kernel at run time.
+selinux = [
+  "dep:selinux",
+  "cp?/selinux",
+  "id?/selinux",
+  "install?/selinux",
+  "ls?/selinux",
+  "mkdir?/selinux",
+  "mkfifo?/selinux",
+  "mknod?/selinux",
+  "mv?/selinux",
+  "stat?/selinux",
+  "uucore/selinux",
+]
 ## features
 # "feat_diagnostics" == render errors against the argument list with a caret
 # when stderr is a terminal. On by default; build with `--no-default-features`
@@ -494,23 +510,6 @@ feat_systemd_logind = [
   "users/systemd_logind",
   "uucore/systemd_logind",
   "who/systemd_logind",
-]
-# "feat_selinux" == enable support for SELinux Security Context (by using `--features feat_selinux`)
-# NOTE:
-# * The selinux(-sys) crate requires `libselinux` headers and shared library to be accessible in the C toolchain at compile time.
-# * Running a uutils compiled with `feat_selinux` requires an SELinux enabled Kernel at run time.
-feat_selinux = [
-  "cp/selinux",
-  "feat_require_selinux",
-  "id/selinux",
-  "install/selinux",
-  "ls/selinux",
-  "mkdir/selinux",
-  "mkfifo/selinux",
-  "mknod/selinux",
-  "mv/selinux",
-  "selinux",
-  "stat/selinux",
 ]
 # "smack" == enable support for SMACK Security Context (by using `--features smack`)
 # NOTE:
