@@ -9030,3 +9030,72 @@ fn test_ls_output_format_text(#[case] args: &[&str], #[case] plain: &str) {
     let expected = scene.ucmd().arg(plain).succeeds().stdout_move_str();
     scene.ucmd().args(args).succeeds().stdout_only(expected);
 }
+/// Runs `ls` while `strace` makes the stat of `gone.txt` fail with `error`, as if that
+/// entry had just vanished (or become inaccessible) after the directory was read.
+/// Returns `None` (after saying so) if `strace` cannot inject errors on this machine.
+#[cfg(target_os = "linux")]
+fn run_ls_with_injected_error(ls_args: &[&str], error: &str) -> Option<std::process::Output> {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    at.mkdir("tree");
+    for name in ["a.txt", "b.txt", "gone.txt"] {
+        at.touch(format!("tree/{name}"));
+    }
+
+    let trace = at.plus("trace.log");
+    let Ok(output) = std::process::Command::new("strace")
+        .current_dir(at.plus("tree"))
+        .args(["-f", "-qq", "-P", "gone.txt", "-o"])
+        .arg(&trace)
+        .args(["-e", &format!("inject=newfstatat,statx:error={error}")])
+        .arg(&scene.bin_path)
+        .arg("ls")
+        .args(ls_args)
+        .output()
+    else {
+        eprintln!("TEST SKIPPED: strace is not available");
+        return None;
+    };
+
+    // Look at the trace, not at the listing: a listed `gone.txt` is the bug itself.
+    let trace = std::fs::read_to_string(&trace).unwrap_or_default();
+    if !trace.contains("(INJECTED)") {
+        eprintln!("TEST SKIPPED: strace syscall injection is not available");
+        return None;
+    }
+    Some(output)
+}
+
+#[cfg(target_os = "linux")]
+#[rstest::rstest]
+#[case::long(&["-l"])]
+#[case::long_dereference(&["-l", "-L"])]
+#[case::size(&["-s"])]
+#[case::inode(&["-i"])]
+fn test_ls_skips_entry_removed_during_listing(#[case] args: &[&str]) {
+    let Some(output) = run_ls_with_injected_error(args, "ENOENT") else {
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("cannot access"), "{stderr}");
+    assert!(stdout.contains("a.txt"), "{stdout}");
+    assert!(!stdout.contains("gone.txt"), "{stdout}");
+}
+
+/// this test is to verify all other errors are reported other than `NotFound`.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_ls_still_reports_other_errors_during_listing() {
+    let Some(output) = run_ls_with_injected_error(&["-l"], "EACCES") else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("cannot access"), "{stderr}");
+    assert!(stderr.contains("Permission denied"), "{stderr}");
+    assert!(stdout.contains("gone.txt"), "{stdout}");
+}
