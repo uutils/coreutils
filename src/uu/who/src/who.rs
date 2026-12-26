@@ -6,6 +6,7 @@
 // spell-checker:ignore (ToDO) runlevel mesg
 
 #![cfg(any(
+    windows,
     target_vendor = "apple",
     target_os = "cygwin",
     target_os = "freebsd",
@@ -65,11 +66,16 @@ pub fn uu_app() -> Command {
             Arg::new(options::ALL)
                 .long(options::ALL)
                 .short('a')
-                .help(translate!("who-help-all"))
+                .help(if cfg!(windows) {
+                    translate!("who-help-all-windows")
+                } else {
+                    translate!("who-help-all")
+                })
                 .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new(options::BOOT)
+                .hide(cfg!(windows))
                 .long(options::BOOT)
                 .short('b')
                 .help(translate!("who-help-boot"))
@@ -77,6 +83,7 @@ pub fn uu_app() -> Command {
         )
         .arg(
             Arg::new(options::DEAD)
+                .hide(cfg!(windows))
                 .long(options::DEAD)
                 .short('d')
                 .help(translate!("who-help-dead"))
@@ -91,6 +98,7 @@ pub fn uu_app() -> Command {
         )
         .arg(
             Arg::new(options::LOGIN)
+                .hide(cfg!(windows))
                 .long(options::LOGIN)
                 .short('l')
                 .help(translate!("who-help-login"))
@@ -110,6 +118,7 @@ pub fn uu_app() -> Command {
         )
         .arg(
             Arg::new(options::PROCESS)
+                .hide(cfg!(windows))
                 .long(options::PROCESS)
                 .short('p')
                 .help(translate!("who-help-process"))
@@ -124,6 +133,7 @@ pub fn uu_app() -> Command {
         )
         .arg(
             Arg::new(options::RUNLEVEL)
+                .hide(cfg!(windows))
                 .long(options::RUNLEVEL)
                 .short('r')
                 .help(get_runlevel_help())
@@ -138,6 +148,7 @@ pub fn uu_app() -> Command {
         )
         .arg(
             Arg::new(options::TIME)
+                .hide(cfg!(windows))
                 .long(options::TIME)
                 .short('t')
                 .help(translate!("who-help-time"))
