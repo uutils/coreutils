@@ -230,6 +230,70 @@ fn test_realpath_growing_loop() {
 }
 
 #[test]
+fn test_realpath_strip_symlink_loop() {
+    // -s does not follow the link, but a link that cannot be followed at all
+    // is still not a path that can be printed.
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.relative_symlink_file("loop/a", "loop");
+    for args in [&["-s"][..], &["--strip"], &["--no-symlinks"]] {
+        scene
+            .ucmd()
+            .args(args)
+            .arg("loop")
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains("Too many levels of symbolic links");
+    }
+
+    // -m asks for no check at all, so the path is printed as it stands.
+    scene
+        .ucmd()
+        .args(&["-ms", "loop"])
+        .succeeds()
+        .stdout_is(path_concat!(scene.fixtures.root_dir_resolved(), "loop") + "\n");
+}
+
+#[test]
+fn test_realpath_strip_dangling_symlink_is_not_a_loop() {
+    // Only a loop is rejected: a link to a name that does not exist is fine.
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.relative_symlink_file("nowhere", "dangling");
+    scene
+        .ucmd()
+        .args(&["-s", "dangling"])
+        .succeeds()
+        .stdout_is(path_concat!(scene.fixtures.root_dir_resolved(), "dangling") + "\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_realpath_strip_existing_requires_the_path_to_exist() {
+    // -s resolves nothing, so -e has to do the existence check itself.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.symlink_file("loop", "loop");
+    at.symlink_file("nowhere", "dangling");
+    at.touch("target");
+    at.symlink_file("target", "link");
+
+    for (path, error) in [
+        ("missing", "No such file or directory"),
+        ("dangling", "No such file or directory"),
+        ("missing/child", "No such file or directory"),
+        ("loop", "Too many levels of symbolic links"),
+    ] {
+        ts.ucmd()
+            .args(&["-e", "-s", path])
+            .fails_with_code(1)
+            .stderr_is(format!("realpath: {path}: {error}\n"));
+    }
+
+    for path in ["target", "link"] {
+        ts.ucmd().args(&["-e", "-s", path]).succeeds();
+    }
+}
+
+#[test]
 fn test_realpath_symlink_follow_limit() {
     // Like the kernel, give up after following 40 symlinks.
     let scene = TestScenario::new(util_name!());

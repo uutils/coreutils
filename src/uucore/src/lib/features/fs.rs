@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore backport Ioctl absolutized linkat symlinkat renameat unlinkat openat urandom NOFOLLOW CLOEXEC RDONLY unguessability
+// spell-checker:ignore backport Ioctl absolutized linkat symlinkat renameat unlinkat openat urandom NOFOLLOW CLOEXEC RDONLY unguessability ELOOP
 
 //! Set of functions to manage regular files, special files, and links.
 
@@ -362,6 +362,25 @@ fn ensure_is_directory(path: &Path) -> IOResult<()> {
     }
 }
 
+/// Whether `err` is the system saying that a symbolic link could not be
+/// followed because it loops back on itself.
+fn is_symlink_loop_error(err: &Error) -> bool {
+    #[cfg(unix)]
+    let code = libc::ELOOP;
+    // ERROR_CANT_RESOLVE_FILENAME
+    #[cfg(not(unix))]
+    let code = 1921;
+    err.raw_os_error() == Some(code)
+}
+
+fn too_many_symlink_levels() -> Error {
+    // TODO use ErrorKind::FilesystemLoop when constructing it is stable
+    Error::new(
+        ErrorKind::InvalidInput,
+        translate!("error-too-many-symlink-levels"),
+    )
+}
+
 /// Return the canonical, absolute form of a path.
 ///
 /// This function is a generalization of [`std::fs::canonicalize`] that
@@ -446,10 +465,7 @@ pub fn canonicalize<P: AsRef<Path>>(
                 // as `foo -> foo/bar` never revisit the same state.
                 followed_symlinks += 1;
                 if followed_symlinks > SYMLINK_FOLLOW_LIMIT {
-                    return Err(Error::new(
-                        ErrorKind::InvalidInput,
-                        translate!("error-too-many-symlink-levels"),
-                    )); // TODO use ErrorKind::FilesystemLoop when stable
+                    return Err(too_many_symlink_levels());
                 }
                 result.pop();
             }
@@ -465,6 +481,19 @@ pub fn canonicalize<P: AsRef<Path>>(
     // raise Not a directory if required
     match miss_mode {
         MissingHandling::Existing => {
+            // Strip mode resolved nothing, so this is the only chance to find
+            // out whether the path exists at all. `metadata` follows the link,
+            // which is what turns a loop or a dangling target into the error
+            // the walk above would otherwise have raised.
+            if strip {
+                result.metadata().map_err(|err| {
+                    if is_symlink_loop_error(&err) {
+                        too_many_symlink_levels()
+                    } else {
+                        err
+                    }
+                })?;
+            }
             if has_to_be_directory {
                 ensure_is_directory(&result)?;
             }
@@ -478,15 +507,28 @@ pub fn canonicalize<P: AsRef<Path>>(
                 == Some(".");
             if trailing_dot || (has_to_be_directory && result.exists()) {
                 ensure_is_directory(&result)?;
-            } else if let Err(err) = result.symlink_metadata() {
-                // A missing prefix is fine, but file/x must still fail with ENOTDIR.
-                if err.kind() != ErrorKind::NotFound {
-                    return Err(err);
-                }
-                // Windows also reports NotFound for a non-directory ancestor.
-                #[cfg(windows)]
-                if let Some(parent) = result.ancestors().skip(1).find(|p| p.exists()) {
-                    ensure_is_directory(parent)?;
+            } else {
+                match result.symlink_metadata() {
+                    // A link that points at itself passes `lstat`: the loop only
+                    // shows up once the link is followed, which strip mode never
+                    // does. The path is still unusable, so report it anyway.
+                    Ok(metadata) if metadata.is_symlink() => {
+                        if let Err(err) = result.metadata()
+                            && is_symlink_loop_error(&err)
+                        {
+                            return Err(too_many_symlink_levels());
+                        }
+                    }
+                    Ok(_) => {}
+                    // A missing prefix is fine, but file/x must still fail with ENOTDIR.
+                    Err(err) if err.kind() != ErrorKind::NotFound => return Err(err),
+                    Err(_) => {
+                        // Windows also reports NotFound for a non-directory ancestor.
+                        #[cfg(windows)]
+                        if let Some(parent) = result.ancestors().skip(1).find(|p| p.exists()) {
+                            ensure_is_directory(parent)?;
+                        }
+                    }
                 }
             }
         }
