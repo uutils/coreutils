@@ -178,6 +178,7 @@ fn replace_special_chars(s: &[u8]) -> Vec<u8> {
     // * \040 ASCII space with a regular space character,
     // * \011 ASCII horizontal tab with a tab character,
     // * \012 ASCII line feed with a newline character,
+    // * \043 ASCII number sign with a number sign character,
     // * \134 ASCII backslash with an actual backslash character.
     //
     // The backslash must be replaced last, so that an escaped backslash
@@ -185,14 +186,14 @@ fn replace_special_chars(s: &[u8]) -> Vec<u8> {
     s.replace(r"\040", " ")
         .replace(r"\011", "	")
         .replace(r"\012", "\n")
+        .replace(r"\043", "#")
         .replace(r"\134", r"\")
 }
 
 impl MountInfo {
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "cygwin"))]
     fn new(file_name: &str, raw: &[&[u8]]) -> Option<Self> {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::os::unix::ffi::OsStringExt;
 
         let (dev_name, fs_type, mount_root, mount_dir, mount_option) = match file_name {
             // spell-checker:ignore (word) noatime
@@ -207,16 +208,17 @@ impl MountInfo {
                     + FIELDS_OFFSET
                     + 1;
                 (
-                    String::from_utf8_lossy(raw[after_fields + 1]).to_string(),
-                    String::from_utf8_lossy(raw[after_fields]).to_string(),
-                    OsStr::from_bytes(raw[3]).to_owned(),
+                    String::from_utf8_lossy(&replace_special_chars(raw[after_fields + 1]))
+                        .to_string(),
+                    String::from_utf8_lossy(&replace_special_chars(raw[after_fields])).to_string(),
+                    OsString::from_vec(replace_special_chars(raw[3])),
                     OsString::from_vec(replace_special_chars(raw[4])),
                     String::from_utf8_lossy(raw[5]).to_string(),
                 )
             }
             LINUX_MTAB => (
-                String::from_utf8_lossy(raw[0]).to_string(),
-                String::from_utf8_lossy(raw[2]).to_string(),
+                String::from_utf8_lossy(&replace_special_chars(raw[0])).to_string(),
+                String::from_utf8_lossy(&replace_special_chars(raw[2])).to_string(),
                 OsString::new(),
                 OsString::from_vec(replace_special_chars(raw[1])),
                 String::from_utf8_lossy(raw[3]).to_string(),
@@ -1117,6 +1119,64 @@ mod tests {
             info.mount_dir,
             crate::os_str_from_bytes(b"/mnt/some- -dir-\xf3").unwrap()
         );
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn test_mountinfo_other_fields_special_chars() {
+        // The kernel escapes the mount root, filesystem type and mount source
+        // the same way as the mount point.
+        let info = MountInfo::new(
+            LINUX_MOUNTINFO,
+            &br"317 61 7:0 /root\134\040\011\012dir /mnt/point rw,relatime shared:641 - fuse.ssh\043fs /dev/disk/by-label/a\040b\043c rw"
+                .split(|c| *c == b' ')
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        assert_eq!(info.mount_root, "/root\\ \t\ndir");
+        assert_eq!(info.fs_type, "fuse.ssh#fs");
+        assert_eq!(info.dev_name, "/dev/disk/by-label/a b#c");
+        assert_eq!(info.mount_dir, "/mnt/point");
+
+        // An escaped backslash followed by digits is only decoded once.
+        let info = MountInfo::new(
+            LINUX_MOUNTINFO,
+            &br"317 61 7:0 /root\134040 /mnt/point rw - tmpfs /dev/x\134043y rw"
+                .split(|c| *c == b' ')
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        assert_eq!(info.mount_root, r"/root\040");
+        assert_eq!(info.dev_name, r"/dev/x\043y");
+        assert_eq!(info.fs_type, "tmpfs");
+
+        // Non-UTF-8 bytes in the mount root are preserved as before.
+        let info = MountInfo::new(
+            LINUX_MOUNTINFO,
+            &b"317 61 7:0 /root-\xff-\xfe\\040dir /mnt/point rw - ext4 /dev/loop0 rw"
+                .split(|c| *c == b' ')
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            info.mount_root,
+            crate::os_str_from_bytes(b"/root-\xff-\xfe dir").unwrap()
+        );
+
+        let info = MountInfo::new(
+            LINUX_MTAB,
+            &br"/dev/disk/by-label/a\040b\043c /mnt/point fuse.ssh\043fs rw 0 0"
+                .split(|c| *c == b' ')
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        assert_eq!(info.dev_name, "/dev/disk/by-label/a b#c");
+        assert_eq!(info.fs_type, "fuse.ssh#fs");
+        assert_eq!(info.mount_dir, "/mnt/point");
     }
 
     #[test]
