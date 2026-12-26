@@ -2181,13 +2181,11 @@ fn context_for(src: &Path, dest: &Path) -> String {
 
 /// Implements a simple backup copy for the destination file .
 /// if `rename` flag is set to true dest will be renamed to `backup_path`
+/// (see `finish_rename` for `can_remove`)
 /// TODO: for the backup, should this function be replaced by `copy_file(...)`?
-fn backup_dest(dest: &Path, backup_path: &Path, rename: bool, options: &Options) -> CopyResult<()> {
+fn backup_dest(dest: &Path, backup_path: &Path, rename: bool, can_remove: bool) -> CopyResult<()> {
     if rename {
         fs::rename(dest, backup_path)?;
-        // As in GNU cp, only -f with -l or -s replaces `dest` then.
-        let can_remove =
-            options.force() && matches!(options.copy_mode, CopyMode::Link | CopyMode::SymLink);
         finish_rename(dest, backup_path, can_remove)?;
     } else {
         match fs::remove_file(backup_path) {
@@ -2221,6 +2219,18 @@ fn paths_are_distinct_entries(source: &Path, dest: &Path) -> bool {
         .ok()
         .zip(canonicalize(dest, MissingHandling::Normal, ResolveMode::Physical).ok())
         .is_some_and(|(s, d)| s != d)
+}
+
+/// Whether both paths could be the same directory entry: the same file, with only one link
+/// or the same name (in any case). A hard link with another name isn't.
+fn may_be_same_entry(path1: &Path, path2: &Path) -> bool {
+    let name = |path: &Path| path.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    paths_refer_to_same_file(path1, path2, false)
+        && (name(path1) == name(path2)
+            // E.g. "é" as one or two characters on macOS
+            || cfg!(unix)
+                && FileInformation::from_path(path1, false)
+                    .is_ok_and(|info| info.number_of_links() == 1))
 }
 
 /// Decide whether source and destination files are the same and
@@ -2346,6 +2356,13 @@ fn handle_existing_dest(
     let mut is_dest_removed = false;
     let backup_path = backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
     if let Some(backup_path) = &backup_path {
+        let stat_source = || get_metadata(source, options.dereference(source_in_command_line));
+        stat_source().map_err(|err| {
+            CpError::IoErrContext(
+                err,
+                translate!("cp-error-cannot-stat-context", "source" => source.quote()),
+            )
+        })?;
         if backup_would_destroy_source(source, dest, &options.backup_suffix, options.backup, true) {
             return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote())
             .into());
@@ -2353,7 +2370,17 @@ fn handle_existing_dest(
         // Copying a FIFO would wait for a writer. A directory must not make way for a file.
         let dest_type = dest.symlink_metadata()?.file_type();
         is_dest_removed = !dest_type.is_file() && !dest_type.is_dir();
-        backup_dest(dest, backup_path, is_dest_removed, options)?;
+        // As in GNU cp, -f replaces `dest` only with a link if the backup is a hard link to it.
+        let creates_link = matches!(options.copy_mode, CopyMode::Link | CopyMode::SymLink)
+            || (source.is_symlink() && !options.dereference(source_in_command_line));
+        let can_remove = options.force() && creates_link && !may_be_same_entry(source, dest);
+        backup_dest(dest, backup_path, is_dest_removed, can_remove)?;
+        // The source is gone if it was `dest` (e.g. with "é" in another form), or behind that symlink.
+        if is_dest_removed && stat_source().is_err() {
+            fs::rename(backup_path, dest)?;
+            return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote())
+            .into());
+        }
     }
     if !is_dest_removed {
         delete_dest_if_needed_and_allowed(
@@ -2670,7 +2697,7 @@ fn handle_copy_mode(
                 let backup_path =
                     backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
                 if let Some(backup_path) = backup_path {
-                    backup_dest(dest, &backup_path, dest.is_symlink(), options)?;
+                    backup_dest(dest, &backup_path, dest.is_symlink(), options.force())?;
                     fs::remove_file(dest)?;
                 }
                 force = options.overwrite == OverwriteMode::Clobber(ClobberMode::Force);

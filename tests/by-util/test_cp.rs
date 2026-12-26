@@ -1856,6 +1856,20 @@ fn test_cp_backup_dest_is_fifo() {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_cp_backup_missing_source_keeps_fifo() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkfifo("fifo");
+
+    ucmd.args(&["--backup", "missing", "fifo"])
+        .fails_with_code(1)
+        .stderr_contains("cannot stat 'missing'");
+
+    assert!(at.is_fifo("fifo"));
+    assert!(!at.file_exists("fifo~"));
+}
+
+#[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_cp_backup_is_already_a_hard_link_to_the_fifo() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1879,6 +1893,8 @@ fn test_cp_backup_is_already_a_hard_link_to_the_symlink() {
     for (args, is_replaced) in [
         (&["source", "dest"][..], false),
         (&["-P", "dest", "dest"], false),
+        (&["-P", "link", "dest"], false),
+        (&["-f", "-P", "link", "dest"], true),
         (&["missing", "dest"], false),
         (&["-f", "-l", "source", "dest"], true),
         (&["-f", "-s", "source", "dest"], true),
@@ -1886,6 +1902,7 @@ fn test_cp_backup_is_already_a_hard_link_to_the_symlink() {
         let (at, mut ucmd) = at_and_ucmd!();
         at.write("source", "content");
         at.write("target", "other");
+        at.symlink_file("source", "link");
         at.symlink_file("target", "dest");
         at.hard_link("dest", "dest~");
 
