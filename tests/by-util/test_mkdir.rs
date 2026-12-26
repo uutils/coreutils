@@ -589,7 +589,11 @@ fn test_selinux() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
     let dest = "test_dir_a";
-    let args = ["-Z", "--context=unconfined_u:object_r:user_tmp_t:s0"];
+    let args = [
+        "-Z",
+        "--context",
+        "--context=unconfined_u:object_r:user_tmp_t:s0",
+    ];
     for arg in args {
         new_ucmd!()
             .arg(arg)

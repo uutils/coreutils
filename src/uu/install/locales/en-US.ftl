@@ -17,7 +17,7 @@ install-help-target-directory = copy all SOURCE arguments into DIRECTORY
 install-help-no-target-directory = treat DEST as a normal file
 install-help-verbose = explain what is being done
 install-help-preserve-context = preserve security context
-install-help-context = set security context of files and directories
+install-help-context = like -Z, or if CTX is specified then set the SELinux security context to CTX
 install-help-default-context = set SELinux security context of destination file and each created directory to default type
 install-help-unprivileged = do not require elevated privileges to change the owner, the group, or the file flags of the destination
 
