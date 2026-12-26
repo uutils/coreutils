@@ -6,6 +6,7 @@
 // spell-checker:ignore (linux) rlimit prlimit coreutil ggroups uchild uncaptured scmd SHLVL canonicalized openpty openpt grantpt unlockpt ptsname tcsetwinsize CLOEXEC RDWR SETFD osrelease
 // spell-checker:ignore (linux) winsize xpixel ypixel FSIZE SIGBUS SIGXFSZ EFBIG sigbus tmpfs mksocket
 // spell-checker:ignore (ToDO) ttyname getlogin ptest Yocto
+// spell-checker:ignore (encodings) iso88591
 
 #![allow(dead_code)]
 #![allow(
@@ -213,18 +214,33 @@ pub fn is_wsl() -> bool {
 }
 
 /// Check if a locale is available on the system by verifying that
-/// `locale charmap` returns `"UTF-8"` when `LC_ALL` is set to the given locale.
+/// `locale charmap` gives the codeset named in `locale` when `LC_ALL` is set
+/// to it, such as `ISO-8859-1` for `fr_FR.ISO-8859-1`. A locale name without a
+/// codeset, such as `fr_FR`, must have the `"UTF-8"` charmap.
 ///
 /// On non-Unix targets there is no `locale` command, so this always returns
 /// `true` (locale-dependent behavior is Unix-specific anyway).
 #[cfg(unix)]
 pub fn is_locale_available(locale: &str) -> bool {
     use std::process::Command;
+    // Compare `utf8` and `UTF-8`, or `iso88591` and `ISO-8859-1`, as equal.
+    let normalize = |codeset: &str| {
+        codeset
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_uppercase()
+    };
+    let codeset = locale
+        .split('@')
+        .next()
+        .and_then(|name| name.split_once('.'))
+        .map_or("UTF-8", |(_, codeset)| codeset);
     Command::new("locale")
         .env("LC_ALL", locale)
         .arg("charmap")
         .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "UTF-8")
+        .is_ok_and(|o| normalize(String::from_utf8_lossy(&o.stdout).trim()) == normalize(codeset))
 }
 
 /// Non-Unix stub: see the Unix version above.

@@ -7,6 +7,8 @@
 
 mod count_fast;
 mod countable;
+#[cfg(unix)]
+mod single_byte;
 mod utf8;
 mod word_count;
 
@@ -660,6 +662,28 @@ fn word_count_from_reader<T: WordCountable>(
     }
 }
 
+/// Account for `ch` in the `-L` line length. `width` is only called for a
+/// character that is not a line break or a tab.
+#[inline]
+fn add_to_line_length(
+    total: &mut WordCount,
+    current_len: &mut usize,
+    ch: char,
+    width: impl FnOnce() -> usize,
+) {
+    match ch {
+        '\n' | '\r' | '\x0c' => {
+            total.max_line_length = max(*current_len, total.max_line_length);
+            *current_len = 0;
+        }
+        '\t' => {
+            *current_len -= *current_len % 8;
+            *current_len += 8;
+        }
+        _ => *current_len += width(),
+    }
+}
+
 fn process_chunk<
     const SHOW_CHARS: bool,
     const SHOW_LINES: bool,
@@ -691,19 +715,7 @@ fn process_chunk<
             }
         }
         if SHOW_MAX_LINE_LENGTH {
-            match ch {
-                '\n' | '\r' | '\x0c' => {
-                    total.max_line_length = max(*current_len, total.max_line_length);
-                    *current_len = 0;
-                }
-                '\t' => {
-                    *current_len -= *current_len % 8;
-                    *current_len += 8;
-                }
-                _ => {
-                    *current_len += ch.width().unwrap_or(0);
-                }
-            }
+            add_to_line_length(total, current_len, ch, || ch.width().unwrap_or(0));
         }
         if SHOW_LINES && ch == '\n' {
             total.lines += 1;
@@ -753,11 +765,21 @@ fn word_count_from_reader_specialized<
     count_chars_as_bytes: bool,
     is_utf8: bool,
 ) -> (WordCount, Option<io::Error>) {
+    let is_posixly_correct = *IS_POSIXLY_CORRECT;
+    #[cfg(unix)]
+    if let Some(table) = single_byte::byte_table() {
+        return single_byte::word_count_single_byte::<
+            _,
+            SHOW_CHARS,
+            SHOW_LINES,
+            SHOW_MAX_LINE_LENGTH,
+            SHOW_WORDS,
+        >(reader, table, is_posixly_correct);
+    }
     let mut total = WordCount::default();
     let mut reader = BufReadDecoder::new(reader.buffered());
     let mut in_word = false;
     let mut current_len = 0;
-    let is_posixly_correct = *IS_POSIXLY_CORRECT;
     while let Some(chunk) = reader.next_strict() {
         match chunk {
             Ok(text) => {
