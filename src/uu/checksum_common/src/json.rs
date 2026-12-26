@@ -8,13 +8,14 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use uucore::checksum::compute::DigestFormat;
 use uucore::checksum::{ReadingMode, SizedAlgoKind, digest_reader};
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult};
+use uucore::io::stdin_reader;
 use uucore::json::{Value, print_json};
 use uucore::show;
 use uucore::sum::DigestOutput;
@@ -30,7 +31,7 @@ pub(crate) fn print_checksums<'a>(
     let mut digest = algo.create_digest();
     for filename in files {
         let mut reader: Box<dyn Read> = if filename == "-" {
-            Box::new(io::stdin())
+            Box::new(stdin_reader())
         } else {
             match File::open(Path::new(filename)) {
                 Ok(file) => Box::new(BufReader::new(file)),

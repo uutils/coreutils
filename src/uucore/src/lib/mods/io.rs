@@ -131,6 +131,21 @@ impl AsFd for StdinRaw {
     }
 }
 
+/// Returns an unbuffered reader for standard input that reports every read error.
+///
+/// [`io::Stdin`] treats `EBADF` as the end of the file, so a closed or
+/// write-only stdin would look like empty input.
+#[cfg(all(feature = "rustix", not(windows)))]
+pub fn stdin_reader() -> impl io::Read {
+    StdinRaw::new()
+}
+
+/// Returns a reader for standard input.
+#[cfg(windows)]
+pub fn stdin_reader() -> impl io::Read {
+    io::stdin()
+}
+
 // create writer without buffering
 // catch `EBADF` when fd is read-only or closed
 #[cfg(all(feature = "rustix", not(windows)))]
