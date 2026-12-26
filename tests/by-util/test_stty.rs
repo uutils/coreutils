@@ -156,6 +156,84 @@ fn all_and_print_setting() {
         .stderr_contains("when specifying an output style, modes may not be set");
 }
 
+#[rstest::rstest]
+#[case::default(&[], &["drain"])]
+#[case::all_after(&["-a"], &["drain", "-a"])]
+#[case::all_before(&["-a"], &["-a", "drain"])]
+#[case::all_long(&["-a"], &["drain", "--all"])]
+#[case::save_after(&["-g"], &["drain", "-g"])]
+#[case::save_before(&["-g"], &["-g", "drain"])]
+#[case::repeated(&["-g"], &["drain", "drain", "-g"])]
+#[case::negated(&[], &["-drain"])]
+#[case::negated_all_after(&["-a"], &["-drain", "-a"])]
+#[case::negated_all_before(&["-a"], &["-a", "-drain"])]
+#[case::negated_save_after(&["-g"], &["-drain", "-g"])]
+#[case::negated_save_before(&["-g"], &["-g", "-drain"])]
+#[case::both(&["-g"], &["drain", "-drain", "-g"])]
+fn drain_with_output_style(#[case] without_drain: &[&str], #[case] with_drain: &[&str]) {
+    let (path, _controller, _replica) = pty_path();
+    let expected = new_ucmd!()
+        .args(&["--file", &path])
+        .args(without_drain)
+        .succeeds()
+        .stdout_move_str();
+
+    new_ucmd!()
+        .args(&["--file", &path])
+        .args(with_drain)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest::rstest]
+#[case::file("-F")]
+#[case::all_and_file("-aF")]
+#[case::save_and_file("-gF")]
+#[case::long_prefix("--f")]
+#[case::long("--file")]
+fn drain_after_device(#[case] option: &str) {
+    let (path, _controller, _replica) = pty_path();
+    let expected = new_ucmd!()
+        .args(&[option, &path])
+        .succeeds()
+        .stdout_move_str();
+
+    new_ucmd!()
+        .args(&[option, &path, "drain"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest::rstest]
+#[case::all_first(&["-a", "drain", "echo"])]
+#[case::drain_first(&["drain", "-a", "echo"])]
+#[case::drain_last(&["-g", "echo", "-drain"])]
+fn drain_and_setting_with_output_style(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(1)
+        .stderr_contains("when specifying an output style, modes may not be set");
+}
+
+#[test]
+fn drain_and_setting_before_output_style() {
+    new_ucmd!()
+        .args(&["drain", "echo", "-a"])
+        .fails_with_code(1)
+        .stderr_contains("invalid argument '-a'");
+}
+
+#[rstest::rstest]
+#[case::short("-F")]
+#[case::all_and_file("-aF")]
+#[case::long("--file")]
+fn drain_as_file_name(#[case] option: &str) {
+    new_ucmd!()
+        .args(&[option, "drain"])
+        .fails_with_code(1)
+        .stderr_contains("No such file or directory");
+}
+
 #[test]
 fn save_and_all() {
     new_ucmd!()
