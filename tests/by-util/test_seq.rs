@@ -1011,15 +1011,57 @@ fn test_format_length_modifier() {
         .args(&["-f", "%.2Lf", "1"])
         .succeeds()
         .stdout_only("1.00\n");
-    for format in [
-        "%lg", "%llf", "%hg", "%hhe", "%jg", "%zg", "%tg", "%LLg", "%hLg",
+    for (format, directive) in [
+        ("%lg", 'l'),
+        ("%llf", 'l'),
+        ("%hg", 'h'),
+        ("%hhe", 'h'),
+        ("%jg", 'j'),
+        ("%zg", 'z'),
+        ("%tg", 't'),
+        ("%LLg", 'L'),
+        ("%hLg", 'h'),
     ] {
         new_ucmd!()
             .args(&["-f", format, "1"])
             .fails_with_code(1)
             .no_stdout()
-            .stderr_contains("wrong % directive type was given");
+            .stderr_only(format!(
+                "seq: format '{format}' has unknown %{directive} directive\n"
+            ));
     }
+}
+
+#[rstest]
+#[case("%d", 'd')]
+#[case("%5.2c", 'c')]
+#[case("a%xb", 'x')]
+#[case("%%%i", 'i')]
+#[case("%5.2Lx", 'x')]
+#[case("%*g", '*')]
+#[case("%.*g", '*')]
+#[case("%5%g", '%')]
+fn test_format_unknown_directive(#[case] format: &str, #[case] directive: char) {
+    new_ucmd!()
+        .args(&["-f", format, "1"])
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "seq: format '{format}' has unknown %{directive} directive\n"
+        ));
+}
+
+#[rstest]
+#[case("%")]
+#[case("%5")]
+#[case("%5.")]
+#[case("%-")]
+#[case("%L")]
+#[case("a%%%.2L")]
+fn test_format_ends_in_percent(#[case] format: &str) {
+    new_ucmd!()
+        .args(&["-f", format, "1"])
+        .fails_with_code(1)
+        .stderr_only(format!("seq: format '{format}' ends in %\n"));
 }
 
 #[test]
@@ -1263,7 +1305,7 @@ mod diagnostics {
         assert_eq!(
             result.stderr_as_displayed(),
             "\
-seq: %5.2c: invalid conversion specification
+seq: format '%5.2c' has unknown %c directive
    ╭─[ seq:1:8 ]
    │
  1 │ seq -f %5.2c 1 3
@@ -1306,7 +1348,7 @@ seq: %5.2c: invalid conversion specification
         new_ucmd!()
             .args(&["-f", "%5.2c", "1", "3"])
             .fails_with_code(1)
-            .stderr_is("seq: %5.2c: invalid conversion specification\n");
+            .stderr_is("seq: format '%5.2c' has unknown %c directive\n");
     }
 }
 
