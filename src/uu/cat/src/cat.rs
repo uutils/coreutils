@@ -3,15 +3,15 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) nonprint nonblank nonprinting ELOOP BADF
+// spell-checker:ignore (ToDO) nonprint nonblank nonprinting ELOOP BADF fstat NXIO
 
 mod platform;
 
-use crate::platform::is_safe_overwrite;
+use crate::platform::OutputIdentity;
 use clap::{Arg, ArgAction, Command};
 use memchr::memchr2;
 use std::ffi::OsString;
-use std::fs::{File, metadata};
+use std::fs::File;
 use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
 #[cfg(not(windows))]
 use std::os::fd::AsFd;
@@ -81,12 +81,6 @@ enum CatError {
     Io(#[from] io::Error),
     #[error("{}: {}", translate!("common-write-error"), strip_errno(.0))]
     Write(io::Error),
-    /// Unknown file type; it's not a regular file, socket, etc.
-    #[error("{}", translate!("cat-error-unknown-filetype", "ft_debug" => .ft_debug))]
-    UnknownFiletype {
-        /// A debug print of the file type
-        ft_debug: String,
-    },
     #[error("{}", translate!("cat-error-is-directory"))]
     IsDirectory,
     #[cfg(unix)]
@@ -184,25 +178,6 @@ impl<T> FdReadable for T where T: Read {}
 struct InputHandle<R: FdReadable> {
     reader: R,
     is_interactive: bool,
-}
-
-/// Concrete enum of recognized file types.
-///
-/// *Note*: `cat`-ing a directory should result in an
-/// [`CatError::IsDirectory`]
-enum InputType {
-    Directory,
-    File,
-    StdIn,
-    SymLink,
-    #[cfg(unix)]
-    BlockDevice,
-    #[cfg(unix)]
-    CharacterDevice,
-    #[cfg(unix)]
-    Fifo,
-    #[cfg(unix)]
-    Socket,
 }
 
 mod options {
@@ -369,37 +344,92 @@ fn cat_handle<R: FdReadable>(
     }
 }
 
-fn cat_path(path: &OsString, options: &OutputOptions, state: &mut OutputState) -> CatResult<()> {
-    match get_input_type(path)? {
-        InputType::StdIn => {
-            let stdin = io::stdin();
-            let is_interactive = stdin.is_terminal();
-            if !is_safe_overwrite(&stdin, &io::stdout()) {
-                return Err(CatError::OutputIsInput);
-            }
+fn open_input_file(path: &OsString) -> CatResult<File> {
+    File::open(path).map_err(|e| {
+        if let Some(raw_error) = e.raw_os_error() {
             #[cfg(not(windows))]
-            let stdin = uucore::io::StdinRaw::new();
-            let mut handle = InputHandle {
-                reader: stdin,
-                is_interactive,
-            };
-            cat_handle(&mut handle, options, state)
+            let too_many_symlink_code = rustix::io::Errno::LOOP.raw_os_error();
+            #[cfg(windows)]
+            let too_many_symlink_code = 40;
+            if raw_error == too_many_symlink_code {
+                return CatError::TooManySymlinks;
+            }
+            #[cfg(unix)]
+            if raw_error == rustix::io::Errno::NXIO.raw_os_error() {
+                return CatError::NoSuchDeviceOrAddress;
+            }
         }
-        InputType::Directory => Err(CatError::IsDirectory),
         #[cfg(unix)]
-        InputType::Socket => Err(CatError::NoSuchDeviceOrAddress),
-        _ => {
-            let file = File::open(path)?;
-            if !is_safe_overwrite(&file, &io::stdout()) {
+        if e.kind() == ErrorKind::Unsupported
+            && std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket())
+        {
+            return CatError::NoSuchDeviceOrAddress;
+        }
+        #[cfg(windows)]
+        if e.kind() == ErrorKind::PermissionDenied
+            && std::fs::metadata(path).is_ok_and(|m| m.is_dir())
+        {
+            return CatError::IsDirectory;
+        }
+        e.into()
+    })
+}
+
+fn cat_path(
+    path: &OsString,
+    options: &OutputOptions,
+    state: &mut OutputState,
+    output_identity: &OutputIdentity,
+) -> CatResult<()> {
+    if path == "-" {
+        let stdin = io::stdin();
+        let is_interactive = stdin.is_terminal();
+        if !output_identity.is_safe_overwrite(&stdin, &io::stdout()) {
+            return Err(CatError::OutputIsInput);
+        }
+        #[cfg(not(windows))]
+        let stdin = uucore::io::StdinRaw::new();
+        let mut handle = InputHandle {
+            reader: stdin,
+            is_interactive,
+        };
+        return cat_handle(&mut handle, options, state);
+    }
+
+    let file = open_input_file(path)?;
+    #[cfg(unix)]
+    {
+        if let Ok(input_stat) = rustix::fs::fstat(&file) {
+            match rustix::fs::FileType::from_raw_mode(input_stat.st_mode) {
+                rustix::fs::FileType::Directory => return Err(CatError::IsDirectory),
+                rustix::fs::FileType::Socket => return Err(CatError::NoSuchDeviceOrAddress),
+                _ => {}
+            }
+            if !output_identity.is_safe_overwrite_with_stat(&file, &input_stat, &io::stdout()) {
                 return Err(CatError::OutputIsInput);
             }
-            let mut handle = InputHandle {
-                reader: file,
-                is_interactive: false,
-            };
-            cat_handle(&mut handle, options, state)
         }
     }
+    #[cfg(target_os = "wasi")]
+    {
+        if let Ok(input_stat) = rustix::fs::fstat(&file)
+            && rustix::fs::FileType::from_raw_mode(input_stat.st_mode)
+                == rustix::fs::FileType::Directory
+        {
+            return Err(CatError::IsDirectory);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if !output_identity.is_safe_overwrite(&file, &io::stdout()) {
+            return Err(CatError::OutputIsInput);
+        }
+    }
+    let mut handle = InputHandle {
+        reader: file,
+        is_interactive: false,
+    };
+    cat_handle(&mut handle, options, state)
 }
 
 fn cat_files<'a, I>(files: I, options: &OutputOptions) -> UResult<()>
@@ -413,9 +443,11 @@ where
         one_blank_kept: false,
     };
     let mut error_messages: Vec<String> = Vec::new();
+    let stdout = io::stdout();
+    let output_identity = OutputIdentity::from_output(&stdout);
 
     for path in files {
-        if let Err(err) = cat_path(path, options, &mut state) {
+        if let Err(err) = cat_path(path, options, &mut state, &output_identity) {
             if let CatError::Write(ref io_err) = err {
                 handle_broken_pipe(io_err);
                 error_messages.push(err.to_string());
@@ -437,49 +469,6 @@ where
         1,
         error_messages.join(line_joiner),
     ))
-}
-
-/// Classifies the `InputType` of file at `path` if possible
-///
-/// # Arguments
-///
-/// * `path` - Path on a file system to classify metadata
-fn get_input_type(path: &OsString) -> CatResult<InputType> {
-    if path == "-" {
-        return Ok(InputType::StdIn);
-    }
-
-    let ft = match metadata(path) {
-        Ok(md) => md.file_type(),
-        Err(e) => {
-            if let Some(raw_error) = e.raw_os_error() {
-                #[cfg(not(windows))]
-                let too_many_symlink_code = rustix::io::Errno::LOOP.raw_os_error();
-                #[cfg(windows)]
-                let too_many_symlink_code = 40;
-                if raw_error == too_many_symlink_code {
-                    return Err(CatError::TooManySymlinks);
-                }
-            }
-            return Err(e.into());
-        }
-    };
-    match ft {
-        #[cfg(unix)]
-        ft if ft.is_block_device() => Ok(InputType::BlockDevice),
-        #[cfg(unix)]
-        ft if ft.is_char_device() => Ok(InputType::CharacterDevice),
-        #[cfg(unix)]
-        ft if ft.is_fifo() => Ok(InputType::Fifo),
-        #[cfg(unix)]
-        ft if ft.is_socket() => Ok(InputType::Socket),
-        ft if ft.is_dir() => Ok(InputType::Directory),
-        ft if ft.is_file() => Ok(InputType::File),
-        ft if ft.is_symlink() => Ok(InputType::SymLink),
-        _ => Err(CatError::UnknownFiletype {
-            ft_debug: format!("{ft:?}"),
-        }),
-    }
 }
 
 /// Writes handle to stdout with no configuration. This allows a

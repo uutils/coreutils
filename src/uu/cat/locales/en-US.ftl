@@ -15,7 +15,6 @@ cat-help-show-nonprinting = use ^ and M- notation, except for LF (\n) and TAB (\
 cat-help-ignored-u = (ignored)
 
 # Error messages
-cat-error-unknown-filetype = unknown filetype: { $ft_debug }
 cat-error-is-directory = Is a directory
 cat-error-input-file-is-output-file = input file is output file
 cat-error-too-many-symbolic-links = Too many levels of symbolic links
