@@ -756,3 +756,24 @@ fn test_realpath_canonicalize_vs_existing() {
         }
     }
 }
+
+#[test]
+#[cfg(unix)]
+fn test_realpath_relative_from_symlinked_directory() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("dir");
+    at.touch("dir/file");
+    at.relative_symlink_dir("dir", "link");
+
+    let expected = format!("{}\n", at.root_dir_resolved() + "/dir/file");
+    for args in [vec!["file"], vec!["-e", "file"], vec!["-s", "file"]] {
+        scene
+            .ucmd()
+            .current_dir(at.plus("link"))
+            .env("PWD", at.plus("link"))
+            .args(&args)
+            .succeeds()
+            .stdout_only(&expected);
+    }
+}
