@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore roff
+// spell-checker:ignore nodir roff
 // spell-checker:ignore funnnnnnnnnnnnnnnnn
 
 use rstest::rstest;
@@ -733,4 +733,40 @@ fn test_ignore_case_applies_to_sentence_regexp() {
     };
     assert_eq!(sentences(&["-f"]), 2);
     assert_eq!(sentences(&[]), 1);
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("ptx: {name}: No such file or directory\n"));
+}
+
+// Reading a directory fails with "Is a directory" on unix only;
+// Windows already refuses to open it with a different error.
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(unix)]
+fn test_bidi_dirname_error() {
+    let name = "\u{2066}";
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir(name);
+    ucmd.arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("ptx: {name}: Is a directory\n"));
+}
+
+#[test]
+fn test_bidi_output_filename_error() {
+    let name = "nodir/\u{2066}";
+    new_ucmd!()
+        .args(&["-G", "-", name])
+        .env("LC_ALL", "C.UTF-8")
+        .pipe_in("hello\n")
+        .fails_with_code(1)
+        .stderr_only(format!("ptx: {name}: No such file or directory\n"));
 }

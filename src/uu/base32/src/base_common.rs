@@ -18,6 +18,7 @@ use uucore::encoding::{
 };
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::format_usage;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 
 pub const BASE_CMD_PARSE_ERROR: i32 = 1;
@@ -145,7 +146,7 @@ pub fn base_app(about: String, usage: String) -> Command {
 
 pub fn get_input(config: &Config) -> UResult<Box<dyn BufRead>> {
     if let Some(path_buf) = &config.to_read {
-        let file = File::open(path_buf).map_err_context(|| path_buf.maybe_quote().to_string())?;
+        let file = File::open(path_buf).map_err_context(|| locale_aware_shell_escape(path_buf))?;
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
         let _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::Sequential);
         Ok(Box::new(BufReader::with_capacity(BUF_SIZE, file)))
