@@ -7,7 +7,7 @@ use super::ExtendedBigDecimal;
 use crate::error::set_exit_code;
 use crate::format::spec::ArgumentLocation;
 use crate::parser::num_parser::{ExtendedParser, ExtendedParserError};
-use crate::quoting_style::{QuotingStyle, locale_aware_escape_name};
+use crate::quoting_style::{QuotingStyle, locale_aware_c_single_escape, locale_aware_escape_name};
 use crate::{os_str_as_bytes, show_error, show_warning};
 use os_display::Quotable;
 use std::ffi::{OsStr, OsString};
@@ -221,8 +221,7 @@ fn extract_value<T: Default>(
     match p {
         Ok(v) => v,
         Err(e) => {
-            let input = locale_aware_escape_name(OsStr::new(input), QuotingStyle::C_SINGLE);
-            let input = input.to_string_lossy();
+            let input = locale_aware_c_single_escape(input);
             match e {
                 ExtendedParserError::Overflow(v) | ExtendedParserError::Underflow(v) => {
                     set_exit_code(1);
