@@ -58,14 +58,15 @@ pub(crate) fn factorize(mut n: u128) -> U128Factors {
             u64_factor::factorize_odd(n, tried, &mut factors);
             return factors;
         }
-        for (small, &inverse) in block.primes.iter().zip(inverses) {
+        for (&prime, &inverse) in block.primes.iter().zip(inverses) {
+            let prime = u64::from(prime);
             let mut exponent = 0;
-            while let Some(quotient) = exact_quotient(n, small.prime, inverse) {
+            while let Some(quotient) = exact_quotient(n, prime, inverse) {
                 n = quotient;
                 exponent += 1;
             }
             if exponent > 0 {
-                factors.push(u128::from(small.prime), exponent);
+                factors.push(u128::from(prime), exponent);
             }
         }
     }
