@@ -80,7 +80,14 @@ impl<T: Copy + Ord + Default, const N: usize> Factors<T, N> {
 /// Trial division goes through the small primes in blocks of this many.
 pub(crate) const BLOCK_LEN: usize = 16;
 
-pub(crate) const BLOCK_COUNT: usize = 36;
+pub(crate) const BLOCK_COUNT: usize = 64;
+
+/// A number that no prime of this many blocks divides is tested for primality
+/// before the other blocks: if it is prime, trying them is a waste of time.
+///
+/// Numbers that were divided at least once are left out. More factors are
+/// likely to follow, which would make the test useless.
+pub(crate) const BLOCKS_BEFORE_PRIMALITY_TEST: usize = 24;
 
 /// How many odd primes trial division covers.
 pub(crate) const SMALL_PRIME_COUNT: usize = BLOCK_LEN * BLOCK_COUNT;

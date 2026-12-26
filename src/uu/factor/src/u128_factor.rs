@@ -17,8 +17,8 @@
 //! passing it is known.
 
 use crate::rho::{
-    BLOCK_COUNT, BLOCK_LEN, Divisor, Factors, MontgomeryArithmetic, ODD_PRIMES, SMALL_PRIME_COUNT,
-    SMALL_PRIMES, inverse_mod_2_64, inverse_mod_2_128,
+    BLOCK_COUNT, BLOCK_LEN, BLOCKS_BEFORE_PRIMALITY_TEST, Divisor, Factors, MontgomeryArithmetic,
+    ODD_PRIMES, SMALL_PRIME_COUNT, SMALL_PRIMES, inverse_mod_2_64, inverse_mod_2_128,
 };
 use crate::u64_factor;
 
@@ -34,7 +34,7 @@ const GROUP_LEN: usize = 4;
 /// Reducing a `u128` modulo this product gives a `u64` that the same primes
 /// divide, on which testing each of them takes a single multiplication.
 struct Group {
-    /// Below 2^49, as the largest prime is 4217, just above 2^12.
+    /// Below 2^52, as every prime is below 2^13.
     product: u64,
     /// The inverse of `product` modulo 2^64.
     inverse: u64,
@@ -92,12 +92,21 @@ pub(crate) fn factorize(mut n: u128) -> U128Factors {
         n >>= twos;
     }
 
+    let start = n;
+    let mut composite = 0;
     for (tried, (block, groups)) in SMALL_PRIMES.iter().zip(&GROUPS).enumerate() {
         if let Ok(n) = u64::try_from(n) {
             // The `u64` code does the rest of the trial division faster,
             // starting from the first block not tried yet.
             u64_factor::factorize_odd(n, tried, &mut factors);
             return factors;
+        }
+        if tried == BLOCKS_BEFORE_PRIMALITY_TEST && n == start {
+            if is_prime(n) {
+                factors.push_last(n, 1);
+                return factors;
+            }
+            composite = n;
         }
         let (divisors, _) = block.divisors.as_chunks::<GROUP_LEN>();
         let (primes, _) = block.primes.as_chunks::<GROUP_LEN>();
@@ -115,7 +124,7 @@ pub(crate) fn factorize(mut n: u128) -> U128Factors {
         }
     }
 
-    factorize_cofactor(n, &mut factors);
+    factorize_cofactor(n, composite, &mut factors);
     factors
 }
 
@@ -147,24 +156,32 @@ fn exact_quotient(n: u128, prime: u64, inverse: u128) -> Option<u128> {
     (high >> 64 == 0).then_some(quotient)
 }
 
-/// Factorize an odd `n` with no factor in [`SMALL_PRIMES`], or 1.
+/// Out of line, to keep it out of the trial division loop.
+#[inline(never)]
+fn is_prime(n: u128) -> bool {
+    Montgomery::new(n).is_prime()
+}
+
+/// Factorize an odd `n` with no factor in [`SMALL_PRIMES`], or 1. It is not
+/// tested for primality if it is `composite`, a number already known to be so,
+/// or 0.
 ///
 /// The recursion is shallow: it only goes on while `n` does not fit in a
 /// `u64`, and each level splits `n` in two.
-fn factorize_cofactor(n: u128, factors: &mut U128Factors) {
+fn factorize_cofactor(n: u128, composite: u128, factors: &mut U128Factors) {
     if let Ok(n) = u64::try_from(n) {
         u64_factor::factorize_cofactor(n, factors);
         return;
     }
 
     let modulus = Montgomery::new(n);
-    if modulus.is_prime() {
+    if n != composite && modulus.is_prime() {
         factors.push(n, 1);
         return;
     }
     let divisor = modulus.find_divisor();
-    factorize_cofactor(divisor, factors);
-    factorize_cofactor(n / divisor, factors);
+    factorize_cofactor(divisor, 0, factors);
+    factorize_cofactor(n / divisor, 0, factors);
 }
 
 /// The 256-bit product of `a` and `b`, as `(low half, high half)`.
@@ -489,7 +506,7 @@ mod tests {
         // The largest prime below 2^64: times any prime, it needs a `u128`.
         let large: u128 = 18_446_744_073_709_551_557;
         for (i, block) in SMALL_PRIMES.iter().enumerate() {
-            let next = SMALL_PRIMES.get(i + 1).map_or(4219, |next| next.primes[0]);
+            let next = SMALL_PRIMES.get(i + 1).map_or(8171, |next| next.primes[0]);
             let next = u128::from(next);
             let primes = block.primes.map(u128::from);
             let last = primes[primes.len() - 1];
@@ -504,6 +521,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn numbers_tested_for_primality_before_the_late_blocks() {
+        let large: u128 = (1 << 64) + 13;
+        for p in SMALL_PRIMES.iter().flat_map(|block| block.primes) {
+            let p = u128::from(p);
+            assert_eq!(pairs(&factorize(p * large)), [(p, 1), (large, 1)]);
+            assert_eq!(pairs(&factorize(p * p * large)), [(p, 2), (large, 1)]);
+            assert_eq!(
+                pairs(&factorize(2 * p * large)),
+                [(2, 1), (p, 1), (large, 1)]
+            );
+        }
+        // Undivided, with or without a factor to find afterwards.
+        assert_eq!(pairs(&factorize(8171 * large)), [(8171, 1), (large, 1)]);
+        assert_eq!(pairs(&factorize(2 * large)), [(2, 1), (large, 1)]);
+        assert_eq!(pairs(&factorize(3 * large)), [(3, 1), (large, 1)]);
     }
 
     #[test]
@@ -700,6 +735,7 @@ mod tests {
         let (below, above) = ((1 << 64) - 2253, (1 << 64) + 2253);
         assert_eq!(pairs(&factorize(below * above)), [(below, 1), (above, 1)]);
         assert_eq!(pairs(&factorize(4099_u128.pow(10))), [(4099, 10)]);
+        assert_eq!(pairs(&factorize(8171_u128.pow(9))), [(8171, 9)]);
         assert_eq!(pairs(&factorize(1_000_003_u128.pow(6))), [(1_000_003, 6)]);
         let p = next_prime(1 << 40);
         assert_eq!(pairs(&factorize(p * p * p)), [(p, 3)]);
