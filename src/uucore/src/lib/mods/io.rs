@@ -22,6 +22,8 @@ use std::io;
 use std::os::fd::BorrowedFd;
 #[cfg(not(windows))]
 use std::os::fd::{AsFd, OwnedFd};
+#[cfg(target_os = "wasi")]
+use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::Path;
@@ -212,6 +214,25 @@ impl From<OwnedFileDescriptorOrHandle> for Stdio {
     }
 }
 
+/// Borrows the stdout descriptor because WASI cannot duplicate descriptors.
+///
+/// No value owns file descriptor 1 for the life of the process.
+/// Wrap the result, or any `File` built from it via
+/// [`OwnedFileDescriptorOrHandle::into_file`], in [`std::mem::ManuallyDrop`].
+/// Leak that wrapper instead of dropping it.
+/// A normal drop closes descriptor 1 and breaks the rest of the program.
+#[cfg(target_os = "wasi")]
+impl TryFrom<io::Stdout> for OwnedFileDescriptorOrHandle {
+    type Error = io::Error;
+
+    fn try_from(stdout: io::Stdout) -> io::Result<Self> {
+        // SAFETY: The caller leaks the result instead of dropping it.
+        // This does not create a second owner of descriptor 1.
+        let fd = unsafe { OwnedFd::from_raw_fd(stdout.as_raw_fd()) };
+        Ok(Self::new(fd))
+    }
+}
+
 #[cfg(windows)]
 macro_rules! impl_try_from_as_handle {
     ($($ty:ty),* $(,)?) => {
@@ -252,7 +273,12 @@ macro_rules! impl_try_from_as_fd {
 }
 
 #[cfg(not(windows))]
-impl_try_from_as_fd!(File, io::Stdout);
+impl_try_from_as_fd!(File);
+
+// WASI has its own `TryFrom<io::Stdout>` impl above, since it cannot
+// duplicate descriptors.
+#[cfg(all(not(windows), not(target_os = "wasi")))]
+impl_try_from_as_fd!(io::Stdout);
 
 /// Read and discard up to `n` bytes from `reader`, using a `buf_size` buffer.
 ///
