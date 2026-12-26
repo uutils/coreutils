@@ -650,7 +650,7 @@ fn print_target_section<
     let mut stdout = stdout_writer();
     if let Some(limit) = limit {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        uucore::pipes::send_n_bytes(file, &mut stdout, limit)?;
+        uucore::pipes::send_n_bytes_to_stdout(file, &mut stdout, limit)?;
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             let mut reader = file.take(limit);

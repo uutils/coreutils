@@ -18,7 +18,9 @@ type PipeRes = std::io::Result<Result<(), ()>>;
 thread_local! {
     /// Cache empty pipe pair to avoid calling `pipe2` at each copy.
     static PIPE_CACHE: Cell<Option<(PipeReader, PipeWriter)>> = const { Cell::new(None) };
-    static STDOUT_RESIZE_TRIED: Cell<bool> = const { Cell::new(false) };
+    // reset this flag if you use different dest at the next splice loop.
+    // This flag is useful when you splice to stdout only.
+    static DEST_RESIZE_TRIED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A type allows to
@@ -61,6 +63,20 @@ pub fn splice(source: &impl AsFd, target: &impl AsFd, len: usize) -> rustix::io:
     rustix::pipe::splice(source, None, target, None, len, SpliceFlags::empty())
 }
 
+// TODO: deffer fcntl for broker pipe.
+#[inline]
+pub fn splice_accel(pipe: &impl AsFd, dest: &impl AsFd, len: usize) -> rustix::io::Result<usize> {
+    let s = splice(&pipe, &dest, len)?;
+    // If the pipe line is slow e.g. dest is a tty, no need to fcntl.
+    if s == KERNEL_DEFAULT_PIPE_SIZE && !DEST_RESIZE_TRIED.replace(true) {
+        let _ = fcntl_setpipe_size(dest, MAX_ROOTLESS_PIPE_SIZE);
+    } else if s > KERNEL_DEFAULT_PIPE_SIZE {
+        // dest is not a pipe at most cases
+        DEST_RESIZE_TRIED.replace(true);
+    }
+    Ok(s)
+}
+
 /// splice `len` bytes from `pipe` into `dest`.
 ///
 /// On error, `pipe` may still hold bytes that were not written: don't reuse it.
@@ -68,7 +84,7 @@ pub fn splice(source: &impl AsFd, target: &impl AsFd, len: usize) -> rustix::io:
 pub fn drain_pipe(pipe: &PipeReader, dest: &impl AsFd, len: usize) -> PipeRes {
     debug_assert!(len <= MAX_ROOTLESS_PIPE_SIZE, "unexpected RAM usage");
     // 1st error is used to detect missing support for splice
-    let mut remaining = if let Ok(s) = splice(pipe, dest, len) {
+    let mut remaining = if let Ok(s) = splice_accel(pipe, dest, len) {
         len - s
     } else {
         // read/write fallback
@@ -80,6 +96,7 @@ pub fn drain_pipe(pipe: &PipeReader, dest: &impl AsFd, len: usize) -> PipeRes {
     };
     // GNU cat catches all strace injections for 2nd+ splice
     while remaining > 0 {
+        // 1st splice is enough to check usefullness of fcntl.
         remaining -= splice(pipe, dest, remaining)?;
     }
     Ok(Ok(()))
@@ -88,9 +105,8 @@ pub fn drain_pipe(pipe: &PipeReader, dest: &impl AsFd, len: usize) -> PipeRes {
 /// force-splice source to dest even both of them are not pipe via broker pipe
 ///
 /// throughput is better than direct splice for the case one of in/output is pipe by unknown reason
-/// This includes read ahead and optimization for stdout's pipe size
 #[inline]
-pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
+pub fn splice_unbounded_auto<const KEEP_DEST_RESIZED_STATE: bool>(
     source: &impl AsFd,
     dest: &mut impl AsFd,
 ) -> SpliceRes {
@@ -102,11 +118,7 @@ pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
     // fcntl for input would not improve throughput since
     // - sender with splice probably increased size already
     // - sender without splice is bottleneck
-    if !DEST_IS_STDOUT || !STDOUT_RESIZE_TRIED.replace(true) {
-        let _ = fcntl_setpipe_size(&mut *dest, MAX_ROOTLESS_PIPE_SIZE);
-    }
-    // Resize broker after dest since only succeeding to resize broker wastes pipe size
-    // (if dest is a pipe).
+    // TODO: deffer resizing broker pipe
     if is_new_pipe {
         let _ = fcntl_setpipe_size(&pipe_rd, MAX_ROOTLESS_PIPE_SIZE);
     }
@@ -139,26 +151,20 @@ pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
     };
     // pipe is empty. Then we can reuse it at next splice.
     PIPE_CACHE.set(Some((pipe_rd, pipe_wr)));
+    if !KEEP_DEST_RESIZED_STATE {
+        DEST_RESIZE_TRIED.replace(false);
+    }
     Ok(res)
 }
 
-/// splice `n` bytes with read/write fallback
+/// splice `n` bytes to stdout with read/write fallback
 /// return actually sent bytes
 #[inline]
-pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Result<u64> {
-    let pipe_size = n.min(MAX_ROOTLESS_PIPE_SIZE as u64) as usize;
-    let resize = pipe_size > KERNEL_DEFAULT_PIPE_SIZE;
-    // improve throughput if output is pipe
-    // expected that input is already extended if it is coming from splice
-    if resize {
-        let _ = fcntl_setpipe_size(&target, pipe_size);
-    }
+pub fn send_n_bytes_to_stdout(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Result<u64> {
     let Some((broker_r, broker_w)) = PIPE_CACHE.take().or_else(|| {
         // use std::io::pipe to avoid fcntl when it is not useful
         let pair = std::io::pipe().ok()?;
-        if resize {
-            let _ = fcntl_setpipe_size(&pair.0, pipe_size);
-        }
+        let _ = fcntl_setpipe_size(&pair.0, MAX_ROOTLESS_PIPE_SIZE);
         Some(pair)
     }) else {
         return std::io::copy(&mut RawReader(input).take(n), &mut RawWriter(target));

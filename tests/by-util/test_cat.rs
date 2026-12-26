@@ -1046,8 +1046,9 @@ fn test_fast_copy_reuses_pipe_across_files() {
     let trace = read_to_string(scene.fixtures.plus("trace")).unwrap();
     let pipes = trace.matches("pipe(").count() + trace.matches("pipe2(").count();
     assert_eq!(pipes, 1, "{trace}");
-    // One attempt for stdout and one for the cached broker, regardless of operands.
-    assert_eq!(trace.matches("F_SETPIPE_SZ").count(), 2, "{trace}");
+    // One attempt for the cached broker, regardless of operands.
+    // `/dev/null` is small. Thus, no worth resizing stdout.
+    assert_eq!(trace.matches("F_SETPIPE_SZ").count(), 1, "{trace}");
 }
 
 #[test]
