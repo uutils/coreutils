@@ -852,6 +852,25 @@ fn test_word_joiner_separator() {
         .stdout_is("1\n");
 }
 
+#[rstest]
+#[case::next_line(&[], "a\u{85}b\n", "1\n")]
+#[case::next_line_posix(&[("POSIXLY_CORRECT", "1")], "a\u{85}b\n", "1\n")]
+#[case::ideographic_space_posix(&[("POSIXLY_CORRECT", "1")], "a\u{3000}b\n", "2\n")]
+#[case::figure_space_posix(&[("POSIXLY_CORRECT", "1")], "a\u{2007}b\n", "1\n")]
+fn test_utf8_word_separators(
+    #[case] env: &[(&str, &str)],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .arg("-w")
+        .env("LC_ALL", "C.UTF-8")
+        .envs(env.iter().copied())
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[cfg(unix)]
 #[rstest::rstest]
 #[case::partial(6, 1)]
