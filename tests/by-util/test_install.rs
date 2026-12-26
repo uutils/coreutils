@@ -1341,7 +1341,7 @@ fn test_install_backup_refuses_to_replace_directory(#[case] args: &[&str]) {
 
     ucmd.args(args)
         .fails_with_code(1)
-        .stderr_is("install: cannot create regular file 'dest/keys': Is a directory\n");
+        .stderr_is("install: cannot overwrite directory 'dest/keys' with non-directory 'keys'\n");
 
     assert!(at.dir_exists("dest/keys"));
     assert!(at.file_exists("dest/keys/keep"));
