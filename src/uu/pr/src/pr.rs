@@ -6,11 +6,10 @@
 // spell-checker:ignore (ToDO) adFfmprt, kmerge Ffabm
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use itertools::Itertools;
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, metadata};
-use std::io::{self, Read, Write, stderr, stdin, stdout};
+use std::io::{self, BufWriter, Read, Write, stderr, stdin, stdout};
 use std::num::IntErrorKind;
 use std::path::PathBuf;
 use std::str::Utf8Error;
@@ -121,6 +120,19 @@ impl FileLine {
             followed_by_form_feed: false,
         })
     }
+}
+
+struct PageLine {
+    /// `None` for an empty page carrying a form feed.
+    line_number: Option<usize>,
+    content: Vec<u8>,
+    unterminated: bool,
+    followed_by_form_feed: bool,
+}
+
+struct InputPage {
+    page_number: usize,
+    lines: Vec<PageLine>,
 }
 
 struct ColumnModeOptions {
@@ -424,29 +436,34 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         };
 
         // A file that cannot be opened is reported and skipped, and the
-        // remaining files are still printed.
-        let file_group: Vec<_> = file_group
-            .into_iter()
-            .filter(|&path| {
-                path == FILE_STDIN
-                    || File::open(path)
-                        .map_err(|error| {
-                            let path = PathBuf::from(path);
-                            print_error(&matches, &PrError::ReadPath { path, error });
-                            set_exit_code(1);
-                        })
-                        .is_ok()
-            })
-            .collect();
-        if file_group.is_empty() {
+        // remaining files are still printed. Keep each handle so FIFOs and
+        // other non-regular inputs are not opened twice.
+        let mut opened_files = Vec::with_capacity(file_group.len());
+        for path in file_group {
+            if path == FILE_STDIN {
+                opened_files.push((path, None));
+            } else {
+                match File::open(path) {
+                    Ok(file) => opened_files.push((path, Some(file))),
+                    Err(error) => {
+                        let path = PathBuf::from(path);
+                        print_error(&matches, &PrError::ReadPath { path, error });
+                        set_exit_code(1);
+                    }
+                }
+            }
+        }
+        if opened_files.is_empty() {
             continue;
         }
-        options.merge_files_open = file_group.len();
+        options.merge_files_open = opened_files.len();
 
-        let cmd_result = file_group
-            .iter()
-            .exactly_one()
-            .map_or_else(|_| mpr(&file_group, &options), |group| pr(group, &options));
+        let cmd_result = if opened_files.len() == 1 {
+            let (path, file) = opened_files.pop().unwrap();
+            pr(path, file, &options)
+        } else {
+            mpr(opened_files, &options)
+        };
 
         if let Err(e) = cmd_result {
             print_error(&matches, &e);
@@ -1129,19 +1146,255 @@ fn build_options(
     })
 }
 
-/// Read the entire contents of the given path into memory.
+/// Read the entire contents of the given input into memory.
 ///
-/// If `name` is `"-"`, then read from stdin.
-fn read_to_end(name: &OsStr) -> Result<Vec<u8>, PrError> {
-    if name == "-" {
-        let mut f = stdin();
-        let mut buf = vec![];
-        f.read_to_end(&mut buf).map_err(PrError::Read)?;
-        Ok(buf)
-    } else {
-        let path = PathBuf::from(name);
-        std::fs::read(&path).map_err(|error| PrError::ReadPath { path, error })
+/// If `file` is `None`, then read from stdin.
+fn read_to_end(name: &OsStr, file: Option<File>) -> Result<Vec<u8>, PrError> {
+    let mut buf = vec![];
+    match file {
+        Some(mut f) => {
+            f.read_to_end(&mut buf).map_err(|error| PrError::ReadPath {
+                path: PathBuf::from(name),
+                error,
+            })?;
+        }
+        None => {
+            stdin().read_to_end(&mut buf).map_err(PrError::Read)?;
+        }
     }
+    Ok(buf)
+}
+
+fn should_use_streaming_pr(file: Option<&File>, options: &OutputOptions) -> bool {
+    let is_simple_layout = options.number.is_none()
+        && options.expand_tabs.is_none()
+        && options.column_mode_options.is_none()
+        && options.merge_files_print.is_none()
+        && options.line_width.is_none()
+        && options.offset_spaces == 0;
+
+    if !is_simple_layout {
+        return false;
+    }
+
+    match file {
+        Some(file) => file.metadata().is_ok_and(|meta| !meta.file_type().is_file()),
+        None => should_stream_stdin(),
+    }
+}
+
+#[cfg(any(unix, target_os = "wasi"))]
+fn should_stream_stdin() -> bool {
+    rustix::fs::fstat(stdin())
+        .is_ok_and(|stat| !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file())
+}
+
+#[cfg(not(any(unix, target_os = "wasi")))]
+fn should_stream_stdin() -> bool {
+    // Platforms without this stdin type detection, including Windows,
+    // still read piped stdin entirely into memory.
+    false
+}
+
+fn write_page_header(out: &mut impl Write, options: &OutputOptions, page: usize) -> io::Result<()> {
+    let line_separator = options.line_separator.as_bytes();
+    if let Some(header_line) = header_content(options, page) {
+        // The header is a blank line, another blank line, the header text and
+        // two more blank lines. The left margin goes on the first blank line
+        // and on the header text line, and is streamed rather than allocated.
+        write_offset_spaces(out, options.offset_spaces)?;
+        out.write_all(line_separator)?;
+        out.write_all(line_separator)?;
+        write_offset_spaces(out, options.offset_spaces)?;
+        out.write_all(&header_line)?;
+        out.write_all(line_separator)?;
+        out.write_all(line_separator)?;
+        out.write_all(line_separator)?;
+    }
+    Ok(())
+}
+
+fn write_page_trailer(
+    out: &mut impl Write,
+    options: &OutputOptions,
+    print_form_feed: bool,
+) -> io::Result<()> {
+    let line_separator = options.line_separator.as_bytes();
+    let trailer = trailer_content(options);
+    for (index, line) in trailer.iter().enumerate() {
+        out.write_all(line.as_bytes())?;
+        if index + 1 != trailer.len() {
+            out.write_all(line_separator)?;
+        }
+    }
+    if options.display_header_and_trailer {
+        out.write_all(options.page_separator_char.as_bytes())?;
+    } else if print_form_feed {
+        out.write_all(&[FF])?;
+    }
+    Ok(())
+}
+
+fn write_stream_page(
+    out: &mut impl Write,
+    options: &OutputOptions,
+    page: &InputPage,
+    streamed_lines: Option<usize>,
+    line_column: &mut u64,
+) -> io::Result<()> {
+    if streamed_lines.is_none() {
+        write_page_header(out, options, page.page_number + 1)?;
+    }
+    let (print_columns, print_form_feed) = if options.display_header_and_trailer {
+        (true, false)
+    } else {
+        page.lines
+            .iter()
+            .fold((false, false), |(text, feed), line| {
+                (
+                    text || line.line_number.is_some(),
+                    feed || line.followed_by_form_feed,
+                )
+            })
+    };
+    if print_columns {
+        write_stream_lines(
+            out,
+            options,
+            &page.lines[streamed_lines.unwrap_or(0)..],
+            line_column,
+        )?;
+    }
+
+    if options.display_header_and_trailer && !options.form_feed_used {
+        // Pad the final rows just as write_columns does for buffered pages.
+        for _ in page.lines.len()..text_lines_per_page(options) {
+            out.write_all(options.content_line_separator.as_bytes())?;
+        }
+    }
+    write_page_trailer(out, options, print_form_feed)
+}
+
+/// Write streaming line bytes while dropping backspaces at column 0.
+fn write_stream_bytes(out: &mut impl Write, bytes: &[u8], column: &mut u64) -> io::Result<()> {
+    let has_backspace = memchr::memchr(BACKSPACE, bytes).is_some();
+    if !has_backspace {
+        for &byte in bytes {
+            if byte == TAB as u8 {
+                *column += 8 - *column % 8;
+            } else if byte.is_ascii_graphic() || byte == b' ' {
+                *column += 1;
+            }
+        }
+        return out.write_all(bytes);
+    }
+
+    let mut filtered = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        if byte == TAB as u8 {
+            *column += 8 - *column % 8;
+        } else if byte == BACKSPACE {
+            if *column == 0 {
+                continue;
+            }
+            *column -= 1;
+        } else if byte.is_ascii_graphic() || byte == b' ' {
+            *column += 1;
+        }
+        filtered.push(byte);
+    }
+    out.write_all(&filtered)
+}
+
+fn write_stream_lines(
+    out: &mut impl Write,
+    options: &OutputOptions,
+    lines: &[PageLine],
+    line_column: &mut u64,
+) -> io::Result<()> {
+    for line in lines {
+        if line.line_number.is_none() {
+            continue;
+        }
+        write_stream_bytes(out, &line.content, line_column)?;
+        *line_column = 0;
+        out.write_all(content_line_ending(options, line.unterminated))?;
+    }
+    Ok(())
+}
+
+fn pr_stream_simple_with_reader<R: Read>(
+    mut reader: R,
+    options: &OutputOptions,
+) -> Result<i32, PrError> {
+    let out = stdout();
+    let mut out = BufWriter::new(out.lock());
+    let mut page_builder = PageBuilder::new(options);
+    // Some means the header and this many complete lines have been written.
+    let mut streamed_lines = None;
+    let mut line_column = 0_u64;
+
+    let mut buf = [0_u8; 8192];
+    loop {
+        let n = reader.read(&mut buf).map_err(PrError::Read)?;
+        if n == 0 {
+            break;
+        }
+
+        for page in page_builder.push_chunk(&buf[..n]) {
+            write_stream_page(
+                &mut out,
+                options,
+                &page,
+                streamed_lines.take(),
+                &mut line_column,
+            )
+            .map_err(PrError::Write)?;
+        }
+
+        if let Some(pending) = page_builder.take_pending_for_streaming()
+            && page_builder.current_page_in_range()
+        {
+            if streamed_lines.is_none() {
+                write_page_header(&mut out, options, page_builder.page_number + 1)
+                    .map_err(PrError::Write)?;
+            }
+            // Complete lines from this chunk must precede the partial line.
+            write_stream_lines(
+                &mut out,
+                options,
+                &page_builder.page[streamed_lines.unwrap_or(0)..],
+                &mut line_column,
+            )
+            .map_err(PrError::Write)?;
+            streamed_lines = Some(page_builder.page.len());
+            write_stream_bytes(&mut out, &pending, &mut line_column).map_err(PrError::Write)?;
+        }
+
+        if page_builder.should_stop() {
+            break;
+        }
+    }
+
+    if !page_builder.should_stop()
+        && let Some(page) = page_builder.finish()
+    {
+        write_stream_page(&mut out, options, &page, streamed_lines, &mut line_column)
+            .map_err(PrError::Write)?;
+    }
+
+    out.flush().map_err(PrError::Write)?;
+    Ok(0)
+}
+
+fn pr_stream_simple(path: &OsStr, file: File, options: &OutputOptions) -> Result<i32, PrError> {
+    pr_stream_simple_with_reader(file, options).map_err(|error| match error {
+        PrError::Read(error) => PrError::ReadPath {
+            path: PathBuf::from(path),
+            error,
+        },
+        other => other,
+    })
 }
 
 /// Expand input tabs and keep backspaces within the current text column.
@@ -1193,11 +1446,18 @@ fn prepare_line(buf: &[u8], tabs: Option<&ExpandTabsOptions>) -> Result<Vec<u8>,
     Ok(result)
 }
 
-fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
+fn pr(path: &OsStr, file: Option<File>, options: &OutputOptions) -> Result<i32, PrError> {
+    if should_use_streaming_pr(file.as_ref(), options) {
+        return match file {
+            Some(file) => pr_stream_simple(path, file, options),
+            None => pr_stream_simple_with_reader(stdin(), options),
+        };
+    }
+
     // Read the entire contents of the file into a buffer.
     //
     // TODO Read incrementally.
-    let buf = read_to_end(name)?;
+    let buf = read_to_end(path, file)?;
 
     let mut writer = stdout().lock();
     let (pages, page_count) = get_pages(options, 0, &buf)?;
@@ -1221,6 +1481,163 @@ fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
     }
 
     Ok(0)
+}
+
+struct PageBuilder<'a> {
+    options: &'a OutputOptions,
+    lines_needed_per_page: usize,
+    line_number: usize,
+    page_number: usize,
+    next_column: usize,
+    page: Vec<PageLine>,
+    pending: Vec<u8>,
+    current_line_has_content: bool,
+    last_delimiter: Option<u8>,
+}
+
+impl<'a> PageBuilder<'a> {
+    fn new(options: &'a OutputOptions) -> Self {
+        Self {
+            options,
+            lines_needed_per_page: lines_to_read_for_page(options),
+            line_number: get_start_line_number(options),
+            page_number: 0,
+            // The first page has no preceding break to skip.
+            next_column: get_columns(options),
+            page: Vec::new(),
+            pending: Vec::new(),
+            current_line_has_content: false,
+            last_delimiter: None,
+        }
+    }
+
+    fn push_chunk(&mut self, chunk: &[u8]) -> Vec<InputPage> {
+        let mut pages = Vec::new();
+        let mut prev = 0;
+
+        for index in memchr::memchr2_iter(FF, NL, chunk) {
+            self.pending.extend_from_slice(&chunk[prev..index]);
+            prev = index + 1;
+            let delimiter = chunk[index];
+            let form_feed = delimiter == FF;
+            let prev_delimiter = self.last_delimiter;
+            self.last_delimiter = Some(delimiter);
+
+            let line_is_empty = self.pending.is_empty() && !self.current_line_has_content;
+            // A newline immediately following a form feed is part of the break.
+            if !form_feed && line_is_empty && matches!(prev_delimiter, Some(FF)) {
+                continue;
+            }
+            let column_start =
+                take_column_start(self.options, &mut self.next_column, self.page.len());
+            if column_start && form_feed && line_is_empty {
+                continue;
+            }
+
+            // A form feed on its own ends a page without adding a numbered
+            // blank line in headerless output.
+            let blank_body = self.options.display_header_and_trailer
+                && (prev_delimiter.is_none() || matches!(prev_delimiter, Some(FF)));
+            if !form_feed || !line_is_empty || blank_body {
+                self.push_pending_line(form_feed);
+                self.line_number += 1;
+            }
+            if !form_feed {
+                if self.page.len() < self.lines_needed_per_page {
+                    continue;
+                }
+                if !self.options.display_header_and_trailer {
+                    self.next_column = 0;
+                }
+            } else if self.options.keep_input_form_feeds {
+                if let Some(last) = self.page.last_mut() {
+                    last.followed_by_form_feed = true;
+                } else {
+                    // Empty pages need a cell to carry the break through merge
+                    // mode, but it must not print a row or use a line number.
+                    self.page.push(PageLine {
+                        line_number: None,
+                        content: Vec::new(),
+                        unterminated: false,
+                        followed_by_form_feed: true,
+                    });
+                }
+            }
+            if let Some(page) = self.finish_page() {
+                pages.push(page);
+            }
+        }
+
+        self.pending.extend_from_slice(&chunk[prev..]);
+        if !self.pending.is_empty() {
+            self.last_delimiter = None;
+        }
+
+        pages
+    }
+
+    fn finish(&mut self) -> Option<InputPage> {
+        if !self.pending.is_empty() || self.current_line_has_content {
+            self.push_pending_line(true);
+        }
+
+        if self.page.is_empty() {
+            None
+        } else {
+            self.finish_page()
+        }
+    }
+
+    fn should_stop(&self) -> bool {
+        self.options
+            .end_page
+            .is_some_and(|end| self.page_number >= end)
+    }
+
+    fn current_page_in_range(&self) -> bool {
+        self.page_is_in_range(self.page_number)
+    }
+
+    fn take_pending_for_streaming(&mut self) -> Option<Vec<u8>> {
+        if self.pending.is_empty() {
+            None
+        } else {
+            self.current_line_has_content = true;
+            self.last_delimiter = None;
+            Some(std::mem::take(&mut self.pending))
+        }
+    }
+
+    fn push_pending_line(&mut self, unterminated: bool) {
+        self.page.push(PageLine {
+            line_number: Some(self.line_number),
+            content: std::mem::take(&mut self.pending),
+            unterminated,
+            followed_by_form_feed: false,
+        });
+        self.current_line_has_content = false;
+    }
+
+    fn finish_page(&mut self) -> Option<InputPage> {
+        let page_number = self.page_number;
+        let lines = std::mem::take(&mut self.page);
+        self.page_number += 1;
+
+        if self.page_is_in_range(page_number) {
+            Some(InputPage { page_number, lines })
+        } else {
+            // An explicit -N starts numbering on the first printed page.
+            if let Some(first_number) = self.options.number.as_ref().and_then(|n| n.first_number) {
+                self.line_number = first_number;
+            }
+            None
+        }
+    }
+
+    fn page_is_in_range(&self, page_number: usize) -> bool {
+        self.options.start_page <= page_number + 1
+            && self.options.end_page.is_none_or(|end| page_number < end)
+    }
 }
 
 /// A page of lines, along with its page number.
@@ -1254,103 +1671,42 @@ fn get_pages(
     file_id: usize,
     buf: &[u8],
 ) -> Result<(Vec<NumberedPage>, usize), PrError> {
-    let start_page = options.start_page;
-    let end_page = options.end_page;
-    let lines_needed_per_page = lines_to_read_for_page(options);
+    let mut builder = PageBuilder::new(options);
+    let mut pages = builder.push_chunk(buf);
+    let page_count = builder.page_number + 1;
+    pages.extend(builder.finish());
 
-    // Keep a running total of the number of lines read, starting with
-    // 0 or another specified number.
-    let mut line_num = get_start_line_number(options);
-    // An explicit `-N` numbers from the first printed page, so lines on
-    // skipped pages must not count towards it.
-    let explicit_first_number = options.number.as_ref().and_then(|n| n.first_number);
+    let pages = pages
+        .into_iter()
+        .map(|page| {
+            let lines = page
+                .lines
+                .into_iter()
+                .map(|line| {
+                    let mut file_line = match line.line_number {
+                        Some(line_number) => FileLine::from_buf(
+                            file_id,
+                            page.page_number,
+                            line_number,
+                            &line.content,
+                            options,
+                        )?,
+                        None => FileLine {
+                            file_id,
+                            page_number: page.page_number,
+                            ..FileLine::default()
+                        },
+                    };
+                    file_line.unterminated = line.unterminated;
+                    file_line.followed_by_form_feed = line.followed_by_form_feed;
+                    Ok(file_line)
+                })
+                .collect::<Result<_, PrError>>()?;
+            Ok((page.page_number, lines))
+        })
+        .collect::<Result<_, PrError>>()?;
 
-    // We will collect each page into a list of pages, along with
-    // its page number.
-    let mut pages: Vec<(usize, Vec<FileLine>)> = vec![];
-
-    // We will build each page iteratively, since one page may
-    // contain multiple lines and may be interrupted by either a
-    // form feed or by reaching a line limit.
-    let mut page = vec![];
-    let mut page_num = 0;
-
-    // Keep a finished page if it is printed and start the next one. With an
-    // explicit `-N`, a skipped page restarts the line numbering (pages past
-    // `end_page` are never printed, so resetting there is harmless).
-    let mut finish_page = |page_num: &mut usize, page: &mut Vec<FileLine>, line_num: &mut usize| {
-        if start_page <= *page_num + 1 && end_page.is_none_or(|e| *page_num < e) {
-            pages.push((*page_num, std::mem::take(page)));
-        } else if let Some(n) = explicit_first_number {
-            *line_num = n;
-        }
-        *page_num += 1;
-        page.clear();
-    };
-
-    // The first page has no preceding break to skip.
-    let mut next_column = get_columns(options);
-    let mut prev = 0;
-    for i in memchr::memchr2_iter(FF, NL, buf) {
-        let content = &buf[prev..i];
-        prev = i + 1;
-        let form_feed = buf[i] == FF;
-        // A newline immediately following a form feed is part of the break.
-        if !form_feed && content.is_empty() && i > 0 && buf[i - 1] == FF {
-            continue;
-        }
-        let column_start = take_column_start(options, &mut next_column, page.len());
-        if column_start && form_feed && content.is_empty() {
-            continue;
-        }
-
-        // A form feed on its own ends a page without adding a numbered
-        // blank line in headerless output.
-        let blank_body = options.display_header_and_trailer && (i == 0 || buf[i - 1] == FF);
-        if !form_feed || !content.is_empty() || blank_body {
-            // TODO Count lines on skipped pages without storing their contents.
-            let mut line = FileLine::from_buf(file_id, page_num, line_num, content, options)?;
-            line.unterminated = form_feed;
-            page.push(line);
-            line_num += 1;
-        }
-        if !form_feed {
-            if page.len() < lines_needed_per_page {
-                continue;
-            }
-            if !options.display_header_and_trailer {
-                next_column = 0;
-            }
-        } else if options.keep_input_form_feeds {
-            if let Some(last) = page.last_mut() {
-                last.followed_by_form_feed = true;
-            } else {
-                // Empty pages need a cell to carry the break through merge
-                // mode, but it must not print a row or use a line number.
-                page.push(FileLine {
-                    file_id,
-                    page_number: page_num,
-                    followed_by_form_feed: true,
-                    ..FileLine::default()
-                });
-            }
-        }
-        finish_page(&mut page_num, &mut page, &mut line_num);
-    }
-
-    // Consider all trailing bytes as the last line.
-    if prev < buf.len() {
-        let mut file_line = FileLine::from_buf(file_id, page_num, line_num, &buf[prev..], options)?;
-        file_line.unterminated = true;
-        page.push(file_line);
-    }
-
-    // Consider all trailing lines as the last page.
-    if !page.is_empty() && start_page <= page_num + 1 && end_page.is_none_or(|e| page_num < e) {
-        pages.push((page_num, std::mem::take(&mut page)));
-    }
-
-    Ok((pages, page_num + 1))
+    Ok((pages, page_count))
 }
 
 /// Key used to group lines together according to their file and page number.
@@ -1394,15 +1750,15 @@ fn group_lines(num_files: usize, lines: Vec<FileLine>) -> Vec<(usize, Vec<FileLi
 /// Each group can then be merged into columns of a single page.
 fn get_file_line_groups(
     options: &OutputOptions,
-    paths: &[&OsStr],
+    inputs: Vec<(&OsStr, Option<File>)>,
 ) -> Result<Vec<(usize, Vec<FileLine>)>, PrError> {
-    let num_files = paths.len();
+    let num_files = inputs.len();
     let mut all_lines = vec![];
-    for (file_id, path) in paths.iter().enumerate() {
+    for (file_id, (path, file)) in inputs.into_iter().enumerate() {
         // Read the entire contents of the file into a buffer.
         //
         // TODO Read incrementally.
-        let buf = read_to_end(path)?;
+        let buf = read_to_end(path, file)?;
 
         // Split the text into pages and collect each line for
         // subsequent grouping.
@@ -1417,8 +1773,8 @@ fn get_file_line_groups(
     Ok(group_lines(num_files, all_lines))
 }
 
-fn mpr(paths: &[&OsStr], options: &OutputOptions) -> Result<i32, PrError> {
-    let file_line_groups = get_file_line_groups(options, paths)?;
+fn mpr(inputs: Vec<(&OsStr, Option<File>)>, options: &OutputOptions) -> Result<i32, PrError> {
+    let file_line_groups = get_file_line_groups(options, inputs)?;
 
     if file_line_groups.is_empty() {
         return Ok(0);
@@ -1452,24 +1808,7 @@ fn write_page(
     options: &OutputOptions,
     page: usize,
 ) -> io::Result<()> {
-    let line_separator = options.line_separator.as_bytes();
-    let page_separator = options.page_separator_char.as_bytes();
-
-    let trailer_content = trailer_content(options);
-
-    if let Some(header_line) = header_content(options, page) {
-        // The header is a blank line, another blank line, the header text and
-        // two more blank lines. The left margin goes on the first blank line
-        // and on the header text line, and is streamed rather than allocated.
-        write_offset_spaces(writer, options.offset_spaces)?;
-        writer.write_all(line_separator)?;
-        writer.write_all(line_separator)?;
-        write_offset_spaces(writer, options.offset_spaces)?;
-        writer.write_all(&header_line)?;
-        writer.write_all(line_separator)?;
-        writer.write_all(line_separator)?;
-        writer.write_all(line_separator)?;
-    }
+    write_page_header(writer, options, page)?;
 
     let (print_columns, print_form_feed) = if options.display_header_and_trailer {
         (true, false)
@@ -1486,19 +1825,8 @@ fn write_page(
         write_columns(writer, lines, options)?;
     }
 
-    for (index, x) in trailer_content.iter().enumerate() {
-        writer.write_all(x.as_bytes())?;
-        if index + 1 != trailer_content.len() {
-            writer.write_all(line_separator)?;
-        }
-    }
-    if options.display_header_and_trailer {
-        writer.write_all(page_separator)?;
-    } else if print_form_feed {
-        writer.write_all(&[FF])?;
-    }
-    writer.flush()?;
-    Ok(())
+    write_page_trailer(writer, options, print_form_feed)?;
+    writer.flush()
 }
 
 /// Group the lines of the input file in columns read left-to-right.
@@ -1610,8 +1938,6 @@ fn write_columns(
     lines: &[FileLine],
     options: &OutputOptions,
 ) -> io::Result<()> {
-    let line_separator = options.content_line_separator.as_bytes();
-
     let content_lines_per_page = text_lines_per_page(options);
 
     let columns = options
@@ -1677,7 +2003,7 @@ fn write_columns(
             if no_trailer {
                 break;
             }
-            writer.write_all(line_separator)?;
+            writer.write_all(options.content_line_separator.as_bytes())?;
             continue;
         }
         // On a page that is not completely filled the last row stops part way
@@ -1721,21 +2047,22 @@ fn write_columns(
         if cells_written == 0 && not_found_break && no_trailer {
             break;
         }
-        // Like GNU pr, -d adds its blank line only after a line that ended
-        // with a newline, so an input whose last line lacks one ends there.
-        // With a header and trailer the page is padded to its length anyway.
-        let single_unterminated = !options.display_header_and_trailer
-            && !merge
-            && columns == 1
-            && matches!(row.first(), Some(Some(line)) if line.unterminated);
-        if single_unterminated {
-            writer.write_all(b"\n")?;
-        } else {
-            writer.write_all(line_separator)?;
-        }
+        let single_unterminated =
+            !merge && columns == 1 && matches!(row.first(), Some(Some(line)) if line.unterminated);
+        writer.write_all(content_line_ending(options, single_unterminated))?;
     }
 
     Ok(())
+}
+
+fn content_line_ending(options: &OutputOptions, single_unterminated: bool) -> &[u8] {
+    // Without headers and trailers, -d omits the extra blank line after
+    // an unterminated input line in single-column output.
+    if single_unterminated && !options.display_header_and_trailer {
+        b"\n"
+    } else {
+        options.content_line_separator.as_bytes()
+    }
 }
 
 fn get_line_for_printing(
