@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-use divan::{black_box, Bencher};
+use divan::{Bencher, black_box};
 use uu_tsort::uumain;
 use uucore::benchmark::{get_bench_args, setup_test_file};
 
@@ -162,6 +162,11 @@ fn tsort_wide_dag(bencher: Bencher, num_nodes: usize) {
 fn tsort_cycle(bencher: Bencher, num_nodes: usize) {
     let mut data = generate_linear_chain(num_nodes);
     data.extend_from_slice(format!("node{} node0\n", num_nodes - 1).as_bytes());
+    let file_path = setup_test_file(&data);
+
+    bencher
+        .with_inputs(|| get_bench_args([&file_path]).into_iter())
+        .bench_values(|args| black_box(uumain(args)));
 }
 
 #[divan::bench(args = [1, 16, 128, 8193])]

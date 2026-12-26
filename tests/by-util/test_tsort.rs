@@ -130,9 +130,9 @@ fn test_file_with_closed_stdin() {
         .stdout_only("build\ntest\n");
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
-#[uutests::wasi_ignore(HostPathsNotVisible)]
 fn test_read_error() {
     use uucore::error::strip_errno;
 
