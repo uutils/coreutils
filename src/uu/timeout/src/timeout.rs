@@ -226,7 +226,7 @@ fn wait_or_kill_process(
 ) -> std::io::Result<i32> {
     // A zero kill-after delay disables escalation, even on further signals.
     let result = if duration.is_zero() {
-        process.wait().map(TimeoutRet::Exited)
+        process.wait_for_exit().map(TimeoutRet::Exited)
     } else {
         process.wait_or_timeout(duration, true)
     };
@@ -250,7 +250,7 @@ fn wait_or_kill_process(
             let signal = signal_by_name_or_value("KILL").unwrap();
             report_if_verbose(signal, cmd, verbose);
             platform::send_signal(process, signal, foreground, None, spawn_state);
-            process.wait()?;
+            process.wait_for_exit()?;
             Ok(ExitStatus::SignalSent(signal).into())
         }
         Err(_) => Ok(ExitStatus::CommandTimedOut.into()),
@@ -344,7 +344,7 @@ fn timeout(
                 };
             }
 
-            let status = process.wait()?;
+            let status = process.wait_for_exit()?;
             if preserve_status {
                 let exit_code = status
                     .code()
@@ -388,7 +388,7 @@ fn timeout(
                 };
             }
 
-            process.wait()?;
+            process.wait_for_exit()?;
             Err(ExitStatus::SignalSent(signal_to_send).into())
         }
         Err(_) => {

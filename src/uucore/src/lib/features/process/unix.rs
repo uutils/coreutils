@@ -5,6 +5,8 @@
 
 // spell-checker:ignore sigwait KTIME timeval itimerval setitimer itimer timerid
 // spell-checker:ignore sigevent sigev sigval itimerspec signo clockid sevp
+// spell-checker:ignore sigtimedwait sigpending sigismember ptrace WNOHANG
+// spell-checker:ignore WIFSTOPPED WSTOPSIG WIFEXITED WIFSIGNALED ECHILD
 
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
 use libc::pid_t;
@@ -16,7 +18,9 @@ use nix::unistd::Pid;
 use rustix::process::Signal as RixSignal;
 use std::io;
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
-use std::process::Child;
+use std::os::unix::process::ExitStatusExt;
+#[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
+use std::process::{Child, ExitStatus};
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
 use std::time::{Duration, Instant};
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
@@ -24,6 +28,76 @@ use timer::Timer;
 
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
 use super::{ChildExt, TimeoutRet};
+
+/// Detach a `ptrace`-stopped child, injecting `sig` as if untraced.
+#[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
+fn detach_ptrace(pid: pid_t, sig: libc::c_int) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: `pid` is our stopped direct child; `data` is the signal to inject.
+    #[allow(clippy::unnecessary_cast)]
+    unsafe {
+        libc::ptrace(
+            libc::PTRACE_DETACH as _,
+            pid,
+            std::ptr::null_mut::<libc::c_void>(),
+            std::ptr::without_provenance_mut::<libc::c_void>(sig as usize),
+        ) == 0
+    }
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "macos"
+    ))]
+    // SAFETY: `pid` is our stopped direct child; addr `1` resumes at the current PC.
+    unsafe {
+        use std::ptr::without_provenance_mut;
+        libc::ptrace(libc::PT_DETACH, pid, without_provenance_mut(1), sig) == 0
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "macos"
+    )))]
+    {
+        let _ = (pid, sig);
+        false
+    }
+}
+
+/// Wait for `pid` to exit or terminate by signal, detaching any `ptrace` stop.
+#[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
+fn wait_pid_exited(pid: pid_t, nonblocking: bool) -> io::Result<Option<ExitStatus>> {
+    let flags = if nonblocking { libc::WNOHANG } else { 0 };
+    loop {
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a valid out-pointer for `waitpid`.
+        match unsafe { libc::waitpid(pid, &raw mut status, flags) } {
+            0 => return Ok(None),
+            -1 => {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+            _ if libc::WIFSTOPPED(status) => {
+                if detach_ptrace(pid, libc::WSTOPSIG(status)) && nonblocking {
+                    // Yield to the timeout loop so repeated stops cannot starve it.
+                    return Ok(None);
+                }
+            }
+            _ if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) => {
+                return Ok(Some(ExitStatus::from_raw(status)));
+            }
+            _ => {}
+        }
+    }
+}
 
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
 impl ChildExt for Child {
@@ -66,7 +140,7 @@ impl ChildExt for Child {
     }
 
     fn wait_or_timeout(&mut self, timeout: Duration, ignore_term: bool) -> io::Result<TimeoutRet> {
-        // .try_wait() doesn't drop stdin, so we do it manually
+        // Close stdin so the child sees EOF while we wait.
         drop(self.stdin.take());
 
         // Waits continuously whenever we receive an external SIGCHLD or
@@ -79,7 +153,7 @@ impl ChildExt for Child {
             match timer.timed_sigwait(remaining) {
                 Ok(None) => break Ok(TimeoutRet::TimedOut),
                 Ok(Some(Signal::SIGCHLD)) => {
-                    if let Some(status) = self.try_wait()? {
+                    if let Some(status) = wait_pid_exited(self.id() as pid_t, true)? {
                         break Ok(TimeoutRet::Exited(status));
                     } // otherwise waits again
                 }
@@ -88,9 +162,18 @@ impl ChildExt for Child {
                 Err(e) => break Err(e),
             }
             if remaining.is_some() {
-                remaining = Some(timeout.saturating_sub(start.elapsed()));
+                match timeout.checked_sub(start.elapsed()) {
+                    Some(rem) if !rem.is_zero() => remaining = Some(rem),
+                    _ => break Ok(TimeoutRet::TimedOut),
+                }
             }
         }
+    }
+
+    fn wait_for_exit(&mut self) -> io::Result<ExitStatus> {
+        drop(self.stdin.take());
+        wait_pid_exited(self.id() as pid_t, false)?
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::ECHILD))
     }
 }
 
@@ -129,6 +212,42 @@ const MAX_KTIME_T: Duration = if cfg!(target_os = "linux") {
     Duration::from_secs(100_000_000)
 };
 
+/// Drain any pending `SIGALRM` after disarming a [`Timer`].
+#[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
+fn drain_pending_sigalrm() {
+    let set = SigSet::from(Signal::SIGALRM);
+    #[cfg(not(any(
+        target_vendor = "apple",
+        target_os = "openbsd",
+        target_os = "illumos",
+        target_os = "solaris"
+    )))]
+    {
+        let zero = libc::timespec::default();
+        // `sigtimedwait` avoids blocking on Linux if `timer_delete` left a stale `sigpending` bit.
+        while unsafe { libc::sigtimedwait(set.as_ref(), std::ptr::null_mut(), &raw const zero) }
+            == -1
+            && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+        {}
+    }
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "openbsd",
+        target_os = "illumos",
+        target_os = "solaris"
+    ))]
+    {
+        let mut pending = std::mem::MaybeUninit::uninit();
+        // SAFETY: `SIGALRM` is blocked; if pending, `set.wait()` consumes it without blocking.
+        if unsafe {
+            libc::sigpending(pending.as_mut_ptr()) == 0
+                && libc::sigismember(pending.as_ptr(), libc::SIGALRM) == 1
+        } {
+            let _ = set.wait();
+        }
+    }
+}
+
 /// Sets up a timer on SIGALRM for platforms that support POSIX.1-2008 realtime
 /// clock extensions. Notably, both Android and Redox do not support the latter
 /// fallback since it was removed in that same spec.
@@ -141,7 +260,7 @@ const MAX_KTIME_T: Duration = if cfg!(target_os = "linux") {
     windows
 )))]
 mod timer {
-    use super::MAX_KTIME_T;
+    use super::{MAX_KTIME_T, drain_pending_sigalrm};
     use std::io;
     use std::ptr::null_mut;
     use std::time::Duration;
@@ -204,6 +323,7 @@ mod timer {
     impl Drop for Timer {
         fn drop(&mut self) {
             unsafe { libc::timer_delete(self.0) };
+            drain_pending_sigalrm();
         }
     }
 
@@ -269,7 +389,7 @@ mod timer {
     windows
 ))]
 mod timer {
-    use super::MAX_KTIME_T;
+    use super::{MAX_KTIME_T, drain_pending_sigalrm};
     use nix::errno::Errno;
     use std::io;
     use std::ptr::null_mut;
@@ -301,6 +421,17 @@ mod timer {
                 libc::setitimer(libc::ITIMER_REAL, &raw const time, null_mut())
             })?;
             Ok(())
+        }
+    }
+
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            // SAFETY: a zeroed `itimerval` disarms `ITIMER_REAL`.
+            unsafe {
+                let zero: libc::itimerval = std::mem::zeroed();
+                libc::setitimer(libc::ITIMER_REAL, &raw const zero, null_mut());
+            }
+            drain_pending_sigalrm();
         }
     }
 }
