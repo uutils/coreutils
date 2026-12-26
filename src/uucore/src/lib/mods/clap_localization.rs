@@ -86,6 +86,7 @@ impl ColorManager {
 pub struct ErrorFormatter<'a> {
     color_mgr: ColorManager,
     util_name: &'a str,
+    usage_name: Option<String>,
 }
 
 impl<'a> ErrorFormatter<'a> {
@@ -93,7 +94,19 @@ impl<'a> ErrorFormatter<'a> {
         Self {
             color_mgr: ColorManager::from_env(),
             util_name,
+            usage_name: None,
         }
+    }
+
+    /// Look the usage up under `name` rather than under the invoked binary name.
+    ///
+    /// Pass the [`Command`]'s own name whenever it is available: it is the
+    /// utility's real name, so the lookup keeps working when the binary was
+    /// invoked under a different one.
+    #[must_use]
+    pub fn with_usage_name(mut self, name: String) -> Self {
+        self.usage_name = Some(name);
+        self
     }
 
     /// Print error and exit with the specified code
@@ -357,11 +370,21 @@ impl<'a> ErrorFormatter<'a> {
         }
     }
 
+    /// Key the usage line is looked up under.
+    ///
+    /// Falls back to the invoked binary name only when no command name was
+    /// supplied. That key is missing whenever the binary was invoked under
+    /// another name -- a `uu_`-prefixed install, for instance -- and the lookup
+    /// then yields the key itself instead of a usage line.
+    fn usage_key(&self) -> String {
+        let name = self.usage_name.as_deref().unwrap_or(self.util_name);
+        format!("{name}-usage")
+    }
+
     /// Print usage information and help suggestion
     fn print_usage_and_help(&self) {
-        let usage_key = format!("{}-usage", self.util_name);
-        let usage_text = translate!(&usage_key);
-        let formatted_usage = crate::format_usage(&usage_text);
+        let usage_key = self.usage_key();
+        let formatted_usage = crate::format_usage(&translate!(&usage_key));
         let usage_label = translate!("common-usage");
         let _ = writeln!(
             stderr(),
@@ -478,11 +501,15 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    // Take the name before `try_get_matches_from` consumes `cmd`. It is the
+    // utility's own name, so the usage lookup stays correct however the binary
+    // was invoked.
+    let usage_name = cmd.get_name().to_string();
     cmd.try_get_matches_from(itr).map_err(|e| {
         if e.exit_code() == 0 {
             e.into() // Preserve help/version
         } else {
-            let formatter = ErrorFormatter::new(crate::util_name());
+            let formatter = ErrorFormatter::new(crate::util_name()).with_usage_name(usage_name);
             let code = formatter.print_error(&e, exit_code);
             USimpleError::new(code, "")
         }
@@ -518,6 +545,35 @@ where
 /// ```
 pub fn handle_clap_error_with_exit_code(err: Error, exit_code: i32) -> ! {
     let formatter = ErrorFormatter::new(crate::util_name());
+    formatter.print_error_and_exit(&err, exit_code);
+}
+
+/// Handles a clap error, looking the usage up under `usage_name`.
+///
+/// Same as [`handle_clap_error_with_exit_code`], except that the usage line is
+/// taken from `usage_name` instead of the invoked binary name. Pass the
+/// [`Command`]'s own name, so the usage stays correct when the binary is
+/// installed under another name.
+///
+/// # Panics
+///
+/// This function never returns - it always calls `std::process::exit()`.
+///
+/// # Examples
+///
+/// ```no_run
+/// use clap::Command;
+/// use uucore::clap_localization::handle_clap_error_with_usage_name;
+///
+/// let cmd = Command::new("myutil");
+/// let name = cmd.get_name().to_string();
+/// match cmd.try_get_matches() {
+///     Ok(matches) => { /* handle matches */ },
+///     Err(e) => handle_clap_error_with_usage_name(e, 1, &name),
+/// }
+/// ```
+pub fn handle_clap_error_with_usage_name(err: Error, exit_code: i32, usage_name: &str) -> ! {
+    let formatter = ErrorFormatter::new(crate::util_name()).with_usage_name(usage_name.to_string());
     formatter.print_error_and_exit(&err, exit_code);
 }
 
@@ -697,6 +753,32 @@ mod tests {
         let formatter = ErrorFormatter::new("test");
         assert_eq!(formatter.util_name, "test");
         // Color manager should be created based on environment
+    }
+
+    #[test]
+    fn test_usage_key_defaults_to_util_name() {
+        assert_eq!(ErrorFormatter::new("mv").usage_key(), "mv-usage");
+    }
+
+    #[test]
+    fn test_usage_key_prefers_command_name() {
+        // A binary installed under another name, as `uu_mv` on Fedora, must
+        // still report the usage of the utility it actually is.
+        let formatter = ErrorFormatter::new("uu_mv").with_usage_name("mv".to_string());
+        assert_eq!(formatter.usage_key(), "mv-usage");
+    }
+
+    #[test]
+    fn test_handle_clap_result_takes_usage_name_from_command() {
+        // `uu_app()` names its command after the utility, so the key built from
+        // it resolves even when ARGV[0] does not.
+        let cmd = Command::new("mv").override_usage("mv [OPTION]... SOURCE DEST");
+        assert_eq!(
+            ErrorFormatter::new("uu_mv")
+                .with_usage_name(cmd.get_name().to_string())
+                .usage_key(),
+            "mv-usage"
+        );
     }
 
     #[test]

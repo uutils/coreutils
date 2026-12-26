@@ -353,12 +353,16 @@ impl ValueParserFactory for OptionalPathBufParser {
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let args: Vec<_> = args.collect();
-    let matches = uu_app().try_get_matches_from(&args).map_err(|e| {
+    let app = uu_app();
+    // Keep the command's own name: ARGV[0] may be an install name such as
+    // `uu_mktemp`, which has no usage of its own to look up.
+    let app_name = app.get_name().to_string();
+    let matches = app.try_get_matches_from(&args).map_err(|e| {
         use clap::error::{ContextKind, ContextValue, ErrorKind};
-        use uucore::clap_localization::handle_clap_error_with_exit_code;
+        use uucore::clap_localization::handle_clap_error_with_usage_name;
 
         match e.kind() {
-            ErrorKind::UnknownArgument => handle_clap_error_with_exit_code(e, 1),
+            ErrorKind::UnknownArgument => handle_clap_error_with_usage_name(e, 1, &app_name),
             ErrorKind::TooManyValues
                 if e.context().any(|(k, v)| {
                     k == ContextKind::InvalidArg && v == &ContextValue::String("[template]".into())
