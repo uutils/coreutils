@@ -44,7 +44,7 @@ use crate::hardlink::{
 };
 use uucore::backup_control::{self, backup_would_destroy_source};
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code};
+use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError};
 #[cfg(unix)]
 use uucore::fs::display_permissions_unix;
 use uucore::fs::{
@@ -485,8 +485,13 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
     if target_is_dir {
         if opts.no_target_dir {
             if source.is_dir() {
-                rename(source, target, opts, None, None, None)
-                    .map_err(|e| cannot_move_error(e, source, target))
+                rename(source, target, opts, None, None, None).map_err(|e| {
+                    if is_declined_prompt(&e) {
+                        e.into()
+                    } else {
+                        cannot_move_error(e, source, target)
+                    }
+                })
             } else {
                 Err(MvError::DirectoryToNonDirectory(
                     target.quote().to_string(),
@@ -660,8 +665,22 @@ pub fn mv(files: &[OsString], opts: &Options) -> UResult<()> {
     }
 
     match paths.as_slice() {
-        [path0, path1] => handle_two_paths(path0, path1, opts),
+        [path0, path1] => ignore_declined_prompt(handle_two_paths(path0, path1, opts)),
         _ => handle_multiple_paths(&paths, opts),
+    }
+}
+
+/// Whether the user declined the prompt, which [`prompt_overwrite`] reports as an
+/// empty error.
+fn is_declined_prompt(error: &impl ToString) -> bool {
+    error.to_string().is_empty()
+}
+
+/// A declined prompt is not a failure.
+fn ignore_declined_prompt(result: UResult<()>) -> UResult<()> {
+    match result {
+        Err(e) if is_declined_prompt(&e) => Ok(()),
+        result => result,
     }
 }
 
@@ -680,7 +699,9 @@ fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
             1,
             translate!("mv-error-exchange-two-operands"),
         )),
-        [from, to] if opts.no_target_dir => exchange_two_paths(from, to, opts),
+        [from, to] if opts.no_target_dir => {
+            ignore_declined_prompt(exchange_two_paths(from, to, opts))
+        }
         [_, _, extra, ..] if opts.no_target_dir => Err(UUsageError::new(
             1,
             translate!("mv-error-extra-operand", "operand" => extra.quote()),
@@ -688,7 +709,7 @@ fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
         [sources @ .., target_dir] if target_dir.is_dir() => {
             exchange_files_into_dir(sources, target_dir, opts)
         }
-        [from, to] => exchange_two_paths(from, to, opts),
+        [from, to] => ignore_declined_prompt(exchange_two_paths(from, to, opts)),
         [.., target] => Err(MvError::TargetNotADirectory(target.quote().to_string()).into()),
     }
 }
@@ -704,12 +725,9 @@ fn exchange_files_into_dir(sources: &[PathBuf], target_dir: &Path, opts: &Option
             show!(MvError::NoSuchFile(source.quote().to_string()));
             continue;
         };
-        if let Err(e) = exchange_two_paths(source, &target_dir.join(name), opts) {
-            if e.to_string().is_empty() {
-                set_exit_code(e.code());
-            } else {
-                show!(e);
-            }
+        let result = exchange_two_paths(source, &target_dir.join(name), opts);
+        if let Err(e) = ignore_declined_prompt(result) {
+            show!(e);
         }
     }
     Ok(())
@@ -843,7 +861,7 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
             hardlink_params.0,
             hardlink_params.1,
         ) {
-            Err(e) if e.to_string().is_empty() => set_exit_code(1),
+            Err(e) if is_declined_prompt(&e) => {}
             Err(e) => {
                 let e = cannot_move_error(e, sourcepath, &targetpath);
                 if let Some(ref pb) = display_manager {
@@ -1139,6 +1157,8 @@ fn rename_fifo_fallback(from: &Path, to: &Path) -> io::Result<()> {
     }
     // rustix::fs::mkfifoat is linux only
     nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))?;
+    #[cfg(not(target_os = "redox"))]
+    preserve_times_by_path(&from.symlink_metadata()?, to);
     fs::remove_file(from)
 }
 
@@ -1155,6 +1175,9 @@ fn rename_fifo_fallback(_from: &Path, _to: &Path) -> io::Result<()> {
 /// symlinks return an error.
 #[cfg(unix)]
 fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
+    // Reading the link changes its access time.
+    #[cfg(not(target_os = "redox"))]
+    let from_meta = from.symlink_metadata()?;
     let path_symlink_points_to = fs::read_link(from)?;
 
     // On AlreadyExists, fall through to atomic temp-and-rename so the
@@ -1185,6 +1208,8 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     let _ = preserve_ownership(from, to);
+    #[cfg(not(target_os = "redox"))]
+    preserve_times_by_path(&from_meta, to);
     fs::remove_file(from)
 }
 #[cfg(windows)]
@@ -1257,6 +1282,10 @@ fn rename_dir_fallback(
             .unwrap_or_else(|_| FxHashMap::default())
     };
 
+    // Moving the symlinks out of `from` changes its times, so read them first.
+    #[cfg(unix)]
+    let from_meta = from.symlink_metadata()?;
+
     // Use directory copying (with or without hardlink support)
     let result = copy_dir_contents(
         from,
@@ -1291,10 +1320,11 @@ fn rename_dir_fallback(
 
     result?;
 
-    // As for subdirectories, the mode goes on last.
+    // As for subdirectories, the mode and times go on last.
     #[cfg(unix)]
     if let (Ok(src), Ok(dst)) = (open_dir_nofollow(from), open_dir_nofollow(to)) {
         copy_dir_mode(&src, &dst);
+        preserve_times(&from_meta, &dst);
     }
 
     // Remove the source directory after successful copy
@@ -1439,6 +1469,8 @@ fn copy_dir_contents_recursive(
             print_verbose(&from_path, &to_path);
         } else if from_path.is_dir() {
             // Recursively copy subdirectory (only real directories, not symlinks)
+            #[cfg(unix)]
+            let from_meta = from_path.symlink_metadata()?;
             create_dir_fail_closed(&to_path)?;
 
             // Preserve ownership (uid/gid) of the subdirectory
@@ -1460,7 +1492,7 @@ fn copy_dir_contents_recursive(
             )?;
 
             #[cfg(unix)]
-            copy_subdir_xattrs_and_mode(&from_path, &to_path);
+            copy_subdir_attributes(&from_path, &from_meta, &to_path);
         } else {
             // Copy file with or without hardlink support based on platform
             #[cfg(unix)]
@@ -1492,14 +1524,15 @@ fn copy_dir_contents_recursive(
 }
 
 /// Give a subdirectory copied by the cross-device fallback the xattrs (POSIX
-/// ACLs included) and the mode of its source.
+/// ACLs included), the mode and the times of its source, whose metadata was
+/// `from_meta` before the copy.
 ///
 /// This runs once the subdirectory's contents are copied, so that neither a
 /// default ACL nor a read-only mode applies to the entries created in it.
 /// Both directories are opened without following symlinks, and the xattrs and
 /// mode go through those fds, so a path swapped for a symlink is not followed.
 #[cfg(unix)]
-fn copy_subdir_xattrs_and_mode(from: &Path, to: &Path) {
+fn copy_subdir_attributes(from: &Path, from_meta: &fs::Metadata, to: &Path) {
     let (Ok(src), Ok(dst)) = (open_dir_nofollow(from), open_dir_nofollow(to)) else {
         return;
     };
@@ -1516,6 +1549,37 @@ fn copy_subdir_xattrs_and_mode(from: &Path, to: &Path) {
         }
     }
     copy_dir_mode(&src, &dst);
+    preserve_times(from_meta, &dst);
+}
+
+/// Give `dest` the access and modification times in `source`, if possible.
+#[cfg(unix)]
+fn preserve_times(source: &fs::Metadata, dest: &fs::File) {
+    if let (Ok(accessed), Ok(modified)) = (source.accessed(), source.modified()) {
+        let times = fs::FileTimes::new()
+            .set_accessed(accessed)
+            .set_modified(modified);
+        let _ = dest.set_times(times);
+    }
+}
+
+/// Like [`preserve_times`], for a symlink or a FIFO, which cannot be opened.
+#[cfg(all(unix, not(target_os = "redox")))]
+fn preserve_times_by_path(source: &fs::Metadata, dest: &Path) {
+    use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
+    use std::os::unix::fs::MetadataExt;
+
+    let times = Timestamps {
+        last_access: Timespec {
+            tv_sec: source.atime(),
+            tv_nsec: source.atime_nsec() as _,
+        },
+        last_modification: Timespec {
+            tv_sec: source.mtime(),
+            tv_nsec: source.mtime_nsec() as _,
+        },
+    };
+    let _ = utimensat(CWD, dest, &times, AtFlags::SYMLINK_NOFOLLOW);
 }
 
 /// Give the directory `dst` the mode of `src`.
@@ -1569,26 +1633,51 @@ fn copy_file_with_hardlinks_helper(
         nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))?;
         // Preserve ownership (uid/gid) from the source
         let _ = preserve_ownership(from, to);
+        #[cfg(not(target_os = "redox"))]
+        preserve_times_by_path(&from.symlink_metadata()?, to);
     } else {
-        // Copy a regular file.
-        fs::copy(from, to)?;
-        // Copy xattrs, ignoring ENOTSUP errors (filesystem doesn't support xattrs)
-        #[cfg(any(
-            target_os = "freebsd",
-            target_os = "hurd",
-            target_os = "linux",
-            target_os = "android",
-            target_os = "netbsd"
-        ))]
-        {
-            if let Ok(failed) = fsxattr::copy_xattrs_ignore_unsupported(from, to) {
-                show_xattr_failures(None, failed);
-            }
-        }
-        // Preserve ownership (uid/gid) from the source
-        let _ = preserve_ownership(from, to);
+        copy_regular_file(from, to)?;
     }
 
+    Ok(())
+}
+
+/// Copy a regular file with its xattrs, ownership, mode and times.
+///
+/// Open src/dst with `O_NOFOLLOW` and keep the fds alive across copy, chown,
+/// xattr, and chmod so a concurrent path-swap can't redirect any step to a
+/// different inode.
+#[cfg(unix)]
+fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    use uucore::safe_copy::{create_dest_restrictive, open_source};
+
+    let src_file = open_source(from, /* nofollow */ true)?;
+    let src_meta = src_file.metadata()?;
+    if !src_meta.is_file() {
+        // Reading a device could never end.
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut dst_file = create_dest_restrictive(to, /* nofollow */ true)?;
+    uucore::buf_copy::copy_fast(&mut &src_file, &mut dst_file)?;
+
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "hurd",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "netbsd"
+    ))]
+    if let Ok(failed) = fsxattr::copy_xattrs_fd(&src_file, &dst_file) {
+        show_xattr_failures(Some(to), failed);
+    }
+
+    // chown before chmod: chown(2) clears setuid/setgid for non-root,
+    // so the final mode must be applied last to preserve those bits.
+    let ownership_preserved = preserve_ownership(from, to).unwrap_or(false);
+    let dest_mode = preserved_mode(src_meta.mode(), ownership_preserved);
+    let _ = dst_file.set_permissions(fs::Permissions::from_mode(dest_mode));
+    preserve_times(&src_meta, &dst_file);
     Ok(())
 }
 
@@ -1626,44 +1715,9 @@ fn rename_file_fallback(
         }
     }
 
-    // Open src/dst with O_NOFOLLOW and keep the fds alive across copy,
-    // chown, xattr, and chmod so a concurrent path-swap can't redirect any
-    // step to a different inode.
     #[cfg(unix)]
-    {
-        use std::fs::Permissions;
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        use uucore::safe_copy::{create_dest_restrictive, open_source};
-        let src_file = open_source(from, /* nofollow */ true)
-            .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
-        let src_mode = src_file
-            .metadata()
-            .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?
-            .mode();
-        let mut dst_file = create_dest_restrictive(to, /* nofollow */ true)
-            .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
-        uucore::buf_copy::copy_fast(&mut &src_file, &mut dst_file)
-            .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
-
-        #[cfg(any(
-            target_os = "freebsd",
-            target_os = "hurd",
-            target_os = "linux",
-            target_os = "android",
-            target_os = "netbsd"
-        ))]
-        {
-            if let Ok(failed) = fsxattr::copy_xattrs_fd(&src_file, &dst_file) {
-                show_xattr_failures(Some(to), failed);
-            }
-        }
-
-        // chown before chmod: chown(2) clears setuid/setgid for non-root,
-        // so the final mode must be applied last to preserve those bits.
-        let ownership_preserved = preserve_ownership(from, to).unwrap_or(false);
-        let dest_mode = preserved_mode(src_mode, ownership_preserved);
-        let _ = dst_file.set_permissions(Permissions::from_mode(dest_mode));
-    }
+    copy_regular_file(from, to)
+        .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
 
     #[cfg(not(unix))]
     {
@@ -1820,7 +1874,7 @@ fn get_interactive_prompt(to: &Path, _cached_mode: Option<u32>) -> String {
     translate!("mv-prompt-overwrite", "target" => to.quote())
 }
 
-/// Prompts the user for confirmation and returns an error if declined.
+/// Prompts the user for confirmation and returns an empty error if declined.
 fn prompt_overwrite(to: &Path, cached_mode: Option<u32>) -> io::Result<()> {
     if !prompt_yes!("{}", get_interactive_prompt(to, cached_mode)) {
         return Err(io::Error::other(""));

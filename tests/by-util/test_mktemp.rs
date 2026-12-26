@@ -1075,6 +1075,7 @@ fn test_default_issue_4821_t_tmpdir_p() {
     let pathname = scene.fixtures.as_string();
     let result = scene
         .ucmd()
+        .env(TMPDIR, "")
         .arg("-t")
         .arg("-p")
         .arg(&pathname)

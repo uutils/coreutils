@@ -22,7 +22,7 @@ fluent = { workspace = true }
 regex = { workspace = true }
 rustc-hash = { workspace = true }
 thiserror = { workspace = true }
-uucore = { workspace = true, features = ["parser-num", "quoting-style"] }
+uucore = { workspace = true, features = ["fs", "parser-num", "quoting-style"] }
 
 [dev-dependencies]
 divan = { workspace = true }

@@ -452,6 +452,30 @@ fn test_utility_alias_rejects_unknown_target(#[case] chain: bool) {
 }
 
 #[test]
+#[cfg(all(feature = "cat", target_os = "linux"))]
+fn coreutils_prog_thread_name() {
+    let ts = TestScenario::new("cat");
+    ts.ucmd()
+        .arg("/proc/self/comm")
+        .succeeds()
+        .stdout_is("cat\n");
+    ts.cmd(&ts.bin_path)
+        .arg("--coreutils-prog=cat")
+        .arg("/proc/self/comm")
+        .succeeds()
+        .stdout_is("cat\n");
+    let hard = ts.fixtures.plus("cat");
+    let symlink = ts.fixtures.plus("dummy");
+    hard_link_or_copy(&ts.bin_path, &hard);
+    symlink_file(&hard, &symlink).unwrap();
+    ts.cmd(&symlink)
+        .arg("/proc/self/comm")
+        .succeeds()
+        // like an individual binary, and avoid `prctl(2)`.
+        .stdout_is("dummy\n");
+}
+
+#[test]
 #[cfg(all(feature = "echo", feature = "true", feature = "false"))]
 fn coreutils_prog_option() {
     use std::process::Command;
@@ -539,10 +563,10 @@ fn coreutils_prog_diagnostics_use_selected_name() {
 // keep this test even if we dropped support of legacy kernel to avoid unnecessary syscall
 #[test]
 #[cfg(all(target_os = "linux", not(wasi_runner)))]
-fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
+fn coreutils_kernel_6_3_lacks_prctl_no_proc() {
     use std::process::Command;
-    // Don't care about intentionally hijacked /proc/self/exe, but care about the case VM accidentally saw host's /proc
-    let template = "mount -t tmpfs tmpfs /proc && mkdir -p /proc/self && ln -s /dev/null /proc/self/exe && strace -e trace=prctl -e fault=prctl {cmd} --version";
+    let template =
+        "mount -t tmpfs tmpfs /proc && strace -e trace=prctl -e fault=prctl {cmd} --version";
     if !Command::new("unshare")
         .args(["-rm", "sh", "-c"])
         .arg(template.replace("{cmd}", "strace"))
@@ -552,11 +576,24 @@ fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
         eprintln!("TEST SKIPPED: strace did not work under unshare");
         return;
     }
-    let coreutils = uutests::util::get_tests_binary();
-    let output = Command::new("unshare")
-        .args(["-rm", "sh", "-c"])
-        .arg(template.replace("{cmd}", coreutils))
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    let ts = TestScenario::new("coreutils");
+    ts.cmd("unshare")
+        .args(&["-rm", "sh", "-c"])
+        .arg(template.replace("{cmd}", &ts.bin_path.display().to_string()))
+        .succeeds()
+        .stdout_contains("(multi-call binary)");
+}
+
+#[test]
+#[cfg(all(unix, not(wasi_runner), feature = "true"))]
+fn coreutils_use_argv0_when_real_name_is_broken() {
+    let ts = TestScenario::new("coreutils");
+    // When VM accidentally saw host's /proc/self/exe, we misunderstand that the binary has
+    // an invalid name e.g. /usr/bin/qemu-system-x86_64 which is not an utility.
+    let real = ts.fixtures.plus("qemu-system-x86_64");
+    let symlink = ts.fixtures.plus("true");
+    hard_link_or_copy(&ts.bin_path, &real);
+    symlink_file(&real, &symlink).unwrap();
+    // Fallback to argv0
+    ts.cmd(&symlink).succeeds().no_output();
 }
