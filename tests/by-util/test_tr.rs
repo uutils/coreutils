@@ -170,7 +170,6 @@ fn test_invalid_set_before_read_error() {
 #[case::interpret_one_and_two_digit_octal_escape(&["XYZ", r"\0\11\77"], "XYZ", "\0\t?")]
 #[case::octal_escape_is_at_most_three_digits(&["XY", r"\0156"], "XY", "\r6")]
 #[case::non_octal_digit_ends_escape(&["rust", r"\08\11956"], "rust", "\08\t9")]
-#[case::interpret_backslash_at_eol_literally(&["X", r"\"], "X", "\\")]
 #[case::tr_translate_range_to_repeat_class_zero(&["abcd", "[]*]"], "abcd", "]]]]")]
 #[case::tr_translate_range_to_repeat_class(&["rst", "[%*]uvw"], "rst", "uvw")]
 #[case::tr_translate_empty_set1_noop(&["", "[.*]"], "rst", "rst")]
@@ -1338,13 +1337,105 @@ fn test_trailing_backslash() {
         .stdout_is("abc");
 }
 
-#[test]
-fn test_multibyte_octal_sequence() {
+#[rstest]
+#[case::set2(&["X", r"\"], "X", 1)]
+#[case::both_sets(&[r"\", r"\"], "\\", 2)]
+#[case::escaped_set2(&[".", r"\\"], ".", 0)]
+fn test_trailing_backslash_warnings(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] warnings: usize,
+) {
+    let warning = "tr: warning: an unescaped backslash at end of string is not portable\n";
     new_ucmd!()
-        .args(&["-d", r"\501"])
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stderr_is(warning.repeat(warnings))
+        .stdout_is("\\");
+}
+
+#[rstest]
+#[case::set1_syntax_error_prevents_set2_warning(
+    &["z-a", r"\"],
+    "tr: range-endpoints of 'z-a' are in reverse collating sequence order\n"
+)]
+#[case::set2_warning_precedes_set1_semantic_error(
+    &["[x*]", r"\"],
+    concat!(
+        "tr: warning: an unescaped backslash at end of string is not portable\n",
+        "tr: the [c*] repeat construct may not appear in string1\n",
+    )
+)]
+#[case::set2_syntax_error_precedes_set1_semantic_error(
+    &["[x*]", "z-a"],
+    "tr: range-endpoints of 'z-a' are in reverse collating sequence order\n"
+)]
+#[case::set2_warning_precedes_its_syntax_error(
+    &["x", r"z-a\"],
+    concat!(
+        "tr: warning: an unescaped backslash at end of string is not portable\n",
+        "tr: range-endpoints of 'z-a' are in reverse collating sequence order\n",
+    )
+)]
+fn test_set_diagnostic_order(#[case] args: &[&str], #[case] expected_stderr: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(1)
+        .stderr_only(expected_stderr);
+}
+
+#[test]
+fn test_parser_warning_precedes_trailing_backslash_warning() {
+    new_ucmd!()
+        .args(&["-d", r"\501\"])
         .pipe_in("(1Ł)")
         .succeeds()
-        .stderr_is("tr: warning: the ambiguous octal escape \\501 is being interpreted as the 2-byte sequence \\050, 1\n")
+        .stdout_is("Ł)")
+        .stderr_is(concat!(
+            r"tr: warning: the ambiguous octal escape \501\ is being interpreted as the 2-byte sequence \050, 1",
+            "\n",
+            "tr: warning: an unescaped backslash at end of string is not portable\n",
+        ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_warning_write_failures() {
+    // An unwritable warning sets exit status 1 but keeps the translated output.
+    for (args, input, expected_stdout) in
+        [([".", r"\"], ".", "\\"), (["-d", r"\501"], "(1Ł)", "Ł)")]
+    {
+        new_ucmd!()
+            .args(&args)
+            .pipe_in(input)
+            .set_stderr(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
+            .fails_with_code(1)
+            .stdout_is(expected_stdout);
+    }
+}
+
+#[rstest]
+#[case::english(
+    "en_US.UTF-8",
+    "tr: warning: the ambiguous octal escape \\501 is being interpreted as the 2-byte sequence \\050, 1\n"
+)]
+#[case::french(
+    "fr_FR.UTF-8",
+    "tr: avertissement : l'échappement octal ambigu \\501 est en cours d'interprétation comme la séquence de 2 octets \\050, 1\n"
+)]
+fn test_multibyte_octal_sequence(#[case] lang: &str, #[case] expected_stderr: &str) {
+    new_ucmd!()
+        .args(&["-d", r"\501"])
+        .env("LANG", lang)
+        .pipe_in("(1Ł)")
+        .succeeds()
+        .stderr_is(expected_stderr)
         .stdout_is("Ł)");
 }
 
@@ -1764,6 +1855,30 @@ tr: we: equivalence class operand must be a single character
    │               ──────
    │
    │ Help: [=c=] stands for every character equivalent to c
+───╯"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_snippet_points_at_a_set2_syntax_error_before_a_set1_semantic_error() {
+        // `[x*]` is rejected only after set2 parses, so the caret is on `z-a`.
+        let result = new_ucmd!()
+            .terminal_sim_stderr()
+            .args(&["[x*]", "z-a"])
+            .fails_with_code(1);
+
+        assert_eq!(
+            result.stderr_as_displayed(),
+            "\
+tr: range-endpoints of 'z-a' are in reverse collating sequence order
+   ╭─[ tr:1:9 ]
+   │
+ 1 │ tr [x*] z-a
+   │         ─┬─
+   │          ╰─── did you mean 'a-z'?
+   │
+   │ Help: a range goes from the lower character to the higher one, as in a-z
 ───╯"
         );
     }
