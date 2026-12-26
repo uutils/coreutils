@@ -554,6 +554,19 @@ fn test_number_width_too_large() {
         ));
 }
 
+#[cfg(all(unix, not(wasi_runner), not(target_os = "android")))]
+#[test]
+fn test_pr_closed_stdout_is_reported() {
+    // Writing to a closed descriptor must be diagnosed, not taken for success.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("in", "a\n");
+    ts.cmd("sh")
+        .args(&["-c", r#""$0" pr -t in >&-"#])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_is("pr: write error: Bad file descriptor\n");
+}
+
 #[test]
 fn test_page_width_too_large() {
     let arg = "18446744073709551615";
