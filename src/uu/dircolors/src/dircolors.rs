@@ -413,7 +413,7 @@ where
                     && state != ParseState::Global
                 {
                     return Err(
-                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key),
+                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key.quote()),
                     );
                 }
             }
@@ -475,8 +475,9 @@ fn append_entry(
 /// We also escape ":" to make the "quote" test pass in the GNU test suite:
 /// <https://github.com/coreutils/coreutils/blob/master/tests/misc/dircolors.pl>
 ///
-/// For csh, "!" is escaped as well, because csh performs history substitution
-/// even inside single quotes.
+/// For csh, "!" is escaped as `'\!'`: csh performs history substitution
+/// even inside single quotes, so the single-quoted string is closed around
+/// the escaped exclamation mark.
 fn escape(s: &str, fmt: OutputFmt) -> String {
     let mut result = String::new();
     let mut previous = ' ';
@@ -485,7 +486,7 @@ fn escape(s: &str, fmt: OutputFmt) -> String {
         match c {
             '\'' => result.push_str("'\\''"),
             ':' if previous != '\\' => result.push_str("\\:"),
-            '!' if fmt == OutputFmt::CShell => result.push_str("\\!"),
+            '!' if fmt == OutputFmt::CShell => result.push_str("'\\!'"),
             _ => result.push(c),
         }
         previous = c;
@@ -561,7 +562,7 @@ mod tests {
         assert_eq!("\\:", escape(":", sh));
         assert_eq!("\\:", escape("\\:", sh));
         assert_eq!("!", escape("!", sh));
-        assert_eq!("\\!", escape("!", OutputFmt::CShell));
+        assert_eq!("'\\!'", escape("!", OutputFmt::CShell));
     }
 
     #[test]
