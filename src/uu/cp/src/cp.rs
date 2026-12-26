@@ -2839,7 +2839,8 @@ fn copy_file(
             || matches!(
                 options.overwrite,
                 OverwriteMode::Clobber(ClobberMode::RemoveDestination)
-            ))
+            )
+            || (options.backup != BackupMode::None && !source_is_symlink))
     {
         if paths_refer_to_same_file(source, dest, true) && options.copy_mode == CopyMode::Link {
             if source_is_symlink {
@@ -2861,6 +2862,14 @@ fn copy_file(
         }
         backup_path =
             handle_existing_dest(source, dest, options, source_in_command_line, copied_files)?;
+        // The old contents are in the backup, so start from an empty file.
+        if options.attributes_only
+            && backup_path.is_some()
+            && paths_are_distinct_entries(source, dest)
+            && dest.is_file()
+        {
+            fs::remove_file(dest)?;
+        }
         if are_hardlinks_to_same_file(source, dest) {
             if options.copy_mode == CopyMode::Copy {
                 return Ok(());

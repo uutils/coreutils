@@ -10252,3 +10252,17 @@ fn test_cp_parents_verbose_quotes_directories() {
         result.stdout_contains("'a' -> 'd/a'\n\"a/it's\" -> \"d/a/it's\"\n");
     }
 }
+
+#[test]
+fn test_cp_attributes_only_makes_backup() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("b", "old");
+
+    ucmd.args(&["--attributes-only", "--backup", "a", "b"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("b~"), "old");
+    assert_eq!(at.read("b"), "");
+}
