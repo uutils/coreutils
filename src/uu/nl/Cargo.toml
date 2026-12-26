@@ -17,10 +17,15 @@ doctest = false
 
 [dependencies]
 clap = { workspace = true }
+fancy-regex = { workspace = true, default-features = false }
 fluent = { workspace = true }
 itoa = { workspace = true }
-regex = { workspace = true }
-uucore = { workspace = true, features = ["fs", "quoting-style"] }
+uucore = { workspace = true, features = [
+  "bre-regex",
+  "fs",
+  "i18n-common",
+  "quoting-style",
+] }
 
 [dev-dependencies]
 divan = { workspace = true }

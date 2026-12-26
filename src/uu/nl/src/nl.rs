@@ -5,6 +5,7 @@
 
 use clap::builder::TypedValueParser;
 use clap::{Arg, ArgAction, Command};
+use fancy_regex::{Regex, RegexBuilder};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write, stdout};
@@ -12,6 +13,7 @@ use std::num::{IntErrorKind, ParseIntError};
 use std::path::Path;
 use std::str::FromStr;
 use uucore::error::{FromIo, UResult, USimpleError};
+use uucore::i18n::{UEncoding, get_locale_encoding};
 use uucore::{format_usage, quoting_style::locale_aware_shell_escape, show, translate};
 
 mod helper;
@@ -83,7 +85,10 @@ enum NumberingStyle {
     All,
     NonEmpty,
     None,
-    Regex(Box<regex::bytes::Regex>),
+    Regex {
+        regex: Box<Regex>,
+        encoding: UEncoding,
+    },
 }
 
 impl FromStr for NumberingStyle {
@@ -94,10 +99,21 @@ impl FromStr for NumberingStyle {
             "a" => Ok(Self::All),
             "t" => Ok(Self::NonEmpty),
             "n" => Ok(Self::None),
-            _ if s.starts_with('p') => match regex::bytes::Regex::new(&s[1..]) {
-                Ok(re) => Ok(Self::Regex(Box::new(re))),
-                Err(_) => Err(translate!("nl-error-invalid-regex")),
-            },
+            _ if s.starts_with('p') => {
+                let encoding = get_locale_encoding();
+                let pattern = uucore::bre_regex::pattern_to_str(&s.as_bytes()[1..], encoding);
+                let pattern = uucore::bre_regex::transpile(&pattern)
+                    .map_err(|_| translate!("nl-error-invalid-regex"))?;
+                let regex = RegexBuilder::new(&pattern)
+                    .oniguruma_mode(true)
+                    .leftmost_longest(true)
+                    .build()
+                    .map_err(|_| translate!("nl-error-invalid-regex"))?;
+                Ok(Self::Regex {
+                    regex: Box::new(regex),
+                    encoding,
+                })
+            }
             _ => Err(translate!("nl-error-invalid-numbering-style", "style" => s)),
         }
     }
@@ -535,7 +551,12 @@ fn nl(input: impl Read, name: &OsStr, stats: &mut Stats, settings: &Settings) ->
                 NumberingStyle::All => true,
                 NumberingStyle::NonEmpty => !line.is_empty(),
                 NumberingStyle::None => false,
-                NumberingStyle::Regex(re) => re.is_match(&line),
+                NumberingStyle::Regex { regex, encoding } => {
+                    let line = uucore::bre_regex::input_to_str(&line, *encoding);
+                    regex.is_match(line.as_ref()).map_err(|error| {
+                        USimpleError::new(1, translate!("nl-error-regex-match", "error" => error))
+                    })?
+                }
             };
 
             if is_line_numbered {
