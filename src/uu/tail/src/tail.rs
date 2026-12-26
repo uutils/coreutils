@@ -658,11 +658,14 @@ fn print_target_section<
         }
     } else {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if uucore::pipes::splice_unbounded_auto::<true>(file, &mut stdout)
-            .map_err(io::Error::from)?
-            .is_err()
+        if uucore::pipes::is_regular_file(&stdout)
+            || uucore::pipes::splice_unbounded_auto::<true>(file, &mut stdout)
+                .map_err(io::Error::from)?
+                .is_err()
         {
-            io::copy(file, &mut stdout)?;
+            // RawWriter keeps std's io::copy from using copy_file_range, which can overwrite what
+            // others write to stdout at the same time
+            io::copy(file, &mut uucore::io::RawWriter(&mut stdout))?;
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         io::copy(file, &mut stdout)?;

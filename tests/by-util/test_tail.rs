@@ -6392,3 +6392,24 @@ fn test_stdin_redirect_large_offset(
         ucmd.succeeds().stdout_only(expected);
     }
 }
+
+#[test]
+fn test_order_of_files_when_stdout_is_opened_for_append() {
+    use std::fs::OpenOptions;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    // More than what is spliced at once, and no newline at the end
+    let first = "a\n".repeat(600_000) + "end";
+    let second = "b\n".repeat(5_000);
+    at.write("first", &first);
+    at.write("second", &second);
+    let log = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(at.plus("log"))
+        .unwrap();
+    ucmd.args(&["-q", "-n", "+1", "first", "second"])
+        .set_stdout(log)
+        .succeeds();
+    assert!(at.read("log") == first + &second, "wrong order");
+}

@@ -61,6 +61,14 @@ pub fn splice(source: &impl AsFd, target: &impl AsFd, len: usize) -> rustix::io:
     rustix::pipe::splice(source, None, target, None, len, SpliceFlags::empty())
 }
 
+/// Don't splice to stdout if this is true. Others may write to it as well
+/// (`{ cmd | tee f; } >log 2>&1`), and in a regular file `splice(2)` starts at the shared position
+/// and only stores the new one at the end. What others write in between gets overwritten.
+/// `write(2)` makes them wait.
+pub fn is_regular_file(fd: &impl AsFd) -> bool {
+    rustix::fs::fstat(fd).is_ok_and(|s| rustix::fs::FileType::from_raw_mode(s.st_mode).is_file())
+}
+
 /// splice `len` bytes from `pipe` into `dest`.
 ///
 /// On error, `pipe` may still hold bytes that were not written: don't reuse it.
@@ -146,6 +154,9 @@ pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
 /// return actually sent bytes
 #[inline]
 pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Result<u64> {
+    if is_regular_file(&target) {
+        return std::io::copy(&mut RawReader(input).take(n), &mut RawWriter(target));
+    }
     let pipe_size = n.min(MAX_ROOTLESS_PIPE_SIZE as u64) as usize;
     let resize = pipe_size > KERNEL_DEFAULT_PIPE_SIZE;
     // improve throughput if output is pipe

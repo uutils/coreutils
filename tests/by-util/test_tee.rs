@@ -117,6 +117,30 @@ fn test_tee_append() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_stdout_shared_with_another_writer() {
+    use std::io::Write;
+
+    // like `{ cmd | tee copy; } >log 2>&1`, where the messages of `cmd` go to the same open file
+    for args in [&["copy"][..], &[]] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        let mut log = at.make_file("log");
+        let mut child = ucmd
+            .args(args)
+            .set_stdin(Stdio::piped())
+            .set_stdout(log.try_clone().unwrap())
+            .run_no_wait();
+        for _ in 0..5000 {
+            child.write_in("out\n");
+            log.write_all(b"err\n").unwrap();
+        }
+        child.close_stdin();
+        child.wait().unwrap().success();
+        assert_eq!(at.read_bytes("log").len(), 40_000);
+    }
+}
+
+#[test]
 fn test_tee_multiple_append_flags() {
     // Test for bug: https://bugs.launchpad.net/ubuntu/+source/rust-coreutils/+bug/2134578
     // The command should accept multiple -a flags for different files

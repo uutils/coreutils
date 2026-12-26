@@ -154,7 +154,8 @@ impl MultiWriter {
         // needs 2 pipes to duplicate input multiple times
         // freeze by max size since system allocates pipe smaller than default size when user has pages more than fs.pipe-user-pages-soft
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if let Ok((mut pipe_read, mut pipe_write)) = uucore::pipes::pipe::<true>()
+        if !uucore::pipes::is_regular_file(&self.writers[0])
+            && let Ok((mut pipe_read, mut pipe_write)) = uucore::pipes::pipe::<true>()
             && let Ok((mut pipe2_read, mut pipe2_write)) = uucore::pipes::pipe::<true>()
         {
             use uucore::pipes::MAX_ROOTLESS_PIPE_SIZE;
