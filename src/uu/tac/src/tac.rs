@@ -14,11 +14,7 @@ use memmap2::Mmap;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufWriter, Read, Write, stdin, stdout};
 use std::{fs::File, path::Path};
-#[cfg(all(unix, not(target_os = "fuchsia")))]
-use uucore::error::UError;
 use uucore::error::UResult;
-#[cfg(all(unix, not(target_os = "fuchsia")))]
-use uucore::error::set_exit_code;
 use uucore::{format_usage, show};
 
 use crate::error::TacError;
@@ -347,17 +343,6 @@ fn tac(filenames: &[OsString], before: bool, regex: bool, separator: &OsStr) -> 
         let buf;
 
         let data: &[u8] = if filename == "-" {
-            #[cfg(all(unix, not(target_os = "fuchsia")))]
-            if uucore::signals::stdin_was_closed() {
-                let e: Box<dyn UError> = TacError::ReadError(
-                    OsString::from("-"),
-                    std::io::Error::from_raw_os_error(libc::EBADF),
-                )
-                .into();
-                show!(e);
-                set_exit_code(1);
-                continue;
-            }
             // Spool stdin to a temp file and mmap that (buffer_stdin explains
             // why mapping the temp file is sound). Mapping the raw stdin fd
             // would expose `tac < file` to the same truncation SIGBUS as #9748,
@@ -439,6 +424,11 @@ fn buffer_stdin() -> std::io::Result<StdinData> {
     };
     // Fall back to reading directly into memory (e.g., bad TMPDIR)
     let mut buf = Vec::new();
+    // TODO(MSRV>=1.102): remove `RawReader` <https://github.com/rust-lang/rust/pull/166117>
+    // We reopened closed stdin as write-only at `.init_array` to catch `EBADF`.
+    #[cfg(unix)]
+    uucore::io::RawReader(stdin()).read_to_end(&mut buf)?;
+    #[cfg(not(unix))]
     stdin().read_to_end(&mut buf)?;
     Ok(StdinData::Vec(buf))
 }
