@@ -24,7 +24,6 @@ base64-simd = { workspace = true, optional = true }
 clap = { workspace = true }
 data-encoding = { workspace = true, optional = true }
 data-encoding-macro = { workspace = true, optional = true }
-dunce = { workspace = true, optional = true }
 glob = { workspace = true, optional = true }
 jiff = { workspace = true, optional = true, features = [
   "tzdb-bundle-platform",
@@ -125,6 +124,9 @@ rustix = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 nix = { workspace = true, optional = true }
+
+[target.'cfg(not(unix))'.dependencies]
+dunce = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs = { workspace = true, optional = true }
