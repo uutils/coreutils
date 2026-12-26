@@ -47,6 +47,7 @@ version = "0.13.0"
 
 [workspace.dependencies]
 ansi-width = "0.1.1"
+anstream = "1"
 # The diagnostics rewrite ariadne's output by row number, so a release that
 # changes the shape of a report is a breaking change here even when it is not
 # one for ariadne. `uucore`'s `the_rendered_report_has_the_row_shape_the_rewriting_assumes`
@@ -237,16 +238,15 @@ large_types_passed_by_value = "allow"
 ignored = ["clap", "fluent", "libstdbuf"]
 
 [dependencies]
-clap.workspace = true
+clap = { workspace = true, optional = true }
 clap_complete = { workspace = true, optional = true }
 clap_mangen = { workspace = true, optional = true }
 fluent-syntax = { workspace = true, optional = true }
-itertools.workspace = true
 jiff = { workspace = true, optional = true }
 phf.workspace = true
 regex = { workspace = true, optional = true }
-textwrap.workspace = true
-uucore.workspace = true
+terminal_size.workspace = true
+uucore = { version = "0.13.0", path = "src/uucore", default-features = false, features = ["signals"] }
 zip = { workspace = true, optional = true }
 
 
@@ -358,6 +358,8 @@ whoami = { optional = true, version = "0.13.0", package = "uu_whoami", path = "s
 yes = { optional = true, version = "0.13.0", package = "uu_yes", path = "src/uu/yes" }
 
 [dev-dependencies]
+itertools.workspace = true
+textwrap.workspace = true
 ctor.workspace = true
 filetime.workspace = true
 glob.workspace = true
@@ -466,6 +468,8 @@ openssl = [
 test_risky_names = []
 # * only build `uudoc` when `--feature uudoc` is activated
 uudoc = [
+  "dep:clap",
+  "uucore/clap",
   "dep:clap_complete",
   "dep:clap_mangen",
   "dep:fluent-syntax",

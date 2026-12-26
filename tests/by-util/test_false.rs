@@ -23,9 +23,25 @@ fn test_version() {
 #[test]
 fn test_help() {
     new_ucmd!()
+        .env("LANG", "en_US.UTF-8")
+        .env("COLUMNS", "100")
+        .env("NO_COLOR", "1")
         .args(&["--help"])
         .fails()
-        .stdout_contains("false");
+        .stdout_is(
+            "Returns false, an unsuccessful exit status.
+
+Immediately returns with the exit status 1. When invoked with one of the recognized options it
+will try to write the help or version text. Any IO error during this operation is diagnosed, yet
+the program will also return 1.
+
+Usage: false
+
+Options:
+      --help     Print help information
+      --version  Print version information
+",
+        );
 }
 
 #[test]

@@ -10,7 +10,6 @@ use std::io::{Write, stderr};
 use std::path::PathBuf;
 use std::process::{self, ExitCode};
 
-use uucore::Args;
 use uucore::display::Quotable;
 use uucore::locale;
 
@@ -42,13 +41,39 @@ pub fn exit(code: i32) -> ! {
 }
 
 /// Gets all available utilities including "coreutils"
-#[allow(clippy::type_complexity)]
-pub fn get_all_utilities<T: Args>(
-    util_map: &phf::OrderedMap<&'static str, (fn(T) -> i32, fn() -> clap::Command)>,
-) -> Vec<&'static str> {
+pub fn get_all_utilities<T>(util_map: &phf::OrderedMap<&'static str, T>) -> Vec<&'static str> {
     std::iter::once("coreutils")
         .chain(util_map.keys().copied())
         .collect()
+}
+
+/// Format the comma-separated list shared by coreutils and uudoc.
+pub fn format_utility_list(list: &str) -> String {
+    let columns = terminal_size::terminal_size().map_or(80, |(w, _)| usize::from(w.0));
+    // Allow four spaces on either side. With no room for margins, keep
+    // the list on a single line, as in the original release builds.
+    let width = columns.min(100).checked_sub(8).unwrap_or(list.len()).max(1);
+    wrap_utility_list(list, width)
+}
+
+fn wrap_utility_list(mut list: &str, width: usize) -> String {
+    // Utility names are ASCII. Prefer breaking at a space, splitting a
+    // name only when even that name alone would overflow the line.
+    let mut out = String::new();
+    while !list.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("    ");
+        if list.len() <= width {
+            out.push_str(list);
+            break;
+        }
+        let end = list[..=width].rfind(' ').unwrap_or(width);
+        out.push_str(&list[..end]);
+        list = list[end..].trim_start_matches(' ');
+    }
+    out
 }
 
 /// Prints a "utility not found" error
@@ -139,5 +164,22 @@ mod tests {
 
         // Test passthrough case
         assert_eq!(get_canonical_util_name("cat"), "cat");
+    }
+
+    #[test]
+    fn matches_previous_help_layout() {
+        for list in [
+            "",
+            "true",
+            "[, arch, false, ls, sha512sum, true, unexpand, yes",
+        ] {
+            for width in 1..=100 {
+                assert_eq!(
+                    wrap_utility_list(list, width),
+                    textwrap::indent(&textwrap::fill(list, width), "    "),
+                    "width {width}, list {list:?}"
+                );
+            }
+        }
     }
 }

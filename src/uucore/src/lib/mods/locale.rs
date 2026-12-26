@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use os_display::Quotable;
 use unic_langid::LanguageIdentifier;
 
 #[derive(Debug, thiserror::Error)]
@@ -64,6 +63,12 @@ pub const DEFAULT_LOCALE: &str = "en-US";
 // Include embedded locale files as fallback
 include!(concat!(env!("OUT_DIR"), "/embedded_locales.rs"));
 
+/// Look up a locale file by its `component/locale.ftl` key.
+pub fn get_embedded_locale(key: &str) -> Option<&'static str> {
+    let (component, file) = key.split_once('/')?;
+    embedded_locale(component, file.strip_suffix(".ftl")?)
+}
+
 // A struct to handle localization with optional English fallback
 struct Localizer {
     primary_bundle: FluentBundle<&'static FluentResource>,
@@ -92,7 +97,7 @@ impl Localizer {
             return self
                 .primary_bundle
                 .format_pattern(message, args, &mut errs)
-                .to_string();
+                .into_owned();
         }
 
         // Fall back to English bundle if available
@@ -102,7 +107,7 @@ impl Localizer {
             let mut errs = Vec::new();
             return fallback
                 .format_pattern(message, args, &mut errs)
-                .to_string();
+                .into_owned();
         }
 
         // Only now, once nothing common has matched, is it worth parsing the
@@ -134,7 +139,7 @@ fn errors_message(
         let bundle = cell.get_or_init(|| build_errors_bundle(locales)).as_ref()?;
         let message = bundle.get_message(id)?.value()?;
         let mut errs = Vec::new();
-        Some(bundle.format_pattern(message, args, &mut errs).to_string())
+        Some(bundle.format_pattern(message, args, &mut errs).into_owned())
     })
 }
 
@@ -142,10 +147,8 @@ fn errors_message(
 /// one to read and from the embedded copy otherwise.
 fn errors_resource(locale: &LanguageIdentifier) -> Option<String> {
     let from_disk = get_locales_dir("uucore")
-        .ok()
         .and_then(|dir| fs::read_to_string(dir.join("errors").join(format!("{locale}.ftl"))).ok());
-    from_disk
-        .or_else(|| get_embedded_locale(&format!("uucore-errors/{locale}.ftl")).map(str::to_owned))
+    from_disk.or_else(|| embedded_locale("uucore-errors", &locale.to_string()).map(str::to_owned))
 }
 
 /// Build the bundle behind [`errors_message`]: English underneath, so a locale
@@ -170,14 +173,14 @@ fn build_errors_bundle_with(
 
     let mut any = false;
     if let Some(content) = resource_for(&default_locale)
-        && let Ok(resource) = parse_fluent_resource_owned(&content)
+        && let Ok(resource) = FluentResource::try_new(content)
     {
         bundle.add_resource_overriding(resource);
         any = true;
     }
     if locale != default_locale
         && let Some(content) = resource_for(&locale)
-        && let Ok(resource) = parse_fluent_resource_owned(&content)
+        && let Ok(resource) = FluentResource::try_new(content)
     {
         bundle.add_resource_overriding(resource);
         any = true;
@@ -193,7 +196,36 @@ static CHECKSUM_FLUENT: OnceLock<FluentResource> = OnceLock::new();
 // process can host several utilities (e.g. nushell) and switch between them, so
 // each source is parsed and leaked once instead of on every switch
 static RESOURCES: Mutex<BTreeMap<String, &'static FluentResource>> = Mutex::new(BTreeMap::new());
+
+/// Select both resources at the call site so non-checksum binaries can
+/// discard `checksum_common` along with unrelated utilities.
+#[derive(Clone, Copy, Default)]
+struct EmbeddedEnglish {
+    utility: Option<&'static str>,
+    checksum: Option<&'static str>,
+}
+
+impl EmbeddedEnglish {
+    #[inline(always)]
+    fn for_util(name: &str) -> Self {
+        Self {
+            utility: embedded_locale(name, DEFAULT_LOCALE),
+            checksum: if name.ends_with("sum") {
+                embedded_locale("checksum_common", DEFAULT_LOCALE)
+            } else {
+                None
+            },
+        }
+    }
+}
+
+struct LocalizedUtil {
+    name: String,
+    embedded: EmbeddedEnglish,
+}
+
 thread_local! {
+    static LOCALIZED_UTIL: RefCell<Option<LocalizedUtil>> = const { RefCell::new(None) };
     static LOCALIZER: RefCell<Option<Localizer>> = const { RefCell::new(None) };
     /// Built on the first lookup that misses every ordinary bundle; `None`
     /// when there are no error strings to be found at all.
@@ -233,14 +265,15 @@ fn create_bundle(
     locale: &LanguageIdentifier,
     locales_dir: &Path,
     util_name: &str,
-) -> Result<FluentBundle<&'static FluentResource>, LocalizationError> {
+) -> Option<FluentBundle<&'static FluentResource>> {
     let mut bundle: FluentBundle<&'static FluentResource> = FluentBundle::new(vec![locale.clone()]);
 
     // Disable Unicode directional isolate characters
     bundle.set_use_isolating(false);
 
-    let mut try_add_resource_from = |dir_opt: Option<PathBuf>| -> bool {
-        let Some(locale_path) = dir_opt.map(|dir| dir.join(format!("{locale}.ftl"))) else {
+    let filename = format!("{locale}.ftl");
+    let mut try_add_resource_from = |dir_opt: Option<&Path>| -> bool {
+        let Some(locale_path) = dir_opt.map(|dir| dir.join(&filename)) else {
             return false;
         };
         let resource = cached_resource(
@@ -261,9 +294,9 @@ fn create_bundle(
     };
 
     // Load common strings from uucore locales directory
-    try_add_resource_from(find_uucore_locales_dir(locales_dir));
+    try_add_resource_from(find_uucore_locales_dir(locales_dir).as_deref());
     // Then, try to load utility-specific strings from the utility's locale directory
-    let util_loaded = try_add_resource_from(get_locales_dir(util_name).ok());
+    let util_loaded = try_add_resource_from(Some(locales_dir));
 
     // checksum binaries also require fluent files from the checksum_common crate
     if [
@@ -278,51 +311,35 @@ fn create_bundle(
     ]
     .contains(&util_name)
     {
-        try_add_resource_from(get_locales_dir("checksum_common").ok());
+        try_add_resource_from(get_locales_dir("checksum_common").as_deref());
     }
 
-    // Require that the utility locale file was actually loaded.
-    // If only common strings were loaded (but utility strings weren't),
-    // return Err so init_localization can fall back to embedded locales.
-    if util_loaded
-        && (bundle.has_message("common-error") || bundle.has_message(&format!("{util_name}-about")))
-    {
-        Ok(bundle)
-    } else {
-        Err(LocalizationError::LocalesDirNotFound(format!(
-            "No localization strings found for {locale} and utility {util_name}"
-        )))
-    }
+    // A common-only bundle would hide the embedded utility fallback.
+    (util_loaded
+        && (bundle.has_message("common-error")
+            || bundle.has_message(&format!("{util_name}-about"))))
+    .then_some(bundle)
 }
 
 /// Initialize localization with common strings in addition to utility-specific strings
 fn init_localization(
     locale: &LanguageIdentifier,
+    default_locale: &LanguageIdentifier,
     locales_dir: &Path,
     util_name: &str,
+    embedded: EmbeddedEnglish,
 ) -> Result<(), LocalizationError> {
-    let default_locale = LanguageIdentifier::from_str(DEFAULT_LOCALE)
-        .expect("Default locale should always be valid");
+    let english = match create_bundle(default_locale, locales_dir, util_name) {
+        Some(bundle) => bundle,
+        None => create_english_bundle_from_embedded(default_locale, util_name, embedded)?,
+    };
 
-    // Try to create a bundle that combines common and utility-specific strings
-    let english_bundle: FluentBundle<&'static FluentResource> =
-        create_bundle(&default_locale, locales_dir, util_name).or_else(|_| {
-            // Fallback to embedded utility-specific and common strings
-            create_english_bundle_from_embedded(&default_locale, util_name)
-        })?;
-
-    let loc = if locale == &default_locale {
-        // If requesting English, just use English as primary (no fallback needed)
-        Localizer::new(english_bundle)
+    let loc = if locale != default_locale
+        && let Some(primary) = create_bundle(locale, locales_dir, util_name)
+    {
+        Localizer::new(primary).with_fallback(english)
     } else {
-        // Try to load the requested locale with common strings
-        if let Ok(primary_bundle) = create_bundle(locale, locales_dir, util_name) {
-            // Successfully loaded requested locale, load English as fallback
-            Localizer::new(primary_bundle).with_fallback(english_bundle)
-        } else {
-            // Failed to load requested locale, just use English as primary
-            Localizer::new(english_bundle)
-        }
+        Localizer::new(english)
     };
 
     set_localizer(loc);
@@ -389,37 +406,29 @@ fn cached_resource<E>(
 fn create_english_bundle_from_embedded(
     locale: &LanguageIdentifier,
     util_name: &str,
+    embedded: EmbeddedEnglish,
 ) -> Result<FluentBundle<&'static FluentResource>, LocalizationError> {
-    // Only support English from embedded files
-    if *locale != "en-US" {
-        return Err(LocalizationError::LocalesDirNotFound(
-            "Embedded locales only support en-US".to_string(),
-        ));
-    }
+    debug_assert_eq!(*locale, DEFAULT_LOCALE);
 
     let mut bundle: FluentBundle<&'static FluentResource> = FluentBundle::new(vec![locale.clone()]);
     bundle.set_use_isolating(false);
 
     // First, try to load common uucore strings
-    if let Some(uucore_content) = get_embedded_locale("uucore/en-US.ftl") {
+    if let Some(uucore_content) = embedded_locale("uucore", DEFAULT_LOCALE) {
         let uucore_resource = parse_fluent_resource(uucore_content, &UUCORE_FLUENT)?;
         bundle.add_resource_overriding(uucore_resource);
     }
 
     // Checksum algorithms need locale messages from checksum_common
-    if util_name.ends_with("sum")
-        && let Some(uucore_content) = get_embedded_locale("checksum_common/en-US.ftl")
-    {
-        let uucore_resource = parse_fluent_resource(uucore_content, &CHECKSUM_FLUENT)?;
-        bundle.add_resource_overriding(uucore_resource);
+    if let Some(content) = embedded.checksum {
+        bundle.add_resource_overriding(parse_fluent_resource(content, &CHECKSUM_FLUENT)?);
     }
 
     // Then, try to load utility-specific strings
-    let locale_key = format!("{util_name}/en-US.ftl");
     if util_name != "uucore"
-        && let Some(ftl_content) = get_embedded_locale(&locale_key)
+        && let Some(ftl_content) = embedded.utility
     {
-        let resource = cached_resource(format!("embedded:{locale_key}"), || {
+        let resource = cached_resource(format!("embedded:{util_name}/en-US.ftl"), || {
             parse_fluent_resource_owned(ftl_content)
         })?;
         bundle.add_resource_overriding(resource);
@@ -495,27 +504,29 @@ fn get_message_internal(id: &str, args: Option<FluentArgs>) -> String {
     {
         return message;
     }
-    // A utility may request its own strings before setting up localization.
-    // Those ids cannot use the uucore fallback, so leave its resources unparsed.
-    if !embedded_uucore_message_exists(id) {
-        return id.to_string();
-    }
-    LOCALIZER.with_borrow_mut(|slot| {
-        // Nothing set a localizer up; a library consumer still reads text, not an id.
-        slot.get_or_insert_with(default_localizer)
-            .format(id, args.as_ref())
+    LOCALIZED_UTIL.with_borrow(|util| {
+        // Without explicit setup, only uucore's own messages are available.
+        if util.is_none() && !embedded_uucore_message_exists(id) {
+            return id.to_string();
+        }
+        LOCALIZER.with_borrow_mut(|slot| {
+            slot.get_or_insert_with(|| english_localizer(util.as_ref()))
+                .format(id, args.as_ref())
+        })
     })
 }
 
-/// What a process that never called [`setup_localization`] reads: uucore's own strings.
-fn default_localizer() -> Localizer {
+/// The first lookup after deferred English setup, or a library lookup without setup.
+fn english_localizer(util: Option<&LocalizedUtil>) -> Localizer {
     let locale = LanguageIdentifier::from_str(DEFAULT_LOCALE)
         .expect("Default locale should always be valid");
-    // Use an empty bundle if loading the embedded English strings fails.
-    let bundle = create_english_bundle_from_embedded(&locale, "uucore")
+    let (name, embedded) = util.map_or(("uucore", EmbeddedEnglish::default()), |u| {
+        (u.name.as_str(), u.embedded)
+    });
+    let bundle = create_english_bundle_from_embedded(&locale, name, embedded)
         .unwrap_or_else(|_| FluentBundle::new(vec![locale]));
     let mut localizer = Localizer::new(bundle);
-    localizer.is_default = true;
+    localizer.is_default = util.is_none();
     localizer
 }
 
@@ -606,16 +617,12 @@ pub fn is_integer_literal(s: &str) -> bool {
 }
 
 /// Function to detect system locale from environment variables
-fn detect_system_locale() -> Result<LanguageIdentifier, LocalizationError> {
-    let locale_str = std::env::var("LANG")
-        .unwrap_or_else(|_| DEFAULT_LOCALE.to_string())
-        .split('.')
-        .next()
-        .unwrap_or(DEFAULT_LOCALE)
-        .to_string();
-    LanguageIdentifier::from_str(&locale_str).map_err(|_| {
-        LocalizationError::ParseLocale(format!("Failed to parse locale: {locale_str}"))
-    })
+fn detect_system_locale() -> Result<LanguageIdentifier, unic_langid::LanguageIdentifierError> {
+    let lang = std::env::var("LANG").ok();
+    let lang = lang.as_deref().unwrap_or(DEFAULT_LOCALE);
+    lang.split_once('.')
+        .map_or(lang, |(locale, _)| locale)
+        .parse()
 }
 
 /// Sets up localization using the system locale with English fallback.
@@ -656,47 +663,47 @@ fn detect_system_locale() -> Result<LanguageIdentifier, LocalizationError> {
 /// }
 /// ```
 pub fn setup_localization(p: &str) -> Result<(), LocalizationError> {
-    // Avoid duplicated and high-cost localizer setup
-    thread_local! {
-        static LOCALIZED_UTIL: RefCell<Option<String>> = const { RefCell::new(None) };
-    }
-    if LOCALIZED_UTIL.with_borrow(|util| util.as_deref() == Some(p)) {
+    setup_localization_inline(p)
+}
+
+/// Inline the lookup at the standalone entry point so the compiler can discard
+/// other utilities' translations. Keep a shared copy for runtime names.
+#[doc(hidden)]
+#[inline(always)]
+pub fn setup_localization_inline(p: &str) -> Result<(), LocalizationError> {
+    if LOCALIZED_UTIL.with_borrow(|util| util.as_ref().is_some_and(|u| u.name == p)) {
         return Ok(());
     }
+    setup_localization_with(p, EmbeddedEnglish::for_util(p))
+}
 
-    let locale = detect_system_locale().unwrap_or_else(|_| {
-        LanguageIdentifier::from_str(DEFAULT_LOCALE).expect("Default locale should always be valid")
-    });
+fn setup_localization_with(p: &str, embedded: EmbeddedEnglish) -> Result<(), LocalizationError> {
+    let default_locale = LanguageIdentifier::from_str(DEFAULT_LOCALE)
+        .expect("Default locale should always be valid");
+    let locale = detect_system_locale().unwrap_or_else(|_| default_locale.clone());
 
-    // English is embedded at build time, so there is no need to look for
-    // the locales directory (a readlink and several stats) or read files
-    let has_embedded_strings = get_embedded_locale(&format!("{p}/{DEFAULT_LOCALE}.ftl")).is_some();
-    if locale == DEFAULT_LOCALE && has_embedded_strings {
-        set_localizer(Localizer::new(create_english_bundle_from_embedded(
-            &locale, p,
-        )?));
-        LOCALIZED_UTIL.with_borrow_mut(|util| *util = Some(p.to_string()));
+    if locale == default_locale && embedded.utility.is_some() {
+        // build.rs checked the embedded resources. Until a message is needed,
+        // remember only the utility. Replacing an active localizer still goes
+        // through set_localizer so its error bundle follows locale changes.
+        if cfg!(eager_english)
+            || embedded_locale("uucore", DEFAULT_LOCALE).is_none()
+            || LOCALIZER.with_borrow(Option::is_some)
+        {
+            set_localizer(Localizer::new(create_english_bundle_from_embedded(
+                &default_locale,
+                p,
+                embedded,
+            )?));
+        }
+    } else if let Some(locales_dir) = get_locales_dir(p) {
+        init_localization(&locale, &default_locale, &locales_dir, p, embedded)?;
+    } else if embedded.utility.is_none() && LOCALIZED_UTIL.with_borrow(Option::is_some) {
+        // Keep the current utility when a help template supplies an alias
+        // or a prefixed binary name with no strings of its own.
         return Ok(());
-    }
-
-    let locales_dir = get_locales_dir(p);
-    // Callers such as the help template pass the invoked name (`dir`, `[`,
-    // a prefixed binary name...), which has no strings of its own: keep the
-    // utility that is already set up instead of switching to nothing
-    if LOCALIZED_UTIL.with_borrow(Option::is_some) && locales_dir.is_err() && !has_embedded_strings
-    {
-        return Ok(());
-    }
-
-    // Load common strings along with utility-specific strings
-    if let Ok(locales_dir) = locales_dir {
-        // Load both utility-specific and common strings
-        init_localization(&locale, &locales_dir, p)?;
     } else {
         // No locales directory found, use embedded locales
-        let default_locale = LanguageIdentifier::from_str(DEFAULT_LOCALE)
-            .expect("Default locale should always be valid");
-
         #[cfg(target_os = "wasi")]
         let localizer = {
             let english_bundle = create_wasi_bundle_from_embedded(&default_locale, p)?;
@@ -711,13 +718,18 @@ pub fn setup_localization(p: &str) -> Result<(), LocalizationError> {
 
         #[cfg(not(target_os = "wasi"))]
         let localizer = {
-            let english_bundle = create_english_bundle_from_embedded(&default_locale, p)?;
+            let english_bundle = create_english_bundle_from_embedded(&default_locale, p, embedded)?;
             Localizer::new(english_bundle)
         };
 
         set_localizer(localizer);
     }
-    LOCALIZED_UTIL.with_borrow_mut(|util| *util = Some(p.to_string()));
+    LOCALIZED_UTIL.with_borrow_mut(|util| {
+        *util = Some(LocalizedUtil {
+            name: p.to_owned(),
+            embedded,
+        });
+    });
     Ok(())
 }
 
@@ -747,7 +759,7 @@ fn resolve_locales_dir_from_exe_dir(exe_dir: &Path, p: &str) -> Option<PathBuf> 
 }
 
 /// Helper function to get the locales directory based on the build configuration
-fn get_locales_dir(p: &str) -> Result<PathBuf, LocalizationError> {
+fn get_locales_dir(p: &str) -> Option<PathBuf> {
     #[cfg(debug_assertions)]
     {
         // During development, use the project's locales directory
@@ -755,7 +767,7 @@ fn get_locales_dir(p: &str) -> Result<PathBuf, LocalizationError> {
         if p == "uucore" {
             let uucore_path = PathBuf::from(manifest_dir).join("locales");
             if uucore_path.exists() {
-                return Ok(uucore_path);
+                return Some(uucore_path);
             }
         }
 
@@ -766,42 +778,17 @@ fn get_locales_dir(p: &str) -> Result<PathBuf, LocalizationError> {
             .join("locales");
 
         if dev_path.exists() {
-            return Ok(dev_path);
+            return Some(dev_path);
         }
 
         // Fallback for development if the expected path doesn't exist
         let fallback_dev_path = PathBuf::from(manifest_dir).join(p);
-        if fallback_dev_path.exists() {
-            return Ok(fallback_dev_path);
-        }
-
-        Err(LocalizationError::LocalesDirNotFound(format!(
-            "Development locales directory not found at {} or {}",
-            dev_path.quote(),
-            fallback_dev_path.quote()
-        )))
+        fallback_dev_path.exists().then_some(fallback_dev_path)
     }
 
     #[cfg(not(debug_assertions))]
     {
-        use std::env;
-        // In release builds, look relative to executable
-        let exe_path = env::current_exe().map_err(|e| {
-            LocalizationError::PathResolution(format!("Failed to get executable path: {e}"))
-        })?;
-
-        let exe_dir = exe_path.parent().ok_or_else(|| {
-            LocalizationError::PathResolution("Failed to get executable directory".to_string())
-        })?;
-
-        if let Some(dir) = resolve_locales_dir_from_exe_dir(exe_dir, p) {
-            return Ok(dir);
-        }
-
-        Err(LocalizationError::LocalesDirNotFound(format!(
-            "Release locales directory not found starting from {}",
-            exe_dir.quote()
-        )))
+        resolve_locales_dir_from_exe_dir(std::env::current_exe().ok()?.parent()?, p)
     }
 }
 
@@ -919,6 +906,7 @@ pub use translate_text;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use os_display::Quotable;
 
     #[test]
     fn embedded_locales_follow_build_lang() {
@@ -930,6 +918,22 @@ mod tests {
             get_embedded_locale("uucore/fr-FR.ftl").is_some(),
             cfg!(target_os = "wasi") || french
         );
+    }
+
+    #[test]
+    fn embedded_locale_keys_require_the_full_filename() {
+        assert_eq!(
+            get_embedded_locale("uucore/en-US.ftl"),
+            Some(include_str!("../../../locales/en-US.ftl"))
+        );
+        for key in [
+            "en-US.ftl",
+            "uucore/en-US",
+            "uucore/en-US.ftl.ftl",
+            "uucore//en-US.ftl",
+        ] {
+            assert_eq!(get_embedded_locale(key), None, "{key}");
+        }
     }
 
     #[test]
@@ -1141,7 +1145,7 @@ invalid-syntax = This is { $missing
     /// Regression test: fallback bundle is correctly constructed on missing
     /// utility-specific locales.
     ///
-    /// Before the fix, `create_bundle` returned `Ok` whenever common uucore
+    /// Before the fix, `create_bundle` succeeded whenever common uucore
     /// strings were loaded — even if the utility-specific locale file was
     /// missing.  This prevented `init_localization` from falling back to
     /// embedded locales, so utility-specific message keys (e.g.
@@ -1149,12 +1153,12 @@ invalid-syntax = This is { $missing
     /// being translated.
     ///
     /// After the fix, `create_bundle` requires the utility locale file to
-    /// have been loaded (`util_loaded`) and returns `Err` otherwise, allowing
+    /// have been loaded (`util_loaded`) and returns `None` otherwise, allowing
     /// the embedded-locale fallback path to kick in.
     ///
     /// <https://github.com/uutils/coreutils/issues/11854>
     #[test]
-    fn test_create_bundle_returns_err_when_util_locale_missing() {
+    fn test_create_bundle_rejects_missing_utility_locale() {
         // Build a temporary directory structure that mimics the repo layout
         // so `find_uucore_locales_dir` can walk up and find common strings:
         //
@@ -1177,27 +1181,34 @@ invalid-syntax = This is { $missing
         let locales_dir = temp_root.join("uu").join("fake_util").join("locales");
         let locale = LanguageIdentifier::from_str(DEFAULT_LOCALE).unwrap();
 
-        // "fake_util" doesn't exist under src/uu/, so get_locales_dir fails
-        // and no utility-specific strings are loaded.  Common strings ARE
-        // loaded from the temp uucore locales dir above.
-        let result = create_bundle(&locale, &locales_dir, "fake_util");
+        // Only the common strings are present in the temporary tree.
+        assert!(create_bundle(&locale, &locales_dir, "fake_util").is_none());
 
-        assert!(
-            result.is_err(),
-            "create_bundle should return Err when the utility locale file is missing, \
-             even if common strings were loaded"
+        let embedded = EmbeddedEnglish {
+            utility: Some("fake_util-about = Embedded description"),
+            checksum: None,
+        };
+        init_localization(&locale, &locale, &locales_dir, "fake_util", embedded).unwrap();
+        assert_eq!(get_message("fake_util-about"), "Embedded description");
+    }
+
+    #[test]
+    fn test_create_bundle_uses_resolved_utility_directory() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("fake_util");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("en-US.ftl"),
+            "fake_util-about = From this directory\n",
+        )
+        .unwrap();
+
+        let locale = DEFAULT_LOCALE.parse().unwrap();
+        let bundle = create_bundle(&locale, &dir, "fake_util").unwrap();
+        assert_eq!(
+            Localizer::new(bundle).format("fake_util-about", None),
+            "From this directory"
         );
-
-        match result {
-            Err(LocalizationError::LocalesDirNotFound(msg)) => {
-                assert!(
-                    msg.contains("fake_util"),
-                    "error message should mention the utility name, got: {msg}"
-                );
-            }
-            Err(other) => panic!("Expected LocalesDirNotFound error, got: {other:?}"),
-            Ok(_) => panic!("Expected error, but create_bundle returned Ok"),
-        }
     }
 
     /// The common strings also have to be found next to an installed binary,
@@ -1915,6 +1926,38 @@ invalid-syntax = This is { $missing
     }
 
     #[test]
+    #[cfg(not(eager_english))]
+    fn embedded_english_waits_for_the_first_message() {
+        temp_env::with_var("LANG", Some("en_US.UTF-8"), || {
+            setup_localization("test").unwrap();
+            setup_localization("whoami").unwrap();
+            setup_localization("whoami").unwrap();
+            LOCALIZER.with_borrow(|slot| assert!(slot.is_none()));
+        });
+
+        assert_eq!(get_message("whoami-about"), "Print the current username.");
+        assert_eq!(get_message("common-error"), "error");
+        assert_eq!(get_message("test-about"), "test-about");
+        LOCALIZER.with_borrow(|slot| assert!(slot.is_some()));
+    }
+
+    #[test]
+    fn checksum_english_is_only_selected_for_sums() {
+        assert!(EmbeddedEnglish::for_util("true").checksum.is_none());
+        temp_env::with_var("LANG", Some("en_US.UTF-8"), || {
+            setup_localization("cksum").unwrap();
+        });
+        assert_eq!(
+            get_message("ck-common-help-check"),
+            "read checksums from the FILEs and check them"
+        );
+        assert_eq!(
+            get_message("cksum-about"),
+            "Print CRC and size for each file"
+        );
+    }
+
+    #[test]
     fn test_setup_localization_second_util_on_same_thread() {
         // A process hosting several utilities (e.g. nushell) sets them up one
         // after another on the same thread
@@ -1963,7 +2006,8 @@ invalid-syntax = This is { $missing
         }
         let en_us = LanguageIdentifier::from_str("en-US").unwrap();
 
-        let bundle = create_english_bundle_from_embedded(&en_us, "whoami").unwrap();
+        let embedded = EmbeddedEnglish::for_util("whoami");
+        let bundle = create_english_bundle_from_embedded(&en_us, "whoami", embedded).unwrap();
         assert!(bundle.has_message("whoami-about"));
         assert_cached("embedded:whoami/en-US.ftl".to_string());
 

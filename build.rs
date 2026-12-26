@@ -77,52 +77,42 @@ pub fn main() {
     }
     crates.sort();
 
-    let mut mf = File::create(Path::new(&out_dir).join("uutils_map.rs")).unwrap();
-
-    mf.write_all(
-        "type UtilityMap<T> = phf::OrderedMap<&'static str, (fn(T) -> i32, fn() -> Command)>;\n\
-         \n\
-         #[allow(clippy::too_many_lines)]
-         #[allow(clippy::unreadable_literal)]
-         fn util_map<T: Args>() -> UtilityMap<T> {\n"
-            .as_bytes(),
-    )
-    .unwrap();
-
-    let mut phf_map = phf_codegen::OrderedMap::<&str>::new();
+    // The dispatcher needs entry points only. Keep documentation builders
+    // out of the runtime map, including in builds that also produce uudoc.
     let mut entries = Vec::new();
-
     for krate in &crates {
-        let map_value = format!("({krate}::uumain, {krate}::uu_app)");
-        match krate.as_ref() {
-            // 'test' is named uu_test to avoid collision with rust core crate 'test'.
-            // It can also be invoked by name '[' for the '[ expr ] syntax'.
-            "uu_test" => {
-                entries.push(("test", map_value.clone()));
-                entries.push(("[", map_value.clone()));
-            }
-            k if k.starts_with(OVERRIDE_PREFIX) => {
-                entries.push((&k[OVERRIDE_PREFIX.len()..], map_value.clone()));
-            }
-            "false" | "true" => {
-                entries.push((
-                    krate.as_str(),
-                    format!("(r#{krate}::uumain, r#{krate}::uu_app)"),
-                ));
-            }
-            _ => {
-                entries.push((krate.as_str(), map_value.clone()));
-            }
+        let name = krate.strip_prefix(OVERRIDE_PREFIX).unwrap_or(krate);
+        entries.push((name, krate));
+        if krate == "uu_test" {
+            entries.push(("[", krate));
         }
     }
     entries.sort_by_key(|(name, _)| *name);
 
-    for (name, value) in entries {
-        phf_map.entry(name, value);
+    let out = Path::new(&out_dir);
+    let names: Vec<_> = entries.iter().map(|(name, _)| *name).collect();
+    std::fs::write(out.join("uutils_list.txt"), names.join(", ")).unwrap();
+
+    let mut mains = phf_codegen::OrderedMap::<&str>::new();
+    let mut commands = phf_codegen::OrderedMap::<&str>::new();
+    for (name, krate) in entries {
+        mains.entry(name, format!("r#{krate}::uumain"));
+        let command = match name {
+            "true" | "false" => format!("|| status_command({name:?}, \"{name}-about\")"),
+            _ => format!("r#{krate}::uu_app"),
+        };
+        commands.entry(name, command);
     }
-
-    write!(mf, "{}", phf_map.build()).unwrap();
-    mf.write_all(b"\n}\n").unwrap();
-
-    mf.flush().unwrap();
+    writeln!(
+        File::create(out.join("uutils_map.rs")).unwrap(),
+        "{}",
+        mains.build()
+    )
+    .unwrap();
+    writeln!(
+        File::create(out.join("uudoc_map.rs")).unwrap(),
+        "{}",
+        commands.build()
+    )
+    .unwrap();
 }

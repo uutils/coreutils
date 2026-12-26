@@ -16,25 +16,12 @@ fn init() {
     uutests::util::set_default_tests_binary("coreutils");
 }
 
-/// Get list of all enabled utilities from the build-time generated map.
-/// Uses `include_str!` to read the generated `uutils_map.rs` at compile time,
-/// avoiding runtime execution while staying in sync with the actual build.
+/// The same sorted names used in the multicall help.
 fn get_all_enabled_utilities() -> Vec<String> {
-    // Read the generated utility map file at compile time
-    const UUTILS_MAP: &str = include_str!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
-
-    // Extract utility names from lines like: ("arch", (arch::uumain, arch::uu_app)),
-    UUTILS_MAP
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.starts_with("(\"") && line.contains(", (") {
-                let end_quote = line[2..].find('"')?;
-                Some(line[2..2 + end_quote].to_string())
-            } else {
-                None
-            }
-        })
+    include_str!(concat!(env!("OUT_DIR"), "/uutils_list.txt"))
+        .split(", ")
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
         .collect()
 }
 
@@ -44,7 +31,7 @@ fn get_utilities_to_skip() -> HashSet<&'static str> {
 
     // Utilities that don't follow standard help patterns
     skip_set.insert("false"); // Always exits with 1
-    skip_set.insert("true"); // Always exits with 0, no help
+    skip_set.insert("true"); // Exits with 0 even for invalid options
     skip_set.insert("["); // Special test utility syntax
     skip_set.insert("test"); // By design, doesn't show --help (use [ --help instead)
 
@@ -85,7 +72,10 @@ fn create_utility_command(utility_name: &str) -> Command {
 #[test]
 fn test_help_messages_have_colors() {
     let utilities = get_all_enabled_utilities();
-    let skip_utilities = get_utilities_to_skip();
+    let mut skip_utilities = get_utilities_to_skip();
+    // Both ignore invalid options but support colored help.
+    skip_utilities.remove("true");
+    skip_utilities.remove("false");
 
     for utility in &utilities {
         if skip_utilities.contains(utility.as_str()) {
@@ -95,6 +85,7 @@ fn test_help_messages_have_colors() {
 
         let output = create_utility_command(utility)
             .arg("--help")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "en_US.UTF-8")
             .output();
@@ -178,7 +169,9 @@ fn test_help_messages_french_translation() {
     uutests::skip_if_locale_unavailable!(FR_LOCALE);
 
     let utilities = get_all_enabled_utilities();
-    let skip_utilities = get_utilities_to_skip();
+    let mut skip_utilities = get_utilities_to_skip();
+    skip_utilities.remove("true");
+    skip_utilities.remove("false");
 
     for utility in &utilities {
         if skip_utilities.contains(utility.as_str()) {
