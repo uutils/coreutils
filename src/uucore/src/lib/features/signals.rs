@@ -769,7 +769,34 @@ pub unsafe extern "C" fn capture_startup_state() {
     STDERR_WAS_CLOSED.store(stderr_was_closed, Ordering::Relaxed);
     // open read-only stdout and stderr, and write-only stdin. Then `rustix::io` reports `EBADF`.
     // TODO(MSRV>=1.102): remove all of STD*_WAS_CLOSED <https://github.com/rust-lang/rust/pull/166117>
+    #[cfg(not(any(target_os = "freebsd", target_os = "openbsd")))]
+    if stdin_was_closed || stdout_was_closed || stderr_was_closed {
+        let mut pipefd = [-1; 2];
+        // if this failed, `std` tries to open `/dev/null` and aborts if `/dev` is not mounted.
+        if unsafe { libc::pipe(pipefd.as_mut_ptr()) } == 0 {
+            let [reader, writer] = pipefd;
+            // reader is 0 if stdin was closed. Then stdin should be set at last.
+            if stdout_was_closed {
+                // dup2(STDOUT_FILENO, STDOUT_FILENO) is noop
+                unsafe { libc::dup2(reader, libc::STDOUT_FILENO) };
+            }
+            if stderr_was_closed {
+                unsafe { libc::dup2(reader, libc::STDERR_FILENO) };
+            }
+            if reader > libc::STDERR_FILENO {
+                unsafe { libc::close(reader) };
+            }
+            if stdin_was_closed {
+                unsafe { libc::dup2(writer, libc::STDIN_FILENO) };
+            }
+            if writer > libc::STDERR_FILENO {
+                unsafe { libc::close(writer) };
+            }
+        }
+    }
+    #[cfg(any(target_os = "freebsd", target_os = "openbsd"))] //dup2 fails in .init_array
     let dev_null = c"/dev/null".as_ptr();
+    #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
     // SAFETY: `dev_null` is a valid NUL-terminated path.
     if (stdin_was_closed && unsafe { libc::open(dev_null, libc::O_WRONLY) } != libc::STDIN_FILENO)
         || (stdout_was_closed
