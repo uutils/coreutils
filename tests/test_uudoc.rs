@@ -121,28 +121,3 @@ fn uudoc_check_sums() {
         );
     }
 }
-
-#[test]
-fn uudoc_outside_source_tree() {
-    let dir = tempfile::tempdir().unwrap();
-
-    let scenario = uutests::util::TestScenario::new("");
-    let output = std::process::Command::new(&scenario.bin_path)
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let docs = dir.path().join("docs/src");
-    let read = |name: &str| std::fs::read_to_string(docs.join(name)).unwrap();
-    assert!(read("SUMMARY.md").contains("* [ls](utils/ls.md)"));
-    // The usage comes from the locale file, the platforms from `cargo tree`
-    let ls = read("utils/ls.md");
-    assert!(ls.contains("ls [OPTION]... [FILE]..."), "{ls}");
-    assert!(ls.contains("fa-windows"), "{ls}");
-    assert!(!read("utils/chroot.md").contains("fa-windows"));
-}

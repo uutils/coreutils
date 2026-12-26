@@ -134,57 +134,40 @@ pub fn main() {
 
 /// Save which utilities each platform supports, so that `uudoc` does not need
 /// the source tree at runtime.
-///
-/// A failure is stored instead of stopping the build, because only the mdbook
-/// documentation needs this list, not the man pages and completions.
 fn write_utils_per_platform(out_dir: &Path) {
     println!("cargo:rerun-if-changed=Cargo.toml");
 
-    let mut entries = Vec::new();
-    let mut error = None;
-    for (platform, features) in [
+    let entries = [
         ("unix", "feat_os_unix"),
         ("windows", "feat_os_windows"),
         ("unix_android", "feat_os_unix_android"),
         ("linux", "feat_os_unix,feat_selinux"),
-    ] {
-        match utils_for_features(features) {
-            Ok(utils) => entries.push(format!("({platform:?}, &{utils:?})")),
-            Err(e) => {
-                println!(
-                    "cargo:warning=uudoc cannot generate the mdbook documentation: `cargo tree` failed"
-                );
-                // A path that never exists makes cargo try again on the next build
-                println!("cargo:rerun-if-changed=retry-cargo-tree");
-                error = Some(format!("`cargo tree` failed when uudoc was built: {e}"));
-                break;
-            }
-        }
-    }
-    let value = error.map_or_else(
-        || format!("Ok(&[{}])", entries.join(", ")),
-        |e| format!("Err({e:?})"),
-    );
+    ]
+    .map(|(platform, features)| format!("({platform:?}, &{:?})", utils_for_features(features)))
+    .join(", ");
 
     let mut file = File::create(out_dir.join("utils_per_platform.rs")).unwrap();
     writeln!(
         file,
-        "const UTILS_PER_PLATFORM: Result<&[(&str, &[&str])], &str> = {value};"
+        "const UTILS_PER_PLATFORM: &[(&str, &[&str])] = &[{entries}];"
     )
     .unwrap();
 }
 
-fn utils_for_features(features: &str) -> Result<Vec<String>, String> {
+fn utils_for_features(features: &str) -> Vec<String> {
     let output = Command::new(env::var_os("CARGO").unwrap())
         .args(["tree", "--depth", "1", "--format", "{lib}"])
         .args(["--features", features, "--prefix", "none"])
         .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
+        .expect("failed to run `cargo tree`");
+    assert!(
+        output.status.success(),
+        "`cargo tree` failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("`cargo tree` output is not UTF-8")
         .lines()
         .filter_map(|l| l.trim().strip_prefix("uu_").map(ToString::to_string))
-        .collect())
+        .collect()
 }

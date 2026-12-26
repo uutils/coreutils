@@ -276,11 +276,7 @@ fn main() -> io::Result<()> {
     let utils = util_map::<Box<dyn Iterator<Item = OsString>>>();
     // Initialize localization for uucore common strings (used by tldr example attribution)
     let _ = uucore::locale::setup_localization("uudoc");
-    let utils_per_platform: HashMap<_, _> = UTILS_PER_PLATFORM
-        .map_err(io::Error::other)?
-        .iter()
-        .copied()
-        .collect();
+    let utils_per_platform: HashMap<_, _> = UTILS_PER_PLATFORM.iter().copied().collect();
     std::fs::create_dir_all("docs/src/utils/")?;
 
     println!("Writing initial info to SUMMARY.md");
