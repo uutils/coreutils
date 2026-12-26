@@ -141,10 +141,7 @@ fn test_out_of_memory_skip() {
 // to it rather than to the least common multiple of `ibs` and `obs` (256 MiB
 // here, for a 16 KiB copy).
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "address-space limits are not supported by the WASI runner"
-)]
+#[uutests::wasi_ignore(AddressSpaceLimitUnsuitable)]
 #[test]
 fn test_count_limits_internal_buffer_allocation() {
     use rlimit::Resource;

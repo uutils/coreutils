@@ -22,17 +22,19 @@ use progress::ProgUpdateType;
 use progress::{ProgUpdate, ProgressReporter, ReadStat, StatusLevel, WriteStat};
 #[cfg(target_os = "linux")]
 use progress::{check_and_reset_sigusr1, install_sigusr1_handler};
+#[cfg(not(target_os = "wasi"))]
 use uucore::io::OwnedFileDescriptorOrHandle;
 use uucore::translate;
 
 use std::cmp;
 use std::env;
+#[cfg(not(target_os = "wasi"))]
 use std::ffi::OsString;
 #[cfg(any(unix, target_os = "wasi"))]
 use std::fs::Metadata;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
@@ -262,8 +264,14 @@ enum Source {
     File(File),
 
     /// Input from stdin, opened from its file descriptor.
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(unix)]
     StdinFile(File),
+
+    /// Input from stdin, through the real, non-duplicated descriptor.
+    ///
+    /// [`uucore::io::StdinFile`] never closes it on drop.
+    #[cfg(target_os = "wasi")]
+    StdinFile(uucore::io::StdinFile),
 
     /// Input from a named pipe, also known as a FIFO.
     #[cfg(unix)]
@@ -273,18 +281,30 @@ enum Source {
 impl Source {
     /// Create a source from stdin using its raw file descriptor.
     ///
-    /// This returns an instance of the `Source::StdinFile` variant,
-    /// using the raw file descriptor of [`io::Stdin`] to create
-    /// the [`File`] parameter. You can use this instead of
-    /// `Source::Stdin` to allow reading from stdin without consuming
-    /// the entire contents of stdin when this process terminates.
+    /// This returns an instance of the `Source::StdinFile` variant.
+    /// You can use this instead of `Source::Stdin` to allow reading
+    /// from stdin without consuming the entire contents of stdin when
+    /// this process terminates.
     ///
     /// This also avoids the read-ahead buffering of `io::Stdin`.
-    #[cfg(any(unix, target_os = "wasi"))]
+    #[cfg(unix)]
     fn stdin_as_file() -> Self {
         let fd = io::stdin().as_raw_fd();
         let f = unsafe { File::from_raw_fd(fd) };
         Self::StdinFile(f)
+    }
+
+    /// Create a source from stdin using its raw file descriptor.
+    ///
+    /// This returns an instance of the `Source::StdinFile` variant.
+    /// You can use this instead of `Source::Stdin` to allow reading
+    /// from stdin without consuming the entire contents of stdin when
+    /// this process terminates.
+    ///
+    /// This also avoids the read-ahead buffering of `io::Stdin`.
+    #[cfg(target_os = "wasi")]
+    fn stdin_as_file() -> Self {
+        Self::StdinFile(uucore::io::StdinFile::get())
     }
 
     fn skip(&mut self, n: u64, ibs: usize) -> io::Result<u64> {
@@ -662,8 +682,17 @@ enum Density {
 
 /// Data destinations.
 enum Dest {
-    /// Output to stdout.
+    /// Output to stdout, through a duplicated descriptor.
+    ///
+    /// Dropping this closes the duplicate, not the real standard output.
+    #[cfg(not(target_os = "wasi"))]
     Stdout(File),
+
+    /// Output to stdout, through the real, non-duplicated descriptor.
+    ///
+    /// [`uucore::io::StdoutFile`] never closes it on drop.
+    #[cfg(target_os = "wasi")]
+    Stdout(uucore::io::StdoutFile),
 
     /// Output to a file.
     ///
@@ -906,8 +935,12 @@ struct Output<'a> {
 impl<'a> Output<'a> {
     /// Instantiate this struct with stdout as a destination.
     fn new_stdout(settings: &'a Settings) -> UResult<Self> {
-        let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
-        let mut dst = Dest::Stdout(fx.into_file());
+        #[cfg(not(target_os = "wasi"))]
+        let mut dst =
+            Dest::Stdout(OwnedFileDescriptorOrHandle::try_from(io::stdout())?.into_file());
+        #[cfg(target_os = "wasi")]
+        let mut dst = Dest::Stdout(uucore::io::StdoutFile::get());
+
         dst.seek(settings.seek, settings.obs)
             .map_err_context(|| translate!("dd-error-write-error"))?;
         Ok(Self { dst, settings })
@@ -975,6 +1008,7 @@ impl<'a> Output<'a> {
     /// This is useful e.g. for the case when the file descriptor was
     /// already opened by the system (stdout) and has a state
     /// (current position) that shall be used.
+    #[cfg(not(target_os = "wasi"))]
     fn new_file_from_stdout(settings: &'a Settings) -> UResult<Self> {
         let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1600,6 +1634,7 @@ fn below_count_limit(count: Option<Num>, rstat: &ReadStat) -> bool {
 /// `"/dev/stdout"`. However, if this process were invoked as `dd >
 /// outfile`, then this function returns the canonicalized path to
 /// `outfile`, something like `"/path/to/outfile"`.
+#[cfg(not(target_os = "wasi"))]
 fn stdout_canonicalized() -> OsString {
     match Path::new("/dev/stdout").canonicalize() {
         Ok(p) => p.into_os_string(),
@@ -1623,6 +1658,7 @@ fn stdout_canonicalized() -> OsString {
 /// ```
 ///
 /// then this function would return false.
+#[cfg(not(target_os = "wasi"))]
 fn is_stdout_redirected_to_seekable_file() -> bool {
     let s = stdout_canonicalized();
     let p = Path::new(&s);
@@ -1697,6 +1733,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             Output::new_fifo(Path::new(&outfile), &settings)?
         }
         Some(ref outfile) => Output::new_file(Path::new(&outfile), &settings)?,
+        // WASI has no `/dev/stdout` to check.
+        // Reusing the stdout descriptor as an owned `File` is unsound there.
+        // See `Dest::Stdout`.
+        #[cfg(not(target_os = "wasi"))]
         None if is_stdout_redirected_to_seekable_file() => Output::new_file_from_stdout(&settings)?,
         None => Output::new_stdout(&settings)?,
     };
