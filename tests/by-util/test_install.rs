@@ -1341,7 +1341,7 @@ fn test_install_backup_refuses_to_replace_directory(#[case] args: &[&str]) {
 
     ucmd.args(args)
         .fails_with_code(1)
-        .stderr_is("install: cannot create regular file 'dest/keys': Is a directory\n");
+        .stderr_is("install: cannot overwrite directory 'dest/keys' with non-directory 'keys'\n");
 
     assert!(at.dir_exists("dest/keys"));
     assert!(at.file_exists("dest/keys/keep"));
@@ -2938,6 +2938,97 @@ fn test_install_non_utf8_paths() {
     at.touch(source_file);
 
     ucmd.arg("-D").arg(source_file).arg(&target_path).succeeds();
+}
+
+/// GNU names the file it could not read, instead of just the reason.
+#[test]
+fn test_install_unreadable_source_names_the_file() {
+    // Only meaningful when the read can actually fail.
+    if geteuid().is_root() {
+        return;
+    }
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("src", "x");
+    at.set_mode("src", 0o000);
+    at.touch("dst");
+    at.mkdir("dir");
+
+    for args in [&["src", "dst2"][..], &["-C", "src", "dst"], &["src", "dir"]] {
+        scene
+            .ucmd()
+            .args(args)
+            .fails_with_code(1)
+            .stderr_is("install: cannot open 'src' for reading: Permission denied\n");
+    }
+}
+
+/// GNU names the file it could not create, instead of just the reason.
+#[test]
+fn test_install_unwritable_target_dir_names_the_file() {
+    // Only meaningful when the write can actually fail.
+    if geteuid().is_root() {
+        return;
+    }
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("src", "x");
+    at.mkdir("ro");
+    at.set_mode("ro", 0o500);
+
+    scene
+        .ucmd()
+        .args(&["src", "ro/dst"])
+        .fails_with_code(1)
+        .stderr_is("install: cannot create regular file 'ro/dst': Permission denied\n");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_install_read_error_names_the_source() {
+    // /proc/self/mem opens fine but fails with EIO on the first read.
+    let error = if cfg!(target_env = "musl") {
+        "I/O error"
+    } else {
+        "Input/output error"
+    };
+    let ts = TestScenario::new(util_name!());
+    for args in [&["-C", "-m644"][..], &[]] {
+        ts.ucmd()
+            .args(args)
+            .args(&["/proc/self/mem", "a"])
+            .fails_with_code(1)
+            .stderr_is(format!(
+                "install: error reading '/proc/self/mem': {error}\n"
+            ));
+    }
+}
+
+#[test]
+fn test_install_unreachable_target_reports_the_create() {
+    // GNU has no "invalid target": it names the error the create would hit.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.touch("src");
+    at.touch("file");
+    at.symlink_file("nowhere", "dangling");
+
+    for target in ["nodir/out", "a/b/c", "dangling/out"] {
+        ts.ucmd()
+            .args(&["src", target])
+            .fails_with_code(1)
+            .stderr_is(format!(
+                "install: cannot create regular file '{target}': No such file or directory\n"
+            ));
+    }
+
+    // A component that exists but is not a directory comes out of the stat.
+    ts.ucmd()
+        .args(&["src", "file/out"])
+        .fails_with_code(1)
+        .stderr_is("install: cannot stat 'file/out': Not a directory\n");
 }
 
 /// A failed ownership change must not leave the setuid/setgid mode applied.

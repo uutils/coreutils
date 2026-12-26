@@ -79,9 +79,6 @@ enum InstallError {
     #[error("{}", translate!("install-error-chown-failed", "path" => .0.quote(), "error" => .1))]
     ChownFailed(PathBuf, String),
 
-    #[error("{}", translate!("install-error-invalid-target", "path" => .0.quote()))]
-    InvalidTarget(PathBuf),
-
     #[error("{}", translate!("install-error-target-not-dir", "path" => .0.quote(), "error" => strip_errno(.1)))]
     TargetDirIsntDir(PathBuf, #[source] std::io::Error),
 
@@ -91,14 +88,20 @@ enum InstallError {
     #[error("{}", translate!("install-error-create-regular-file", "path" => .0.quote(), "error" => strip_errno(.1)))]
     CreateRegularFileFailed(PathBuf, #[source] std::io::Error),
 
+    #[error("{}", translate!("install-error-cannot-open-for-reading", "path" => .0.quote(), "error" => strip_errno(.1)))]
+    OpenForReadingFailed(PathBuf, #[source] std::io::Error),
+
     #[error("{}", translate!("install-error-backup-failed", "from" => .0.quote(), "error" => strip_errno(.1)))]
     BackupFailed(PathBuf, #[source] std::io::Error),
 
     #[error("{}", translate!("install-error-backing-up-destroy-source", "dest" => .0.quote(), "source" => .1.quote()))]
     BackupWouldDestroySource(PathBuf, PathBuf),
 
-    #[error("{}", translate!("install-error-install-failed", "from" => .0.quote(), "to" => .1.quote(), "error" => .2))]
-    InstallFailed(PathBuf, PathBuf, String),
+    #[error("{}", translate!("install-error-read-failed", "path" => .0.quote(), "error" => strip_errno(.1)))]
+    ReadFailed(PathBuf, #[source] std::io::Error),
+
+    #[error("{}", translate!("install-error-copy-failed", "from" => .0.quote(), "to" => .1.quote(), "error" => strip_errno(.2)))]
+    CopyFailed(PathBuf, PathBuf, #[source] std::io::Error),
 
     #[error("{}", translate!("install-error-strip-failed", "error" => .0))]
     StripProgramFailed(String),
@@ -858,7 +861,7 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                     );
                 }
 
-                copy_file_safe(source, parent_fd, filename.as_os_str())?;
+                copy_file_safe(source, &target, parent_fd, filename.as_os_str())?;
 
                 finalize_installed_file(source, &target, b, backup_path)
             } else {
@@ -869,7 +872,10 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                 copy(source, &target, b)
             }
         } else {
-            Err(InstallError::InvalidTarget(target).into())
+            // GNU has no "invalid target": it reports what creating the file
+            // would have failed with. A component that is not a directory
+            // surfaces from the stat, anything else from the create.
+            Err(cannot_create_target_error(&target))
         }
     }
 }
@@ -1012,13 +1018,12 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
     }
 
     // Never move a directory aside to put a file in its place. Like GNU,
-    // refuse it, but still back up a symlink to a directory.
+    // refuse it in the same words as without a backup, but still back up a
+    // symlink to a directory.
     if b.backup_mode != BackupMode::None && fs::symlink_metadata(to).is_ok_and(|m| m.is_dir()) {
-        return Err(InstallError::CreateRegularFileFailed(
-            to.to_path_buf(),
-            rustix::io::Errno::ISDIR.into(),
-        )
-        .into());
+        return Err(
+            InstallError::OverrideDirectoryFailed(to.to_path_buf(), from.to_path_buf()).into(),
+        );
     }
 
     // A dangling symlink is still a destination entry to back up.
@@ -1042,6 +1047,29 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
     }
 }
 
+/// Name the file that could not be read, the way GNU does.
+fn open_for_reading_error(from: &Path) -> impl Fn(std::io::Error) -> InstallError + '_ {
+    move |err| InstallError::OpenForReadingFailed(from.to_path_buf(), err)
+}
+
+/// Report a target that cannot be written to the way GNU does, by naming the
+/// error the create would have raised rather than calling the target invalid.
+fn cannot_create_target_error(target: &Path) -> Box<dyn UError> {
+    let err = target
+        .metadata()
+        .err()
+        .unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
+    if err.raw_os_error() == Some(uucore::libc::ENOTDIR) {
+        return err.map_err_context(|| format!("cannot stat {}", target.quote()));
+    }
+    InstallError::CreateRegularFileFailed(target.to_path_buf(), err).into()
+}
+
+/// Name the file that could not be created, the way GNU does.
+fn create_regular_file_error(to: &Path) -> impl Fn(std::io::Error) -> InstallError + '_ {
+    move |err| InstallError::CreateRegularFileFailed(to.to_path_buf(), err)
+}
+
 /// Copy a file using directory file descriptor for safe traversal.
 ///
 /// This is the fd-based counterpart to `copy_file`. It prevents symlink race
@@ -1053,12 +1081,17 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
 /// - `copy_file_safe` uses fd-based `DirFd::open_file_at()` (openat syscall)
 /// - `copy_file` uses path-based `OpenOptions::new().create_new().open()`
 #[cfg(not(target_os = "redox"))]
-fn copy_file_safe(from: &Path, to_parent_fd: &DirFd, to_filename: &std::ffi::OsStr) -> UResult<()> {
-    let mut src = File::open(from)?;
-    let mut dst = to_parent_fd.open_file_at(to_filename)?;
-    copy_fast(&mut src, &mut dst)?;
-
-    Ok(())
+fn copy_file_safe(
+    from: &Path,
+    to: &Path,
+    to_parent_fd: &DirFd,
+    to_filename: &std::ffi::OsStr,
+) -> UResult<()> {
+    let mut src = File::open(from).map_err(open_for_reading_error(from))?;
+    let mut dst = to_parent_fd
+        .open_file_at(to_filename)
+        .map_err(create_regular_file_error(to))?;
+    copy_contents(from, to, &mut src, &mut dst)
 }
 
 /// A destination symlink is removed before writing, so it may point at the
@@ -1109,23 +1142,61 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
         }
     }
 
-    let mut handle = File::open(from)?;
+    let mut handle = File::open(from).map_err(open_for_reading_error(from))?;
     // create_new provides TOCTOU protection
     let mut dest = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(to)?;
+        .open(to)
+        .map_err(create_regular_file_error(to))?;
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if rustix::fs::ioctl_ficlone(&dest, &handle).is_ok() {
         return Ok(());
     }
 
-    copy_fast(&mut handle, &mut dest).map_err(|err| {
-        InstallError::InstallFailed(from.to_path_buf(), to.to_path_buf(), err.to_string())
-    })?;
+    copy_contents(from, to, &mut handle, &mut dest)
+}
 
+/// A source that remembers whether reading it failed, so that a failed copy
+/// can be blamed on the right file.
+struct ReadTracker<'a> {
+    file: &'a mut File,
+    failed: bool,
+}
+
+impl std::io::Read for ReadTracker<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let result = self.file.read(buf);
+        self.failed |= result
+            .as_ref()
+            .is_err_and(|e| e.kind() != std::io::ErrorKind::Interrupted);
+        result
+    }
+}
+
+impl std::os::fd::AsFd for ReadTracker<'_> {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.file.as_fd()
+    }
+}
+
+/// Copy the contents of `src` into `dst`, reporting a failure as GNU does:
+/// a read error names the source, and a failure that could have come from
+/// either side, such as one from splice, names both.
+fn copy_contents(from: &Path, to: &Path, src: &mut File, dst: &mut File) -> UResult<()> {
+    let mut src = ReadTracker {
+        file: src,
+        failed: false,
+    };
+    copy_fast(&mut src, dst).map_err(|err| {
+        if src.failed {
+            InstallError::ReadFailed(from.to_path_buf(), err)
+        } else {
+            InstallError::CopyFailed(from.to_path_buf(), to.to_path_buf(), err)
+        }
+    })?;
     Ok(())
 }
 
