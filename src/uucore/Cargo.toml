@@ -127,6 +127,7 @@ libc = { workspace = true }
 nix = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libloading = { workspace = true, optional = true }
 procfs = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
@@ -249,7 +250,7 @@ sum = [
   "data-encoding",
   "zeroed-alloc",
 ]
-systemd_logind = ["utmpx", "libc"]
+systemd_logind = ["utmpx", "libc", "dep:libloading"]
 update-control = ["parser"]
 utf8 = []
 utmpx = ["time", "time/macros", "libc", "dns-lookup"]
