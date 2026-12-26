@@ -216,8 +216,6 @@ parser = ["parser-num", "parser-size", "parser-glob"]
 pipes = ["fs", "rustix/pipe"]
 process = [
   "libc",
-  "nix/signal",
-  "nix/user",
   "rustix/process",
   "windows-sys/Win32_Security",
   "windows-sys/Win32_System_Console",
@@ -231,7 +229,7 @@ safe-copy = ["rustix/fs"]
 safe-traversal = ["fs", "libc", "nix/fs", "nix/dir", "nix/user", "rustix/fs"]
 selinux = ["dep:selinux", "libc"]
 smack = ["xattr"]
-signals = ["nix/fs", "nix/signal", "nix/poll"]
+signals = ["libc", "rustix/event", "rustix/fs"]
 sum = [
   "digest",
   "hex",

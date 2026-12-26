@@ -11,34 +11,13 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::Child;
 
 use rustix::process::{Pid, Signal, getpid, kill_process, setpgid};
-use uucore::process::{ChildExt, timeout_signal_set, unblock_signal};
+use uucore::process::{ChildExt, signal_from_raw, timeout_signal_set, unblock_signal};
 use uucore::signals::{install_signal_handler, signal_by_name_or_value};
 
 /// Install SIGCHLD handler to ensure waiting for child works even if parent ignored SIGCHLD.
 fn install_sigchld() {
     extern "C" fn chld(_: core::ffi::c_int) {}
     let _ = install_signal_handler(Signal::as_raw(Signal::CHILD), chld);
-}
-
-fn signal_from_raw(sig: i32) -> Option<Signal> {
-    if sig <= 0 {
-        return None;
-    }
-    // Fast path: standard named signals (SIGHUP, SIGTERM, SIGKILL, etc.)
-    if let Some(s) = Signal::from_named_raw(sig) {
-        return Some(s);
-    }
-    // Slow path: realtime signals (SIGRTMIN..=SIGRTMAX).
-    #[cfg(target_os = "linux")]
-    {
-        let rtmin = libc::SIGRTMIN();
-        let rtmax = libc::SIGRTMAX();
-        if sig >= rtmin && sig <= rtmax {
-            return Some(unsafe { Signal::from_raw_unchecked(sig) });
-        }
-    }
-
-    None
 }
 
 /// Configure our own process group, the child's spawn attributes and the
@@ -55,7 +34,7 @@ pub(crate) fn prepare(
 
     {
         #[cfg(target_os = "linux")]
-        let death_sig = signal_from_raw(signal as i32);
+        let death_sig = signal_from_raw(signal);
         let sigpipe_was_ignored = uucore::signals::sigpipe_was_ignored();
         let stdin_was_closed = uucore::signals::stdin_was_closed();
 
@@ -142,7 +121,7 @@ pub(crate) fn preserve_signal_info(signal: core::ffi::c_int) -> core::ffi::c_int
     // If the child dumped core, re-raising a signal like SIGSEGV would make
     // us dump core too and get blamed for the crash, so only do it once
     // core dumps are off.
-    if let Some(sig) = signal_from_raw(signal)
+    if let Some(sig) = signal_from_raw(signal as usize)
         && disable_core_dumps()
     {
         let _ = unblock_signal(sig);
