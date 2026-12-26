@@ -386,6 +386,21 @@ fn test_cp_duplicate_files_with_numbered_backup() {
     at.file_exists(format!("{TEST_COPY_TO_FOLDER}.~1~"));
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(unix)]
+fn test_cp_command_line_symlink_onto_another_symlink_to_the_same_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.symlink_file("file", "link1");
+    at.symlink_file("file", "link2");
+
+    ucmd.args(&["-R", "-H", "link1", "link2"])
+        .fails_with_code(1)
+        .stderr_only("cp: 'link1' and 'link2' are the same file\n");
+    assert_eq!(at.read("file"), "content");
+}
+
 #[test]
 fn test_cp_same_file() {
     let (at, mut ucmd) = at_and_ucmd!();

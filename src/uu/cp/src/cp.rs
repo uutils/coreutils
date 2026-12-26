@@ -2264,7 +2264,7 @@ fn is_forbidden_to_copy_to_same_file(
     !(dest_is_symlink
         && source_is_symlink
         && source.file_name() != dest.file_name()
-        && !options.dereference)
+        && !options.dereference(source_in_command_line))
 }
 
 /// Whether `dest` is directly inside the current directory,
