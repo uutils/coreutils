@@ -8,7 +8,7 @@
 use clap::{Arg, ArgAction, Command};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdin, stdout};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::num::IntErrorKind;
 use std::path::Path;
 use unicode_width::UnicodeWidthChar;
@@ -97,6 +97,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     };
 
     fold(&files, bytes, characters, spaces, width)
+        .map_err_context(|| translate!("common-write-error"))
 }
 
 pub fn uu_app() -> Command {
@@ -228,15 +229,19 @@ fn fold(
     characters: bool,
     spaces: bool,
     width: usize,
-) -> UResult<()> {
-    let mut output = BufWriter::new(stdout());
+) -> io::Result<()> {
+    #[cfg(not(windows))]
+    let mut stdin = uucore::io::RawReader(rustix::stdio::stdin());
+    #[cfg(not(windows))]
+    let stdout = uucore::io::RawWriter(rustix::stdio::stdout());
+    #[cfg(windows)]
+    let (mut stdin, stdout) = (io::stdin(), io::stdout());
+    let mut output = BufWriter::new(stdout);
 
     for filename in filenames {
-        let mut stdin_buf;
         let mut file_buf;
         let buffer = BufReader::new(if filename == "-" {
-            stdin_buf = stdin();
-            &mut stdin_buf as &mut dyn Read
+            &mut stdin as &mut dyn Read
         } else {
             // Like GNU, report the error but keep processing the remaining files.
             match File::open(Path::new(filename)) {
@@ -261,10 +266,7 @@ fn fold(
         }
     }
 
-    output
-        .flush()
-        .map_err_context(|| translate!("fold-error-failed-to-write"))?;
-    Ok(())
+    output.flush()
 }
 
 /// End this input on a read error so the caller can finish folding buffered text.
@@ -289,7 +291,7 @@ fn fold_file_bytewise<T: Read, W: Write>(
     spaces: bool,
     width: usize,
     output: &mut W,
-) -> UResult<()> {
+) -> io::Result<()> {
     let mut line = Vec::new();
 
     loop {
@@ -386,7 +388,7 @@ fn compute_col_count(buffer: &[u8], mode: WidthMode) -> usize {
     }
 }
 
-fn emit_output<W: Write>(ctx: &mut FoldContext<'_, W>) -> UResult<()> {
+fn emit_output<W: Write>(ctx: &mut FoldContext<'_, W>) -> io::Result<()> {
     // Emit one folded line:
     // - with `-s`, cut at the last remembered whitespace when possible
     // - otherwise, cut at the current buffer end
@@ -426,7 +428,7 @@ fn emit_output<W: Write>(ctx: &mut FoldContext<'_, W>) -> UResult<()> {
     Ok(())
 }
 
-fn maybe_flush_unbroken_output<W: Write>(ctx: &mut FoldContext<'_, W>) -> UResult<()> {
+fn maybe_flush_unbroken_output<W: Write>(ctx: &mut FoldContext<'_, W>) -> io::Result<()> {
     // In streaming mode without `-s`, avoid unbounded buffering by periodically
     // flushing long unbroken segments. With `-s` we must keep the buffer so we
     // can still break at the last whitespace boundary.
@@ -445,13 +447,13 @@ fn maybe_flush_unbroken_output<W: Write>(ctx: &mut FoldContext<'_, W>) -> UResul
     Ok(())
 }
 
-fn push_byte<W: Write>(ctx: &mut FoldContext<'_, W>, byte: u8) -> UResult<()> {
+fn push_byte<W: Write>(ctx: &mut FoldContext<'_, W>, byte: u8) -> io::Result<()> {
     // Append a single byte to the buffer.
     ctx.output.push(byte);
     maybe_flush_unbroken_output(ctx)
 }
 
-fn push_bytes<W: Write>(ctx: &mut FoldContext<'_, W>, bytes: &[u8]) -> UResult<()> {
+fn push_bytes<W: Write>(ctx: &mut FoldContext<'_, W>, bytes: &[u8]) -> io::Result<()> {
     // Append a byte slice to the buffer and flush if it grows too large.
     if bytes.is_empty() {
         return Ok(());
@@ -460,7 +462,7 @@ fn push_bytes<W: Write>(ctx: &mut FoldContext<'_, W>, bytes: &[u8]) -> UResult<(
     maybe_flush_unbroken_output(ctx)
 }
 
-fn advance_tab<W: Write>(ctx: &mut FoldContext<'_, W>) -> UResult<()> {
+fn advance_tab<W: Write>(ctx: &mut FoldContext<'_, W>) -> io::Result<()> {
     loop {
         let next_stop = next_tab_stop(*ctx.col_count);
         if next_stop > ctx.width && !ctx.output.is_empty() {
@@ -472,7 +474,7 @@ fn advance_tab<W: Write>(ctx: &mut FoldContext<'_, W>) -> UResult<()> {
     }
 }
 
-fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UResult<()> {
+fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> io::Result<()> {
     let mut idx = 0;
     let len = line.len();
 
@@ -503,9 +505,17 @@ fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UR
                 push_byte(ctx, TAB)?;
                 idx += 1;
             }
-            0x00..=0x07 | 0x0B..=0x0C | 0x0E..=0x1F | 0x7F => {
-                push_byte(ctx, line[idx])?;
-                if ctx.spaces && line[idx].is_ascii_whitespace() && line[idx] != CR {
+            b' '..=b'~' => {
+                let start = idx;
+                idx += 1;
+                while matches!(line.get(idx), Some(b' '..=b'~')) {
+                    idx += 1;
+                }
+                push_ascii_segment(&line[start..idx], ctx)?;
+            }
+            byte => {
+                push_byte(ctx, byte)?;
+                if ctx.spaces && byte.is_ascii_whitespace() {
                     *ctx.last_space = Some(ctx.output.len() - 1);
                 } else if !ctx.spaces {
                     *ctx.last_space = None;
@@ -519,25 +529,13 @@ fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UR
                 }
                 idx += 1;
             }
-            _ => {
-                let start = idx;
-                while idx < len
-                    && !matches!(
-                        line[idx],
-                        NL | CR | TAB | 0x08 | 0x00..=0x07 | 0x0B..=0x0C | 0x0E..=0x1F | 0x7F
-                    )
-                {
-                    idx += 1;
-                }
-                push_ascii_segment(&line[start..idx], ctx)?;
-            }
         }
     }
 
     Ok(())
 }
 
-fn push_ascii_segment<W: Write>(segment: &[u8], ctx: &mut FoldContext<'_, W>) -> UResult<()> {
+fn push_ascii_segment<W: Write>(segment: &[u8], ctx: &mut FoldContext<'_, W>) -> io::Result<()> {
     if segment.is_empty() {
         return Ok(());
     }
@@ -574,7 +572,7 @@ fn push_ascii_segment<W: Write>(segment: &[u8], ctx: &mut FoldContext<'_, W>) ->
     Ok(())
 }
 
-fn process_utf8_line<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> UResult<()> {
+fn process_utf8_line<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> io::Result<()> {
     if line.is_ascii() {
         return process_ascii_line(line.as_bytes(), ctx);
     }
@@ -582,7 +580,7 @@ fn process_utf8_line<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> URes
     process_utf8_chars(line, ctx)
 }
 
-fn process_utf8_chars<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> UResult<()> {
+fn process_utf8_chars<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> io::Result<()> {
     let line_bytes = line.as_bytes();
     let mut iter = line.char_indices().peekable();
 
@@ -661,7 +659,7 @@ fn process_utf8_chars<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> URe
     Ok(())
 }
 
-fn process_non_utf8_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UResult<()> {
+fn process_non_utf8_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> io::Result<()> {
     for &byte in line {
         if byte == NL {
             *ctx.last_space = None;
@@ -707,7 +705,7 @@ fn process_non_utf8_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) ->
 fn process_pending_chunk<W: Write>(
     pending: &mut Vec<u8>,
     ctx: &mut FoldContext<'_, W>,
-) -> UResult<()> {
+) -> io::Result<()> {
     let mut start = 0;
     while start < pending.len() {
         match std::str::from_utf8(&pending[start..]) {
@@ -755,7 +753,7 @@ fn fold_file<T: Read, W: Write>(
     width: usize,
     mode: WidthMode,
     writer: &mut W,
-) -> UResult<()> {
+) -> io::Result<()> {
     let mut output = Vec::new();
     let mut col_count = 0;
     let mut last_space = None;
