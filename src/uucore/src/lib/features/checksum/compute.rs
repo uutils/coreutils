@@ -14,6 +14,7 @@ use crate::checksum::{
     AlgoKind, ChecksumError, ReadingMode, SizedAlgoKind, digest_reader, escape_filename,
 };
 use crate::error::{FromIo, UResult, USimpleError};
+use crate::io::stdin_reader;
 use crate::line_ending::LineEnding;
 use crate::quoting_style::locale_aware_shell_escape;
 use crate::sum::DigestOutput;
@@ -235,15 +236,13 @@ where
     }
 
     for filename in files {
-        let stdin_buf;
         let file_buf;
 
         // Handle the file input
         let mut file = io::BufReader::with_capacity(
             READ_BUFFER_SIZE,
             if filename == "-" {
-                stdin_buf = io::stdin();
-                Box::new(stdin_buf) as Box<dyn io::Read>
+                Box::new(stdin_reader()) as Box<dyn io::Read>
             } else {
                 let filepath = Path::new(filename);
                 if filepath.is_dir() {
