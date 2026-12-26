@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) RFILE
+// spell-checker:ignore (words) RFILE EFBIG
 
 use std::io::{Seek, SeekFrom, Write};
 #[cfg(unix)]
@@ -636,6 +636,45 @@ fn test_repeated_size_takes_the_last() {
     at.make_file("repeated");
     ucmd.args(&["-s", "1", "-s", "2", "repeated"]).succeeds();
     assert_eq!(at.metadata("repeated").len(), 2);
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(not(wasi_runner))]
+fn test_reports_close_failure() {
+    // FUSE and network file systems can report a failure to store the data
+    // only when the file is closed.
+    use std::process::Command;
+
+    let (at, _ucmd) = at_and_ucmd!();
+    at.touch(FILE1);
+
+    // -P limits the injection to the descriptors of the file, so `when=1` is
+    // its first close however many files the C library closes before it.
+    let Ok(out) = Command::new("strace")
+        .current_dir(at.as_string())
+        .args(["-o", "/dev/null", "-P"])
+        .arg(at.plus(FILE1))
+        .args(["-e", "inject=close:error=EFBIG:when=1"])
+        .arg(uutests::util::get_tests_binary())
+        .args(["truncate", "-s", "10", FILE1])
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .output()
+    else {
+        return; // missing strace
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("ptrace") {
+        return; // tracing not permitted here
+    }
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    // The text of EFBIG comes from the C library, glibc or musl.
+    assert!(
+        stderr.contains(&format!("truncate: failed to close '{FILE1}': ")),
+        "{stderr}"
+    );
+    assert_eq!(at.metadata(FILE1).len(), 10);
 }
 
 #[cfg(unix)]
