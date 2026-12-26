@@ -2986,6 +2986,20 @@ fn test_install_unwritable_target_dir_names_the_file() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn test_install_read_error_names_the_source() {
+    // /proc/self/mem opens fine but fails with EIO on the first read.
+    let ts = TestScenario::new(util_name!());
+    for args in [&["-C", "-m644"][..], &[]] {
+        ts.ucmd()
+            .args(args)
+            .args(&["/proc/self/mem", "a"])
+            .fails_with_code(1)
+            .stderr_is("install: error reading '/proc/self/mem': Input/output error\n");
+    }
+}
+
+#[test]
 fn test_install_unreachable_target_reports_the_create() {
     // GNU has no "invalid target": it names the error the create would hit.
     let ts = TestScenario::new(util_name!());

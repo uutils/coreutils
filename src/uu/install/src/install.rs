@@ -79,7 +79,6 @@ enum InstallError {
     #[error("{}", translate!("install-error-chown-failed", "path" => .0.quote(), "error" => .1))]
     ChownFailed(PathBuf, String),
 
-
     #[error("{}", translate!("install-error-target-not-dir", "path" => .0.quote(), "error" => strip_errno(.1)))]
     TargetDirIsntDir(PathBuf, #[source] std::io::Error),
 
@@ -98,8 +97,11 @@ enum InstallError {
     #[error("{}", translate!("install-error-backing-up-destroy-source", "dest" => .0.quote(), "source" => .1.quote()))]
     BackupWouldDestroySource(PathBuf, PathBuf),
 
-    #[error("{}", translate!("install-error-install-failed", "from" => .0.quote(), "to" => .1.quote(), "error" => .2))]
-    InstallFailed(PathBuf, PathBuf, String),
+    #[error("{}", translate!("install-error-read-failed", "path" => .0.quote(), "error" => strip_errno(.1)))]
+    ReadFailed(PathBuf, #[source] std::io::Error),
+
+    #[error("{}", translate!("install-error-copy-failed", "from" => .0.quote(), "to" => .1.quote(), "error" => strip_errno(.2)))]
+    CopyFailed(PathBuf, PathBuf, #[source] std::io::Error),
 
     #[error("{}", translate!("install-error-strip-failed", "error" => .0))]
     StripProgramFailed(String),
@@ -1090,9 +1092,7 @@ fn copy_file_safe(
     let mut dst = to_parent_fd
         .open_file_at(to_filename)
         .map_err(create_regular_file_error(to))?;
-    copy_fast(&mut src, &mut dst)?;
-
-    Ok(())
+    copy_contents(from, to, &mut src, &mut dst)
 }
 
 /// A destination symlink is removed before writing, so it may point at the
@@ -1157,11 +1157,48 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
         return Ok(());
     }
 
-    copy_fast(&mut handle, &mut dest).map_err(|err| {
-        InstallError::InstallFailed(from.to_path_buf(), to.to_path_buf(), strip_errno(&err))
-    })?;
+    copy_contents(from, to, &mut handle, &mut dest)
+}
 
-    Ok(())
+/// A source that remembers whether reading it failed, so that a failed copy
+/// can be blamed on the right file.
+struct ReadTracker<'a> {
+    file: &'a mut File,
+    failed: bool,
+}
+
+impl std::io::Read for ReadTracker<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let result = self.file.read(buf);
+        self.failed |= result
+            .as_ref()
+            .is_err_and(|e| e.kind() != std::io::ErrorKind::Interrupted);
+        result
+    }
+}
+
+impl std::os::fd::AsFd for ReadTracker<'_> {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.file.as_fd()
+    }
+}
+
+/// Copy the contents of `src` into `dst`, reporting a failure as GNU does:
+/// a read error names the source, and a failure that could have come from
+/// either side, such as one from splice, names both.
+fn copy_contents(from: &Path, to: &Path, src: &mut File, dst: &mut File) -> UResult<()> {
+    let mut src = ReadTracker {
+        file: src,
+        failed: false,
+    };
+    copy_fast(&mut src, dst).map_err(|err| {
+        if src.failed {
+            InstallError::ReadFailed(from.to_path_buf(), err)
+        } else {
+            InstallError::CopyFailed(from.to_path_buf(), to.to_path_buf(), err)
+        }
+        .into()
+    })
 }
 
 /// Strip a file using an external program.
