@@ -1307,23 +1307,34 @@ fn collect_directory_entries<O: LsOutput>(
 ) -> UResult<()> {
     entries.clear();
 
+    let eager_metadata = config.needs_eager_metadata();
+
     if config.files == Files::All {
-        entries.push(PathData::new(
+        let dot = PathData::new(
             path_data.path().to_path_buf().into(),
             None,
             Some(OsStr::new(".").into()),
             config,
             false,
             true,
-        ));
-        entries.push(PathData::new(
+        );
+        if eager_metadata {
+            let _ = dot.metadata();
+        }
+        entries.push(dot);
+
+        let dotdot = PathData::new(
             dotdot_path(path_data.path()).into(),
             None,
             Some(OsStr::new("..").into()),
             config,
             false,
             true,
-        ));
+        );
+        if eager_metadata {
+            let _ = dotdot.metadata();
+        }
+        entries.push(dotdot);
     }
 
     let dir = path_data.path();
@@ -1349,14 +1360,20 @@ fn collect_directory_entries<O: LsOutput>(
                 path.push(dir);
             }
             path.push(&file_name);
-            entries.push(PathData::new(
+            let entry = PathData::new(
                 path.into(),
                 Some(dir_entry),
                 Some(file_name.into()),
                 config,
                 false,
                 false,
-            ));
+            );
+            // Look up attributes before the next `getdents` batch so FUSE
+            // adaptive READDIRPLUS keeps returning them (see #17431).
+            if eager_metadata {
+                let _ = entry.metadata();
+            }
+            entries.push(entry);
         }
     }
 

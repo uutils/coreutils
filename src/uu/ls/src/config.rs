@@ -1021,6 +1021,35 @@ impl Config {
             self.alloc_size
         }
     }
+
+    /// Whether each directory entry's metadata should be fetched while still
+    /// iterating `read_dir`.
+    ///
+    /// On FUSE mounts with adaptive READDIRPLUS, looking up a child between
+    /// `getdents` batches keeps later batches attribute-rich. Deferring every
+    /// `stat` until after the directory is fully read forces slow per-entry
+    /// lookups for all but the first batch.
+    #[inline]
+    pub(crate) fn needs_eager_metadata(&self) -> bool {
+        if self.color.is_some()
+            || self.format == Format::Long
+            || self.alloc_size
+            || self.context
+            || self.indicator_style.is_some()
+            || self.group_directories_first
+            || matches!(self.sort, Sort::Time | Sort::Size)
+        {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            self.inode
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
 }
 
 fn parse_time_style(options: &clap::ArgMatches) -> Result<(String, Option<String>), LsError> {
