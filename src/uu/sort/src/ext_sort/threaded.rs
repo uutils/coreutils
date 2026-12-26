@@ -326,6 +326,7 @@ mod tests {
         let lines = [Line {
             line: b"line",
             index: 0,
+            prefix: u64::from_be_bytes(*b"line\0\0\0\0"),
         }];
 
         let result = write_lines(
