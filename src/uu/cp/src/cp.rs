@@ -2775,6 +2775,23 @@ fn copy_file(
 
     let source_is_symlink = source.is_symlink();
     let initial_dest_metadata = dest.symlink_metadata().ok();
+    let stat_source = || {
+        get_metadata(source, options.dereference(source_in_command_line)).map_err(|err| {
+            CpError::IoErrContext(
+                err,
+                translate!("cp-error-cannot-stat-context", "source" => source.quote()),
+            )
+        })
+    };
+    // Without a source, `dest` must stay. Looked up again for the copy, as
+    // removing or backing up `dest` can change what `source` points to.
+    if initial_dest_metadata.is_some()
+        && (options.backup != BackupMode::None
+            || options.update == UpdateMode::None
+            || options.overwrite != OverwriteMode::Clobber(ClobberMode::Standard))
+    {
+        stat_source()?;
+    }
     let dest_is_symlink = initial_dest_metadata
         .as_ref()
         .is_some_and(|md| md.file_type().is_symlink());
@@ -2934,15 +2951,7 @@ fn copy_file(
     let context = context_for(source, dest);
     let context = context.as_str();
 
-    let source_metadata = {
-        let result = get_metadata(source, options.dereference(source_in_command_line));
-        result.map_err(|err| {
-            CpError::IoErrContext(
-                err,
-                translate!("cp-error-cannot-stat-context", "source" => source.quote()),
-            )
-        })?
-    };
+    let source_metadata = stat_source()?;
 
     let dest_metadata = dest.symlink_metadata().ok();
 
