@@ -69,8 +69,10 @@ pub(crate) fn factorize_odd<T, const N: usize>(
             push_prime_or_one(n, factors);
             return;
         }
-        for small in &block.primes {
-            n = divide_out(n, small, factors);
+        if block.has_factor_of(n) {
+            for small in &block.primes {
+                n = divide_out(n, small, factors);
+            }
         }
     }
 
