@@ -12,6 +12,7 @@ use std::io::{BufReader, BufWriter, Read, Stdout, Write, stdin, stdout};
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
+use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::show;
 use uucore::translate;
 
@@ -214,7 +215,7 @@ fn process_file(
             Ok(f) => f,
             Err(e) => {
                 show!(e.map_err_context(
-                    || translate!("fmt-error-cannot-open-for-reading", "file" => path.quote())
+                    || translate!("fmt-error-cannot-open-for-reading", "file" => locale_aware_shell_escape_always(path))
                 ));
                 return Ok(());
             }
@@ -233,7 +234,7 @@ fn process_file(
         if f.metadata().is_ok_and(|m| m.is_dir()) {
             show!(USimpleError::new(
                 1,
-                translate!("fmt-error-reading-is-directory", "file" => path.quote())
+                translate!("fmt-error-reading-is-directory", "file" => locale_aware_shell_escape_always(path))
             ));
             return Ok(());
         }
@@ -245,7 +246,7 @@ fn process_file(
         match para_result {
             Err(parasplit::ParagraphStreamError::IoError(e)) => {
                 show!(e.map_err_context(
-                    || translate!("fmt-error-read", "file" => Path::new(file_name).quote())
+                    || translate!("fmt-error-read", "file" => locale_aware_shell_escape_always(Path::new(file_name)))
                 ));
                 break;
             }

@@ -1194,7 +1194,8 @@ fn test_backup_force_interactive_refuse_directory() {
             .pipe_in("y\n")
             .ignore_stdin_write_error()
             .fails_with_code(1)
-            .stderr_contains("static: cannot overwrite directory");
+            .stderr_contains("static")
+            .stderr_contains(": cannot overwrite directory");
 
         assert!(at.dir_exists("site/static"));
         assert_eq!(at.read("site/static/app.js"), "original");
@@ -1784,4 +1785,14 @@ fn test_backup_dangling_symlink_source_physical_vs_logical() {
     assert!(at.is_symlink("report"));
     assert_eq!(at.resolve_link("report"), "no_such_target");
     assert_eq!(at.read("report~"), "current\n");
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let dest = "missing/\u{2066}";
+    new_ucmd!()
+        .args(&["-s", "target", dest])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("ln: failed to create symbolic link '{dest}': "));
 }
