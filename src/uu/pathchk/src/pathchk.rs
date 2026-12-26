@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) lstat
+// spell-checker:ignore (ToDO) lstat pathconf
 
 use clap::{Arg, ArgAction, Command};
 use std::ffi::OsString;
@@ -37,17 +37,11 @@ const POSIX_NAME_MAX: usize = 14;
 
 #[cfg(all(unix, not(target_os = "redox")))]
 const PATH_MAX: usize = libc::PATH_MAX as usize;
-#[cfg(all(unix, not(target_os = "redox")))]
-const FILENAME_MAX: usize = libc::FILENAME_MAX as usize;
 #[cfg(target_os = "redox")]
 const PATH_MAX: usize = 4096;
-#[cfg(target_os = "redox")]
-const FILENAME_MAX: usize = 255;
 // for Windows. But don't deny wasm
 #[cfg(not(unix))]
 const PATH_MAX: usize = 260;
-#[cfg(not(unix))]
-const FILENAME_MAX: usize = 255;
 
 #[uucore::main(no_signals)]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
@@ -207,19 +201,65 @@ fn check_default(path: &[String]) -> bool {
         }
     }
 
-    // components: length
-    for p in path {
-        let component_len = p.len();
-        if component_len > FILENAME_MAX {
-            show_error!(
-                "{}",
-                translate!("pathchk-error-name-length-exceeded", "limit" => FILENAME_MAX, "length" => component_len, "component" => p.quote())
-            );
-            return false;
+    // permission checks; this also reports a name too long for lstat itself
+    if !check_searchable(&joined_path) {
+        return false;
+    }
+
+    // components: length. A name that does not exist yet can still be too long
+    // for the file system it would be created on.
+    if let Some(limit) = name_max(path) {
+        for p in path {
+            let component_len = p.len();
+            if component_len > limit {
+                show_error!(
+                    "{}",
+                    translate!("pathchk-error-name-length-exceeded", "limit" => limit, "length" => component_len, "component" => p.quote())
+                );
+                return false;
+            }
         }
     }
-    // permission checks
-    check_searchable(&joined_path)
+    true
+}
+
+/// The longest file name component allowed below the deepest existing
+/// directory of `path`, as reported by `pathconf(_PC_NAME_MAX)`, or `None` if
+/// the file system sets no limit.
+#[cfg(all(unix, not(target_os = "redox")))]
+fn name_max(path: &[String]) -> Option<usize> {
+    use std::ffi::CString;
+    use std::path::Path;
+
+    let mut dir = if path.first().is_some_and(String::is_empty) {
+        String::from("/")
+    } else {
+        String::from(".")
+    };
+    for i in 1..path.len() {
+        let prefix = path[..i].join("/");
+        if prefix.is_empty() {
+            continue;
+        }
+        if !Path::new(&prefix).is_dir() {
+            break;
+        }
+        dir = prefix;
+    }
+
+    let dir = CString::new(dir).ok()?;
+    // SAFETY: `dir` is a valid NUL-terminated string that outlives the call.
+    let limit = unsafe { libc::pathconf(dir.as_ptr(), libc::_PC_NAME_MAX) };
+    usize::try_from(limit).ok()
+}
+
+#[cfg(not(all(unix, not(target_os = "redox"))))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the pathconf version, which can report no limit"
+)]
+fn name_max(_path: &[String]) -> Option<usize> {
+    Some(255)
 }
 
 /// check whether a path is or if other problems arise
