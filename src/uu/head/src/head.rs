@@ -459,6 +459,19 @@ fn head_file(
         return Ok(0);
     }
 
+    // Forward counts only need the stream, so the file is checked for a
+    // directory only when the read fails.
+    let forward = match options.mode {
+        Mode::FirstBytes(n) => Some(print_n_bytes(&mut *input, n, &mut *out)),
+        Mode::FirstLines(n) => Some(print_n_lines(
+            &mut io::BufReader::with_capacity(BUF_SIZE, &mut *input),
+            n,
+            options.line_ending.into(),
+            &mut *out,
+        )),
+        Mode::AllButLastBytes(_) | Mode::AllButLastLines(_) => None,
+    };
+
     let mut report_error = |key: &str, err: String| {
         let name = if operand == "-" {
             translate!("head-name-stdin").quote().to_string()
@@ -470,24 +483,22 @@ fn head_file(
         Ok(0)
     };
 
+    if let Some(result) = forward {
+        return match result {
+            Err(_) if input.metadata().is_ok_and(|st| st.is_dir()) => {
+                report_error("head-error-reading-file", directory_read_error(input))
+            }
+            result => result,
+        };
+    }
+
     let metadata = input.metadata();
     if metadata.as_ref().is_ok_and(Metadata::is_dir) {
         return report_error("head-error-reading-file", directory_read_error(input));
     }
-
-    // Forward counts only need the stream, even if fstat failed.
-    match options.mode {
-        Mode::FirstBytes(n) => print_n_bytes(input, n, out),
-        Mode::FirstLines(n) => print_n_lines(
-            &mut io::BufReader::with_capacity(BUF_SIZE, input),
-            n,
-            options.line_ending.into(),
-            out,
-        ),
-        Mode::AllButLastBytes(_) | Mode::AllButLastLines(_) => match metadata {
-            Ok(st) => head_backwards_file(input, &st, options, out),
-            Err(err) => report_error("head-error-cannot-fstat", strip_errno(&err)),
-        },
+    match metadata {
+        Ok(st) => head_backwards_file(input, &st, options, out),
+        Err(err) => report_error("head-error-cannot-fstat", strip_errno(&err)),
     }
 }
 

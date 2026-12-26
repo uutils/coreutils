@@ -1487,3 +1487,49 @@ fn test_header_quotes_name_with_control_char() {
         .succeeds()
         .stdout_only("==> 'tab'$'\\t''here' <==\nt\n");
 }
+
+/// A directory is reported from the failed read in every mode, including
+/// the ones that read from the end.
+#[cfg(not(windows))]
+#[rstest::rstest]
+#[case::bytes("-c1")]
+#[case::lines("-n1")]
+#[case::all_but_last_bytes("-c-1")]
+#[case::all_but_last_lines("-n-1")]
+fn test_directory_read_error(#[case] mode: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("d");
+    ts.ucmd()
+        .args(&[mode, "d"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("head: error reading 'd': Is a directory\n");
+}
+
+/// `head -c N` and `head -n N` need nothing from a stat of the file.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::bytes("-c1")]
+#[case::lines("-n1")]
+fn test_no_stat_of_file(#[case] mode: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("input.txt", "hello\n");
+    if !std::process::Command::new("strace")
+        .args(["-o", "/dev/null", "true"])
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("skipping: strace is unavailable");
+        return;
+    }
+    let expected = if mode == "-c1" { "h" } else { "hello\n" };
+    ts.cmd("strace")
+        .args(&["-qq", "-y", "-o", "trace", "-e", "trace=%%stat"])
+        .arg(&ts.bin_path)
+        .args(&["head", mode, "input.txt"])
+        .succeeds()
+        .stdout_only(expected);
+    let trace = ts.fixtures.read("trace");
+    assert!(!trace.contains("input.txt"), "{trace}");
+}
