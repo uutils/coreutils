@@ -41,14 +41,10 @@ use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
 use std::fmt;
 use uucore::translate;
 
-/// Upper bound on the field width we will allocate for. Anything wider is
-/// rejected as `FieldWidthTooLarge` instead of being handed to the allocator.
-/// A huge request (e.g. `%6666666666666D`) would otherwise abort the process
-/// under a sanitizer before `try_reserve` could fail gracefully, and OOM
-/// elsewhere.
-const MAX_FORMAT_WIDTH: usize = u16::MAX as usize;
+/// Limit allocations for a single field. Wider fields are padded on output.
+pub(super) const MAX_FORMAT_WIDTH: usize = u16::MAX as usize;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Pad {
     None,
     Space,
@@ -106,6 +102,88 @@ pub struct ParsedSpec<'a> {
     pub spec: &'a str,
     /// Total byte length of the parsed sequence including the leading `%`.
     pub len: usize,
+}
+
+impl ParsedSpec<'_> {
+    /// Format the value without the width, keeping flags that affect the value
+    /// itself. A width on %N also requests trimming with the '-' flag.
+    pub(super) fn format_without_width(&self) -> String {
+        let precision = if self.spec == "N" { "9" } else { "" };
+        format!("%{}{precision}{}", self.flags, self.spec)
+    }
+
+    fn padding_flag(&self) -> Option<char> {
+        self.flags
+            .chars()
+            .rfind(|c| matches!(c, '-' | '_' | '0' | '+'))
+    }
+
+    fn default_pad(&self) -> Pad {
+        if is_composite_specifier(self.spec) || is_space_padded_specifier(self.spec) {
+            Pad::Space
+        } else {
+            Pad::Zero
+        }
+    }
+
+    fn pad(&self) -> Pad {
+        match self.padding_flag() {
+            Some('-') => Pad::None,
+            Some('_') => Pad::Space,
+            Some('0' | '+') => Pad::Zero,
+            _ => self.default_pad(),
+        }
+    }
+
+    /// Both buffered and streamed fields pad fractions on the right and
+    /// insert zeros after a sign. Space padding goes before the sign.
+    pub(super) fn padding(&self, value: &str) -> Option<(u8, usize)> {
+        let byte = match self.pad() {
+            Pad::None => return None,
+            Pad::Space => b' ',
+            Pad::Zero => b'0',
+        };
+        let offset = if self.spec == "N" {
+            value.len()
+        } else {
+            usize::from(byte == b'0' && value.starts_with(['+', '-']))
+        };
+        Some((byte, offset))
+    }
+
+    fn pad_to(&self, value: String, width: usize) -> Result<String, FormatError> {
+        if width <= value.len() {
+            return Ok(value);
+        }
+        let Some((byte, offset)) = self.padding(&value) else {
+            return Ok(value);
+        };
+        let count = width - value.len();
+        let mut padded = try_alloc_padded(value.len(), count, width, self.spec)?;
+        padded.push_str(&value[..offset]);
+        padded.extend(std::iter::repeat_n(char::from(byte), count));
+        padded.push_str(&value[offset..]);
+        Ok(padded)
+    }
+
+    /// A leading '+' belongs only to years wider than their natural width.
+    /// For %F compare against the whole date before stripping any padding.
+    pub(super) fn apply_year_sign(&self, value: &mut String, original_width: usize) {
+        if !is_year_specifier(self.spec)
+            || self.padding_flag() != Some('+')
+            || !value.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        {
+            return;
+        }
+        let natural = if self.spec == "F" {
+            original_width
+        } else {
+            get_default_width(self.spec)
+        };
+        if self.width.is_some_and(|w| w > natural) || value.len() > natural {
+            value.insert(0, '+');
+        }
+    }
 }
 
 /// Try to parse a format spec at the start of `s`.
@@ -250,7 +328,7 @@ fn format_with_modifiers(
                     // timezone conversions need sign-aware width handling.
                     let modified = if is_composite_specifier(parsed.spec) {
                         apply_composite_modifiers(&formatted, &parsed)?
-                    } else if parsed.spec.ends_with('z') && !parsed.flags.is_empty() {
+                    } else if parsed.spec.ends_with('z') {
                         apply_timezone_modifiers(&formatted, &parsed)?
                     } else {
                         apply_modifiers(&formatted, &parsed)?
@@ -289,128 +367,26 @@ pub fn apply_composite_modifiers(
     value: &str,
     parsed: &ParsedSpec<'_>,
 ) -> Result<String, FormatError> {
-    let mut pad = Pad::Space;
-    let mut uppercase = false;
-
-    for flag in parsed.flags.chars() {
-        match flag {
-            '-' => pad = Pad::None,
-            '_' => pad = Pad::Space,
-            '0' | '+' => pad = Pad::Zero,
-            '^' => {
-                uppercase = true;
-            }
-            _ => {}
-        }
-    }
-
-    let result = if uppercase {
+    let result = if parsed.flags.contains('^') {
         value.to_uppercase()
     } else {
         value.to_string()
     };
-
-    if matches!(pad, Pad::None) {
-        return Ok(result);
-    }
-
-    let Some(width) = parsed.width else {
-        return Ok(result);
-    };
-    if width > MAX_FORMAT_WIDTH {
-        return Err(field_width_too_large(width, parsed.spec));
-    }
-    if width <= result.len() {
-        return Ok(result);
-    }
-
-    let padding = width - result.len();
-    let mut padded_result = try_alloc_padded(result.len(), padding, width, parsed.spec)?;
-    let pad_char = match pad {
-        Pad::Space => ' ',
-        Pad::Zero => '0',
-        Pad::None => unreachable!(),
-    };
-    padded_result.extend(std::iter::repeat_n(pad_char, padding));
-    padded_result.push_str(&result);
-    Ok(padded_result)
+    parsed.pad_to(result, parsed.width.unwrap_or_default())
 }
 
-/// Remove the zero padding from the hour component of a numeric timezone.
-/// GNU still keeps the minute and second components, if present.
-fn strip_timezone_hour_padding(value: &str) -> String {
-    if !value.starts_with(['+', '-']) {
-        return value.to_string();
-    }
-
-    let (sign, body) = value.split_at(1);
-    if body.chars().all(|c| c == '0') {
-        return format!("{sign}0");
-    }
-
-    // `%z` has a four-digit hour/minute form. `%:::z` may instead contain
-    // only the hour, so both forms are handled here.
-    let (hour, rest) = match body.find(':') {
-        Some(i) => (&body[..i], &body[i..]),
-        None if body.len() >= 4 => (&body[..body.len() - 2], &body[body.len() - 2..]),
-        None => (body, ""),
-    };
-
-    let hour = hour.trim_start_matches('0');
-    let hour = if hour.is_empty() { "0" } else { hour };
-    format!("{sign}{hour}{rest}")
-}
-
-/// Return the natural width of each timezone spelling before modifiers apply.
-fn timezone_default_width(specifier: &str) -> usize {
-    match specifier {
-        "z" => 5,
-        ":z" => 6,
-        "::z" => 9,
-        ":::z" => 3,
-        _ => 0,
-    }
-}
-
-/// Apply modifiers to timezone offsets without separating a sign from its
-/// numeric field or losing the variable-width colon forms.
+/// Without colons the whole offset is numeric (`+0030` becomes `+30`).
+/// With colons only the hour loses padding (`+00:30` becomes `+0:30`).
 fn apply_timezone_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<String, FormatError> {
-    let mode = parsed
-        .flags
-        .chars()
-        .rfind(|&flag| matches!(flag, '-' | '_' | '0' | '+'));
-
-    let result = if matches!(mode, Some('-' | '_')) {
-        strip_timezone_hour_padding(value)
-    } else {
-        value.to_string()
-    };
-
-    if mode == Some('-') {
-        return Ok(result);
+    let width = parsed.width.unwrap_or(value.len());
+    if !value.starts_with(['+', '-']) {
+        return parsed.pad_to(value.to_owned(), width);
     }
-
-    let width = parsed
-        .width
-        .unwrap_or_else(|| timezone_default_width(parsed.spec));
-    if width > MAX_FORMAT_WIDTH {
-        return Err(field_width_too_large(width, parsed.spec));
-    }
-    if width <= result.len() {
-        return Ok(result);
-    }
-
-    let padding = width - result.len();
-    let mut padded = try_alloc_padded(result.len(), padding, width, parsed.spec)?;
-    if mode == Some('0') && result.starts_with(['+', '-']) {
-        padded.push_str(&result[..1]);
-        padded.extend(std::iter::repeat_n('0', padding));
-        padded.push_str(&result[1..]);
-    } else {
-        padded.extend(std::iter::repeat_n(' ', padding));
-        padded.push_str(&result);
-    }
-    Ok(padded)
+    let (sign, body) = value.split_at(1);
+    let (digits, rest) = body.split_at(body.find(':').unwrap_or(body.len()));
+    let digits = digits.trim_start_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    parsed.pad_to(format!("{sign}{digits}{rest}"), width)
 }
 
 /// Returns true if the specifier produces text output (default pad is space)
@@ -538,55 +514,8 @@ pub fn apply_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<String, F
     let specifier = parsed.spec;
     let mut result = value.to_string();
 
-    // Determine default pad character based on specifier type
-    // Determine default pad character based on specifier type.
-    // Text specifiers (month names, etc.) and numeric specifiers like %e, %k, %l
-    // default to space padding; other numeric specifiers default to zero padding.
-    let default_pad = if is_space_padded_specifier(specifier) {
-        ' '
-    } else {
-        '0'
-    };
-
-    // Process flags in order - last conflicting flag wins
-    let mut pad_char = default_pad;
-    let mut no_pad = false;
-    let mut uppercase = false;
-    let mut swap_case = false;
-    let mut force_sign = false;
-    let mut underscore_flag = false;
-
-    for flag in flags.chars() {
-        match flag {
-            '-' => {
-                no_pad = true;
-                force_sign = false;
-            }
-            '_' => {
-                no_pad = false;
-                pad_char = ' ';
-                underscore_flag = true;
-                force_sign = false;
-            }
-            '0' => {
-                no_pad = false;
-                pad_char = '0';
-                force_sign = false;
-            }
-            '^' => {
-                uppercase = true;
-            }
-            '#' => {
-                swap_case = true;
-            }
-            '+' => {
-                force_sign = true;
-                no_pad = false;
-                pad_char = '0';
-            }
-            _ => {}
-        }
-    }
+    let uppercase = flags.contains('^');
+    let swap_case = flags.contains('#');
 
     // `#` only acts on names, %p and %Z; on %p and %Z it lowercases and wins
     // over `^`. %P is always lowercase.
@@ -611,29 +540,19 @@ pub fn apply_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<String, F
 
     // %N is a fraction, not an integer, so it has its own width and padding rules.
     if specifier.ends_with('N') && result.len() == 9 && result.bytes().all(|b| b.is_ascii_digit()) {
-        let pad = if no_pad { None } else { Some(pad_char) };
-        return apply_nanosecond_modifiers(&result, width, pad, specifier);
+        return apply_nanosecond_modifiers(result, parsed);
     }
 
-    // If no_pad flag is active, suppress all padding and return
-    if no_pad {
+    let pad = parsed.pad();
+    if pad == Pad::None {
         return Ok(strip_default_padding(&result));
     }
-
     let unmodified_width = result.len();
-
-    // Handle padding flag without explicit width: use default width.
-    // This applies when _ or 0 flag overrides the default padding character
-    // and no explicit width is specified (e.g., %_m, %0e).
     let effective_width = match width {
         Some(w) => w,
-        None if underscore_flag || pad_char != default_pad => get_default_width(specifier),
+        None if flags.contains('_') || pad != parsed.default_pad() => get_default_width(specifier),
         None => 0,
     };
-    if effective_width > MAX_FORMAT_WIDTH {
-        return Err(field_width_too_large(effective_width, specifier));
-    }
-
     // When the requested width is narrower than the default formatted width, GNU first removes default padding and then reapplies the requested width.
     if effective_width > 0 && effective_width < result.len() {
         result = strip_default_padding(&result);
@@ -641,67 +560,17 @@ pub fn apply_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<String, F
 
     // Strip default padding when switching pad characters on numeric fields
     if !is_text_specifier(specifier) && result.len() >= 2 {
-        if pad_char == ' ' && result.starts_with('0') {
+        if pad == Pad::Space && result.starts_with('0') {
             // Switching to space padding: strip leading zeros
             result = strip_default_padding(&result);
-        } else if pad_char == '0' && result.starts_with(' ') {
+        } else if pad == Pad::Zero && result.starts_with(' ') {
             // Switching to zero padding: strip leading spaces
             result = strip_default_padding(&result);
         }
     }
 
-    // Apply force sign for year values.
-    // GNU behavior: `+` only adds a sign when it is the last padding flag, and
-    // only to the year conversions (%C, %g, %G, %y, %Y and the year of %F). The
-    // sign is added if the width is wider than the conversion's natural width,
-    // or if the value itself has more digits than that (e.g., year > 4 digits).
-    // For any other conversion `+` just pads with zeros, like `0`.
-    if force_sign
-        && is_year_specifier(specifier)
-        && result
-            .chars()
-            .next()
-            .is_some_and(|c| !matches!(c, '+' | '-') && c.is_ascii_digit())
-    {
-        // `%F` applies the sign to its year only when the width can expand the
-        // complete composite; narrower widths leave the existing date intact.
-        // `result` is never longer than `unmodified_width`, so for `%F` only
-        // the width check below can add the sign.
-        let natural_width = if specifier == "F" {
-            unmodified_width
-        } else {
-            get_default_width(specifier)
-        };
-        let width_allows_sign = width.is_some_and(|width| width > natural_width);
-        if width_allows_sign || result.len() > natural_width {
-            result.insert(0, '+');
-        }
-    }
-
-    // Apply width padding
-    if effective_width > result.len() {
-        let padding = effective_width - result.len();
-        let has_sign = result.starts_with('+') || result.starts_with('-');
-
-        if pad_char == '0' && has_sign {
-            // Zero padding: sign first, then zeros (e.g., "-0022")
-            let sign = result.chars().next().unwrap();
-            let rest = &result[1..];
-            let mut padded = try_alloc_padded(result.len(), padding, effective_width, specifier)?;
-            padded.push(sign);
-            padded.extend(std::iter::repeat_n('0', padding));
-            padded.push_str(rest);
-            result = padded;
-        } else {
-            // Default: pad on the left (e.g., "  -22" or "  1999")
-            let mut padded = try_alloc_padded(result.len(), padding, effective_width, specifier)?;
-            padded.extend(std::iter::repeat_n(pad_char, padding));
-            padded.push_str(&result);
-            result = padded;
-        }
-    }
-
-    Ok(result)
+    parsed.apply_year_sign(&mut result, unmodified_width);
+    parsed.pad_to(result, effective_width)
 }
 
 /// Apply width and padding to the 9-digit nanosecond field of `%N`.
@@ -709,36 +578,24 @@ pub fn apply_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<String, F
 /// The digits are the leading digits of a fraction of a second, so a width
 /// narrower than 9 keeps the first `width` digits (including leading zeros)
 /// and a wider width pads on the right. Within the requested width, trailing
-/// zeros are replaced by the pad character, or dropped when `pad` is `None`
+/// zeros are replaced by the pad character, or dropped when padding is disabled
 /// (the `-` flag). Without a width the field is 9 characters wide, and only
 /// the `_` flag changes its digits.
 fn apply_nanosecond_modifiers(
-    digits: &str,
-    width: Option<usize>,
-    pad: Option<char>,
-    specifier: &str,
+    mut digits: String,
+    parsed: &ParsedSpec<'_>,
 ) -> Result<String, FormatError> {
-    let Some(width) = width else {
-        if pad == Some(' ') {
-            return apply_nanosecond_modifiers(digits, Some(digits.len()), pad, specifier);
-        }
-        return Ok(digits.to_string());
+    let width = match parsed.width {
+        None if parsed.pad() == Pad::Space => digits.len(),
+        None | Some(0) => return Ok(digits),
+        Some(width) => width,
     };
     if width > MAX_FORMAT_WIDTH {
-        return Err(field_width_too_large(width, specifier));
-    }
-    if width == 0 {
-        return Ok(digits.to_string());
+        return Err(field_width_too_large(width, parsed.spec));
     }
     let significant = significant_nanosecond_digits(&digits[..width.min(digits.len())]);
-    let Some(pad_char) = pad else {
-        return Ok(significant.to_string());
-    };
-    let padding = width - significant.len();
-    let mut padded = try_alloc_padded(significant.len(), padding, width, specifier)?;
-    padded.push_str(significant);
-    padded.extend(std::iter::repeat_n(pad_char, padding));
-    Ok(padded)
+    digits.truncate(significant.len());
+    parsed.pad_to(digits, width)
 }
 
 /// Keep at least one digit of `digits` and drop its trailing zeros.
@@ -796,6 +653,14 @@ mod tests {
             width,
             spec,
             len: 0,
+        }
+    }
+
+    #[test]
+    fn test_timezone_padding_below_one_hour() {
+        for (value, specifier, expected) in [("+0030", "z", "  +30"), ("-00:30", ":z", " -0:30")] {
+            let parsed = spec("_", None, specifier);
+            assert_eq!(apply_timezone_modifiers(value, &parsed).unwrap(), expected);
         }
     }
 
