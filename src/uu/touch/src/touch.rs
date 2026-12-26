@@ -513,6 +513,10 @@ fn touch_file(
     };
 
     let metadata_result = uucore::fs::get_metadata(path, !opts.no_deref);
+    // A file that does not exist yet is created as a regular one.
+    let is_regular = metadata_result
+        .as_ref()
+        .map_or(true, std::fs::Metadata::is_file);
 
     if let Err(e) = metadata_result {
         if e.kind() != ErrorKind::NotFound {
@@ -569,7 +573,7 @@ fn touch_file(
         }
     }
 
-    update_times(path, is_stdout, opts, atime, mtime)
+    update_times(path, is_stdout, is_regular, opts, atime, mtime)
 }
 
 /// Returns which of the times (access, modification) are to be changed.
@@ -605,6 +609,7 @@ fn determine_atime_mtime_change(matches: &ArgMatches) -> ChangeTimes {
 fn update_times(
     path: &Path,
     is_stdout: bool,
+    #[cfg_attr(not(unix), allow(unused_variables))] is_regular: bool,
     opts: &Options,
     atime: FileTime,
     mtime: FileTime,
@@ -655,18 +660,9 @@ fn update_times(
                 );
         }
 
-        // Opening a FIFO is not free of side effects: closing the write end
-        // gives its reader an EOF, and opening a device can have side effects
-        // of its own, so only a regular file is opened here.
-        let open_write_fd = match path.metadata() {
-            Ok(metadata) => metadata.is_file(),
-            // Not knowing is no reason to skip the open: it is the open that
-            // reports the usual errors for the path.
-            Err(_) => true,
-        };
-
-        // Open write-only and use futimens to trigger IN_CLOSE_WRITE on Linux.
-        let write_error = if open_write_fd {
+        // Open write-only and use futimens to trigger IN_CLOSE_WRITE on Linux,
+        // but only for a regular file: closing a FIFO gives its reader an EOF.
+        let write_error = if is_regular {
             match try_futimens_via_write_fd(path, atime, mtime) {
                 Ok(()) => return Ok(()),
                 Err(e) => Some(e),
@@ -674,11 +670,9 @@ fn update_times(
         } else {
             None
         };
-        // The write-FD approach also fails on special files (the write-only
-        // open returns ENXIO for a FIFO with no reader). Set the times by path
-        // with utimensat, which never opens the file and so never blocks —
-        // unlike filetime::set_file_times, which opens O_RDONLY and would hang
-        // on a reader-less FIFO.
+        // Set the times by path with utimensat, which never opens the file and
+        // so never blocks — unlike filetime::set_file_times, which opens
+        // O_RDONLY and would hang on a reader-less FIFO.
         match set_times_by_path(path, atime, mtime) {
             Ok(()) => Ok(()),
             Err(e) => {

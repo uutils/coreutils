@@ -930,45 +930,50 @@ fn test_touch_fifo() {
 #[test]
 #[cfg(unix)]
 fn test_touch_fifo_does_not_open_it() {
-    // Opening a FIFO write-only and closing it hands its reader an EOF, so
-    // touch must set the times by path instead. A blocking read-only open is
-    // released by the first writer, so a reader that is still waiting
-    // afterwards proves that touch never opened the FIFO.
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkfifo("fifo");
     let fifo = at.plus("fifo");
 
-    let released = Arc::new(AtomicBool::new(false));
+    // A blocking read-only open returns as soon as a writer shows up, so a
+    // reader still waiting afterwards proves the FIFO was not opened.
     let reader = {
-        let (fifo, released) = (fifo.clone(), released.clone());
-        std::thread::spawn(move || {
-            let file = std::fs::File::open(fifo);
-            released.store(true, Ordering::SeqCst);
-            file
-        })
+        let fifo = fifo.clone();
+        std::thread::spawn(move || std::fs::File::open(fifo))
     };
-    // Give the reader time to reach the open it is meant to block in. Being
-    // late only makes this test weaker, never wrong: the reader cannot be
-    // released by anything but a writer.
     std::thread::sleep(std::time::Duration::from_millis(500));
 
     ucmd.args(&["-d", "2020-01-01 00:00:00", "fifo"])
         .succeeds()
         .no_output();
 
-    let opened = released.load(Ordering::SeqCst);
+    let opened = reader.is_finished();
 
     // Release the reader so the thread can be joined either way.
     drop(std::fs::OpenOptions::new().write(true).open(&fifo));
     reader.join().unwrap().unwrap();
 
-    assert!(
-        !opened,
-        "touch opened the FIFO, which hands its reader an EOF"
-    );
+    assert!(!opened, "touch opened the FIFO");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_touch_device_without_write_permission() {
+    use nix::unistd::{AccessFlags, access};
+
+    let device = "/dev/console";
+    if rustix::process::geteuid().is_root()
+        || access(device, AccessFlags::W_OK) != Err(nix::errno::Errno::EACCES)
+    {
+        println!("Skipping test without a protected device");
+        return;
+    }
+
+    new_ucmd!()
+        .arg(device)
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "touch: setting times of '{device}': Permission denied\n"
+        ));
 }
 
 #[uutests::wasi_ignore(NoStdoutFileRedirection)]
