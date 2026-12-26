@@ -918,21 +918,18 @@ impl Chmoder {
         current_mode: u32,
         symlink_behavior: SymlinkBehavior,
     ) -> UResult<()> {
-        // Calculate the new mode using the helper method
-        let (new_mode, naively_expected_new_mode) =
-            self.calculate_new_mode(current_mode, file_path.is_dir())?;
-
-        // Use safe traversal to change the mode
-        if let Err(e) = dir_fd.chmod_at(entry_name, new_mode, symlink_behavior) {
-            self.report_failed_change(file_path, e, current_mode, new_mode);
-            return Ok(());
-        }
-
-        // Report the change using the helper method
-        self.report_permission_change(file_path, current_mode, new_mode);
-
-        self.report_umask_conflict(file_path, new_mode, naively_expected_new_mode);
-
+        let new_modes = self.calculate_new_mode(current_mode, file_path.is_dir())?;
+        self.change_file(
+            current_mode,
+            new_modes,
+            file_path,
+            |mode| dir_fd.chmod_at(entry_name, mode, symlink_behavior),
+            || {
+                dir_fd
+                    .metadata_at(entry_name, symlink_behavior)
+                    .map(|meta| meta.mode() & 0o7777)
+            },
+        );
         Ok(())
     }
 
@@ -981,9 +978,13 @@ impl Chmoder {
             return Ok(());
         }
 
-        self.change_file(fperm, (new_mode, naively_expected_new_mode), file, |mode| {
-            fs::set_permissions(file, fs::Permissions::from_mode(mode))
-        });
+        self.change_file(
+            fperm,
+            (new_mode, naively_expected_new_mode),
+            file,
+            |mode| fs::set_permissions(file, fs::Permissions::from_mode(mode)),
+            || get_metadata(file, dereference).map(|meta| meta.mode() & 0o7777),
+        );
         Ok(())
     }
 
@@ -992,7 +993,13 @@ impl Chmoder {
     #[cfg(not(target_os = "redox"))]
     fn chmod_dir_fd(&self, dir_fd: &DirFd, fperm: u32, file: &Path) -> UResult<()> {
         let new_modes = self.calculate_new_mode(fperm, true)?;
-        self.change_file(fperm, new_modes, file, |mode| dir_fd.fchmod(mode));
+        self.change_file(
+            fperm,
+            new_modes,
+            file,
+            |mode| dir_fd.fchmod(mode),
+            || dir_fd.metadata().map(|meta| meta.mode() & 0o7777),
+        );
         Ok(())
     }
 
@@ -1004,6 +1011,7 @@ impl Chmoder {
         (new_mode, naively_expected_new_mode): (u32, u32),
         file: &Path,
         set: impl FnOnce(u32) -> std::io::Result<()>,
+        stat_mode: impl FnOnce() -> std::io::Result<u32>,
     ) {
         let mode = self.fmode.unwrap_or(new_mode);
         // Always issue the chmod(2) call, even when the bits are unchanged: the
@@ -1014,8 +1022,17 @@ impl Chmoder {
             return;
         }
 
+        // The kernel may silently clear or ignore special mode bits (such as
+        // setgid when the caller lacks permission for the file's group) while
+        // returning success; re-stat when reporting so -v/-c show the actual mode.
+        let actual_mode = if (self.verbose || self.changes) && ((fperm | mode) & 0o7000) != 0 {
+            stat_mode().unwrap_or(mode)
+        } else {
+            mode
+        };
+
         // Use the helper method for consistent reporting
-        self.report_permission_change(file, fperm, mode);
+        self.report_permission_change(file, fperm, actual_mode);
         self.report_umask_conflict(file, new_mode, naively_expected_new_mode);
     }
 
