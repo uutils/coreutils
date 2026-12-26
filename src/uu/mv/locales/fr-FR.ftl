@@ -75,6 +75,7 @@ mv-prompt-overwrite = écraser {$target} ?
 # Messages de progression
 mv-progress-moving = déplacement
 mv-error-dest-appeared = la destination { $path } a été remplacée pendant le déplacement ; refus de la suivre
+mv-error-copy-into-itself = impossible de copier un répertoire, { $source }, dans lui-même, { $target }
 
 # Erreurs de préservation des liens physiques
 mv-error-hardlink-io = erreur d'E/S lors de l'opération sur le lien physique : { $error }
