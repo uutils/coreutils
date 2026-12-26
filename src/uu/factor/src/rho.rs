@@ -228,10 +228,13 @@ pub(crate) trait MontgomeryArithmetic {
         let mut result = self.one();
         let mut square = base;
         while exponent > Self::Word::ZERO {
+            // Squaring before the branch keeps rustc 1.89 from widening `square`
+            // across it, which costs a multiplication by zero per step on `u64`.
+            let next = self.mul(square, square);
             if exponent.is_odd() {
                 result = self.mul(result, square);
             }
-            square = self.mul(square, square);
+            square = next;
             exponent >>= 1;
         }
         result
