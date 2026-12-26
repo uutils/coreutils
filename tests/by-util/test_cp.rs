@@ -5248,7 +5248,9 @@ fn test_cp_archive_goes_on_after_unreadable_entries() {
         .stderr_contains("cannot open 'src/a' for reading")
         .stderr_contains("cannot open 'src/b' for reading")
         .stderr_contains("src/closed");
-    assert_eq!(result.stderr_str().lines().count(), 3);
+    // macOS can't copy the extended attributes of `closed` either
+    let errors = if cfg!(target_vendor = "apple") { 4 } else { 3 };
+    assert_eq!(result.stderr_str().lines().count(), errors);
     assert_eq!(at.read("dest/open/f"), "f");
     for dir in ["", "/open"] {
         let (source, copy) = (format!("src{dir}"), format!("dest{dir}"));
