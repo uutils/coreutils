@@ -36,11 +36,9 @@ static OPT_T: &str = "t";
 
 static ARG_TEMPLATE: &str = "template";
 
-#[cfg(not(windows))]
 const TMPDIR_ENV_VAR: &str = "TMPDIR";
-#[cfg(windows)]
-const TMPDIR_ENV_VAR: &str = "TMP";
 
+#[cfg(not(windows))]
 const FALLBACK_TMPDIR: &str = "/tmp";
 
 #[derive(Debug, thiserror::Error)]
@@ -596,14 +594,15 @@ fn exec(
     Ok(path)
 }
 
-/// Reads from `TMPDIR_ENV_VAR` but defaults to /tmp if value is set to empty string.
+/// Reads from `TMPDIR_ENV_VAR`, or uses the system's default temporary directory if it is unset.
+///
+/// An empty value means /tmp, except on Windows, which has no such directory.
 fn get_tmpdir_env_or_default() -> PathBuf {
     match env::var_os(TMPDIR_ENV_VAR) {
-        Some(val) if val.is_empty() => PathBuf::from(FALLBACK_TMPDIR),
-        // WASI's `std::env::temp_dir()` unconditionally panics,
-        // so read `TMPDIR` directly.
-        #[cfg(target_os = "wasi")]
-        Some(val) => PathBuf::from(val),
+        Some(val) if !val.is_empty() => PathBuf::from(val),
+        #[cfg(not(windows))]
+        Some(_) => PathBuf::from(FALLBACK_TMPDIR),
+        // WASI's `std::env::temp_dir()` unconditionally panics.
         #[cfg(target_os = "wasi")]
         None => PathBuf::from(FALLBACK_TMPDIR),
         #[cfg(not(target_os = "wasi"))]
