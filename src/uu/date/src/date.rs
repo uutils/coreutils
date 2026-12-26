@@ -13,6 +13,7 @@ mod json;
 mod locale;
 
 use clap::{Arg, ArgAction, Command};
+use format_modifiers::FormatError;
 use jiff::fmt::strtime::{self, BrokenDownTime, Config, PosixCustom};
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase};
 use jiff::{Timestamp, ZonedDateTime};
@@ -852,18 +853,21 @@ fn substitute_epoch_seconds<'a>(
     }
 
     let seconds = timestamp_seconds_floor(date.timestamp());
-    rewrite_numeric_specifiers(fmt, |spec| (spec == "s").then_some(seconds)).map(Cow::Owned)
+    rewrite_specifiers(fmt, |parsed| {
+        (parsed.spec == "s").then(|| format_modifiers::format_number(parsed, seconds))
+    })
+    .map(Cow::Owned)
 }
 
 fn timestamp_seconds_floor(timestamp: Timestamp) -> i64 {
     timestamp.as_second() - i64::from(timestamp.subsec_nanosecond() < 0)
 }
 
-/// Substitute numeric fields that jiff cannot render from the supplied date.
+/// Substitute fields that jiff cannot render from the supplied date.
 /// Leave escaped percent signs and all other conversions for the formatter.
-fn rewrite_numeric_specifiers(
+fn rewrite_specifiers(
     fmt: &str,
-    value: impl Fn(&str) -> Option<i64>,
+    value: impl Fn(format_modifiers::ParsedSpec) -> Option<Result<String, FormatError>>,
 ) -> Result<String, String> {
     let mut output = String::with_capacity(fmt.len());
     let mut copied = 0;
@@ -880,11 +884,9 @@ fn rewrite_numeric_specifiers(
         };
         let start = i;
         i += parsed.len;
-        if let Some(number) = value(parsed.spec) {
+        if let Some(formatted) = value(parsed) {
             output.push_str(&fmt[copied..start]);
-            let formatted =
-                format_modifiers::format_number(parsed, number).map_err(|e| e.to_string())?;
-            output.push_str(&formatted);
+            output.push_str(&formatted.map_err(|e| e.to_string())?);
             copied = i;
         }
     }
@@ -1038,7 +1040,8 @@ fn write_formatted_date<W: Write>(
     write_formatted_bytes(
         writer,
         format_chunks(&output.chunks, |fmt| {
-            let fmt = expand_locale_formats(&date, fmt, &output.config, skip_localization, 0)?;
+            let fmt =
+                expand_locale_formats(&date, fmt, &output.config, skip_localization, None, 0)?;
             format_date_with_locale_aware_months(&date, &fmt, &output.config, skip_localization)
         }),
         output,
@@ -1164,54 +1167,45 @@ fn format_extended_default(
     let iso_year = extended_iso_week_year(&output);
     // Keep the real timestamp for `%s`; only calendar fields use the surrogate
     // year that makes the timezone formatter accept an extended date.
+    let substitute_extended_fields = |fmt: &str| {
+        rewrite_specifiers(fmt, |parsed| {
+            let number = match parsed.spec {
+                "Y" => i64::from(output.year),
+                "C" => i64::from(output.year / 100),
+                "G" => i64::from(iso_year),
+                "g" => i64::from(iso_year % 100),
+                "s" => date.unix_seconds(),
+                "F" => {
+                    let value = format!("{:04}-{:02}-{:02}", output.year, output.month, output.day);
+                    // Changing the case does not count as a modifier here.
+                    let is_plain =
+                        parsed.width.is_none() && parsed.flags.chars().all(|c| "^#".contains(c));
+                    return Some(if is_plain && plus_extended_year && output.year > 9999 {
+                        Ok(format!("+{value}"))
+                    } else {
+                        format_modifiers::apply_modifiers(&value, &parsed)
+                    });
+                }
+                _ => return None,
+            };
+            Some(format_modifiers::format_number(parsed, number))
+        })
+    };
     let formatted = format_chunks(chunks, |fmt| {
-        // Expand %x, %X and %r first, so that a %Y they hold is replaced too.
-        let fmt = expand_locale_formats(&surrogate, fmt, config, false, 0)?;
-        let fmt = expand_extended_composites(fmt.as_ref(), output.year, plus_extended_year);
-        let fmt = rewrite_numeric_specifiers(&fmt, |spec| match spec {
-            "Y" => Some(i64::from(output.year)),
-            "C" => Some(i64::from(output.year / 100)),
-            "G" => Some(i64::from(iso_year)),
-            "g" => Some(i64::from(iso_year % 100)),
-            "s" => Some(date.unix_seconds()),
-            _ => None,
-        })?;
+        // Expand %c, %x, %X and %r first, so that a %Y they hold is replaced too.
+        let fmt = expand_locale_formats(
+            &surrogate,
+            fmt,
+            config,
+            false,
+            Some(&substitute_extended_fields),
+            0,
+        )?;
+        let fmt = substitute_extended_fields(&fmt)?;
         format_date_with_locale_aware_months(&surrogate, &fmt, config, false)
     })?;
 
     Ok(formatted)
-}
-
-/// Expand composites that embed year fields before extended-year substitution.
-/// This lets `%F` and `%c` use the same out-of-range year as their components.
-fn expand_extended_composites(format_string: &str, year: u32, plus_extended_year: bool) -> String {
-    let mut output = String::with_capacity(format_string.len());
-    let mut chars = format_string.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            output.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('%') => output.push_str("%%"),
-            Some('F') => {
-                if year > 9999 && plus_extended_year {
-                    output.push_str("+%Y-%m-%d");
-                } else {
-                    output.push_str("%Y-%m-%d");
-                }
-            }
-            Some('c') => output.push_str("%a %b %e %T %Y"),
-            Some(specifier) => {
-                output.push('%');
-                output.push(specifier);
-            }
-            None => output.push('%'),
-        }
-    }
-
-    output
 }
 
 /// Calculate the ISO week-year separately because the formatter only receives
@@ -1266,10 +1260,14 @@ fn is_leap_year(year: u32) -> bool {
     (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
+/// Puts the fields that the formatter cannot render into a format.
+type SubstituteFields<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+
 /// Expand `%x`, `%X` and `%r` to the locale's formats, which jiff hardcodes to
 /// the C ones, and `%p` and `%P` to the locale's AM/PM markers. GNU pads and
 /// cases a modified `%x`, `%X` or `%r` (`%10X`, `%^r`) as a whole, so that one
-/// is formatted here and kept as literal text. `depth` counts the expansions
+/// is formatted here and kept as literal text, after `substitute_fields`, if any,
+/// has put in the fields that `date` lacks. `depth` counts the expansions
 /// around `format`: a locale format may use one of them in turn (glibc's
 /// `en_US` `%X` is `%r`).
 fn expand_locale_formats<'a>(
@@ -1277,6 +1275,7 @@ fn expand_locale_formats<'a>(
     format: &'a str,
     config: &Config<PosixCustom>,
     skip_localization: bool,
+    substitute_fields: Option<SubstituteFields>,
     depth: u8,
 ) -> Result<Cow<'a, str>, String> {
     let mut output = String::new();
@@ -1318,13 +1317,23 @@ fn expand_locale_formats<'a>(
                 continue;
             }
         };
-        let locale_format =
-            expand_locale_formats(date, locale_format, config, skip_localization, depth + 1)?;
+        let locale_format = expand_locale_formats(
+            date,
+            locale_format,
+            config,
+            skip_localization,
+            substitute_fields,
+            depth + 1,
+        )?;
 
         output.push_str(&format[copied..i]);
         if parsed.flags.is_empty() && parsed.width.is_none() {
             output.push_str(&locale_format);
         } else {
+            let locale_format = match substitute_fields {
+                Some(substitute) => Cow::Owned(substitute(&locale_format)?),
+                None => locale_format,
+            };
             let formatted = format_date_with_locale_aware_months(
                 date,
                 &locale_format,
