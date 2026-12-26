@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (ToDO) sourcepath targetpath nushell canonicalized unwriteable
-// spell-checker:ignore renameat symlinkat unlinkat unguessability RDONLY CLOEXEC
+// spell-checker:ignore renameat symlinkat unlinkat unguessability RDONLY CLOEXEC NOREPLACE
 // spell-checker:ignore renamer fsetxattr
 
 mod error;
@@ -942,9 +942,26 @@ fn rename(
 ) -> io::Result<()> {
     let mut backup_path = None;
 
+    // `to` can appear after any check, so with -n the rename itself has to
+    // refuse to replace it. Where that isn't supported, go on as usual.
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    let renamed = if opts.overwrite == OverwriteMode::NoClobber
+        || matches!(opts.update, UpdateMode::None | UpdateMode::NoneFail)
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+            Err(rustix::io::Errno::EXIST) => return should_replace(from, to, opts).map(|_| ()),
+            result => result.is_ok(),
+        }
+    } else {
+        false
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    let renamed = false;
+
     // The destination entry itself is replaced, so look at it without
     // following symlinks: a dangling symlink is still there to protect.
-    if to.symlink_metadata().is_ok() {
+    if !renamed && to.symlink_metadata().is_ok() {
         if !should_replace(from, to, opts)? {
             return Ok(());
         }
@@ -968,9 +985,10 @@ fn rename(
     // `symlink_metadata` does not follow symlinks, so a symlink to a directory
     // is not reported as a directory, as with the previous
     // `to.exists() && to.is_dir() && !to.is_symlink()` check
-    if to
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.is_dir())
+    if !renamed
+        && to
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
     {
         // normalize behavior between *nix and windows
         // A symlink to a directory is not a directory: like any other
@@ -994,7 +1012,7 @@ fn rename(
     }
 
     #[cfg(unix)]
-    {
+    if !renamed {
         rename_with_fallback(
             from,
             to,
@@ -1006,7 +1024,7 @@ fn rename(
         )?;
     }
     #[cfg(not(unix))]
-    {
+    if !renamed {
         rename_with_fallback(
             from,
             to,
