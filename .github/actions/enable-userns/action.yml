@@ -1,0 +1,16 @@
+name: Enable unprivileged user namespaces
+description: >-
+  Ubuntu >= 24.04 denies unprivileged user namespaces by default, and
+  containers deny them via seccomp. Many tests use `unshare` and silently
+  skip when it fails. This action enables user namespaces and installs
+  `strace` (needed by tests tracing syscalls under `unshare`).
+runs:
+  using: composite
+  steps:
+    - name: Enable userns and install strace
+      shell: bash
+      run: |
+        sudo sysctl -w kernel.unprivileged_userns_clone=1
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        sudo apt-get -y update
+        sudo apt-get -y install strace
