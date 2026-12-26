@@ -5,7 +5,6 @@
 
 // spell-checker:ignore wipesync couldnt defgh
 
-use uucore::display::Quotable;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::util::TestScenario;
@@ -136,8 +135,7 @@ fn test_shred_last_remove_option_wins(#[case] args: &[&str], #[case] expected: &
         .args(args)
         .arg("f")
         .succeeds()
-        // On Windows, a name that starts with a digit is quoted.
-        .stderr_is(expected.replace("to 0", &format!("to {}", "0".maybe_quote())));
+        .stderr_is(expected);
     assert!(!at.file_exists("f"));
 }
 
@@ -417,9 +415,9 @@ fn test_shred_rename_exhaustion() {
         .arg("-vu")
         .arg("test")
         .succeeds()
-        .stderr_contains(format!("renamed to {}", "0000".maybe_quote()))
-        .stderr_contains(format!("renamed to {}", "001".maybe_quote()))
-        .stderr_contains(format!("renamed to {}", "00".maybe_quote()))
+        .stderr_contains("renamed to 0000")
+        .stderr_contains("renamed to 001")
+        .stderr_contains("renamed to 00")
         .stderr_contains("removed");
 
     assert!(!at.file_exists("test"));
@@ -490,7 +488,7 @@ fn test_shred_twenty_passes_with_known_random_source() {
 
     // Also verify removal messages
     result.stderr_contains("removing");
-    result.stderr_contains(format!("renamed to {}", "0".maybe_quote()));
+    result.stderr_contains("renamed to 0");
     result.stderr_contains("removed");
 
     // File should be deleted
@@ -872,18 +870,40 @@ fn test_remove_reports_truncate_failure() {
     assert!(at.file_exists("notes.txt"));
 }
 
-#[test]
+#[rstest::rstest]
+#[case::space("a b", "'a b")]
+#[case::newline("a\nb", "'a'$'\\n''b")]
 #[cfg(unix)]
-fn test_shred_verbose_quotes_new_name() {
+fn test_shred_verbose_quotes_new_name(#[case] dir: &str, #[case] quoted: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
-    at.mkdir("a b");
-    at.touch("a b/cd");
-    ucmd.args(&["-u", "-v", "-n0", "a b/cd"])
+    at.mkdir(dir);
+    at.touch(format!("{dir}/cd"));
+    ucmd.env("LC_ALL", "C")
+        .args(&["-u", "-v", "-n0", &format!("{dir}/cd")])
         .succeeds()
-        .stderr_only(
-            "shred: 'a b/cd': removing\n\
-             shred: 'a b/cd': renamed to 'a b/00'\n\
-             shred: 'a b/00': renamed to 'a b/0'\n\
-             shred: 'a b/cd': removed\n",
+        .stderr_only(format!(
+            "shred: {quoted}/cd': removing\n\
+             shred: {quoted}/cd': renamed to {quoted}/00'\n\
+             shred: {quoted}/00': renamed to {quoted}/0'\n\
+             shred: {quoted}/cd': removed\n"
+        ));
+}
+
+#[test]
+fn test_shred_error_quoting() {
+    let scene = TestScenario::new(util_name!());
+    let run = |locale, args: &[&str]| scene.ucmd().env("LC_ALL", locale).args(args).run();
+    run("C.UTF-8", &["\u{2066}"])
+        .code_is(1)
+        .stderr_contains("shred: \u{2066}: failed to open for writing: ");
+    #[cfg(unix)]
+    {
+        scene.fixtures.touch("f");
+        run("C", &["no\nsuch"]).code_is(1).stderr_only(
+            "shred: 'no'$'\\n''such': failed to open for writing: No such file or directory\n",
         );
+        run("C", &["--random-source=no\nsuch", "f"])
+            .code_is(1)
+            .stderr_only("shred: 'no'$'\\n''such': No such file or directory\n");
+    }
 }

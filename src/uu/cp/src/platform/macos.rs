@@ -12,7 +12,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use uucore::buf_copy;
-use uucore::display::Quotable;
+use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::safe_copy::{create_dest_restrictive, open_source};
 use uucore::translate;
 
@@ -103,7 +103,7 @@ pub(crate) fn copy_on_write(
         // clonefile(2) is either not supported or it errored out (possibly because the FS does not
         // support COW).
         if reflink_mode == ReflinkMode::Always {
-            return Err(translate!("cp-error-failed-to-clone", "source" => source.quote(), "dest" => dest.quote(), "error" => error)
+            return Err(translate!("cp-error-failed-to-clone", "source" => locale_aware_shell_escape_always(source), "dest" => locale_aware_shell_escape_always(dest), "error" => error)
                 .into());
         }
         copy_debug.reflink = OffloadReflinkDebug::Yes;
@@ -119,7 +119,7 @@ pub(crate) fn copy_on_write(
                 .map_err(|e| {
                     CpError::IoErrContext(
                         e,
-                        translate!("cp-error-cannot-create-regular-file", "path" => dest.quote()),
+                        translate!("cp-error-cannot-create-regular-file", "path" => locale_aware_shell_escape_always(dest)),
                     )
                 })?;
 
@@ -144,7 +144,7 @@ pub(crate) fn copy_on_write(
             let mut dst_file = create_dest_restrictive(dest, false).map_err(|e| {
                 CpError::IoErrContext(
                     e,
-                    translate!("cp-error-cannot-create-regular-file", "path" => dest.quote()),
+                    translate!("cp-error-cannot-create-regular-file", "path" => locale_aware_shell_escape_always(dest)),
                 )
             })?;
             std::io::copy(&mut src_file, &mut dst_file)

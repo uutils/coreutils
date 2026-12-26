@@ -30,6 +30,7 @@ uucore = { workspace = true, features = [
   "parser",
   "perms",
   "mode",
+  "quoting-style",
   "safe-copy",
   "update-control",
 ] }

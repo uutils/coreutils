@@ -14,8 +14,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use uucore::buf_copy;
-use uucore::display::Quotable;
 use uucore::fs::FileInfo;
+use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::safe_copy::{create_dest_restrictive, open_source};
 use uucore::translate;
 
@@ -30,7 +30,7 @@ fn create_dest(dest: &Path) -> CopyResult<File> {
     create_dest_restrictive(dest, false).map_err(|e| {
         CpError::IoErrContext(
             e,
-            translate!("cp-error-cannot-create-regular-file", "path" => dest.quote()),
+            translate!("cp-error-cannot-create-regular-file", "path" => locale_aware_shell_escape_always(dest)),
         )
     })
 }
@@ -263,7 +263,7 @@ where
     let mut dst_file = create_dest_restrictive(&dest, false).map_err(|e| {
         CpError::IoErrContext(
             e,
-            translate!("cp-error-cannot-create-regular-file", "path" => dest.as_ref().quote()),
+            translate!("cp-error-cannot-create-regular-file", "path" => locale_aware_shell_escape_always(dest.as_ref())),
         )
     })?;
 

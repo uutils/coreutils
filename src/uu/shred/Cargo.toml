@@ -20,7 +20,7 @@ clap = { workspace = true }
 fluent = { workspace = true }
 libc = { workspace = true }
 rand = { workspace = true }
-uucore = { workspace = true, features = ["parser-size"] }
+uucore = { workspace = true, features = ["parser-size", "quoting-style"] }
 
 [lints]
 workspace = true
