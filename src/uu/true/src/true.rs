@@ -14,7 +14,7 @@ pub fn uumain(mut args: impl uucore::Args) -> i32 {
     #[inline(never)]
     fn help_version(flag: std::ffi::OsString) -> i32 {
         let res = if flag == "--help" {
-            uu_app().print_help()
+            uucore::clap_localization::print_simple_help("true")
         } else if flag == "--version" {
             // avoid `uu_app` for smaller binary size
             writeln!(io::stdout(), "true {}", crate_version!())

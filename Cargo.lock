@@ -4366,6 +4366,7 @@ dependencies = [
 name = "uucore"
 version = "0.13.0"
 dependencies = [
+ "anstream",
  "ariadne",
  "base64-simd",
  "bigdecimal",
@@ -4412,6 +4413,8 @@ dependencies = [
  "sm3",
  "temp-env",
  "tempfile",
+ "terminal_size",
+ "textwrap",
  "thiserror 2.0.21",
  "time",
  "unic-langid",

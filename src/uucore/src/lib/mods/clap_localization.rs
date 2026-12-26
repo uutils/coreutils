@@ -63,6 +63,55 @@ fn should_use_color_for_stream<S: std::io::IsTerminal>(stream: &S) -> bool {
     }
 }
 
+/// Print help for true and false without linking Clap's command builder into
+/// their standalone binaries. Keep the layout in sync with `HelpVersion`.
+#[cfg(feature = "simple-help")]
+pub fn print_simple_help(name: &str) -> std::io::Result<()> {
+    use clap::builder::Styles;
+    use textwrap::fill_inplace;
+
+    const STYLES: Styles = Styles::styled();
+
+    let _ = crate::locale::setup_localization(name);
+    let width = terminal_size::terminal_size()
+        .map(|(w, _)| usize::from(w.0))
+        .or_else(|| std::env::var("COLUMNS").ok()?.parse().ok())
+        .unwrap_or(100);
+
+    let mut about = translate!(&format!("{name}-about"));
+    fill_inplace(&mut about, width);
+    let usage = translate!("common-usage");
+    let help = translate!("help-flag-help");
+    let version = translate!("help-flag-version");
+
+    let header = STYLES.get_header();
+    let literal = STYLES.get_literal();
+    let usage = if should_use_color_for_stream(&std::io::stdout()) {
+        format!("{header}{usage}:{header:#}")
+    } else {
+        format!("{usage}:")
+    };
+
+    // Clap puts descriptions on the next line if the 17-column prefix
+    // occupies over 40% of the width and either description would wrap.
+    let longest = help.chars().count().max(version.chars().count());
+    let next_line = (17..=42).contains(&width) && longest > width - 17;
+    let indent = if next_line { 10 } else { 17 };
+    let continuation = format!("\n{}", " ".repeat(indent));
+    let option = |flag: &str, gap: &str, mut text: String| {
+        let gap = if next_line { &continuation } else { gap };
+        fill_inplace(&mut text, width.saturating_sub(indent));
+        let text = text.replace('\n', &continuation);
+        format!("      {literal}{flag}{literal:#}{gap}{text}")
+    };
+    let help = option("--help", "     ", help);
+    let version = option("--version", "  ", version);
+    let output = format!(
+        "{about}\n\n{usage} {literal}{name}{literal:#}\n\n{header}Options:{header:#}\n{help}\n{version}\n"
+    );
+    anstream::stdout().lock().write_all(output.as_bytes())
+}
+
 /// Manages color output based on environment settings
 struct ColorManager(bool);
 
