@@ -158,6 +158,41 @@ fn tsort_wide_dag(bencher: Bencher, num_nodes: usize) {
         .bench_values(|args| black_box(uumain(args)));
 }
 
+#[divan::bench(args = [100_000])]
+fn tsort_cycle(bencher: Bencher, num_nodes: usize) {
+    let mut data = generate_linear_chain(num_nodes);
+    data.extend_from_slice(format!("node{} node0\n", num_nodes - 1).as_bytes());
+    let file_path = setup_test_file(&data);
+
+    bencher
+        .with_inputs(|| get_bench_args([&file_path]).into_iter())
+        .bench_values(|args| black_box(uumain(args)));
+}
+
+#[divan::bench(args = [1, 16, 128, 8193])]
+fn tsort_repeated_tokens(bencher: Bencher, token_len: usize) {
+    let mut pair = vec![b'x'; token_len];
+    pair.push(b' ');
+    pair.extend(std::iter::repeat_n(b'x', token_len));
+    pair.push(b'\n');
+    let data = pair.repeat((16 * 1024 * 1024) / pair.len());
+    let file_path = setup_test_file(&data);
+
+    bencher
+        .with_inputs(|| get_bench_args([&file_path]).into_iter())
+        .bench_values(|args| black_box(uumain(args)));
+}
+
+#[divan::bench]
+fn tsort_whitespace(bencher: Bencher) {
+    let data = b" \t\n".repeat((16 * 1024 * 1024) / 3);
+    let file_path = setup_test_file(&data);
+
+    bencher
+        .with_inputs(|| get_bench_args([&file_path]).into_iter())
+        .bench_values(|args| black_box(uumain(args)));
+}
+
 /*
 /// silent for now because too much variance
 
