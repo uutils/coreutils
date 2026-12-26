@@ -6,7 +6,6 @@
 #![cfg(any(target_os = "linux", target_os = "android"))]
 
 use std::ffi::OsString;
-use std::fmt::Write;
 use std::io;
 
 use uucore::display::Quotable;
@@ -86,12 +85,12 @@ impl Error {
     }
 }
 
-pub(crate) fn report_full_error(mut err: &dyn std::error::Error) -> String {
-    let mut desc = String::with_capacity(256);
-    write!(desc, "{err}").unwrap();
-    while let Some(source) = err.source() {
-        err = source;
-        write!(desc, ". {err}").unwrap();
-    }
-    desc
+pub(crate) fn report_full_error(err: &(dyn std::error::Error + 'static)) -> String {
+    let messages: Vec<String> = std::iter::successors(Some(err), |e| e.source())
+        .map(|e| {
+            e.downcast_ref::<io::Error>()
+                .map_or_else(|| e.to_string(), strip_errno)
+        })
+        .collect();
+    messages.join(". ")
 }
