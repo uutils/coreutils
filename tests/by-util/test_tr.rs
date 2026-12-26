@@ -482,6 +482,10 @@ fn test_unused_upper_lower_past_set1_is_accepted(#[case] args: &[&str], #[case] 
     &["[:upper:][:lower:]", "[:lower:]"],
     "when translating with string1 longer than string2,\n"
 )]
+#[case::overlong_set2_with_complemented_class(
+    &["-c", "[:upper:]", "[x*230][:lower:]"],
+    "when translating with complemented character classes,\nstring2 must map all characters in the domain to one"
+)]
 fn test_class_in_set2_other_error(#[case] args: &[&str], #[case] err: &str) {
     new_ucmd!()
         .args(args)
