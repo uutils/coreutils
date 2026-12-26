@@ -55,9 +55,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
-    let mode = if matches.get_flag(options::TABLE) {
+    // GNU rejects repeated or mixed -l/-t (including the -L alias for -t)
+    // with its own message instead of a generic argument error.
+    if matches.get_count(options::LIST) + matches.get_count(options::TABLE) > 1 {
+        return Err(USimpleError::new(
+            1,
+            translate!("kill-error-multiple-list-table-options"),
+        ));
+    }
+
+    let mode = if matches.get_count(options::TABLE) > 0 {
         Mode::Table
-    } else if matches.get_flag(options::LIST) {
+    } else if matches.get_count(options::LIST) > 0 {
         Mode::List
     } else {
         Mode::Kill
@@ -70,12 +79,37 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     match mode {
         Mode::Kill => {
+            // GNU does not accept more than one signal specification,
+            // whether it comes from the obsolete form (-9), -s or -n.
+            let signals: Vec<&String> = matches
+                .get_many::<String>(options::SIGNAL)
+                .map(Iterator::collect)
+                .unwrap_or_default();
             let sig = if let Some(signal) = obs_signal {
+                if let Some(repeated) = signals.first() {
+                    return Err(USimpleError::new(
+                        1,
+                        translate!(
+                            "kill-error-multiple-signals",
+                            "signal" => repeated.quote()
+                        ),
+                    ));
+                }
                 signal
-            } else if let Some(signal) = matches.get_one::<String>(options::SIGNAL) {
-                parse_signal_value(signal)?
+            } else if let Some((signal, repeated)) = signals.split_first() {
+                let sig = parse_signal_value(signal)?;
+                if let Some(repeated) = repeated.first() {
+                    return Err(USimpleError::new(
+                        1,
+                        translate!(
+                            "kill-error-multiple-signals",
+                            "signal" => repeated.quote()
+                        ),
+                    ));
+                }
+                sig
             } else {
-                15_usize //SIGTERM
+                15_usize // SIGTERM
             };
 
             let pids = parse_pids(&pids_or_signals)?;
@@ -105,8 +139,9 @@ pub fn uu_app() -> Command {
                 .short('l')
                 .long(options::LIST)
                 .help(translate!("kill-help-list"))
-                .conflicts_with(options::TABLE)
-                .action(ArgAction::SetTrue),
+                // Counted so repeats can be rejected with the GNU
+                // message in uumain instead of a clap error.
+                .action(ArgAction::Count),
         )
         .arg(
             Arg::new(options::TABLE)
@@ -114,7 +149,7 @@ pub fn uu_app() -> Command {
                 .short_alias('L')
                 .long(options::TABLE)
                 .help(translate!("kill-help-table"))
-                .action(ArgAction::SetTrue),
+                .action(ArgAction::Count),
         )
         .arg(
             Arg::new(options::SIGNAL)
@@ -123,6 +158,9 @@ pub fn uu_app() -> Command {
                 .long(options::SIGNAL)
                 .value_name("signal")
                 .help(translate!("kill-help-signal"))
+                // Collected so repeats can be rejected with the GNU
+                // message in uumain instead of a clap error.
+                .action(ArgAction::Append)
                 .conflicts_with_all([options::LIST, options::TABLE]),
         )
         .arg(
