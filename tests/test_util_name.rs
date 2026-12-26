@@ -317,6 +317,18 @@ fn util_invalid_name_invalid_command() {
 }
 
 #[test]
+#[cfg(unix)]
+#[cfg(all(feature = "true", feature = "false"))]
+fn util_prefix() {
+    // shell prepends `-` to argv0 of the login program
+    let ts = TestScenario::new("-false-falsetrue");
+    let symlink = ts.fixtures.plus("-false-falsetrue");
+    symlink_file(&ts.bin_path, &symlink).unwrap();
+    // `true` with` the prefix `-false-false`.
+    ts.cmd(symlink).succeeds().no_output();
+}
+
+#[test]
 fn util_version() {
     use std::process::{Command, Stdio};
 
