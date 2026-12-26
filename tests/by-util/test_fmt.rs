@@ -28,6 +28,58 @@ fn test_fmt() {
         .stdout_is("this is a file with one word per line\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn test_fmt_stops_reading_long_paragraph_on_write_error() {
+    use std::fs::File;
+    use std::io::Seek;
+
+    // Under Wasmtime, writes to read-only stdout can silently succeed.
+    // Use the Linux runner's full device to force a write error there.
+    let (output, error) = if cfg!(wasi_runner) {
+        (
+            File::create("/dev/full").unwrap(),
+            "No space left on device",
+        )
+    } else {
+        (File::open("/dev/null").unwrap(), "Bad file descriptor")
+    };
+    let (at, mut cmd) = at_and_ucmd!();
+    at.write("input", &"x\n".repeat(64 * 1024));
+    let mut input = File::open(at.plus("input")).unwrap();
+    cmd.set_stdin(input.try_clone().unwrap())
+        .set_stdout(output)
+        .fails_with_code(1)
+        .stderr_contains(error);
+
+    // The child shares our file offset. It should stop before reaching EOF.
+    assert!(input.stream_position().unwrap() < input.metadata().unwrap().len());
+}
+
+#[rstest]
+#[case::balanced(&["-t", "-w13"])]
+#[case::quick(&["-t", "-q", "-w13"])]
+fn test_fmt_long_tagged_paragraph(#[case] args: &[&str]) {
+    let input = format!("abc\n{}\nend\n", "  abc\n".repeat(18_002));
+    let expected = format!("abc abc abc\n{}\nend\n", "  abc abc abc\n".repeat(6000));
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
+
+#[test]
+fn test_fmt_long_paragraph_keeps_indent_and_sentence_spacing() {
+    // Both indents end at column 16 and compress to two tabs.
+    let input = format!(" \t\tabc.\n{}", "\t\tabc.\n".repeat(11_999));
+    new_ucmd!()
+        .args(&["-q", "-w32"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("\t\tabc.  abc.  abc.\n".repeat(4000));
+}
+
 #[test]
 fn test_fmt_quick() {
     for param in ["-q", "--quick", "-qq"] {

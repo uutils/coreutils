@@ -8,10 +8,11 @@
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Stdout, Write, stdin, stdout};
+use std::io::{BufReader, BufWriter, Read, Write, stdin};
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
+use uucore::io::stdout_line;
 use uucore::show;
 use uucore::translate;
 
@@ -72,6 +73,8 @@ mod options {
     pub const FILES_OR_WIDTH: &str = "files";
     pub const FILES_AFTER_DASHES: &str = "files-after-dashes";
 }
+
+type Output = BufWriter<Box<dyn Write>>;
 
 pub type FileOrStdReader = BufReader<Box<dyn Read + 'static>>;
 
@@ -195,16 +198,12 @@ impl FmtOptions {
 ///
 /// * `file_name` - The name of the file to process. A value of "-" represents the standard input.
 /// * `fmt_opts` - A reference to a `FmtOptions` struct containing the formatting options.
-/// * `ostream` - A mutable reference to a `BufWriter` wrapping the standard output.
+/// * `ostream` - Buffered standard output.
 ///
 /// # Returns
 ///
 /// A `UResult<()>` indicating success or failure.
-fn process_file(
-    file_name: &OsString,
-    fmt_opts: &FmtOptions,
-    ostream: &mut BufWriter<Stdout>,
-) -> UResult<()> {
+fn process_file(file_name: &OsString, fmt_opts: &FmtOptions, ostream: &mut Output) -> UResult<()> {
     let mut fp = FileOrStdReader::new(if file_name == "-" {
         Box::new(stdin())
     } else {
@@ -241,6 +240,7 @@ fn process_file(
     });
 
     let p_stream = ParagraphStream::new(fmt_opts, &mut fp);
+    let mut line = None;
     for para_result in p_stream {
         match para_result {
             Err(parasplit::ParagraphStreamError::IoError(e)) => {
@@ -259,8 +259,10 @@ fn process_file(
                         .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
                 }
             }
-            Ok(para) => break_lines(&para, fmt_opts, ostream)
-                .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?,
+            Ok(para) => {
+                line = break_lines(&para, fmt_opts, ostream, line)
+                    .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
+            }
         }
     }
 
@@ -411,7 +413,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let fmt_opts = FmtOptions::from_matches(&matches)?;
 
-    let mut ostream = BufWriter::new(stdout());
+    // Standard stdout silently discards writes to a closed descriptor.
+    let mut ostream = BufWriter::new(stdout_line());
 
     for file_name in &files {
         process_file(file_name, &fmt_opts, &mut ostream)?;
