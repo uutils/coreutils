@@ -63,7 +63,7 @@
 //!             "command", "--backup=t", "--suffix=bak~"
 //!         ]);
 //!
-//!     let backup_mode = match backup_control::determine_backup_mode(std::env::var("VERSION_CONTROL").ok(), &matches) {
+//!     let backup_mode = match backup_control::determine_backup_mode(&matches) {
 //!         Err(e) => {
 //!             show!(e);
 //!             return;
@@ -278,7 +278,7 @@ pub fn determine_backup_suffix(matches: &ArgMatches) -> String {
 ///             "command", "-b", "--backup=t"
 ///         ]);
 ///
-///     let backup_mode = backup_control::determine_backup_mode(std::env::var("VERSION_CONTROL").ok(), &matches).unwrap();
+///     let backup_mode = backup_control::determine_backup_mode(&matches).unwrap();
 ///     assert_eq!(backup_mode, BackupMode::Numbered)
 /// }
 /// ```
@@ -301,7 +301,7 @@ pub fn determine_backup_suffix(matches: &ArgMatches) -> String {
 ///             "command", "-b", "--backup=n"
 ///         ]);
 ///
-///     let backup_mode = backup_control::determine_backup_mode(std::env::var("VERSION_CONTROL").ok(), &matches);
+///     let backup_mode = backup_control::determine_backup_mode(&matches);
 ///
 ///     assert!(backup_mode.is_err());
 ///     let err = backup_mode.unwrap_err();
@@ -310,7 +310,12 @@ pub fn determine_backup_suffix(matches: &ArgMatches) -> String {
 ///     show!(err);
 /// }
 /// ```
-pub fn determine_backup_mode(env_ctl: Option<String>, matches: &ArgMatches) -> UResult<BackupMode> {
+pub fn determine_backup_mode(matches: &ArgMatches) -> UResult<BackupMode> {
+    backup_mode_from(env::var("VERSION_CONTROL").ok().as_deref(), matches)
+}
+
+/// [`determine_backup_mode`] with `env_ctl` as the value of `VERSION_CONTROL`.
+fn backup_mode_from(env_ctl: Option<&str>, matches: &ArgMatches) -> UResult<BackupMode> {
     // An empty `VERSION_CONTROL` counts as unset.
     let env_ctl = env_ctl.filter(|method| !method.is_empty());
 
@@ -331,7 +336,7 @@ pub fn determine_backup_mode(env_ctl: Option<String>, matches: &ArgMatches) -> U
             match_method(method, "backup type")
         } else if let Some(method) = env_ctl {
             // Second argument is for the error string that is returned.
-            match_method(&method, "$VERSION_CONTROL")
+            match_method(method, "$VERSION_CONTROL")
         } else {
             // Default if no argument is provided to '--backup', or it is given
             // without a value
@@ -342,7 +347,7 @@ pub fn determine_backup_mode(env_ctl: Option<String>, matches: &ArgMatches) -> U
         // if VERSION_CONTROL is not set then using -b is equivalent to
         // using --backup=existing.
         if let Some(method) = env_ctl {
-            match_method(&method, "$VERSION_CONTROL")
+            match_method(method, "$VERSION_CONTROL")
         } else {
             Ok(BackupMode::Existing)
         }
@@ -350,7 +355,7 @@ pub fn determine_backup_mode(env_ctl: Option<String>, matches: &ArgMatches) -> U
         // Suffix option is enough to determine mode even if --backup is not set.
         // If VERSION_CONTROL is not set, the default backup type is 'existing'.
         if let Some(method) = env_ctl {
-            match_method(&method, "$VERSION_CONTROL")
+            match_method(method, "$VERSION_CONTROL")
         } else {
             Ok(BackupMode::Existing)
         }
@@ -554,7 +559,7 @@ mod tests {
     #[test]
     fn test_backup_mode_short_only() {
         let matches = make_app().get_matches_from(vec!["command", "-b"]);
-        let result = determine_backup_mode(None, &matches).unwrap();
+        let result = backup_mode_from(None, &matches).unwrap();
         assert_eq!(result, BackupMode::Existing);
     }
 
@@ -562,7 +567,7 @@ mod tests {
     #[test]
     fn test_backup_mode_long_preferred_over_short() {
         let matches = make_app().get_matches_from(vec!["command", "-b", "--backup=none"]);
-        let result = determine_backup_mode(None, &matches).unwrap();
+        let result = backup_mode_from(None, &matches).unwrap();
         assert_eq!(result, BackupMode::None);
     }
 
@@ -570,7 +575,7 @@ mod tests {
     #[test]
     fn test_backup_mode_long_without_args_no_env() {
         let matches = make_app().get_matches_from(vec!["command", "--backup"]);
-        let result = determine_backup_mode(None, &matches).unwrap();
+        let result = backup_mode_from(None, &matches).unwrap();
         assert_eq!(result, BackupMode::Existing);
     }
 
@@ -578,7 +583,7 @@ mod tests {
     #[test]
     fn test_backup_mode_long_with_empty_arg() {
         let matches = make_app().get_matches_from(vec!["command", "--backup="]);
-        let result = determine_backup_mode(None, &matches).unwrap();
+        let result = backup_mode_from(None, &matches).unwrap();
         assert_eq!(result, BackupMode::Existing);
     }
 
@@ -586,7 +591,7 @@ mod tests {
     #[test]
     fn test_backup_mode_long_with_empty_arg_and_env() {
         let matches = make_app().get_matches_from(vec!["command", "--backup="]);
-        let result = determine_backup_mode(Some("numbered".into()), &matches).unwrap();
+        let result = backup_mode_from(Some("numbered"), &matches).unwrap();
         assert_eq!(result, BackupMode::Numbered);
     }
 
@@ -605,7 +610,7 @@ mod tests {
             (["--backup", "--backup"], BackupMode::Existing),
         ] {
             let matches = make_app().get_matches_from(["command"].into_iter().chain(args));
-            let result = determine_backup_mode(None, &matches).unwrap();
+            let result = backup_mode_from(None, &matches).unwrap();
             assert_eq!(result, expected, "{args:?}");
         }
     }
@@ -614,7 +619,7 @@ mod tests {
     #[test]
     fn test_backup_mode_long_with_args() {
         let matches = make_app().get_matches_from(vec!["command", "--backup=simple"]);
-        let result = determine_backup_mode(None, &matches).unwrap();
+        let result = backup_mode_from(None, &matches).unwrap();
         assert_eq!(result, BackupMode::Simple);
     }
 
@@ -623,7 +628,7 @@ mod tests {
     fn test_backup_mode_long_with_args_invalid() {
         load_english_messages();
         let matches = make_app().get_matches_from(vec!["command", "--backup=foobar"]);
-        let result = determine_backup_mode(None, &matches);
+        let result = backup_mode_from(None, &matches);
         assert!(result.is_err());
         let text = format!("{}", result.unwrap_err());
         assert!(text.contains("invalid argument 'foobar' for 'backup type'"));
@@ -634,7 +639,7 @@ mod tests {
     fn test_backup_mode_long_with_args_ambiguous() {
         load_english_messages();
         let matches = make_app().get_matches_from(vec!["command", "--backup=n"]);
-        let result = determine_backup_mode(None, &matches);
+        let result = backup_mode_from(None, &matches);
         assert!(result.is_err());
         let text = format!("{}", result.unwrap_err());
         assert!(text.contains("ambiguous argument 'n' for 'backup type'"));
@@ -644,7 +649,7 @@ mod tests {
     #[test]
     fn test_backup_mode_long_with_arg_shortened() {
         let matches = make_app().get_matches_from(vec!["command", "--backup=si"]);
-        let result = determine_backup_mode(None, &matches).unwrap();
+        let result = backup_mode_from(None, &matches).unwrap();
         assert_eq!(result, BackupMode::Simple);
     }
 
@@ -652,7 +657,7 @@ mod tests {
     #[test]
     fn test_backup_mode_short_does_not_ignore_env() {
         let matches = make_app().get_matches_from(vec!["command", "-b"]);
-        let result = determine_backup_mode(Some("numbered".into()), &matches).unwrap();
+        let result = backup_mode_from(Some("numbered"), &matches).unwrap();
         assert_eq!(result, BackupMode::Numbered);
     }
 
@@ -660,7 +665,7 @@ mod tests {
     #[test]
     fn test_backup_mode_long_without_args_with_env() {
         let matches = make_app().get_matches_from(vec!["command", "--backup"]);
-        let result = determine_backup_mode(Some("none".into()), &matches).unwrap();
+        let result = backup_mode_from(Some("none"), &matches).unwrap();
         assert_eq!(result, BackupMode::None);
     }
 
@@ -669,7 +674,7 @@ mod tests {
     fn test_backup_mode_long_with_env_var_invalid() {
         load_english_messages();
         let matches = make_app().get_matches_from(vec!["command", "--backup"]);
-        let result = determine_backup_mode(Some("foobar".into()), &matches);
+        let result = backup_mode_from(Some("foobar"), &matches);
         assert!(result.is_err());
         let text = format!("{}", result.unwrap_err());
         assert!(text.contains("invalid argument 'foobar' for '$VERSION_CONTROL'"));
@@ -680,7 +685,7 @@ mod tests {
     fn test_backup_mode_long_with_env_var_ambiguous() {
         load_english_messages();
         let matches = make_app().get_matches_from(vec!["command", "--backup"]);
-        let result = determine_backup_mode(Some("n".into()), &matches);
+        let result = backup_mode_from(Some("n"), &matches);
         assert!(result.is_err());
         let text = format!("{}", result.unwrap_err());
         assert!(text.contains("ambiguous argument 'n' for '$VERSION_CONTROL'"));
@@ -690,7 +695,7 @@ mod tests {
     #[test]
     fn test_backup_mode_long_with_env_var_shortened() {
         let matches = make_app().get_matches_from(vec!["command", "--backup"]);
-        let result = determine_backup_mode(Some("si".into()), &matches).unwrap();
+        let result = backup_mode_from(Some("si"), &matches).unwrap();
         assert_eq!(result, BackupMode::Simple);
     }
 
@@ -698,7 +703,7 @@ mod tests {
     #[test]
     fn test_backup_mode_suffix_without_backup_option() {
         let matches = make_app().get_matches_from(vec!["command", "--suffix", ".bak"]);
-        let result = determine_backup_mode(None, &matches).unwrap();
+        let result = backup_mode_from(None, &matches).unwrap();
         assert_eq!(result, BackupMode::Existing);
     }
 
@@ -706,7 +711,7 @@ mod tests {
     #[test]
     fn test_backup_mode_suffix_without_backup_option_with_env_var() {
         let matches = make_app().get_matches_from(vec!["command", "--suffix", ".bak"]);
-        let result = determine_backup_mode(Some("numbered".into()), &matches).unwrap();
+        let result = backup_mode_from(Some("numbered"), &matches).unwrap();
         assert_eq!(result, BackupMode::Numbered);
     }
 
@@ -715,7 +720,7 @@ mod tests {
     fn test_backup_mode_with_empty_env_var() {
         for arg in ["-b", "--backup", "--backup=", "--suffix=.bak"] {
             let matches = make_app().get_matches_from(["command", arg]);
-            let result = determine_backup_mode(Some(String::new()), &matches).unwrap();
+            let result = backup_mode_from(Some(""), &matches).unwrap();
             assert_eq!(result, BackupMode::Existing, "{arg}");
         }
     }
