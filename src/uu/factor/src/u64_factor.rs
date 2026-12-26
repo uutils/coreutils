@@ -256,8 +256,10 @@ impl Montgomery {
         }
     }
 
+    /// The Montgomery form of `a`, which may be larger than `n`: the product
+    /// stays below `n * 2^64`, as [`Montgomery::reduce`] needs.
     fn to_montgomery(&self, a: u64) -> u64 {
-        self.mul(a % self.n, self.r_squared)
+        self.mul(a, self.r_squared)
     }
 
     /// Deterministic Miller-Rabin: the base sets below are proven to leave no
@@ -499,6 +501,11 @@ mod tests {
         assert!(Montgomery::new(61).is_prime());
 
         let montgomery = Montgomery::new(61);
+        for a in [0, 1, 60, 61, 62, 1 << 32, u64::MAX - 1, u64::MAX] {
+            let one = u128::from(u64::MAX) + 1;
+            let expected = u128::from(a % 61) * one % 61;
+            assert_eq!(u128::from(montgomery.to_montgomery(a)), expected, "{a}");
+        }
         let multiple = montgomery.to_montgomery(2 * 61);
         assert_eq!(multiple, 0);
         assert!(montgomery.is_strong_probable_prime([multiple]));
