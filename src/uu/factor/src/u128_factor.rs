@@ -17,8 +17,8 @@
 //! passing it is known.
 
 use crate::rho::{
-    BLOCK_COUNT, BLOCK_LEN, Factors, MontgomeryArithmetic, ODD_PRIMES, SMALL_PRIME_COUNT,
-    SMALL_PRIMES, inverse_mod_2_128,
+    BLOCK_COUNT, BLOCK_LEN, Divisor, Factors, MontgomeryArithmetic, ODD_PRIMES, SMALL_PRIME_COUNT,
+    SMALL_PRIMES, inverse_mod_2_64, inverse_mod_2_128,
 };
 use crate::u64_factor;
 
@@ -26,17 +26,58 @@ use crate::u64_factor;
 /// 27 primes does not fit.
 pub(crate) type U128Factors = Factors<u128, 26>;
 
-/// The inverses modulo 2^128 of the primes of [`SMALL_PRIMES`], in the
-/// same order.
-static SMALL_INVERSES: [[u128; BLOCK_LEN]; BLOCK_COUNT] = {
-    let mut inverses = [[0; BLOCK_LEN]; BLOCK_COUNT];
+/// How many small primes one reduction of a `u128` covers.
+const GROUP_LEN: usize = 4;
+
+/// The product of [`GROUP_LEN`] consecutive small primes.
+///
+/// Reducing a `u128` modulo this product gives a `u64` that the same primes
+/// divide, on which testing each of them takes a single multiplication.
+struct Group {
+    /// Below 2^49, as the largest prime is 4217, just above 2^12.
+    product: u64,
+    /// The inverse of `product` modulo 2^64.
+    inverse: u64,
+}
+
+/// The groups of each block of [`SMALL_PRIMES`].
+static GROUPS: [[Group; BLOCK_LEN / GROUP_LEN]; BLOCK_COUNT] = {
+    let mut groups = [const {
+        [const {
+            Group {
+                product: 1,
+                inverse: 1,
+            }
+        }; BLOCK_LEN / GROUP_LEN]
+    }; BLOCK_COUNT];
     let mut i = 0;
     while i < SMALL_PRIME_COUNT {
-        inverses[i / BLOCK_LEN][i % BLOCK_LEN] = inverse_mod_2_128(ODD_PRIMES[i] as u128);
+        let group = &mut groups[i / BLOCK_LEN][i % BLOCK_LEN / GROUP_LEN];
+        group.product *= ODD_PRIMES[i];
+        group.inverse = inverse_mod_2_64(group.product);
         i += 1;
     }
-    inverses
+    groups
 };
+
+impl Group {
+    /// A number that is a multiple of a prime of the group exactly when `n`
+    /// is.
+    #[inline]
+    fn reduce(&self, n: u128) -> u64 {
+        // One step of Montgomery reduction. `m * product` has the same low half
+        // as `n`, so `n - m * product` is `2^64 * (high - m_product_high)`, and
+        // no prime of the group divides 2^64.
+        let m = (n as u64).wrapping_mul(self.inverse);
+        let m_product_high = ((u128::from(m) * u128::from(self.product)) >> 64) as u64;
+        let (difference, borrow) = ((n >> 64) as u64).overflowing_sub(m_product_high);
+        if borrow {
+            difference.wrapping_add(self.product)
+        } else {
+            difference
+        }
+    }
+}
 
 /// Factorize `n`. Zero and one have no prime factors.
 pub(crate) fn factorize(mut n: u128) -> U128Factors {
@@ -51,28 +92,46 @@ pub(crate) fn factorize(mut n: u128) -> U128Factors {
         n >>= twos;
     }
 
-    for (tried, (block, inverses)) in SMALL_PRIMES.iter().zip(&SMALL_INVERSES).enumerate() {
+    for (tried, (block, groups)) in SMALL_PRIMES.iter().zip(&GROUPS).enumerate() {
         if let Ok(n) = u64::try_from(n) {
             // The `u64` code does the rest of the trial division faster,
             // starting from the first block not tried yet.
             u64_factor::factorize_odd(n, tried, &mut factors);
             return factors;
         }
-        for (&prime, &inverse) in block.primes.iter().zip(inverses) {
-            let prime = u64::from(prime);
-            let mut exponent = 0;
-            while let Some(quotient) = exact_quotient(n, prime, inverse) {
-                n = quotient;
-                exponent += 1;
-            }
-            if exponent > 0 {
-                factors.push_last(u128::from(prime), exponent);
+        let (divisors, _) = block.divisors.as_chunks::<GROUP_LEN>();
+        let (primes, _) = block.primes.as_chunks::<GROUP_LEN>();
+        for ((group, divisors), primes) in groups.iter().zip(divisors).zip(primes) {
+            // Dividing `n` by one prime does not change whether the others
+            // divide it, so one reduction is enough for the group.
+            let reduced = group.reduce(n);
+            if divisors.iter().any(|divisor| divisor.divides(reduced)) {
+                for (divisor, &prime) in divisors.iter().zip(primes) {
+                    if divisor.divides(reduced) {
+                        n = divide_out(n, u64::from(prime), divisor, &mut factors);
+                    }
+                }
             }
         }
     }
 
     factorize_cofactor(n, &mut factors);
     factors
+}
+
+/// Divide `n` by `prime` as many times as possible, and record it as a factor.
+fn divide_out(mut n: u128, prime: u64, divisor: &Divisor, factors: &mut U128Factors) -> u128 {
+    // One more Newton step makes the inverse modulo 2^64 valid modulo 2^128.
+    let inverse = u128::from(divisor.inverse);
+    let inverse = inverse.wrapping_mul(2u128.wrapping_sub(inverse * u128::from(prime)));
+
+    let mut exponent = 0;
+    while let Some(quotient) = exact_quotient(n, prime, inverse) {
+        n = quotient;
+        exponent += 1;
+    }
+    factors.push_last(u128::from(prime), exponent);
+    n
 }
 
 /// `n / prime` if `prime` divides `n`, given the inverse of `prime` modulo
@@ -345,9 +404,9 @@ fn jacobi(mut a: u128, mut n: u128) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Montgomery, factorize, jacobi, mul_wide};
-    use crate::rho::MontgomeryArithmetic;
+    use super::{GROUP_LEN, GROUPS, Montgomery, factorize, jacobi, mul_wide};
     use crate::rho::test_util::{assert_factors_eq, pairs, random_u64s};
+    use crate::rho::{MontgomeryArithmetic, SMALL_PRIMES};
     use num_bigint::BigUint;
     use num_prime::nt_funcs::{factorize128, is_prime};
     use num_prime::{Primality, PrimalityTestConfig};
@@ -382,6 +441,68 @@ mod tests {
         assert_eq!(product, n, "product of the factors of {n}");
         for (prime, _) in factors.iter() {
             assert!(reference_is_prime(prime), "{prime} is prime");
+        }
+    }
+
+    #[test]
+    fn groups_hold_the_products_of_the_small_primes() {
+        for (block, groups) in SMALL_PRIMES.iter().zip(&GROUPS) {
+            for (primes, group) in block.primes.chunks(GROUP_LEN).zip(groups) {
+                let product: u64 = primes.iter().map(|&prime| u64::from(prime)).product();
+                assert_eq!(group.product, product);
+                assert_eq!(group.product.wrapping_mul(group.inverse), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn group_reduction_matches_remainder() {
+        let numbers: Vec<u128> = [0, 1, u128::from(u64::MAX), 1 << 64, u128::MAX]
+            .into_iter()
+            .chain(random_numbers(7).take(500))
+            .collect();
+        for (block, groups) in SMALL_PRIMES.iter().zip(&GROUPS) {
+            for (primes, group) in block.primes.chunks(GROUP_LEN).zip(groups) {
+                let product = u128::from(group.product);
+                // Random numbers are seldom multiples of the larger primes, so
+                // also try the multiples just below each number.
+                let multiples = [product, u128::from(primes[0]), u128::from(primes[3])];
+                for &n in &numbers {
+                    for n in multiples.map(|m| n / m * m).into_iter().chain([n]) {
+                        let reduced = group.reduce(n);
+                        assert_eq!((u128::from(reduced) << 64) % product, n % product, "{n}");
+                        for &prime in primes {
+                            assert_eq!(
+                                reduced.is_multiple_of(u64::from(prime)),
+                                n.is_multiple_of(u128::from(prime)),
+                                "{prime} and {n}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_that_drop_below_2_64_in_each_block() {
+        // The largest prime below 2^64: times any prime, it needs a `u128`.
+        let large: u128 = 18_446_744_073_709_551_557;
+        for (i, block) in SMALL_PRIMES.iter().enumerate() {
+            let next = SMALL_PRIMES.get(i + 1).map_or(4219, |next| next.primes[0]);
+            let next = u128::from(next);
+            let primes = block.primes.map(u128::from);
+            let last = primes[primes.len() - 1];
+            for p in primes {
+                assert_eq!(pairs(&factorize(p * large)), [(p, 1), (large, 1)]);
+                // What is left after `p` still has a factor in the same block,
+                // in the next one, or in both.
+                for rest in [last, next, last * next, last * last * next] {
+                    let n = p * (large / rest * rest);
+                    assert!(n > u128::from(u64::MAX));
+                    assert_matches_reference(n);
+                }
+            }
         }
     }
 

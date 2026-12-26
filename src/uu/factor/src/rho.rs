@@ -139,6 +139,13 @@ pub(crate) struct Divisor {
     pub(crate) limit: u64,
 }
 
+impl Divisor {
+    #[inline]
+    pub(crate) fn divides(&self, n: u64) -> bool {
+        n.wrapping_mul(self.inverse) <= self.limit
+    }
+}
+
 /// Consecutive small primes.
 pub(crate) struct Block {
     /// The square of the first prime of the block. A number below it that no
@@ -155,9 +162,7 @@ impl Block {
     pub(crate) fn has_factor_of(&self, n: u64) -> bool {
         // The compiler unrolls this into one multiplication, one comparison and
         // one branch that is rarely taken per prime.
-        self.divisors
-            .iter()
-            .any(|divisor| n.wrapping_mul(divisor.inverse) <= divisor.limit)
+        self.divisors.iter().any(|divisor| divisor.divides(n))
     }
 
     /// The primes of the block, with what divides by them.
