@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthChar;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
+use uucore::i18n::charmap::{Encoding, locale_encoding};
 use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::show;
 use uucore::translate;
@@ -356,7 +357,8 @@ fn next_tab_stop(col_count: usize) -> usize {
 }
 
 fn compute_col_count(buffer: &[u8], mode: WidthMode) -> usize {
-    if let Ok(s) = std::str::from_utf8(buffer) {
+    let single_byte = locale_encoding() == Encoding::SingleByte;
+    if !single_byte && let Ok(s) = std::str::from_utf8(buffer) {
         let mut width = 0;
         for ch in s.chars() {
             match ch {
@@ -379,6 +381,9 @@ fn compute_col_count(buffer: &[u8], mode: WidthMode) -> usize {
                 CR => width = 0,
                 TAB => width = next_tab_stop(width),
                 0x08 => width = width.saturating_sub(1),
+                _ if single_byte && byte.is_ascii() && mode == WidthMode::Columns => {
+                    width += UnicodeWidthChar::width(char::from(byte)).unwrap_or(0);
+                }
                 _ => width += 1,
             }
         }
@@ -472,6 +477,7 @@ fn advance_tab<W: Write>(ctx: &mut FoldContext<'_, W>) -> UResult<()> {
     }
 }
 
+#[inline(always)]
 fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UResult<()> {
     let mut idx = 0;
     let len = line.len();
@@ -521,12 +527,7 @@ fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UR
             }
             _ => {
                 let start = idx;
-                while idx < len
-                    && !matches!(
-                        line[idx],
-                        NL | CR | TAB | 0x08 | 0x00..=0x07 | 0x0B..=0x0C | 0x0E..=0x1F | 0x7F
-                    )
-                {
+                while idx < len && !line[idx].is_ascii_control() {
                     idx += 1;
                 }
                 push_ascii_segment(&line[start..idx], ctx)?;
@@ -708,6 +709,12 @@ fn process_pending_chunk<W: Write>(
     pending: &mut Vec<u8>,
     ctx: &mut FoldContext<'_, W>,
 ) -> UResult<()> {
+    if locale_encoding() == Encoding::SingleByte {
+        process_ascii_line(pending, ctx)?;
+        pending.clear();
+        return Ok(());
+    }
+
     let mut start = 0;
     while start < pending.len() {
         match std::str::from_utf8(&pending[start..]) {
