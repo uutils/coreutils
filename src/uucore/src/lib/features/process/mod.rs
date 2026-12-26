@@ -3,6 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore ptrace
+
 //! Process helpers, most notably [`ChildExt`], which extends
 //! [`std::process::Child`] with signal delivery and a wait-with-timeout.
 //!
@@ -29,7 +31,14 @@ pub trait ChildExt {
     ///
     /// `ignore_term` keeps waiting through an external request to deliver
     /// the termination signal (used for the kill-after grace period).
+    ///
+    /// On Unix, this reaps via `waitpid` directly, so do not call `Child::wait`,
+    /// `Child::try_wait`, or `Child::kill` after [`TimeoutRet::Exited`].
     fn wait_or_timeout(&mut self, timeout: Duration, ignore_term: bool) -> io::Result<TimeoutRet>;
+
+    /// Wait for a process to terminate, detaching any `ptrace` stops on Unix.
+    /// Same `waitpid` caveat as [`Self::wait_or_timeout`].
+    fn wait_for_exit(&mut self) -> io::Result<ExitStatus>;
 }
 
 /// The outcome of [`ChildExt::wait_or_timeout`].

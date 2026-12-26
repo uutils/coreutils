@@ -24,7 +24,7 @@
 
 use std::io;
 use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
@@ -844,6 +844,10 @@ impl ChildExt for Child {
             }
             return Ok(TimeoutRet::TimedOut);
         }
+    }
+
+    fn wait_for_exit(&mut self) -> io::Result<ExitStatus> {
+        self.wait()
     }
 }
 

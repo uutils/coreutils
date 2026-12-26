@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore dont SIGBREAK
+// spell-checker:ignore dont SIGBREAK ptrace traceme TRACEME ctor
 
 use rstest::rstest;
 use std::time::Duration;
@@ -526,6 +526,104 @@ fn test_realtime_signal_names() {
         .args(&["-v", "-s", "SIGRTMAX", ".1", "sleep", "1"])
         .fails()
         .stderr_contains("sending signal RTMAX to command");
+}
+
+#[cfg(target_os = "linux")]
+mod ptrace_tests {
+    use super::*;
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use uucore::signals::install_signal_handler;
+
+    const CHILD_ENV: &str = "UUTILS_TEST_TIMEOUT_PTRACE_TRACEME";
+    static SIGNAL_HANDLED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn on_signal(_: libc::c_int) {
+        SIGNAL_HANDLED.store(true, SeqCst);
+    }
+
+    #[allow(clippy::unnecessary_cast)]
+    fn traceme() -> libc::c_long {
+        let (pid, null): (libc::pid_t, _) = (0, null_mut::<libc::c_void>());
+        // SAFETY: requests parent (`timeout`) to trace this single-threaded child.
+        unsafe { libc::ptrace(libc::PTRACE_TRACEME as _, pid, null, null) }
+    }
+
+    #[ctor::ctor(unsafe)]
+    fn child_helper() {
+        let Ok(mode) = std::env::var(CHILD_ENV) else {
+            return;
+        };
+        if traceme() == -1 {
+            let err = std::io::Error::last_os_error().raw_os_error();
+            let denied = matches!(err, Some(libc::EPERM | libc::ENOSYS));
+            unsafe { libc::_exit(if denied { 77 } else { 78 }) };
+        }
+
+        let code = match mode.as_str() {
+            "signal" => {
+                // Stop #1 (SIGCONT) verifies detach; Stop #2 (SIGUSR1) verifies signal delivery.
+                let ok = unsafe { libc::raise(libc::SIGCONT) } == 0
+                    && traceme() == 0
+                    && install_signal_handler(libc::SIGUSR1, on_signal).is_ok()
+                    && unsafe { libc::raise(libc::SIGUSR1) } == 0
+                    && SIGNAL_HANDLED.load(SeqCst);
+                if ok { 42 } else { 79 }
+            }
+            "pause" => {
+                unsafe { libc::pause() };
+                82
+            }
+            "loop_ignore_term" => {
+                unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+                loop {
+                    unsafe { libc::raise(libc::SIGCONT) };
+                    let _ = traceme();
+                }
+            }
+            "loop_handle_term" if install_signal_handler(libc::SIGTERM, on_signal).is_ok() => {
+                while !SIGNAL_HANDLED.load(SeqCst) {
+                    unsafe { libc::raise(libc::SIGCONT) };
+                    if !SIGNAL_HANDLED.load(SeqCst) {
+                        let _ = traceme();
+                    }
+                }
+                // Sleep in `--kill-after` grace period; a leaked SIGALRM would SIGKILL early.
+                std::thread::sleep(Duration::from_millis(100));
+                42
+            }
+            _ => 83,
+        };
+        unsafe { libc::_exit(code) };
+    }
+
+    #[rstest]
+    #[case::detach_and_signal("signal", &["3"], 42, 1)]
+    #[case::timeout_preserve_status("pause", &["-p", ".1"], 128 + libc::SIGTERM, 1)]
+    #[case::repeated_stops_kill_after("loop_ignore_term", &["-k", ".2", ".1"], 128 + libc::SIGKILL, 1)]
+    #[case::kill_after_grace_period("loop_handle_term", &["-p", "-k", "3", ".05"], 42, 8)]
+    fn test_ptrace_traceme(
+        #[case] mode: &str,
+        #[case] args: &[&str],
+        #[case] expected_code: i32,
+        #[case] runs: usize,
+    ) {
+        let exe = std::env::current_exe().unwrap();
+        let ts = TestScenario::new(util_name!());
+        for _ in 0..runs {
+            let res = ts
+                .ucmd()
+                .env(CHILD_ENV, mode)
+                .timeout(Duration::from_secs(10))
+                .args(args)
+                .arg(&exe)
+                .run();
+            if res.code() == 77 {
+                return; // ptrace unavailable (e.g., restricted container)
+            }
+            res.code_is(expected_code).no_output();
+        }
+    }
 }
 
 /// The whole process tree must be timed out in non-foreground mode, not just
