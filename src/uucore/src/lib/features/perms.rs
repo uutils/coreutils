@@ -16,19 +16,19 @@ use crate::{show_error, translate};
 use clap::{Arg, ArgMatches, Command};
 
 use options::traverse;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::collections::HashSet;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::ffi::OsStr;
 use std::ffi::OsString;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 use walkdir::WalkDir;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::features::fs::FileInformation;
 use crate::features::fs::{metadata_is_root_dir, path_is_root_dir};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::features::safe_traversal::{
     DirFd, FileInfo, Metadata as TraversalMetadata, PinnedFile, SymlinkBehavior,
 };
@@ -240,7 +240,7 @@ fn report_root(path: &Path) {
 ///
 /// A pathname can be re-pointed between the stat and the open, so comparing
 /// (device, inode) is what detects the swap. The descriptor cannot be re-pointed after.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn fd_is(dir_fd: &DirFd, meta: &Metadata) -> std::io::Result<bool> {
     let opened = FileInfo::from_stat(&dir_fd.fstat()?);
     Ok(opened == FileInfo::new(meta.dev(), meta.ino()))
@@ -292,7 +292,7 @@ impl ChownExecutor {
         // Resolve the operand once. `--from`, `--preserve-root` and the
         // directory-vs-file classification were all decided on `meta`; re-opening the
         // pathname would let a swap apply those decisions to a different object.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         // We cannot check path.is_dir() here, as this would resolve symlinks
         let operand_fd = if meta.is_dir() {
             match DirFd::open(path, SymlinkBehavior::Follow) {
@@ -329,7 +329,7 @@ impl ChownExecutor {
 
         let ret = if self.matched(meta.uid(), meta.gid()) {
             // Use safe syscalls for root directory to prevent TOCTOU attacks on Linux
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             let chown_result = if let Some(dir_fd) = operand_fd.as_ref() {
                 self.safe_chown_dir(dir_fd, path, &meta)
                     .map(|_| String::new())
@@ -371,7 +371,7 @@ impl ChownExecutor {
                 )
             };
 
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
             let chown_result = wrap_chown(
                 path,
                 &meta,
@@ -408,11 +408,11 @@ impl ChownExecutor {
         };
 
         if self.recursive {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             {
                 ret | self.safe_dive_into(&root, &meta, operand_fd)
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
             {
                 ret | self.dive_into(&root)
             }
@@ -421,7 +421,7 @@ impl ChownExecutor {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn safe_chown_dir(&self, dir_fd: &DirFd, path: &Path, meta: &Metadata) -> Result<(), String> {
         std::os::unix::fs::fchown(dir_fd, self.dest_uid, self.dest_gid).map_err(|e| {
             format!(
@@ -443,7 +443,7 @@ impl ChownExecutor {
 
     /// Keep `file` if it is the one `meta` describes, which passed `--from`, and
     /// still passes; `None` if a rename put another file under its name since.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn hold(&self, meta: &impl MetadataExt, file: PinnedFile) -> IOResult<Option<PinnedFile>> {
         let held = file.metadata()?;
         let same = held.file_info() == FileInfo::new(meta.dev(), meta.ino());
@@ -452,7 +452,7 @@ impl ChownExecutor {
 
     /// Change the entry `name` of `dir_fd`, which `meta` describes and which passed
     /// `--from`, held by [`Self::hold`] with `--from`; whether it was changed.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn chown_entry(
         &self,
         dir_fd: &DirFd,
@@ -477,7 +477,7 @@ impl ChownExecutor {
     }
 
     /// `operand_fd` is the descriptor `traverse` opened and verified against `meta`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn safe_dive_into<P: AsRef<Path>>(
         &self,
         root: P,
@@ -518,7 +518,7 @@ impl ChownExecutor {
         ret
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn safe_traverse_dir(
         &self,
         dir_fd: &DirFd,
@@ -649,7 +649,7 @@ impl ChownExecutor {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     #[allow(clippy::cognitive_complexity)]
     fn dive_into<P: AsRef<Path>>(&self, root: P) -> i32 {
         let root = root.as_ref();
@@ -841,7 +841,7 @@ impl ChownExecutor {
     }
 
     /// Try to open directory with error reporting
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn try_open_dir(&self, path: &Path) -> Option<DirFd> {
         DirFd::open(path, SymlinkBehavior::Follow)
             .map_err(|e| {
@@ -857,7 +857,7 @@ impl ChownExecutor {
 
     /// Report ownership change with proper verbose output
     /// Returns 0 on success
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn report_ownership_change_success(
         &self,
         path: &Path,
@@ -1135,7 +1135,7 @@ mod tests {
     use tempfile::tempdir;
 
     /// `fd_is` must accept the directory that was stat'd and reject anything else.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn test_fd_is_identifies_the_stated_directory() {
         let temp_dir = tempdir().unwrap();
@@ -1162,7 +1162,7 @@ mod tests {
 
     /// `hold` must refuse a file renamed over the one that passed `--from`,
     /// even one that would pass too, and a file that no longer passes.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn test_hold_refuses_another_file() {
         let temp_dir = tempdir().unwrap();

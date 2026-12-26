@@ -342,7 +342,7 @@ impl DirFd {
     }
 
     /// Hold the file `name` relative to this directory, see [`PinnedFile`]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn pin_at(
         &self,
         name: &OsStr,
@@ -817,12 +817,12 @@ pub fn open_path_at<P: ?Sized + nix::NixPath>(
 
 /// A file of any type held without opening it (`O_PATH`), so that what is learned
 /// about it and done to it concern the same file, whatever its name points to.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub struct PinnedFile {
     fd: OwnedFd,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl PinnedFile {
     /// Hold the file at `path`
     pub fn open(path: &Path, symlink_behavior: SymlinkBehavior) -> io::Result<Self> {
