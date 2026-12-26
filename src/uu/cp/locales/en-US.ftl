@@ -55,6 +55,7 @@ cp-error-missing-file-operand = missing file operand
 cp-error-missing-destination-operand = missing destination file operand after { $source }
 cp-error-extra-operand = extra operand { $operand }
 cp-error-same-file = { $source } and { $dest } are the same file
+cp-error-cannot-backup = cannot backup { $dest }
 cp-error-backing-up-destroy-source = backing up { $dest } might destroy source;  { $source } not copied
 cp-error-cannot-open-for-reading = cannot open { $source } for reading: permission denied
 cp-error-not-writing-dangling-symlink = not writing through dangling symlink { $dest }

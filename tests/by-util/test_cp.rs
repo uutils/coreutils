@@ -1955,6 +1955,38 @@ fn test_cp_backup_numbered_allows_source_named_like_backup() {
     assert_eq!(at.read(TEST_HELLO_WORLD_SOURCE), "source content");
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[cfg(all(unix, not(target_os = "android")))]
+#[test]
+fn test_cp_backup_unreadable_dir() {
+    for extra in [&[][..], &["-l"]] {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.mkdir("d");
+        for (p, s) in [("a", "a"), ("b", "b"), ("d/f", "o")] {
+            at.write(p, s);
+        }
+        at.set_mode("d", 0o300);
+        if std::fs::read_dir(at.plus("d")).is_ok() {
+            at.set_mode("d", 0o755);
+            return;
+        }
+        let run = |a: &[&str]| scene.ucmd().args(extra).args(a).run();
+        let r1 = run(&["--backup=numbered", "a", "d/f"]);
+        let r2 = run(&["--backup=numbered", "b", "d/f"]);
+        let r3 = run(&["--backup=existing", "b", "d/f"]);
+        at.set_mode("d", 0o755);
+        r1.success().no_stderr();
+        r2.code_is(1)
+            .stderr_only("cp: cannot backup 'd/f': File exists\n");
+        r3.success().no_stderr();
+        for (p, want) in [("d/f", "b"), ("d/f~", "a"), ("d/f.~1~", "o")] {
+            assert_eq!(at.read(p), want);
+        }
+        assert!(!at.file_exists("d/f.~2~"));
+    }
+}
+
 #[test]
 fn test_cp_backup_no_clobber_conflicting_options() {
     new_ucmd!()
