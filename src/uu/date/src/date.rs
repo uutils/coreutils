@@ -31,6 +31,7 @@ use uucore::error::{UError, UResult, strip_errno};
 use uucore::i18n::datetime::{localize_format_string, should_use_icu_locale};
 use uucore::i18n::get_ctype_encoding;
 use uucore::quoting_style::{QuotingStyle, escape_bytes};
+use uucore::show_error;
 use uucore::translate;
 use uucore::translate_text;
 use uucore::{format_usage, show, show_if_err};
@@ -519,10 +520,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 )
             };
 
-            // GNU compatibility (Empty string):
-            // An empty string (or whitespace-only) should be treated as midnight today.
-            let is_empty_or_whitespace = trimmed.is_empty();
-
             // GNU compatibility (Military timezone 'J'):
             // 'J' is reserved for local time in military timezones.
             // GNU date accepts it and treats it as midnight today (00:00:00).
@@ -549,82 +546,63 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 && time_digits.len() <= 4
                 && time_digits.chars().all(|c| c.is_ascii_digit());
 
-            let date =
-                if is_empty_or_whitespace || trimmed == "-" || trimmed == "+" || is_military_j {
-                    // Treat empty string, single hyphen, or 'J' as midnight today in local time
+            let date = if is_midnight_today_input(trimmed) || is_military_j {
+                // GNU compatibility: an empty (or whitespace-only) string, a lone
+                // `-` or `+`, and 'J' are all midnight today
+                parse_midnight_today(&now, settings.utc, settings.debug)
+            } else if let Some((total_hours, day_delta)) = military_tz_with_offset {
+                // Military timezone with optional hour offset
+                // Convert to UTC time: midnight + military_tz_offset + additional_hours
+
+                // When calculating a military timezone with an optional hour offset, midnight may
+                // be crossed in either direction. `day_delta` indicates whether the date remains
+                // the same, moves to the previous day, or advances to the next day.
+                // Changing day can result in error, this closure will help handle these errors
+                // gracefully.
+                let format_date_with_epoch_fallback = |date: Result<ZonedDateTime, _>| -> String {
+                    date.and_then(|d| strtime::format("%F", &d))
+                        .unwrap_or_else(|_| String::from("1970-01-01"))
+                };
+                let date_part = match day_delta {
+                    DayDelta::Same => format_date_with_epoch_fallback(Ok(now.clone())),
+                    DayDelta::Next => format_date_with_epoch_fallback(now.tomorrow()),
+                    DayDelta::Previous => format_date_with_epoch_fallback(now.yesterday()),
+                };
+                let composed = format!("{date_part} {total_hours:02}:00:00 +00:00");
+                parse(&composed, false)
+            } else if is_pure_digits {
+                // Derive HH and MM from the digits
+                let (hh_opt, mm_opt) = if time_digits.len() <= 2 {
+                    (time_digits.parse::<u32>().ok(), Some(0u32))
+                } else {
+                    let (h, m) = time_digits.split_at(time_digits.len() - 2);
+                    (h.parse::<u32>().ok(), m.parse::<u32>().ok())
+                };
+
+                if let (Some(hh), Some(mm)) = (hh_opt, mm_opt) {
+                    // Compose a concrete datetime string for today with zone offset.
+                    // Use the already-determined 'now' and settings.utc to select offset.
                     let date_part =
                         strtime::format("%F", &now).unwrap_or_else(|_| String::from("1970-01-01"));
+                    // If -u, force +00:00; otherwise use the local offset of 'now'.
                     let offset = if settings.utc {
                         String::from("+00:00")
                     } else {
                         strtime::format("%:z", &now).unwrap_or_default()
                     };
                     let composed = if offset.is_empty() {
-                        format!("{date_part} 00:00")
+                        format!("{date_part} {hh:02}:{mm:02}")
                     } else {
-                        format!("{date_part} 00:00 {offset}")
+                        format!("{date_part} {hh:02}:{mm:02} {offset}")
                     };
-                    if settings.debug {
-                        let _ = writeln!(
-                            stderr(),
-                            "date: warning: using midnight as starting time: 00:00:00"
-                        );
-                    }
                     parse(&composed, false)
-                } else if let Some((total_hours, day_delta)) = military_tz_with_offset {
-                    // Military timezone with optional hour offset
-                    // Convert to UTC time: midnight + military_tz_offset + additional_hours
-
-                    // When calculating a military timezone with an optional hour offset, midnight may
-                    // be crossed in either direction. `day_delta` indicates whether the date remains
-                    // the same, moves to the previous day, or advances to the next day.
-                    // Changing day can result in error, this closure will help handle these errors
-                    // gracefully.
-                    let format_date_with_epoch_fallback =
-                        |date: Result<ZonedDateTime, _>| -> String {
-                            date.and_then(|d| strtime::format("%F", &d))
-                                .unwrap_or_else(|_| String::from("1970-01-01"))
-                        };
-                    let date_part = match day_delta {
-                        DayDelta::Same => format_date_with_epoch_fallback(Ok(now.clone())),
-                        DayDelta::Next => format_date_with_epoch_fallback(now.tomorrow()),
-                        DayDelta::Previous => format_date_with_epoch_fallback(now.yesterday()),
-                    };
-                    let composed = format!("{date_part} {total_hours:02}:00:00 +00:00");
-                    parse(&composed, false)
-                } else if is_pure_digits {
-                    // Derive HH and MM from the digits
-                    let (hh_opt, mm_opt) = if time_digits.len() <= 2 {
-                        (time_digits.parse::<u32>().ok(), Some(0u32))
-                    } else {
-                        let (h, m) = time_digits.split_at(time_digits.len() - 2);
-                        (h.parse::<u32>().ok(), m.parse::<u32>().ok())
-                    };
-
-                    if let (Some(hh), Some(mm)) = (hh_opt, mm_opt) {
-                        // Compose a concrete datetime string for today with zone offset.
-                        // Use the already-determined 'now' and settings.utc to select offset.
-                        let date_part = strtime::format("%F", &now)
-                            .unwrap_or_else(|_| String::from("1970-01-01"));
-                        // If -u, force +00:00; otherwise use the local offset of 'now'.
-                        let offset = if settings.utc {
-                            String::from("+00:00")
-                        } else {
-                            strtime::format("%:z", &now).unwrap_or_default()
-                        };
-                        let composed = if offset.is_empty() {
-                            format!("{date_part} {hh:02}:{mm:02}")
-                        } else {
-                            format!("{date_part} {hh:02}:{mm:02} {offset}")
-                        };
-                        parse(&composed, false)
-                    } else {
-                        // Fallback on parse failure of digits
-                        parse(input, true)
-                    }
                 } else {
+                    // Fallback on parse failure of digits
                     parse(input, true)
-                };
+                }
+            } else {
+                parse(input, true)
+            };
 
             let iter = std::iter::once(date);
             Box::new(iter)
@@ -632,6 +610,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         DateSource::Stdin => parse_dates_from_reader(
             std::io::stdin(),
             &now,
+            settings.utc,
             DebugOptions::new(settings.debug, true),
         ),
         DateSource::File(ref path) => {
@@ -642,7 +621,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             }
             let file =
                 File::open(path).map_err_context(|| path.as_os_str().maybe_quote().to_string())?;
-            parse_dates_from_reader(file, &now, DebugOptions::new(settings.debug, true))
+            parse_dates_from_reader(
+                file,
+                &now,
+                settings.utc,
+                DebugOptions::new(settings.debug, true),
+            )
         }
         DateSource::FileMtime(ref path) => {
             let metadata = std::fs::metadata(path)
@@ -1576,6 +1560,46 @@ fn try_parse_with_abbreviation<S: AsRef<str>>(
     Some(zoned.with_time_zone(now.time_zone().clone()))
 }
 
+/// Whether a date string only asks for midnight today: it is empty,
+/// whitespace, or a lone `-` or `+`.
+fn is_midnight_today_input(input: &str) -> bool {
+    let input = input.trim();
+    input.is_empty() || input == "-" || input == "+"
+}
+
+/// The date string for midnight today, in the local time zone or in UTC.
+///
+/// GNU parses an empty date string (or a lone `-`) as midnight today; this is
+/// the equivalent input for our parser. The start of the day is resolved in
+/// the time zone itself, because on a DST transition day the UTC offset at
+/// midnight is not the offset right now.
+fn midnight_today(now: &ZonedDateTime, utc: bool) -> String {
+    let today = if utc {
+        now.with_time_zone(TimeZone::UTC)
+    } else {
+        now.clone()
+    };
+    let midnight = today.start_of_day().unwrap_or(today);
+    strtime::format("%F %H:%M %:z", &midnight).unwrap_or_else(|_| String::from("1970-01-01 00:00"))
+}
+
+/// Parse midnight today, which is how GNU reads an empty date string, `-`
+/// or `+`, and print the `--debug` warning GNU gives for it.
+fn parse_midnight_today(
+    now: &ZonedDateTime,
+    utc: bool,
+    debug: bool,
+) -> Result<ParsedDateTime, (String, parse_datetime::ParseDateTimeError)> {
+    if debug {
+        show_error!("warning: using midnight as starting time: 00:00:00");
+    }
+    parse_date(
+        midnight_today(now, utc),
+        now,
+        DebugOptions::new(debug, false),
+    )
+}
+
 /// Helper function to parse dates from a line-based reader (stdin or file)
 ///
 /// Takes any `Read` source, reads it line by line, and parses each line as a date.
@@ -1583,6 +1607,7 @@ fn try_parse_with_abbreviation<S: AsRef<str>>(
 fn parse_dates_from_reader<R: Read + 'static>(
     reader: R,
     now: &ZonedDateTime,
+    utc: bool,
     dbg_opts: DebugOptions,
 ) -> Box<
     dyn Iterator<Item = Result<ParsedDateTime, (String, parse_datetime::ParseDateTimeError)>> + '_,
@@ -1603,6 +1628,9 @@ fn parse_dates_from_reader<R: Read + 'static>(
             bytes.pop();
         }
         Some(match std::str::from_utf8(&bytes) {
+            // GNU compatibility: an empty (or whitespace-only) line and a lone
+            // `-` or `+` are midnight today, just like `-d ''`, not the current time.
+            Ok(s) if is_midnight_today_input(s) => parse_midnight_today(now, utc, dbg_opts.debug),
             Ok(s) => parse_date(s, now, dbg_opts),
             // Report lines with invalid UTF-8 (with non-printable bytes
             // octal-escaped like GNU) instead of silently stopping the input
