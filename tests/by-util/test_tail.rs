@@ -2484,6 +2484,39 @@ fn wait_for_output(
 
 #[uutests::wasi_ignore(TailFollowDisabled)]
 #[test]
+#[cfg(target_os = "linux")]
+fn test_follow_name_hard_link_write() {
+    // A write through another hard link to the followed file is reported by
+    // the parent directory watch under that other name, so tail must also
+    // watch the file itself to notice it, as GNU tail does.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.write("log", "one\n");
+    at.mkdir("sub");
+    at.hard_link("log", "sub/other");
+
+    let mut p = ts.ucmd().args(&["-F", "log"]).run_no_wait();
+    wait_for_output(&mut p, "one\n", "");
+
+    at.append("sub/other", "two\n");
+    wait_for_output(&mut p, "one\ntwo\n", "");
+
+    // Truncating through the hard link is noticed as well.
+    at.write("sub/other", "new\n");
+    let expected_stderr = format!("{}: log: file truncated\n", ts.util_name);
+    wait_for_output(&mut p, "one\ntwo\nnew\n", &expected_stderr);
+
+    p.make_assertion().is_alive();
+    p.kill()
+        .make_assertion()
+        .with_all_output()
+        .stderr_is(expected_stderr)
+        .stdout_is("one\ntwo\nnew\n");
+}
+
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
 #[cfg(all(not(target_os = "android"), not(target_os = "freebsd")))] // FIXME: for currently not working platforms
 fn test_follow_name_truncate1() {
     // This test triggers a truncate event while `tail --follow=name file` is running.
