@@ -34,7 +34,7 @@ pub(crate) fn factorize(mut n: u64) -> U64Factors {
 
     let twos = n.trailing_zeros();
     if twos > 0 {
-        factors.push(2, twos as u8);
+        factors.push_last(2, twos as u8);
         n >>= twos;
     }
     factorize_odd(n, 0, &mut factors);
@@ -42,7 +42,8 @@ pub(crate) fn factorize(mut n: u64) -> U64Factors {
 }
 
 /// Factorize an odd `n` that has no factor in the first `tried` blocks of
-/// [`SMALL_PRIMES`], adding its prime factors to `factors`.
+/// [`SMALL_PRIMES`], adding its prime factors to `factors`, which must hold
+/// smaller primes only.
 ///
 /// The `u128` engine also calls this, once what it has left fits in a `u64`,
 /// so that it does not try the same small primes again.
@@ -75,7 +76,17 @@ pub(crate) fn factorize_odd<T, const N: usize>(
             }
         }
     }
+    factorize_cofactor(n, factors);
+}
 
+/// Factorize an odd `n` that has no factor in [`SMALL_PRIMES`], or 1.
+///
+/// The `u128` engine calls this for the parts of a number that fit in a `u64`
+/// after trial division.
+pub(crate) fn factorize_cofactor<T, const N: usize>(n: u64, factors: &mut Factors<T, N>)
+where
+    T: From<u64> + Copy + Ord + Default,
+{
     if n == 1 {
         return;
     }
@@ -94,7 +105,7 @@ where
     T: From<u64> + Copy + Ord + Default,
 {
     if n > 1 {
-        factors.push(T::from(n), 1);
+        factors.push_last(T::from(n), 1);
     }
 }
 
@@ -118,12 +129,12 @@ where
             exponent += 1;
             quotient = n.wrapping_mul(divisor.inverse);
         }
-        factors.push(T::from(prime), exponent);
+        factors.push_last(T::from(prime), exponent);
     }
     n
 }
 
-/// Factorize an odd `n` that has no factor in [`SMALL_PRIMES`].
+/// Factorize an odd `n` above 1 that has no factor in [`SMALL_PRIMES`].
 ///
 /// The recursion is shallow: every prime factor is above 2^12, so there are
 /// at most five of them.

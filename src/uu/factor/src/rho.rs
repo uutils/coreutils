@@ -56,6 +56,18 @@ impl<T: Copy + Ord + Default, const N: usize> Factors<T, N> {
         self.len += 1;
     }
 
+    /// Record a prime larger than all those recorded so far.
+    ///
+    /// Trial division finds the primes in increasing order, so it does not
+    /// need the search and the moves of [`Factors::push`].
+    #[inline]
+    pub(crate) fn push_last(&mut self, prime: T, exponent: u8) {
+        debug_assert!(self.len == 0 || self.primes[self.len - 1] < prime);
+        self.primes[self.len] = prime;
+        self.exponents[self.len] = exponent;
+        self.len += 1;
+    }
+
     /// The `(prime, exponent)` pairs, by increasing prime.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (T, usize)> + '_ {
         self.primes[..self.len]

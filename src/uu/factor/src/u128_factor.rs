@@ -47,7 +47,7 @@ pub(crate) fn factorize(mut n: u128) -> U128Factors {
 
     let twos = n.trailing_zeros();
     if twos > 0 {
-        factors.push(2, twos as u8);
+        factors.push_last(2, twos as u8);
         n >>= twos;
     }
 
@@ -66,7 +66,7 @@ pub(crate) fn factorize(mut n: u128) -> U128Factors {
                 exponent += 1;
             }
             if exponent > 0 {
-                factors.push(u128::from(prime), exponent);
+                factors.push_last(u128::from(prime), exponent);
             }
         }
     }
@@ -94,8 +94,7 @@ fn exact_quotient(n: u128, prime: u64, inverse: u128) -> Option<u128> {
 /// `u64`, and each level splits `n` in two.
 fn factorize_cofactor(n: u128, factors: &mut U128Factors) {
     if let Ok(n) = u64::try_from(n) {
-        // Every small prime has been tried already.
-        u64_factor::factorize_odd(n, SMALL_PRIMES.len(), factors);
+        u64_factor::factorize_cofactor(n, factors);
         return;
     }
 
