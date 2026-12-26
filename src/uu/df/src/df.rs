@@ -385,6 +385,14 @@ fn get_named_filesystems<P>(paths: &[P], opt: &Options) -> UResult<Vec<Filesyste
 where
     P: AsRef<Path>,
 {
+    // Opening a directory can trigger an automount. Failure is non-fatal
+    // because stat can still succeed when the directory is not readable.
+    for path in paths {
+        if path.as_ref().is_dir() {
+            let _ = std::fs::File::open(path);
+        }
+    }
+
     // The list of all mounted filesystems.
     let mounts_result = read_fs_list();
 
