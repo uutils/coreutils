@@ -1966,6 +1966,17 @@ fn test_width_invalid_numbers() {
     }
 }
 
+#[cfg(all(target_pointer_width = "64", not(wasi_runner)))]
+#[test]
+fn test_width_too_large_for_the_line_buffer() {
+    for width in ["9223372036854775807", "18446744073709551615"] {
+        new_ucmd!()
+            .args(&["-b", &format!("--width={width}")])
+            .fails_with_code(1)
+            .stderr_only(format!("od: {width} is too large\n"));
+    }
+}
+
 #[test]
 fn test_od_zero_byte_type_size() {
     for spec in ["x0", "d0", "o00", "u0", "f0"] {
