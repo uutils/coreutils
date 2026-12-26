@@ -2193,11 +2193,15 @@ fn context_for(src: &Path, dest: &Path) -> String {
 }
 
 /// Implements a simple backup copy for the destination file .
-/// if `is_dest_symlink` flag is set to true dest will be renamed to `backup_path`
+/// if `rename` flag is set to true dest will be renamed to `backup_path`
 /// TODO: for the backup, should this function be replaced by `copy_file(...)`?
-fn backup_dest(dest: &Path, backup_path: &Path, is_dest_symlink: bool) -> CopyResult<()> {
-    if is_dest_symlink {
+fn backup_dest(dest: &Path, backup_path: &Path, rename: bool) -> CopyResult<()> {
+    if rename {
         fs::rename(dest, backup_path)?;
+        // Renaming does nothing if both are already hard links to the same file.
+        if are_hardlinks_to_same_file(backup_path, dest) {
+            return Err(translate!("cp-error-file-exists", "path" => backup_path.quote()).into());
+        }
     } else {
         match fs::remove_file(backup_path) {
             Ok(()) => {}
@@ -2229,8 +2233,6 @@ fn is_forbidden_to_copy_to_same_file(
     options: &Options,
     source_in_command_line: bool,
 ) -> bool {
-    // TODO To match the behavior of GNU cp, we also need to check
-    // that the file is a regular file.
     let source_is_symlink = source.is_symlink();
     let dest_is_symlink = dest.is_symlink();
     // only disable dereference if both source and dest is symlink and dereference flag is disabled
@@ -2240,10 +2242,11 @@ fn is_forbidden_to_copy_to_same_file(
         return false;
     }
     if options.backup != BackupMode::None {
-        if options.force() && !source_is_symlink {
+        // A FIFO, socket or device gets renamed for the backup, so `source` would be gone.
+        if options.force() && !source_is_symlink && source.is_file() {
             return false;
         }
-        if source_is_symlink && !options.dereference {
+        if source_is_symlink && !options.dereference(source_in_command_line) {
             return false;
         }
         if dest_is_symlink {
@@ -2339,7 +2342,9 @@ fn handle_existing_dest(
             return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote())
             .into());
         }
-        is_dest_removed = dest.is_symlink();
+        // Copying a FIFO would wait for a writer. A directory must not make way for a file.
+        let dest_type = dest.symlink_metadata()?.file_type();
+        is_dest_removed = !dest_type.is_file() && !dest_type.is_dir();
         backup_dest(dest, backup_path, is_dest_removed)?;
     }
     if !is_dest_removed {
@@ -2851,7 +2856,7 @@ fn copy_file(
                 }
             } else if options.backup != BackupMode::None && !dest_is_symlink {
                 if source == dest {
-                    if !options.force() {
+                    if !options.force() || !source.is_file() {
                         return Ok(());
                     }
                 } else {
