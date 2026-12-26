@@ -4416,7 +4416,6 @@ dependencies = [
  "time",
  "unic-langid",
  "unicode-width",
- "unit-prefix",
  "utmp-classic",
  "uucore_procs",
  "walkdir",

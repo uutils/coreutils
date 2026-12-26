@@ -42,7 +42,6 @@ rustc-hash = { workspace = true }
 # so making it a direct dependency here is free and keeps char_width available
 # on all targets (a feature-gated optional dep failed to activate on wasm).
 unicode-width = { workspace = true }
-unit-prefix = { workspace = true, optional = true }
 uucore_procs = { workspace = true }
 z85 = { workspace = true, optional = true }
 zerocopy = { workspace = true, optional = true, features = ["alloc"] }
@@ -189,7 +188,6 @@ format = [
   "parser-num",
   "num-traits",
   "quoting-style",
-  "unit-prefix",
 ]
 i18n-all = ["i18n-charmap", "i18n-collator", "i18n-decimal", "i18n-datetime"]
 i18n-charmap = ["i18n-common"]
