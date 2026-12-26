@@ -13,7 +13,6 @@ sort-after-help = Le format de clé est CHAMP[.CAR][OPTIONS][,CHAMP[.CAR]][OPTIO
 # Messages d'erreur
 sort-open-failed = échec d'ouverture : {$path} : {$error}
 sort-truncate-failed = échec de troncature : {$path} : {$error}
-sort-parse-key-error = échec d'analyse de la clé {$key} : {$msg}
 sort-cannot-read = impossible de lire : {$path} : {$error}
 sort-read-failed = échec de lecture : {$error}
 sort-open-tmp-file-failed = échec d'ouverture du fichier temporaire : {$error}
@@ -31,9 +30,7 @@ sort-no-input-from = aucune entrée depuis {$file}
 sort-invalid-zero-length-filename = {$file}:{$line_num} : nom de fichier de longueur zéro invalide
 sort-options-incompatible = les options '-{$opt1}{$opt2}' sont incompatibles
 sort-invalid-key = clé invalide {$key}
-sort-failed-parse-field-index = échec d'analyse de l'index de champ {$field} {$error}
 sort-field-index-cannot-be-zero = l'index de champ ne peut pas être 0
-sort-failed-parse-char-index = échec d'analyse de l'index de caractère {$char} : {$error}
 sort-invalid-option = option invalide : '{$option}'
 sort-invalid-field-spec = {$msg} : spécification de champ invalide {$spec}
 sort-invalid-count-at-start-of = nombre invalide au début de {$string}
@@ -64,6 +61,7 @@ sort-error-disorder = {$file}:{$line_number}: désordre : {$line}
 sort-error-buffer-size-too-big = La taille du tampon {$size} ne rentre pas dans l'espace d'adressage
 sort-error-no-match-for-key = ^ aucune correspondance pour la clé
 sort-error-write-failed = échec d'écriture : {$output}
+sort-standard-output = sortie standard
 sort-failed-to-delete-temporary-directory = échec de suppression du répertoire temporaire : {$error}
 sort-failed-to-set-up-signal-handler = échec de configuration du gestionnaire de signal : {$error}
 

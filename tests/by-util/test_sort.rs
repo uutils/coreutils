@@ -1732,6 +1732,26 @@ fn test_merge_flush_error_is_reported() {
         .stderr_is("sort: write failed: 'standard output': No space left on device\n");
 }
 
+// spell-checker:disable
+#[test]
+#[cfg(target_os = "linux")]
+fn test_write_failed_translates_standard_output_name() {
+    use std::fs::File;
+
+    let ts = TestScenario::new("sort");
+    ts.fixtures.write("input.txt", "line\n");
+
+    let dev_full = File::create("/dev/full").expect("Failed to open /dev/full");
+    ts.ucmd()
+        .env("LANG", "fr_FR.UTF-8")
+        .env("LC_ALL", "fr_FR.UTF-8")
+        .args(&["-m", "input.txt"])
+        .set_stdout(dev_full)
+        .fails()
+        .stderr_contains("échec d'écriture : 'sortie standard'");
+}
+// spell-checker:enable
+
 #[test]
 #[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_unique() {
