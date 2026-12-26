@@ -22,7 +22,7 @@ use uucore::error::{FromIo, UError, UResult, USimpleError, strip_errno};
 use uucore::line_ending::LineEnding;
 use uucore::parser::parse_signed_num::number_offset;
 use uucore::parser::parse_size::ParseSizeError;
-use uucore::quoting_style::locale_aware_shell_escape;
+use uucore::quoting_style::{locale_aware_shell_escape, locale_aware_shell_escape_always};
 use uucore::show;
 use uucore::translate;
 
@@ -41,7 +41,7 @@ use take::take_lines;
 #[derive(Debug, thiserror::Error)]
 enum HeadError {
     /// Wrapper around `io::Error`
-    #[error("{}", translate!("head-error-reading-file", "name" => name.quote(), "err" => err))]
+    #[error("{}", translate!("head-error-reading-file", "name" => locale_aware_shell_escape_always(name), "err" => err))]
     Io { name: PathBuf, err: io::Error },
 
     #[error("{}", translate!("head-error-parse-error", "err" => .0))]
@@ -463,7 +463,7 @@ fn head_file(
         let name = if operand == "-" {
             translate!("head-name-stdin").quote().to_string()
         } else {
-            operand.quote().to_string()
+            locale_aware_shell_escape_always(operand)
         };
         let message = translate!(key, "name" => name, "err" => err);
         flush_and_show(out, USimpleError::new(1, message))?;
@@ -581,7 +581,7 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                                 &mut out,
                                 USimpleError::new(
                                     1,
-                                    translate!("head-error-reading-file", "name" => file.quote(), "err" => translate!("error-is-a-directory-text")),
+                                    translate!("head-error-reading-file", "name" => locale_aware_shell_escape_always(file), "err" => translate!("error-is-a-directory-text")),
                                 ),
                             )?;
                         }
@@ -591,7 +591,7 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                     flush_and_show(
                         &mut out,
                         err.map_err_context(
-                            || translate!("head-error-cannot-open", "name" => file.quote()),
+                            || translate!("head-error-cannot-open", "name" => locale_aware_shell_escape_always(file)),
                         ),
                     )?;
                     continue;
