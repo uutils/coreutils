@@ -730,18 +730,21 @@ fn exchange_two_paths(from: &Path, to: &Path, opts: &Options) -> UResult<()> {
         return Err(MvError::SameFile(from.quote().to_string(), to.quote().to_string()).into());
     }
 
-    if to.symlink_metadata().is_ok() {
-        from.symlink_metadata()
-            .map_err_context(|| translate!("mv-error-cannot-stat", "path" => from.quote()))?;
-        if !should_replace(from, to, opts).map_err(|e| {
+    // The source is stat'd before anything is attempted, so a missing source
+    // is a failure to stat it whether or not the target happens to exist.
+    from.symlink_metadata()
+        .map_err_context(|| translate!("mv-error-cannot-stat", "path" => from.quote()))?;
+
+    if to.symlink_metadata().is_ok()
+        && !should_replace(from, to, opts).map_err(|e| {
             if e.raw_os_error().is_some() {
                 cannot_exchange_error(e, from, to)
             } else {
                 USimpleError::new(1, e.to_string())
             }
-        })? {
-            return Ok(());
-        }
+        })?
+    {
+        return Ok(());
     }
 
     renameat_with(CWD, from, CWD, to, RenameFlags::EXCHANGE)

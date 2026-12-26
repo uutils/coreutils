@@ -4714,3 +4714,16 @@ fn test_mv_exchange_missing_source_reports_stat() {
 
     assert!(at.file_exists("d2"));
 }
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_both_missing_reports_stat() {
+    // The source is stat'd first, so it is the one named even when neither
+    // path exists.
+    new_ucmd!()
+        .args(&["--exchange", "x", "y"])
+        .fails()
+        .code_is(1)
+        .stderr_is("mv: cannot stat 'x': No such file or directory\n");
+}
