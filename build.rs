@@ -9,6 +9,7 @@ use std::env;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+use std::process::Command;
 
 pub fn main() {
     const ENV_FEATURE_PREFIX: &str = "CARGO_FEATURE_";
@@ -125,4 +126,48 @@ pub fn main() {
     mf.write_all(b"\n}\n").unwrap();
 
     mf.flush().unwrap();
+
+    if env::var("CARGO_FEATURE_UUDOC").is_ok() {
+        write_utils_per_platform(Path::new(&out_dir));
+    }
+}
+
+/// Save which utilities each platform supports, so that `uudoc` does not need
+/// the source tree at runtime.
+fn write_utils_per_platform(out_dir: &Path) {
+    println!("cargo:rerun-if-changed=Cargo.toml");
+
+    let entries = [
+        ("unix", "feat_os_unix"),
+        ("windows", "feat_os_windows"),
+        ("unix_android", "feat_os_unix_android"),
+        ("linux", "feat_os_unix,feat_selinux"),
+    ]
+    .map(|(platform, features)| format!("({platform:?}, &{:?})", utils_for_features(features)))
+    .join(", ");
+
+    let mut file = File::create(out_dir.join("utils_per_platform.rs")).unwrap();
+    writeln!(
+        file,
+        "const UTILS_PER_PLATFORM: &[(&str, &[&str])] = &[{entries}];"
+    )
+    .unwrap();
+}
+
+fn utils_for_features(features: &str) -> Vec<String> {
+    let output = Command::new(env::var_os("CARGO").unwrap())
+        .args(["tree", "--depth", "1", "--format", "{lib}"])
+        .args(["--features", features, "--prefix", "none"])
+        .output()
+        .expect("failed to run `cargo tree`");
+    assert!(
+        output.status.success(),
+        "`cargo tree` failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("`cargo tree` output is not UTF-8")
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("uu_").map(ToString::to_string))
+        .collect()
 }
