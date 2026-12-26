@@ -337,13 +337,16 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         Err(err) => err,
     };
     let exit_code = match e.kind() {
-        std::io::ErrorKind::PermissionDenied => 126,
         std::io::ErrorKind::NotFound => 127,
-        _ => 1,
+        _ => 126,
     };
     Err(USimpleError::new(
         exit_code,
-        translate!("stdbuf-error-failed-to-execute", "error" => strip_errno(&e)),
+        translate!(
+            "stdbuf-error-failed-to-run-command",
+            "command" => first_command.quote(),
+            "error" => strip_errno(&e)
+        ),
     ))
 }
 
