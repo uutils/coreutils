@@ -186,7 +186,7 @@ pub fn get_canonical_util_name(util_name: &str) -> &str {
 #[macro_export]
 macro_rules! bin_inner {
     ($util:ident, $post:expr) => {
-        pub fn main() {
+        pub fn main() -> std::process::ExitCode {
             use std::io::Write;
             use uucore::locale;
 
@@ -196,33 +196,36 @@ macro_rules! bin_inner {
 
             // suppress extraneous error output for SIGPIPE failures/panics
             uucore::panic::mute_sigpipe_panic();
-            locale::setup_localization(uucore::get_canonical_util_name(stringify!($util)))
-                .unwrap_or_else(|err| {
-                    match err {
-                        uucore::locale::LocalizationError::ParseResource {
-                            error: err_msg,
-                            snippet,
-                        } => eprintln!("Localization parse error at {snippet}: {err_msg:?}"),
-                        other => eprintln!("Could not init the localization system: {other}"),
-                    }
-                    std::process::exit(99)
-                });
+            if let Err(err) =
+                locale::setup_localization(uucore::get_canonical_util_name(stringify!($util)))
+            {
+                match err {
+                    uucore::locale::LocalizationError::ParseResource {
+                        error: err_msg,
+                        snippet,
+                    } => eprintln!("Localization parse error at {snippet}: {err_msg:?}"),
+                    other => eprintln!("Could not init the localization system: {other}"),
+                }
+                return std::process::ExitCode::from(99);
+            }
 
             // execute utility code
             let code = $util::uumain(uucore::args_os());
             $post
 
             // WASI's proc_exit traps on exit statuses outside [0, 126); remap first.
+            // WASI preview 2 and later report any nonzero code returned from main as 1.
             #[cfg(target_os = "wasi")]
             let code = uucore::error::wasi_safe_exit_code(code);
-            std::process::exit(code);
+            // ExitCode only holds a u8; larger codes (Windows) go through exit.
+            u8::try_from(code).map_or_else(|_| std::process::exit(code), std::process::ExitCode::from)
         }
     };
 }
 /// Execute utility code for `util`.
 ///
 /// This macro expands to a main function that invokes the `uumain` function in `util`
-/// Exits with code returned by `uumain`.
+/// Returns the code from `uumain` as the exit status.
 #[macro_export]
 macro_rules! bin {
     ($util:ident, no_flush) => {
