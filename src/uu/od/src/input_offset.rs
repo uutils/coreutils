@@ -4,7 +4,9 @@
 // file that was distributed with this source code.
 
 use std::fmt;
-use std::io::{self, Write};
+use std::io::Write;
+use uucore::error::{UResult, USimpleError};
+use uucore::translate;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Radix {
@@ -16,12 +18,14 @@ pub enum Radix {
 
 /// provides the byte offset printed at the left margin
 pub struct InputOffset {
-    /// The radix to print the byte offset. [`Radix::NoPrefix`] will not print a byte offset.
+    /// The radix to print the byte offset. [`Radix::NoPrefix`] will not print a byte offset,
+    /// unless a label is used.
     radix: Radix,
     /// The current position. Initialize at `new`, increase using `increase_position`.
     byte_pos: u64,
     /// An optional label printed in parentheses, typically different from `byte_pos`,
     /// but will increase with the same value if `byte_pos` in increased.
+    /// Like GNU od, [`Radix::NoPrefix`] prints `byte_pos` in parentheses instead.
     label: Option<u64>,
 }
 
@@ -39,7 +43,27 @@ impl InputOffset {
     pub fn increase_position(&mut self, n: u64) {
         self.byte_pos += n;
         if let Some(l) = self.label {
-            self.label = Some(l + n);
+            // Saturate so that a label past `i64::MAX` is still caught by `check_label`.
+            self.label = Some(l.saturating_add(n));
+        }
+    }
+
+    /// Fails if the label has grown past `i64::MAX`, the largest pseudo-address
+    /// GNU od accepts. Like GNU od, the byte offset of the line is still printed first.
+    /// With [`Radix::NoPrefix`] the label is not printed, so it cannot be too large.
+    pub fn check_label(&self, writer: &mut impl Write) -> UResult<()> {
+        match self.label {
+            Some(l) if i64::try_from(l).is_err() && self.radix != Radix::NoPrefix => {
+                let offset = Self::new(self.radix, self.byte_pos, None);
+                write!(writer, "{offset} ")?;
+                // so the offset shows up before the error message
+                writer.flush()?;
+                Err(USimpleError::new(
+                    1,
+                    translate!("od-error-pseudo-address-too-large"),
+                ))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -55,7 +79,8 @@ impl InputOffset {
 
     /// Prints the byte offset followed by a newline, or nothing at all if
     /// both `Radix::NoPrefix` was set and no label (--traditional) is used.
-    pub fn write_final_offset(&self, writer: &mut impl Write) -> io::Result<()> {
+    pub fn write_final_offset(&self, writer: &mut impl Write) -> UResult<()> {
+        self.check_label(writer)?;
         if self.radix != Radix::NoPrefix || self.label.is_some() {
             writeln!(writer, "{}", self.format_byte_offset())?;
         }
@@ -74,7 +99,7 @@ impl fmt::Display for InputOffset {
             (Radix::Octal, None) => write!(f, "{:07o}", self.byte_pos),
             (Radix::Octal, Some(l)) => write!(f, "{:07o} ({l:07o})", self.byte_pos),
             (Radix::NoPrefix, None) => Ok(()),
-            (Radix::NoPrefix, Some(l)) => write!(f, "({l:07o})"),
+            (Radix::NoPrefix, Some(_)) => write!(f, "({:07o})", self.byte_pos),
         }
     }
 }
@@ -105,6 +130,22 @@ fn test_input_offset() {
 }
 
 #[test]
+fn test_input_offset_label_too_large() {
+    let mut sut = InputOffset::new(Radix::Hexadecimal, 0, Some(i64::MAX as u64));
+    let mut out = Vec::new();
+    sut.check_label(&mut out).unwrap();
+    assert!(out.is_empty());
+
+    sut.increase_position(16);
+    sut.check_label(&mut out).unwrap_err();
+    assert_eq!(b"000010 ", &out[..]);
+
+    // a label is not printed without an address radix, so it cannot be too large
+    sut.set_radix(Radix::NoPrefix);
+    sut.check_label(&mut out).unwrap();
+}
+
+#[test]
 fn test_input_offset_with_label() {
     let mut sut = InputOffset::new(Radix::Hexadecimal, 10, Some(20));
     assert_eq!("00000a (000014)", &sut.format_byte_offset());
@@ -121,8 +162,9 @@ fn test_input_offset_with_label() {
     sut.set_radix(Radix::Octal);
     assert_eq!("0000024 (0000036)", &sut.format_byte_offset());
 
+    // like GNU od, the byte offset is shown instead of the label
     sut.set_radix(Radix::NoPrefix);
-    assert_eq!("(0000036)", &sut.format_byte_offset());
+    assert_eq!("(0000024)", &sut.format_byte_offset());
 
     sut.increase_position(10);
     sut.set_radix(Radix::Octal);
