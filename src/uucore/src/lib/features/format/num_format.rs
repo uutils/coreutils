@@ -16,6 +16,15 @@ use std::io::Write;
 use super::spec::{CanAsterisk, Length, Spec};
 use super::{ExtendedBigDecimal, FormatError, check_precision};
 
+/// The width or precision written in a spec; `*`, which takes it from an argument, is an error.
+fn fixed_value(value: Option<CanAsterisk<usize>>) -> Result<Option<usize>, FormatError> {
+    match value {
+        Some(CanAsterisk::Fixed(x)) => Ok(Some(x)),
+        None => Ok(None),
+        Some(CanAsterisk::Asterisk(_)) => Err(FormatError::WrongSpecType),
+    }
+}
+
 pub trait Formatter<T> {
     fn fmt(&self, writer: impl Write, x: T) -> std::io::Result<()>;
     fn try_from_spec(s: Spec) -> Result<Self, FormatError>
@@ -106,17 +115,8 @@ impl Formatter<i64> for SignedInt {
             return Err(FormatError::WrongSpecType);
         };
 
-        let width = match width {
-            Some(CanAsterisk::Fixed(x)) => x,
-            None => 0,
-            Some(CanAsterisk::Asterisk(_)) => return Err(FormatError::WrongSpecType),
-        };
-
-        let precision = match precision {
-            Some(CanAsterisk::Fixed(x)) => Some(x),
-            None => None,
-            Some(CanAsterisk::Asterisk(_)) => return Err(FormatError::WrongSpecType),
-        };
+        let width = fixed_value(width)?.unwrap_or(0);
+        let precision = fixed_value(precision)?;
 
         Ok(Self {
             width,
@@ -203,17 +203,8 @@ impl Formatter<u64> for UnsignedInt {
             return Err(FormatError::WrongSpecType);
         };
 
-        let width = match width {
-            Some(CanAsterisk::Fixed(x)) => x,
-            None => 0,
-            Some(CanAsterisk::Asterisk(_)) => return Err(FormatError::WrongSpecType),
-        };
-
-        let precision = match precision {
-            Some(CanAsterisk::Fixed(x)) => Some(x),
-            None => None,
-            Some(CanAsterisk::Asterisk(_)) => return Err(FormatError::WrongSpecType),
-        };
+        let width = fixed_value(width)?.unwrap_or(0);
+        let precision = fixed_value(precision)?;
 
         Ok(Self {
             variant,
@@ -346,17 +337,8 @@ impl Formatter<&ExtendedBigDecimal> for Float {
             return Err(FormatError::WrongSpecType);
         }
 
-        let width = match width {
-            Some(CanAsterisk::Fixed(x)) => x,
-            None => 0,
-            Some(CanAsterisk::Asterisk(_)) => return Err(FormatError::WrongSpecType),
-        };
-
-        let precision = match precision {
-            Some(CanAsterisk::Fixed(x)) => Some(x),
-            None => None,
-            Some(CanAsterisk::Asterisk(_)) => return Err(FormatError::WrongSpecType),
-        };
+        let width = fixed_value(width)?.unwrap_or(0);
+        let precision = fixed_value(precision)?;
 
         if let Some(precision) = precision {
             check_precision(precision)?;
