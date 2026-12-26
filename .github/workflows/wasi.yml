@@ -19,7 +19,8 @@ concurrency:
 jobs:
   test_wasi:
     name: Tests
-    runs-on: ubuntu-latest
+    # only wasip1 is slow: it also runs the integration tests
+    runs-on: ${{ matrix.job.target == 'wasm32-wasip1' && 'incredibuild-ubuntu-latest' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
