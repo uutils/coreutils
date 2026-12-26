@@ -186,6 +186,29 @@ pub fn is_ci() -> bool {
     env::var("CI").is_ok_and(|s| s.eq_ignore_ascii_case("true"))
 }
 
+/// Test if this process can create symbolic links.
+///
+/// Windows refuses to create them (os error 1314, "A required privilege is not held by the
+/// client") unless Developer Mode is on or the process is elevated. CI runners can, so a test
+/// that needs a symlink can skip itself on a machine that cannot instead of failing.
+pub fn can_create_symlinks() -> bool {
+    #[cfg(windows)]
+    {
+        // ERROR_PRIVILEGE_NOT_HELD
+        const PRIVILEGE_NOT_HELD: i32 = 1314;
+        static CAN: OnceLock<bool> = OnceLock::new();
+        *CAN.get_or_init(|| {
+            let Ok(dir) = tempfile::tempdir() else {
+                return true;
+            };
+            !symlink_file(dir.path().join("target"), dir.path().join("link"))
+                .is_err_and(|err| err.raw_os_error() == Some(PRIVILEGE_NOT_HELD))
+        })
+    }
+    #[cfg(not(windows))]
+    true
+}
+
 /// Test if the program is running under WSL version 1
 pub fn is_wsl_1() -> bool {
     #[cfg(target_os = "linux")]
