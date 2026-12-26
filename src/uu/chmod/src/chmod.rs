@@ -514,6 +514,17 @@ impl Chmoder {
 
         for filename in files {
             let file = Path::new(filename);
+            // A symlink that is not dereferenced is left alone with its referent,
+            // even when it dangles; -H or -L still lead -R into its directory.
+            if !self.dereference
+                && file.is_symlink()
+                && (self.traverse_symlinks == TraverseSymlinks::None || !file.is_dir())
+            {
+                if self.verbose {
+                    self.print_neither_changed(file);
+                }
+                continue;
+            }
             // `Path::exists()` returns `false` when the path's metadata cannot be
             // read at all (for example a parent directory without search
             // permission), which made chmod misreport an existing but
@@ -523,15 +534,6 @@ impl Chmoder {
             match file.try_exists() {
                 Ok(false) => {
                     if file.is_symlink() {
-                        if !self.dereference && !self.recursive {
-                            // The file is a symlink and we should not follow it
-                            // Don't try to change the mode of the symlink itself
-                            continue;
-                        }
-                        if self.recursive && self.traverse_symlinks == TraverseSymlinks::None {
-                            continue;
-                        }
-
                         if !self.quiet {
                             show!(ChmodError::DanglingSymlink(filename.into()));
                             set_exit_code(1);
@@ -555,14 +557,7 @@ impl Chmoder {
                 }
                 // Present, or an unexpected error that the chmod attempt below
                 // will surface with a precise message.
-                Ok(true) | Err(_) => {
-                    if !self.dereference && file.is_symlink() {
-                        // The file is a symlink and we should not follow it
-                        // chmod 755 --no-dereference a/link
-                        // should not change the permissions in this case
-                        continue;
-                    }
-                }
+                Ok(true) | Err(_) => {}
             }
             if self.recursive && self.preserve_root && Self::is_root(file) {
                 // Name the operand the user gave: with a bind mount of "/" it is
