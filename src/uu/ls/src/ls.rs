@@ -1091,7 +1091,6 @@ impl LsOutput for TextOutput<'_> {
             writeln!(self.state.out)?;
             if config.dired {
                 self.dired.line_offset += 1; // account for the blank line before recursive directory headings
-                self.dired.padding = 0;
             }
         }
         if config.dired {
