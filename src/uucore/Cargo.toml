@@ -19,6 +19,7 @@ all-features = true
 path = "src/lib/lib.rs"
 
 [dependencies]
+anstream = { workspace = true, optional = true }
 ariadne = { workspace = true, optional = true }
 base64-simd = { workspace = true, optional = true }
 clap = { workspace = true }
@@ -38,6 +39,8 @@ libc = { workspace = true, optional = true }
 openssl = { workspace = true, optional = true }
 os_display = { workspace = true }
 rustc-hash = { workspace = true }
+terminal_size = { workspace = true, optional = true }
+textwrap = { workspace = true, optional = true }
 # Not optional: os_display already pulls unicode-width into every uucore build,
 # so making it a direct dependency here is free and keeps char_width available
 # on all targets (a feature-gated optional dep failed to activate on wasm).
@@ -232,6 +235,7 @@ safe-traversal = ["fs", "libc", "nix/fs", "nix/dir", "nix/user", "rustix/fs"]
 selinux = ["dep:selinux", "libc"]
 smack = ["xattr"]
 signals = ["nix/fs", "nix/signal", "nix/poll"]
+simple-help = ["dep:anstream", "dep:terminal_size", "dep:textwrap"]
 sum = [
   "digest",
   "hex",

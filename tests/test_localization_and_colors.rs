@@ -44,7 +44,7 @@ fn get_utilities_to_skip() -> HashSet<&'static str> {
 
     // Utilities that don't follow standard help patterns
     skip_set.insert("false"); // Always exits with 1
-    skip_set.insert("true"); // Always exits with 0, no help
+    skip_set.insert("true"); // Exits with 0 even for invalid options
     skip_set.insert("["); // Special test utility syntax
     skip_set.insert("test"); // By design, doesn't show --help (use [ --help instead)
 
@@ -85,7 +85,10 @@ fn create_utility_command(utility_name: &str) -> Command {
 #[test]
 fn test_help_messages_have_colors() {
     let utilities = get_all_enabled_utilities();
-    let skip_utilities = get_utilities_to_skip();
+    let mut skip_utilities = get_utilities_to_skip();
+    // Both ignore invalid options but support colored help.
+    skip_utilities.remove("true");
+    skip_utilities.remove("false");
 
     for utility in &utilities {
         if skip_utilities.contains(utility.as_str()) {
@@ -95,6 +98,7 @@ fn test_help_messages_have_colors() {
 
         let output = create_utility_command(utility)
             .arg("--help")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "en_US.UTF-8")
             .output();

@@ -20,12 +20,15 @@ fn test_version() {
     new_ucmd!().args(&["--version"]).fails().stdout_matches(&re);
 }
 
-#[test]
-fn test_help() {
+#[rstest::rstest]
+fn test_help(#[values(32, 100)] width: usize) {
     new_ucmd!()
+        .env("LANG", "en_US.UTF-8")
+        .env("COLUMNS", width.to_string())
         .args(&["--help"])
         .fails()
-        .stdout_contains("false");
+        .code_is(1)
+        .stdout_only_fixture(format!("help-{width}.expected"));
 }
 
 #[test]
