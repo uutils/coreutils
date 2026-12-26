@@ -136,6 +136,18 @@ pub(crate) struct Block {
     pub(crate) primes: [SmallPrime; BLOCK_LEN],
 }
 
+impl Block {
+    /// Whether a prime of the block divides `n`.
+    #[inline]
+    pub(crate) fn has_factor_of(&self, n: u64) -> bool {
+        // The compiler unrolls this into one multiplication, one comparison and
+        // one branch that is rarely taken per prime.
+        self.primes
+            .iter()
+            .any(|small| n.wrapping_mul(small.inverse) <= small.limit)
+    }
+}
+
 /// The first [`SMALL_PRIME_COUNT`] odd primes, in increasing order.
 pub(crate) static SMALL_PRIMES: [Block; BLOCK_COUNT] = {
     let mut blocks = [const {
