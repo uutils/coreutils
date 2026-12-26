@@ -185,15 +185,6 @@ impl Stat {
         })
     }
 
-    /// Count `entry`, a file or a directory's total, in the total of the directory holding it.
-    fn add_entry(&mut self, entry: &Self) {
-        self.size += entry.size;
-        self.blocks += entry.blocks;
-        self.inodes += entry.inodes;
-        // `None` sorts before any time
-        self.latest_time = self.latest_time.max(entry.latest_time);
-    }
-
     /// Create a Stat using safe traversal methods with `DirFd` for the root directory
     #[cfg(all(unix, not(target_os = "redox")))]
     fn new_from_dirfd(
@@ -232,6 +223,15 @@ impl Stat {
             metadata: std_metadata,
             latest_time,
         })
+    }
+
+    /// Count `entry`, a file or a directory's total, in the total of the directory holding it.
+    fn add_entry(&mut self, entry: &Self) {
+        self.size += entry.size;
+        self.blocks += entry.blocks;
+        self.inodes += entry.inodes;
+        // `None` sorts before any time
+        self.latest_time = self.latest_time.max(entry.latest_time);
     }
 }
 
