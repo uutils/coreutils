@@ -618,7 +618,6 @@ fn string_to_combo(arg: &str) -> Option<&str> {
 ///   - If followed only by zeros (or nothing): banker's rounding (round to nearest even)
 ///
 /// Examples: "9600.49" -> 9600, "9600.51" -> 9600, "9600.5" -> 9600 (even), "9601.5" -> 9602 (even)
-/// TODO: there are two special cases "exta" → B19200 and "extb" → B38400
 fn parse_baud_with_rounding(normalized: &str) -> Option<u32> {
     let (int_part, frac_part) = match normalized.split_once('.') {
         Some((i, f)) => (i, Some(f)),
@@ -656,6 +655,13 @@ fn parse_baud_with_rounding(normalized: &str) -> Option<u32> {
 }
 
 fn string_to_baud(arg: &str, baud_type: flags::BaudType) -> Option<AllFlags<'_>> {
+    // Old names of these two speeds
+    let arg = match arg {
+        "exta" => "19200",
+        "extb" => "38400",
+        _ => arg,
+    };
+
     // Reject invalid formats
     if arg != arg.trim_end()
         || arg.trim().starts_with('-')

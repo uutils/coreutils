@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore parenb parmrk ixany iuclc onlcr ofdel icanon noflsh econl igpar ispeed ospeed NCCS nonhex gstty notachar cbreak evenp oddp CSIZE tcgetattr CRDLY tcflag
+// spell-checker:ignore parenb parmrk ixany iuclc onlcr ofdel icanon noflsh econl igpar ispeed ospeed NCCS nonhex gstty notachar cbreak evenp oddp CSIZE tcgetattr CRDLY tcflag exta extb
 
 #![cfg(all(unix, not(target_os = "redox")))]
 
@@ -154,6 +154,34 @@ fn all_and_print_setting() {
         .args(&["--all", "size"])
         .fails()
         .stderr_contains("when specifying an output style, modes may not be set");
+}
+
+#[rstest::rstest]
+#[case::exta(&["exta"], "19200")]
+#[case::extb(&["extb"], "38400")]
+#[case::exta_input_and_output(&["ispeed", "exta", "ospeed", "exta"], "19200")]
+#[case::extb_input_and_output(&["ispeed", "extb", "ospeed", "extb"], "38400")]
+fn test_exta_extb(#[case] args: &[&str], #[case] speed: &str) {
+    let (path, _controller, _replica) = pty_path();
+    new_ucmd!().args(&["--file", &path, "9600"]).succeeds();
+    new_ucmd!()
+        .args(&["--file", &path])
+        .args(args)
+        .succeeds()
+        .no_output();
+    new_ucmd!()
+        .args(&["--file", &path])
+        .succeeds()
+        .stdout_contains(format!("speed {speed} baud"));
+}
+
+#[rstest::rstest]
+fn test_invalid_exta(#[values("-exta", "+exta", "exta.", "EXTA")] arg: &str) {
+    let (path, _controller, _replica) = pty_path();
+    new_ucmd!()
+        .args(&["--file", &path, arg])
+        .fails_with_code(1)
+        .stderr_contains(format!("invalid argument '{arg}'"));
 }
 
 #[test]
