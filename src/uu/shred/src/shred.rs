@@ -641,6 +641,30 @@ fn is_special_file(metadata: &fs::Metadata) -> bool {
     !metadata.is_file()
 }
 
+/// Close `file` explicitly so write errors reported only by `close(2)` are not lost.
+#[cfg(unix)]
+fn close_file(file: File) -> io::Result<()> {
+    use std::os::fd::IntoRawFd;
+
+    // SAFETY: `into_raw_fd` consumes `file` without closing its descriptor,
+    // so `libc::close` closes a valid owned descriptor exactly once.
+    if unsafe { libc::close(file.into_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "fn sig must match on all platforms"
+)]
+fn close_file(file: File) -> io::Result<()> {
+    drop(file);
+    Ok(())
+}
+
 /// Whether `path` is `f/` with `f` a non-directory. Not every Windows
 /// filesystem reports this as "Not a directory"; some say the name is invalid.
 fn is_file_with_trailing_slash(path: &Path) -> bool {
@@ -836,11 +860,16 @@ fn wipe_file(
         file.set_len(0).map_err_context(
             || translate_text!("shred-error-truncating", "file" => display_path.maybe_quote()),
         )?;
-        if !is_stdout {
-            do_remove(path, verbose, remove_method).map_err_context(
-                || translate_text!("shred-failed-to-remove-file", "file" => display_path.maybe_quote()),
-            )?;
-        }
+    }
+
+    close_file(file).map_err_context(
+        || translate_text!("shred-failed-to-close", "file" => display_path.maybe_quote()),
+    )?;
+
+    if remove_method != RemoveMethod::None && !is_stdout {
+        do_remove(path, verbose, remove_method).map_err_context(
+            || translate_text!("shred-failed-to-remove-file", "file" => display_path.maybe_quote()),
+        )?;
     }
     Ok(())
 }
@@ -923,6 +952,7 @@ fn wipe_name(orig_path: &Path, verbose: bool, remove_method: RemoveMethod) -> io
                         // Sync every file rename
                         let new_file = OpenOptions::new().write(true).open(new_path.clone())?;
                         new_file.sync_all()?;
+                        close_file(new_file)?;
                     }
 
                     last_path = new_path;
