@@ -4985,6 +4985,64 @@ fn test_remove_destination_with_destination_being_relative_path_of_source() {
     assert_eq!(at.read(source), "hello");
 }
 
+#[cfg(not(target_os = "android"))] // Android denies hard links in the test directory.
+#[rstest]
+#[case::same_name(&["source", "source"])]
+#[case::other_spelling(&["source", "./source"])]
+#[case::into_same_directory(&["source", "."])]
+fn test_remove_destination_link_keeps_source(
+    #[case] paths: &[&str],
+    #[values(false, true)] has_other_link: bool,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "content");
+    if has_other_link {
+        at.hard_link("source", "other");
+    }
+
+    ucmd.args(&["--remove-destination", "--link"])
+        .args(paths)
+        .run();
+
+    assert_eq!(at.read("source"), "content");
+}
+
+#[test]
+fn test_remove_destination_keeps_symlink_copied_onto_itself() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.symlink_file("file", "link");
+
+    ucmd.args(&["--remove-destination", "-P", "link", "./link"])
+        .fails()
+        .stderr_contains("are the same file");
+
+    assert!(at.is_symlink("link"));
+}
+
+#[test]
+fn test_remove_destination_fails_for_dangling_symlink_copied_onto_itself() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("missing", "link");
+
+    ucmd.args(&["--remove-destination", "link", "link"]).fails();
+
+    assert!(at.is_symlink("link"));
+}
+
+// These usually have case-insensitive filesystems.
+#[cfg(any(windows, target_vendor = "apple"))]
+#[test]
+fn test_remove_destination_keeps_source_if_only_case_differs() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "content");
+
+    ucmd.args(&["--remove-destination", "source", "SOURCE"])
+        .run();
+
+    assert_eq!(at.read("source"), "content");
+}
+
 #[test]
 fn test_remove_destination_with_destination_being_a_symlink_to_source() {
     let (at, mut ucmd) = at_and_ucmd!();
