@@ -110,6 +110,23 @@ fn show_removal_error(error: io::Error, path: &Path) -> bool {
     true
 }
 
+/// Whether an error represents a missing entry that `--force` should silently ignore.
+fn is_ignored_missing(error: &io::Error, options: &Options) -> bool {
+    options.force && error.kind() == io::ErrorKind::NotFound
+}
+
+/// Report a removal error, ignoring missing entries when `--force` is active and formatting
+/// permission errors cleanly.
+fn handle_error_with_force(error: io::Error, path: &Path, options: &Options) -> bool {
+    if is_ignored_missing(&error, options) {
+        false
+    } else if error.kind() == io::ErrorKind::PermissionDenied {
+        show_permission_denied_error(path)
+    } else {
+        show_removal_error(error, path)
+    }
+}
+
 /// Helper function for permission denied errors
 fn show_permission_denied_error(path: &Path) -> bool {
     show_error!(
@@ -134,7 +151,7 @@ fn remove_dir_with_feedback(path: &Path, options: &Options) -> bool {
             report_verbose_write_error(verbose_removed_directory(path, options));
             false
         }
-        Err(e) => show_removal_error(e, path),
+        Err(e) => handle_error_with_force(e, path, options),
     }
 }
 
@@ -700,7 +717,7 @@ fn remove_dir_recursive(
     // directory, like `ln -s . link`.
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(e) => return show_removal_error(e, path),
+        Err(e) => return handle_error_with_force(e, path, options),
     };
     if is_symlink_dir(&metadata) {
         return remove_dir(path, options, progress_bar);
@@ -730,65 +747,82 @@ fn remove_dir_recursive(
         if path.to_str().is_some_and(|s| s.len() > 1000) {
             match fs::remove_dir_all(path) {
                 Ok(_) => return false,
-                Err(e) => {
-                    let e = e.map_err_context(
-                        || translate!("rm-error-cannot-remove", "file" => path.quote()),
-                    );
-                    show_error!("{e}");
-                    return true;
-                }
+                Err(e) => return handle_error_with_force(e, path, options),
             }
         }
 
         // Recursive case: this is a directory.
+        // Collect entries before unlinking so concurrent removals do not shift
+        // directory iteration cookies (e.g. WASI preview 1 fd_readdir). Under
+        // non-interactive `--force`, re-scan if `remove_dir` still sees entries
+        // left behind by a partial listing during a concurrent deletion race.
+        let can_retry_non_empty = options.force && options.interactive == InteractiveMode::Never;
         let mut error = false;
-        match fs::read_dir(path) {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                // This is not considered an error.
-            }
-            Err(_) => error = true,
-            Ok(iter) => {
-                for entry in iter {
-                    match entry {
-                        Err(_) => error = true,
-                        Ok(entry) => {
-                            let child_error =
-                                remove_dir_recursive(&entry.path(), options, progress_bar);
-                            error = error || child_error;
+        loop {
+            let mut saw_entries = false;
+            match fs::read_dir(path) {
+                Err(e) if is_ignored_missing(&e, options) => return false,
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    // This is not considered an error.
+                }
+                Err(_) => error = true,
+                Ok(iter) => {
+                    let mut entries = Vec::new();
+                    for entry in iter {
+                        match entry {
+                            Err(e) if is_ignored_missing(&e, options) => {}
+                            Err(_) => error = true,
+                            Ok(entry) => entries.push(entry.path()),
                         }
+                    }
+                    saw_entries = !entries.is_empty();
+                    for entry_path in entries {
+                        let child_error = remove_dir_recursive(&entry_path, options, progress_bar);
+                        error = error || child_error;
                     }
                 }
             }
-        }
 
-        // Ask the user whether to remove the current directory.
-        if options.interactive == InteractiveMode::Always && !prompt_dir(path, options) {
-            return false;
-        }
+            // Ask the user whether to remove the current directory.
+            if options.interactive == InteractiveMode::Always && !prompt_dir(path, options) {
+                return false;
+            }
 
-        // Try removing the directory itself.
-        match remove_dir_path(path) {
-            Err(_) if !error && !is_readable(path) => {
-                // For compatibility with GNU test case
-                // `tests/rm/unread2.sh`, show "Permission denied" in this
-                // case instead of "Directory not empty".
-                show_permission_denied_error(path);
-                error = true;
+            // Try removing the directory itself.
+            match remove_dir_path(path) {
+                Err(e) if is_ignored_missing(&e, options) => {}
+                Err(e)
+                    if !error
+                        && can_retry_non_empty
+                        && saw_entries
+                        && e.kind() == io::ErrorKind::DirectoryNotEmpty =>
+                {
+                    continue;
+                }
+                Err(_) if !error && !is_readable(path) => {
+                    // For compatibility with GNU test case
+                    // `tests/rm/unread2.sh`, show "Permission denied" in this
+                    // case instead of "Directory not empty".
+                    show_permission_denied_error(path);
+                    error = true;
+                }
+                Err(e) if !error => {
+                    let e = e.map_err_context(
+                        || translate!("rm-error-cannot-remove", "file" => path.quote()),
+                    );
+                    show_error!("{e}");
+                    error = true;
+                }
+                Err(_) => {
+                    // If there has already been at least one error when
+                    // trying to remove the children, then there is no need to
+                    // show another error message as we return from each level
+                    // of the recursion.
+                }
+                Ok(_) => report_verbose_write_error(verbose_removed_directory(path, options)),
             }
-            Err(e) if !error => {
-                let e = e.map_err_context(
-                    || translate!("rm-error-cannot-remove", "file" => path.quote()),
-                );
-                show_error!("{e}");
-                error = true;
-            }
-            Err(_) => {
-                // If there has already been at least one error when
-                // trying to remove the children, then there is no need to
-                // show another error message as we return from each level
-                // of the recursion.
-            }
-            Ok(_) => report_verbose_write_error(verbose_removed_directory(path, options)),
+
+            break;
         }
 
         error
@@ -923,7 +957,7 @@ fn remove_file(path: &Path, options: &Options, progress_bar: Option<&ProgressBar
                         RmError::CannotRemovePermissionDenied(path.as_os_str().to_os_string())
                     );
                 } else {
-                    return show_removal_error(e, path);
+                    return handle_error_with_force(e, path, options);
                 }
                 return true;
             }
