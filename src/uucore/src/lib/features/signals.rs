@@ -741,26 +741,21 @@ static STDERR_WAS_CLOSED: AtomicBool = AtomicBool::new(false);
 #[cfg(unix)]
 static SIGPIPE_WAS_IGNORED: AtomicBool = AtomicBool::new(false);
 
-#[cfg(unix)]
-static STARTUP_STATE_WAS_CAPTURED: AtomicBool = AtomicBool::new(false);
-
-/// Captures stdio and SIGPIPE state at process initialization, before `main()` runs.
+/// Reopens closed standard descriptors before the Rust runtime can replace them.
 ///
 /// # Safety
-/// Called from `.init_array` before `main()`. Only reads stdio/SIGPIPE state and reopens closed stdio.
+/// Must run during single-threaded process initialization, before `main()`.
 #[cfg(unix)]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn capture_startup_state() {
+pub unsafe extern "C" fn capture_stdio_state() {
     use nix::libc;
-    use std::mem::MaybeUninit;
-    use std::ptr;
 
-    // No spinlock because we're single-threaded at this point
-    if STARTUP_STATE_WAS_CAPTURED.swap(true, Ordering::Relaxed) {
+    // In a multicall binary either constructor can run first. Never rescan
+    // descriptors after reopening them, or we lose which ones were closed.
+    static STDIO_WAS_CAPTURED: AtomicBool = AtomicBool::new(false);
+    if STDIO_WAS_CAPTURED.swap(true, Ordering::Relaxed) {
         return;
     }
 
-    // Capture stdio state
     let is_closed = |i: libc::c_int| unsafe { libc::fcntl(i, libc::F_GETFD) == -1 };
     let stdin_was_closed = is_closed(libc::STDIN_FILENO);
     STDIN_WAS_CLOSED.store(stdin_was_closed, Ordering::Relaxed);
@@ -781,8 +776,26 @@ pub unsafe extern "C" fn capture_startup_state() {
         // SAFETY: no preconditions.
         unsafe { libc::abort() }
     }
+}
 
-    // Capture SIGPIPE state
+/// Captures stdio and SIGPIPE state at process initialization.
+///
+/// # Safety
+/// Must run during single-threaded process initialization, before `main()`.
+#[cfg(unix)]
+pub unsafe extern "C" fn capture_startup_state() {
+    use nix::libc;
+    use std::mem::MaybeUninit;
+    use std::ptr;
+
+    static STARTUP_STATE_WAS_CAPTURED: AtomicBool = AtomicBool::new(false);
+    if STARTUP_STATE_WAS_CAPTURED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+
+    // SAFETY: This constructor runs before the Rust runtime starts.
+    unsafe { capture_stdio_state() };
+
     let mut current = MaybeUninit::<libc::sigaction>::uninit();
     // SAFETY: sigaction with null new-action just queries current state
     if unsafe { libc::sigaction(libc::SIGPIPE, ptr::null(), current.as_mut_ptr()) } == 0 {
@@ -792,22 +805,21 @@ pub unsafe extern "C" fn capture_startup_state() {
     }
 }
 
-/// Initializes startup state capture. Call once at crate root level.
+/// Registers a startup constructor. Use `(stdio)` to skip SIGPIPE capture.
 #[macro_export]
 #[cfg(unix)]
 macro_rules! init_startup_state_capture {
     () => {
-        #[cfg(not(target_vendor = "apple"))]
+        $crate::init_startup_state_capture!(@init capture_startup_state);
+    };
+    (stdio) => {
+        $crate::init_startup_state_capture!(@init capture_stdio_state);
+    };
+    (@init $capture:ident) => {
         #[used]
-        #[unsafe(link_section = ".init_array")]
-        static CAPTURE_STARTUP_STATE: unsafe extern "C" fn() =
-            $crate::signals::capture_startup_state;
-
-        #[cfg(target_vendor = "apple")]
-        #[used]
-        #[unsafe(link_section = "__DATA,__mod_init_func")]
-        static CAPTURE_STARTUP_STATE: unsafe extern "C" fn() =
-            $crate::signals::capture_startup_state;
+        #[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".init_array"))]
+        #[cfg_attr(target_vendor = "apple", unsafe(link_section = "__DATA,__mod_init_func"))]
+        static CAPTURE_STARTUP_STATE: unsafe extern "C" fn() = $crate::signals::$capture;
     };
 }
 
@@ -815,6 +827,7 @@ macro_rules! init_startup_state_capture {
 #[cfg(not(unix))]
 macro_rules! init_startup_state_capture {
     () => {};
+    (stdio) => {};
 }
 
 #[cfg(unix)]
