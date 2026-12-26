@@ -65,59 +65,37 @@ impl<T: Copy + Ord + Default, const N: usize> Factors<T, N> {
     }
 }
 
-/// Trial division covers the primes below this bound.
-const SMALL_PRIME_BOUND: usize = 1 << 12;
+/// Trial division goes through the small primes in blocks of this many.
+pub(crate) const BLOCK_LEN: usize = 16;
 
-/// Numbers below this bound with no factor in [`SMALL_PRIMES`] are prime.
-pub(crate) const PRIME_BELOW: u64 = (SMALL_PRIME_BOUND as u64) * (SMALL_PRIME_BOUND as u64);
+pub(crate) const BLOCK_COUNT: usize = 36;
 
-/// `sieve[i]` tells whether `i` is composite, for `i >= 2`.
-const fn composite_sieve() -> [bool; SMALL_PRIME_BOUND] {
-    let mut composite = [false; SMALL_PRIME_BOUND];
-    let mut i = 2;
-    while i * i < SMALL_PRIME_BOUND {
-        if !composite[i] {
-            let mut multiple = i * i;
-            while multiple < SMALL_PRIME_BOUND {
-                composite[multiple] = true;
-                multiple += i;
-            }
-        }
-        i += 1;
-    }
-    composite
-}
+/// How many odd primes trial division covers.
+pub(crate) const SMALL_PRIME_COUNT: usize = BLOCK_LEN * BLOCK_COUNT;
 
-const fn count_odd_primes() -> usize {
-    let composite = composite_sieve();
-    let mut count = 0;
-    let mut i = 3;
-    while i < SMALL_PRIME_BOUND {
-        if !composite[i] {
-            count += 1;
-        }
-        i += 2;
-    }
-    count
-}
-
-pub(crate) const SMALL_PRIME_COUNT: usize = count_odd_primes();
-
-/// The odd primes below [`SMALL_PRIME_BOUND`], in increasing order.
-pub(crate) const fn odd_small_primes() -> [u64; SMALL_PRIME_COUNT] {
-    let composite = composite_sieve();
-    let mut primes = [0; SMALL_PRIME_COUNT];
+/// The first odd primes, and the prime that follows them.
+pub(crate) const ODD_PRIMES: [u64; SMALL_PRIME_COUNT + 1] = {
+    let mut primes = [0; SMALL_PRIME_COUNT + 1];
     let mut len = 0;
-    let mut i = 3;
-    while i < SMALL_PRIME_BOUND {
-        if !composite[i] {
-            primes[len] = i as u64;
+    let mut candidate = 3;
+    while len < primes.len() {
+        // Look for a divisor among the primes found so far.
+        let mut i = 0;
+        while i < len && primes[i] * primes[i] <= candidate && candidate % primes[i] != 0 {
+            i += 1;
+        }
+        if i == len || primes[i] * primes[i] > candidate {
+            primes[len] = candidate;
             len += 1;
         }
-        i += 2;
+        candidate += 2;
     }
     primes
-}
+};
+
+/// Numbers below this bound with no factor in [`SMALL_PRIMES`] are prime: it
+/// is the square of the first prime left out.
+pub(crate) const PRIME_BELOW: u64 = ODD_PRIMES[SMALL_PRIME_COUNT] * ODD_PRIMES[SMALL_PRIME_COUNT];
 
 /// The inverse of the odd number `n` modulo 2^128. Truncated to 64 bits, it
 /// is the inverse modulo 2^64.
@@ -150,26 +128,48 @@ pub(crate) struct SmallPrime {
     pub(crate) limit: u64,
 }
 
-/// The odd primes below [`SMALL_PRIME_BOUND`].
-pub(crate) static SMALL_PRIMES: [SmallPrime; SMALL_PRIME_COUNT] = {
-    let primes = odd_small_primes();
-    let mut table = [SmallPrime {
-        prime: 0,
-        inverse: 0,
-        limit: 0,
-    }; SMALL_PRIME_COUNT];
+/// Consecutive small primes.
+pub(crate) struct Block {
+    /// The square of the first prime of the block. A number below it that no
+    /// prime of the previous blocks divides is prime, or 1.
+    pub(crate) bound: u64,
+    pub(crate) primes: [SmallPrime; BLOCK_LEN],
+}
+
+/// The first [`SMALL_PRIME_COUNT`] odd primes, in increasing order.
+pub(crate) static SMALL_PRIMES: [Block; BLOCK_COUNT] = {
+    let mut blocks = [const {
+        Block {
+            bound: 0,
+            primes: [SmallPrime {
+                prime: 0,
+                inverse: 0,
+                limit: 0,
+            }; BLOCK_LEN],
+        }
+    }; BLOCK_COUNT];
     let mut i = 0;
     while i < SMALL_PRIME_COUNT {
-        let prime = primes[i];
-        table[i] = SmallPrime {
+        let prime = ODD_PRIMES[i];
+        let block = &mut blocks[i / BLOCK_LEN];
+        if i % BLOCK_LEN == 0 {
+            block.bound = prime * prime;
+        }
+        block.primes[i % BLOCK_LEN] = SmallPrime {
             prime,
             inverse: inverse_mod_2_64(prime),
             limit: u64::MAX / prime,
         };
         i += 1;
     }
-    table
+    blocks
 };
+
+/// The primes of [`SMALL_PRIMES`], in increasing order.
+#[cfg(test)]
+pub(crate) fn small_primes() -> impl Iterator<Item = &'static SmallPrime> {
+    SMALL_PRIMES.iter().flat_map(|block| &block.primes)
+}
 
 /// An unsigned integer type that an engine works on.
 pub(crate) trait Word:
@@ -423,7 +423,7 @@ pub(crate) mod test_util {
 
 #[cfg(test)]
 mod tests {
-    use super::{SMALL_PRIMES, fermat_divisor, gcd, inverse_mod_2_128};
+    use super::{fermat_divisor, gcd, inverse_mod_2_128, small_primes};
 
     #[test]
     fn inverses_modulo_powers_of_two() {
@@ -437,7 +437,7 @@ mod tests {
         ] {
             assert_eq!(n.wrapping_mul(inverse_mod_2_128(n)), 1, "{n}");
         }
-        for small in &SMALL_PRIMES {
+        for small in small_primes() {
             assert_eq!(small.prime.wrapping_mul(small.inverse), 1);
         }
     }

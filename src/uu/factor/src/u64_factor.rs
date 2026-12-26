@@ -17,7 +17,9 @@
 //! Steps 2 and 3 work in Montgomery form, see [`Montgomery`]. The code they
 //! share with [`crate::u128_factor`] is in [`crate::rho`].
 
-use crate::rho::{Factors, MontgomeryArithmetic, PRIME_BELOW, SMALL_PRIMES, inverse_mod_2_64};
+use crate::rho::{
+    Factors, MontgomeryArithmetic, PRIME_BELOW, SMALL_PRIMES, SmallPrime, inverse_mod_2_64,
+};
 
 /// A `u64` has at most 15 distinct prime factors: the product of the first 16
 /// primes does not fit.
@@ -39,7 +41,7 @@ pub(crate) fn factorize(mut n: u64) -> U64Factors {
     factors
 }
 
-/// Factorize an odd `n` that has no factor among the first `tried` primes of
+/// Factorize an odd `n` that has no factor in the first `tried` blocks of
 /// [`SMALL_PRIMES`], adding its prime factors to `factors`.
 ///
 /// The `u128` engine also calls this, once what it has left fits in a `u64`,
@@ -51,23 +53,24 @@ pub(crate) fn factorize_odd<T, const N: usize>(
 ) where
     T: From<u64> + Copy + Ord + Default,
 {
-    for small in &SMALL_PRIMES[tried..] {
-        if small.prime * small.prime > n {
-            // No prime up to the square root of `n` divides it.
-            if n > 1 {
-                factors.push(T::from(n), 1);
+    if tried == 0 {
+        // The first primes find most of the factors, and `n` may not need the
+        // others: check after each of them whether it is time to stop.
+        for small in &SMALL_PRIMES[0].primes {
+            if small.prime * small.prime > n {
+                push_prime_or_one(n, factors);
+                return;
             }
+            n = divide_out(n, small, factors);
+        }
+    }
+    for block in SMALL_PRIMES.iter().skip(tried.max(1)) {
+        if block.bound > n {
+            push_prime_or_one(n, factors);
             return;
         }
-        let mut quotient = n.wrapping_mul(small.inverse);
-        if quotient <= small.limit {
-            let mut exponent = 0;
-            while quotient <= small.limit {
-                n = quotient;
-                exponent += 1;
-                quotient = n.wrapping_mul(small.inverse);
-            }
-            factors.push(T::from(small.prime), exponent);
+        for small in &block.primes {
+            n = divide_out(n, small, factors);
         }
     }
 
@@ -79,6 +82,38 @@ pub(crate) fn factorize_odd<T, const N: usize>(
     } else {
         factorize_large(n, factors);
     }
+}
+
+/// Record what is left of a number once no prime up to its square root divides
+/// it.
+#[inline]
+fn push_prime_or_one<T, const N: usize>(n: u64, factors: &mut Factors<T, N>)
+where
+    T: From<u64> + Copy + Ord + Default,
+{
+    if n > 1 {
+        factors.push(T::from(n), 1);
+    }
+}
+
+/// Divide `n` by `small` as many times as possible, and record it as a factor
+/// if it is one.
+#[inline]
+fn divide_out<T, const N: usize>(mut n: u64, small: &SmallPrime, factors: &mut Factors<T, N>) -> u64
+where
+    T: From<u64> + Copy + Ord + Default,
+{
+    let mut quotient = n.wrapping_mul(small.inverse);
+    if quotient <= small.limit {
+        let mut exponent = 0;
+        while quotient <= small.limit {
+            n = quotient;
+            exponent += 1;
+            quotient = n.wrapping_mul(small.inverse);
+        }
+        factors.push(T::from(small.prime), exponent);
+    }
+    n
 }
 
 /// Factorize an odd `n` that has no factor in [`SMALL_PRIMES`].
@@ -198,8 +233,8 @@ impl MontgomeryArithmetic for Montgomery {
 mod tests {
     use super::{Montgomery, factorize};
     use crate::rho::MontgomeryArithmetic;
-    use crate::rho::SMALL_PRIMES;
     use crate::rho::test_util::{assert_factors_eq, pairs, random_u64s as random_numbers};
+    use crate::rho::{BLOCK_LEN, PRIME_BELOW, SMALL_PRIMES, small_primes};
     use num_prime::nt_funcs::{factorize64, is_prime64};
 
     fn assert_matches_reference(n: u64) {
@@ -207,12 +242,44 @@ mod tests {
     }
 
     #[test]
-    fn small_prime_table_is_the_odd_primes_below_the_bound() {
-        assert_eq!(SMALL_PRIMES.len(), 563);
-        assert_eq!(SMALL_PRIMES[0].prime, 3);
-        assert_eq!(SMALL_PRIMES[SMALL_PRIMES.len() - 1].prime, 4093);
-        for small in &SMALL_PRIMES {
-            assert!(is_prime64(small.prime));
+    fn small_prime_table_is_the_first_odd_primes() {
+        let primes: Vec<u64> = small_primes().map(|small| small.prime).collect();
+        let expected: Vec<u64> = (3..=4217).filter(|&n| is_prime64(n)).collect();
+        assert_eq!(primes, expected);
+        assert_eq!(PRIME_BELOW, 4219 * 4219);
+        for (block, primes) in SMALL_PRIMES.iter().zip(primes.chunks(BLOCK_LEN)) {
+            assert_eq!(block.bound, primes[0] * primes[0]);
+        }
+    }
+
+    #[test]
+    fn numbers_around_the_bound_of_each_block() {
+        let bounds = SMALL_PRIMES.iter().map(|block| block.bound);
+        for bound in bounds.chain([4217 * 4217, PRIME_BELOW]) {
+            for n in bound - 7..bound + 1000 {
+                assert_matches_reference(n);
+            }
+        }
+    }
+
+    #[test]
+    fn several_factors_in_one_block() {
+        for block in &SMALL_PRIMES {
+            let [p, q, .., r, s] = block.primes.map(|small| small.prime);
+            let last = 18_446_744_073_709_551_557;
+            for n in [
+                p * q,
+                p * p * s,
+                r * s,
+                p * q * r * s,
+                q * q * q,
+                s * s * s * s,
+            ] {
+                assert_matches_reference(n);
+                // The same with something left for the following blocks.
+                assert_matches_reference(n * 4219);
+                assert_matches_reference(last / n * n);
+            }
         }
     }
 
@@ -308,7 +375,7 @@ mod tests {
             3_825_123_056_546_413_051,
         ] {
             assert!(!is_prime64(n));
-            if SMALL_PRIMES.iter().all(|small| n % small.prime != 0) {
+            if small_primes().all(|small| n % small.prime != 0) {
                 assert!(!Montgomery::new(n).is_prime(), "{n} is composite");
             }
             assert_matches_reference(n);
@@ -331,7 +398,7 @@ mod tests {
     fn primality_matches_reference_on_numbers_without_small_factors() {
         let candidates = random_numbers(1)
             .flat_map(|n| [n | 1, (n >> 20) | 1, (n >> 30) | 1])
-            .filter(|&n| n > 1 << 24 && SMALL_PRIMES.iter().all(|small| n % small.prime != 0))
+            .filter(|&n| n > 1 << 24 && small_primes().all(|small| n % small.prime != 0))
             .take(20_000);
         for n in candidates {
             assert_eq!(Montgomery::new(n).is_prime(), is_prime64(n), "{n}");

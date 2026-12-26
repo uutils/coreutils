@@ -17,8 +17,8 @@
 //! passing it is known.
 
 use crate::rho::{
-    Factors, MontgomeryArithmetic, SMALL_PRIME_COUNT, SMALL_PRIMES, inverse_mod_2_128,
-    odd_small_primes,
+    BLOCK_COUNT, BLOCK_LEN, Factors, MontgomeryArithmetic, ODD_PRIMES, SMALL_PRIME_COUNT,
+    SMALL_PRIMES, inverse_mod_2_128,
 };
 use crate::u64_factor;
 
@@ -28,12 +28,11 @@ pub(crate) type U128Factors = Factors<u128, 26>;
 
 /// The inverses modulo 2^128 of the primes of [`SMALL_PRIMES`], in the
 /// same order.
-static SMALL_INVERSES: [u128; SMALL_PRIME_COUNT] = {
-    let primes = odd_small_primes();
-    let mut inverses = [0; SMALL_PRIME_COUNT];
+static SMALL_INVERSES: [[u128; BLOCK_LEN]; BLOCK_COUNT] = {
+    let mut inverses = [[0; BLOCK_LEN]; BLOCK_COUNT];
     let mut i = 0;
     while i < SMALL_PRIME_COUNT {
-        inverses[i] = inverse_mod_2_128(primes[i] as u128);
+        inverses[i / BLOCK_LEN][i % BLOCK_LEN] = inverse_mod_2_128(ODD_PRIMES[i] as u128);
         i += 1;
     }
     inverses
@@ -52,20 +51,22 @@ pub(crate) fn factorize(mut n: u128) -> U128Factors {
         n >>= twos;
     }
 
-    for (tried, (small, &inverse)) in SMALL_PRIMES.iter().zip(&SMALL_INVERSES).enumerate() {
+    for (tried, (block, inverses)) in SMALL_PRIMES.iter().zip(&SMALL_INVERSES).enumerate() {
         if let Ok(n) = u64::try_from(n) {
             // The `u64` code does the rest of the trial division faster,
-            // starting from the first prime not tried yet.
+            // starting from the first block not tried yet.
             u64_factor::factorize_odd(n, tried, &mut factors);
             return factors;
         }
-        let mut exponent = 0;
-        while let Some(quotient) = exact_quotient(n, small.prime, inverse) {
-            n = quotient;
-            exponent += 1;
-        }
-        if exponent > 0 {
-            factors.push(u128::from(small.prime), exponent);
+        for (small, &inverse) in block.primes.iter().zip(inverses) {
+            let mut exponent = 0;
+            while let Some(quotient) = exact_quotient(n, small.prime, inverse) {
+                n = quotient;
+                exponent += 1;
+            }
+            if exponent > 0 {
+                factors.push(u128::from(small.prime), exponent);
+            }
         }
     }
 
