@@ -164,12 +164,12 @@ impl FileInformation {
     }
 
     /// Whether the inode or file index identifies the file. Some network drives report 0
-    /// for every file, e.g. `WebDAV` on Windows.
+    /// for every file, e.g. `WebDAV` on Windows, where the maximum also means "no unique ID".
     pub fn has_id(&self) -> bool {
         #[cfg(not(windows))]
         return self.0.st_ino != 0;
         #[cfg(windows)]
-        return self.file_index() != 0;
+        return !matches!(self.file_index(), 0 | u64::MAX);
     }
 
     pub fn dev(&self) -> u64 {
