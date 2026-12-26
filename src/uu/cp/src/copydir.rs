@@ -268,13 +268,14 @@ fn copy_direntry(
         // ("cannot overwrite non-directory ... with directory"), so treat a
         // symlink at the destination as the non-directory it is.
         let dest = &entry.local_to_target;
-        if dest.is_symlink() || (dest.exists() && !dest.is_dir()) {
+        let dest_metadata = dest.symlink_metadata();
+        if dest_metadata.as_ref().is_ok_and(|dest| !dest.is_dir()) {
             return Err(CpError::CannotOverwriteNonDirectory(
                 dest.clone(),
                 entry.source_relative.clone(),
             ));
         }
-        if !dest.exists() {
+        if dest_metadata.is_err() {
             build_dir(dest, false, options, Some(&entry.source_absolute))?;
             if options.verbose {
                 print_verbose_output(false, progress_bar, &entry.source_relative, dest, None)?;
@@ -450,6 +451,21 @@ pub(crate) fn copy_directory(
         // The directory we were in during the previous iteration
         let mut last_iter: Option<DirEntry> = None;
 
+        // The new directories that the current one and its parents are copied to. If one is also
+        // inside of `root`, e.g. through a bind mount, only its identity shows that.
+        let mut dest_dirs: Vec<Option<FileInformation>> = Vec::new();
+        let mut root_dest = PathBuf::new();
+
+        // With `-x`, the walker doesn't enter a directory on another file system.
+        // `skip_current_dir` would then skip the rest of its parent.
+        let only_device = options
+            .one_file_system
+            .then(|| FileInformation::from_path(root, true).ok())
+            .flatten()
+            .map(|info| info.dev());
+        let is_entered =
+            |info: &FileInformation| only_device.is_none_or(|device| device == info.dev());
+
         // Keep track of all directories we've created that need permission fixes
         let mut dirs_needing_permissions: Vec<DirNeedingPermissions> = Vec::new();
 
@@ -484,6 +500,21 @@ pub(crate) fn copy_directory(
                         )?;
                     }
 
+                    if source_is_dir {
+                        dest_dirs.truncate(direntry.depth());
+                        if !dest_dirs.is_empty()
+                            && FileInformation::from_path(direntry_path, true).is_ok_and(|source| {
+                                is_entered(&source) && dest_dirs.contains(&Some(source))
+                            })
+                        {
+                            show!(CpError::from(
+                                translate!("cp-error-cannot-copy-directory-into-itself", "source" => root.quote(), "dest" => root_dest.quote())
+                            ));
+                            walker.skip_current_dir();
+                            continue;
+                        }
+                    }
+
                     let created = match copy_direntry(
                         progress_bar,
                         &entry,
@@ -501,11 +532,24 @@ pub(crate) fn copy_directory(
                         // there alone, and go on with the next entry, as GNU does.
                         Err(err @ CpError::CannotOverwriteNonDirectory(..)) => {
                             show!(err);
-                            walker.skip_current_dir();
+                            if only_device.is_none()
+                                || FileInformation::from_path(direntry_path, true)
+                                    .is_ok_and(|source| is_entered(&source))
+                            {
+                                walker.skip_current_dir();
+                            }
                             continue;
                         }
                         Err(err) => return Err(err),
                     };
+
+                    if source_is_dir {
+                        let dest = FileInformation::from_path(&entry.local_to_target, true);
+                        dest_dirs.push(dest.ok().filter(|dest| created && dest.has_id()));
+                        if direntry.depth() == 0 {
+                            root_dest.clone_from(&entry.local_to_target);
+                        }
+                    }
 
                     // We omit certain permissions when creating directories
                     // to prevent other users from accessing them before they're done.
