@@ -15,13 +15,22 @@ pub(crate) fn available_parallelism() -> usize {
         |_| unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) } as usize,
         |s| s.count() as usize,
     );
-    // ignore quota under some schedulers
     // SAFETY: pid 0 queries the calling thread's scheduling policy.
-    match unsafe { libc::sched_getscheduler(0) } {
-        libc::SCHED_FIFO | libc::SCHED_RR | libc::SCHED_DEADLINE => affinity,
+    let policy = unsafe { libc::sched_getscheduler(0) };
+    if uses_cpu_quota(policy) {
         // GNU has no quota if /proc is masked
-        _ => affinity.min(cgroups2_quota().unwrap_or(usize::MAX)),
+        affinity.min(cgroups2_quota().unwrap_or(usize::MAX))
+    } else {
+        affinity
     }
+}
+
+fn uses_cpu_quota(policy: libc::c_int) -> bool {
+    // GNU also uses affinity alone when sched_getscheduler fails (-1).
+    !matches!(
+        policy,
+        -1 | libc::SCHED_FIFO | libc::SCHED_RR | libc::SCHED_DEADLINE
+    )
 }
 
 // We cannot use std::thread::available_parallelism to mimic GNU's rounding...
@@ -60,4 +69,10 @@ fn parse_cpu_max(cpu_max: &str) -> Option<usize> {
     let period = pair.next()?.parse::<usize>().ok().filter(|&p| p > 0)?;
     // mimic GNU's rounding
     Some(quota.saturating_add(period / 2) / period)
+}
+
+#[test]
+fn failed_scheduler_query_skips_quota() {
+    assert!(!uses_cpu_quota(-1));
+    assert!(uses_cpu_quota(libc::SCHED_OTHER));
 }

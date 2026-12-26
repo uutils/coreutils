@@ -19,11 +19,12 @@ use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code};
 use uucore::i18n::collator::{
-    AlternateHandling, CollatorOptions, locale_cmp, should_use_locale_collation, try_init_collator,
+    locale_cmp, locale_collator_options, should_use_locale_collation, try_init_collator,
 };
+use uucore::i18n::{UEncoding, get_ctype_encoding};
 use uucore::line_ending::LineEnding;
 use uucore::numeric_str_cmp::{NumInfo, NumInfoParseSettings, numeric_str_cmp};
-use uucore::quoting_style::locale_aware_shell_escape;
+use uucore::quoting_style::{locale_aware_c_single_escape, locale_aware_shell_escape};
 use uucore::{format_usage, show_error, translate};
 
 #[derive(Debug, thiserror::Error)]
@@ -750,11 +751,16 @@ fn parse_separator(value_os: &OsString) -> UResult<SepSetting> {
     let mut chars = value.chars();
     let c = chars.next().expect("valid string with at least one byte");
     match chars.next() {
-        None => Ok(SepSetting::Char(value.into())),
+        None if value.len() == 1 || get_ctype_encoding() == UEncoding::Utf8 => {
+            Ok(SepSetting::Char(value.into()))
+        }
         Some('0') if c == '\\' => Ok(SepSetting::Byte(0)),
         _ => Err(USimpleError::new(
             1,
-            translate!("join-error-multi-character-tab", "value" => value),
+            translate!(
+                "join-error-multi-character-tab",
+                "value" => locale_aware_c_single_escape(value)
+            ),
         )),
     }
 }
@@ -972,9 +978,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         1,
     )?;
 
-    let mut opts = CollatorOptions::default();
-    opts.alternate_handling = Some(AlternateHandling::Shifted);
-    let _ = try_init_collator(opts);
+    let _ = try_init_collator(locale_collator_options());
 
     let settings = parse_settings(&matches, diag_args.as_deref())?;
 
@@ -1311,9 +1315,20 @@ fn get_field_number(keys: Option<usize>, key: Option<usize>) -> UResult<usize> {
 /// Parse the specified field string as a natural number and return
 /// the zero-based field number.
 fn parse_field_number(value: &str) -> UResult<usize> {
-    match value.parse::<usize>() {
+    // Like strtoul, skip leading blanks.
+    let digits = value.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+    match digits.parse::<usize>() {
         Ok(result) if result > 0 => Ok(result - 1),
-        Err(e) if e.kind() == &IntErrorKind::PosOverflow => Ok(usize::MAX),
+        // Rust reports an overflow before it sees any trailing garbage.
+        Err(e)
+            if e.kind() == &IntErrorKind::PosOverflow
+                && digits
+                    .trim_start_matches('+')
+                    .bytes()
+                    .all(|b| b.is_ascii_digit()) =>
+        {
+            Ok(usize::MAX)
+        }
         _ => Err(USimpleError::new(
             1,
             translate!("join-error-invalid-field-number", "value" => value.quote()),

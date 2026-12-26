@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) Sdivide ading tfre xfeab xffe
+// spell-checker:ignore (ToDO) Sdivide ading tfre xfeab xffe nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 use jiff::{Timestamp, ToSpan};
 use regex::Regex;
@@ -365,6 +365,20 @@ fn test_with_columns() {
                 &[("{last_modified_time}", &value)],
             );
     }
+}
+
+#[rstest]
+#[case::short(&["-2", "-W9"])]
+#[case::long(&["--columns=2", "--page-width=9"])]
+#[case::page_width_first(&["-2", "-W9", "-w15"])]
+#[case::page_width_last(&["-2", "-w15", "-W9"])]
+fn test_page_width_with_columns(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(&["-t", "-S,"])
+        .args(args)
+        .pipe_in("abcdefgh\nx\nABCDEFGH\nY\n")
+        .succeeds()
+        .stdout_only("abcd,ABCD\nx   ,Y\n");
 }
 
 #[test]
