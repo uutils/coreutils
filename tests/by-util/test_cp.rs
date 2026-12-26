@@ -1872,6 +1872,7 @@ fn test_cp_backup_is_already_a_hard_link_to_the_fifo() {
     assert!(at.is_fifo("dest~"));
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_cp_backup_is_already_a_hard_link_to_the_symlink() {
@@ -1952,7 +1953,7 @@ fn test_cp_backup_onto_itself_through_command_line_symlink() {
     for target in ["fifo", "file"] {
         ts.ucmd()
             .args(&["-R", "-H", "--backup=simple"])
-            .args(&[&format!("link_to_{target}"), target])
+            .args(&[format!("link_to_{target}").as_str(), target])
             .timeout(Duration::from_secs(10))
             .fails_with_code(1)
             .stderr_contains("are the same file");
