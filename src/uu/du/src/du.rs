@@ -508,6 +508,11 @@ fn safe_du(
         let lstat = match dir_fd.stat_at(&entry_name, SymlinkBehavior::NoFollow) {
             Ok(stat) => stat,
             Err(e) => {
+                if e.kind() == io::ErrorKind::NotFound {
+                    // this stat doesn't follow symlink, so NotFound means the entry was removed after listing the directory
+                    // so skip it silently.
+                    continue;
+                }
                 let entry_path = path.join(&entry_name);
                 print_tx.send(Err(e.map_err_context(
                     || translate!("du-error-cannot-access", "path" => entry_path.quote()),
@@ -791,6 +796,15 @@ fn du_regular(
                             }
                         }
                         Err(e) => {
+                            // with -L a dangling symlink also gives NotFound, so recheck without following. skip only if the entry itself is gone.
+                            if e.kind() == io::ErrorKind::NotFound
+                                && matches!(
+                                    fs::symlink_metadata(&entry_path),
+                                    Err(err) if err.kind() == io::ErrorKind::NotFound
+                                )
+                            {
+                                continue 'file_loop;
+                            }
                             print_tx.send(Err(e.map_err_context(
                                     || translate!("du-error-cannot-access", "path" => entry_path.quote()),
                                 )))?;
