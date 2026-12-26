@@ -1196,8 +1196,8 @@ fn copy_contents(from: &Path, to: &Path, src: &mut File, dst: &mut File) -> URes
         } else {
             InstallError::CopyFailed(from.to_path_buf(), to.to_path_buf(), err)
         }
-        .into()
-    })
+    })?;
+    Ok(())
 }
 
 /// Strip a file using an external program.

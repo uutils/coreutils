@@ -2989,13 +2989,20 @@ fn test_install_unwritable_target_dir_names_the_file() {
 #[cfg(target_os = "linux")]
 fn test_install_read_error_names_the_source() {
     // /proc/self/mem opens fine but fails with EIO on the first read.
+    let error = if cfg!(target_env = "musl") {
+        "I/O error"
+    } else {
+        "Input/output error"
+    };
     let ts = TestScenario::new(util_name!());
     for args in [&["-C", "-m644"][..], &[]] {
         ts.ucmd()
             .args(args)
             .args(&["/proc/self/mem", "a"])
             .fails_with_code(1)
-            .stderr_is("install: error reading '/proc/self/mem': Input/output error\n");
+            .stderr_is(format!(
+                "install: error reading '/proc/self/mem': {error}\n"
+            ));
     }
 }
 
