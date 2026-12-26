@@ -14,11 +14,15 @@
 //! 2. a deterministic Miller-Rabin test on what is left;
 //! 3. Pollard's rho (Brent's variant) to split composites.
 //!
+//! Numbers that the first small primes do not divide go through step 2 before
+//! the end of step 1, see [`BLOCKS_BEFORE_PRIMALITY_TEST`].
+//!
 //! Steps 2 and 3 work in Montgomery form, see [`Montgomery`]. The code they
 //! share with [`crate::u128_factor`] is in [`crate::rho`].
 
 use crate::rho::{
-    Divisor, Factors, MontgomeryArithmetic, PRIME_BELOW, SMALL_PRIMES, inverse_mod_2_64,
+    BLOCKS_BEFORE_PRIMALITY_TEST, Block, Divisor, Factors, MontgomeryArithmetic, PRIME_BELOW,
+    SMALL_PRIMES, inverse_mod_2_64,
 };
 
 /// A `u64` has at most 15 distinct prime factors: the product of the first 16
@@ -54,6 +58,7 @@ pub(crate) fn factorize_odd<T, const N: usize>(
 ) where
     T: From<u64> + Copy + Ord + Default,
 {
+    let start = n;
     if tried == 0 {
         // The first primes find most of the factors, and `n` may not need the
         // others: check after each of them whether it is time to stop.
@@ -65,10 +70,56 @@ pub(crate) fn factorize_odd<T, const N: usize>(
             n = divide_out(n, prime, divisor, factors);
         }
     }
-    for block in SMALL_PRIMES.iter().skip(tried.max(1)) {
+    let early = tried.clamp(1, BLOCKS_BEFORE_PRIMALITY_TEST)..BLOCKS_BEFORE_PRIMALITY_TEST;
+    if let Some(n) = try_blocks(n, &SMALL_PRIMES[early], factors) {
+        // The `u128` engine only tries blocks on its own before a number that
+        // it divided.
+        let undivided = tried == 0 && n == start;
+        factorize_after_early_blocks(n, tried, undivided, factors);
+    }
+}
+
+/// The part of [`factorize_odd`] that small numbers do not reach. Kept out of
+/// line, so that they do not pay for it.
+#[inline(never)]
+fn factorize_after_early_blocks<T, const N: usize>(
+    n: u64,
+    tried: usize,
+    undivided: bool,
+    factors: &mut Factors<T, N>,
+) where
+    T: From<u64> + Copy + Ord + Default,
+{
+    let known_composite = undivided && n >= PRIME_BELOW;
+    if known_composite && Montgomery::new(n).is_prime() {
+        factors.push_last(T::from(n), 1);
+        return;
+    }
+    let late = tried.max(BLOCKS_BEFORE_PRIMALITY_TEST)..;
+    if let Some(rest) = try_blocks(n, &SMALL_PRIMES[late], factors) {
+        if known_composite && rest == n {
+            split(&Montgomery::new(n), factors);
+        } else {
+            factorize_cofactor(rest, factors);
+        }
+    }
+}
+
+/// Divide `n` by the primes of `blocks`, which must follow those already
+/// tried. Returns what is left, or `None` once `n` is completely factorized.
+#[inline]
+fn try_blocks<T, const N: usize>(
+    mut n: u64,
+    blocks: &[Block],
+    factors: &mut Factors<T, N>,
+) -> Option<u64>
+where
+    T: From<u64> + Copy + Ord + Default,
+{
+    for block in blocks {
         if block.bound > n {
             push_prime_or_one(n, factors);
-            return;
+            return None;
         }
         if block.has_factor_of(n) {
             for (prime, divisor) in block.iter() {
@@ -76,7 +127,7 @@ pub(crate) fn factorize_odd<T, const N: usize>(
             }
         }
     }
-    factorize_cofactor(n, factors);
+    Some(n)
 }
 
 /// Factorize an odd `n` that has no factor in [`SMALL_PRIMES`], or 1.
@@ -136,8 +187,8 @@ where
 
 /// Factorize an odd `n` above 1 that has no factor in [`SMALL_PRIMES`].
 ///
-/// The recursion is shallow: every prime factor is above 2^12, so there are
-/// at most five of them.
+/// The recursion is shallow: every prime factor is above 8167, so there are
+/// at most four of them.
 fn factorize_large<T, const N: usize>(n: u64, factors: &mut Factors<T, N>)
 where
     T: From<u64> + Copy + Ord + Default,
@@ -147,9 +198,17 @@ where
         factors.push(T::from(n), 1);
         return;
     }
+    split(&modulus, factors);
+}
+
+/// Factorize a composite `n` that has no factor in [`SMALL_PRIMES`].
+fn split<T, const N: usize>(modulus: &Montgomery, factors: &mut Factors<T, N>)
+where
+    T: From<u64> + Copy + Ord + Default,
+{
     let divisor = modulus.find_divisor();
     factorize_large(divisor, factors);
-    factorize_large(n / divisor, factors);
+    factorize_large(modulus.n / divisor, factors);
 }
 
 /// Arithmetic modulo an odd `n`, on values kept in Montgomery form.
@@ -269,9 +328,9 @@ mod tests {
     #[test]
     fn small_prime_table_is_the_first_odd_primes() {
         let primes: Vec<u64> = small_primes().collect();
-        let expected: Vec<u64> = (3..=4217).filter(|&n| is_prime64(n)).collect();
+        let expected: Vec<u64> = (3..=8167).filter(|&n| is_prime64(n)).collect();
         assert_eq!(primes, expected);
-        assert_eq!(PRIME_BELOW, 4219 * 4219);
+        assert_eq!(PRIME_BELOW, 8171 * 8171);
         for (block, primes) in SMALL_PRIMES.iter().zip(primes.chunks(BLOCK_LEN)) {
             assert_eq!(block.bound, primes[0] * primes[0]);
         }
@@ -280,7 +339,7 @@ mod tests {
     #[test]
     fn numbers_around_the_bound_of_each_block() {
         let bounds = SMALL_PRIMES.iter().map(|block| block.bound);
-        for bound in bounds.chain([4217 * 4217, PRIME_BELOW]) {
+        for bound in bounds.chain([8167 * 8167, PRIME_BELOW]) {
             for n in bound - 7..bound + 1000 {
                 assert_matches_reference(n);
             }
@@ -302,9 +361,35 @@ mod tests {
             ] {
                 assert_matches_reference(n);
                 // The same with something left for the following blocks.
-                assert_matches_reference(n * 4219);
+                if let Some(n) = n.checked_mul(8171) {
+                    assert_matches_reference(n);
+                }
                 assert_matches_reference(last / n * n);
             }
+        }
+    }
+
+    #[test]
+    fn numbers_tested_for_primality_before_the_late_blocks() {
+        let primes = [8171, 1_000_003, 4_294_967_291];
+        for &q in &primes {
+            // Undivided and composite, without a factor in the table.
+            for &r in &primes {
+                assert_matches_reference(q * r);
+            }
+            // One or two factors that only the late blocks find, unless `p` is
+            // in an early one, in a number that was divided before or not.
+            for p in small_primes() {
+                for n in [p * q, 2 * p * q, 9 * p * q, p * p * q] {
+                    assert_matches_reference(n);
+                }
+            }
+        }
+        // Primes on both sides of `PRIME_BELOW`, divided before or not.
+        for n in (PRIME_BELOW - 2000..PRIME_BELOW + 2000).filter(|&n| is_prime64(n)) {
+            assert_eq!(pairs(&factorize(n)), [(n, 1)]);
+            assert_eq!(pairs(&factorize(2 * n)), [(2, 1), (n, 1)]);
+            assert_eq!(pairs(&factorize(3 * n)), [(3, 1), (n, 1)]);
         }
     }
 
@@ -372,8 +457,8 @@ mod tests {
             pairs(&factorize(4_294_967_291 * 4_294_967_291)),
             [(4_294_967_291, 2)]
         );
-        assert_eq!(pairs(&factorize(4099 * 4099)), [(4099, 2)]);
-        assert_eq!(pairs(&factorize(4099_u64.pow(5))), [(4099, 5)]);
+        assert_eq!(pairs(&factorize(8171 * 8171)), [(8171, 2)]);
+        assert_eq!(pairs(&factorize(8171_u64.pow(4))), [(8171, 4)]);
         assert_eq!(pairs(&factorize(1_000_003_u64.pow(3))), [(1_000_003, 3)]);
         assert_eq!(pairs(&factorize(3_u64.pow(40))), [(3, 40)]);
         // Two primes just below 2^32: the hardest shape for Pollard's rho.
