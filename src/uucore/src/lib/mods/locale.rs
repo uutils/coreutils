@@ -263,7 +263,7 @@ fn create_bundle(
     // Load common strings from uucore locales directory
     try_add_resource_from(find_uucore_locales_dir(locales_dir));
     // Then, try to load utility-specific strings from the utility's locale directory
-    let util_loaded = try_add_resource_from(get_locales_dir(util_name).ok());
+    let util_loaded = try_add_resource_from(Some(locales_dir.to_path_buf()));
 
     // checksum binaries also require fluent files from the checksum_common crate
     if [
@@ -315,8 +315,14 @@ fn init_localization(
         // If requesting English, just use English as primary (no fallback needed)
         Localizer::new(english_bundle)
     } else {
-        // Try to load the requested locale with common strings
-        if let Ok(primary_bundle) = create_bundle(locale, locales_dir, util_name) {
+        // Some translations ship without a region (e.g. hu.ftl for hu-HU).
+        // Keep an explicit script when falling back, e.g. zh-Hant-TW to zh-Hant.
+        let primary = create_bundle(locale, locales_dir, util_name).or_else(|err| {
+            let mut parent = locale.clone();
+            parent.region.take().ok_or(err)?;
+            create_bundle(&parent, locales_dir, util_name)
+        });
+        if let Ok(primary_bundle) = primary {
             // Successfully loaded requested locale, load English as fallback
             Localizer::new(primary_bundle).with_fallback(english_bundle)
         } else {
@@ -1291,6 +1297,35 @@ invalid-syntax = This is { $missing
         let localizer = Localizer::new(en_bundle);
         let result = localizer.format("nonexistent-message", None);
         assert_eq!(result, "nonexistent-message");
+    }
+
+    #[test]
+    fn test_regional_locale_prefers_exact_then_language_then_english() {
+        std::thread::spawn(|| {
+            let dir = TempDir::new().unwrap();
+            for (locale, text) in [
+                ("en-US", "sample-about = English\nextra = Fallback"),
+                ("fr", "sample-about = French"),
+                ("fr-CA", "sample-about = Canadian French"),
+                ("zh-Hant", "sample-about = Traditional Chinese"),
+            ] {
+                fs::write(dir.path().join(format!("{locale}.ftl")), text).unwrap();
+            }
+
+            for (locale, expected) in [
+                ("fr-CA", "Canadian French"),
+                ("fr-FR", "French"),
+                ("zh-Hant-TW", "Traditional Chinese"),
+                ("de-DE", "English"),
+            ] {
+                let locale = LanguageIdentifier::from_str(locale).unwrap();
+                init_localization(&locale, dir.path(), "sample").unwrap();
+                assert_eq!(get_message("sample-about"), expected);
+                assert_eq!(get_message("extra"), "Fallback");
+            }
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
