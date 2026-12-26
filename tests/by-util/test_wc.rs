@@ -409,6 +409,25 @@ fn test_files0_from_with_stdin_in_file() {
         ));
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::bytes("-c")]
+#[case::words("-w")]
+fn test_files0_from_with_closed_stdin(#[case] count_option: &str) {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("list", "-\0");
+
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" wc "$1" --files0-from=list <&-"#])
+        .arg(&scene.bin_path)
+        .arg(count_option)
+        .fails_with_code(1)
+        .stdout_is("0 -\n")
+        .stderr_is("wc: -: Bad file descriptor\n");
+}
+
 #[test]
 fn test_files0_from_with_stdin_try_read_from_stdin() {
     const MSG: &str = "when reading file names from standard input, no file name of '-' allowed";
