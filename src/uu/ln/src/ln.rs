@@ -6,7 +6,7 @@
 // spell-checker:ignore (ToDO) srcpath targetpath EEXIST renameat
 
 use clap::{Arg, ArgAction, Command};
-use std::io::{self, Write, stdout};
+use std::io::{self, ErrorKind, Write, stdout};
 use uucore::display::Quotable;
 use uucore::error::{UError, UIoError, UResult};
 
@@ -522,15 +522,29 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         }
     }
 
-    // Link first, matching GNU. Replacing uses a temp name + `renameat`, so
-    // `dst` is never briefly free for another user to claim.
+    // Link first, matching GNU: it decides to remove and retry from the
+    // link attempt's errno rather than from a pre-check of the destination,
+    // so a destination that appears concurrently is replaced atomically
+    // instead of failing with EEXIST.
     let link_target = hard_link_src.as_deref().unwrap_or(&source);
-    let raw = if overwrite_on_conflict {
-        replace_link(link_target, dst, settings.symbolic)
-    } else if settings.symbolic {
+    let raw = if settings.symbolic {
         symlink(&source, dst)
     } else {
         fs::hard_link(link_target, dst)
+    };
+    // Retry through a temporary name when the destination appeared in the
+    // meantime and the settings allow overwriting it. The destination must
+    // resolve: a trailing slash on a regular file gives EEXIST from the link
+    // attempt without the destination being replaceable, like GNU.
+    let raw = match raw {
+        Err(e)
+            if e.kind() == ErrorKind::AlreadyExists
+                && dst.symlink_metadata().is_ok()
+                && (overwrite_on_conflict || settings.overwrite == OverwriteMode::Force) =>
+        {
+            replace_link(link_target, dst, settings.symbolic)
+        }
+        res => res,
     };
 
     let res = raw.map_err(|e| {
