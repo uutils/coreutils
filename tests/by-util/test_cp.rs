@@ -423,7 +423,9 @@ fn test_cp_multiple_files_target_is_file() {
         .arg(TEST_HELLO_WORLD_SOURCE)
         .arg(TEST_EXISTING_FILE)
         .fails()
-        .stderr_contains("not a directory");
+        .stderr_only(format!(
+            "cp: target '{TEST_EXISTING_FILE}': Not a directory\n"
+        ));
 }
 
 #[test]
@@ -695,7 +697,36 @@ fn test_cp_target_directory_is_file() {
         .arg(TEST_HOW_ARE_YOU_SOURCE)
         .arg(TEST_HELLO_WORLD_SOURCE)
         .fails()
-        .stderr_contains(format!("'{TEST_HOW_ARE_YOU_SOURCE}' is not a directory"));
+        .stderr_only(format!(
+            "cp: target directory '{TEST_HOW_ARE_YOU_SOURCE}': Not a directory\n"
+        ));
+}
+
+// Like GNU, name the target and the reason it cannot be copied into.
+#[cfg(unix)]
+#[rstest]
+#[case::target_dir_is_file(&["-t", "file", "src"], "target directory 'file': Not a directory")]
+#[case::target_dir_missing(&["-t", "missing", "src"], "target directory 'missing': No such file or directory")]
+#[case::target_dir_dangling(&["-t", "dangling", "src"], "target directory 'dangling': No such file or directory")]
+#[case::target_is_file(&["src", "dir", "file"], "target 'file': Not a directory")]
+#[case::target_missing(&["src", "dir", "missing"], "target 'missing': No such file or directory")]
+#[case::slash_on_file(&["src", "file/"], "cannot stat 'file/': Not a directory")]
+#[case::slash_on_missing(&["src", "missing/"], "cannot create regular file 'missing/': Not a directory")]
+#[case::slash_on_dangling(&["src", "dangling/"], "cannot create regular file 'dangling/': Not a directory")]
+fn test_cp_target_not_a_directory(#[case] args: &[&str], #[case] message: &str) {
+    // WASI reports a dangling symlink as "Operation not permitted".
+    if cfg!(wasi_runner) && args.iter().any(|arg| arg.starts_with("dangling")) {
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("src");
+    at.touch("file");
+    at.mkdir("dir");
+    at.symlink_file("nowhere", "dangling");
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_only(format!("cp: {message}\n"));
+    assert!(!at.file_exists("missing") && !at.dir_exists("missing"));
 }
 
 #[rstest]
@@ -5904,7 +5935,7 @@ fn test_cp_no_such() {
         .arg("b")
         .arg("no-such/")
         .fails()
-        .stderr_is("cp: 'no-such/' is not a directory\n");
+        .stderr_is("cp: cannot create regular file 'no-such/': Not a directory\n");
 }
 
 #[cfg(not(windows))]

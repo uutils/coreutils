@@ -67,7 +67,7 @@ pub enum CpError {
     IoErr(#[from] io::Error),
 
     /// Wrapper for [`io::Error`] with path context
-    #[error("{1}: {0}")]
+    #[error("{}: {}", .1, strip_errno(.0))]
     IoErrContext(io::Error, String),
 
     /// A failure opening the source, distinguished from destination errors.
@@ -122,8 +122,9 @@ pub enum CpError {
     #[error(transparent)]
     Backup(#[from] BackupError),
 
-    #[error("{}", translate!("cp-error-not-a-directory", "path" => .0.quote()))]
-    NotADirectory(PathBuf),
+    /// The context, such as "target 'f'", of a path that is not a directory
+    #[error("{}", translate!("cp-error-not-a-directory", "context" => .0))]
+    NotADirectory(String),
 
     /// A directory would have to replace something that is not one.
     #[error("{}", translate!("cp-error-cannot-overwrite-non-directory-with-directory", "dest" => .0.quote(), "source" => .1.quote()))]
@@ -1168,7 +1169,10 @@ impl Options {
         if let Some(dir) = &target_dir
             && !dir.is_dir()
         {
-            return Err(CpError::NotADirectory(dir.clone()));
+            return Err(target_not_directory(
+                dir,
+                translate!("cp-error-target-directory", "target" => dir.quote()),
+            ));
         }
         // cp follows POSIX conventions for overriding options such as "-a",
         // "-d", "--preserve", and "--no-preserve": the last flag on the
@@ -1481,10 +1485,9 @@ fn show_error_if_needed(error: &CpError) {
         CpError::Skipped => {
             // Not an error, even when the user declined the prompt
         }
-        // Format IoErrContext using strip_errno to remove "(os error N)" suffix
-        // for GNU-compatible output
-        CpError::IoErrContext(io_err, context)
-        | CpError::SourceOpenError(io_err, context)
+        // Format these using strip_errno to remove "(os error N)" suffix
+        // for GNU-compatible output. IoErrContext already does so itself.
+        CpError::SourceOpenError(io_err, context)
         | CpError::SelinuxContextIoErr(io_err, context) => {
             show_error!("{context}: {}", strip_errno(io_err));
         }
@@ -3155,7 +3158,17 @@ fn copy_helper(
     }
 
     if path_ends_with_terminator(dest) && !dest.is_dir() {
-        return Err(CpError::NotADirectory(dest.to_path_buf()));
+        // As GNU: an existing file cannot be looked up as a directory, and a
+        // missing one cannot be created as one.
+        return Err(match fs::metadata(dest) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => CpError::IoErrContext(
+                e,
+                translate!("cp-error-cannot-stat-context", "source" => dest.quote()),
+            ),
+            _ => CpError::NotADirectory(
+                translate!("cp-error-cannot-create-regular-file", "path" => dest.quote()),
+            ),
+        });
     }
 
     // Library callers can select AttrOnly without setting the CLI flag.
@@ -3290,11 +3303,22 @@ fn copy_link(
     )
 }
 
+/// Like GNU, give the reason `target` cannot be copied into: why it cannot be
+/// accessed, or that it is not a directory. `context` names it.
+fn target_not_directory(target: &Path, context: String) -> CpError {
+    match fs::metadata(target) {
+        Err(e) => CpError::IoErrContext(e, context),
+        Ok(_) => CpError::NotADirectory(context),
+    }
+}
+
 /// Generate an error message if `target` is not the correct `target_type`
 pub fn verify_target_type(target: &Path, target_type: TargetType) -> CopyResult<()> {
     match (target_type, target.is_dir()) {
-        (TargetType::Directory, false) => Err(translate!("cp-error-target-not-directory", "target" => target.quote())
-        .into()),
+        (TargetType::Directory, false) => Err(target_not_directory(
+            target,
+            translate!("cp-error-target", "target" => target.quote()),
+        )),
         (TargetType::File, true) => Err(translate!("cp-error-cannot-overwrite-directory-with-non-directory", "dir" => target.quote())
         .into()),
         _ => Ok(()),
