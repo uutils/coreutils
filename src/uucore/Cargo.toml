@@ -213,7 +213,7 @@ parser-num = ["extendedbigdecimal", "num-traits"]
 parser-size = ["parser-num", "procfs"]
 parser-glob = ["glob"]
 parser = ["parser-num", "parser-size", "parser-glob"]
-pipes = ["fs", "rustix/pipe"]
+pipes = ["fs", "nix/fs", "nix/poll", "rustix/pipe"]
 process = [
   "libc",
   "nix/signal",
@@ -231,7 +231,7 @@ safe-copy = ["rustix/fs"]
 safe-traversal = ["fs", "libc", "nix/fs", "nix/dir", "nix/user", "rustix/fs"]
 selinux = ["dep:selinux", "libc"]
 smack = ["xattr"]
-signals = ["nix/fs", "nix/signal", "nix/poll"]
+signals = ["nix/signal"]
 sum = [
   "digest",
   "hex",

@@ -348,7 +348,7 @@ fn tac(filenames: &[OsString], before: bool, regex: bool, separator: &OsStr) -> 
 
         let data: &[u8] = if filename == "-" {
             #[cfg(all(unix, not(target_os = "fuchsia")))]
-            if uucore::signals::stdin_was_closed() {
+            if uucore::stdio::stdin_was_closed() {
                 let e: Box<dyn UError> = TacError::ReadError(
                     OsString::from("-"),
                     std::io::Error::from_raw_os_error(libc::EBADF),

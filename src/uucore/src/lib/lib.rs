@@ -119,6 +119,9 @@ pub use crate::features::safe_copy;
 pub use crate::features::safe_traversal;
 #[cfg(all(feature = "signals", has_signals))]
 pub use crate::features::signals;
+#[doc(hidden)]
+pub use crate::features::startup;
+pub use crate::features::stdio;
 #[cfg(all(
     feature = "utmpx",
     any(
