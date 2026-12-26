@@ -40,7 +40,7 @@ use uucore::error::{UError, UResult, UUsageError, set_exit_code, strip_errno};
 use uucore::fs::{
     FileInformation, MissingHandling, ResolveMode, are_hardlinks_to_same_file, canonicalize,
     get_metadata, is_symlink_loop, normalize_path, path_ends_with_terminator,
-    paths_refer_to_same_file, replace_link,
+    paths_refer_to_same_file, replace_link, strip_trailing_slashes,
 };
 use uucore::{backup_control, update_control};
 // These are exposed for projects (e.g. nushell) that want to create an `Options` value, which
@@ -1434,7 +1434,7 @@ fn parse_path_args(
 
     if options.strip_trailing_slashes {
         for source in &mut paths {
-            *source = source.components().as_path().to_owned();
+            *source = strip_trailing_slashes(source);
         }
     }
 

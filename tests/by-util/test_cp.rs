@@ -2117,6 +2117,20 @@ fn test_cp_strip_trailing_slashes() {
 }
 
 #[test]
+fn test_cp_strip_trailing_slashes_keeps_dot() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("dir/file", "content");
+    at.mkdir("target");
+
+    // As without the option, this copies the contents of `dir`.
+    ucmd.args(&["-R", "--strip-trailing-slashes", "dir/.", "target"])
+        .succeeds();
+    assert_eq!(at.read("target/file"), "content");
+    assert!(!at.dir_exists("target/dir"));
+}
+
+#[test]
 fn test_cp_parents() {
     let (at, mut ucmd) = at_and_ucmd!();
 

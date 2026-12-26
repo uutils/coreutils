@@ -49,7 +49,7 @@ use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError};
 use uucore::fs::display_permissions_unix;
 use uucore::fs::{
     MissingHandling, ResolveMode, are_hardlinks_or_one_way_symlink_to_same_file,
-    are_hardlinks_to_same_file, canonicalize, path_ends_with_terminator,
+    are_hardlinks_to_same_file, canonicalize, path_ends_with_terminator, strip_trailing_slashes,
 };
 #[cfg(any(
     target_os = "freebsd",
@@ -433,9 +433,7 @@ fn parse_paths(files: &[OsString], opts: &Options) -> Vec<PathBuf> {
     let paths = files.iter().map(Path::new);
 
     if opts.strip_slashes {
-        paths
-            .map(|p| p.components().as_path().to_owned())
-            .collect::<Vec<PathBuf>>()
+        paths.map(strip_trailing_slashes).collect::<Vec<PathBuf>>()
     } else {
         paths.map(ToOwned::to_owned).collect::<Vec<PathBuf>>()
     }
@@ -976,9 +974,7 @@ fn rename(
         // A symlink to a directory is not a directory: like any other
         // non-directory, it must not replace the empty directory. Drop
         // trailing slashes first, as they make lstat follow the symlink.
-        if from
-            .components()
-            .as_path()
+        if strip_trailing_slashes(from)
             .symlink_metadata()
             .is_ok_and(|metadata| metadata.is_dir())
         {
