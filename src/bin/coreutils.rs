@@ -117,7 +117,6 @@ fn main() -> ExitCode {
     if let Some(util_os) = util_name {
         match util_os.as_encoded_bytes() {
             b"--list" => {
-                // we should fail with additional args https://github.com/uutils/coreutils/issues/11383#issuecomment-4082564058
                 if args.next().is_some() {
                     let _ = writeln!(io::stderr(), "coreutils: invalid argument");
                     return ExitCode::FAILURE;
@@ -163,6 +162,12 @@ fn main() -> ExitCode {
         let Some(&(uumain, _)) = utils.get(util) else {
             return validation::not_found(&util_os);
         };
+        // only change `coreutils`. The symlink alias `dummy` -> `cat` should keep `dummy`.
+        #[cfg(target_os = "linux")]
+        if is_coreutils && let Ok(name) = std::ffi::CString::new(util_os.as_encoded_bytes()) {
+            // No fallback by writing to `/proc/self/comm` for performance
+            let _ = rustix::thread::set_name(&name);
+        }
         // TODO: plug the deactivation of the translation
         // and load the English strings directly at compilation time in the
         // binary to avoid the load of the flt

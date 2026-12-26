@@ -11,13 +11,13 @@ use std::cmp::PartialEq;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as FmtWrite;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdout};
 use std::num::{NonZeroUsize, ParseIntError};
 use std::ops::Range;
 use std::path::Path;
 
 use clap::{Arg, ArgAction, Command};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use rustc_hash::FxHashSet;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
@@ -97,7 +97,7 @@ fn read_word_filter_file(
         .get_one::<OsString>(option)
         .expect("parsing options failed!");
     let reader: BufReader<Box<dyn Read>> = BufReader::new(if filename == "-" {
-        Box::new(stdin())
+        stdin_reader()
     } else {
         let file = File::open(Path::new(filename))?;
         Box::new(file)
@@ -118,7 +118,7 @@ fn read_char_filter_file(
         .get_one::<OsString>(option)
         .expect("parsing options failed!");
     let mut reader: Box<dyn Read> = if filename == "-" {
-        Box::new(stdin())
+        stdin_reader()
     } else {
         let file = File::open(Path::new(filename))?;
         Box::new(file)
@@ -135,6 +135,8 @@ struct WordFilter {
     only_set: FxHashSet<String>,
     ignore_set: FxHashSet<String>,
     word_regex: String,
+    /// `-f` applies to the `-W` regexp, but not to the characters of `-b`.
+    word_regex_ignore_case: bool,
 }
 
 impl WordFilter {
@@ -176,6 +178,7 @@ impl WordFilter {
             .map(|v| compile_user_regex(v))
             .transpose()?
             .map(|re| re.as_str().to_owned());
+        let word_regex_ignore_case = config.ignore_case && arg_reg.is_some();
         let reg = match arg_reg {
             Some(arg_reg) => arg_reg,
             None => {
@@ -197,6 +200,7 @@ impl WordFilter {
             only_set: oset,
             ignore_set: iset,
             word_regex: reg,
+            word_regex_ignore_case,
         })
     }
 }
@@ -300,17 +304,27 @@ struct FileContent {
 
 type FileMap = Vec<(OsString, FileContent)>;
 
+fn stdin_reader() -> Box<dyn Read> {
+    #[cfg(not(windows))]
+    let stdin = uucore::io::StdinRaw::new();
+    #[cfg(windows)]
+    let stdin = std::io::stdin();
+    Box::new(stdin)
+}
+
 fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
     let mut file_map: FileMap = FileMap::new();
 
-    let sentence_splitter = config
-        .sentence_regex
-        .as_ref()
-        .and_then(|re_str| Regex::new(re_str).ok());
+    let sentence_splitter = config.sentence_regex.as_ref().and_then(|re_str| {
+        RegexBuilder::new(re_str)
+            .case_insensitive(config.ignore_case)
+            .build()
+            .ok()
+    });
 
     for filename in input_files {
         let mut reader: BufReader<Box<dyn Read>> = BufReader::new(if filename == "-" {
-            Box::new(stdin())
+            stdin_reader()
         } else {
             // Attach the quoted filename to the error context if opening fails
             let file = File::open(Path::new(filename))
@@ -358,7 +372,11 @@ fn create_word_refs<'a>(
     filter: &WordFilter,
     file_map: &'a FileMap,
 ) -> Vec<WordRef<'a>> {
-    let Some(reg) = Regex::new(&filter.word_regex).ok() else {
+    let Some(reg) = RegexBuilder::new(&filter.word_regex)
+        .case_insensitive(filter.word_regex_ignore_case)
+        .build()
+        .ok()
+    else {
         return Vec::new();
     };
     let Some(ref_reg) = Regex::new(&config.context_regex).ok() else {

@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write, stdout};
 use std::num::{IntErrorKind, ParseIntError};
 use std::path::Path;
+use std::str::FromStr;
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::{format_usage, quoting_style::locale_aware_shell_escape, show, translate};
 
@@ -85,10 +86,10 @@ enum NumberingStyle {
     Regex(Box<regex::bytes::Regex>),
 }
 
-impl TryFrom<&str> for NumberingStyle {
-    type Error = String;
+impl FromStr for NumberingStyle {
+    type Err = String;
 
-    fn try_from(s: &str) -> Result<Self, Self::Error> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "a" => Ok(Self::All),
             "t" => Ok(Self::NonEmpty),
@@ -350,7 +351,7 @@ pub fn uu_app() -> Command {
                 .long(options::BODY_NUMBERING)
                 .allow_hyphen_values(true)
                 .help(translate!("nl-help-body-numbering"))
-                .value_parser(|s: &str| NumberingStyle::try_from(s))
+                .value_parser(|s: &str| NumberingStyle::from_str(s))
                 .value_name("STYLE"),
         )
         .arg(
@@ -368,7 +369,7 @@ pub fn uu_app() -> Command {
                 .long(options::FOOTER_NUMBERING)
                 .allow_hyphen_values(true)
                 .help(translate!("nl-help-footer-numbering"))
-                .value_parser(|s: &str| NumberingStyle::try_from(s))
+                .value_parser(|s: &str| NumberingStyle::from_str(s))
                 .value_name("STYLE"),
         )
         .arg(
@@ -377,7 +378,7 @@ pub fn uu_app() -> Command {
                 .long(options::HEADER_NUMBERING)
                 .allow_hyphen_values(true)
                 .help(translate!("nl-help-header-numbering"))
-                .value_parser(|s: &str| NumberingStyle::try_from(s))
+                .value_parser(|s: &str| NumberingStyle::from_str(s))
                 .value_name("STYLE"),
         )
         .arg(

@@ -452,6 +452,30 @@ fn test_utility_alias_rejects_unknown_target(#[case] chain: bool) {
 }
 
 #[test]
+#[cfg(all(feature = "cat", target_os = "linux"))]
+fn coreutils_prog_thread_name() {
+    let ts = TestScenario::new("cat");
+    ts.ucmd()
+        .arg("/proc/self/comm")
+        .succeeds()
+        .stdout_is("cat\n");
+    ts.cmd(&ts.bin_path)
+        .arg("--coreutils-prog=cat")
+        .arg("/proc/self/comm")
+        .succeeds()
+        .stdout_is("cat\n");
+    let hard = ts.fixtures.plus("cat");
+    let symlink = ts.fixtures.plus("dummy");
+    hard_link_or_copy(&ts.bin_path, &hard);
+    symlink_file(&hard, &symlink).unwrap();
+    ts.cmd(&symlink)
+        .arg("/proc/self/comm")
+        .succeeds()
+        // like an individual binary, and avoid `prctl(2)`.
+        .stdout_is("dummy\n");
+}
+
+#[test]
 #[cfg(all(feature = "echo", feature = "true", feature = "false"))]
 fn coreutils_prog_option() {
     use std::process::Command;

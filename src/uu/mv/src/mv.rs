@@ -44,7 +44,7 @@ use crate::hardlink::{
 };
 use uucore::backup_control::{self, backup_would_destroy_source};
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code};
+use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError};
 #[cfg(unix)]
 use uucore::fs::display_permissions_unix;
 use uucore::fs::{
@@ -485,8 +485,13 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
     if target_is_dir {
         if opts.no_target_dir {
             if source.is_dir() {
-                rename(source, target, opts, None, None, None)
-                    .map_err(|e| cannot_move_error(e, source, target))
+                rename(source, target, opts, None, None, None).map_err(|e| {
+                    if is_declined_prompt(&e) {
+                        e.into()
+                    } else {
+                        cannot_move_error(e, source, target)
+                    }
+                })
             } else {
                 Err(MvError::DirectoryToNonDirectory(
                     target.quote().to_string(),
@@ -660,8 +665,22 @@ pub fn mv(files: &[OsString], opts: &Options) -> UResult<()> {
     }
 
     match paths.as_slice() {
-        [path0, path1] => handle_two_paths(path0, path1, opts),
+        [path0, path1] => ignore_declined_prompt(handle_two_paths(path0, path1, opts)),
         _ => handle_multiple_paths(&paths, opts),
+    }
+}
+
+/// Whether the user declined the prompt, which [`prompt_overwrite`] reports as an
+/// empty error.
+fn is_declined_prompt(error: &impl ToString) -> bool {
+    error.to_string().is_empty()
+}
+
+/// A declined prompt is not a failure.
+fn ignore_declined_prompt(result: UResult<()>) -> UResult<()> {
+    match result {
+        Err(e) if is_declined_prompt(&e) => Ok(()),
+        result => result,
     }
 }
 
@@ -680,7 +699,9 @@ fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
             1,
             translate!("mv-error-exchange-two-operands"),
         )),
-        [from, to] if opts.no_target_dir => exchange_two_paths(from, to, opts),
+        [from, to] if opts.no_target_dir => {
+            ignore_declined_prompt(exchange_two_paths(from, to, opts))
+        }
         [_, _, extra, ..] if opts.no_target_dir => Err(UUsageError::new(
             1,
             translate!("mv-error-extra-operand", "operand" => extra.quote()),
@@ -688,7 +709,7 @@ fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
         [sources @ .., target_dir] if target_dir.is_dir() => {
             exchange_files_into_dir(sources, target_dir, opts)
         }
-        [from, to] => exchange_two_paths(from, to, opts),
+        [from, to] => ignore_declined_prompt(exchange_two_paths(from, to, opts)),
         [.., target] => Err(MvError::TargetNotADirectory(target.quote().to_string()).into()),
     }
 }
@@ -704,12 +725,9 @@ fn exchange_files_into_dir(sources: &[PathBuf], target_dir: &Path, opts: &Option
             show!(MvError::NoSuchFile(source.quote().to_string()));
             continue;
         };
-        if let Err(e) = exchange_two_paths(source, &target_dir.join(name), opts) {
-            if e.to_string().is_empty() {
-                set_exit_code(e.code());
-            } else {
-                show!(e);
-            }
+        let result = exchange_two_paths(source, &target_dir.join(name), opts);
+        if let Err(e) = ignore_declined_prompt(result) {
+            show!(e);
         }
     }
     Ok(())
@@ -843,7 +861,7 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
             hardlink_params.0,
             hardlink_params.1,
         ) {
-            Err(e) if e.to_string().is_empty() => set_exit_code(1),
+            Err(e) if is_declined_prompt(&e) => {}
             Err(e) => {
                 let e = cannot_move_error(e, sourcepath, &targetpath);
                 if let Some(ref pb) = display_manager {
@@ -1856,7 +1874,7 @@ fn get_interactive_prompt(to: &Path, _cached_mode: Option<u32>) -> String {
     translate!("mv-prompt-overwrite", "target" => to.quote())
 }
 
-/// Prompts the user for confirmation and returns an error if declined.
+/// Prompts the user for confirmation and returns an empty error if declined.
 fn prompt_overwrite(to: &Path, cached_mode: Option<u32>) -> io::Result<()> {
     if !prompt_yes!("{}", get_interactive_prompt(to, cached_mode)) {
         return Err(io::Error::other(""));
