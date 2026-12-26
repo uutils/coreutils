@@ -72,15 +72,21 @@ impl Config {
 
         let wrap_cols = options
             .get_one::<String>(options::WRAP)
-            .map(|num| match num.parse::<usize>() {
-                // A size too large to represent turns wrapping off.
-                Ok(cols @ ..=MAX_WRAP) => Ok(cols),
-                Ok(_) => Ok(0),
-                Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => Ok(0),
-                Err(_) => Err(USimpleError::new(
-                    BASE_CMD_PARSE_ERROR,
-                    translate!("base-common-invalid-wrap-size", "size" => num.quote()),
-                )),
+            .map(|num| {
+                match num
+                    // Like strtoimax, skip leading whitespace
+                    .trim_start_matches(|c: char| c == ' ' || ('\t'..='\r').contains(&c))
+                    .parse::<usize>()
+                {
+                    // A size too large to represent turns wrapping off.
+                    Ok(cols @ ..=MAX_WRAP) => Ok(cols),
+                    Ok(_) => Ok(0),
+                    Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => Ok(0),
+                    Err(_) => Err(USimpleError::new(
+                        BASE_CMD_PARSE_ERROR,
+                        translate!("base-common-invalid-wrap-size", "size" => num.quote()),
+                    )),
+                }
             })
             .transpose()?;
 
