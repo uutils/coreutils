@@ -28,8 +28,7 @@ use ext_sort::ext_sort;
 use foldhash::fast::FoldHasher;
 use foldhash::{HashMap, SharedSeed};
 use rand::{RngExt as _, rng};
-#[cfg(not(target_os = "wasi"))]
-use rayon::slice::ParallelSliceMut;
+use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -692,6 +691,7 @@ type Field = Range<usize>;
 #[derive(Clone, Debug)]
 pub struct Line<'a> {
     line: &'a [u8],
+    /// Index in `LineData`, or the sort key in `sort_by_bytes`.
     index: usize,
 }
 
@@ -2762,7 +2762,89 @@ fn exec(
     }
 }
 
+/// Longest prefix of `prefix` that every line starts with.
+fn common_prefix<'a>(mut prefix: &'a [u8], lines: &[Line]) -> &'a [u8] {
+    for other in lines {
+        if !other.line.starts_with(prefix) {
+            let shared = prefix.iter().zip(other.line).take_while(|(a, b)| a == b);
+            prefix = &prefix[..shared.count()];
+        }
+    }
+    prefix
+}
+
+/// The first bytes, zero-padded, as an integer with the same ordering.
+#[inline]
+fn byte_key(bytes: &[u8]) -> usize {
+    const SIZE: usize = size_of::<usize>();
+    let key = bytes.first_chunk::<SIZE>().copied().unwrap_or_else(|| {
+        let mut padded = [0; SIZE];
+        padded[..bytes.len()].copy_from_slice(bytes);
+        padded
+    });
+    usize::from_be_bytes(key)
+}
+
+/// Sort by the bytes after the common prefix, then recurse on lines with equal keys.
+fn sort_by_bytes(lines: &mut [Line], depth: usize) {
+    const MIN_KEYED: usize = 32;
+    const MIN_PARALLEL: usize = 4096;
+    /// Bounds the recursion on `a`, `aa`, `aaa`, ...
+    const MAX_DEPTH: usize = 8;
+
+    if lines.is_sorted_by(|a, b| a.line <= b.line) {
+        return;
+    }
+    if lines.is_sorted_by(|a, b| a.line >= b.line) {
+        lines.reverse();
+        return;
+    }
+
+    // WASI does not support threads.
+    let parallel = !cfg!(target_os = "wasi") && lines.len() >= MIN_PARALLEL;
+
+    if lines.len() < MIN_KEYED || depth == MAX_DEPTH {
+        if parallel {
+            lines.par_sort_unstable_by(|a, b| a.line.cmp(b.line));
+        } else {
+            lines.sort_unstable_by(|a, b| a.line.cmp(b.line));
+        }
+        return;
+    }
+
+    let first = lines[0].line;
+    let skip = if parallel {
+        let chunks = lines.par_chunks(MIN_PARALLEL);
+        let lengths = chunks.map(|chunk| common_prefix(first, chunk).len());
+        lengths.min().unwrap_or(0)
+    } else {
+        common_prefix(first, lines).len()
+    };
+
+    let set_key = |line: &mut Line| line.index = byte_key(&line.line[skip..]);
+    if parallel {
+        lines.par_iter_mut().for_each(set_key);
+        lines.par_sort_unstable_by_key(|line| line.index);
+        lines
+            .par_chunk_by_mut(|a, b| a.index == b.index)
+            .for_each(|run| sort_by_bytes(run, depth + 1));
+    } else {
+        lines.iter_mut().for_each(set_key);
+        lines.sort_unstable_by_key(|line| line.index);
+        for run in lines.chunk_by_mut(|a, b| a.index == b.index) {
+            sort_by_bytes(run, depth + 1);
+        }
+    }
+}
+
 fn sort_by<'a>(unsorted: &mut Vec<Line<'a>>, settings: &GlobalSettings, line_data: &LineData<'a>) {
+    if settings.precomputed.fast_lexicographic {
+        sort_by_bytes(unsorted, 0);
+        if settings.reverse {
+            unsorted.reverse();
+        }
+        return;
+    }
     let cmp = |a: &Line<'a>, b: &Line<'a>| compare_by(a, b, settings, line_data, line_data);
     // WASI does not support threads, so use non-parallel sort to avoid
     // rayon's thread pool which triggers an unreachable trap.

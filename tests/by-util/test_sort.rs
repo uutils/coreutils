@@ -4773,3 +4773,35 @@ fn test_debug_incompatible_with_check() {
             .stderr_only(format!("sort: options '-{opt} --debug' are incompatible\n"));
     }
 }
+
+#[rstest]
+#[case::shared_prefix(|i| format!("/opt/spool/queue/{:05}", i * 7919 % 6007).into_bytes())]
+#[case::few_directories(|i| format!("/{}/{:05}", ["etc/init", "home/eve", "mnt"][i % 3], i * 7919 % 6007).into_bytes())]
+#[case::trailing_nuls(|i| [b"key".as_slice(), &vec![0; i * 31 % 40]].concat())]
+#[case::nested_prefixes(|i| vec![b'z'; i * 7919 % 6007])]
+#[case::high_bytes(|i| vec![(i * 89 % 251) as u8 | 0x80, (i % 7) as u8 + b'0'])]
+#[case::descending(|i| format!("{:05}", 9000 - i).into_bytes())]
+fn test_c_locale_byte_order(
+    #[case] line: fn(usize) -> Vec<u8>,
+    // sequential and parallel
+    #[values(500, 6000)] count: usize,
+    #[values(false, true)] reverse: bool,
+) {
+    let mut lines: Vec<_> = (0..count).map(line).collect();
+    let mut input = lines.join(&b'\n');
+    input.push(b'\n');
+
+    lines.sort();
+    if reverse {
+        lines.reverse();
+    }
+    let mut expected = lines.join(&b'\n');
+    expected.push(b'\n');
+
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(if reverse { &["-r"] } else { &[] })
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only_bytes(expected);
+}
