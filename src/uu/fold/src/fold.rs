@@ -331,12 +331,12 @@ fn fold_file_bytewise<T: Read, W: Write>(
             continue;
         }
 
-        // No newline: with -s, break after the last whitespace (excluding CR);
+        // No newline: with -s, break after the last blank (space or tab);
         // otherwise hard-wrap at `width`.
         let end = if spaces {
             chunk
                 .iter()
-                .rposition(|c| c.is_ascii_whitespace() && *c != CR)
+                .rposition(|c| is_fold_blank(*c))
                 .map_or(width, |i| i + 1)
         } else {
             width
@@ -349,6 +349,10 @@ fn fold_file_bytewise<T: Read, W: Write>(
         line.drain(..end);
     }
     Ok(())
+}
+
+fn is_fold_blank(byte: u8) -> bool {
+    matches!(byte, b' ' | TAB)
 }
 
 fn next_tab_stop(col_count: usize) -> usize {
@@ -505,9 +509,7 @@ fn process_ascii_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) -> UR
             }
             0x00..=0x07 | 0x0B..=0x0C | 0x0E..=0x1F | 0x7F => {
                 push_byte(ctx, line[idx])?;
-                if ctx.spaces && line[idx].is_ascii_whitespace() && line[idx] != CR {
-                    *ctx.last_space = Some(ctx.output.len() - 1);
-                } else if !ctx.spaces {
+                if !ctx.spaces {
                     *ctx.last_space = None;
                 }
 
@@ -558,10 +560,7 @@ fn push_ascii_segment<W: Write>(segment: &[u8], ctx: &mut FoldContext<'_, W>) ->
         *ctx.col_count += take;
 
         if ctx.spaces {
-            if let Some(pos) = remaining[..take]
-                .iter()
-                .rposition(|b| b.is_ascii_whitespace() && *b != CR)
-            {
+            if let Some(pos) = remaining[..take].iter().rposition(|b| is_fold_blank(*b)) {
                 *ctx.last_space = Some(base_len + pos);
             }
         } else {
@@ -650,7 +649,7 @@ fn process_utf8_chars<W: Write>(line: &str, ctx: &mut FoldContext<'_, W>) -> URe
             emit_output(ctx)?;
         }
 
-        if ctx.spaces && ch.is_ascii_whitespace() {
+        if ctx.spaces && ch == ' ' {
             *ctx.last_space = Some(ctx.output.len());
         }
 
@@ -686,7 +685,7 @@ fn process_non_utf8_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) ->
                 continue;
             }
             0x08 => *ctx.col_count = ctx.col_count.saturating_sub(1),
-            _ if ctx.spaces && byte.is_ascii_whitespace() => {
+            _ if ctx.spaces && is_fold_blank(byte) => {
                 *ctx.last_space = Some(ctx.output.len());
                 *ctx.col_count = ctx.col_count.saturating_add(1);
             }

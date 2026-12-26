@@ -1050,3 +1050,20 @@ fn test_fold_after_long_line_is_flushed(
         .succeeds()
         .stdout_is_bytes(expected);
 }
+
+#[rstest]
+#[case::bytes(&["-b", "-s", "-w", "5"], "ab\x0ccdef\n", "ab\x0ccd\nef\n")]
+#[case::characters(&["-c", "-s", "-w", "5"], "ab\x0ccdef\n", "ab\x0ccd\nef\n")]
+#[case::utf8_columns(&["-s", "-w", "5"], "ab\x0ccdéf\n", "ab\x0ccdé\nf\n")]
+#[case::utf8_characters(&["-c", "-s", "-w", "5"], "ab\x0ccdéf\n", "ab\x0ccd\néf\n")]
+fn test_fold_spaces_does_not_break_on_form_feed(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(expected);
+}
