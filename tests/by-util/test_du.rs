@@ -187,17 +187,50 @@ fn test_du_with_posixly_correct() {
 
 #[test]
 fn test_du_time_style_empty() {
+    // An empty style is a prefix of every style, as GNU says.
     let ts = TestScenario::new(util_name!());
     ts.fixtures.mkdir("a");
     ts.ucmd()
         .args(&["--time", "--time-style=", "a"])
         .fails_with_code(1)
-        .stderr_contains("du: invalid argument '' for 'time style'");
+        .stderr_contains("du: ambiguous argument '' for 'time style'");
     ts.ucmd()
         .args(&["--time", "a"])
         .env("TIME_STYLE", "posix-")
         .fails_with_code(1)
-        .stderr_contains("du: invalid argument '' for 'time style'");
+        .stderr_contains("du: ambiguous argument '' for 'time style'");
+}
+
+#[test]
+fn test_du_time_style_prefixes() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("a");
+    for (style, prefixes) in [
+        ("full-iso", ["full", "f"]),
+        ("long-iso", ["long", "l"]),
+        ("iso", ["is", "i"]),
+    ] {
+        let expected = ts
+            .ucmd()
+            .args(&["--time", &format!("--time-style={style}"), "a"])
+            .succeeds()
+            .stdout_move_str();
+        for prefix in prefixes {
+            ts.ucmd()
+                .args(&["--time", &format!("--time-style={prefix}"), "a"])
+                .succeeds()
+                .stdout_is(&expected);
+            ts.ucmd()
+                .args(&["--time", "a"])
+                .env("TIME_STYLE", prefix)
+                .succeeds()
+                .stdout_is(&expected);
+        }
+    }
+    ts.ucmd()
+        .args(&["--time", "--time-style=longer", "a"])
+        .fails_with_code(1)
+        .stderr_contains("du: invalid argument 'longer' for 'time style'");
 }
 
 #[test]
