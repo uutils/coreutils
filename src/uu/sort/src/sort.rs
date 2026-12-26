@@ -1997,7 +1997,13 @@ fn emit_debug_warnings(
         }
 
         if !suppress_decimal_warning {
-            show_error!("{}", translate!("sort-warning-numbers-use-decimal-point"));
+            show_error!(
+                "{}",
+                translate!(
+                    "sort-warning-numbers-use-decimal-point",
+                    "sep" => char::from(locale_decimal_pt())
+                )
+            );
         }
     }
 
