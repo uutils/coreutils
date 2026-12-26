@@ -775,7 +775,7 @@ mod tests {
             assert_eq!(pairs(&factorize(p * q * r)), [(p, 1), (q, 1), (r, 1)]);
             assert_eq!(pairs(&factorize(p * p * q)), [(p, 2), (q, 1)]);
             assert_matches_reference(p * q * r);
-            assert_factors_multiply_back(6 * 4099 * p * q * r);
+            assert_factors_multiply_back(6 * 8171 * p * q * r);
         }
     }
 }
