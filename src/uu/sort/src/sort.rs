@@ -2774,7 +2774,6 @@ fn common_prefix<'a>(mut prefix: &'a [u8], lines: &[Line]) -> &'a [u8] {
 }
 
 /// The first bytes, zero-padded, as an integer with the same ordering.
-#[inline]
 fn byte_key(bytes: &[u8]) -> usize {
     const SIZE: usize = size_of::<usize>();
     let key = bytes.first_chunk::<SIZE>().copied().unwrap_or_else(|| {
