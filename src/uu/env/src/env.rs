@@ -329,7 +329,23 @@ fn read_env0_file(file: &OsStr) -> UResult<Vec<u8>> {
         let mut buf = Vec::new();
         io::stdin().read_to_end(&mut buf).map(|_| buf)
     } else {
-        std::fs::read(file)
+        #[cfg(all(unix, not(target_os = "fuchsia")))]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            // O_NOCTTY: reading the file must not make it our controlling terminal.
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOCTTY)
+                .open(file)
+                .and_then(|mut f| {
+                    let mut buf = Vec::new();
+                    f.read_to_end(&mut buf).map(|_| buf)
+                })
+        }
+        #[cfg(any(not(unix), target_os = "fuchsia"))]
+        {
+            std::fs::read(file)
+        }
     };
     let bytes = res.map_err(|e| {
         USimpleError::new(
