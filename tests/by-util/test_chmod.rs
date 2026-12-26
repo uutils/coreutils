@@ -2631,3 +2631,57 @@ fn test_chmod_reports_stdout_write_error_after_other_errors() {
     assert_eq!(at.metadata("a").permissions().mode() & 0o777, 0o755);
     assert_eq!(at.metadata("b").permissions().mode() & 0o777, 0o755);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+// spell-checker:ignore setpriv fsetid unshare rwSr
+fn test_chmod_reports_actual_mode_when_kernel_drops_setgid() {
+    use rustix::process::{getegid, geteuid, getgroups};
+    use std::{ffi::OsStr, process::Command};
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("d");
+    at.set_mode("d", 0o755);
+    make_file(at.plus("h"), 0o664);
+    make_file(at.plus("s"), 0o2664);
+    make_file(at.plus("d/h"), 0o664);
+    let groups = getgroups().unwrap_or_default();
+    let other = |g: u32| g != getegid().as_raw() && groups.iter().all(|x| x.as_raw() != g);
+    let gid = (1..u32::MAX).find(|&g| other(g)).unwrap();
+    let ok = |s: &str| {
+        let mut c = Command::new("sh");
+        c.current_dir(at.as_string()).args(["-c", s]);
+        c.output().is_ok_and(|o| o.status.success())
+    };
+    let Some(pre) = (if geteuid().is_root() {
+        assert!(ok(&format!("chown :{gid} h s d d/h")));
+        let w = [
+            "setpriv --inh-caps=-fsetid --bounding-set=-fsetid --",
+            "unshare -U --map-user=1000 --map-group=1000 --",
+        ];
+        w.into_iter().find(|w| ok(&format!("{w} true")))
+    } else {
+        ok(&format!("sudo -n chown :{gid} h s d d/h")).then_some("")
+    }) else {
+        return;
+    };
+    let mut base: Vec<_> = pre.split_whitespace().map(OsStr::new).collect();
+    base.extend([scene.bin_path.as_os_str(), OsStr::new(util_name!())]);
+    let check = |args: &[&str], out: &str| {
+        let mut c = scene.cmd(base[0]);
+        c.args(&base[1..]).args(args).succeeds().stdout_only(out);
+    };
+    let (m664, m660) = ("0664 (rw-rw-r--)", "0660 (rw-rw----)");
+    let ret = |f, m| format!("mode of '{f}' retained as {m}\n");
+    let chg = |f, a, b| format!("mode of '{f}' changed from {a} to {b}\n");
+    let rd = ret("h", m664) + &ret("d", "0755 (rwxr-xr-x)") + &ret("d/h", m664);
+    check(&["-v", "--reference=s", "h"], &ret("h", m664));
+    check(&["-c", "--reference=s", "h"], "");
+    check(&["-v", "2660", "h"], &chg("h", m664, m660));
+    check(&["-c", "2664", "h"], &chg("h", m660, m664));
+    check(&["-c", "u+u", "s"], &chg("s", "2664 (rw-rwSr--)", m664));
+    check(&["-R", "-v", "g+s", "h", "d"], &rd);
+    check(&["-R", "-c", "g+s", "h", "d"], "");
+    let got = ["h", "s", "d", "d/h"].map(|p| at.metadata(p).permissions().mode() & 0o7777);
+    assert_eq!(got, [0o664, 0o664, 0o755, 0o664]);
+}
