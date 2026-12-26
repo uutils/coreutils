@@ -18,6 +18,7 @@ use std::os::unix::ffi::OsStrExt;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code};
+use uucore::i18n::charmap::{Encoding, locale_encoding};
 use uucore::i18n::collator::{
     locale_cmp, locale_collator_options, should_use_locale_collation, try_init_collator,
 };
@@ -148,15 +149,42 @@ impl Separator for WhitespaceSep {
     fn fill_field_ranges(&self, haystack: &[u8], field_ranges: &mut Vec<(usize, usize)>) {
         field_ranges.clear();
         let mut last_end = 0;
+        let encoding = locale_encoding();
 
-        // GNU join used Bourne shell field splitters by default
-        // FIXME: but now uses locale-dependent whitespace
-        for i in Memchr3::new(b' ', b'\t', b'\n', haystack) {
-            // leading whitespace should be dropped, contiguous whitespace merged
-            if i > last_end {
-                field_ranges.push((last_end, i));
+        if encoding == Encoding::SingleByte {
+            // In a single-byte locale only space, tab and newline split
+            // fields, so scan for those bytes directly.
+            for i in Memchr3::new(b' ', b'\t', b'\n', haystack) {
+                // leading whitespace should be dropped, contiguous whitespace merged
+                if i > last_end {
+                    field_ranges.push((last_end, i));
+                }
+                last_end = i + 1;
             }
-            last_end = i + 1;
+        } else {
+            // Like GNU join, split on every blank of the locale, including
+            // multi-byte ones such as U+3000 IDEOGRAPHIC SPACE under UTF-8.
+            let mut i = 0;
+            while i < haystack.len() {
+                let byte = haystack[i];
+                if byte < 0x80 {
+                    if matches!(byte, b' ' | b'\t' | b'\n') {
+                        if i > last_end {
+                            field_ranges.push((last_end, i));
+                        }
+                        last_end = i + 1;
+                    }
+                    i += 1;
+                } else if let Some(len) = encoding.blank_len(&haystack[i..]) {
+                    if i > last_end {
+                        field_ranges.push((last_end, i));
+                    }
+                    last_end = i + len;
+                    i = last_end;
+                } else {
+                    i += encoding.char_len(&haystack[i..]);
+                }
+            }
         }
         // trailing whitespace should be dropped too, rather than ending an empty field.
         // A blank line therefore has zero fields; a missing join field

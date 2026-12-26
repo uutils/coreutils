@@ -1316,3 +1316,75 @@ fn test_bidi_filename_not_sorted() {
         .fails_with_code(1)
         .stderr_only(format!("join: {name}:2: is not sorted: a\n"));
 }
+
+#[cfg(unix)]
+#[test]
+fn whitespace_join_splits_multibyte_blanks_in_utf8_locale() {
+    let Some(locale) = ["C.UTF-8", "en_US.UTF-8", "fr_FR.UTF-8"]
+        .into_iter()
+        .find(|locale| is_locale_available(locale))
+    else {
+        return;
+    };
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("reserved", "admin\nroot\n");
+
+    // Every character glibc's iswblank() accepts above U+007F splits fields.
+    let blanks = [
+        '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}',
+        '\u{2006}', '\u{2008}', '\u{2009}', '\u{200A}', '\u{205F}', '\u{3000}',
+    ];
+    for blank in blanks {
+        let request = format!("root{blank}/bin/sh\n");
+        at.write("requests", &request);
+        scene
+            .ucmd()
+            .env("LC_ALL", locale)
+            .args(&["requests", "reserved"])
+            .succeeds()
+            .stdout_only("root /bin/sh\n");
+        scene
+            .ucmd()
+            .env("LC_ALL", locale)
+            .args(&["-v", "1", "requests", "reserved"])
+            .succeeds()
+            .stdout_only("");
+    }
+
+    // No-break characters are not blanks: the key stays whole and does not pair.
+    for non_blank in ['\u{00A0}', '\u{2007}', '\u{202F}'] {
+        let request = format!("root{non_blank}/bin/sh\n");
+        at.write("requests", &request);
+        scene
+            .ucmd()
+            .env("LC_ALL", locale)
+            .args(&["-v", "1", "requests", "reserved"])
+            .succeeds()
+            .stdout_only(request.as_str());
+    }
+
+    // Runs of blanks, mixing ASCII and multi-byte ones, merge; leading and
+    // trailing blanks are dropped.
+    at.write("requests", "\u{3000}root \u{3000}\t/bin/sh\u{3000}\n");
+    scene
+        .ucmd()
+        .env("LC_ALL", locale)
+        .args(&["requests", "reserved"])
+        .succeeds()
+        .stdout_only("root /bin/sh\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn whitespace_join_keeps_multibyte_blanks_in_single_byte_locale() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("reserved", "admin\nroot\n");
+    at.write("requests", "root\u{3000}/bin/sh\n");
+
+    // The C locale has no multi-byte blanks, so U+3000 stays part of the key.
+    ucmd.env("LC_ALL", "C")
+        .args(&["-v", "1", "requests", "reserved"])
+        .succeeds()
+        .stdout_only("root\u{3000}/bin/sh\n");
+}
