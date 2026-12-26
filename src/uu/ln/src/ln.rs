@@ -376,21 +376,19 @@ fn link_files_in_dir(files: &[PathBuf], target_dir: &Path, settings: &Settings) 
     }
 }
 
-fn relative_path<'a>(src: &'a Path, dst: &Path) -> Cow<'a, Path> {
+fn relative_path<'a>(src: &'a Path, dst: &Path) -> LnResult<Cow<'a, Path>> {
     // `dst.parent()` is None for a destination with no parent (`/`, `""`, or a
     // bare Windows prefix). Fall through to the non-relative `src` rather than
     // unwrapping it; the caller then reports the usual error.
     let Some(dst_parent) = dst.parent() else {
-        return src.into();
+        return Ok(src.into());
     };
-    let (Ok(src_abs), Ok(dst_abs)) = (
-        canonicalize(src, MissingHandling::Missing, ResolveMode::Physical),
-        canonicalize(dst_parent, MissingHandling::Missing, ResolveMode::Physical),
-    ) else {
-        return src.into();
-    };
+    let src_abs = canonicalize(src, MissingHandling::Missing, ResolveMode::Physical)
+        .map_err(|e| failed_to_create_symbolic_link(dst, Some(src), e))?;
+    let dst_abs = canonicalize(dst_parent, MissingHandling::Missing, ResolveMode::Physical)
+        .map_err(|e| failed_to_create_symbolic_link(dst, None, e))?;
 
-    make_path_relative_to(src_abs, dst_abs).into()
+    Ok(make_path_relative_to(src_abs, dst_abs).into())
 }
 
 /// Decide whether `src` and `dst` are actually the same directory entry.
@@ -432,6 +430,19 @@ fn failed_to_access(source: &Path, err: io::Error) -> LnError {
     )
 }
 
+fn failed_to_create_symbolic_link(dst: &Path, src: Option<&Path>, err: io::Error) -> LnError {
+    let context = if let Some(src) = src {
+        translate!(
+            "ln-failed-to-create-symbolic-link-with-source",
+            "dest" => dst.quote(),
+            "source" => src.quote()
+        )
+    } else {
+        translate!("ln-failed-to-create-symbolic-link", "dest" => dst.quote())
+    };
+    LnError::IoContext(UIoError::from(err), context)
+}
+
 /// Validate and resolve a hard-link source before modifying the destination.
 fn resolve_hard_link_source(source: &Path, logical: bool) -> LnResult<PathBuf> {
     let access_err = |e| failed_to_access(source, e);
@@ -458,7 +469,7 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
     // Remove an existing destination only after a link attempt fails with EEXIST.
     let mut overwrite_on_conflict = false;
     let source: Cow<'_, Path> = if settings.relative {
-        relative_path(src, dst)
+        relative_path(src, dst)?
     } else {
         src.into()
     };
@@ -535,13 +546,7 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
 
     let res = raw.map_err(|e| {
         if settings.symbolic {
-            LnError::IoContext(
-                UIoError::from(e),
-                translate!(
-                    "ln-failed-to-create-symbolic-link",
-                    "dest" => dst.quote()
-                ),
-            )
+            failed_to_create_symbolic_link(dst, None, e)
         } else if hard_link_src.as_ref().is_some_and(|p| p.is_dir()) {
             LnError::FailedToCreateHardLinkDir(source.to_path_buf())
         } else if let Err(stat_err) = fs::symlink_metadata(link_target) {
