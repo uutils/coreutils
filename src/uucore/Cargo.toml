@@ -166,10 +166,13 @@ fs = [
   "dunce",
   "libc",
   "rustix/fs",
+  "rustix/process",
   "rustix/std",
+  "windows-sys/Win32_Security_Authorization",
   "windows-sys/Win32_Storage_FileSystem",
   "windows-sys/Win32_System_IO",
   "windows-sys/Win32_System_Ioctl",
+  "windows-sys/Win32_System_Threading",
 ]
 fsext = [
   "bstr",
