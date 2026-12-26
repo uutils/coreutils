@@ -152,6 +152,12 @@ fn utime_now() -> FileTime {
     FileTime::from_unix_time(0, libc::UTIME_NOW as u32)
 }
 
+/// A [`FileTime`] holding the `UTIME_OMIT` sentinel, which leaves that time unchanged.
+#[cfg(target_os = "linux")]
+fn utime_omit() -> FileTime {
+    FileTime::from_unix_time(0, libc::UTIME_OMIT as u32)
+}
+
 fn filetime_to_zoned(ft: &FileTime) -> Option<ZonedDateTime> {
     let ts = Timestamp::new(ft.unix_seconds(), ft.nanoseconds() as i32).ok()?;
     Some(ZonedDateTime::new(ts, TimeZone::system()))
@@ -491,6 +497,70 @@ fn cannot_touch_on_access_error(_opts: &Options, _error: &Error) -> bool {
     false
 }
 
+/// Create `path` or set its times without a stat of it first, as GNU does.
+#[cfg(unix)]
+fn touch_without_stat(
+    path: &Path,
+    opts: &Options,
+    atime: FileTime,
+    mtime: FileTime,
+) -> UResult<()> {
+    #[cfg(target_os = "linux")]
+    let (atime, mtime) = match opts.change_times {
+        ChangeTimes::AtimeOnly => (atime, utime_omit()),
+        ChangeTimes::MtimeOnly => (utime_omit(), mtime),
+        ChangeTimes::Both => (atime, mtime),
+    };
+    match try_futimens_via_write_fd(path, !opts.no_create, atime, mtime) {
+        Ok(()) => Ok(()),
+        Err(open_error) => set_times_without_fd(path, opts, open_error, atime, mtime),
+    }
+}
+
+/// Set the times by path after the file could not be opened for writing,
+/// such as a directory or a FIFO without a reader.
+#[cfg(unix)]
+fn set_times_without_fd(
+    path: &Path,
+    opts: &Options,
+    open_error: Error,
+    atime: FileTime,
+    mtime: FileTime,
+) -> UResult<()> {
+    let Err(e) = set_times_by_path(path, atime, mtime) else {
+        return Ok(());
+    };
+    if e.kind() == ErrorKind::NotFound {
+        if opts.no_create {
+            return Ok(());
+        }
+        // The file could not be created.
+        let is_directory =
+            path.as_os_str().as_encoded_bytes().last() == Some(&(std::path::MAIN_SEPARATOR as u8));
+        if is_directory {
+            let custom_err = Error::other(translate!("touch-error-no-such-file-or-directory"));
+            return Err(custom_err.map_err_context(
+                || translate!("touch-error-cannot-touch", "filename" => path.quote()),
+            ));
+        }
+        let e = open_error
+            .map_err_context(|| translate!("touch-error-cannot-touch", "filename" => path.quote()));
+        if opts.strict {
+            return Err(e);
+        }
+        show!(e);
+        return Ok(());
+    }
+    if e.kind() == ErrorKind::PermissionDenied && cannot_touch_on_access_error(opts, &open_error) {
+        return Err(open_error.map_err_context(
+            || translate!("touch-error-cannot-touch", "filename" => path.quote()),
+        ));
+    }
+    Err(e.map_err_context(
+        || translate!("touch-error-setting-times-of-path", "path" => path.quote()),
+    ))
+}
+
 /// Create or update the timestamp for a single file.
 ///
 /// # Arguments
@@ -511,6 +581,14 @@ fn touch_file(
     } else {
         path.as_os_str()
     };
+
+    #[cfg(unix)]
+    if !opts.no_deref
+        && !is_stdout
+        && (opts.change_times == ChangeTimes::Both || cfg!(target_os = "linux"))
+    {
+        return touch_without_stat(path, opts, atime, mtime);
+    }
 
     let metadata_result = uucore::fs::get_metadata(path, !opts.no_deref);
 
@@ -655,29 +733,9 @@ fn update_times(
                 );
         }
 
-        // Open write-only and use futimens to trigger IN_CLOSE_WRITE on Linux.
-        let write_error = match try_futimens_via_write_fd(path, atime, mtime) {
-            Ok(()) => return Ok(()),
-            Err(e) => e,
-        };
-        // The write-FD approach fails on special files such as FIFOs (the
-        // write-only open returns ENXIO when there is no reader). Set the times
-        // by path with utimensat, which never opens the file and so never
-        // blocks — unlike filetime::set_file_times, which opens O_RDONLY and
-        // would hang on a reader-less FIFO.
-        match set_times_by_path(path, atime, mtime) {
+        match try_futimens_via_write_fd(path, false, atime, mtime) {
             Ok(()) => Ok(()),
-            Err(e)
-                if e.kind() == ErrorKind::PermissionDenied
-                    && cannot_touch_on_access_error(opts, &write_error) =>
-            {
-                Err(write_error.map_err_context(
-                    || translate!("touch-error-cannot-touch", "filename" => path.quote()),
-                ))
-            }
-            Err(e) => Err(e.map_err_context(
-                || translate!("touch-error-setting-times-of-path", "path" => path.quote()),
-            )),
+            Err(open_error) => set_times_without_fd(path, opts, open_error, atime, mtime),
         }
     }
 
@@ -733,29 +791,26 @@ fn set_times_by_path(path: &Path, atime: FileTime, mtime: FileTime) -> std::io::
 
 /// Set file times via file descriptor using `futimens`.
 ///
-/// This opens the file write-only and uses the POSIX `futimens` call to set
-/// access and modification times on the open FD (not by path), which also
-/// triggers `IN_CLOSE_WRITE` on Linux when the FD is closed.
+/// This opens the file write-only, creating it if `create` is set, and sets
+/// the times on the open FD (not by path), which also triggers
+/// `IN_CLOSE_WRITE` on Linux when the FD is closed.
 #[cfg(unix)]
-fn try_futimens_via_write_fd(path: &Path, atime: FileTime, mtime: FileTime) -> std::io::Result<()> {
+fn try_futimens_via_write_fd(
+    path: &Path,
+    create: bool,
+    atime: FileTime,
+    mtime: FileTime,
+) -> std::io::Result<()> {
     let file = OpenOptions::new()
         .write(true)
-        // Avoid blocking on special files (e.g. FIFOs) before we can inspect metadata.
-        .custom_flags(O_NONBLOCK)
+        .create(create)
+        // Never truncate, even the target of a symlink planted at `path` (#10019).
+        .truncate(false)
+        // Do not block on a FIFO without a reader.
+        .custom_flags(O_NONBLOCK | libc::O_NOCTTY)
         .open(path)?;
-
-    let timestamps = Timestamps {
-        last_access: rustix::fs::Timespec {
-            tv_sec: atime.unix_seconds(),
-            tv_nsec: atime.nanoseconds() as _,
-        },
-        last_modification: rustix::fs::Timespec {
-            tv_sec: mtime.unix_seconds(),
-            tv_nsec: mtime.nanoseconds() as _,
-        },
-    };
-
-    futimens(&file, &timestamps).map_err(|e| Error::from_raw_os_error(e.raw_os_error()))
+    futimens(&file, &build_timestamps(atime, mtime))
+        .map_err(|e| Error::from_raw_os_error(e.raw_os_error()))
 }
 
 /// Get metadata of the provided path
@@ -1081,7 +1136,7 @@ mod tests {
         let atime = FileTime::from_unix_time(1_600_000_000, 123_456_789);
         let mtime = FileTime::from_unix_time(1_600_000_100, 987_654_321);
 
-        super::try_futimens_via_write_fd(&path, atime, mtime).unwrap();
+        super::try_futimens_via_write_fd(&path, false, atime, mtime).unwrap();
 
         let metadata = std::fs::metadata(&path).unwrap();
         let actual_atime = FileTime::from_last_access_time(&metadata);

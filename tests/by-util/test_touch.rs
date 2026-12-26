@@ -1414,3 +1414,92 @@ fn test_touch_set_time_on_unreadable_unwritable_file() {
     assert_eq!(atime, expected);
     assert_eq!(mtime, expected);
 }
+
+/// Runs `touch ARGS target.txt` under strace with `filter`, if strace runs.
+#[cfg(target_os = "linux")]
+fn strace_touch(ts: &TestScenario, filter: &str, args: &[&str]) -> Option<String> {
+    if !std::process::Command::new("strace")
+        .args(["-o", "/dev/null", "true"])
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("skipping: strace is unavailable");
+        return None;
+    }
+    ts.cmd("strace")
+        .args(&["-qq", "-y", "-o", "trace", "-e", filter])
+        .arg(&ts.bin_path)
+        .arg("touch")
+        .args(args)
+        .arg("target.txt")
+        .succeeds()
+        .no_output();
+    Some(ts.fixtures.read("trace"))
+}
+
+/// `touch` creates the file or sets its times without a stat of it first.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::new_file(false, &[])]
+#[case::existing_file(true, &[])]
+#[case::existing_with_date(true, &["-d", "2000-01-02 03:04"])]
+#[case::atime_only(true, &["-a"])]
+#[case::mtime_only(true, &["-m"])]
+#[case::no_create_missing(false, &["-c"])]
+#[case::no_create_existing(true, &["-c"])]
+fn test_no_stat_of_file(#[case] existing: bool, #[case] args: &[&str]) {
+    let ts = TestScenario::new(util_name!());
+    if existing {
+        ts.fixtures.touch("target.txt");
+    }
+    let Some(trace) = strace_touch(&ts, "trace=%%stat", args) else {
+        return;
+    };
+    assert!(!trace.contains("target.txt"), "{trace}");
+    assert_eq!(
+        ts.fixtures.file_exists("target.txt"),
+        existing || !args.contains(&"-c")
+    );
+}
+
+/// `touch -c` still opens an existing file for writing, for `IN_CLOSE_WRITE`.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_no_create_opens_for_writing() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.touch("target.txt");
+    let Some(trace) = strace_touch(&ts, "trace=openat", &["-c"]) else {
+        return;
+    };
+    assert!(trace.contains("target.txt\", O_WRONLY|"), "{trace}");
+}
+
+/// `touch -a` and `touch -m` leave the other time alone.
+#[rstest]
+#[case::atime_only("-a")]
+#[case::mtime_only("-m")]
+fn test_one_time_only_keeps_the_other(#[case] arg: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("target.txt");
+    let old = str_to_filetime("%Y-%m-%d %H:%M", "2001-01-01 00:00");
+    filetime::set_file_times(at.plus("target.txt"), old, old).unwrap();
+    ucmd.args(&[arg, "-d", "2000-01-02 03:04", "target.txt"])
+        .succeeds()
+        .no_output();
+    let new = str_to_filetime("%Y-%m-%d %H:%M", "2000-01-02 03:04");
+    let expected = if arg == "-a" { (new, old) } else { (old, new) };
+    assert_eq!(get_file_times(&at, "target.txt"), expected);
+}
+
+/// A file created by `touch -d` gets the given times.
+#[test]
+fn test_create_with_date() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-d", "2000-01-02 03:04", "new.txt"])
+        .succeeds()
+        .no_output();
+    let expected = str_to_filetime("%Y-%m-%d %H:%M", "2000-01-02 03:04");
+    assert_eq!(get_file_times(&at, "new.txt"), (expected, expected));
+}
