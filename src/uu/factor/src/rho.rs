@@ -116,15 +116,14 @@ pub(crate) const fn inverse_mod_2_64(n: u64) -> u64 {
     inverse_mod_2_128(n as u128) as u64
 }
 
-/// An odd prime `p` together with what is needed to test divisibility by it
-/// with one multiplication: `n` is a multiple of `p` exactly when
+/// What is needed to test divisibility by an odd prime `p` with one
+/// multiplication: `n` is a multiple of `p` exactly when
 /// `n * inverse (mod 2^64) <= limit`, and that product is then `n / p`.
 #[derive(Clone, Copy)]
-pub(crate) struct SmallPrime {
-    pub(crate) prime: u64,
-    /// The inverse of `prime` modulo 2^64.
+pub(crate) struct Divisor {
+    /// The inverse of `p` modulo 2^64.
     pub(crate) inverse: u64,
-    /// `u64::MAX / prime`
+    /// `u64::MAX / p`
     pub(crate) limit: u64,
 }
 
@@ -133,7 +132,9 @@ pub(crate) struct Block {
     /// The square of the first prime of the block. A number below it that no
     /// prime of the previous blocks divides is prime, or 1.
     pub(crate) bound: u64,
-    pub(crate) primes: [SmallPrime; BLOCK_LEN],
+    pub(crate) divisors: [Divisor; BLOCK_LEN],
+    /// The primes themselves, only needed once a factor is found.
+    pub(crate) primes: [u16; BLOCK_LEN],
 }
 
 impl Block {
@@ -142,9 +143,18 @@ impl Block {
     pub(crate) fn has_factor_of(&self, n: u64) -> bool {
         // The compiler unrolls this into one multiplication, one comparison and
         // one branch that is rarely taken per prime.
+        self.divisors
+            .iter()
+            .any(|divisor| n.wrapping_mul(divisor.inverse) <= divisor.limit)
+    }
+
+    /// The primes of the block, with what divides by them.
+    #[inline]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (u64, &Divisor)> {
         self.primes
             .iter()
-            .any(|small| n.wrapping_mul(small.inverse) <= small.limit)
+            .map(|&p| u64::from(p))
+            .zip(&self.divisors)
     }
 }
 
@@ -153,11 +163,11 @@ pub(crate) static SMALL_PRIMES: [Block; BLOCK_COUNT] = {
     let mut blocks = [const {
         Block {
             bound: 0,
-            primes: [SmallPrime {
-                prime: 0,
+            divisors: [Divisor {
                 inverse: 0,
                 limit: 0,
             }; BLOCK_LEN],
+            primes: [0; BLOCK_LEN],
         }
     }; BLOCK_COUNT];
     let mut i = 0;
@@ -167,21 +177,15 @@ pub(crate) static SMALL_PRIMES: [Block; BLOCK_COUNT] = {
         if i % BLOCK_LEN == 0 {
             block.bound = prime * prime;
         }
-        block.primes[i % BLOCK_LEN] = SmallPrime {
-            prime,
+        block.divisors[i % BLOCK_LEN] = Divisor {
             inverse: inverse_mod_2_64(prime),
             limit: u64::MAX / prime,
         };
+        block.primes[i % BLOCK_LEN] = prime as u16;
         i += 1;
     }
     blocks
 };
-
-/// The primes of [`SMALL_PRIMES`], in increasing order.
-#[cfg(test)]
-pub(crate) fn small_primes() -> impl Iterator<Item = &'static SmallPrime> {
-    SMALL_PRIMES.iter().flat_map(|block| &block.primes)
-}
 
 /// An unsigned integer type that an engine works on.
 pub(crate) trait Word:
@@ -435,7 +439,7 @@ pub(crate) mod test_util {
 
 #[cfg(test)]
 mod tests {
-    use super::{fermat_divisor, gcd, inverse_mod_2_128, small_primes};
+    use super::{Block, SMALL_PRIMES, fermat_divisor, gcd, inverse_mod_2_128};
 
     #[test]
     fn inverses_modulo_powers_of_two() {
@@ -449,8 +453,8 @@ mod tests {
         ] {
             assert_eq!(n.wrapping_mul(inverse_mod_2_128(n)), 1, "{n}");
         }
-        for small in small_primes() {
-            assert_eq!(small.prime.wrapping_mul(small.inverse), 1);
+        for (prime, divisor) in SMALL_PRIMES.iter().flat_map(Block::iter) {
+            assert_eq!(prime.wrapping_mul(divisor.inverse), 1);
         }
     }
 
