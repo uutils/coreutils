@@ -2731,6 +2731,51 @@ fn test_env0_from_hyphen_value_not_split() {
         .stdout_is("A=1\n");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn test_env0_from_does_not_acquire_controlling_terminal() {
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let scene = TestScenario::new(util_name!());
+    let (tty_path, mut controller, _replica) = uutests::util::pty_path();
+    // The pty is in canonical mode: the data followed by two VEOFs makes
+    // env's read return "A=1\0" and then 0 (EOF).
+    controller.write_all(b"A=1\0\x04\x04").unwrap();
+
+    let mut cmd = Command::new(&scene.bin_path);
+    cmd.arg("env")
+        .arg("-i")
+        .arg(format!("--env0-from={tty_path}"))
+        .arg("cat")
+        .arg("/proc/self/stat")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Run env as a session leader without a controlling terminal. Opening the
+    // tty without O_NOCTTY would make it env's controlling terminal, which the
+    // child would then inherit (field 7 of /proc/self/stat would be non-zero).
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    let output = cmd.output().expect("failed to run env");
+    assert!(
+        output.status.success(),
+        "env failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stat = String::from_utf8_lossy(&output.stdout).into_owned();
+    let tty_nr = stat.split_whitespace().nth(6).unwrap_or("missing");
+    assert_eq!(tty_nr, "0", "env acquired a controlling terminal: {stat}");
+}
+
 #[cfg(feature = "json")]
 #[rstest]
 // One variable per case: the order of the environment depends on the libc.
