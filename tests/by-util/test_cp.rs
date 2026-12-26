@@ -1839,6 +1839,131 @@ fn test_cp_backup_existing_target_is_fifo() {
     );
 }
 
+#[test]
+#[cfg(unix)]
+fn test_cp_backup_dest_is_fifo() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "content");
+    at.mkfifo("dest");
+
+    ucmd.args(&["--backup=simple", "source", "dest"])
+        .timeout(Duration::from_secs(10))
+        .succeeds()
+        .no_output();
+
+    assert!(at.is_fifo("dest~"));
+    assert_eq!(at.read("dest"), "content");
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_cp_backup_is_already_a_hard_link_to_the_fifo() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "content");
+    at.mkfifo("dest");
+    at.hard_link("dest", "dest~");
+
+    ucmd.args(&["--backup=simple", "source", "dest"])
+        .timeout(Duration::from_secs(10))
+        .fails_with_code(1)
+        .stderr_contains("File exists");
+
+    assert!(at.is_fifo("dest"));
+    assert!(at.is_fifo("dest~"));
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_cp_backup_is_already_a_hard_link_to_the_symlink() {
+    for (args, is_replaced) in [
+        (&["source", "dest"][..], false),
+        (&["-P", "dest", "dest"], false),
+        (&["missing", "dest"], false),
+        (&["-f", "-l", "source", "dest"], true),
+        (&["-f", "-s", "source", "dest"], true),
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write("source", "content");
+        at.write("target", "other");
+        at.symlink_file("target", "dest");
+        at.hard_link("dest", "dest~");
+
+        let result = ucmd.arg("--backup=simple").args(args).run();
+
+        assert_eq!(result.succeeded(), is_replaced);
+        assert_eq!(
+            at.read("dest"),
+            if is_replaced { "content" } else { "other" }
+        );
+        assert!(at.is_symlink("dest~"));
+        assert_eq!(at.read("target"), "other");
+    }
+}
+
+#[test]
+fn test_cp_backup_does_not_replace_directory_with_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("source");
+    at.write("source/name", "content");
+    at.mkdir_all("dest/source/name");
+
+    ucmd.args(&["-R", "--backup=simple", "source", "dest"])
+        .fails_with_code(1);
+
+    assert!(at.dir_exists("dest/source/name"));
+    assert!(!at.dir_exists("dest/source/name~"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_cp_force_backup_fifo_onto_itself() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkfifo("fifo");
+
+    ts.ucmd()
+        .args(&["-R", "--force", "--backup=simple", "fifo", "fifo"])
+        .timeout(Duration::from_secs(10))
+        .fails_with_code(1)
+        .stderr_contains("are the same file");
+    assert!(at.is_fifo("fifo"));
+    assert!(!at.is_fifo("fifo~"));
+
+    ts.ucmd()
+        .args(&["--link", "--force", "--backup=simple", "fifo", "fifo"])
+        .timeout(Duration::from_secs(10))
+        .succeeds()
+        .no_output();
+    assert!(at.is_fifo("fifo"));
+    assert!(!at.is_fifo("fifo~"));
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(unix)]
+fn test_cp_backup_onto_itself_through_command_line_symlink() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkfifo("fifo");
+    at.write("file", "content");
+    at.symlink_file("fifo", "link_to_fifo");
+    at.symlink_file("file", "link_to_file");
+
+    for target in ["fifo", "file"] {
+        ts.ucmd()
+            .args(&["-R", "-H", "--backup=simple"])
+            .args(&[format!("link_to_{target}").as_str(), target])
+            .timeout(Duration::from_secs(10))
+            .fails_with_code(1)
+            .stderr_contains("are the same file");
+    }
+    assert!(at.is_fifo("fifo"));
+    assert!(!at.is_fifo("fifo~"));
+    assert_eq!(at.read("file"), "content");
+    assert!(!at.file_exists("file~"));
+}
+
 #[rstest]
 #[case::existing("--backup=existing")]
 #[case::nil("--backup=nil")]
