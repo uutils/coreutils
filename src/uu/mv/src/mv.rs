@@ -572,15 +572,18 @@ fn assert_not_same_file(
         }
     };
 
+    let same_path = canonicalized_source == canonicalized_target;
+    let source_is_symlink = source.is_symlink();
+
     // Allow moving a symlink onto another hard link of its referent; replacing
     // the symlink's target name or the file's only link is still refused below.
-    let symlink_onto_other_link = source.is_symlink()
-        && canonicalized_source != canonicalized_target
+    let symlink_onto_other_link = source_is_symlink
+        && !same_path
         && uucore::fs::FileInformation::from_path(target, false)
             .is_ok_and(|info| info.number_of_links() > 1);
 
     let same_file = opts.backup == BackupMode::None
-        && (canonicalized_source.eq(&canonicalized_target)
+        && (same_path
             || are_hardlinks_to_same_file(source, target)
             || (!symlink_onto_other_link
                 && are_hardlinks_or_one_way_symlink_to_same_file(source, target)));
@@ -605,11 +608,25 @@ fn assert_not_same_file(
         _ => target.quote().to_string(),
     };
 
-    if same_file
-        && (canonicalized_source.eq(&canonicalized_target)
-            || source.eq(Path::new("."))
-            || source.ends_with("/.")
-            || source.is_file())
+    // The source name itself, not what it resolves to: moving it onto itself
+    // must fail even with a backup. A trailing slash names the symlink's target.
+    let same_entry =
+        (same_path || source_is_symlink || source.as_os_str().as_encoded_bytes().ends_with(b"."))
+            && !path_ends_with_terminator(source)
+            && absolute(source)?
+                .parent()
+                .and_then(|parent| {
+                    canonicalize(parent, MissingHandling::Normal, ResolveMode::Logical).ok()
+                })
+                .zip(source.file_name())
+                .is_some_and(|(parent, name)| parent.join(name) == canonicalized_target);
+
+    if same_entry
+        || (same_file
+            && (same_path
+                || source.eq(Path::new("."))
+                || source.ends_with("/.")
+                || source.is_file()))
     {
         // GNU mv skips the same-file check when it would not replace the
         // target anyway (-n, --update=none), so this is a silent no-op.
