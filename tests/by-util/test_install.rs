@@ -1634,7 +1634,7 @@ fn test_install_chown_file_invalid() {
         .arg(file_1)
         .arg("target_file1")
         .fails()
-        .stderr_contains("install: invalid user: 'test_invalid_user'");
+        .stderr_contains("install: invalid user 'test_invalid_user'");
 
     scene
         .ucmd()
@@ -1643,7 +1643,7 @@ fn test_install_chown_file_invalid() {
         .arg(file_1)
         .arg("target_file1")
         .fails()
-        .stderr_contains("install: invalid group: 'test_invalid_group'");
+        .stderr_contains("install: invalid group 'test_invalid_group'");
 
     scene
         .ucmd()
@@ -1654,7 +1654,7 @@ fn test_install_chown_file_invalid() {
         .arg(file_1)
         .arg("target_file1")
         .fails()
-        .stderr_contains("install: invalid user: 'test_invalid_user'");
+        .stderr_contains("install: invalid user 'test_invalid_user'");
 
     scene
         .ucmd()
@@ -1665,7 +1665,7 @@ fn test_install_chown_file_invalid() {
         .arg(file_1)
         .arg("target_file1")
         .fails()
-        .stderr_contains("install: invalid user: 'test_invalid_user'");
+        .stderr_contains("install: invalid user 'test_invalid_user'");
 }
 
 #[test]
@@ -1679,7 +1679,7 @@ fn test_install_chown_directory_invalid() {
         .arg("-d")
         .arg("dir1/dir2")
         .fails()
-        .stderr_contains("install: invalid user: 'test_invalid_user'");
+        .stderr_contains("install: invalid user 'test_invalid_user'");
 
     scene
         .ucmd()
@@ -1688,7 +1688,7 @@ fn test_install_chown_directory_invalid() {
         .arg("-d")
         .arg("dir1/dir2")
         .fails()
-        .stderr_contains("install: invalid group: 'test_invalid_group'");
+        .stderr_contains("install: invalid group 'test_invalid_group'");
 
     scene
         .ucmd()
@@ -1699,7 +1699,7 @@ fn test_install_chown_directory_invalid() {
         .arg("-d")
         .arg("dir1/dir2")
         .fails()
-        .stderr_contains("install: invalid user: 'test_invalid_user'");
+        .stderr_contains("install: invalid user 'test_invalid_user'");
 
     scene
         .ucmd()
@@ -1710,7 +1710,7 @@ fn test_install_chown_directory_invalid() {
         .arg("-d")
         .arg("dir1/dir2")
         .fails()
-        .stderr_contains("install: invalid user: 'test_invalid_user'");
+        .stderr_contains("install: invalid user 'test_invalid_user'");
 }
 
 #[test]
@@ -3544,4 +3544,30 @@ fn test_install_strip_program_sees_caller_umask() {
         0o027,
         "strip program saw umask {reported}"
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn test_install_rejects_id_minus_one() {
+    // 4294967295 is `(uid_t) -1`, which chown(2) reads as "leave unchanged",
+    // so accepting it would silently ignore the option.
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("f");
+
+    scene
+        .ucmd()
+        .args(&["-o", "4294967295", "f", "owner_target"])
+        .fails()
+        .code_is(1)
+        .stderr_contains("invalid user '4294967295'");
+    assert!(!at.plus("owner_target").exists());
+
+    scene
+        .ucmd()
+        .args(&["-g", "4294967295", "f", "group_target"])
+        .fails()
+        .code_is(1)
+        .stderr_contains("invalid group '4294967295'");
+    assert!(!at.plus("group_target").exists());
 }
