@@ -28,6 +28,7 @@ use nix::sys::termios::{
 };
 use rustix::termios::{Winsize, tcgetwinsize, tcsetwinsize};
 use std::cmp::Ordering;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Stdin, Write as _, stdin, stdout};
 use std::num::IntErrorKind;
@@ -233,14 +234,54 @@ impl<'a> Options<'a> {
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+    let (args, set_arg) = extract_drain(args);
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
     let opts = Options::from(&matches)?;
 
-    stty(&opts)
+    stty(&opts, set_arg)
 }
 
-fn stty(opts: &Options) -> UResult<()> {
+/// Remove the `drain` and `-drain` that come before any real setting.
+///
+/// They only select how settings are applied, so unlike a real setting they can
+/// be combined with `-a` and `-g`. This has to happen before clap runs, because
+/// it takes every argument after the first setting as a setting, even `-a`.
+fn extract_drain(args: impl uucore::Args) -> (Vec<OsString>, SetArg) {
+    let mut set_arg = SetArg::TCSADRAIN;
+    let mut kept: Vec<OsString> = Vec::new();
+    let mut args = args.into_iter();
+    kept.extend(args.next()); // program name
+
+    while let Some(arg) = args.next() {
+        if arg == "drain" {
+            set_arg = SetArg::TCSADRAIN;
+            continue;
+        }
+        if arg == "-drain" {
+            set_arg = SetArg::TCSANOW;
+            continue;
+        }
+
+        let name = arg.as_encoded_bytes();
+        let takes_device = matches!(name, b"-F" | b"-aF" | b"-gF")
+            || (name.starts_with(b"--f") && b"--file".starts_with(name));
+        let is_setting = !name.starts_with(b"-");
+        kept.push(arg);
+
+        if takes_device {
+            kept.extend(args.next());
+        } else if is_setting {
+            // What follows can be the value of this setting.
+            break;
+        }
+    }
+    kept.extend(args);
+
+    (kept, set_arg)
+}
+
+fn stty(opts: &Options, mut set_arg: SetArg) -> UResult<()> {
     if opts.save && opts.all {
         return Err(USimpleError::new(
             1,
@@ -255,7 +296,6 @@ fn stty(opts: &Options) -> UResult<()> {
         ));
     }
 
-    let mut set_arg = SetArg::TCSADRAIN;
     let mut valid_args: Vec<ArgOptions> = Vec::new();
 
     if let Some(args) = &opts.settings {
