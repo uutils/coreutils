@@ -2098,6 +2098,40 @@ fn test_compress_fail() {
 }
 
 #[test]
+#[cfg(unix)]
+#[uutests::wasip2_ignore(OsStringRequiresUtf8)]
+fn test_compress_program_non_utf8_name() {
+    use std::ffi::OsString;
+    use std::fs;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    let program = OsString::from_vec(b"./compress-\xff".to_vec());
+    let program_path = at.plus(&program);
+    fs::write(
+        &program_path,
+        "#!/bin/sh\necho used >> compress-used\nexec cat\n",
+    )
+    .unwrap();
+    fs::set_permissions(&program_path, fs::Permissions::from_mode(0o755)).unwrap();
+    at.write("input.txt", &"c\na\nb\n".repeat(300));
+
+    ucmd.args(&["-S", "1K", "--compress-program"])
+        .arg(&program)
+        .arg("input.txt")
+        .succeeds()
+        .stdout_is(format!(
+            "{}{}{}",
+            "a\n".repeat(300),
+            "b\n".repeat(300),
+            "c\n".repeat(300)
+        ));
+
+    assert!(at.file_exists("compress-used"));
+}
+
+#[test]
 fn test_merge_batches() {
     new_ucmd!()
         .timeout(Duration::from_secs(120))

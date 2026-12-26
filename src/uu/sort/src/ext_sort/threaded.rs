@@ -7,6 +7,7 @@
 //! thread, and spill to temporary files when memory is exceeded.
 
 use std::cmp::Ordering;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Write, stderr};
 use std::iter;
@@ -65,7 +66,8 @@ pub fn ext_sort(
                 // Print the error and disable compression
                 let _ = writeln!(
                     stderr(),
-                    "sort: could not run compress program '{prog}': {}",
+                    "sort: could not run compress program '{}': {}",
+                    prog.to_string_lossy(),
                     strip_errno(&err)
                 );
                 effective_settings.compress_prog = None;
@@ -287,7 +289,7 @@ fn read_write_loop<I: WriteableTmpFile>(
 fn write<I: WriteableTmpFile>(
     chunk: &Chunk,
     file: (File, TmpPath),
-    compress_prog: Option<&str>,
+    compress_prog: Option<&OsStr>,
     separator: u8,
 ) -> UResult<I::Closed> {
     let mut tmp_file = I::create(file, compress_prog)?;

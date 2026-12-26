@@ -471,12 +471,12 @@ impl FileMerger<'_> {
 }
 
 /// Wait for the child to exit and check its exit code.
-fn check_child_success(mut child: Child, program: &str) -> UResult<()> {
+fn check_child_success(mut child: Child, program: &OsStr) -> UResult<()> {
     if matches!(child.wait().map(|e| e.code()), Ok(Some(0) | None) | Err(_)) {
         Ok(())
     } else {
         Err(SortError::CompressProgTerminatedAbnormally {
-            prog: program.to_owned(),
+            prog: program.to_string_lossy().into_owned(),
         }
         .into())
     }
@@ -486,7 +486,7 @@ fn check_child_success(mut child: Child, program: &str) -> UResult<()> {
 pub trait WriteableTmpFile: Sized {
     type Closed: ClosedTmpFile;
     type InnerWrite: Write;
-    fn create(file: (File, TmpPath), compress_prog: Option<&str>) -> UResult<Self>;
+    fn create(file: (File, TmpPath), compress_prog: Option<&OsStr>) -> UResult<Self>;
     /// Closes the temporary file.
     fn finished_writing(self) -> UResult<Self::Closed>;
     fn as_write(&mut self) -> &mut Self::InnerWrite;
@@ -521,7 +521,7 @@ impl WriteableTmpFile for WriteablePlainTmpFile {
     type Closed = ClosedPlainTmpFile;
     type InnerWrite = BufWriter<File>;
 
-    fn create((file, path): (File, TmpPath), _: Option<&str>) -> UResult<Self> {
+    fn create((file, path): (File, TmpPath), _: Option<&OsStr>) -> UResult<Self> {
         Ok(Self {
             file: BufWriter::new(file),
             path,
@@ -568,17 +568,17 @@ impl MergeInput for PlainTmpMergeInput {
 
 pub struct WriteableCompressedTmpFile {
     path: TmpPath,
-    compress_prog: String,
+    compress_prog: OsString,
     child: Child,
     child_stdin: BufWriter<ChildStdin>,
 }
 pub struct ClosedCompressedTmpFile {
     path: TmpPath,
-    compress_prog: String,
+    compress_prog: OsString,
 }
 pub struct CompressedTmpMergeInput {
     path: TmpPath,
-    compress_prog: String,
+    compress_prog: OsString,
     child: Child,
     child_stdout: ChildStdout,
 }
@@ -586,14 +586,14 @@ impl WriteableTmpFile for WriteableCompressedTmpFile {
     type Closed = ClosedCompressedTmpFile;
     type InnerWrite = BufWriter<ChildStdin>;
 
-    fn create((file, path): (File, TmpPath), compress_prog: Option<&str>) -> UResult<Self> {
+    fn create((file, path): (File, TmpPath), compress_prog: Option<&OsStr>) -> UResult<Self> {
         let compress_prog = compress_prog.unwrap();
         let mut command = Command::new(compress_prog);
         command.stdin(Stdio::piped()).stdout(file);
         let mut child = command
             .spawn()
             .map_err(|err| SortError::CompressProgExecutionFailed {
-                prog: compress_prog.to_owned(),
+                prog: compress_prog.to_string_lossy().into_owned(),
                 error: err,
             })?;
         let child_stdin = child.stdin.take().unwrap();
@@ -632,7 +632,7 @@ impl ClosedTmpFile for ClosedCompressedTmpFile {
         let mut child = command
             .spawn()
             .map_err(|err| SortError::CompressProgExecutionFailed {
-                prog: self.compress_prog.clone(),
+                prog: self.compress_prog.to_string_lossy().into_owned(),
                 error: err,
             })?;
         let child_stdout = child.stdout.take().unwrap();
