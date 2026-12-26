@@ -6,6 +6,7 @@
 // spell-checker:ignore nabcd badoption schar nosuchfile
 
 use rstest::rstest;
+use uucore::display::Quotable;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 
@@ -1512,4 +1513,29 @@ fn test_obsolete_skip_saturates_on_overflow(#[case] args: &[&str]) {
         .pipe_in("a\nb\n")
         .succeeds()
         .stdout_is("a\n");
+}
+
+#[rstest]
+#[case::digits("99999999999999999999", true)]
+#[case::plus_sign("+99999999999999999999", true)]
+#[case::trailing_letter("99999999999999999999x", false)]
+#[case::plus_sign_trailing_letter("+99999999999999999999x", false)]
+#[case::trailing_blank("99999999999999999999 ", false)]
+fn test_overflowing_option_value(#[case] value: &str, #[case] valid: bool) {
+    for (opt, name, expected) in [
+        ("-f", "skip-fields", "a\n"),
+        ("-s", "skip-chars", "a\n"),
+        ("-w", "check-chars", "a\nb\n"),
+    ] {
+        let mut ucmd = new_ucmd!();
+        ucmd.args(&[opt, value]).pipe_in("a\nb\n");
+        if valid {
+            ucmd.succeeds().stdout_only(expected);
+        } else {
+            ucmd.fails_with_code(1).stderr_only(format!(
+                "uniq: Invalid argument for {name}: {}\n",
+                value.maybe_quote()
+            ));
+        }
+    }
 }
