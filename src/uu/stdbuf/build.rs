@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) bindeps dylib libstdbuf deps liblibstdbuf
+// spell-checker:ignore (ToDO) bindeps dylib libstdbuf deps liblibstdbuf Cpanic Cdebug
 
 use std::env;
 use std::fs;
@@ -88,6 +88,21 @@ fn main() {
     if profile != "debug" {
         cmd.arg("--profile").arg(profile);
     }
+
+    // Build libstdbuf without std, which needs panics to abort. Debug assertions and dead code
+    // would link code from core that needs std (see src/libstdbuf/src/libstdbuf.rs).
+    let rustflags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+    let rustflags: Vec<_> = rustflags
+        .split('\x1f')
+        .filter(|flag| !flag.is_empty())
+        .chain([
+            "--cfg=stdbuf_no_std",
+            "-Cpanic=abort",
+            "-Cdebug-assertions=off",
+            "-Clink-dead-code=off",
+        ])
+        .collect();
+    cmd.env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\x1f"));
 
     // Pass the target architecture if we're cross-compiling
     if !target.is_empty() && target != "unknown" {

@@ -395,6 +395,18 @@ fn test_libstdbuf_preload() {
     );
 }
 
+// libstdbuf rejects an invalid size, here set after stdbuf checked its own arguments.
+#[cfg(all(target_os = "linux", not(target_env = "musl"), feature = "env"))]
+#[test]
+fn test_libstdbuf_invalid_size() {
+    let ts = TestScenario::new(util_name!());
+    let bin = ts.bin_path.to_str().unwrap();
+    ts.ucmd()
+        .args(&["-o1", bin, "env", "_STDBUF_O=1x", bin, "env"])
+        .fails_with_code(1)
+        .stderr_is("failed to allocate a 1x byte stdio buffer\n");
+}
+
 #[cfg(target_os = "linux")]
 #[cfg(not(target_env = "musl"))]
 #[test]
