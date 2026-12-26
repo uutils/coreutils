@@ -572,18 +572,29 @@ fn assert_not_same_file(
         }
     };
 
+    // The path that would be replaced: `mv a dir` replaces `dir/a`, not `dir`.
+    let target_path = match source.file_name() {
+        Some(name) if target_is_dir => target.join(name),
+        _ => target.to_path_buf(),
+    };
+
     // Allow moving a symlink onto another hard link of its referent; replacing
     // the symlink's target name or the file's only link is still refused below.
     let symlink_onto_other_link = source.is_symlink()
         && canonicalized_source != canonicalized_target
-        && uucore::fs::FileInformation::from_path(target, false)
+        && uucore::fs::FileInformation::from_path(&target_path, false)
             .is_ok_and(|info| info.number_of_links() > 1);
 
-    let same_file = opts.backup == BackupMode::None
-        && (canonicalized_source.eq(&canonicalized_target)
-            || are_hardlinks_to_same_file(source, target)
-            || (!symlink_onto_other_link
-                && are_hardlinks_or_one_way_symlink_to_same_file(source, target)));
+    // Even with --backup, a file can't be moved onto its own directory entry.
+    // The paths can differ, e.g. when the directory is also reachable through
+    // a bind mount.
+    let same_entry = is_same_entry(source, &target_path);
+    let same_file = same_entry
+        || (opts.backup == BackupMode::None
+            && (canonicalized_source.eq(&canonicalized_target)
+                || are_hardlinks_to_same_file(source, &target_path)
+                || (!symlink_onto_other_link
+                    && are_hardlinks_or_one_way_symlink_to_same_file(source, &target_path))));
 
     // get the expected target path to show in errors
     // this is based on the argument and not canonicalized
@@ -606,7 +617,8 @@ fn assert_not_same_file(
     };
 
     if same_file
-        && (canonicalized_source.eq(&canonicalized_target)
+        && (same_entry
+            || canonicalized_source.eq(&canonicalized_target)
             || source.eq(Path::new("."))
             || source.ends_with("/.")
             || source.is_file())
@@ -629,6 +641,32 @@ fn assert_not_same_file(
         );
     }
     Ok(())
+}
+
+/// Whether `source` and `target` name the same entry: the same name in the
+/// same directory. Unlike comparing canonical paths, this also catches a
+/// directory reached through two different paths, such as a bind mount.
+fn is_same_entry(source: &Path, target: &Path) -> bool {
+    fn parent_dir(path: &Path) -> &Path {
+        match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        }
+    }
+
+    let (Some(source_name), Some(target_name)) = (source.file_name(), target.file_name()) else {
+        return false;
+    };
+    if source_name != target_name || source.symlink_metadata().is_err() {
+        return false;
+    }
+    match (
+        uucore::fs::FileInformation::from_path(parent_dir(source), true),
+        uucore::fs::FileInformation::from_path(parent_dir(target), true),
+    ) {
+        (Ok(source_parent), Ok(target_parent)) => source_parent == target_parent,
+        _ => false,
+    }
 }
 
 fn handle_multiple_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
