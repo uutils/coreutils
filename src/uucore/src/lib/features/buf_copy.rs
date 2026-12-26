@@ -8,6 +8,8 @@
 //! This module is also used as work around for the limitations of Rust's `fs::copy` which
 //! does not handle copying special files (e.g pipes, character/block devices).
 
+// spell-checker:ignore fallocate OPNOTSUPP NOSYS OCFS
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsFd;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -56,20 +58,17 @@ fn try_copy_sparse(src: &std::fs::File, dst: &std::fs::File, size: u64) -> std::
     use rustix::io::Errno;
     use std::io::ErrorKind;
 
-    // Establish trailing holes and reject destinations that cannot be resized
-    // before writing any data.
-    dst.set_len(size)?;
+    // Skipping holes on a device could leave old data in those ranges.
+    if !dst.metadata()?.is_file() {
+        return Err(Errno::INVAL.into());
+    }
     let mut offset = 0;
     while offset < size {
         let data = match seek(src, SeekFrom::Data(offset)) {
             Ok(data) => data,
             // No more data, including a file made entirely of holes.
             Err(Errno::NXIO) => break,
-            Err(Errno::INVAL | Errno::NOTSUP) if offset == 0 => {
-                // Leave an empty destination for the sequential copy.
-                dst.set_len(0)?;
-                return Ok(false);
-            }
+            Err(Errno::INVAL | Errno::NOTSUP) if offset == 0 => return Ok(false),
             Err(err) => return Err(err.into()),
         };
         let hole = seek(src, SeekFrom::Hole(data))?.min(size);
@@ -77,6 +76,8 @@ fn try_copy_sparse(src: &std::fs::File, dst: &std::fs::File, size: u64) -> std::
             return Err(ErrorKind::InvalidData.into());
         }
 
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        punch_hole(dst, offset, data)?;
         seek(src, SeekFrom::Start(data))?;
         seek(dst, SeekFrom::Start(data))?;
         let len = hole - data;
@@ -93,7 +94,31 @@ fn try_copy_sparse(src: &std::fs::File, dst: &std::fs::File, size: u64) -> std::
     if src.metadata()?.len() != size {
         return Err(ErrorKind::UnexpectedEof.into());
     }
+    // Size a trailing hole last so a partial copy cannot look complete.
+    // If the last write reached EOF, resizing can force a flush on XFS.
+    if offset < size {
+        dst.set_len(size)?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        punch_hole(dst, offset, size)?;
+    }
     Ok(true)
+}
+
+/// Release any extra blocks allocated by an earlier write, e.g. on XFS.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn punch_hole(dst: &std::fs::File, start: u64, end: u64) -> std::io::Result<()> {
+    use rustix::fs::{FallocateFlags, fallocate};
+    use rustix::io::{Errno, retry_on_intr};
+
+    if start >= end {
+        return Ok(());
+    }
+    let flags = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
+    match retry_on_intr(|| fallocate(dst, flags, start, end - start)) {
+        // OCFS2 may return EINVAL for a small file stored in its inode.
+        Ok(()) | Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[cfg(test)]
@@ -122,15 +147,34 @@ mod tests {
 
     #[test]
     fn sparse_copy_rejects_a_truncated_source() {
-        let src = new_temp_file();
-        src.set_len(1024 * 1024).unwrap();
-        let meta = src.metadata().unwrap();
-        src.set_len(0).unwrap();
+        for prefix in [b"".as_slice(), b"data"] {
+            let mut src = new_temp_file();
+            src.write_all(prefix).unwrap();
+            src.rewind().unwrap();
+            src.set_len(1024 * 1024).unwrap();
+            let meta = src.metadata().unwrap();
+            src.set_len(prefix.len() as u64).unwrap();
 
-        // SEEK_DATA now reports no data. Treating that as a hole would let
-        // mv remove the source after copying a file of the wrong size.
-        let err = copy_regular(&src, &new_temp_file(), &meta).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+            // SEEK_DATA reports no more data. Extending the destination to
+            // the original size would make the failed copy look complete.
+            let dst = new_temp_file();
+            let err = copy_regular(&src, &dst, &meta).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+            assert_eq!(dst.metadata().unwrap().len(), prefix.len() as u64);
+        }
+    }
+
+    #[test]
+    fn sparse_copy_rejects_a_device() {
+        let mut src = new_temp_file();
+        src.seek(SeekFrom::Start(1024 * 1024)).unwrap();
+        src.write_all(b"data").unwrap();
+        src.rewind().unwrap();
+
+        // No trailing hole, so a final set_len would not catch this.
+        let dst = OpenOptions::new().write(true).open("/dev/null").unwrap();
+        let err = copy_regular(&src, &dst, &src.metadata().unwrap()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     #[test]

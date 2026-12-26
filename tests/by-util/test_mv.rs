@@ -2243,6 +2243,7 @@ mod inter_partition_copying {
     #[uutests::wasi_ignore(HostPathsNotVisible)]
     #[rstest]
     #[case::empty_image("image", "image", &[])]
+    #[case::data_at_eof("image", "image", &[8 * 1024 * 1024 - 8])]
     #[case::image_in_directory("dir", "dir/image", &[123, 4 * 1024 * 1024])]
     fn test_mv_sparse_across_partitions(
         #[case] source: &str,
