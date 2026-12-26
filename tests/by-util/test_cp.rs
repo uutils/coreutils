@@ -1873,6 +1873,34 @@ fn test_cp_backup_is_already_a_hard_link_to_the_fifo() {
 }
 
 #[test]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_cp_backup_is_already_a_hard_link_to_the_symlink() {
+    for (args, is_replaced) in [
+        (&["source", "dest"][..], false),
+        (&["-P", "dest", "dest"], false),
+        (&["missing", "dest"], false),
+        (&["-f", "-l", "source", "dest"], true),
+        (&["-f", "-s", "source", "dest"], true),
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write("source", "content");
+        at.write("target", "other");
+        at.symlink_file("target", "dest");
+        at.hard_link("dest", "dest~");
+
+        let result = ucmd.arg("--backup=simple").args(args).run();
+
+        assert_eq!(result.succeeded(), is_replaced);
+        assert_eq!(
+            at.read("dest"),
+            if is_replaced { "content" } else { "other" }
+        );
+        assert!(at.is_symlink("dest~"));
+        assert_eq!(at.read("target"), "other");
+    }
+}
+
+#[test]
 fn test_cp_backup_does_not_replace_directory_with_file() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("source");

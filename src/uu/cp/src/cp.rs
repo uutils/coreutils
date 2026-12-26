@@ -2195,13 +2195,13 @@ fn context_for(src: &Path, dest: &Path) -> String {
 /// Implements a simple backup copy for the destination file .
 /// if `rename` flag is set to true dest will be renamed to `backup_path`
 /// TODO: for the backup, should this function be replaced by `copy_file(...)`?
-fn backup_dest(dest: &Path, backup_path: &Path, rename: bool) -> CopyResult<()> {
+fn backup_dest(dest: &Path, backup_path: &Path, rename: bool, options: &Options) -> CopyResult<()> {
     if rename {
         fs::rename(dest, backup_path)?;
-        // Renaming does nothing if both are already hard links to the same file.
-        if are_hardlinks_to_same_file(backup_path, dest) {
-            return Err(translate!("cp-error-file-exists", "path" => backup_path.quote()).into());
-        }
+        // As in GNU cp, only -f with -l or -s replaces `dest` then.
+        let can_remove =
+            options.force() && matches!(options.copy_mode, CopyMode::Link | CopyMode::SymLink);
+        finish_rename(dest, backup_path, can_remove)?;
     } else {
         match fs::remove_file(backup_path) {
             Ok(()) => {}
@@ -2211,6 +2211,20 @@ fn backup_dest(dest: &Path, backup_path: &Path, rename: bool) -> CopyResult<()> 
         fs::copy(dest, backup_path)?;
     }
     Ok(())
+}
+
+/// Renaming does nothing if both are already hard links to the same file. `dest` still
+/// has to make way then: remove it if that's allowed, and if it has another link.
+fn finish_rename(dest: &Path, backup_path: &Path, can_remove: bool) -> CopyResult<()> {
+    if dest.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    if can_remove
+        && FileInformation::from_path(dest, false).is_ok_and(|info| info.number_of_links() > 1)
+    {
+        return Ok(fs::remove_file(dest)?);
+    }
+    Err(translate!("cp-error-file-exists", "path" => backup_path.quote()).into())
 }
 
 /// Only allow a backup or unlink of a hard link if the paths resolve to
@@ -2345,7 +2359,7 @@ fn handle_existing_dest(
         // Copying a FIFO would wait for a writer. A directory must not make way for a file.
         let dest_type = dest.symlink_metadata()?.file_type();
         is_dest_removed = !dest_type.is_file() && !dest_type.is_dir();
-        backup_dest(dest, backup_path, is_dest_removed)?;
+        backup_dest(dest, backup_path, is_dest_removed, options)?;
     }
     if !is_dest_removed {
         delete_dest_if_needed_and_allowed(
@@ -2662,7 +2676,7 @@ fn handle_copy_mode(
                 let backup_path =
                     backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
                 if let Some(backup_path) = backup_path {
-                    backup_dest(dest, &backup_path, dest.is_symlink())?;
+                    backup_dest(dest, &backup_path, dest.is_symlink(), options)?;
                     fs::remove_file(dest)?;
                 }
                 force = options.overwrite == OverwriteMode::Clobber(ClobberMode::Force);
