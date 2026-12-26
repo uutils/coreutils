@@ -769,20 +769,53 @@ fn test_date_error_echoes_input_verbatim() {
 }
 
 #[uutests::wasi_ignore(HostSystemStateDiffers)]
-#[test]
 #[cfg(all(unix, not(target_os = "android")))]
-fn test_date_set_permissions_error() {
+#[rstest]
+#[case::set("UTC0", &["--set", "2020-03-11 21:45:00+08:00"], "Wed Mar 11 13:45:00 UTC 2020\n")]
+#[case::positional("UTC0", &["111111112024"], "Mon Nov 11 11:11:00 UTC 2024\n")]
+#[case::utc("EST5", &["-u", "-Iseconds", "022923592024.60"], "2024-03-01T00:00:00+00:00\n")]
+#[case::year_68("UTC0", &["-Iseconds", "0101000068.42"], "2068-01-01T00:00:42+00:00\n")]
+#[case::year_69("UTC0", &["-I", "0101000069"], "1969-01-01\n")]
+#[case::fold_east("Europe/Berlin", &["-Iseconds", "102702302024"], "2024-10-27T02:30:00+01:00\n")]
+#[case::fold_west("America/New_York", &["-Iseconds", "110301302024"], "2024-11-03T01:30:00-04:00\n")]
+fn test_date_set_permissions_error(
+    #[case] tz: &str,
+    #[case] args: &[&str],
+    #[case] expected: &str,
+) {
     if !(geteuid().is_root() || uutests::util::is_wsl_1()) {
         let result = new_ucmd!()
-            .arg("--set")
-            .arg("2020-03-11 21:45:00+08:00")
+            .args(args)
             .env("LC_ALL", "C")
-            .env("TZ", "UTC0")
-            .fails();
+            .env("TZ", tz)
+            .fails_with_code(1);
         // GNU prints the date even when the clock cannot be set.
-        result.stdout_is("Wed Mar 11 13:45:00 UTC 2020\n");
+        result.stdout_is(expected);
         assert!(result.stderr_str().starts_with("date: cannot set date: "));
     }
+}
+
+#[rstest]
+#[case::short("1111111")]
+#[case::invalid_day("022912002023")]
+#[case::invalid_hour("01012400")]
+#[case::short_seconds("01010000.1")]
+#[case::invalid_seconds("01010000.61")]
+#[case::signed_year("01010000+1")]
+fn test_invalid_positional_date(#[case] input: &str) {
+    new_ucmd!()
+        .arg(input)
+        .fails_with_code(1)
+        .stderr_only(format!("date: invalid date '{input}'\n"));
+}
+
+#[test]
+fn test_date_set_requires_a_format_operand() {
+    new_ucmd!()
+        .args(&["--set", "invalid", "11111111"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("the argument '11111111' lacks a leading '+'");
 }
 
 #[uutests::wasi_ignore(HostSystemStateDiffers)]

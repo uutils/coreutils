@@ -35,6 +35,7 @@ uucore = { workspace = true, features = [
   "parser",
   "quoting-style",
   "rustix",
+  "time",
 ] }
 
 [target.'cfg(unix)'.dependencies]
