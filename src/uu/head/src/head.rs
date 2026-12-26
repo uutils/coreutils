@@ -11,7 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io::{self, BufWriter, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::num::TryFromIntError;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsFd;
 #[cfg(windows)]
 use std::path::Path;
@@ -498,6 +498,10 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
     // anything else one buffer for all files instead of a few writes each.
     let flush_each = stdout.is_terminal();
     let mut out = BufWriter::with_capacity(BUF_SIZE, stdout.lock());
+    #[cfg(unix)]
+    let mut stdin = File::try_from(&uucore::stdio::stdin_raw())?;
+    #[cfg(not(unix))]
+    let mut stdin = io::stdin().lock();
     let mut first = true;
     for file in &options.files {
         let res = if file == "-" {
@@ -511,29 +515,24 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                     flush_stdout(&mut out)?;
                 }
             }
-            let stdin = io::stdin();
 
             #[cfg(unix)]
             {
-                let stdin_owned_fd = stdin.as_fd().try_clone_to_owned()?;
-                let mut stdin_file = File::from(stdin_owned_fd);
-                let current_pos = stdin_file.stream_position();
+                let current_pos = stdin.stream_position();
                 if let Ok(current_pos) = current_pos {
                     // We have a seekable file. Ensure we set the input stream to the
                     // last byte read so that any tools that parse the remainder of
                     // the stdin stream read from the correct place.
 
-                    let bytes_read = head_file(&mut stdin_file, file, options, &mut out)?;
-                    stdin_file.seek(SeekFrom::Start(current_pos + bytes_read))?;
+                    let bytes_read = head_file(&mut stdin, file, options, &mut out)?;
+                    stdin.seek(SeekFrom::Start(current_pos + bytes_read))?;
                 } else {
-                    let _bytes_read = head_file(&mut stdin_file, file, options, &mut out)?;
+                    let _bytes_read = head_file(&mut stdin, file, options, &mut out)?;
                 }
             }
 
             #[cfg(not(unix))]
             {
-                let mut stdin = stdin.lock();
-
                 match options.mode {
                     Mode::FirstBytes(n) => print_n_bytes(&mut stdin, n, &mut out),
                     Mode::AllButLastBytes(n) => print_but_last_n_bytes(&mut stdin, n, &mut out),

@@ -29,7 +29,7 @@ use nix::sys::termios::{
 use rustix::termios::{Winsize, tcgetwinsize, tcsetwinsize};
 use std::cmp::Ordering;
 use std::fs::File;
-use std::io::{self, Stdin, Write as _, stdin, stdout};
+use std::io::{self, Write as _, stdout};
 use std::num::IntErrorKind;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
@@ -139,7 +139,7 @@ struct Options<'a> {
 
 enum Device {
     File(File),
-    Stdin(Stdin),
+    Stdin(uucore::stdio::StdinRaw),
 }
 
 #[derive(Debug)]
@@ -217,7 +217,10 @@ impl<'a> Options<'a> {
             // Per POSIX, stdin is used for TTY operations when no device is specified.
             // This matches GNU coreutils behavior: if stdin is not a TTY,
             // tcgetattr will fail with "Inappropriate ioctl for device".
-            None => (Device::Stdin(stdin()), "standard input".to_string()),
+            None => (
+                Device::Stdin(uucore::stdio::stdin_raw()),
+                "standard input".to_string(),
+            ),
         };
         Ok(Self {
             all: matches.get_flag(options::ALL),

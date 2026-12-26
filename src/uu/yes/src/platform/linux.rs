@@ -4,15 +4,14 @@
 // file that was distributed with this source code.
 
 use std::io::{self, Write};
-use uucore::io::RawWriter;
 use uucore::pipes::{MAX_ROOTLESS_PIPE_SIZE, pipe, splice, tee};
 
 pub(super) const BUF_SIZE: usize = MAX_ROOTLESS_PIPE_SIZE;
 
 pub fn exec(bytes: &[u8]) -> io::Result<()> {
-    let stdout = rustix::stdio::stdout();
+    let mut stdout = uucore::stdio::stdout_raw();
     // improve throughput
-    let _ = rustix::pipe::fcntl_setpipe_size(stdout, MAX_ROOTLESS_PIPE_SIZE);
+    let _ = rustix::pipe::fcntl_setpipe_size(&stdout, MAX_ROOTLESS_PIPE_SIZE);
     // tee() cannot control offset. We can do tee only if original bytes.len() is multiple of PIPE_BUF,
     // but it is slower than mixing splice even it reduces syscalls...
     if let bytes_len @ ..=MAX_ROOTLESS_PIPE_SIZE = bytes.len()
@@ -35,7 +34,6 @@ pub fn exec(bytes: &[u8]) -> io::Result<()> {
     }
 
     // fallback
-    let mut stdout = RawWriter(stdout);
     loop {
         stdout.write_all(bytes)?;
     }

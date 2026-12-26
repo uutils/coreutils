@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::read_dir;
 use std::hash::Hash;
-use std::io::{Error, ErrorKind, Result as IOResult, Stdin};
+use std::io::{Error, ErrorKind, Result as IOResult};
 #[cfg(not(windows))]
 use std::os::fd::AsFd;
 #[cfg(unix)]
@@ -959,18 +959,14 @@ pub fn path_ends_with_terminator(path: &Path) -> bool {
 
 /// Checks if the standard input (stdin) is a directory.
 ///
-/// # Arguments
-///
-/// * `stdin` - A reference to the standard input handle.
-///
 /// # Returns
 ///
 /// * `bool` - Returns `true` if stdin is a directory, `false` otherwise.
-pub fn is_stdin_directory(stdin: &Stdin) -> bool {
+pub fn is_stdin_directory() -> bool {
     #[cfg(any(unix, all(target_os = "wasi", target_env = "p2")))]
     {
         use mode::{S_IFDIR, S_IFMT};
-        if let Ok(stat) = rustix::fs::fstat(stdin) {
+        if let Ok(stat) = rustix::fs::fstat(crate::stdio::stdin_raw()) {
             #[allow(clippy::unnecessary_cast)]
             let mode = stat.st_mode as u32;
             // We use the S_IFMT mask ala S_ISDIR() to avoid mistaking
@@ -983,7 +979,7 @@ pub fn is_stdin_directory(stdin: &Stdin) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
-        let handle = stdin.as_raw_handle();
+        let handle = std::io::stdin().as_raw_handle();
         if let Ok(metadata) = fs::metadata(format!("{}", handle as usize)) {
             return metadata.is_dir();
         }
@@ -993,7 +989,6 @@ pub fn is_stdin_directory(stdin: &Stdin) -> bool {
     // WASI P1: stdin is never a directory
     #[cfg(all(target_os = "wasi", target_env = "p1"))]
     {
-        let _ = stdin;
         false
     }
 }
