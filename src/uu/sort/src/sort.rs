@@ -325,7 +325,7 @@ pub struct GlobalSettings {
     line_ending: LineEnding,
     buffer_size: usize,
     buffer_size_is_explicit: bool,
-    compress_prog: Option<String>,
+    compress_prog: Option<OsString>,
     merge_batch_size: usize,
     numeric_locale: NumInfoParseSettings,
     precomputed: Precomputed,
@@ -2154,7 +2154,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     // Same as -o: repeating --compress-program is fine as long as the value is the same
-    if has_conflicting_values::<String>(&matches, options::COMPRESS_PROG) {
+    if has_conflicting_values::<OsString>(&matches, options::COMPRESS_PROG) {
         return Err(SortError::MultipleCompressPrograms.into());
     }
 
@@ -2290,7 +2290,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         PathBuf::from,
     ));
 
-    settings.compress_prog = matches.get_one::<String>(options::COMPRESS_PROG).cloned();
+    settings.compress_prog = matches.get_one::<OsString>(options::COMPRESS_PROG).cloned();
 
     if let Some(n_merge) = matches.get_one::<String>(options::BATCH_SIZE) {
         // `None` means the value does not even fit in a `usize`, which is always too large.
@@ -2702,6 +2702,7 @@ pub fn uu_app() -> Command {
             .long(options::COMPRESS_PROG)
             .help(translate!("sort-help-compress-prog"))
             .value_name("PROG")
+            .value_parser(ValueParser::os_string())
             .value_hint(clap::ValueHint::CommandName)
             // To detect multiple occurrences and raise an error
             .action(ArgAction::Append),

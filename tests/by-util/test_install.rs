@@ -913,6 +913,41 @@ fn test_install_and_strip_with_program() {
 }
 
 #[test]
+fn test_install_and_strip_with_non_utf8_program_name() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let name = OsString::from_vec(b"strip-\xff".to_vec());
+    let script = "#!/bin/sh\n: > \"$1\"\n";
+    scene
+        .cmd("sh")
+        .env("STRIP_SCRIPT", script)
+        .arg("-c")
+        .arg("printf '%s' \"$STRIP_SCRIPT\" > \"$1\"")
+        .arg(&name)
+        .succeeds();
+    fs::set_permissions(at.plus(&name), fs::Permissions::from_mode(0o755)).unwrap();
+    at.write("source", "file contents");
+
+    let mut program = OsString::from("./");
+    program.push(&name);
+
+    scene
+        .ucmd()
+        .arg("-s")
+        .arg("--strip-program")
+        .arg(&program)
+        .arg("source")
+        .arg(STRIP_TARGET_FILE)
+        .succeeds()
+        .no_stderr();
+
+    assert_eq!(at.metadata(STRIP_TARGET_FILE).len(), 0);
+}
+
+#[test]
 fn test_install_and_strip_with_program_hyphen() {
     let scene = TestScenario::new(util_name!());
 
