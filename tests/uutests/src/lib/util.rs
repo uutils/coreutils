@@ -3,9 +3,9 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (linux) rlimit prlimit coreutil ggroups uchild uncaptured scmd SHLVL canonicalized openpty openpt grantpt unlockpt ptsname tcsetwinsize CLOEXEC RDWR SETFD
-// spell-checker:ignore (linux) winsize xpixel ypixel setrlimit FSIZE SIGBUS SIGSEGV SIGXFSZ EFBIG sigbus tmpfs mksocket
-// spell-checker:ignore (ToDO) ttyname
+// spell-checker:ignore (linux) rlimit prlimit coreutil ggroups uchild uncaptured scmd SHLVL canonicalized openpty openpt grantpt unlockpt ptsname tcsetwinsize CLOEXEC RDWR SETFD osrelease
+// spell-checker:ignore (linux) winsize xpixel ypixel FSIZE SIGBUS SIGXFSZ EFBIG sigbus tmpfs mksocket
+// spell-checker:ignore (ToDO) ttyname getlogin ptest Yocto
 
 #![allow(dead_code)]
 #![allow(
@@ -230,6 +230,26 @@ pub fn is_locale_available(locale: &str) -> bool {
 /// Non-Unix stub: see the Unix version above.
 #[cfg(not(unix))]
 pub fn is_locale_available(_locale: &str) -> bool {
+    true
+}
+
+/// Check whether the current session has a login name, as read by
+/// `getlogin(3)` — the source that `logname` reads.
+///
+/// Sessions without a login entry — CI containers, test runners such as
+/// the Yocto ptest-runner, or processes detached from a login terminal —
+/// have no login name, and `logname` correctly fails with "no login
+/// name" there.
+#[cfg(all(unix, not(any(target_os = "aix", target_os = "horizon"))))]
+pub fn login_name_available() -> bool {
+    // SAFETY: getlogin() returns a pointer into a static buffer or NULL;
+    // only whether it is NULL is inspected here.
+    !unsafe { libc::getlogin() }.is_null()
+}
+
+/// Stub for targets without libc: assume a login name is available.
+#[cfg(not(all(unix, not(any(target_os = "aix", target_os = "horizon")))))]
+pub fn login_name_available() -> bool {
     true
 }
 
@@ -2075,6 +2095,10 @@ impl UCommand {
             // %SYSTEMROOT% is required on Windows to initialize crypto provider
             if let Some(systemroot) = env::var_os("SYSTEMROOT") {
                 cmd_env.push(("SYSTEMROOT".into(), systemroot));
+            }
+            // %TMP% is required on Windows to create temporary files.
+            if let Some(tmp) = env::var_os("TMP") {
+                cmd_env.push(("TMP".into(), tmp));
             }
         } else if let Some(ld_preload) = env::var_os("LD_PRELOAD") {
             cmd_env.push(("LD_PRELOAD".into(), ld_preload));

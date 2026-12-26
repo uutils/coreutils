@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) chdir progname subcommand subcommands unsets setenv putenv spawnp SIGSEGV SIGBUS sigaction Sigmask sigprocmask elidable sigset sigaddset sigemptyset sigismember
+// spell-checker:ignore (ToDO) chdir progname subcommand subcommands unsets setenv putenv spawnp SIGBUS sigaction Sigmask sigprocmask elidable sigset sigaddset sigemptyset sigismember RTLD cstrings envp ptrs
 
 pub mod diagnostics;
 pub mod native_int_str;
@@ -88,6 +88,9 @@ impl From<string_parser::Error> for EnvError {
     }
 }
 
+#[cfg(feature = "json")]
+mod json;
+
 mod options {
     pub const IGNORE_ENVIRONMENT: &str = "ignore-environment";
     pub const CHDIR: &str = "chdir";
@@ -117,6 +120,9 @@ struct Options<'a> {
     signal_actions: Vec<(SignalActionKind, SignalRequest)>,
     #[cfg(all(unix, not(target_os = "fuchsia")))]
     list_signal_handling: bool,
+    /// Whether to print the environment as a JSON array instead of lines.
+    #[cfg(feature = "json")]
+    json: bool,
 }
 
 fn parse_name_value_opt<'a>(opts: &mut Options<'a>, opt: &'a OsStr) -> UResult<bool> {
@@ -492,7 +498,7 @@ fn load_env0_from(opts: &Options, env0_file: &OsStr) -> UResult<Vec<Vec<u8>>> {
     Ok(entries)
 }
 pub fn uu_app() -> Command {
-    Command::new("env")
+    let cmd = Command::new("env")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template("env"))
         .about(translate!("env-about"))
@@ -620,7 +626,12 @@ pub fn uu_app() -> Command {
                 .long(options::LIST_SIGNAL_HANDLING)
                 .action(ArgAction::SetTrue)
                 .help(translate!("env-help-list-signal-handling")),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "env-help-output-format"
+    )));
+    cmd
 }
 
 pub fn parse_args_from_str(text: &NativeIntStr) -> UResult<Vec<NativeIntString>> {
@@ -669,7 +680,7 @@ fn to_error(text: &NativeIntStr, e: &EnvError) -> Box<dyn UError> {
         let rest = from_native_int_representation(Cow::Borrowed(&text[dollar_pos..]));
         USimpleError::new(
             125,
-            translate!("env-error-only-braced-variable-at", "rest" => rest.to_string_lossy()),
+            translate!("env-error-only-braced-variable-at", "rest" => rest.quote()),
         )
     };
     match e {
@@ -1086,6 +1097,15 @@ impl EnvAppData {
 
         apply_change_directory(&opts)?;
         if opts.program.is_empty() {
+            #[cfg(feature = "json")]
+            if opts.json {
+                let records = match &custom_env {
+                    Some(entries) => json::from_entries(entries),
+                    None => json::from_current_env(),
+                };
+                uucore::json::print_json(&records)?;
+                return Ok(());
+            }
             if let Some(ref entries) = custom_env {
                 let stdout = io::stdout().lock();
                 let mut writer = io::BufWriter::new(stdout);
@@ -1097,7 +1117,7 @@ impl EnvAppData {
                     }
                 }
                 writer.flush()?;
-            } else if let Some(style) = quoting_style_or_tty_env(opts.quoting_style) {
+            } else if let Some(style) = opts.quoting_style {
                 print_all_env_vars_quoted(
                     io::stdout(),
                     opts.line_ending,
@@ -1312,10 +1332,7 @@ fn make_options<'a>(
     #[cfg(all(unix, not(target_os = "fuchsia")))] signal_apply_all: &BTreeSet<&'static str>,
 ) -> UResult<Options<'a>> {
     let ignore_env = matches.get_flag("ignore-environment");
-    let line_ending = LineEnding::from_zero_flag(matches.get_flag("null"));
-    let quoting_style = matches
-        .get_one::<String>(qs_parser::QUOTING_STYLE)
-        .and_then(QuotingStyle::parse);
+    let line_ending = LineEnding::from_zero_flag(matches.get_flag(options::NULL));
     let running_directory = matches
         .get_one::<OsString>("chdir")
         .map(OsString::as_os_str);
@@ -1338,7 +1355,7 @@ fn make_options<'a>(
     let mut opts = Options {
         ignore_env,
         line_ending,
-        quoting_style,
+        quoting_style: None,
         running_directory,
         env0_from,
         unsets,
@@ -1349,6 +1366,8 @@ fn make_options<'a>(
         signal_actions,
         #[cfg(all(unix, not(target_os = "fuchsia")))]
         list_signal_handling,
+        #[cfg(feature = "json")]
+        json: uucore::json::is_json(matches),
     };
 
     let mut begin_prog_opts = false;
@@ -1370,6 +1389,20 @@ fn make_options<'a>(
         for opt in iter {
             parse_program_opt(&mut opts, opt)?;
         }
+    }
+
+    // Like GNU, -0 means literal output unless --quoting-style comes after it.
+    // Otherwise read QUOTING_STYLE now, before -i or -u can unset it, but only
+    // when printing: an invalid value must not warn when running a command.
+    let last_index = |id| matches.indices_of(id).and_then(Iterator::last);
+    let null_wins = line_ending == LineEnding::Nul
+        && last_index(options::NULL) > last_index(qs_parser::QUOTING_STYLE);
+    if opts.program.is_empty() && !null_wins {
+        opts.quoting_style = quoting_style_or_tty_env(
+            matches
+                .get_one::<String>(qs_parser::QUOTING_STYLE)
+                .and_then(QuotingStyle::parse),
+        );
     }
 
     Ok(opts)
@@ -1687,7 +1720,7 @@ mod tests {
             result
                 .unwrap_err()
                 .to_string()
-                .contains("only ${VARNAME} expansion is supported, error at: ${FOO")
+                .contains("only ${VARNAME} expansion is supported, error at: '${FOO'")
         );
 
         let result = parse_args_from_str(&NCvt::convert(r"echo ${FOO:-value}"));
@@ -1713,7 +1746,7 @@ mod tests {
             result
                 .unwrap_err()
                 .to_string()
-                .contains("only ${VARNAME} expansion is supported, error at: ${1FOO}")
+                .contains("only ${VARNAME} expansion is supported, error at: '${1FOO}'")
         );
 
         let result = parse_args_from_str(&NCvt::convert(r"echo ${FOO?}"));

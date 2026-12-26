@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore NOFILE nonewline cmdline setrlimit ELOOP bcde acde
+// spell-checker:ignore NOFILE nonewline cmdline ELOOP bcde acde
 
 #[cfg(target_os = "linux")]
 use rlimit::Resource;
@@ -1067,4 +1067,14 @@ fn test_write_only_stdin() {
             .stdout_is(stdout)
             .stderr_is("cat: -: Bad file descriptor\n");
     }
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("cat: {name}: "));
 }

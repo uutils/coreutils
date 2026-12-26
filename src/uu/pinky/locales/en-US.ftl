@@ -25,7 +25,7 @@ pinky-help-help = Print help information
 # Column headers for short format
 pinky-column-login = Login
 pinky-column-name = Name
-pinky-column-tty =  TTY
+pinky-column-tty = TTY
 pinky-column-idle = Idle
 pinky-column-when = When
 pinky-column-where = Where

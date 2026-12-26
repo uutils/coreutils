@@ -548,8 +548,8 @@ fn empty_fields_use_empty_filler() {
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
-    // A blank line splits into a single empty field, so the join field is
-    // present but zero length rather than missing.
+    // A blank line has zero fields, so the join field is missing and
+    // compares as empty.
     at.write("blank", "hello\n\n\n");
 
     ts.ucmd()
@@ -586,6 +586,30 @@ fn empty_fields_use_empty_filler() {
         .args(&["-t", ",", "-e", "EMPTY", "gap", "gap"])
         .succeeds()
         .stdout_only("a,EMPTY,b,EMPTY,b\n");
+
+    // Joining on a later field of blank lines prints only the join
+    // field: the blank records have no other fields to fill with -e.
+    at.write("one_blank", "\n");
+
+    ts.ucmd()
+        .args(&["-j", "2", "-e", "X", "one_blank", "one_blank"])
+        .succeeds()
+        .stdout_only("X\n");
+
+    // The same holds with an explicit separator: a blank line still
+    // has zero fields.
+    ts.ucmd()
+        .args(&["-t", ",", "-j", "2", "-e", "X", "one_blank", "one_blank"])
+        .succeeds()
+        .stdout_only("X\n");
+
+    // A line containing only the separator has two empty fields.
+    at.write("comma", ",\n");
+
+    ts.ucmd()
+        .args(&["-t", ",", "-j", "2", "-e", "X", "comma", "comma"])
+        .succeeds()
+        .stdout_only("X,X,X\n");
 }
 
 #[test]
@@ -813,11 +837,22 @@ fn non_unicode() {
 #[test]
 fn multibyte_sep() {
     new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
         .arg("-t§")
         .arg("multibyte_sep_1.txt")
         .arg("multibyte_sep_2.txt")
         .succeeds()
         .stdout_only_fixture("multibyte_sep.expected");
+}
+
+#[test]
+fn multibyte_sep_in_c_locale() {
+    new_ucmd!()
+        .arg("-t§")
+        .arg("multibyte_sep_1.txt")
+        .arg("multibyte_sep_2.txt")
+        .fails_with_code(1)
+        .stderr_is("join: multi-character tab '\\302\\247'\n");
 }
 
 #[test]
@@ -897,6 +932,7 @@ fn join_emoji_delim_inner_key() {
     at.write("file2", "u🗿b\n");
 
     ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
         .args(&["-t🗿", "-1", "2", "-2", "2", "file1", "file2"])
         .succeeds()
         .stdout_only("b🗿a🗿u\n");
@@ -938,6 +974,32 @@ fn test_locale_collation_does_not_pair_punctuation_variants() {
         .args(&["-t:", "accounts", "requests"])
         .succeeds()
         .no_stdout();
+}
+
+#[uutests::wasi_ignore(NoLocaleData)]
+#[cfg(unix)]
+#[test]
+fn test_locale_collation_keeps_punctuation_apart() {
+    // Like GNU in a UTF-8 locale, "a-b" and "ab" are different keys,
+    // and "a-b" sorts first.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.write("f1", "a-b 1\nab 3\n");
+    at.write("f2", "a-b 2\nab 4\n");
+    at.write("dash", "a-b 1\n");
+    at.write("nodash", "ab 2\n");
+
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["--check-order", "f1", "f2"])
+        .succeeds()
+        .stdout_only("a-b 1 2\nab 3 4\n");
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["dash", "nodash"])
+        .succeeds()
+        .no_output();
 }
 
 #[uutests::wasi_ignore(Usize32BitOverflow)]
@@ -1050,6 +1112,36 @@ fn test_hyphen_leading_field_number_is_reported_as_invalid() {
             .args(&[opt, "-1", "empty.txt", "empty.txt"])
             .fails()
             .stderr_contains("invalid field number: '-1'");
+    }
+}
+
+#[test]
+fn test_field_numbers_take_leading_blanks() {
+    // GNU skips blanks before a field number, as strtoul does.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("f1", "x a b\n");
+    ts.fixtures.write("f2", "y a z\n");
+    for (args, expected) in [
+        (&["-1", " 2", "-2", "\t+2"][..], "a x b y z\n"),
+        (&["-j", "\x0B2"][..], "a x b y z\n"),
+        (&["-j", "2", "-o", "1.\x0B3,2.\x0C1"][..], "b y\n"),
+    ] {
+        ts.ucmd()
+            .args(args)
+            .args(&["f1", "f2"])
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
+fn test_overflowing_field_number_with_garbage_is_invalid() {
+    let field = "99999999999999999999x";
+    for (opt, value) in [("-1", field), ("-j", field), ("-o", &format!("1.{field}"))] {
+        new_ucmd!()
+            .args(&[opt, value, "empty.txt", "empty.txt"])
+            .fails_with_code(1)
+            .stderr_is(format!("join: invalid field number: '{field}'\n"));
     }
 }
 
@@ -1198,4 +1290,29 @@ fn test_empty_filler_non_utf8() {
         .args(&["-a", "1", "-o", "0,1.2,2.2", "a", "b"])
         .succeeds()
         .stdout_only_bytes(b"a 1 3\nb 2 \xff\n");
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .arg("b")
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("join: {name}: "));
+}
+
+#[test]
+fn test_bidi_filename_not_sorted() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "\u{2066}";
+    at.write(name, "b\na\n");
+    at.write("b", "a\n");
+    ucmd.arg("--check-order")
+        .arg(name)
+        .arg("b")
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("join: {name}:2: is not sorted: a\n"));
 }

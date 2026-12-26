@@ -31,8 +31,9 @@ use walkdir::{DirEntry, WalkDir};
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 use crate::set_selinux_context;
 use crate::{
-    CopyMode, CopyResult, CpError, Options, aligned_ancestors, copy_attributes, copy_file,
-    create_parent_dirs, parents_destination, print_verbose_output, set_parent_dirs_attributes,
+    CopyMode, CopyResult, CpError, Options, aligned_ancestors, context_for, copy_attributes,
+    copy_file, create_parent_dirs, parents_destination, print_verbose_output,
+    set_parent_dirs_attributes,
 };
 
 /// Represents a directory that needs permission fixup after copying its contents.
@@ -250,8 +251,8 @@ impl Entry {
 fn copy_direntry(
     progress_bar: Option<&CopyProgress>,
     entry: &Entry,
-    entry_is_symlink: bool,
-    entry_is_dir_no_follow: bool,
+    source_is_symlink: bool,
+    source_is_dir: bool,
     options: &Options,
     symlinked_files: &mut HashSet<FileInformation>,
     preserve_hard_links: bool,
@@ -259,15 +260,6 @@ fn copy_direntry(
     copied_files: &mut HashMap<FileInformation, PathBuf>,
     created_parent_dirs: &mut HashSet<PathBuf>,
 ) -> CopyResult<bool> {
-    let source_is_symlink = entry_is_symlink;
-    let source_is_dir = if source_is_symlink && !options.dereference {
-        false
-    } else if source_is_symlink {
-        entry.source_absolute.is_dir()
-    } else {
-        entry_is_dir_no_follow
-    };
-
     if source_is_dir {
         // `exists()` resolves symlinks, so a destination entry that is itself
         // a symlink to a directory would look like an already-existing
@@ -306,11 +298,8 @@ fn copy_direntry(
         )
     {
         // A file left alone by --no-clobber, --update=none or a declined prompt
-        // does not stop the traversal; only a declined prompt is a failure.
-        if let CpError::Skipped(exit_with_error) = err {
-            if exit_with_error {
-                set_exit_code(crate::EXIT_ERR);
-            }
+        // does not stop the traversal, and is not a failure.
+        if matches!(err, CpError::Skipped) {
             return Ok(false);
         }
         if preserve_hard_links {
@@ -328,8 +317,12 @@ fn copy_direntry(
             // TODO What other kinds of errors, if any, should
             // cause us to continue walking the directory?
             match err {
-                CpError::IoErrContext(e, _) if e.kind() == io::ErrorKind::PermissionDenied => {
+                CpError::SourceOpenError(e, _) if e.kind() == io::ErrorKind::PermissionDenied => {
                     show!(CpError::CannotOpenForReading(entry.source_relative.clone()));
+                }
+                CpError::IoErrContext(ref e, _) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    crate::show_error_if_needed(&err);
+                    set_exit_code(crate::EXIT_ERR);
                 }
                 e => return Err(e),
             }
@@ -422,11 +415,11 @@ pub(crate) fn copy_directory(
                     // For example, if copying file `a/b/c` and its parents
                     // to directory `d/`, then print
                     //
-                    //     a -> d/a
-                    //     a/b -> d/a/b
+                    //     'a' -> 'd/a'
+                    //     'a/b' -> 'd/a/b'
                     //
                     for (x, y) in aligned_ancestors(root, parents_dest) {
-                        println!("{} -> {}", x.display(), y.display());
+                        println!("{}", context_for(x, y));
                     }
                 }
                 if ends_with_dot_component(root) {
@@ -478,13 +471,24 @@ pub(crate) fn copy_directory(
                             }
                             Err(_) => (direntry_type.is_symlink(), direntry_type.is_dir()),
                         };
-                    let entry = Entry::new(&context, direntry_path, options.no_target_dir)?;
+                    let follow =
+                        options.dereference(source_in_command_line && direntry.depth() == 0);
+                    let followed_dir_symlink = entry_is_symlink && follow && direntry_path.is_dir();
+                    let source_is_dir = entry_is_dir_no_follow || followed_dir_symlink;
+                    let mut entry = Entry::new(&context, direntry_path, options.no_target_dir)?;
+                    if followed_dir_symlink {
+                        entry.source_absolute = canonicalize(
+                            direntry_path,
+                            MissingHandling::Normal,
+                            ResolveMode::Physical,
+                        )?;
+                    }
 
                     let created = match copy_direntry(
                         progress_bar,
                         &entry,
                         entry_is_symlink,
-                        entry_is_dir_no_follow,
+                        source_is_dir,
                         options,
                         symlinked_files,
                         preserve_hard_links,
@@ -514,9 +518,7 @@ pub(crate) fn copy_directory(
                     // (Note that there can be more than one! We might step out of
                     // `./a/b/c` into `./a/`, in which case we'll need to fix the
                     // permissions of both `./a/b/c` and `./a/b`, in that order.)
-                    let is_dir_for_permissions =
-                        entry_is_dir_no_follow || (options.dereference && direntry_path.is_dir());
-                    if is_dir_for_permissions {
+                    if source_is_dir {
                         // For --link mode, copy attributes immediately to avoid O(n) memory
                         if options.copy_mode == CopyMode::Link {
                             copy_attributes(

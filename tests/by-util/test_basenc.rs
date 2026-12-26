@@ -51,6 +51,35 @@ fn test_invalid_input() {
     }
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" basenc --base64 - <&-"#)]
+#[case::write_only(r#"exec "$0" basenc --base58 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("basenc: read error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("input", "abc");
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" basenc --base16 input <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_only("616263\n");
+}
+
 #[rstest]
 #[case::base64(&["--base64"], "to>be?", "dG8+YmU/\n")]
 #[case::base64_decode(&["--base64", "-d"], "dG8+YmU/", "to>be?")]

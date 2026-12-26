@@ -86,8 +86,6 @@ sort-warning-separator-minus = field separator '{$sep}' is treated as a minus si
 sort-warning-separator-plus = field separator '{$sep}' is treated as a plus sign in numbers
 
 # Help messages
-sort-help-help = Print help information.
-sort-help-version = Print version information.
 sort-help-human-numeric = compare according to human readable sizes, eg 1M > 100k
 sort-help-month = compare according to month name abbreviation
 sort-help-numeric = compare according to string numerical value

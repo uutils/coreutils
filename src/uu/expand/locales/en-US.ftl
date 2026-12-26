@@ -11,6 +11,7 @@ expand-help-no-utf8 = interpret input file as 8-bit ASCII rather than UTF-8
 expand-error-invalid-character = tab size contains invalid character(s): { $char }
 expand-error-specifier-not-at-start = { $specifier } specifier not at start of number: { $number }
 expand-error-specifier-only-allowed-with-last = { $specifier } specifier only allowed with the last value
+expand-error-specifiers-mutually-exclusive = '/' specifier is mutually exclusive with '+'
 expand-error-tab-size-cannot-be-zero = tab size cannot be 0
 expand-error-tab-size-too-large = tab stop is too large { $size }
 expand-error-tab-sizes-must-be-ascending = tab sizes must be ascending

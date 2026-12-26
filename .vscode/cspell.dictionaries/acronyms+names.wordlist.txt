@@ -29,6 +29,7 @@ MSRV # minimum supported rust version
 MSVC
 NixOS
 NTFS # Windows NT file system
+ohos
 POSIX
 POSIXLY
 ReiserFS
@@ -79,3 +80,4 @@ Yargs
 # Product
 codspeed
 wasmtime
+zigbuild

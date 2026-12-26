@@ -3,8 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) abcdefghijklmnopqrstuvwxyz efghijklmnopqrstuvwxyz vwxyz emptyfile file siette ocho nueve diez MULT watchme nofile wxyz cdefghijkl hijklmnop retargeted
-// spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE setrlimit SIGXFSZ
+// spell-checker:ignore (ToDO) abcdefghijklmnopqrstuvwxyz efghijklmnopqrstuvwxyz vwxyz emptyfile file siette ocho nueve diez MULT watchme nofile wxyz cdefghijkl hijklmnop retargeted fdinfo
+// spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE SIGXFSZ
 // spell-checker:ignore (jargon) tailable untailable datasame runneradmin tmpi
 // spell-checker:ignore (cmd) taskkill
 
@@ -3294,6 +3294,12 @@ fn test_fifo_with_pid_reads_while_writer_stays_open() {
 
 #[cfg(target_os = "linux")]
 fn tail_input_flags(pid: u32, target: &Path) -> std::io::Result<Option<u32>> {
+    // /proc/<pid>/fd/<n> resolves symlinks, so compare against the
+    // canonical path: the target may sit behind one (a symlinked TMPDIR,
+    // or /tmp -> /var/volatile/tmp on volatile-tmp systems).
+    let target = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
     let read_flags = || -> std::io::Result<Option<u32>> {
         for descriptor in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
             let descriptor = descriptor?;

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore sigaction SIGBUS SIGSEGV extendedbigdecimal myutil logind ohos
+// spell-checker:ignore sigaction SIGBUS SIGSEGV extendedbigdecimal myutil logind
 
 //! library ~ (core/bundler file)
 
@@ -136,6 +136,8 @@ pub use crate::features::wide;
 
 #[cfg(feature = "fsext")]
 pub use crate::features::fsext;
+#[cfg(feature = "json")]
+pub use crate::features::json;
 
 #[cfg(all(
     feature = "fsxattr",
@@ -688,6 +690,30 @@ pub trait IntoCharByteIterator<'a> {
 impl<'a> IntoCharByteIterator<'a> for &'a [u8] {
     fn iter_char_bytes(self) -> CharByteIterator<'a> {
         CharByteIterator::new(self)
+    }
+}
+
+// setup clap with `--help/--version` without short `-h/-V` aliases.
+pub trait HelpVersion {
+    fn help_version(self) -> Self;
+}
+
+impl HelpVersion for clap::Command {
+    fn help_version(self) -> Self {
+        self.disable_help_flag(true)
+            .disable_version_flag(true)
+            .arg(
+                clap::Arg::new("help")
+                    .long("help")
+                    .help(translate!("help-flag-help"))
+                    .action(clap::ArgAction::Help),
+            )
+            .arg(
+                clap::Arg::new("version")
+                    .long("version")
+                    .help(translate!("help-flag-version"))
+                    .action(clap::ArgAction::Version),
+            )
     }
 }
 

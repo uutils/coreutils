@@ -17,8 +17,8 @@ use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
 use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
-use uucore::display::Quotable;
 use uucore::error::{UResult, strip_errno};
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 use uucore::{fast_inc::fast_inc_one, format_usage};
 
@@ -414,13 +414,6 @@ where
     };
     let mut error_messages: Vec<String> = Vec::new();
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    if options.can_print_fast() {
-        // All operands share stdout. Try to resize it once.
-        let _ =
-            rustix::pipe::fcntl_setpipe_size(io::stdout(), uucore::pipes::MAX_ROOTLESS_PIPE_SIZE);
-    }
-
     for path in files {
         if let Err(err) = cat_path(path, options, &mut state) {
             if let CatError::Write(ref io_err) = err {
@@ -428,7 +421,7 @@ where
                 error_messages.push(err.to_string());
                 break;
             }
-            error_messages.push(format!("{}: {err}", path.maybe_quote()));
+            error_messages.push(format!("{}: {err}", locale_aware_shell_escape(path)));
         }
     }
     if state.skipped_carriage_return {
@@ -497,7 +490,7 @@ fn print_fast<R: FdReadable>(handle: &mut InputHandle<R>) -> CatResult<()> {
     let mut stdout = stdout;
     // Try to use the splice() system call for faster writing. If it works, we're done.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if uucore::pipes::splice_unbounded_broker(&handle.reader, &mut stdout)?.is_ok() {
+    if uucore::pipes::splice_unbounded_auto::<true>(&handle.reader, &mut stdout)?.is_ok() {
         return Ok(());
     }
 

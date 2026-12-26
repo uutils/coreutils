@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore abcdefghijklmnopqrstuvwxyz Anone fdbb littl bfloat doxn
+// spell-checker:ignore abcdefghijklmnopqrstuvwxyz Anone fdbb littl bfloat doxn draftfinal wxyz
 
 #[cfg(unix)]
 use std::io::Read;
@@ -338,6 +338,33 @@ fn test_tf_explicit_float_still_uses_4_bytes() {
         .run_piped_stdin(&input[..])
         .success()
         .stdout_only("               1               2\n");
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", not(target_env = "msvc"), not(wasi_runner)))]
+fn test_long_double_x86_extended() {
+    // 1.0 and -2.5 as x87 80-bit values, each padded to 16 bytes
+    let little: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    let big: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0xa0, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    for (endian, input) in [("--endian=little", little), ("--endian=big", big)] {
+        new_ucmd!()
+            .arg(endian)
+            .arg("-An")
+            .arg("-tfL")
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(
+                "               1.000000000000000000000e0\n              -2.500000000000000000000e0\n",
+            );
+    }
 }
 
 #[test]

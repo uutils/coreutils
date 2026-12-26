@@ -192,7 +192,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
         [file_arg] => {
             let result = if *file_arg == "-" {
-                let fin = BufReader::new(std::io::stdin());
+                let fin = std::io::stdin().lock();
                 // For example, for echo "owt 40;33"|dircolors -b -
                 parse(fin.lines().map_while(Result::ok), out_format, "-")
             } else {
@@ -407,11 +407,14 @@ where
                     // cancelling the input
                     state = ParseState::Continue;
                 }
-                if state != ParseState::Pass {
-                    append_entry(&mut result, fmt, key, &lower, val)
-                        .map_err(|()| {
-                            translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key)
-                        })?;
+                // unknown keywords are only an error inside a matched TERM block
+                if state != ParseState::Pass
+                    && append_entry(&mut result, fmt, key, &lower, val).is_err()
+                    && state != ParseState::Global
+                {
+                    return Err(
+                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key),
+                    );
                 }
             }
         }

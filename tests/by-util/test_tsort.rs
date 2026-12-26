@@ -94,6 +94,33 @@ fn test_error_on_dir() {
         .stderr_contains("tsort: tsort_test_dir: read error: Is a directory");
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" tsort <&-"#)]
+#[case::write_only(r#"exec "$0" tsort - 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, ts) = uutests::at_and_ts!();
+    ts.cmd("sh")
+        .args(&["-c", command])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_only("tsort: -: read error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (at, ts) = uutests::at_and_ts!();
+    at.write("edges", "build test\n");
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" tsort edges <&-"#])
+        .arg(&ts.bin_path)
+        .succeeds()
+        .stdout_only("build\ntest\n");
+}
+
 #[test]
 fn test_split_on_any_whitespace() {
     new_ucmd!()
@@ -311,4 +338,24 @@ fn test_repeated_w(#[case] args: &[&str]) {
         .pipe_in("a b\n")
         .succeeds()
         .stdout_only("a\nb\n");
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("tsort: {name}: "));
+}
+
+#[test]
+fn test_bidi_extra_operand() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .args(&["a", name])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("tsort: extra operand '{name}'"));
 }
