@@ -11,7 +11,7 @@ use uucore::display::Quotable;
 use uucore::entries::{self, Group, Locate};
 use uucore::error::{FromIo, UError, UResult, USimpleError};
 use uucore::format_usage;
-use uucore::perms::{GidUidOwnerFilter, IfFrom, chown_base, options};
+use uucore::perms::{GidUidOwnerFilter, IfFrom, VerboseTarget, chown_base, options};
 use uucore::translate;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -99,7 +99,7 @@ fn parse_gid_and_uid(matches: &ArgMatches) -> UResult<GidUidOwnerFilter> {
     Ok(GidUidOwnerFilter {
         dest_gid,
         dest_uid: None,
-        raw_owner: raw_group,
+        verbose_target: VerboseTarget::Spec(raw_group),
         filter,
     })
 }

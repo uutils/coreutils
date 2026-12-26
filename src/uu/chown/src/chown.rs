@@ -8,7 +8,7 @@
 use uucore::display::Quotable;
 pub use uucore::entries::{self, Group, Locate, Passwd};
 use uucore::error::{FromIo, UResult, USimpleError};
-use uucore::perms::{GidUidOwnerFilter, IfFrom, chown_base, options};
+use uucore::perms::{GidUidOwnerFilter, IfFrom, VerboseTarget, chown_base, options};
 use uucore::{format_usage, show_warning, translate};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -32,7 +32,7 @@ fn parse_gid_uid_and_filter(matches: &ArgMatches) -> UResult<GidUidOwnerFilter> 
 
     let dest_uid: Option<u32>;
     let dest_gid: Option<u32>;
-    let raw_owner: String;
+    let verbose_target;
     if let Some(file) = matches.get_one::<OsString>(options::REFERENCE) {
         let meta = fs::metadata(file).map_err_context(
             || translate!("chown-error-failed-to-get-attributes", "file" => file.quote()),
@@ -41,22 +41,26 @@ fn parse_gid_uid_and_filter(matches: &ArgMatches) -> UResult<GidUidOwnerFilter> 
         let uid = meta.uid();
         dest_gid = Some(gid);
         dest_uid = Some(uid);
-        raw_owner = format!(
+        verbose_target = VerboseTarget::Spec(format!(
             "{}:{}",
             entries::uid2usr(uid).unwrap_or_else(|_| uid.to_string()),
             entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string())
-        );
+        ));
     } else {
         let spec = matches.get_one::<OsString>(options::ARG_OWNER).unwrap();
-        let (u, g) = parse_spec(spec, ':')?;
-        raw_owner = spec.to_string_lossy().into_owned();
-        dest_uid = u;
-        dest_gid = g;
+        let owner = parse_owner_spec(spec, ':')?;
+        dest_uid = owner.uid;
+        dest_gid = owner.gid;
+        verbose_target = if matches.get_flag(options::verbosity::VERBOSE) {
+            owner.display(spec)
+        } else {
+            VerboseTarget::Spec(String::new())
+        };
     }
     Ok(GidUidOwnerFilter {
         dest_gid,
         dest_uid,
-        raw_owner,
+        verbose_target,
         filter,
     })
 }
@@ -190,6 +194,52 @@ fn parse_gid(group: &OsStr, spec: &OsStr) -> UResult<Option<u32>> {
     }
 }
 
+struct OwnerSpec<'a> {
+    uid: Option<u32>,
+    gid: Option<u32>,
+    user: &'a OsStr,
+    group: &'a OsStr,
+}
+
+impl OwnerSpec<'_> {
+    fn display(&self, spec: &OsStr) -> VerboseTarget {
+        let original = || VerboseTarget::Spec(spec.to_string_lossy().into_owned());
+        let Some(uid) = self.uid else {
+            return self
+                .gid
+                .and_then(|gid| numeric_id(self.group, gid))
+                .map_or_else(original, VerboseTarget::Group);
+        };
+        let user =
+            numeric_id(self.user, uid).unwrap_or_else(|| self.user.to_string_lossy().into_owned());
+        let Some(gid) = self.gid else {
+            return VerboseTarget::Spec(user);
+        };
+        let group = if self.group.is_empty() {
+            entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string())
+        } else if let Some(group) = numeric_id(self.group, gid) {
+            group
+        } else {
+            return original();
+        };
+        VerboseTarget::Spec(format!("{user}:{group}"))
+    }
+}
+
+// A name can start with '+' or digits without denoting the resolved ID.
+fn numeric_id(input: &OsStr, id: u32) -> Option<String> {
+    let name = input.to_str()?;
+    let digits = name.strip_prefix('+').unwrap_or(name);
+    let number = id.to_string();
+    (!digits.is_empty() && digits.trim_start_matches('0') == number.trim_start_matches('0'))
+        .then_some(number)
+}
+
+fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>)> {
+    let owner = parse_owner_spec(spec, sep)?;
+    Ok((owner.uid, owner.gid))
+}
+
 /// Parse the owner/group specifier string into a user ID and a group ID.
 ///
 /// The `spec` can be of the form:
@@ -204,24 +254,30 @@ fn parse_gid(group: &OsStr, spec: &OsStr) -> UResult<Option<u32>> {
 /// separator between the owner and group; calling code should set
 /// this to `':'`. If a separator is given but the group is omitted
 /// (as in `"owner:"`), the group is set to the owner's login group.
-fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>)> {
+fn parse_owner_spec(spec: &OsStr, sep: char) -> UResult<OwnerSpec<'_>> {
     assert!(['.', ':'].contains(&sep));
     let bytes = spec.as_bytes();
     let mut args = bytes.splitn(2, |&c| c == sep as u8);
     let user = OsStr::from_bytes(args.next().unwrap_or_default());
     let group = OsStr::from_bytes(args.next().unwrap_or_default());
+    let owner = |uid, gid| OwnerSpec {
+        uid,
+        gid,
+        user,
+        group,
+    };
 
     // dot separator: try as username first, fall back to owner.group (like GNU)
     if sep == ':' && !bytes.contains(&b':') && bytes.contains(&b'.') {
         if let Ok(uid) = parse_uid(user, spec) {
             let gid = parse_gid(group, spec)?;
-            return Ok((uid, gid));
+            return Ok(owner(uid, gid));
         }
         show_warning!(
             "{}",
             translate!("chown-warning-dot-separator", "spec" => spec.quote())
         );
-        return parse_spec(spec, '.');
+        return parse_owner_spec(spec, '.');
     }
 
     if !user.is_empty() && group.is_empty() && spec != user {
@@ -232,7 +288,7 @@ fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>)> {
             .ok()
             .and_then(|name| Passwd::locate(name.as_c_str()).ok());
         return match passwd {
-            Some(passwd) => Ok((Some(passwd.uid), Some(passwd.gid))),
+            Some(passwd) => Ok(owner(Some(passwd.uid), Some(passwd.gid))),
             _ => Err(USimpleError::new(
                 1,
                 translate!("chown-error-invalid-spec", "spec" => spec.quote()),
@@ -240,13 +296,22 @@ fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>)> {
         };
     }
 
-    Ok((parse_uid(user, spec)?, parse_gid(group, spec)?))
+    Ok(owner(parse_uid(user, spec)?, parse_gid(group, spec)?))
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
     use uucore::locale;
+
+    #[test]
+    fn test_numeric_id() {
+        assert_eq!(numeric_id(OsStr::new("+alice"), 42), None);
+        assert_eq!(numeric_id(OsStr::new("+4294967296"), 42), None);
+        assert_eq!(numeric_id(OsStr::new("00042"), 7), None);
+        assert_eq!(numeric_id(OsStr::new("+00042"), 42).as_deref(), Some("42"));
+        assert_eq!(numeric_id(OsStr::new("+000"), 0).as_deref(), Some("0"));
+    }
 
     #[test]
     fn test_parse_spec() {
