@@ -12,6 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, metadata};
 use std::io::{self, Read, Write, stderr, stdin, stdout};
 use std::num::IntErrorKind;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::str::Utf8Error;
 use std::string::FromUtf8Error;
@@ -62,6 +63,8 @@ mod options {
     pub const HELP: &str = "help";
     pub const FILES: &str = "files";
     pub const EXPAND_TABS: &str = "expand-tabs";
+    pub const SHOW_CONTROL_CHARS: &str = "show-control-chars";
+    pub const SHOW_NONPRINTING: &str = "show-nonprinting";
 }
 
 struct OutputOptions {
@@ -88,6 +91,7 @@ struct OutputOptions {
     col_sep_for_printing: String,
     line_width: Option<usize>,
     expand_tabs: Option<ExpandTabsOptions>,
+    nonprinting: Option<NonprintingMode>,
 }
 
 /// One line of an input file, annotated with file, page, and line number.
@@ -98,6 +102,9 @@ struct FileLine {
     /// `None` for a filler cell or an empty page with a form feed.
     line_number: Option<usize>,
     line_content: Vec<u8>,
+    /// Where `line_content` has the escapes of nonprinting bytes, which are
+    /// not to be cut in the middle.
+    escapes: Vec<Range<usize>>,
     /// The line ended at EOF or a form feed instead of a newline.
     unterminated: bool,
     /// Keep the break with its file's last line when merging pages.
@@ -112,11 +119,14 @@ impl FileLine {
         buf: &[u8],
         options: &OutputOptions,
     ) -> Result<Self, PrError> {
+        let (line_content, escapes) =
+            prepare_line(buf, options.expand_tabs.as_ref(), options.nonprinting)?;
         Ok(Self {
             file_id,
             page_number,
             line_number: Some(line_number),
-            line_content: prepare_line(buf, options.expand_tabs.as_ref())?,
+            line_content,
+            escapes,
             unterminated: false,
             followed_by_form_feed: false,
         })
@@ -157,6 +167,59 @@ impl Default for ExpandTabsOptions {
         Self {
             width: 8,
             input_char: TAB,
+        }
+    }
+}
+
+/// How to show the bytes that are not printable ASCII. A tab is left alone.
+#[derive(Clone, Copy)]
+enum NonprintingMode {
+    /// `-c`: `^X` for a control character, octal for a byte above 127
+    Hat,
+    /// `-v`: octal for all of them
+    Octal,
+}
+
+impl NonprintingMode {
+    fn escape(self, byte: u8) -> Piece {
+        match self {
+            Self::Hat if byte.is_ascii_control() => Piece::Hat(byte ^ 0x40),
+            _ => Piece::Octal([byte >> 6, (byte >> 3) & 7, byte & 7].map(|digit| b'0' + digit)),
+        }
+    }
+}
+
+/// What an input byte becomes in the prepared line.
+enum Piece {
+    /// The byte this many times: none for a dropped backspace, several for a tab
+    Repeat(u8, usize),
+    /// `^X`
+    Hat(u8),
+    /// `\ooo`
+    Octal([u8; 3]),
+}
+
+impl Piece {
+    fn len(&self) -> usize {
+        match self {
+            Self::Repeat(_, count) => *count,
+            Self::Hat(_) => 2,
+            Self::Octal(_) => 4,
+        }
+    }
+
+    fn is_escape(&self) -> bool {
+        !matches!(self, Self::Repeat(..))
+    }
+
+    fn push_to(&self, line: &mut Vec<u8>) {
+        match self {
+            Self::Repeat(byte, count) => line.extend(std::iter::repeat_n(*byte, *count)),
+            Self::Hat(letter) => line.extend([b'^', *letter]),
+            Self::Octal(digits) => {
+                line.push(b'\\');
+                line.extend(digits);
+            }
         }
     }
 }
@@ -387,6 +450,20 @@ pub fn uu_app() -> Command {
                 .value_name("[CHAR][WIDTH]")
                 .help(translate!("pr-help-expand-tabs")),
         )
+        .arg(
+            Arg::new(options::SHOW_CONTROL_CHARS)
+                .short('c')
+                .long(options::SHOW_CONTROL_CHARS)
+                .help(translate!("pr-help-show-control-chars"))
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new(options::SHOW_NONPRINTING)
+                .short('v')
+                .long(options::SHOW_NONPRINTING)
+                .help(translate!("pr-help-show-nonprinting"))
+                .action(ArgAction::SetTrue),
+        )
 }
 
 #[uucore::main]
@@ -462,7 +539,7 @@ fn recreate_arguments(args: &[OsString], cmd: &Command) -> (Vec<OsString>, Colum
     let num_regex = Regex::new(r"^[^-]\d*$").unwrap();
     // `-e` ends a cluster of short flags that take no value of their own, as in `-tre`.
     // Options that do take a value are excluded so that `-se` keeps meaning `-s e`.
-    let e_regex = Regex::new(r"^-[dtTrFfabmJ]*e$").unwrap();
+    let e_regex = Regex::new(r"^-[dtTrFfabmJcv]*e$").unwrap();
     let mut arguments = args.to_owned();
     let num_option = args
         .iter()
@@ -884,6 +961,15 @@ fn build_options(
                 })
         });
 
+    // Like GNU pr, `-v` wins over `-c` whatever their order.
+    let nonprinting = if matches.get_flag(options::SHOW_NONPRINTING) {
+        Some(NonprintingMode::Octal)
+    } else {
+        matches
+            .get_flag(options::SHOW_CONTROL_CHARS)
+            .then_some(NonprintingMode::Hat)
+    };
+
     let expand_tabs = matches
         .get_one::<String>(options::EXPAND_TABS)
         .map(|s| {
@@ -1126,6 +1212,7 @@ fn build_options(
         col_sep_for_printing,
         line_width,
         expand_tabs,
+        nonprinting,
     })
 }
 
@@ -1145,14 +1232,21 @@ fn read_to_end(name: &OsStr) -> Result<Vec<u8>, PrError> {
 }
 
 /// Expand input tabs and keep backspaces within the current text column.
-fn prepare_line(buf: &[u8], tabs: Option<&ExpandTabsOptions>) -> Result<Vec<u8>, PrError> {
-    if tabs.is_none() && memchr::memchr(BACKSPACE, buf).is_none() {
-        return Ok(buf.to_vec());
+///
+/// Bytes that are not printable are escaped as `nonprinting` says. The second
+/// value has the positions of the escapes in the line.
+fn prepare_line(
+    buf: &[u8],
+    tabs: Option<&ExpandTabsOptions>,
+    nonprinting: Option<NonprintingMode>,
+) -> Result<(Vec<u8>, Vec<Range<usize>>), PrError> {
+    if tabs.is_none() && nonprinting.is_none() && memchr::memchr(BACKSPACE, buf).is_none() {
+        return Ok((buf.to_vec(), Vec::new()));
     }
 
     // The input position can move backward even as the output buffer grows.
     let mut column = 0_u64;
-    let runs = buf.iter().map(move |&byte| {
+    let pieces = buf.iter().map(move |&byte| {
         let tab_width = match tabs {
             Some(tabs) if byte == tabs.input_char as u8 => tabs.width as u64,
             _ if byte == TAB as u8 => 8,
@@ -1162,17 +1256,21 @@ fn prepare_line(buf: &[u8], tabs: Option<&ExpandTabsOptions>) -> Result<Vec<u8>,
             let spaces = tab_width - column % tab_width;
             column += spaces;
             if tabs.is_some() {
-                return (b' ', spaces as usize);
+                return Piece::Repeat(b' ', spaces as usize);
             }
-        } else if byte == BACKSPACE {
-            if column == 0 {
-                return (byte, 0);
-            }
-            column -= 1;
         } else if byte.is_ascii_graphic() || byte == b' ' {
             column += 1;
+        } else if let Some(mode) = nonprinting {
+            let escape = mode.escape(byte);
+            column += escape.len() as u64;
+            return escape;
+        } else if byte == BACKSPACE {
+            if column == 0 {
+                return Piece::Repeat(byte, 0);
+            }
+            column -= 1;
         }
-        (byte, 1)
+        Piece::Repeat(byte, 1)
     });
 
     // Measure unusually large expansions before allocating any of their output.
@@ -1180,17 +1278,21 @@ fn prepare_line(buf: &[u8], tabs: Option<&ExpandTabsOptions>) -> Result<Vec<u8>,
     if let Some(tabs) = tabs
         && buf.len().saturating_mul((tabs.width as usize).max(8)) > MAX_INT_VALUE
     {
-        capacity = runs
+        capacity = pieces
             .clone()
-            .try_fold(0_i32, |len, (_, count)| len.checked_add(count as i32))
+            .try_fold(0_i32, |len, piece| len.checked_add(piece.len() as i32))
             .ok_or(PrError::IntegerOverflow)? as usize;
     }
 
     let mut result = Vec::with_capacity(capacity);
-    for (byte, count) in runs {
-        result.extend(std::iter::repeat_n(byte, count));
+    let mut escapes = Vec::new();
+    for piece in pieces {
+        if piece.is_escape() {
+            escapes.push(result.len()..result.len() + piece.len());
+        }
+        piece.push_to(&mut result);
     }
-    Ok(result)
+    Ok((result, escapes))
 }
 
 fn pr(name: &OsStr, options: &OutputOptions) -> Result<i32, PrError> {
@@ -1751,6 +1853,7 @@ fn get_line_for_printing(
     // The content is kept as raw bytes, so input that is not valid UTF-8 is
     // written out unchanged.
     let mut complete_line = formatted_line_number.into_bytes();
+    let content_start = complete_line.len();
     complete_line.extend_from_slice(&file_line.line_content);
 
     let tab_count = memchr::memchr_iter(TAB as u8, &complete_line).count();
@@ -1771,7 +1874,22 @@ fn get_line_for_printing(
         if display_length < min_width && !is_last_cell {
             complete_line.resize(complete_line.len() + (min_width - display_length), b' ');
         }
-        complete_line.truncate(char_prefix_len(&complete_line, min_width));
+        let mut end = char_prefix_len(&complete_line, min_width);
+        // Like GNU pr, an escape that does not fit is left out as a whole.
+        let content_end = end.saturating_sub(content_start);
+        let next = file_line.escapes.partition_point(|e| e.end <= content_end);
+        if let Some(escape) = file_line.escapes.get(next)
+            && escape.start < content_end
+        {
+            let full_end = end;
+            end = content_start + escape.start;
+            // The next column still starts where it would have.
+            if !is_last_cell {
+                complete_line[end..full_end].fill(b' ');
+                end = full_end;
+            }
+        }
+        complete_line.truncate(end);
     }
 
     if !is_last_cell {

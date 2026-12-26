@@ -85,6 +85,10 @@ pr-help-join-lines =
   merge full lines, turns off -W line truncation, no column
                   alignment, --sep-string[=STRING] sets separators
 pr-help-expand-tabs = expand input CHARs (TABs) to tab WIDTH (8)
+pr-help-show-control-chars =
+    use hat notation (^G) for control characters and octal
+    backslash notation for other nonprinting bytes
+pr-help-show-nonprinting = use octal backslash notation for nonprinting bytes
 pr-help-help = Print help information
 
 # Page header text

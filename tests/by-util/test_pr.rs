@@ -1954,3 +1954,109 @@ fn test_offset_written_once_per_line() {
             .stdout_only(expected);
     }
 }
+
+#[rstest]
+#[case::short_c(&["-c"], "^@^A^G^H^K^M^[^?|\\200\\377|\\303\\251|\\^ \n")]
+#[case::long_c(&["--show-control-chars"], "^@^A^G^H^K^M^[^?|\\200\\377|\\303\\251|\\^ \n")]
+#[case::short_v(&["-v"], "\\000\\001\\007\\010\\013\\015\\033\\177|\\200\\377|\\303\\251|\\^ \n")]
+#[case::long_v(&["--show-nonprinting"], "\\000\\001\\007\\010\\013\\015\\033\\177|\\200\\377|\\303\\251|\\^ \n")]
+// -v wins over -c, whatever the order.
+#[case::c_then_v(&["-cv"], "\\000\\001\\007\\010\\013\\015\\033\\177|\\200\\377|\\303\\251|\\^ \n")]
+#[case::v_then_c(&["-vc"], "\\000\\001\\007\\010\\013\\015\\033\\177|\\200\\377|\\303\\251|\\^ \n")]
+fn test_show_control_chars_and_nonprinting(#[case] args: &[&str], #[case] expected: &str) {
+    // Tab, newline and form feed are the only control characters left alone.
+    new_ucmd!()
+        .arg("-t")
+        .args(args)
+        .pipe_in(b"\x00\x01\x07\x08\x0b\r\x1b\x7f|\x80\xff|\xc3\xa9|\\^ \n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+// An escape moves the next tab stop by the width it is printed with, and an
+// escaped backspace does not go back.
+#[rstest]
+#[case::tab_kept(&["-c"], "a\tb\n", "a\tb\n")]
+#[case::hat_before_tab(&["-ce"], "\x01\tb\n", "^A      b\n")]
+#[case::octal_before_tab(&["-ve"], "\x01\tb\n", "\\001    b\n")]
+#[case::hat_backspace(&["-c", "-e"], "a\x08b\tc\n", "a^Hb    c\n")]
+#[case::octal_backspace(&["-v", "-e"], "a\x08b\tc\n", "a\\010b  c\n")]
+#[case::control_char_as_tab(&["-v", "-e\x014"], "a\x01b\n", "a   b\n")]
+fn test_show_nonprinting_and_tabs(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .arg("-t")
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::octal_does_not_fit(&["-v", "-W5"], "ab\x01cd\n", "ab\n")]
+#[case::octal_fits(&["-v", "-W6"], "ab\x01cd\n", "ab\\001\n")]
+#[case::hat_does_not_fit(&["-c", "-W3"], "ab\x01cd\n", "ab\n")]
+#[case::hat_fits(&["-c", "-W4"], "ab\x01cd\n", "ab^A\n")]
+// The same text in the input is not an escape.
+#[case::plain_text(&["-v", "-W5"], "ab\\001cd\n", "ab\\00\n")]
+// In a column, blanks take the place of the escape.
+#[case::column(&["-v", "-2", "-l1", "-w20", "-S|"], "abcdefg\x01\nq\n", "abcdefg  |q\n")]
+fn test_escape_is_not_cut_in_the_middle(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .arg("-t")
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+// The line number takes four columns, so the cut comes that much earlier.
+#[rstest]
+#[case::octal_does_not_fit("-v", "-W9", "  1:ab\n  2:\\001x\n")]
+#[case::octal_fits("-v", "-W10", "  1:ab\\001\n  2:\\001xy\n")]
+#[case::hat_does_not_fit("-c", "-W7", "  1:ab\n  2:^Ax\n")]
+#[case::hat_fits("-c", "-W8", "  1:ab^A\n  2:^Axy\n")]
+fn test_escape_is_not_cut_after_line_number(
+    #[case] flag: &str,
+    #[case] width: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&["-t", flag, "-n:3", width])
+        .pipe_in("ab\x01cd\n\x01xyz\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_escape_is_not_cut_in_merged_files() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write_bytes("left", b"ab\x01cd\n\x01\x02xyz\nhello\n");
+    at.write_bytes("right", b"AB\xffCD\nq\n\x1b[0m\n");
+    ucmd.args(&["-m", "-t", "-v", "-w12", "-S|", "left", "right"])
+        .succeeds()
+        .stdout_only("ab   |AB\n\\001 |q\nhello|\\033[\n");
+
+    new_ucmd!()
+        .current_dir(at.as_string())
+        .args(&["-m", "-t", "-v", "-w14", "-S|", "left", "right"])
+        .succeeds()
+        .stdout_only("ab\\001|AB\\377\n\\001  |q\nhello |\\033[0\n");
+}
+
+#[test]
+fn test_show_control_chars_leaves_header_alone() {
+    new_ucmd!()
+        .args(&["-c", "-D", "date", "-h", "a\x01b"])
+        .pipe_in("x\x01\n")
+        .succeeds()
+        .stdout_contains("a\x01b")
+        .stdout_contains("x^A\n");
+}

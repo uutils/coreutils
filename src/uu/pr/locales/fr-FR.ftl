@@ -84,6 +84,12 @@ pr-help-join-lines =
   fusionner les lignes complètes, désactive la troncature de ligne -W, aucun
                   alignement de colonne, --sep-string[=CHAÎNE] définit les séparateurs
 pr-help-expand-tabs = convertir les CHARs d'entrée (TABs) en largeur de tabulation WIDTH (8)
+pr-help-show-control-chars =
+    utiliser la notation ^G pour les caractères de contrôle et la
+    notation octale avec barre oblique inverse pour les autres octets non imprimables
+pr-help-show-nonprinting =
+    utiliser la notation octale avec barre oblique inverse pour les
+    octets non imprimables
 pr-help-help = Afficher les informations d'aide
 
 # Texte d'en-tête de page
