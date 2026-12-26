@@ -1580,6 +1580,47 @@ fn test_mv_repeated_flag(#[case] flag: &str) {
     assert!(at.file_exists("b"));
 }
 
+// Windows itself drops the `/.`.
+#[cfg(not(windows))]
+#[rstest]
+#[case::source(&["new/.", "file"])]
+#[case::source_and_slash(&["new/./", "file"])]
+#[cfg_attr(unix, case::target(&["new", "file/."]))]
+fn test_mv_strip_trailing_slashes_keeps_dot(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("new", "new");
+    at.write("file", "old");
+    ucmd.arg("--strip-trailing-slashes")
+        .args(args)
+        .fails_with_code(1);
+    assert_eq!(at.read("new"), "new");
+    assert_eq!(at.read("file"), "old");
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::no_option(&["-T"])]
+#[case::strip_slashes(&["-T", "--strip-trailing-slashes"])]
+fn test_mv_symlink_with_dot_keeps_full_target_on_other_fs(#[case] options: &[&str]) {
+    use tempfile::TempDir;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/new");
+    at.relative_symlink_dir("dir", "link");
+    let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+    let old = other_fs_tempdir.path().join("old");
+    std::fs::write(&old, "content").unwrap();
+
+    ucmd.args(options)
+        .arg("link/.")
+        .arg(other_fs_tempdir.path())
+        .fails_with_code(1)
+        .stderr_contains("Directory not empty");
+    assert_eq!(std::fs::read_to_string(old).unwrap(), "content");
+    assert!(at.file_exists("dir/new"));
+}
+
 #[test]
 fn test_mv_repeated_suffix_keeps_last() {
     let (at, mut ucmd) = at_and_ucmd!();
