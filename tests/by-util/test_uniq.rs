@@ -60,6 +60,24 @@ fn test_single_default_output() {
 }
 
 #[test]
+fn test_stdbuf_line_buffered_output() {
+    new_ucmd!()
+        .env("_STDBUF_O", "L")
+        .pipe_in("a\na\nb\n")
+        .succeeds()
+        .stdout_is("a\nb\n");
+}
+
+#[test]
+fn test_stdbuf_unbuffered_output() {
+    new_ucmd!()
+        .env("_STDBUF_O", "0")
+        .pipe_in("a\na\nb\n")
+        .succeeds()
+        .stdout_is("a\nb\n");
+}
+
+#[test]
 fn test_stdin_counts() {
     new_ucmd!()
         .args(&["-c"])
