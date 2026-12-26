@@ -475,8 +475,9 @@ mod tests {
 
     #[test]
     fn strong_pseudoprimes_are_seen_as_composite() {
-        // Carmichael numbers and strong pseudoprimes to several small bases,
-        // none of which has a factor in the small prime table.
+        // Carmichael numbers and strong pseudoprimes to several small bases.
+        // Trial division finds a factor of some of them, so also test their
+        // primality directly.
         for n in [
             // The smallest strong pseudoprime to bases 2, 3, 5 and 7.
             3_215_031_751,
@@ -487,9 +488,7 @@ mod tests {
             3_825_123_056_546_413_051,
         ] {
             assert!(!is_prime64(n));
-            if small_primes().all(|prime| n % prime != 0) {
-                assert!(!Montgomery::new(n).is_prime(), "{n} is composite");
-            }
+            assert!(!Montgomery::new(n).is_prime(), "{n} is composite");
             assert_matches_reference(n);
         }
     }
