@@ -512,6 +512,21 @@ fn test_numeric_sort_uses_the_key_not_the_whole_line() {
         .stdout_is("3\n19\n21\n");
 }
 
+#[rstest]
+#[case::german_unique("de_DE.UTF-8", "9\n100,0\n1.000\n9\n", "9\n100,0\n1.000\n")]
+#[case::german_pair("de_DE.UTF-8", "1.000\n9\n", "9\n1.000\n")]
+#[case::french_unique("fr_FR.UTF-8", "1.2\n1.5\n", "1.2\n")]
+#[case::english_thousands("en_US.UTF-8", "9\n100.0\n1,000\n9\n", "9\n100.0\n1,000\n")]
+fn test_numeric_sort_locale(#[case] locale: &str, #[case] input: &str, #[case] expected: &str) {
+    let cmd = |arg| {
+        let mut c = new_ucmd!();
+        c.env("LC_ALL", locale).arg(arg).pipe_in(input);
+        c
+    };
+    cmd("-nu").succeeds().stdout_only(expected);
+    cmd("-nCu").fails_with_code(1).no_output();
+}
+
 #[test]
 fn test_check_zero_terminated_failure() {
     new_ucmd!()

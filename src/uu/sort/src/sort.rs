@@ -425,7 +425,9 @@ impl GlobalSettings {
     /// character onwards, and `-n -t. -k2` on its second field, neither of
     /// which the line as a whole stands for. A key whose `r` differs from the
     /// global one also has to go the long way, since the shortcut only knows
-    /// the global one.
+    /// the global one. The shortcut uses `str::parse::<f64>()`, which always
+    /// treats `.` as the decimal point, so the numeric locale must also use
+    /// `.` as its decimal point and not as a thousands separator.
     fn can_use_whole_line_numeric(&self) -> bool {
         let [selector] = &self.selectors[..] else {
             return false;
@@ -436,6 +438,8 @@ impl GlobalSettings {
             && selector.from.field == 1
             && selector.from.char == 1
             && selector.to.is_none()
+            && self.numeric_locale.decimal_pt == Some(DECIMAL_PT)
+            && self.numeric_locale.thousands_separator != Some(DECIMAL_PT)
     }
 
     /// Returns true when the fast lexicographic path can be used safely.
