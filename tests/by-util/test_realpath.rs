@@ -250,7 +250,7 @@ fn test_realpath_strip_symlink_loop() {
         .ucmd()
         .args(&["-ms", "loop"])
         .succeeds()
-        .stdout_is(format!("{}\n", scene.fixtures.plus("loop").display()));
+        .stdout_is(path_concat!(scene.fixtures.root_dir_resolved(), "loop") + "\n");
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn test_realpath_strip_dangling_symlink_is_not_a_loop() {
         .ucmd()
         .args(&["-s", "dangling"])
         .succeeds()
-        .stdout_is(format!("{}\n", scene.fixtures.plus("dangling").display()));
+        .stdout_is(path_concat!(scene.fixtures.root_dir_resolved(), "dangling") + "\n");
 }
 
 #[test]
