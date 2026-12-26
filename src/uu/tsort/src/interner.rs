@@ -81,14 +81,16 @@ impl ByteInterner {
             return sym;
         }
 
+        if table.len() == table.capacity() {
+            Self::grow_table(table, bytes, offsets);
+        }
+
         // Allocate a new symbol and append the bytes directly to the arena.
         let sym = offsets.len() - 1;
 
         bytes.extend_from_slice(value);
         offsets.push(bytes.len());
 
-        // HashTable stores only the symbol. If it needs to resize, hashes
-        // for existing entries are reconstructed from the byte arena.
         table.insert_unique(hash, sym, |&sym| {
             let start = offsets[sym];
             let end = offsets[sym + 1];
@@ -97,6 +99,19 @@ impl ByteInterner {
         });
 
         sym
+    }
+
+    #[cold]
+    fn grow_table(table: &mut HashTable<Sym>, bytes: &[u8], offsets: &[usize]) {
+        // Dense symbols let us drop the old table before allocating its replacement.
+        let len = std::mem::take(table).len();
+        *table = HashTable::with_capacity(len + 1);
+
+        // Rehash in symbol order to read the byte arena sequentially.
+        let hash = |&sym: &Sym| Self::hash(&bytes[offsets[sym]..offsets[sym + 1]]);
+        for sym in 0..len {
+            table.insert_unique(hash(&sym), sym, hash);
+        }
     }
 
     #[inline]
@@ -113,5 +128,49 @@ impl ByteInterner {
     /// be interned.
     pub fn finish_interning(&mut self) {
         drop(self.table.take());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ByteInterner;
+
+    #[test]
+    fn test_byte_strings_after_growth() {
+        let mut values = vec![Vec::new(), vec![b'x'; 8193], vec![b'x'; 8194]];
+        values.extend((0..=u8::MAX).map(|byte| vec![byte]));
+        values.extend((0..4096u32).map(|i| i.to_le_bytes().to_vec()));
+
+        let mut interner = ByteInterner::default();
+        for (sym, value) in values.iter().enumerate() {
+            assert_eq!(interner.get_or_intern(value), sym);
+            assert_eq!(interner.get_or_intern(value), sym);
+        }
+        for (sym, value) in values.iter().enumerate().rev() {
+            assert_eq!(interner.get_or_intern(value), sym);
+        }
+
+        interner.finish_interning();
+        assert_eq!(interner.offsets.len(), values.len() + 1);
+        assert_eq!(interner.offsets[0], 0);
+        assert_eq!(interner.offsets.last(), Some(&interner.bytes.len()));
+        for (sym, value) in values.iter().enumerate() {
+            assert_eq!(interner.resolve(sym), Some(value.as_slice()));
+        }
+    }
+
+    #[test]
+    fn test_repeated_values_do_not_grow() {
+        let mut interner = ByteInterner::default();
+        interner.get_or_intern(&0usize.to_le_bytes());
+        let capacity = interner.table.as_ref().unwrap().capacity();
+        for sym in 1..capacity {
+            assert_eq!(interner.get_or_intern(&sym.to_le_bytes()), sym);
+        }
+        for sym in 0..capacity {
+            assert_eq!(interner.get_or_intern(&sym.to_le_bytes()), sym);
+        }
+        assert_eq!(interner.table.as_ref().unwrap().capacity(), capacity);
+        assert_eq!(interner.offsets.len(), capacity + 1);
     }
 }

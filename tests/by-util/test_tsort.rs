@@ -329,6 +329,43 @@ fn test_invalid_utf8_input() {
 }
 
 #[rstest]
+#[case::short(4096, 0)]
+#[case::long(64, 8193)]
+fn test_interned_tokens_after_growth(#[case] count: usize, #[case] prefix_len: usize) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let tokens: Vec<_> = (0..count)
+        .map(|i| {
+            let mut token = vec![b'x'; prefix_len];
+            token.extend_from_slice(format!("{i:04}").as_bytes());
+            token.extend_from_slice(b"\0\xff");
+            token
+        })
+        .collect();
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+
+    for token in tokens.iter().rev() {
+        input.extend_from_slice(token);
+        input.push(b' ');
+        input.extend_from_slice(token);
+        input.push(b'\n');
+    }
+    for pair in tokens.windows(2) {
+        input.extend_from_slice(&pair[0]);
+        input.push(b' ');
+        input.extend_from_slice(&pair[1]);
+        input.push(b'\n');
+    }
+    for token in &tokens {
+        expected.extend_from_slice(token);
+        expected.push(b'\n');
+    }
+    std::fs::write(at.plus("input"), input).unwrap();
+
+    ucmd.arg("input").succeeds().stdout_only_bytes(&expected);
+}
+
+#[rstest]
 #[case::once(&["-w"])]
 #[case::twice(&["-w", "-w"])]
 #[case::clustered(&["-ww"])]
