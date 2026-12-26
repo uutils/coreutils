@@ -8,7 +8,7 @@
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-use uucore::selinux::get_getfattr_output;
+use uucore::selinux::get_selinux_context;
 use uutests::new_ucmd;
 use uutests::util::TestScenario;
 use uutests::util::run_ucmd_as_root;
@@ -312,10 +312,12 @@ fn test_mknod_selinux() {
         assert!(ts.fixtures.is_fifo("test_file"));
         assert!(ts.fixtures.metadata("test_file").permissions().readonly());
 
-        let context_value = get_getfattr_output(&at.plus_as_string(dest));
+        let context_value = get_selinux_context(at.plus_as_string(dest))
+            .expect("failed to read SELinux context")
+            .expect("Expected SELinux context to be set");
         assert!(
             context_value.contains("unconfined_u"),
-            "Expected 'unconfined_u' not found in getfattr output:\n{context_value}"
+            "Expected 'unconfined_u' not found in SELinux context:\n{context_value}"
         );
         at.remove(at.plus(dest));
     }
