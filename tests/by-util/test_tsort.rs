@@ -53,6 +53,11 @@ fn test_sort_floating_nodes() {
 }
 
 #[test]
+fn test_empty_input() {
+    new_ucmd!().pipe_in("").succeeds().no_output();
+}
+
+#[test]
 fn test_no_such_file() {
     new_ucmd!()
         .arg("invalid_file_txt")
