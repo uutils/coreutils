@@ -1201,6 +1201,23 @@ fn test_path_in_locked_directory() {
 }
 
 #[test]
+#[cfg(not(any(target_os = "freebsd", windows)))]
+fn test_unreadable_directory_operand() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("search-only");
+    at.set_mode("search-only", 0o111);
+
+    if std::fs::File::open(at.plus("search-only")).is_ok() {
+        at.set_mode("search-only", 0o755);
+        return;
+    }
+
+    let result = ucmd.arg("search-only").run();
+    at.set_mode("search-only", 0o755);
+    result.succeeded();
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn test_df_all_shows_binfmt_misc() {
     // Check if binfmt_misc is mounted
