@@ -48,7 +48,7 @@ use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError};
 #[cfg(unix)]
 use uucore::fs::display_permissions_unix;
 use uucore::fs::{
-    MissingHandling, ResolveMode, are_hardlinks_or_one_way_symlink_to_same_file,
+    FileInformation, MissingHandling, ResolveMode, are_hardlinks_or_one_way_symlink_to_same_file,
     are_hardlinks_to_same_file, canonicalize, path_ends_with_terminator,
 };
 #[cfg(any(
@@ -576,8 +576,7 @@ fn assert_not_same_file(
     // the symlink's target name or the file's only link is still refused below.
     let symlink_onto_other_link = source.is_symlink()
         && canonicalized_source != canonicalized_target
-        && uucore::fs::FileInformation::from_path(target, false)
-            .is_ok_and(|info| info.number_of_links() > 1);
+        && FileInformation::from_path(target, false).is_ok_and(|info| info.number_of_links() > 1);
 
     let same_file = opts.backup == BackupMode::None
         && (canonicalized_source.eq(&canonicalized_target)
@@ -1389,40 +1388,20 @@ fn copy_dir_contents(
     // Create the destination directory
     create_dir_fail_closed(to)?;
 
-    #[cfg(unix)]
-    {
-        // Preserve ownership (uid/gid) of the top-level directory
-        let _ = preserve_ownership(from, to);
-
-        if let (Some(tracker), Some(scanner)) = (hardlink_tracker, hardlink_scanner) {
-            copy_dir_contents_recursive(
-                from,
-                to,
-                tracker,
-                scanner,
-                verbose,
-                progress_bar,
-                display_manager,
-            )?;
+    // With a second path, e.g. through a bind mount, only its identity shows that a
+    // directory inside of `from` is the new one.
+    let top_dest = FileInformation::from_path(to, false)
+        .ok()
+        .filter(FileInformation::has_id);
+    let fail_if_top_dest = |dir: &Path| {
+        if top_dest.is_some() && FileInformation::from_path(dir, false).ok() == top_dest {
+            return Err(io::Error::other(
+                translate!("mv-error-copy-into-itself", "source" => from.quote(), "target" => to.quote()),
+            ));
         }
-    }
-    #[cfg(not(unix))]
-    {
-        copy_dir_contents_recursive(from, to, verbose, progress_bar, display_manager)?;
-    }
+        Ok(())
+    };
 
-    Ok(())
-}
-
-fn copy_dir_contents_recursive(
-    from_dir: &Path,
-    to_dir: &Path,
-    #[cfg(unix)] hardlink_tracker: &mut HardlinkTracker,
-    #[cfg(unix)] hardlink_scanner: &HardlinkGroupScanner,
-    verbose: bool,
-    progress_bar: Option<&ProgressBar>,
-    display_manager: Option<&MultiProgress>,
-) -> io::Result<()> {
     // Helper closure to print verbose messages
     let print_verbose = |from: &Path, to: &Path| {
         if verbose {
@@ -1437,6 +1416,40 @@ fn copy_dir_contents_recursive(
         }
     };
 
+    #[cfg(unix)]
+    {
+        // Preserve ownership (uid/gid) of the top-level directory
+        let _ = preserve_ownership(from, to);
+
+        if let (Some(tracker), Some(scanner)) = (hardlink_tracker, hardlink_scanner) {
+            copy_dir_contents_recursive(
+                from,
+                to,
+                tracker,
+                scanner,
+                &print_verbose,
+                progress_bar,
+                &fail_if_top_dest,
+            )?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        copy_dir_contents_recursive(from, to, &print_verbose, progress_bar, &fail_if_top_dest)?;
+    }
+
+    Ok(())
+}
+
+fn copy_dir_contents_recursive(
+    from_dir: &Path,
+    to_dir: &Path,
+    #[cfg(unix)] hardlink_tracker: &mut HardlinkTracker,
+    #[cfg(unix)] hardlink_scanner: &HardlinkGroupScanner,
+    print_verbose: &impl Fn(&Path, &Path),
+    progress_bar: Option<&ProgressBar>,
+    fail_if_top_dest: &impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let entries = fs::read_dir(from_dir)?;
 
     for entry in entries {
@@ -1449,8 +1462,8 @@ fn copy_dir_contents_recursive(
             pb.set_message(from_path.to_string_lossy().to_string());
         }
 
-        if from_path.is_symlink() {
-            // Handle symlinks first, before checking is_dir() which follows symlinks.
+        let from_meta = from_path.symlink_metadata()?;
+        if from_meta.is_symlink() {
             // This prevents symlinks to directories from being expanded into full copies.
             #[cfg(unix)]
             {
@@ -1467,10 +1480,9 @@ fn copy_dir_contents_recursive(
             }
 
             print_verbose(&from_path, &to_path);
-        } else if from_path.is_dir() {
+        } else if from_meta.is_dir() {
+            fail_if_top_dest(&from_path)?;
             // Recursively copy subdirectory (only real directories, not symlinks)
-            #[cfg(unix)]
-            let from_meta = from_path.symlink_metadata()?;
             create_dir_fail_closed(&to_path)?;
 
             // Preserve ownership (uid/gid) of the subdirectory
@@ -1486,9 +1498,9 @@ fn copy_dir_contents_recursive(
                 hardlink_tracker,
                 #[cfg(unix)]
                 hardlink_scanner,
-                verbose,
+                print_verbose,
                 progress_bar,
-                display_manager,
+                fail_if_top_dest,
             )?;
 
             #[cfg(unix)]
