@@ -1393,11 +1393,15 @@ fn make_options<'a>(
 
     // Like GNU, -0 means literal output unless --quoting-style comes after it.
     // Otherwise read QUOTING_STYLE now, before -i or -u can unset it, but only
-    // when printing: an invalid value must not warn when running a command.
+    // when it is used: an invalid value must not warn otherwise.
     let last_index = |id| matches.indices_of(id).and_then(Iterator::last);
     let null_wins = line_ending == LineEnding::Nul
         && last_index(options::NULL) > last_index(qs_parser::QUOTING_STYLE);
-    if opts.program.is_empty() && !null_wins {
+    #[cfg(feature = "json")]
+    let is_json = opts.json;
+    #[cfg(not(feature = "json"))]
+    let is_json = false;
+    if opts.program.is_empty() && opts.env0_from.is_none() && !is_json && !null_wins {
         opts.quoting_style = quoting_style_or_tty_env(
             matches
                 .get_one::<String>(qs_parser::QUOTING_STYLE)
