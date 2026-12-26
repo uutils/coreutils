@@ -27,7 +27,6 @@ install-error-create-dir-failed = cannot create directory { $path }
 install-error-chmod-failed = failed to chmod { $path }
 install-error-chmod-failed-detailed = { $path }: chmod failed with error { $error }
 install-error-chown-failed = failed to chown { $path }: { $error }
-install-error-invalid-target = invalid target { $path }: No such file or directory
 install-error-target-not-dir = target { $path }: { $error }
 install-error-target-stat = cannot stat { $path }: { $error }
 install-error-create-regular-file = cannot create regular file { $path }: { $error }
