@@ -5157,6 +5157,47 @@ fn test_copy_dir_preserve_permissions_inaccessible_file() {
     assert_metadata_eq!(metadata1, metadata2);
 }
 
+/// What can't be read is reported, everything else arrives with its attributes.
+#[cfg(all(not(windows), not(target_os = "freebsd"), not(target_os = "openbsd")))]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+fn test_cp_archive_goes_on_after_unreadable_entries() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("src/open");
+    at.mkdir("src/closed");
+    at.write("src/open/f", "f");
+    at.touch("src/a");
+    at.touch("src/b");
+    at.set_mode("src/open", 0o755);
+    for unreadable in ["src/a", "src/b", "src/closed"] {
+        at.set_mode(unreadable, 0);
+    }
+
+    let result = ts.ucmd().args(&["-a", "src", "dest"]).fails_with_code(1);
+    at.set_mode("src/closed", 0o755);
+    at.set_mode("dest/closed", 0o755);
+
+    result
+        .stderr_contains("cannot open 'src/a' for reading")
+        .stderr_contains("cannot open 'src/b' for reading")
+        .stderr_contains("src/closed");
+    assert_eq!(result.stderr_str().lines().count(), 3);
+    assert_eq!(at.read("dest/open/f"), "f");
+    for dir in ["", "/open"] {
+        let (source, copy) = (format!("src{dir}"), format!("dest{dir}"));
+        assert_metadata_eq!(at.metadata(&source), at.metadata(&copy));
+    }
+
+    // the same for a file behind a symlink that is followed
+    at.symlink_file("src/a", "src/open/link");
+    ts.ucmd()
+        .args(&["-aL", "src/open", "followed"])
+        .fails_with_code(1)
+        .stderr_contains("cannot open 'src/open/link' for reading");
+    assert_eq!(at.read("followed/f"), "f");
+}
+
 /// Test that copying file to itself with backup fails.
 #[test]
 fn test_same_file_backup() {
