@@ -68,7 +68,13 @@ fn get_mode(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Opt
         // If no mode argument, let the kernel apply umask and ACLs naturally.
         return Ok(None);
     };
-    mode::parse_chmod(DEFAULT_PERM, m, true, mode::get_umask())
+    // Only symbolic permissions can depend on the umask.
+    let umask = if m.bytes().any(|byte| byte.is_ascii_alphabetic()) {
+        mode::get_umask()
+    } else {
+        0
+    };
+    mode::parse_chmod(DEFAULT_PERM, m, true, umask)
         .map(Some)
         .map_err(|err| {
             if diag_args.is_some_and(|args| err.render_mode_value(args, m, 0, &err.to_string())) {
@@ -270,7 +276,6 @@ fn create_dir_with_mode(path: &Path, _mode: u32, _shaped_umask: u32) -> std::io:
 fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
     #[cfg(unix)]
     let (mkdir_mode, shaped_umask) = {
-        let umask = mode::get_umask();
         if is_parent {
             // Parent directories are never affected by -m (matches GNU behavior).
             // We pass 0o777 as the mode and shape the umask so it cannot block
@@ -278,13 +283,12 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
             // write into the parent to create children. All other umask bits are
             // preserved so the kernel applies them — and any default ACL on the
             // grandparent — through the normal mkdir(2) path.
-            (DEFAULT_PERM, umask & !0o300)
+            (DEFAULT_PERM, mode::get_umask() & !0o300)
         } else {
             match config.mode {
-                // Explicit -m: shape umask so it cannot block explicitly requested bits.
-                Some(m) => (m, umask & !m),
+                Some(m) => (m, 0),
                 // No -m: leave umask fully intact; kernel applies umask + ACL naturally.
-                None => (DEFAULT_PERM, umask),
+                None => (DEFAULT_PERM, mode::get_umask()),
             }
         }
     };
