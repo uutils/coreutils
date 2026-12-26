@@ -679,6 +679,43 @@ fn test_selinux_default_context_relative_name() {
     }
 }
 
+/// `mkdir -pZ` opens the file context database once, not once per directory.
+#[test]
+#[cfg(all(feature = "selinux", target_os = "linux"))]
+fn test_selinux_parents_open_contexts_once() {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
+    }
+    if !std::process::Command::new("strace")
+        .args(["-o", "/dev/null", "true"])
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        println!("Skipping SELinux test: strace is unavailable");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("a");
+    let opens = |trace: &str, args: &[&str]| {
+        ts.cmd("strace")
+            .args(&["-qq", "-f", "-o", trace, "-e", "trace=open,openat"])
+            .arg(&ts.bin_path)
+            .arg("mkdir")
+            .args(args)
+            .succeeds();
+        ts.fixtures
+            .read(trace)
+            .lines()
+            .filter(|line| line.contains("/contexts/files/file_contexts"))
+            .count()
+    };
+    let single = opens("trace1", &["-Z", "single"]);
+    assert!(single > 0, "-Z did not open the file context database");
+    assert_eq!(opens("trace2", &["-pZ", "a/b/c/d"]), single);
+    assert!(ts.fixtures.dir_exists("a/b/c/d"));
+}
+
 #[test]
 fn test_mkdir_deep_nesting() {
     // Regression test for stack overflow with deeply nested directories.
@@ -1379,4 +1416,82 @@ fn test_mkdir_concurrent_non_recursive() {
                 .dir_exists(format!("concurrent_target_{round}"))
         );
     }
+}
+
+/// `mkdir -p` creates each directory without a stat of it first.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_parents_no_stat() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("old_dir");
+    if !std::process::Command::new("strace")
+        .args(["-o", "/dev/null", "true"])
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("skipping: strace is unavailable");
+        return;
+    }
+    ts.cmd("strace")
+        .args(&["-qq", "-o", "trace", "-e", "trace=%%stat"])
+        .arg(&ts.bin_path)
+        .args(&["mkdir", "-p", "old_dir/new_dir/leaf"])
+        .succeeds()
+        .no_output();
+    assert!(ts.fixtures.dir_exists("old_dir/new_dir/leaf"));
+    let trace = ts.fixtures.read("trace");
+    assert!(!trace.contains("old_dir"), "{trace}");
+}
+
+/// A parent that is not a directory is reported as GNU does.
+#[cfg(unix)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::file("file/sub", "'file/sub': Not a directory")]
+#[case::dangling_symlink("dangling/sub", "'dangling': File exists")]
+#[case::dangling_symlink_deeper("dangling/sub/leaf", "'dangling': File exists")]
+fn test_parents_not_directory(#[case] path: &str, #[case] err: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    at.symlink_file("missing", "dangling");
+    ucmd.args(&["-p", path])
+        .fails_with_code(1)
+        .stderr_only(format!("mkdir: cannot create directory {err}\n"));
+}
+
+/// A parent that is a symlink loop is reported as GNU does.
+#[cfg(unix)]
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[rstest]
+#[case::symlink_loop("loop/sub")]
+#[case::symlink_loop_deeper("loop/sub/leaf")]
+fn test_parents_symlink_loop(#[case] path: &str) {
+    // The C libraries word ELOOP differently.
+    let eloop = if cfg!(target_os = "android") {
+        "Too many symbolic links encountered"
+    } else if cfg!(target_env = "musl") {
+        "Symbolic link loop"
+    } else {
+        "Too many levels of symbolic links"
+    };
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("loop", "loop");
+    ucmd.args(&["-p", path])
+        .fails_with_code(1)
+        .stderr_only(format!("mkdir: cannot create directory 'loop': {eloop}\n"));
+}
+
+/// `mkdir -pv` reports only the directories it creates, not the drive root.
+#[cfg(windows)]
+#[test]
+fn test_parents_verbose_absolute_path() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let path = at.plus("new");
+    let result = ts.ucmd().arg("-pv").arg(&path).succeeds();
+    let out = result.stdout_str();
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains("created directory"), "{out}");
+    assert!(at.dir_exists("new"));
 }
