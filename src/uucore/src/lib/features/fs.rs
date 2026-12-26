@@ -406,7 +406,10 @@ pub fn canonicalize<P: AsRef<Path>>(
         original.to_path_buf()
     } else {
         let current_dir = env::current_dir()?;
-        dunce::canonicalize(current_dir)?.join(original)
+        // POSIX getcwd() already returns a path without symbolic links.
+        #[cfg(not(unix))]
+        let current_dir = dunce::canonicalize(current_dir)?;
+        current_dir.join(original)
     };
     let path = if res_mode == ResolveMode::Logical {
         normalize_path(&original)
