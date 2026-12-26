@@ -695,10 +695,10 @@ const MAX_NOTATION_LEN: usize = 4;
 /// How each byte is shown by `-v`, and the length of that notation.
 const NONPRINT_NOTATION: [([u8; MAX_NOTATION_LEN], u8); 256] = {
     let mut table = [([0; MAX_NOTATION_LEN], 0); 256];
-    let mut i = 0;
-    while i < table.len() {
-        let byte = i as u8;
-        table[i] = match byte {
+    let mut byte = 0u8;
+    let mut remaining: &mut [_] = &mut table;
+    while let Some((entry, rest)) = remaining.split_first_mut() {
+        *entry = match byte {
             0..=31 => ([b'^', byte + 64, 0, 0], 2),
             32..=126 => ([byte, 0, 0, 0], 1),
             127 => (*b"^?\0\0", 2),
@@ -706,7 +706,8 @@ const NONPRINT_NOTATION: [([u8; MAX_NOTATION_LEN], u8); 256] = {
             160..=254 => ([b'M', b'-', byte - 128, 0], 3),
             255 => (*b"M-^?", 4),
         };
-        i += 1;
+        byte = byte.wrapping_add(1);
+        remaining = rest;
     }
     table
 };
