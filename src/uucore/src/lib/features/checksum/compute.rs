@@ -6,18 +6,16 @@
 // spell-checker:ignore bitlen
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io;
-use std::path::Path;
 
 use crate::checksum::{
     AlgoKind, ChecksumError, ReadingMode, SizedAlgoKind, digest_reader, escape_filename,
+    open_data_file, report_input_error,
 };
-use crate::error::{FromIo, UResult, USimpleError};
+use crate::error::UResult;
 use crate::line_ending::LineEnding;
-use crate::quoting_style::locale_aware_shell_escape;
+use crate::os_str_as_bytes_lossy;
 use crate::sum::DigestOutput;
-use crate::{os_str_as_bytes_lossy, show, translate_text};
 
 /// Use the same buffer size as GNU when reading a file to create a checksum
 /// from it: 32 KiB.
@@ -245,18 +243,7 @@ where
                 stdin_buf = io::stdin();
                 Box::new(stdin_buf) as Box<dyn io::Read>
             } else {
-                let filepath = Path::new(filename);
-                if filepath.is_dir() {
-                    show!(USimpleError::new(
-                        1,
-                        translate_text!(
-                            "error-is-a-directory",
-                            "file" => locale_aware_shell_escape(filepath)
-                        )
-                    ));
-                    continue;
-                }
-                file_buf = match File::open(filepath) {
+                file_buf = match open_data_file(filename) {
                     Ok(file) => {
                         #[cfg(any(
                             target_os = "linux",
@@ -267,7 +254,7 @@ where
                         file
                     }
                     Err(err) => {
-                        show!(err.map_err_context(|| locale_aware_shell_escape(filepath)));
+                        report_input_error(filename, err);
                         continue;
                     }
                 };
@@ -282,7 +269,7 @@ where
         let (digest_output, sz) = match digest_reader(&mut digest, &mut file, ReadingMode::Binary) {
             Ok(result) => result,
             Err(err) => {
-                show!(err.map_err_context(|| locale_aware_shell_escape(filename)));
+                report_input_error(filename, err);
                 continue;
             }
         };
