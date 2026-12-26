@@ -3388,6 +3388,56 @@ fn test_mv_no_copy() {
     assert!(!target.exists());
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_mv_cross_device_symlink_with_trailing_slash_keeps_non_empty_target() {
+    use std::fs::{create_dir, read_to_string, write};
+    use tempfile::TempDir;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("dir/new", "new");
+    at.symlink_dir("dir", "link");
+
+    let other_fs_tempdir =
+        TempDir::new_in("/dev/shm/").expect("Unable to create temp directory in /dev/shm");
+    let target = other_fs_tempdir.path().join("link");
+    create_dir(&target).unwrap();
+    write(target.join("old"), "old").unwrap();
+
+    ucmd.arg("link/")
+        .arg(other_fs_tempdir.path())
+        .fails_with_code(1)
+        .stderr_contains("Directory not empty");
+    assert_eq!(read_to_string(target.join("old")).unwrap(), "old");
+    assert_eq!(at.read("dir/new"), "new");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_mv_cross_device_directory_does_not_replace_symlink_to_directory() {
+    use std::os::unix::fs::symlink;
+    use tempfile::TempDir;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.mkdir("other");
+
+    let other_fs_tempdir =
+        TempDir::new_in("/dev/shm/").expect("Unable to create temp directory in /dev/shm");
+    let target = other_fs_tempdir.path().join("dir");
+    symlink(at.plus("other"), &target).unwrap();
+
+    ucmd.arg("dir")
+        .arg(other_fs_tempdir.path())
+        .fails_with_code(1)
+        .stderr_contains("Not a directory");
+    assert!(target.is_symlink());
+    assert!(at.dir_exists("dir"));
+}
+
 /// Test cross-device move with permission denied error
 /// Test partial failure handling where
 /// a cross-device move fails due to permission errors when removing the target file
