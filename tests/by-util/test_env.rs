@@ -25,6 +25,7 @@ use uutests::util::TerminalSimulation;
 use uutests::util::TestScenario;
 #[cfg(unix)]
 use uutests::util::UChild;
+use uutests::util::get_tests_binary;
 #[cfg(unix)]
 use uutests::util::path;
 use uutests::util_name;
@@ -450,9 +451,10 @@ fn test_short_option_attached_value_keeps_leading_equals() {
 
     scene
         .ucmd()
-        .args(&["-a=name", "sh", "-c", "echo $0"])
-        .succeeds()
-        .stdout_is("=name\n");
+        .args(&["-a=name", get_tests_binary()])
+        .fails()
+        .stderr_contains("unknown program")
+        .stderr_contains("'=name'");
 }
 
 #[cfg(windows)]
@@ -543,13 +545,14 @@ fn test_argv0_without_command_fails() {
 #[cfg(unix)]
 #[test]
 fn test_debug_always_quotes_executed_command() {
+    // The multicall can't run as "renamed" (on Android, even "true" is the
+    // multicall), so it prints the quoted argv0 and then rejects it.
     new_ucmd!()
-        // not "true": on Android it is our multicall binary, which can't run as "renamed"
-        .args(&["-v", "--argv0", "renamed", "sh", "-c", ":"])
-        .succeeds()
-        .stderr_only(
-            "argv0:     'renamed'\nexecuting: 'sh'\n   arg[0]= 'renamed'\n   arg[1]= '-c'\n   arg[2]= ':'\n",
-        );
+        .args(&["-v", "--argv0", "renamed", get_tests_binary()])
+        .fails()
+        .stderr_contains("argv0:     'renamed'")
+        .stderr_contains("arg[0]= 'renamed'")
+        .stderr_contains("unknown program 'renamed'");
 }
 
 #[test]
@@ -757,7 +760,7 @@ fn test_split_string_into_args_debug_output_whitespace_handling() {
 fn test_env_split_quoted_with_backslash_space() {
     let scene = TestScenario::new(util_name!());
 
-    let env_bin = String::from(uutests::util::get_tests_binary()) + " " + util_name!();
+    let env_bin = String::from(get_tests_binary()) + " " + util_name!();
     let input = [
         String::from("-i"),
         String::from(r#"-SX="Y\_Z=W" "#) + env_bin.escape_default().to_string().as_str() + "",
@@ -900,14 +903,15 @@ fn test_option_value_starting_with_split_string_is_not_split() {
             .stdout_is("ok");
     }
 
-    // A multicall binary such as the coreutils one on Android would dispatch on
-    // the argv0, so let the shell print it.
+    // A multicall binary dispatches on argv0, so the coreutils binary rejects
+    // the unknown name and reports the argv0 it received.
     for opt in ["-a", "--argv0"] {
         scene
             .ucmd()
-            .args(&[opt, dir, "sh", "-c", "echo \"$0\""])
-            .succeeds()
-            .stdout_is("-Sprintf X\n");
+            .args(&[opt, dir, get_tests_binary()])
+            .fails()
+            .stderr_contains("unknown program")
+            .stderr_contains(format!("'{dir}'"));
     }
 }
 
@@ -1034,93 +1038,69 @@ fn test_env_with_empty_executable_double_quotes() {
         .stderr_is("env: '': No such file or directory\n");
 }
 
-// Do not assume that coreutils uses argv0
 #[test]
 #[cfg(unix)]
 fn test_env_overwrite_arg0() {
     let ts = TestScenario::new(util_name!());
 
     ts.ucmd()
-        .args(&["--argv0", "hijacked", "sh", "-c", "echo $0"])
-        .succeeds()
-        .stdout_only("hijacked\n");
+        .args(&["--argv0", "hijacked", get_tests_binary()])
+        .fails()
+        .stderr_contains("unknown program 'hijacked'");
 }
 
-// Do not assume that coreutils uses argv0
-#[test]
 #[cfg(unix)]
-fn test_env_arg_argv0_overwrite() {
+#[rstest]
+#[case::overwrite_argv0_by_argv0(&["--argv0", "dirname", "--argv0"])]
+#[case::overwrite_a_by_a(&["-a", "dirname", "-a"])]
+#[case::overwrite_argv0_by_a(&["--argv0", "dirname", "-a"])]
+#[case::overwrite_a_by_argv0(&["-a", "dirname", "--argv0"])]
+fn test_env_arg_argv0_overwrite(#[case] args: &[&str]) {
     let ts = TestScenario::new(util_name!());
 
-    // overwrite --argv0 by --argv0
     ts.ucmd()
-        .args(&["--argv0", "dirname"])
-        .args(&["--argv0", "hijacked", "sh", "-c", "echo $0"])
-        .succeeds()
-        .stdout_only("hijacked\n");
-
-    // overwrite -a by -a
-    ts.ucmd()
-        .args(&["-a", "dirname"])
-        .args(&["-a", "hijacked", "sh", "-c", "echo $0"])
-        .succeeds()
-        .stdout_only("hijacked\n");
-
-    // overwrite --argv0 by -a
-    ts.ucmd()
-        .args(&["--argv0", "dirname"])
-        .args(&["-a", "hijacked", "sh", "-c", "echo $0"])
-        .succeeds()
-        .stdout_only("hijacked\n");
-
-    // overwrite -a by --argv0
-    ts.ucmd()
-        .args(&["-a", "dirname"])
-        .args(&["--argv0", "hijacked", "sh", "-c", "echo $0"])
-        .succeeds()
-        .stdout_only("hijacked\n");
+        .args(args)
+        .args(&["hijacked", get_tests_binary()])
+        .fails()
+        .stderr_contains("unknown program 'hijacked'");
 }
 
-// Do not assume that coreutils uses argv0
-#[test]
 #[cfg(unix)]
-fn test_env_arg_argv0_overwrite_mixed_with_string_args() {
+#[rstest]
+#[case::string_arg_following_normal(vec![
+    "-S--argv0 dirname".to_string(),
+    "--argv0".to_string(),
+    "hijacked".to_string(),
+    get_tests_binary().to_string(),
+])]
+#[case::normal_following_string_arg(vec![
+    "-a".to_string(),
+    "dirname".to_string(),
+    format!("-S-a hijacked '{}'", get_tests_binary()),
+])]
+#[case::single_string_arg(vec![format!(
+    "-S--argv0 dirname -a hijacked '{}'",
+    get_tests_binary()
+)])]
+#[case::two_string_args(vec![
+    "-S-a dirname".to_string(),
+    format!("-S--argv0 hijacked '{}'", get_tests_binary()),
+])]
+#[case::normal_string_normal(vec![
+    "-a".to_string(),
+    "sleep".to_string(),
+    "-S-a dirname".to_string(),
+    "-a".to_string(),
+    "hijacked".to_string(),
+    get_tests_binary().to_string(),
+])]
+fn test_env_arg_argv0_overwrite_mixed_with_string_args(#[case] args: Vec<String>) {
     let ts = TestScenario::new(util_name!());
 
-    // string arg following normal
     ts.ucmd()
-        .args(&["-S--argv0 dirname"])
-        .args(&["--argv0", "hijacked", "sh", "-c", "echo $0"])
-        .succeeds()
-        .stdout_only("hijacked\n");
-
-    // normal following string arg
-    ts.ucmd()
-        .args(&["-a", "dirname"])
-        .args(&["-S-a hijacked sh -c 'echo $0'"])
-        .succeeds()
-        .stdout_only("hijacked\n");
-
-    // one large string arg
-    ts.ucmd()
-        .args(&["-S--argv0 dirname -a hijacked sh -c 'echo $0'"])
-        .succeeds()
-        .stdout_only("hijacked\n");
-
-    // two string args
-    ts.ucmd()
-        .args(&["-S-a dirname"])
-        .args(&["-S--argv0 hijacked sh -c 'echo $0'"])
-        .succeeds()
-        .stdout_only("hijacked\n");
-
-    // three args: normal, string, normal
-    ts.ucmd()
-        .args(&["-a", "sleep"])
-        .args(&["-S-a dirname"])
-        .args(&["-a", "hijacked", "sh", "-c", "echo $0"])
-        .succeeds()
-        .stdout_only("hijacked\n");
+        .args(&args)
+        .fails()
+        .stderr_contains("unknown program 'hijacked'");
 }
 
 #[test]
