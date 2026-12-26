@@ -154,14 +154,16 @@ jobs:
           src/uu/*/*.md
 
   min_version:
-    name: MinRustV # Minimum supported rust version (aka, MinSRV or MSRV)
+    # Minimum supported rust version (aka, MinSRV or MSRV)
+    # `label` keeps the name required by branch protection on renamed runners
+    name: MinRustV (${{ matrix.job.label || matrix.job.os }}, ${{ matrix.job.features }})
     runs-on: ${{ matrix.job.os }}
     strategy:
       matrix:
         job:
-          - { os: ubuntu-latest , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest , label: ubuntu-latest , features: feat_os_unix }
           # rustix defaults to raw Linux syscalls; make sure the libc backend works too
-          - { os: ubuntu-latest , features: "feat_os_unix,rustix/use-libc" }
+          - { os: incredibuild-ubuntu-latest , label: ubuntu-latest , features: "feat_os_unix,rustix/use-libc" }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -176,6 +178,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -215,8 +219,9 @@ jobs:
         sudo apt-get -y update ; sudo apt-get -y install attr fakeroot strace
         # Some tests are silently skipped if unshare failed
         # userns is enabled only on few jobs for security
-        sudo sysctl -w kernel.unprivileged_userns_clone=1
-        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        # These knobs only exist on Debian/Ubuntu kernels, which restrict userns by default
+        sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
     - name: Info
       shell: bash
       run: |
@@ -260,7 +265,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: ubuntu-latest , features: feat_os_unix }
+          - { os: incredibuild-ubuntu-latest , features: feat_os_unix }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -277,7 +282,7 @@ jobs:
   build_rust_stable:
     # Keep the name independent of `features`: these checks are required by
     # branch protection, so a renamed job would block every PR.
-    name: Build/stable (${{ matrix.job.os }}, ${{ matrix.job.name }})
+    name: Build/stable (${{ matrix.job.label || matrix.job.os }}, ${{ matrix.job.name }})
     needs: [ min_version, deps ]
     runs-on: ${{ matrix.job.os }}
     timeout-minutes: 90
@@ -289,7 +294,7 @@ jobs:
           # Don't fail to build if SELinux specific utils are included by some reason.
           # But we are not interested in existence of stubs
           - { os: macos-latest   , name: feat_os_unix    , features: "feat_os_unix,chcon,runcon" }
-          - { os: windows-latest , name: feat_os_windows , features: "feat_os_windows,chcon,runcon" }
+          - { os: incredibuild-windows-2022 , label: windows-latest , name: feat_os_windows , features: "feat_os_windows,chcon,runcon" }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -301,6 +306,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -324,7 +331,8 @@ jobs:
         fail_ci_if_error: false
 
   build_rust_nightly:
-    name: Build/nightly
+    # `label` keeps the check name stable on renamed runners
+    name: Build/nightly (${{ matrix.job.label || matrix.job.os }}, ${{ matrix.job.features }})
     needs: [ min_version, deps ]
     runs-on: ${{ matrix.job.os }}
     timeout-minutes: 90
@@ -334,7 +342,7 @@ jobs:
         job:
           - { os: ubuntu-latest  , features: feat_os_unix }
           # expensive runner - { os: macos-latest   , features: feat_os_unix }
-          - { os: windows-latest , features: feat_os_windows }
+          - { os: incredibuild-windows-2022 , label: windows-latest , features: feat_os_windows }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -346,6 +354,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -410,7 +420,8 @@ jobs:
           - { os: windows-latest , target: i686-pc-windows-msvc        , features: feat_os_windows }
           # msvc and gnu works on the same target. So publishing msvc is enough.
           - { os: windows-latest , target: x86_64-pc-windows-gnu       , features: feat_os_windows, skip-publish: true }
-          - { os: windows-latest , target: x86_64-pc-windows-msvc , features: "feat_os_windows,openssl", pgo: PGO }
+          # The slowest build. Tags publish its binary, so they stay on the GitHub runners.
+          - { os: "${{ startsWith(github.ref, 'refs/tags/') && 'windows-latest' || 'incredibuild-windows-2022' }}" , target: x86_64-pc-windows-msvc , features: "feat_os_windows,openssl", pgo: PGO }
           # No `pgo` here: on aarch64-pc-windows-msvc the instrumented binary
           # writes .profraw files whose name table llvm-profdata rejects with
           # "symbol name is empty", so every profile is unusable. Upstream bugs:
@@ -433,6 +444,8 @@ jobs:
         key: "${{ matrix.job.os }}_${{ matrix.job.target }}"
     - name: Run sccache-cache
       id: sccache-setup
+      # sccache wrapping cc breaks the Incredibuild compiler interception
+      if: ${{ !startsWith(runner.name, 'Incredibuild') }}
       uses: mozilla-actions/sccache-action@v0.0.11
       continue-on-error: true
     - name: Export sccache
@@ -440,6 +453,11 @@ jobs:
       run: |
         echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
         echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
+    - name: Use the prebuilt NASM objects of aws-lc
+      # The Incredibuild Windows image has no NASM. Tags don't build there, so releases are not affected
+      if: runner.os == 'Windows' && startsWith(runner.name, 'Incredibuild')
+      shell: bash
+      run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
     - name: Initialize workflow variables
       id: vars
       shell: bash
@@ -714,6 +732,8 @@ jobs:
 
   coverage:
     name: Code Coverage
+    # The slowest job: don't run it for both the push and the pull request
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.job.os }}
     timeout-minutes: 90
     env:
