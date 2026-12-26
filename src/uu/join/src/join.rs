@@ -19,7 +19,7 @@ use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code};
 use uucore::i18n::collator::{
-    locale_cmp, locale_collator_options, should_use_locale_collation, try_init_collator,
+    locale_cmp_unchecked, locale_collator_options, should_use_locale_collation, try_init_collator,
 };
 use uucore::i18n::{UEncoding, get_ctype_encoding};
 use uucore::line_ending::LineEnding;
@@ -349,6 +349,7 @@ impl<Sep: Separator> Input<Sep> {
 
     /// Compare two join fields. Like `sort -k`, a field missing from a line
     /// that is too short compares as an empty field.
+    #[inline]
     fn compare(&self, field1: Option<&[u8]>, field2: Option<&[u8]>) -> Ordering {
         let field1 = field1.unwrap_or_default();
         let field2 = field2.unwrap_or_default();
@@ -362,7 +363,7 @@ impl<Sep: Separator> Input<Sep> {
             let field2 = CaseInsensitiveSlice { v: field2 };
             field1.cmp(&field2)
         } else if self.use_locale {
-            locale_cmp(field1, field2)
+            locale_cmp_unchecked(field1, field2)
         } else {
             field1.cmp(field2)
         }
