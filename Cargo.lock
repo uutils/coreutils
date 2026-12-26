@@ -647,6 +647,7 @@ dependencies = [
  "uu_whoami",
  "uu_yes",
  "uucore",
+ "uucore_cfgs",
  "uutests",
  "walkdir",
  "zip",
@@ -4065,13 +4066,13 @@ dependencies = [
 name = "uu_stty"
 version = "0.13.0"
 dependencies = [
- "cfg_aliases",
  "clap",
  "fluent",
  "nix",
  "rustix",
  "thiserror 2.0.21",
  "uucore",
+ "uucore_cfgs",
 ]
 
 [[package]]
@@ -4426,6 +4427,13 @@ dependencies = [
  "xxhash-rust",
  "z85",
  "zerocopy",
+]
+
+[[package]]
+name = "uucore_cfgs"
+version = "0.13.0"
+dependencies = [
+ "cfg_aliases",
 ]
 
 [[package]]
