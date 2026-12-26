@@ -170,6 +170,9 @@ impl FmtOptions {
             .parse::<usize>()
             .map_err(|_| FmtError::InvalidTabWidth(tabwidth_str.to_owned()))?
             .clamp(1, usize::MAX);
+        if tabwidth > MAX_WIDTH {
+            return Err(FmtError::WidthOutOfRange(tabwidth).into());
+        }
 
         Ok(Self {
             crown,
