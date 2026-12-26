@@ -36,6 +36,8 @@ const DEFAULT_COLUMN_SEPARATOR: &char = &TAB;
 const FF: u8 = 0x0C_u8;
 const NL: u8 = b'\n';
 const MAX_INT_VALUE: usize = i32::MAX as usize;
+/// How far a tab moves the page when nothing narrower is configured.
+const DEFAULT_TAB_WIDTH: usize = 8;
 
 mod options {
     pub const HEADER: &str = "header";
@@ -860,14 +862,32 @@ fn build_options(
                     let digits = i.get(1..).unwrap_or_default();
                     match digits.parse::<usize>() {
                         Ok(res @ ..=MAX_INT_VALUE) => res,
-                        Ok(_) => return Err(invalid_too_large(digits)),
+                        Ok(_) => return Err(invalid_too_large(i)),
                         Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
-                            return Err(invalid_too_large(digits));
+                            return Err(invalid_too_large(i));
                         }
-                        Err(_) => NumberingMode::default().width,
+                        // A separator on its own is the whole argument and
+                        // leaves the width alone. Anything else trailing it is
+                        // not a width, so the argument does not make sense.
+                        Err(_) if digits.is_empty() => NumberingMode::default().width,
+                        Err(_) => return Err(invalid(i)),
                     }
                 }
             };
+
+            // Each numbered line is the number followed by the separator, so it
+            // is their combined width that has to stay within an `int`. A tab
+            // is not one column wide, so what counts is how far the separator
+            // moves the page, not how many bytes it takes to store.
+            // The separator is always a single character here.
+            let separator_width = if separator.starts_with(TAB) {
+                DEFAULT_TAB_WIDTH
+            } else {
+                separator.chars().count()
+            };
+            if width + separator_width > MAX_INT_VALUE {
+                return Err(PrError::IntegerOverflow);
+            }
 
             Ok(NumberingMode {
                 width,
@@ -898,8 +918,27 @@ fn build_options(
                             translate!("pr-try-help-message")
                         ),
                     };
+                    let invalid_too_large = |arg: &str| PrError::EncounteredErrors {
+                        msg: format!(
+                            "{}\n{}",
+                            value_too_large(
+                                "'-e' extra characters or invalid number in the argument",
+                                arg
+                            ),
+                            translate!("pr-try-help-message")
+                        ),
+                    };
+                    // A width that does not fit an `int` is reported as such,
+                    // rather than as characters that make no sense.
+                    let parse_width = |digits: &str| match digits.parse::<i32>() {
+                        Ok(width) => Ok(width),
+                        Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
+                            Err(invalid_too_large(s))
+                        }
+                        Err(_) => Err(invalid(s)),
+                    };
                     if c.is_ascii_digit() {
-                        let width: i32 = s.parse().map_err(|_e| invalid(s))?;
+                        let width = parse_width(s)?;
                         if width <= 0 {
                             return Err(invalid(s));
                         }
@@ -910,9 +949,9 @@ fn build_options(
                     } else if !c.is_ascii() {
                         Err(invalid(s))
                     } else if s.len() > 1 {
-                        let width: i32 = s[1..].parse().map_err(|_e| invalid(&s[1..]))?;
+                        let width = parse_width(&s[1..])?;
                         if width <= 0 {
-                            return Err(invalid(&s[1..]));
+                            return Err(invalid(s));
                         }
                         Ok(ExpandTabsOptions {
                             input_char: c,
