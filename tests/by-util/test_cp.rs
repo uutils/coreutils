@@ -4970,6 +4970,49 @@ fn test_remove_destination_with_destination_being_a_hardlink_to_source() {
     assert!(at.file_exists(hardlink));
 }
 
+#[cfg(not(target_os = "android"))] // Android denies hard links in the test directory.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+fn test_remove_destination_backs_up_hardlink_to_source() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "content");
+    at.hard_link("source", "dest");
+    at.write("dest~", "older backup");
+
+    ucmd.args(&["--remove-destination", "--backup=simple", "source", "dest"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("source"), "content");
+    assert_eq!(at.read("dest"), "content");
+    assert_eq!(at.read("dest~"), "content");
+    // `dest` was replaced, so it's no longer a hard link to `source`.
+    at.write("dest", "changed");
+    assert_eq!(at.read("source"), "content");
+}
+
+#[cfg(not(target_os = "android"))] // Android denies hard links in the test directory.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::hardlink(false)]
+#[case::symlink(true)]
+fn test_remove_destination_update_none_keeps_link_to_source(#[case] symlink: bool) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "content");
+    if symlink {
+        at.symlink_file("source", "dest");
+    } else {
+        at.hard_link("source", "dest");
+    }
+
+    ucmd.args(&["--remove-destination", "--update=none", "source", "dest"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.is_symlink("dest"), symlink);
+    assert_eq!(at.read("dest"), "content");
+}
+
 #[test]
 fn test_remove_destination_with_destination_being_relative_path_of_source() {
     let (at, mut ucmd) = at_and_ucmd!();
