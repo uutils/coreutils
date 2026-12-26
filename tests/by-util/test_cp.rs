@@ -1521,7 +1521,8 @@ fn test_cp_reflink_always_failure_dest_cleanup() {
     scene
         .ucmd()
         .args(&["--reflink=always", "payload.txt", "kept.txt"])
-        .fails();
+        .fails()
+        .stderr_contains("cp: failed to clone 'kept.txt' from 'payload.txt': ");
     assert!(at.file_exists("kept.txt"));
     assert_eq!(at.read("kept.txt"), "");
 }
@@ -1536,12 +1537,13 @@ fn test_cp_reflink_always_failure() {
         .args(&["--reflink=always", "/dev/null", "/dev/full"])
         .fails()
         .no_stdout()
-        .stderr_contains("Invalid argument");
+        .stderr_is("cp: failed to clone '/dev/full' from '/dev/null': Invalid argument\n");
     scene
         .ucmd()
         .args(&["--reflink=always", "/dev/null", "target"])
         .fails()
         .no_stdout()
+        .stderr_contains("cp: failed to clone 'target' from '/dev/null': ")
         .stderr_contains("ross-device link"); // cover both of glibc and musl
 }
 
