@@ -4,8 +4,10 @@
 // file that was distributed with this source code.
 
 use std::env;
+use std::ffi::OsString;
 use std::io::Write;
 
+use clap::builder::ValueParser;
 use clap::{Arg, ArgAction, Command};
 
 use uucore::display::{OsWrite, print_all_env_vars, print_all_env_vars_quoted};
@@ -27,9 +29,9 @@ static ARG_VARIABLES: &str = "variables";
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result_with_exit_code(uu_app(), args, 2)?;
 
-    let variables: Vec<String> = matches
-        .get_many::<String>(ARG_VARIABLES)
-        .map(|v| v.map(ToString::to_string).collect())
+    let variables: Vec<OsString> = matches
+        .get_many::<OsString>(ARG_VARIABLES)
+        .map(|v| v.cloned().collect())
         .unwrap_or_default();
 
     let maybe_quoting_style = quoting_style_or_tty_env(
@@ -63,7 +65,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let ctype = get_ctype_encoding();
     for env_var in variables {
         // we silently ignore a=b as variable but we trigger an error
-        if env_var.contains('=') {
+        if env_var.as_encoded_bytes().contains(&b'=') {
             error_found = true;
             continue;
         }
@@ -104,6 +106,7 @@ pub fn uu_app() -> Command {
         .arg(
             Arg::new(ARG_VARIABLES)
                 .action(ArgAction::Append)
+                .value_parser(ValueParser::os_string())
                 .num_args(1..),
         );
     #[cfg(feature = "json")]

@@ -16,13 +16,15 @@ use uucore::json::{env_records, print_json};
 /// JSON array of `{"name", "value"}` records. As with the text output, a
 /// variable that is not set (or a name with `=`) is left out and makes the
 /// exit status 1.
-pub(crate) fn print_variables(variables: &[String]) -> UResult<()> {
+pub(crate) fn print_variables(variables: &[OsString]) -> UResult<()> {
     let found: Vec<(OsString, OsString)> = if variables.is_empty() {
         env::vars_os().collect()
     } else {
-        let names = variables.iter().filter(|name| !name.contains('='));
+        let names = variables
+            .iter()
+            .filter(|name| !name.as_encoded_bytes().contains(&b'='));
         names
-            .filter_map(|name| Some((name.into(), env::var_os(name)?)))
+            .filter_map(|name| Some((name.clone(), env::var_os(name)?)))
             .collect()
     };
     let records = found

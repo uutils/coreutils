@@ -134,6 +134,29 @@ fn test_non_utf8_env_vars() {
         .stdout_contains_bytes(b"NON_UTF8_VAR=hello\x80world");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+#[cfg(unix)]
+fn test_non_utf8_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = OsStr::from_bytes(b"A\xff");
+    new_ucmd!()
+        .env(name, "1")
+        .arg(name)
+        .succeeds()
+        .stdout_is("1\n");
+
+    // a name with an equal sign is still ignored, and a missing one still fails
+    for name in [b"A\xff=B".as_slice(), b"B\xff"] {
+        new_ucmd!()
+            .arg(OsStr::from_bytes(name))
+            .fails_with_code(1)
+            .no_output();
+    }
+}
+
 mod quoting_style {
     use uutests::new_ucmd;
 
@@ -301,4 +324,21 @@ fn test_json_named_variables() {
             {"name": "ALPHA", "value": "a=1"},
         ])
     );
+}
+
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[cfg(all(unix, feature = "json"))]
+#[test]
+fn test_json_non_utf8_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    // JSON is UTF-8, so the invalid byte is printed as U+FFFD
+    let name = OsStr::from_bytes(b"A\xff");
+    new_ucmd!()
+        .env(name, "1")
+        .arg("--output-format=json")
+        .arg(name)
+        .succeeds()
+        .stdout_only("[{\"name\":\"A\u{fffd}\",\"value\":\"1\"}]\n");
 }
