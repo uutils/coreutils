@@ -589,7 +589,11 @@ fn test_selinux() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
     let dest = "test_dir_a";
-    let args = ["-Z", "--context=unconfined_u:object_r:user_tmp_t:s0"];
+    let args = [
+        "-Z",
+        "--context",
+        "--context=unconfined_u:object_r:user_tmp_t:s0",
+    ];
     for arg in args {
         new_ucmd!()
             .arg(arg)
@@ -1379,4 +1383,18 @@ fn test_mkdir_concurrent_non_recursive() {
                 .dir_exists(format!("concurrent_target_{round}"))
         );
     }
+}
+
+#[test]
+fn test_context_without_value_does_not_consume_operand() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    scene
+        .ucmd()
+        .args(&["--context", "newdir"])
+        .succeeds()
+        .no_stdout()
+        .no_stderr();
+    assert!(at.dir_exists("newdir"));
 }

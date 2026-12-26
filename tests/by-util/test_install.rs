@@ -2804,21 +2804,19 @@ fn policy_dir_type(path: &std::path::Path) -> Option<String> {
     labelled.then_some(ty)
 }
 
-// Like GNU, -d -Z resets an existing target to the policy default.
-#[test]
+// Like GNU, -d -Z and a bare -d --context reset an existing target to the policy default.
+#[rstest]
+#[case::short(&["-d", "-Z", "parent/existing"])]
+#[case::bare_long(&["-d", "--context", "parent/existing"])]
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-fn test_selinux_default_context_resets_existing_directory() {
+fn test_selinux_default_context_resets_existing_directory(#[case] args: &[&str]) {
     let Some((scene, dir, expected)) = selinux_scene_in_policy_default_dir() else {
         return;
     };
     fs::create_dir(dir.path().join("parent/existing")).unwrap();
     assert_eq!(selinux_type(&dir.path().join("parent/existing")), "etc_t");
 
-    scene
-        .ucmd()
-        .current_dir(dir.path())
-        .args(&["-d", "-Z", "parent/existing"])
-        .succeeds();
+    scene.ucmd().current_dir(dir.path()).args(args).succeeds();
 
     assert_eq!(selinux_type(&dir.path().join("parent/existing")), expected);
 }
@@ -3544,4 +3542,27 @@ fn test_install_strip_program_sees_caller_umask() {
         0o027,
         "strip program saw umask {reported}"
     );
+}
+
+#[test]
+fn test_context_without_value_does_not_consume_operand() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a.txt", "installed data");
+
+    scene
+        .ucmd()
+        .args(&["--context", "a.txt", "newfile"])
+        .succeeds()
+        .no_stdout()
+        .no_stderr();
+    assert_eq!(at.read("newfile"), "installed data");
+
+    scene
+        .ucmd()
+        .args(&["-d", "--context", "newdir"])
+        .succeeds()
+        .no_stdout()
+        .no_stderr();
+    assert!(at.dir_exists("newdir"));
 }

@@ -102,14 +102,15 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let recursive = matches.get_flag(options::PARENTS);
 
     // Extract the SELinux related flags and options
-    let set_security_context = matches.get_flag(options::SECURITY_CONTEXT);
+    let set_security_context =
+        matches.get_flag(options::SECURITY_CONTEXT) || matches.contains_id(options::CONTEXT);
     let context = matches.get_one::<String>(options::CONTEXT);
 
     let config = Config {
         recursive,
         mode,
         verbose,
-        set_security_context: set_security_context || context.is_some(),
+        set_security_context,
         context,
     };
 
@@ -159,7 +160,9 @@ pub fn uu_app() -> Command {
             Arg::new(options::CONTEXT)
                 .long(options::CONTEXT)
                 .value_name("CTX")
-                .help(translate!("mkdir-help-context")),
+                .help(translate!("mkdir-help-context"))
+                .num_args(0..=1)
+                .require_equals(true),
         )
         .arg(
             Arg::new(options::DIRS)
