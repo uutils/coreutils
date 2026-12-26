@@ -67,7 +67,19 @@ pub mod sum;
 pub mod time;
 #[cfg(feature = "update-control")]
 pub mod update_control;
-#[cfg(feature = "uptime")]
+#[cfg(all(
+    feature = "uptime",
+    any(
+        windows,
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "cygwin",
+        target_os = "freebsd",
+        target_os = "linux",
+        target_os = "netbsd",
+        target_os = "openbsd",
+    )
+))]
 pub mod uptime;
 #[cfg(feature = "version-cmp")]
 pub mod version_cmp;
