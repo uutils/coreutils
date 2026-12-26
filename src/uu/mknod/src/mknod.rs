@@ -9,10 +9,10 @@ use clap::{Arg, ArgAction, Command, value_parser};
 use nix::libc::{S_IRGRP, S_IROTH, S_IRUSR, S_IWGRP, S_IWOTH, S_IWUSR, mode_t};
 use nix::sys::stat::{Mode, SFlag, dev_t, mknod as nix_mknod};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write as _};
+use std::io;
 
 use uucore::display::Quotable;
-use uucore::error::{ExitCode, UResult, USimpleError, UUsageError, set_exit_code};
+use uucore::error::{ExitCode, FromIo, UResult, USimpleError, UUsageError};
 use uucore::format_usage;
 use uucore::fs::makedev;
 use uucore::{show_warning, translate};
@@ -69,7 +69,7 @@ struct Config {
     context: Option<String>,
 }
 
-fn mknod(file_name: &OsStr, config: Config) -> i32 {
+fn mknod(file_name: &OsStr, config: Config) -> UResult<()> {
     #[cfg(all(feature = "selinux", any(target_os = "android", target_os = "linux")))]
     let selinux_enabled = uucore::selinux::is_selinux_enabled();
     #[cfg(not(all(feature = "selinux", any(target_os = "android", target_os = "linux"))))]
@@ -93,10 +93,7 @@ fn mknod(file_name: &OsStr, config: Config) -> i32 {
             config.context.as_ref(),
         ) {
             Ok(guard) => Some(guard),
-            Err(e) => {
-                let _ = writeln!(io::stderr(), "mknod: {e}");
-                return 1;
-            }
+            Err(e) => return Err(USimpleError::new(1, e.to_string())),
         }
     } else {
         None
@@ -109,23 +106,14 @@ fn mknod(file_name: &OsStr, config: Config) -> i32 {
             config.mode,
             config.dev,
         )
-        .err()
     };
-    let mknod_err = if config.use_umask {
+    let res = if config.use_umask {
         create_node()
     } else {
         uucore::mode::with_umask(0, create_node)
     };
-    let errno = if mknod_err.is_some() { -1 } else { 0 };
-
-    if let Some(err) = mknod_err {
-        let _ = writeln!(
-            io::stderr(),
-            "{}: {}",
-            uucore::execution_phrase(),
-            io::Error::from(err)
-        );
-    }
+    res.map_err(io::Error::from)
+        .map_err_context(|| file_name.maybe_quote().to_string())?;
 
     // Apply SMACK context if requested
     #[cfg(all(feature = "smack", target_os = "linux"))]
@@ -136,11 +124,10 @@ fn mknod(file_name: &OsStr, config: Config) -> i32 {
                 std::fs::remove_file(p)
             })
     {
-        let _ = writeln!(io::stderr(), "mknod: {e}");
-        return 1;
+        return Err(USimpleError::new(1, e.to_string()));
     }
 
-    errno
+    Ok(())
 }
 
 #[uucore::main]
@@ -227,9 +214,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         context,
     };
 
-    let exit_code = mknod(file_name, config);
-    set_exit_code(exit_code);
-    Ok(())
+    mknod(file_name, config)
 }
 
 pub fn uu_app() -> Command {
