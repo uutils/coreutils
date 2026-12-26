@@ -579,9 +579,23 @@ fn assert_not_same_file(
         && uucore::fs::FileInformation::from_path(target, false)
             .is_ok_and(|info| info.number_of_links() > 1);
 
+    // `rename` does nothing if the source and the entry to replace are hard links to one file.
+    // A directory has no hard links, but it can have a second path.
+    let is_hard_link = match source.file_name() {
+        Some(name) if target_is_dir => are_hardlinks_to_same_file(source, &target.join(name)),
+        _ => are_hardlinks_to_same_file(source, target),
+    } && !source.symlink_metadata().is_ok_and(|m| m.is_dir());
+    // On a case-insensitive file system, `mv link LINK` renames the symlink.
+    let only_case_differs = || {
+        !target_is_dir
+            && source.file_name() != target.file_name()
+            && source.is_symlink()
+            && uucore::fs::FileInformation::from_path(source, false)
+                .is_ok_and(|info| info.number_of_links() == 1)
+    };
     let same_file = opts.backup == BackupMode::None
         && (canonicalized_source.eq(&canonicalized_target)
-            || are_hardlinks_to_same_file(source, target)
+            || is_hard_link
             || (!symlink_onto_other_link
                 && are_hardlinks_or_one_way_symlink_to_same_file(source, target)));
 
@@ -609,12 +623,16 @@ fn assert_not_same_file(
         && (canonicalized_source.eq(&canonicalized_target)
             || source.eq(Path::new("."))
             || source.ends_with("/.")
-            || source.is_file())
+            || source.is_file()
+            || (is_hard_link && !only_case_differs()))
     {
-        // GNU mv skips the same-file check when it would not replace the
-        // target anyway (-n, --update=none), so this is a silent no-op.
-        if (opts.overwrite == OverwriteMode::NoClobber || opts.update == UpdateMode::None)
+        // GNU mv skips the same-file check when it would not replace the target anyway: a
+        // silent no-op with -n & --update=none, while `rename` reports --update=none-fail.
+        if (opts.overwrite == OverwriteMode::NoClobber
+            || matches!(opts.update, UpdateMode::None | UpdateMode::NoneFail))
             && source.file_name().is_some()
+            // `rename` would take a file with a trailing slash for a new target.
+            && !(path_ends_with_terminator(target) && target.symlink_metadata().is_err())
         {
             return Ok(());
         }
