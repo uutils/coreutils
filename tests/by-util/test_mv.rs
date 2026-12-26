@@ -779,6 +779,135 @@ fn test_mv_same_hardlink() {
         .stderr_only(format!("mv: '{file_a}' and '{file_b}' are the same file\n"));
 }
 
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::into_directory(&["file", "dir"], "file")]
+#[case::target_directory(&["-t", "dir", "file"], "file")]
+#[case::verbose(&["-v", "file", "dir"], "file")]
+#[case::update(&["-u", "file", "dir"], "file")]
+#[case::symlink_into_directory(&["symlink", "dir"], "symlink")]
+#[case::symlink_onto_symlink(&["symlink", "dir/symlink"], "symlink")]
+#[case::fifo_into_directory(&["fifo", "dir"], "fifo")]
+#[case::fifo_onto_fifo(&["fifo", "dir/fifo"], "fifo")]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_same_hardlink_in_directory(#[case] args: &[&str], #[case] name: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.symlink_file("missing", "symlink");
+    at.mkfifo("fifo");
+    at.mkdir("dir");
+    at.hard_link(name, format!("dir/{name}"));
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_only(format!("mv: '{name}' and 'dir/{name}' are the same file\n"));
+    assert!(at.plus(name).symlink_metadata().is_ok());
+    assert!(at.plus("dir").join(name).symlink_metadata().is_ok());
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(not(target_os = "android"))]
+fn test_mv_update_none_fail_same_hardlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.mkdir("dir");
+    at.hard_link("file", "dir/file");
+
+    ucmd.args(&["--update=none-fail", "file", "dir"])
+        .fails_with_code(1)
+        .stderr_contains("not replacing");
+    assert!(at.file_exists("file"));
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::no_clobber("--no-clobber")]
+#[case::update_none("--update=none")]
+#[case::update_none_fail("--update=none-fail")]
+fn test_mv_symlink_keeps_its_target_with_trailing_slash(#[case] option: &str) {
+    use tempfile::TempDir;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+    let link = other_fs_tempdir.path().join("link");
+    std::os::unix::fs::symlink(at.plus("file"), &link).unwrap();
+
+    ucmd.args(&[option, "-T"])
+        .arg(&link)
+        .arg("file/")
+        .fails_with_code(1)
+        .stderr_contains("are the same file");
+    assert!(!at.is_symlink("file"));
+    assert_eq!(at.read("file"), "content");
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::into_its_directory(&["link", "."], "./link")]
+#[case::another_spelling(&["-T", "link", "./link"], "./link")]
+#[cfg(all(unix, not(target_os = "android")))]
+fn test_mv_symlink_to_directory_onto_itself(#[case] args: &[&str], #[case] target: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.relative_symlink_dir("dir", "link");
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_only(format!("mv: 'link' and '{target}' are the same file\n"));
+    assert!(at.is_symlink("link"));
+}
+
+/// `bind` is a second path of `dir`. A directory has no hard links.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::no_clobber("-n dir/sub bind", 0)]
+#[case::update_none("--update=none dir/sub bind", 0)]
+#[case::into_itself("dir/sub bind/sub", 1)]
+fn test_mv_directory_through_bind_mount_changes_nothing(#[case] args: &str, #[case] code: i32) {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("dir/sub");
+    at.mkdir("bind");
+    at.touch("dir/sub/file");
+    let coreutils = uutests::util::get_tests_binary();
+    // Exit code 99: the mount failed.
+    let script = format!("mount --bind dir bind || exit 99; {coreutils} mv {args}");
+
+    let result = ts.cmd("unshare").args(&["-rm", "sh", "-c", &script]).run();
+    if result.code() == 99 {
+        println!("TEST SKIPPED: bind mount not possible");
+        return;
+    }
+    result.code_is(code);
+    assert_eq!(result.stderr_str().is_empty(), code == 0);
+    assert!(at.file_exists("dir/sub/file"));
+    assert!(!at.plus("dir/sub/sub").exists());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn test_mv_change_of_case_of_dangling_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("missing", "link");
+    if at.plus("LINK").symlink_metadata().is_err() {
+        println!("TEST SKIPPED: the file system is case-sensitive");
+        return;
+    }
+
+    ucmd.args(&["link", "LINK"]).succeeds().no_output();
+    let names: Vec<_> = std::fs::read_dir(at.plus("."))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(names.contains(&"LINK".into()) && !names.contains(&"link".into()));
+}
+
 #[test]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_dangling_symlink_to_folder() {
