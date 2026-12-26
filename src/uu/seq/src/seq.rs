@@ -5,6 +5,7 @@
 
 // spell-checker:ignore (ToDO) bigdecimal extendedbigdecimal numberparse hexadecimalfloat biguint
 
+use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufWriter, Write, stdout};
 
@@ -410,10 +411,12 @@ fn fast_print_seq(
 }
 
 fn done_printing<T: Zero + PartialOrd>(next: &T, increment: &T, last: &T) -> bool {
+    // Incomparable (`None`, i.e. a NaN value produced by e.g. `inf + -inf`)
+    // counts as done, instead of looping forever printing `nan`.
     if increment >= &T::zero() {
-        next > last
+        matches!(next.partial_cmp(last), None | Some(Ordering::Greater))
     } else {
-        next < last
+        matches!(next.partial_cmp(last), None | Some(Ordering::Less))
     }
 }
 
@@ -462,8 +465,17 @@ fn print_seq(
         }
         format.fmt(&mut stdout, &value)?;
         // TODO Implement augmenting addition.
-        value = value + increment.clone();
+        let next = value.clone() + increment.clone();
+        // Once the value has reached `last`, a step that no longer moves
+        // it (`inf + -1 == inf`, `inf + inf == inf`) would print it forever;
+        // stop. Sequences that stall before reaching `last` (e.g.
+        // `seq -- -inf 0`) are open-ended and keep looping.
+        let stalled = next == value && value == last;
+        value = next;
         is_first_iteration = false;
+        if stalled {
+            break;
+        }
     }
     if !is_first_iteration {
         stdout.write_all(terminator.as_encoded_bytes())?;
