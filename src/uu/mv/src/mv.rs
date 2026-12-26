@@ -748,25 +748,26 @@ fn exchange_two_paths(from: &Path, to: &Path, opts: &Options) -> UResult<()> {
         return Err(MvError::SameFile(from.quote().to_string(), to.quote().to_string()).into());
     }
 
-    if to.symlink_metadata().is_ok() {
-        from.symlink_metadata()
-            .map_err(|e| cannot_move_error(e, from, to))?;
-        if !should_replace(from, to, opts).map_err(|e| {
+    // The source is stat'd before anything is attempted, so a missing source
+    // is a failure to stat it whether or not the target happens to exist.
+    from.symlink_metadata()
+        .map_err_context(|| translate!("mv-error-cannot-stat", "path" => from.quote()))?;
+
+    if to.symlink_metadata().is_ok()
+        && !should_replace(from, to, opts).map_err(|e| {
             if e.raw_os_error().is_some() {
-                cannot_move_error(e, from, to)
+                cannot_exchange_error(e, from, to)
             } else {
                 USimpleError::new(1, e.to_string())
             }
-        })? {
-            return Ok(());
-        }
+        })?
+    {
+        return Ok(());
     }
 
     renameat_with(CWD, from, CWD, to, RenameFlags::EXCHANGE)
         .map_err(io::Error::from)
-        .map_err_context(
-            || translate!("mv-error-cannot-move", "source" => from.quote(), "target" => to.quote()),
-        )?;
+        .map_err(|e| cannot_exchange_error(e, from, to))?;
     if opts.verbose {
         println!(
             "{}",
@@ -1060,6 +1061,18 @@ fn is_fifo(_filetype: fs::FileType) -> bool {
 /// copying and removing.
 /// Add GNU's "cannot move" (or "cannot overwrite" for a non-empty
 /// directory) context to an error from `rename`.
+/// `--exchange` swaps two paths, so neither is the "source" being moved onto
+/// the other. Report the pair instead of a direction.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn cannot_exchange_error(e: io::Error, source: &Path, target: &Path) -> Box<dyn UError> {
+    let message = translate!(
+        "mv-error-cannot-exchange",
+        "source" => source.quote(),
+        "target" => target.quote()
+    );
+    e.map_err_context(|| message)
+}
+
 fn cannot_move_error(e: io::Error, source: &Path, target: &Path) -> Box<dyn UError> {
     let message = if is_directory_not_empty_error(&e) {
         translate!(
