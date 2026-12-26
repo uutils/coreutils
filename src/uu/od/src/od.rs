@@ -629,7 +629,9 @@ where
                 let length = memory_decoder.length();
 
                 if length == 0 {
-                    if !input_decoder.has_error() {
+                    // Like GNU od, print the final offset if at least one input was
+                    // opened, even when a later input could not be read.
+                    if input_decoder.opened_any_input() {
                         input_offset.write_final_offset(writer)?;
                     }
                     break;
@@ -917,6 +919,10 @@ fn open_input_peek_reader(
 impl<R: HasError> HasError for BufReader<R> {
     fn has_error(&self) -> bool {
         self.get_ref().has_error()
+    }
+
+    fn opened_any_input(&self) -> bool {
+        self.get_ref().opened_any_input()
     }
 }
 

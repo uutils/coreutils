@@ -61,6 +61,10 @@ impl<R: HasError> HasError for PartialReader<R> {
     fn has_error(&self) -> bool {
         self.inner.has_error()
     }
+
+    fn opened_any_input(&self) -> bool {
+        self.inner.opened_any_input()
+    }
 }
 
 #[cfg(test)]

@@ -56,11 +56,14 @@ pub struct MultifileReader<'a> {
     ni: Vec<InputSource<'a>>,
     curr_file: Option<CurrentReader>,
     any_err: bool,
+    opened_any: bool,
     file_name: Option<&'a OsStr>,
 }
 
 pub trait HasError {
     fn has_error(&self) -> bool;
+    /// Whether at least one input was opened successfully.
+    fn opened_any_input(&self) -> bool;
 }
 
 impl MultifileReader<'_> {
@@ -69,6 +72,7 @@ impl MultifileReader<'_> {
             ni: fnames,
             curr_file: None, // normally this means done; call next_file()
             any_err: false,
+            opened_any: false,
             file_name: None,
         };
         mf.next_file();
@@ -104,6 +108,7 @@ impl MultifileReader<'_> {
                     {
                         self.curr_file = Some(CurrentReader::Stdin(io::stdin()));
                     }
+                    self.opened_any = true;
                     break;
                 }
                 InputSource::FileName(fname) => {
@@ -113,6 +118,7 @@ impl MultifileReader<'_> {
                             // No need to wrap `f` in a BufReader - buffered reading is taken care
                             // of elsewhere.
                             self.curr_file = Some(CurrentReader::File(f));
+                            self.opened_any = true;
                             break;
                         }
                         Err(e) => {
@@ -263,6 +269,10 @@ impl io::Read for MultifileReader<'_> {
 impl HasError for MultifileReader<'_> {
     fn has_error(&self) -> bool {
         self.any_err
+    }
+
+    fn opened_any_input(&self) -> bool {
+        self.opened_any
     }
 }
 
