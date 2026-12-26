@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use uucore::{
     diagnostics::OptionValue,
     display::Quotable,
-    parser::parse_size::{ParseSizeError, parse_size_u64_max},
+    parser::parse_size::{ParseSizeError, Parser, parse_size_u64_max},
     translate,
 };
 
@@ -230,6 +230,17 @@ impl StrategyError {
     }
 }
 
+/// Parse the SIZE given to `-b` or `-C`.
+///
+/// A leading zero is decimal padding, not an octal prefix. A size too large
+/// for `u64` is clamped to `u64::MAX`.
+fn parse_bytes(s: &str) -> Result<u64, ParseSizeError> {
+    match Parser::default().parse_u64_with_decimal_leading_zeros(s) {
+        Err(ParseSizeError::SizeTooBig(_)) => Ok(u64::MAX),
+        result => result,
+    }
+}
+
 impl Strategy {
     /// Parse a strategy from the command-line arguments.
     pub fn from(matches: &ArgMatches, obs_lines: Option<&str>) -> Result<Self, StrategyError> {
@@ -237,6 +248,7 @@ impl Strategy {
             matches: &ArgMatches,
             option: &'static str,
             short: char,
+            parse: fn(&str) -> Result<u64, ParseSizeError>,
             strategy: fn(u64) -> Strategy,
             error: fn(ParseSizeError, Option<OptionValue>) -> StrategyError,
         ) -> Result<Strategy, StrategyError> {
@@ -244,7 +256,7 @@ impl Strategy {
             // `None` for a size that did not come from an option, such as the
             // obsolete `split -22` spelling: there is nothing to point at.
             let origin = || Some(OptionValue::new(s, short, option));
-            let n = parse_size_u64_max(s).map_err(|e| error(e, origin()))?;
+            let n = parse(s).map_err(|e| error(e, origin()))?;
             if n > 0 {
                 Ok(strategy(n))
             } else {
@@ -283,6 +295,7 @@ impl Strategy {
                 matches,
                 options::LINES,
                 'l',
+                parse_size_u64_max,
                 Self::Lines,
                 StrategyError::Lines,
             ),
@@ -290,6 +303,7 @@ impl Strategy {
                 matches,
                 options::BYTES,
                 'b',
+                parse_bytes,
                 Self::Bytes,
                 StrategyError::Bytes,
             ),
@@ -297,6 +311,7 @@ impl Strategy {
                 matches,
                 options::LINE_BYTES,
                 'C',
+                parse_bytes,
                 Self::LineBytes,
                 StrategyError::Bytes,
             ),
