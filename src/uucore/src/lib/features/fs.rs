@@ -957,6 +957,20 @@ pub fn path_ends_with_terminator(path: &Path) -> bool {
         .is_some_and(|wide| wide == b'/'.into() || wide == b'\\'.into())
 }
 
+/// Strips the slashes at the end of `path`, but not a `.` before them.
+///
+/// `file/.` can only be a directory, so it's not the same as `file`.
+pub fn strip_trailing_slashes(path: &Path) -> PathBuf {
+    let stripped = path.components().as_path();
+    // `components()` also drops each `.` at the end.
+    let rest = &path.as_os_str().as_encoded_bytes()[stripped.as_os_str().len()..];
+    if rest.contains(&b'.') {
+        stripped.join(".")
+    } else {
+        stripped.to_path_buf()
+    }
+}
+
 /// Checks if the standard input (stdin) is a directory.
 ///
 /// # Arguments
@@ -1685,6 +1699,27 @@ mod tests {
         assert!(path_ends_with_terminator(Path::new("/")));
         #[cfg(windows)]
         assert!(path_ends_with_terminator(Path::new("C:\\")));
+    }
+
+    #[test]
+    fn test_strip_trailing_slashes() {
+        for (path, expected) in [
+            ("a", "a"),
+            ("a/", "a"),
+            ("/a/b//", "/a/b"),
+            ("a/.", "a/."),
+            ("a//.//", "a/."),
+            ("a/./.", "a/."),
+            ("a/../", "a/.."),
+            ("./", "."),
+            ("/", "/"),
+            ("//", "/"),
+            ("", ""),
+        ] {
+            let stripped = strip_trailing_slashes(Path::new(path));
+            // Comparing two `Path`s would ignore a `.` at the end.
+            assert_eq!(stripped.as_os_str(), Path::new(expected).as_os_str());
+        }
     }
 
     #[test]
