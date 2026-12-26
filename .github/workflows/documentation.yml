@@ -116,6 +116,12 @@ jobs:
             exit 1
           fi
 
+          # Keys shared between crates
+          if [ ! -f docs/src/utils/cksum.md ] || grep "ck-common-help-" docs/src/utils/cksum.md; then
+            echo "cksum.md is missing or has unresolved Fluent keys"
+            exit 1
+          fi
+
       - name: Verify about text is present
         run: |
           if [ ! -f "docs/src/utils/cat.md" ]; then
