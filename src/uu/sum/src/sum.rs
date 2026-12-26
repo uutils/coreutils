@@ -8,14 +8,14 @@
 use clap::{Arg, ArgAction, Command};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{ErrorKind, Read, Write, stdin, stdout};
+use std::io::{ErrorKind, Read, Write, stdout};
 use std::path::Path;
 use uucore::display::OsWrite;
 use uucore::error::{UResult, USimpleError, strip_errno};
 use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 
-use uucore::io::DEFAULT_BUF_SIZE;
+use uucore::io::{DEFAULT_BUF_SIZE, stdin_reader};
 use uucore::{format_usage, show};
 
 fn bsd_sum(mut reader: impl Read) -> std::io::Result<(usize, u16)> {
@@ -71,7 +71,7 @@ fn sysv_sum(mut reader: impl Read) -> std::io::Result<(usize, u16)> {
 
 fn open(name: &OsString) -> UResult<Reader> {
     if name == "-" {
-        Ok(Reader::Stdin(stdin()))
+        Ok(Reader::Stdin(Box::new(stdin_reader())))
     } else {
         let path = Path::new(name);
         // some platforms cannot catch those errors when open or read. needs additional cost
@@ -203,7 +203,7 @@ pub fn uu_app() -> Command {
 }
 
 enum Reader {
-    Stdin(std::io::Stdin),
+    Stdin(Box<dyn Read>),
     File(File),
 }
 

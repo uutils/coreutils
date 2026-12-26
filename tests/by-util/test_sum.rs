@@ -3,6 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+#[cfg(unix)]
+use rstest::rstest;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
 use uutests::at_and_ucmd;
@@ -187,4 +189,20 @@ fn test_stdin_operand_prints_name() {
         .pipe_in("hello world\n")
         .succeeds()
         .stdout_only("1126 1 -\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed("<&-")]
+#[case::write_only("0>/dev/null")]
+fn test_unreadable_stdin(#[case] redirect: &str, #[values("", "-s -")] args: &str) {
+    // Run through a shell so the process really starts with an unreadable fd 0.
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", &format!("exec \"$0\" sum {args} {redirect}")])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("sum: -: Bad file descriptor\n");
 }
