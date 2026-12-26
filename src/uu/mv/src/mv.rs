@@ -5,7 +5,7 @@
 
 // spell-checker:ignore (ToDO) sourcepath targetpath nushell canonicalized unwriteable
 // spell-checker:ignore renameat symlinkat unlinkat unguessability RDONLY CLOEXEC
-// spell-checker:ignore renamer fsetxattr
+// spell-checker:ignore renamer fsetxattr noreplace
 
 mod error;
 #[cfg(unix)]
@@ -485,12 +485,10 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
     if target_is_dir {
         if opts.no_target_dir {
             if source.is_dir() {
-                rename(source, target, opts, None, None, None).map_err(|e| {
-                    if is_declined_prompt(&e) {
-                        e.into()
-                    } else {
-                        cannot_move_error(e, source, target)
-                    }
+                rename(source, target, opts, None, None, None).map_err(|e| match e {
+                    RenameError::Backup(e) => cannot_backup_error(e, target),
+                    RenameError::Move(e) if is_declined_prompt(&e) => e.into(),
+                    RenameError::Move(e) => cannot_move_error(e, source, target),
                 })
             } else {
                 Err(MvError::DirectoryToNonDirectory(
@@ -520,14 +518,14 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
         )
         .into())
     } else {
-        rename(source, target, opts, None, None, None).map_err(|e| -> Box<dyn UError> {
+        rename(source, target, opts, None, None, None).map_err(|e| match e {
+            RenameError::Backup(e) => cannot_backup_error(e, target),
             // OS errors get the same "cannot move" context as GNU; our own
             // messages (e.g. "not replacing") are already complete.
-            if e.raw_os_error().is_some() {
+            RenameError::Move(e) if e.raw_os_error().is_some() => {
                 cannot_move_error(e, source, target)
-            } else {
-                USimpleError::new(1, format!("{e}"))
             }
+            RenameError::Move(e) => USimpleError::new(1, format!("{e}")),
         })
     }
 }
@@ -861,9 +859,12 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
             hardlink_params.0,
             hardlink_params.1,
         ) {
-            Err(e) if is_declined_prompt(&e) => {}
+            Err(RenameError::Move(e)) if is_declined_prompt(&e) => {}
             Err(e) => {
-                let e = cannot_move_error(e, sourcepath, &targetpath);
+                let e = match e {
+                    RenameError::Backup(e) => cannot_backup_error(e, &targetpath),
+                    RenameError::Move(e) => cannot_move_error(e, sourcepath, &targetpath),
+                };
                 if let Some(ref pb) = display_manager {
                     pb.suspend(|| show!(e));
                 } else {
@@ -930,6 +931,21 @@ fn should_replace(from: &Path, to: &Path, opts: &Options) -> io::Result<bool> {
     Ok(true)
 }
 
+enum RenameError {
+    Backup(io::Error),
+    Move(io::Error),
+}
+
+impl From<io::Error> for RenameError {
+    fn from(err: io::Error) -> Self {
+        Self::Move(err)
+    }
+}
+
+fn cannot_backup_error(e: io::Error, target: &Path) -> Box<dyn UError> {
+    e.map_err_context(|| translate!("mv-error-cannot-backup", "target" => target.quote()))
+}
+
 fn rename(
     from: &Path,
     to: &Path,
@@ -939,7 +955,7 @@ fn rename(
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
-) -> io::Result<()> {
+) -> Result<(), RenameError> {
     let mut backup_path = None;
 
     // The destination entry itself is replaced, so look at it without
@@ -949,19 +965,14 @@ fn rename(
             return Ok(());
         }
 
-        backup_path = backup_control::get_backup_path(opts.backup, to, &opts.suffix);
-        if let Some(ref backup_path) = backup_path {
-            // For backup renames, we don't need to track hardlinks as we're just moving the existing file
-            rename_with_fallback(
-                to,
-                backup_path,
-                display_manager,
-                false,
-                opts.no_copy,
-                None,
-                None,
-            )?;
-        }
+        backup_path = backup_control::backup_with(opts.backup, to, &opts.suffix, |dst, nc| {
+            if nc {
+                backup_control::rename_noreplace(to, dst)
+            } else {
+                rename_with_fallback(to, dst, display_manager, false, opts.no_copy, None, None)
+            }
+        })
+        .map_err(RenameError::Backup)?;
     }
 
     // "to" may no longer exist if it was backed up
@@ -985,10 +996,10 @@ fn rename(
             if is_empty_dir(to) {
                 fs::remove_dir(to)?;
             } else {
-                return Err(io::Error::new(
+                return Err(RenameError::Move(io::Error::new(
                     io::ErrorKind::DirectoryNotEmpty,
                     translate!("mv-error-directory-not-empty"),
-                ));
+                )));
             }
         }
     }

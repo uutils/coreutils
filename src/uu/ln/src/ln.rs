@@ -480,7 +480,6 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
         {
             return Err(LnError::CannotOverwriteDirectory(dst.to_owned()));
         }
-        backup_path = backup_control::get_backup_path(settings.backup, dst, &settings.suffix);
         let is_same_file = || match &hard_link_src {
             Some(hard_link_src) => is_same_hard_link_entry(hard_link_src, dst),
             None => {
@@ -505,21 +504,20 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             }
             OverwriteMode::Force => {
                 // A backup moves the destination away before the link is made.
-                if backup_path.is_none() && is_same_file() {
+                if settings.backup == BackupMode::None && is_same_file() {
                     // Even in force overwrite mode, verify we are not targeting the same entry and return a SameFile error if so
                     return Err(LnError::SameFile(src.to_owned(), dst.to_owned()));
                 }
                 overwrite_on_conflict = true;
             }
         }
-        if let Some(ref p) = backup_path {
-            fs::rename(dst, p).map_err(|e| {
+        backup_path = backup_control::rename_to_backup(settings.backup, dst, &settings.suffix)
+            .map_err(|e| {
                 LnError::IoContext(
                     UIoError::from(e),
                     translate!("ln-cannot-backup", "file" => dst.quote()),
                 )
             })?;
-        }
     }
 
     // Link first, matching GNU. Replacing uses a temp name + `renameat`, so

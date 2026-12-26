@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (ToDO) copydir fiemap linkgs lstat nlink nlinks pathbuf reflink strs xattrs symlinked deduplicated advcpmv nushell IRWXG IRWXO IRWXU IRWXUGO IRWXU IRWXG IRWXO IRWXUGO sflag
-// spell-checker:ignore RDONLY futimens utimensat unioned
+// spell-checker:ignore RDONLY futimens utimensat unioned noreplace
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -2195,18 +2195,55 @@ fn context_for(src: &Path, dest: &Path) -> String {
 /// Implements a simple backup copy for the destination file .
 /// if `is_dest_symlink` flag is set to true dest will be renamed to `backup_path`
 /// TODO: for the backup, should this function be replaced by `copy_file(...)`?
-fn backup_dest(dest: &Path, backup_path: &Path, is_dest_symlink: bool) -> CopyResult<()> {
-    if is_dest_symlink {
-        fs::rename(dest, backup_path)?;
-    } else {
-        match fs::remove_file(backup_path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
-        }
-        fs::copy(dest, backup_path)?;
+fn backup_dest(
+    dest: &Path,
+    options: &Options,
+    is_dest_symlink: bool,
+) -> CopyResult<Option<PathBuf>> {
+    backup_control::backup_with(
+        options.backup,
+        dest,
+        &options.backup_suffix,
+        |dst, nc| match (is_dest_symlink, nc) {
+            (true, true) => backup_control::rename_noreplace(dest, dst),
+            (true, false) => fs::rename(dest, dst),
+            (false, true) => copy_file_noreplace(dest, dst),
+            (false, false) => {
+                if let Err(err) = fs::remove_file(dst)
+                    && err.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(err);
+                }
+                fs::copy(dest, dst).map(|_| ())
+            }
+        },
+    )
+    .map_err(|err| {
+        CpError::IoErrContext(
+            err,
+            translate!("cp-error-cannot-backup", "dest" => dest.quote()),
+        )
+    })
+}
+
+fn copy_file_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+    let mut reader = fs::File::open(src)?;
+    let perms = reader.metadata()?.permissions();
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, perms.mode());
+    let mut writer = opts.open(dst)?;
+    let res =
+        io::copy(&mut reader, &mut writer).and_then(|_| match writer.set_permissions(perms) {
+            Err(err) if err.kind() != io::ErrorKind::Unsupported => Err(err),
+            _ => Ok(()),
+        });
+    drop(writer);
+    if res.is_err() {
+        let _ = fs::remove_file(dst);
     }
-    Ok(())
+    res
 }
 
 /// Only allow a backup or unlink of a hard link if the paths resolve to
@@ -2333,15 +2370,16 @@ fn handle_existing_dest(
     }
 
     let mut is_dest_removed = false;
-    let backup_path = backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
-    if let Some(backup_path) = &backup_path {
+    let backup_path = if options.backup == BackupMode::None {
+        None
+    } else {
         if backup_would_destroy_source(source, dest, &options.backup_suffix, options.backup, true) {
             return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote())
             .into());
         }
         is_dest_removed = dest.is_symlink();
-        backup_dest(dest, backup_path, is_dest_removed)?;
-    }
+        backup_dest(dest, options, is_dest_removed)?
+    };
     if !is_dest_removed {
         delete_dest_if_needed_and_allowed(
             source,
@@ -2618,6 +2656,7 @@ fn handle_copy_mode(
     symlinked_files: &mut HashSet<FileInformation>,
     source_in_command_line: bool,
     created_parent_dirs: &mut HashSet<PathBuf>,
+    backup_made: bool,
 ) -> CopyResult<PerformedAction> {
     if options.copy_mode == CopyMode::Update && dest.exists() {
         match options.update {
@@ -2654,11 +2693,13 @@ fn handle_copy_mode(
         CopyMode::Link => {
             let mut force = false;
             if dest.exists() {
-                let backup_path =
-                    backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
-                if let Some(backup_path) = backup_path {
-                    backup_dest(dest, &backup_path, dest.is_symlink())?;
+                if backup_made {
                     fs::remove_file(dest)?;
+                } else if options.backup != BackupMode::None {
+                    let is_symlink = dest.is_symlink();
+                    if backup_dest(dest, options, is_symlink)?.is_some() && !is_symlink {
+                        fs::remove_file(dest)?;
+                    }
                 }
                 force = options.overwrite == OverwriteMode::Clobber(ClobberMode::Force);
             }
@@ -2966,6 +3007,7 @@ fn copy_file(
         symlinked_files,
         source_in_command_line,
         created_parent_dirs,
+        backup_path.is_some(),
     )?;
 
     if options.verbose && performed_action != PerformedAction::Skipped {
