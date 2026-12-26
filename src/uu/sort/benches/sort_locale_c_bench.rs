@@ -74,23 +74,22 @@ fn sort_german_c_locale(bencher: Bencher) {
         .bench_values(|args| black_box(uumain(args)));
 }
 
-/// Benchmark whole-line sorting of lines that all share a long prefix, such as
-/// timestamped log lines or paths under one directory. The sorter has to find
-/// and skip that prefix before it can key each line on the bytes that differ.
-#[divan::bench]
-fn sort_shared_prefix_c_locale(bencher: Bencher) {
-    const PREFIX: &[u8] = b"/srv/data/2026/09/03/node-07/service/events/request-";
+/// Build lines from their index and a deterministic pseudo-random number.
+fn generate_lines(line: impl Fn(usize, u32) -> String) -> Vec<u8> {
     let mut data = Vec::new();
     let mut state: u32 = 0x9e37_79b9;
-    for _ in 0..500_000 {
-        // Cheap deterministic pseudo-random suffix.
+    for index in 0..500_000 {
         state ^= state << 13;
         state ^= state >> 17;
         state ^= state << 5;
-        data.extend_from_slice(PREFIX);
-        data.extend_from_slice(format!("{state:08x}.json\n").as_bytes());
+        data.extend_from_slice(line(index, state).as_bytes());
+        data.push(b'\n');
     }
-    let file_path = setup_test_file(&data);
+    data
+}
+
+fn bench_single_thread(bencher: Bencher, data: &[u8]) {
+    let file_path = setup_test_file(data);
     let output_file = NamedTempFile::new().unwrap();
     let output_path = output_file.path();
 
@@ -105,6 +104,41 @@ fn sort_shared_prefix_c_locale(bencher: Bencher) {
             .into_iter()
         })
         .bench_values(|args| black_box(uumain(args)));
+}
+
+/// Benchmark whole-line sorting of lines that all share a long prefix, such as
+/// timestamped log lines or paths under one directory. The sorter has to find
+/// and skip that prefix before it can key each line on the bytes that differ.
+#[divan::bench]
+fn sort_shared_prefix_c_locale(bencher: Bencher) {
+    let data = generate_lines(|_, random| {
+        format!("/srv/data/2026/09/03/node-07/service/events/request-{random:08x}.json")
+    });
+    bench_single_thread(bencher, &data);
+}
+
+/// Benchmark lines that differ in their first bytes
+#[divan::bench]
+fn sort_random_c_locale(bencher: Bencher) {
+    let data = generate_lines(|index, random| format!("{random:08x} line {index}"));
+    bench_single_thread(bencher, &data);
+}
+
+/// Benchmark lines where many share the same first bytes
+#[divan::bench]
+fn sort_few_directories_c_locale(bencher: Bencher) {
+    const DIRECTORIES: [&str; 4] = ["home/alice/mail", "opt/tools/bin", "srv/www", "var/cache"];
+    let data = generate_lines(|index, random| {
+        format!("/{}/{random:08x}", DIRECTORIES[index % DIRECTORIES.len()])
+    });
+    bench_single_thread(bencher, &data);
+}
+
+/// Benchmark already sorted input
+#[divan::bench]
+fn sort_sorted_c_locale(bencher: Bencher) {
+    let data = generate_lines(|index, random| format!("{index:08} {random:08x}"));
+    bench_single_thread(bencher, &data);
 }
 
 fn main() {
