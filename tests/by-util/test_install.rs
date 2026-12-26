@@ -2985,6 +2985,31 @@ fn test_install_unwritable_target_dir_names_the_file() {
         .stderr_is("install: cannot create regular file 'ro/dst': Permission denied\n");
 }
 
+#[test]
+fn test_install_unreachable_target_reports_the_create() {
+    // GNU has no "invalid target": it names the error the create would hit.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.touch("src");
+    at.touch("file");
+    at.symlink_file("nowhere", "dangling");
+
+    for target in ["nodir/out", "a/b/c", "dangling/out"] {
+        ts.ucmd()
+            .args(&["src", target])
+            .fails_with_code(1)
+            .stderr_is(format!(
+                "install: cannot create regular file '{target}': No such file or directory\n"
+            ));
+    }
+
+    // A component that exists but is not a directory comes out of the stat.
+    ts.ucmd()
+        .args(&["src", "file/out"])
+        .fails_with_code(1)
+        .stderr_is("install: cannot stat 'file/out': Not a directory\n");
+}
+
 /// A failed ownership change must not leave the setuid/setgid mode applied.
 #[test]
 fn test_install_failed_chown_does_not_leave_setuid() {

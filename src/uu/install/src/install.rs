@@ -79,8 +79,6 @@ enum InstallError {
     #[error("{}", translate!("install-error-chown-failed", "path" => .0.quote(), "error" => .1))]
     ChownFailed(PathBuf, String),
 
-    #[error("{}", translate!("install-error-invalid-target", "path" => .0.quote()))]
-    InvalidTarget(PathBuf),
 
     #[error("{}", translate!("install-error-target-not-dir", "path" => .0.quote(), "error" => strip_errno(.1)))]
     TargetDirIsntDir(PathBuf, #[source] std::io::Error),
@@ -872,7 +870,10 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                 copy(source, &target, b)
             }
         } else {
-            Err(InstallError::InvalidTarget(target).into())
+            // GNU has no "invalid target": it reports what creating the file
+            // would have failed with. A component that is not a directory
+            // surfaces from the stat, anything else from the create.
+            Err(cannot_create_target_error(&target))
         }
     }
 }
@@ -1048,6 +1049,19 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
 /// Name the file that could not be read, the way GNU does.
 fn open_for_reading_error(from: &Path) -> impl Fn(std::io::Error) -> InstallError + '_ {
     move |err| InstallError::OpenForReadingFailed(from.to_path_buf(), err)
+}
+
+/// Report a target that cannot be written to the way GNU does, by naming the
+/// error the create would have raised rather than calling the target invalid.
+fn cannot_create_target_error(target: &Path) -> Box<dyn UError> {
+    let err = target
+        .metadata()
+        .err()
+        .unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
+    if err.raw_os_error() == Some(uucore::libc::ENOTDIR) {
+        return err.map_err_context(|| format!("cannot stat {}", target.quote()));
+    }
+    InstallError::CreateRegularFileFailed(target.to_path_buf(), err).into()
 }
 
 /// Name the file that could not be created, the way GNU does.
