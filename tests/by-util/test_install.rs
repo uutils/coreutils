@@ -926,6 +926,8 @@ fn test_install_and_strip_with_non_utf8_program_name() {
         .env("STRIP_SCRIPT", script)
         .arg("-c")
         .arg("printf '%s' \"$STRIP_SCRIPT\" > \"$1\"")
+        // First operand after the command string becomes $0, the second one $1.
+        .arg("sh")
         .arg(&name)
         .succeeds();
     fs::set_permissions(at.plus(&name), fs::Permissions::from_mode(0o755)).unwrap();
