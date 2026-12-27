@@ -7,6 +7,7 @@
 
 mod count_fast;
 mod countable;
+mod multibyte;
 mod utf8;
 mod word_count;
 
@@ -40,6 +41,7 @@ use uucore::{
 use crate::{
     count_fast::{count_bytes_chars_and_lines_fast, count_bytes_fast},
     countable::WordCountable,
+    multibyte::{count_bytes_chars_and_lines_multibyte, count_multibyte},
     word_count::WordCount,
 };
 
@@ -49,8 +51,7 @@ const MINIMUM_WIDTH: usize = 7;
 struct Settings<'a> {
     show_bytes: bool,
     show_chars: bool,
-    count_chars_as_bytes: bool,
-    is_utf8: bool,
+    encoding: Encoding,
     show_lines: bool,
     show_words: bool,
     show_max_line_length: bool,
@@ -68,8 +69,7 @@ impl Default for Settings<'_> {
         Self {
             show_bytes: true,
             show_chars: false,
-            count_chars_as_bytes: false,
-            is_utf8: locale_encoding() == Encoding::Utf8,
+            encoding: locale_encoding(),
             show_lines: true,
             show_words: true,
             show_max_line_length: false,
@@ -93,15 +93,12 @@ impl<'a> Settings<'a> {
             .map(Into::into)
             .unwrap_or_default();
 
-        let show_chars = matches.get_flag(options::CHAR);
-        let show_words = matches.get_flag(options::WORDS);
         let settings = Self {
             show_bytes: matches.get_flag(options::BYTES),
-            show_chars,
-            count_chars_as_bytes: show_chars && locale_encoding() == Encoding::SingleByte,
-            is_utf8: show_words && locale_encoding() == Encoding::Utf8,
+            show_chars: matches.get_flag(options::CHAR),
+            encoding: locale_encoding(),
             show_lines: matches.get_flag(options::LINES),
-            show_words,
+            show_words: matches.get_flag(options::WORDS),
             show_max_line_length: matches.get_flag(options::MAX_LINE_LENGTH),
             debug: matches.get_flag(options::DEBUG),
             files0_from,
@@ -122,6 +119,18 @@ impl<'a> Settings<'a> {
                 ..Default::default()
             }
         }
+    }
+
+    fn count_chars_as_bytes(&self) -> bool {
+        self.show_chars && self.encoding == Encoding::SingleByte
+    }
+
+    fn is_utf8(&self) -> bool {
+        self.show_words && self.encoding == Encoding::Utf8
+    }
+
+    fn is_non_utf8_multibyte(&self) -> bool {
+        !matches!(self.encoding, Encoding::SingleByte | Encoding::Utf8)
     }
 
     fn number_enabled(&self) -> u32 {
@@ -523,7 +532,7 @@ fn word_count_from_reader<T: WordCountable>(
             count_bytes_chars_and_lines_fast::<_, false, false, true>(&mut reader)
         }
         // show_chars (single-byte locale)
-        (_, true, false, false, false) if settings.count_chars_as_bytes => {
+        (_, true, false, false, false) if settings.count_chars_as_bytes() => {
             let (bytes, error) = count_bytes_fast(&mut reader);
             (
                 WordCount {
@@ -534,16 +543,37 @@ fn word_count_from_reader<T: WordCountable>(
                 error,
             )
         }
-        // show_chars
-        (false, true, false, false, false) => {
-            count_bytes_chars_and_lines_fast::<_, false, true, false>(&mut reader)
-        }
         // show_chars, show_lines (single-byte locale)
-        (_, true, true, false, false) if settings.count_chars_as_bytes => {
+        (_, true, true, false, false) if settings.count_chars_as_bytes() => {
             let (mut count, error) =
                 count_bytes_chars_and_lines_fast::<_, true, false, true>(&mut reader);
             count.chars = count.bytes;
             (count, error)
+        }
+        // show_chars (non-UTF-8 multibyte locale)
+        (show_bytes, true, show_lines, false, false) if settings.is_non_utf8_multibyte() => {
+            match (show_bytes, show_lines) {
+                (false, false) => count_bytes_chars_and_lines_multibyte::<_, false, false>(
+                    &mut reader,
+                    settings.encoding,
+                ),
+                (false, true) => count_bytes_chars_and_lines_multibyte::<_, false, true>(
+                    &mut reader,
+                    settings.encoding,
+                ),
+                (true, false) => count_bytes_chars_and_lines_multibyte::<_, true, false>(
+                    &mut reader,
+                    settings.encoding,
+                ),
+                (true, true) => count_bytes_chars_and_lines_multibyte::<_, true, true>(
+                    &mut reader,
+                    settings.encoding,
+                ),
+            }
+        }
+        // show_chars
+        (false, true, false, false, false) => {
+            count_bytes_chars_and_lines_fast::<_, false, true, false>(&mut reader)
         }
         // show_chars, show_lines
         (false, true, true, false, false) => {
@@ -561,100 +591,104 @@ fn word_count_from_reader<T: WordCountable>(
         (true, true, true, false, false) => {
             count_bytes_chars_and_lines_fast::<_, true, true, true>(&mut reader)
         }
+        // show_words / show_max_line_length (non-UTF-8 multibyte locale)
+        (_, _, _, true, _) | (_, _, _, _, true) if settings.is_non_utf8_multibyte() => {
+            count_multibyte(&mut reader, settings, *IS_POSIXLY_CORRECT)
+        }
         // show_words
         (_, false, false, false, true) => {
             word_count_from_reader_specialized::<_, false, false, false, true>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_max_line_length
         (_, false, false, true, false) => {
             word_count_from_reader_specialized::<_, false, false, true, false>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_max_line_length, show_words
         (_, false, false, true, true) => {
             word_count_from_reader_specialized::<_, false, false, true, true>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_lines, show_words
         (_, false, true, false, true) => {
             word_count_from_reader_specialized::<_, false, true, false, true>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_lines, show_max_line_length
         (_, false, true, true, false) => {
             word_count_from_reader_specialized::<_, false, true, true, false>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_lines, show_max_line_length, show_words
         (_, false, true, true, true) => {
             word_count_from_reader_specialized::<_, false, true, true, true>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_chars, show_words
         (_, true, false, false, true) => {
             word_count_from_reader_specialized::<_, true, false, false, true>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_chars, show_max_line_length
         (_, true, false, true, false) => {
             word_count_from_reader_specialized::<_, true, false, true, false>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_chars, show_max_line_length, show_words
         (_, true, false, true, true) => {
             word_count_from_reader_specialized::<_, true, false, true, true>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_chars, show_lines, show_words
         (_, true, true, false, true) => {
             word_count_from_reader_specialized::<_, true, true, false, true>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_chars, show_lines, show_max_line_length
         (_, true, true, true, false) => {
             word_count_from_reader_specialized::<_, true, true, true, false>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
         // show_chars, show_lines, show_max_line_length, show_words
         (_, true, true, true, true) => {
             word_count_from_reader_specialized::<_, true, true, true, true>(
                 reader,
-                settings.count_chars_as_bytes,
-                settings.is_utf8,
+                settings.count_chars_as_bytes(),
+                settings.is_utf8(),
             )
         }
     }
