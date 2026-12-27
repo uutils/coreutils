@@ -1815,6 +1815,20 @@ fn test_od_strings_with_n_flag() {
         .stdout_only("0000000 foo\n0000004 bar\n");
 }
 
+#[rstest::rstest]
+#[case::limit_after_nul(&["-N6", "-S0"], "0000000 ab\n0000003 cd\n")]
+#[case::limit_inside_string(&["-N5", "-S0"], "0000000 ab\n0000003 cd\n")]
+#[case::empty_string_before_limit(&["-N1", "-S0", "-j2"], "0000002 \n")]
+#[case::zero_limit(&["-N0", "-S0"], "")]
+fn test_od_strings_zero_length_with_limit(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .ignore_stdin_write_error() // -N0 exits without reading stdin
+        .run_piped_stdin(&b"ab\0cd\0ef"[..])
+        .success()
+        .stdout_only(expected);
+}
+
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
 mod diagnostics {
     use super::*;
