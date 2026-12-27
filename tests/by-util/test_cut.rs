@@ -1071,6 +1071,7 @@ fn test_emoji_delim() {
         .stdout_only("🌹\n");
 }
 
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[cfg(target_os = "linux")]
 #[test]
 fn test_failed_write_is_reported() {

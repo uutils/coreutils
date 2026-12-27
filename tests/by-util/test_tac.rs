@@ -11,6 +11,7 @@ use uutests::new_ucmd;
 use uutests::util::TestScenario;
 use uutests::util_name;
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_tac_non_utf8_paths() {
@@ -274,6 +275,7 @@ fn test_null_separator() {
         .stdout_is("b\0a\0");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(unix)]
 fn test_non_utf8_separator() {
@@ -287,6 +289,7 @@ fn test_non_utf8_separator() {
         .stdout_is_bytes(b"21\xe9");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(unix)]
 fn test_non_utf8_regex_separator() {
@@ -440,6 +443,7 @@ fn test_regex_before() {
 }
 
 #[cfg(target_os = "linux")]
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 fn test_failed_write_is_reported() {
     new_ucmd!()

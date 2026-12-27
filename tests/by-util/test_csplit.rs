@@ -1788,6 +1788,7 @@ fn repeat_everything() {
 }
 
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoFifo)]
 #[test]
 fn test_named_pipe_input_file() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1845,6 +1846,7 @@ fn test_stdin_no_trailing_newline() {
         .stdout_only("2\n5\n");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_csplit_non_utf8_paths() {
@@ -1858,6 +1860,7 @@ fn test_csplit_non_utf8_paths() {
 }
 
 /// Test write error detection using /dev/full
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_write_error_dev_full() {
@@ -1874,6 +1877,7 @@ fn test_write_error_dev_full() {
 }
 
 /// Test write error with -k keeps files
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_write_error_dev_full_keep_files() {
@@ -1991,7 +1995,12 @@ fn test_repeat_count_overflow() {
 fn test_repeat_count_saturates_at_usize_max() {
     // Repro for #12495: the `+ 1` on a usize::MAX count used to overflow.
     // usize::MAX is formatted so the count parses on 32- and 64-bit alike.
-    let max = usize::MAX;
+    // Under the WASI runner the binary under test is wasm32, whatever the host is.
+    let max = if cfg!(wasi_runner) {
+        u32::MAX as usize
+    } else {
+        usize::MAX
+    };
     new_ucmd!()
         .args(&["numbers50.txt", "10", &format!("{{{max}}}")])
         .fails_with_code(1)

@@ -8666,6 +8666,7 @@ fn test_no_extra_stat_without_recursion() {
 }
 
 #[cfg(target_os = "linux")]
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 fn test_write_error() {
     let ts = TestScenario::new(util_name!());
@@ -8684,6 +8685,7 @@ fn test_write_error() {
 }
 
 #[cfg(target_os = "linux")]
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 fn test_dired_write_error() {
     let ts = TestScenario::new(util_name!());

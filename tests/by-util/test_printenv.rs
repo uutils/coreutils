@@ -343,6 +343,7 @@ fn test_json_non_utf8_name() {
         .stdout_only("[{\"name\":\"A\u{fffd}\",\"value\":\"1\"}]\n");
 }
 #[cfg(target_os = "linux")]
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 fn test_write_error_exit_code() {
     for args in [&["KEY"][..], &["-0", "KEY"], &[]] {

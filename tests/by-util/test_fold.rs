@@ -434,6 +434,7 @@ fn test_zero_width_data_line_counts() {
     );
 }
 
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
 #[test]
 fn test_fold_reports_no_space_left_on_dev_full() {

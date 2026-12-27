@@ -3005,7 +3005,6 @@ fn test_read_error_on_reader_thread(#[case] args: &[&str]) {
 
 #[test]
 #[cfg(unix)]
-#[uutests::wasip2_ignore(OsErrorMessageDiffers)]
 fn test_files0_from_unreadable_source() {
     new_ucmd!()
         .args(&["--files0-from", "."])

@@ -456,11 +456,11 @@ fn test_du_suffix_only_block_size_rounding(
     target_os = "illumos",
     target_os = "solaris"
 )))]
+#[uutests::wasi_ignore(NoLocaleData)]
 #[rstest]
 #[case::unit("fr_FR.UTF-8", "UTF-8", "'KiB", "2\u{202f}442KiB".as_bytes())]
 #[case::number("fr_FR.UTF-8", "UTF-8", "'1KiB", "2\u{202f}442".as_bytes())]
 #[case::latin1("fr_FR", "ISO-8859-1", "'KiB", b"2\xa0442KiB")]
-#[cfg_attr(wasi_runner, ignore = "WASI: locale env vars not propagated")]
 fn test_du_block_size_locale_grouping(
     #[case] locale: &str,
     #[case] charmap: &str,
