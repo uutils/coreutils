@@ -620,3 +620,13 @@ fn test_repeated_option_last_one_wins() {
         .succeeds()
         .stdout_only("c;a,b;");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("tac: failed to open '{name}' for reading: "));
+}
