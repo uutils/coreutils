@@ -22,6 +22,7 @@ fluent = { workspace = true }
 memchr = { workspace = true }
 thiserror = { workspace = true }
 uucore = { workspace = true, features = [
+  "fs",
   "i18n-collator",
   "numeric-str-cmp",
   "quoting-style",

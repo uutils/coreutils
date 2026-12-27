@@ -1316,3 +1316,34 @@ fn test_bidi_filename_not_sorted() {
         .fails_with_code(1)
         .stderr_only(format!("join: {name}:2: is not sorted: a\n"));
 }
+
+// A stdin that cannot be read must not be taken for an empty one.
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" join - /dev/null <&-"#)]
+#[case::write_only(r#"exec "$0" join - /dev/null 0>/dev/null"#)]
+#[case::second_file(r#"exec "$0" join -a 1 fields_1.txt - <&-"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", command])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("Bad file descriptor");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_files_with_closed_stdin() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("a", "1 a\n");
+    ts.fixtures.write("b", "1 b\n");
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" join a b <&-"#])
+        .arg(&ts.bin_path)
+        .succeeds()
+        .stdout_only("1 a b\n");
+}

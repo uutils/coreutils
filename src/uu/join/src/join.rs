@@ -11,7 +11,7 @@ use memchr::{Memchr3, memchr_iter, memmem::Finder};
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Stdin, Write, stdin, stdout};
+use std::io::{self, BufRead, BufReader, BufWriter, Write, stdout};
 use std::num::IntErrorKind;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
@@ -446,13 +446,17 @@ impl<'a> State<'a> {
     fn new(
         file_num: FileNum,
         name: &'a OsString,
-        stdin: &'a Stdin,
         key: usize,
         line_ending: LineEnding,
         print_unpaired: bool,
     ) -> UResult<Self> {
         let reader = if name == "-" {
-            Box::new(stdin.lock()) as Box<dyn BufRead>
+            // std's Stdin reads EBADF as end of file.
+            #[cfg(not(windows))]
+            let stdin = BufReader::new(uucore::io::StdinRaw::new());
+            #[cfg(windows)]
+            let stdin = io::stdin().lock();
+            Box::new(stdin) as Box<dyn BufRead>
         } else {
             let file = File::open(name).map_err_context(|| locale_aware_shell_escape(name))?;
             Box::new(BufReader::new(file)) as Box<dyn BufRead>
@@ -1169,12 +1173,9 @@ fn exec<Sep: Separator>(
     settings: Settings,
     sep: Sep,
 ) -> UResult<()> {
-    let stdin = stdin();
-
     let mut state1 = State::new(
         FileNum::File1,
         file1,
-        &stdin,
         settings.key1,
         settings.line_ending,
         settings.print_unpaired1,
@@ -1183,7 +1184,6 @@ fn exec<Sep: Separator>(
     let mut state2 = State::new(
         FileNum::File2,
         file2,
-        &stdin,
         settings.key2,
         settings.line_ending,
         settings.print_unpaired2,
