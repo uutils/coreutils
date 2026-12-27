@@ -1777,6 +1777,22 @@ fn test_page_width_narrower_than_leading_tab() {
 }
 
 #[rstest]
+#[case::tab_inside_line(&["-t", "-W", "12"], "a\tbcdefghij\n", "a\tbcde\n")]
+#[case::number_fills_width(&["-t", "-n:3", "-W", "4"], "xyz\nq\n", "  1:x\n  2:q\n")]
+#[case::tab_padded_by_columns(&["-t", "-2", "-w", "30", "-s|"], "ab\tc\nd\te\nf\ng\n", "ab\tc     |f\nd\te     |g\n")]
+fn test_page_width_cut_by_columns(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
 #[case::default_counts_skipped_lines(&["-l1", "+2", "-n:1"], "a\nb\n", "2:b\n")]
 #[case::explicit_one(&["-l1", "+2", "-n:1", "-N1"], "a\nb\n", "1:b\n")]
 #[case::explicit_eight(&["-l1", "+2", "-n:1", "-N8"], "a\nb\n", "8:b\n")]
