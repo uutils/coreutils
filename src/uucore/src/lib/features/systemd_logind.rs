@@ -57,13 +57,13 @@ mod ffi {
         // SAFETY: each symbol's C signature (see sd-login(3)) matches its type.
         unsafe {
             Some(Libsystemd {
-                get_sessions: *lib.get(b"sd_get_sessions\0").ok()?,
-                session_get_uid: *lib.get(b"sd_session_get_uid\0").ok()?,
-                session_get_start_time: *lib.get(b"sd_session_get_start_time\0").ok()?,
-                session_get_tty: *lib.get(b"sd_session_get_tty\0").ok()?,
-                session_get_remote_host: *lib.get(b"sd_session_get_remote_host\0").ok()?,
-                session_get_display: *lib.get(b"sd_session_get_display\0").ok()?,
-                session_get_seat: *lib.get(b"sd_session_get_seat\0").ok()?,
+                get_sessions: *lib.get(c"sd_get_sessions").ok()?,
+                session_get_uid: *lib.get(c"sd_session_get_uid").ok()?,
+                session_get_start_time: *lib.get(c"sd_session_get_start_time").ok()?,
+                session_get_tty: *lib.get(c"sd_session_get_tty").ok()?,
+                session_get_remote_host: *lib.get(c"sd_session_get_remote_host").ok()?,
+                session_get_display: *lib.get(c"sd_session_get_display").ok()?,
+                session_get_seat: *lib.get(c"sd_session_get_seat").ok()?,
             })
         }
     }

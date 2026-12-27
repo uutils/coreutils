@@ -64,6 +64,8 @@ skip = [
   { name = "hashbrown", version = "0.16.1" },
   # cexpr (via bindgen)
   { name = "nom", version = "7.1.3" },
+  # clang-sys (via bindgen)
+  { name = "libloading", version = "0.8.9" },
   # const-random-macro, rand_core
   { name = "getrandom", version = "0.2.15" },
   # num-bigint, num-prime, phf_generator
