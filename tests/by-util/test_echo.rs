@@ -22,6 +22,7 @@ use uutests::util::UCommand;
 #[case::escape_hex(&["-e", "\\x41"], "A\n")]
 #[case::escape_short_hex(&["-e", "foo\\xa bar"], "foo\n bar\n")]
 #[case::escape_no_hex(&["-e", "foo\\x bar"], "foo\\x bar\n")]
+#[case::escape_no_hex_at_end(&["-e", r"\x"], "\\x\n")]
 #[case::escape_one_slash(&["-e", "foo\\ bar"], "foo\\ bar\n")]
 #[case::escape_one_slash_multi(&["-e", "foo\\", "bar"], "foo\\ bar\n")]
 #[case::escape_newline(&["-e", "\\na"], "\na\n")]

@@ -101,7 +101,11 @@ impl FormatError {
     fn spanned(self, span: Range<usize>) -> Self {
         match self {
             Self::MissingHex(_) => Self::MissingHex(Some(span)),
-            Self::InvalidCharacter(c, digits, _) => Self::InvalidCharacter(c, digits, Some(span)),
+            Self::InvalidCharacter(c, digits, _) => {
+                // Invalid Unicode digits are still unconsumed.
+                let end = span.end + digits.len();
+                Self::InvalidCharacter(c, digits, Some(span.start..end))
+            }
             other => other,
         }
     }
@@ -200,6 +204,9 @@ impl FormatChar for EscapedChar {
             Self::Char(c) => {
                 write!(writer, "{c}")?;
             }
+            Self::OutOfRangeCodePoint(value) => {
+                write!(writer, r"\U{value:08X}")?;
+            }
             Self::Backslash(c) => {
                 writer.write_all(&[b'\\', *c])?;
             }
@@ -290,25 +297,35 @@ pub fn parse_spec_only(
     })
 }
 
-/// Parse a format string containing escape sequences
+/// Parse escapes leniently for echo, which prints an incomplete \x literally.
 pub fn parse_escape_only(
     fmt: &[u8],
     zero_octal_parsing: OctalParsing,
     escape_set: EscapeSet,
 ) -> impl Iterator<Item = EscapedChar> + '_ {
+    parse_escape_only_checked(fmt, zero_octal_parsing, escape_set)
+        .map(|item| item.unwrap_or(EscapedChar::Backslash(b'x')))
+}
+
+fn parse_escape_only_checked(
+    fmt: &[u8],
+    zero_octal_parsing: OctalParsing,
+    escape_set: EscapeSet,
+) -> impl Iterator<Item = Result<EscapedChar, FormatError>> + '_ {
     let mut current = fmt;
     std::iter::from_fn(move || match current {
         [] => None,
         [b'\\', rest @ ..] => {
             current = rest;
-            Some(
-                parse_escape_code(&mut current, zero_octal_parsing, escape_set)
-                    .unwrap_or(EscapedChar::Backslash(b'x')),
-            )
+            Some(parse_escape_code(
+                &mut current,
+                zero_octal_parsing,
+                escape_set,
+            ))
         }
         [c, rest @ ..] => {
             current = rest;
-            Some(EscapedChar::Byte(*c))
+            Some(Ok(EscapedChar::Byte(*c)))
         }
     })
 }

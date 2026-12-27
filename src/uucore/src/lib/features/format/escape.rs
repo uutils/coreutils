@@ -7,12 +7,14 @@
 
 use crate::format::FormatError;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum EscapedChar {
     /// A single byte
     Byte(u8),
     /// A unicode character
     Char(char),
+    /// A code point above the Unicode range, written as \U and eight hex digits.
+    OutOfRangeCodePoint(u32),
     /// A character prefixed with a backslash (i.e. an invalid escape sequence)
     Backslash(u8),
     /// Specifies that the string should stop (`\c`)
@@ -113,22 +115,25 @@ fn parse_code(input: &mut &[u8], base: Base) -> Option<u8> {
 
 // spell-checker:disable-next
 /// Parse `\uHHHH` and `\UHHHHHHHH`
-fn parse_unicode(input: &mut &[u8], digits: u8) -> Result<char, EscapeError> {
-    if let Some((new_digits, rest)) = input.split_at_checked(digits as usize) {
-        *input = rest;
-        let ret = new_digits
-            .iter()
-            .map(|c| Base::Hex.convert_digit(*c))
-            .collect::<Option<Vec<u8>>>()
-            .ok_or(EscapeError::MissingHexadecimalNumber)?
-            .iter()
-            .map(|n| *n as u32)
-            .reduce(|ret, n| ret.wrapping_mul(Base::Hex.as_base() as u32).wrapping_add(n))
-            .expect("must have multiple digits in unicode string");
-        char::from_u32(ret).ok_or_else(|| EscapeError::InvalidCharacters(new_digits.to_vec()))
-    } else {
-        Err(EscapeError::MissingHexadecimalNumber)
-    }
+fn parse_unicode(input: &mut &[u8], width: usize) -> Result<EscapedChar, EscapeError> {
+    let (digits, rest) = input
+        .split_at_checked(width)
+        .ok_or(EscapeError::MissingHexadecimalNumber)?;
+    let value = digits
+        .iter()
+        .try_fold(0u32, |value, &digit| {
+            Base::Hex
+                .convert_digit(digit)
+                .map(|digit| (value << 4) | u32::from(digit))
+        })
+        .ok_or(EscapeError::MissingHexadecimalNumber)?;
+    let escaped = match char::from_u32(value) {
+        Some(c) => EscapedChar::Char(c),
+        None if value > u32::from(char::MAX) => EscapedChar::OutOfRangeCodePoint(value),
+        None => return Err(EscapeError::InvalidCharacters(digits.to_vec())),
+    };
+    *input = rest;
+    Ok(escaped)
 }
 
 /// Represents an invalid escape sequence.
@@ -177,20 +182,15 @@ pub fn parse_escape_code(
             b'0' => Ok(EscapedChar::Byte(
                 parse_code(rest, Base::Oct(zero_octal_parsing)).unwrap_or(b'\0'),
             )),
-            b'u' if escape_set.has_unicode_and_quote() => match parse_unicode(rest, 4) {
-                Ok(c) => Ok(EscapedChar::Char(c)),
-                Err(EscapeError::MissingHexadecimalNumber) => Err(FormatError::MissingHex(None)),
-                Err(EscapeError::InvalidCharacters(chars)) => {
-                    Err(FormatError::InvalidCharacter('u', chars, None))
-                }
-            },
-            b'U' if escape_set.has_unicode_and_quote() => match parse_unicode(rest, 8) {
-                Ok(c) => Ok(EscapedChar::Char(c)),
-                Err(EscapeError::MissingHexadecimalNumber) => Err(FormatError::MissingHex(None)),
-                Err(EscapeError::InvalidCharacters(chars)) => {
-                    Err(FormatError::InvalidCharacter('U', chars, None))
-                }
-            },
+            b'u' | b'U' if escape_set.has_unicode_and_quote() => {
+                let width = if *c == b'u' { 4 } else { 8 };
+                parse_unicode(rest, width).map_err(|error| match error {
+                    EscapeError::MissingHexadecimalNumber => FormatError::MissingHex(None),
+                    EscapeError::InvalidCharacters(chars) => {
+                        FormatError::InvalidCharacter(char::from(*c), chars, None)
+                    }
+                })
+            }
             c => Ok(EscapedChar::Backslash(*c)),
         }
     } else {
@@ -208,16 +208,25 @@ mod tests {
         #[test]
         fn parse_ascii() {
             let input = b"2a";
-            assert_eq!(parse_unicode(&mut &input[..], 2), Ok('*'));
+            assert_eq!(
+                parse_unicode(&mut &input[..], 2),
+                Ok(EscapedChar::Char('*'))
+            );
 
             let input = b"002A";
-            assert_eq!(parse_unicode(&mut &input[..], 4), Ok('*'));
+            assert_eq!(
+                parse_unicode(&mut &input[..], 4),
+                Ok(EscapedChar::Char('*'))
+            );
         }
 
         #[test]
         fn parse_emoji_codepoint() {
             let input = b"0001F60A";
-            assert_eq!(parse_unicode(&mut &input[..], 8), Ok('😊'));
+            assert_eq!(
+                parse_unicode(&mut &input[..], 8),
+                Ok(EscapedChar::Char('😊'))
+            );
         }
 
         #[test]
@@ -240,20 +249,22 @@ mod tests {
 
         #[test]
         fn invalid_hex() {
-            let input = b"duck";
+            let mut input = b"duck tail".as_slice();
             assert_eq!(
-                parse_unicode(&mut &input[..], 4),
+                parse_unicode(&mut input, 4),
                 Err(EscapeError::MissingHexadecimalNumber)
             );
+            assert_eq!(input, b"duck tail");
         }
 
         #[test]
         fn surrogate_code_point() {
-            let input = b"d800";
+            let mut input = b"d800 tail".as_slice();
             assert_eq!(
-                parse_unicode(&mut &input[..], 4),
+                parse_unicode(&mut input, 4),
                 Err(EscapeError::InvalidCharacters(Vec::from(b"d800")))
             );
+            assert_eq!(input, b"d800 tail");
         }
     }
 }

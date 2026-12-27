@@ -17,6 +17,8 @@ use uutests::new_ucmd;
 #[case::escaped_unrecognized(&["c\\d"], "c\\d")]
 #[case::sub_b_string_handle_escapes(&["hello %b", "\\tworld"], "hello \tworld")]
 #[case::sub_b_string_ignore_subs(&["hello %b", "world %% %i"], "hello world %% %i")]
+#[case::sub_b_string_out_of_range_unicode(&["%b", r"\U0011000a!"], r"\U0011000A!")]
+#[case::escaped_unicode_out_of_range(&[r"\U0011000a!"], r"\U0011000A!")]
 #[case::sub_q_string_non_printable(&["non-printable: %q", "\"$test\""], "non-printable: '\"$test\"'")]
 #[case::sub_q_string_special_non_printable(&["non-printable: %q", "test~"], "non-printable: test~")]
 #[case::sub_q_string_empty(&["%q", ""], "''")]
@@ -159,6 +161,21 @@ fn escaped_unicode_invalid() {
             .fails_with_code(1)
             .stderr_only(format!("printf: invalid universal character name {arg}\n"));
     }
+}
+
+#[rstest]
+#[case::short_unicode(r"\u12", "", "missing hexadecimal number in escape")]
+#[case::short_long_unicode(r"\U1234", "", "missing hexadecimal number in escape")]
+#[case::no_hex_digits(r"\x", "", "missing hexadecimal number in escape")]
+#[case::surrogate(r"\ud800", "", r"invalid universal character name \ud800")]
+#[case::long_surrogate(r"\U0000d800", "", r"invalid universal character name \U0000d800")]
+#[case::keeps_prefix(r"before\u12G4tail", "before", "missing hexadecimal number in escape")]
+fn sub_b_invalid_escape(#[case] arg: &str, #[case] output: &str, #[case] error: &str) {
+    new_ucmd!()
+        .args(&["%b\n", arg])
+        .fails_with_code(1)
+        .stdout_is(output)
+        .stderr_is(format!("printf: {error}\n"));
 }
 
 #[test]
@@ -401,7 +418,7 @@ fn stop_after_additional_escape_in_b_string() {
     // A `\c` inside a %b argument must stop the entire invocation, not just
     // that argument's own expansion.
     new_ucmd!()
-        .args(&["A%bB\\n", "x\\cy"])
+        .args(&[r"A%bB\n", r"x\c\x"])
         .succeeds()
         .stdout_only("Ax");
 }

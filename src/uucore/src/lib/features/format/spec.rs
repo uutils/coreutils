@@ -11,7 +11,7 @@ use super::num_format::{
 };
 use super::{
     EscapeSet, ExtendedBigDecimal, FormatChar, FormatError, OctalParsing, check_precision,
-    parse_escape_only,
+    parse_escape_only_checked,
 };
 use crate::format::{FormatArgument, FormatArguments};
 use crate::os_str_as_bytes;
@@ -394,11 +394,18 @@ impl Spec {
                 let bytes = os_str_as_bytes(os_str)?;
                 let mut parsed = Vec::<u8>::new();
 
-                for c in parse_escape_only(
+                for item in parse_escape_only_checked(
                     bytes,
                     OctalParsing::ThreeDigits,
                     EscapeSet::WithUnicodeAndQuote,
                 ) {
+                    let c = match item {
+                        Ok(c) => c,
+                        Err(error) => {
+                            writer.write_all(&parsed)?;
+                            return Err(error);
+                        }
+                    };
                     match c.write(&mut parsed)? {
                         ControlFlow::Continue(()) => {}
                         ControlFlow::Break(()) => {
