@@ -1458,7 +1458,7 @@ fn test_df_unreadable_directory_and_fifo() {
 
     ucmd.arg("unreadable").succeeds();
 
-    let res = new_ucmd!().current_dir(&at.plus("")).arg("fifo").succeeds();
+    let res = new_ucmd!().current_dir(at.plus("")).arg("fifo").succeeds();
     assert!(!res.stdout_str().is_empty());
 
     // Restore permissions so the temp directory can be cleaned up cleanly.
