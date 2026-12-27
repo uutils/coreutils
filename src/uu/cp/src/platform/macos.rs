@@ -99,14 +99,16 @@ pub(crate) fn copy_on_write(
         }
     }
 
-    if !attempt_clone || error != 0 {
-        // clonefile(2) is either not supported or it errored out (possibly because the FS does not
-        // support COW).
+    if attempt_clone && error == 0 {
+        copy_debug.reflink = OffloadReflinkDebug::Yes;
+    } else {
         if reflink_mode == ReflinkMode::Always {
             return Err(translate!("cp-error-failed-to-clone", "source" => source.quote(), "dest" => dest.quote(), "error" => error)
                 .into());
         }
-        copy_debug.reflink = OffloadReflinkDebug::Yes;
+        if reflink_mode == ReflinkMode::Never {
+            copy_debug.reflink = OffloadReflinkDebug::No;
+        }
         if source_is_stream {
             let mut src_file =
                 File::open(source).map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;

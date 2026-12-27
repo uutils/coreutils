@@ -3435,7 +3435,9 @@ fn test_cp_reflink_never_does_not_clonefile() {
     let past = FileTime::from_unix_time(1_000_000_000, 0); // 2001-09-09
     filetime::set_file_times(at.plus("src"), past, past).unwrap();
 
-    ucmd.arg("--reflink=never").arg("src").arg("dst").succeeds();
+    ucmd.args(&["--debug", "--reflink=never", "src", "dst"])
+        .succeeds()
+        .stdout_contains("reflink: no,");
 
     assert_eq!(at.read("dst"), "reflink never contents");
     let src_mtime = FileTime::from_last_modification_time(&at.metadata("src"));
@@ -5379,12 +5381,24 @@ fn test_cp_archive_on_directory_ending_dot() {
     assert!(at.file_exists("dir2/file"));
 }
 
+// The temporary filesystem may not support clonefile. Probe it without relying on --debug.
+#[cfg(target_vendor = "apple")]
+fn expected_macos_auto_debug() -> &'static str {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    if ucmd.args(&["--reflink=always", "a", "b"]).run().succeeded() {
+        "copy offload: unknown, reflink: yes, sparse detection: unsupported\n"
+    } else {
+        "copy offload: unknown, reflink: unsupported, sparse detection: unsupported\n"
+    }
+}
+
 #[uutests::wasi_ignore(DebugReportsUnsupported)]
 #[test]
 #[cfg(any(windows, target_vendor = "apple", target_os = "linux"))]
 fn test_cp_debug_default() {
     #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported\n";
+    let expected = expected_macos_auto_debug();
     #[cfg(target_os = "linux")]
     let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no\n";
     #[cfg(windows)]
@@ -5423,7 +5437,7 @@ fn test_cp_debug_multiple_default() {
         .succeeds();
 
     #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
+    let expected = expected_macos_auto_debug();
     #[cfg(target_os = "linux")]
     let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
     #[cfg(windows)]
@@ -5498,7 +5512,7 @@ fn test_cp_debug_sparse_auto() {
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     {
         #[cfg(target_vendor = "apple")]
-        let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
+        let expected = expected_macos_auto_debug();
         #[cfg(target_os = "linux")]
         let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
 
@@ -5517,7 +5531,7 @@ fn test_cp_debug_sparse_auto() {
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn test_cp_debug_reflink_auto() {
     #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
+    let expected = expected_macos_auto_debug();
     #[cfg(target_os = "linux")]
     let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
 
