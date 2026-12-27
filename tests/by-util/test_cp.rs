@@ -10430,3 +10430,30 @@ fn test_cp_link_onto_itself_with_other_case() {
         assert_eq!(at.read("file"), "content");
     }
 }
+
+/// Nothing gets replaced, so there's nothing to ask, and a later source can have its name.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(not(target_os = "android"))]
+fn test_cp_link_already_linked_update() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("dir");
+    at.mkdir("target");
+    at.write("dir/file", "first");
+    at.hard_link("dir/file", "target/file");
+    at.write("file", "second");
+
+    ts.ucmd()
+        .args(&["-l", "-i", "--update=none", "dir/file", "file", "target"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("target/file"), "first");
+
+    ts.ucmd()
+        .args(&["-l", "-f", "dir/file", "file", "target"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("target/file"), "second");
+    assert_eq!(at.read("dir/file"), "first");
+}

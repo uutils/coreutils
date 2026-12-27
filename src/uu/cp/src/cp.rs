@@ -2809,7 +2809,10 @@ fn copy_file(
     if initial_dest_metadata.is_some()
         && is_already_linked(source, dest, options, source_in_command_line)
     {
-        return options.overwrite.verify(dest, options.debug);
+        if options.update == UpdateMode::All {
+            options.overwrite.verify(dest, options.debug)?;
+        }
+        return Err(CpError::Skipped);
     }
     // Fail if dest is a dangling symlink or a symlink this program created previously
     if dest_is_symlink {
