@@ -31,7 +31,7 @@ pub(crate) fn print_checksums<'a>(
     let mut digest = algo.create_digest();
     for filename in files {
         let mut reader: Box<dyn Read> = if filename == "-" {
-            Box::new(stdin_reader())
+            Box::new(BufReader::new(stdin_reader()))
         } else {
             match File::open(Path::new(filename)) {
                 Ok(file) => Box::new(BufReader::new(file)),

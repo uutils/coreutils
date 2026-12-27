@@ -133,7 +133,7 @@ impl AsFd for StdinRaw {
 
 #[cfg(all(feature = "rustix", not(windows)))]
 pub fn stdin_reader() -> impl io::Read {
-    io::BufReader::new(StdinRaw::new())
+    StdinRaw::new()
 }
 
 #[cfg(not(all(feature = "rustix", not(windows))))]
