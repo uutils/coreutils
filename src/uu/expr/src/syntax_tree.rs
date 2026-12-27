@@ -272,6 +272,7 @@ fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
     let mut prev_is_escaped = false;
     let mut in_bracket = false;
     let mut bracket_start_idx = 0;
+    let mut bracket_element_delimiter = None;
     let mut is_start_of_expression = true;
     let mut after_anchor_caret = false;
 
@@ -283,8 +284,19 @@ fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
         if in_bracket {
             let is_first = re_string.len() == bracket_start_idx + 1
                 || (re_string.ends_with("[^") && re_string.len() == bracket_start_idx + 2);
-            if curr == ']' && !curr_is_escaped && !is_first {
-                in_bracket = false;
+            match (bracket_element_delimiter, curr) {
+                // POSIX elements such as [:digit:] have their own closing bracket.
+                (None, '[') => {
+                    bracket_element_delimiter = pattern_chars
+                        .peek()
+                        .copied()
+                        .filter(|c| matches!(c, ':' | '.' | '='));
+                }
+                (Some(delimiter), ']') if prev == delimiter => bracket_element_delimiter = None,
+                (None, ']') if !is_first => in_bracket = false,
+                // Escape the literal backslash for the regex engine.
+                (_, '\\') => re_string.push('\\'),
+                _ => {}
             }
             re_string.push(curr);
         } else {
