@@ -2097,6 +2097,49 @@ fn test_compress_fail() {
     assert_eq!(result.stdout_str(), expected);
 }
 
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
+#[test]
+fn test_tmp_failure_when_flush_exceeds_file_size_limit() {
+    let mut input = String::new();
+    for number in 1..=5000 {
+        writeln!(input, "{number}").unwrap();
+    }
+
+    new_ucmd!()
+        .args(&["-S", "10k"])
+        .env("LC_ALL", "C")
+        .limit(Resource::FSIZE, 1024, 1024)
+        .ignore_sigxfsz()
+        .pipe_in(input)
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("write failed")
+        .stderr_contains("File too large");
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(CompressProgramBypassed)]
+#[rstest]
+#[case::compress("cat >/dev/null\nkill -KILL \"$$\"\n")]
+#[case::decompress("if [ \"$1\" = -d ]; then kill -KILL \"$$\"; fi\nexec cat\n")]
+fn test_tmp_failure_when_compress_program_is_killed(#[case] script: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("compress", &format!("#!/bin/sh\n{script}"));
+    at.set_mode("compress", 0o700);
+
+    ucmd.args(&[
+        "-S",
+        "10k",
+        "--compress-program",
+        "./compress",
+        "ext_sort.txt",
+    ])
+    .fails_with_code(2)
+    .no_stdout()
+    .stderr_contains("terminated abnormally");
+}
+
 #[test]
 fn test_merge_batches() {
     new_ucmd!()

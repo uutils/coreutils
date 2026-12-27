@@ -188,11 +188,9 @@ pub fn merge_with_file_limit<
             let mut tmp_file =
                 Tmp::create(tmp_dir.next_file()?, settings.compress_prog.as_deref())?;
             let merger = merge_without_limit(files.by_ref().take(batch_size), settings)?;
-            merger.write_all_to(settings, tmp_file.as_write(), |error| {
-                SortError::WriteFailed {
-                    context: "write failed".into(),
-                    error,
-                }
+            let (writer, path) = tmp_file.writer_and_path();
+            merger.write_all_to(settings, writer, |error| {
+                SortError::write_failed(path.as_os_str(), error)
             })?;
             temporary_files.push(tmp_file.finished_writing()?);
         }
@@ -500,9 +498,15 @@ impl FileMerger<'_> {
     }
 }
 
-/// Wait for the child to exit and check its exit code.
+/// Wait for the child to exit successfully.
 fn check_child_success(mut child: Child, program: &str) -> UResult<()> {
-    if matches!(child.wait().map(|e| e.code()), Ok(Some(0) | None) | Err(_)) {
+    let status = child
+        .wait()
+        .map_err(|error| SortError::CompressProgWaitFailed {
+            prog: program.to_owned(),
+            error,
+        })?;
+    if status.success() {
         Ok(())
     } else {
         Err(SortError::CompressProgTerminatedAbnormally {
@@ -517,9 +521,9 @@ pub trait WriteableTmpFile: Sized {
     type Closed: ClosedTmpFile;
     type InnerWrite: Write;
     fn create(file: (File, TmpPath), compress_prog: Option<&str>) -> UResult<Self>;
-    /// Closes the temporary file.
+    /// Flushes and closes the temporary file.
     fn finished_writing(self) -> UResult<Self::Closed>;
-    fn as_write(&mut self) -> &mut Self::InnerWrite;
+    fn writer_and_path(&mut self) -> (&mut Self::InnerWrite, &Path);
 }
 /// A temporary file that is (temporarily) closed, but can be reopened.
 pub trait ClosedTmpFile {
@@ -558,12 +562,15 @@ impl WriteableTmpFile for WriteablePlainTmpFile {
         })
     }
 
-    fn finished_writing(self) -> UResult<Self::Closed> {
+    fn finished_writing(mut self) -> UResult<Self::Closed> {
+        self.file
+            .flush()
+            .map_err(|error| SortError::write_failed(self.path.path().as_os_str(), error))?;
         Ok(ClosedPlainTmpFile { path: self.path })
     }
 
-    fn as_write(&mut self) -> &mut Self::InnerWrite {
-        &mut self.file
+    fn writer_and_path(&mut self) -> (&mut Self::InnerWrite, &Path) {
+        (&mut self.file, self.path.path())
     }
 }
 impl ClosedTmpFile for ClosedPlainTmpFile {
@@ -635,17 +642,22 @@ impl WriteableTmpFile for WriteableCompressedTmpFile {
         })
     }
 
-    fn finished_writing(self) -> UResult<Self::Closed> {
+    fn finished_writing(mut self) -> UResult<Self::Closed> {
+        let flush_result = self.child_stdin.flush();
         drop(self.child_stdin);
+        // Reap the compressor even when flushing failed, and report its
+        // failure first if it explains a broken pipe.
         check_child_success(self.child, &self.compress_prog)?;
+        flush_result
+            .map_err(|error| SortError::write_failed(self.path.path().as_os_str(), error))?;
         Ok(ClosedCompressedTmpFile {
             path: self.path,
             compress_prog: self.compress_prog,
         })
     }
 
-    fn as_write(&mut self) -> &mut Self::InnerWrite {
-        &mut self.child_stdin
+    fn writer_and_path(&mut self) -> (&mut Self::InnerWrite, &Path) {
+        (&mut self.child_stdin, self.path.path())
     }
 }
 impl ClosedTmpFile for ClosedCompressedTmpFile {
@@ -709,6 +721,20 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_tmp_failure_when_compressor_closes_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tmp_dir = TmpDirWrapper::new(dir.path().to_owned());
+        let mut file =
+            WriteableCompressedTmpFile::create(tmp_dir.next_file().unwrap(), Some("true")).unwrap();
+        assert!(file.child.wait().unwrap().success());
+
+        file.child_stdin.write_all(b"data\n").unwrap();
+        let error = file.finished_writing().err().expect("flush must fail");
+        assert_eq!(error.code(), 2);
+    }
 
     /// When the output file is also an input it is copied to a temporary file
     /// first. That copy must stay private to the owner: `fs::copy` would carry the

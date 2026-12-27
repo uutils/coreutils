@@ -167,6 +167,9 @@ pub enum SortError {
     #[error("{}", translate!("sort-compress-prog-execution-failed", "prog" => .prog, "error" => strip_errno(.error)))]
     CompressProgExecutionFailed { prog: String, error: std::io::Error },
 
+    #[error("{}", translate!("sort-compress-prog-wait-failed", "prog" => .prog.quote(), "error" => strip_errno(.error)))]
+    CompressProgWaitFailed { prog: String, error: std::io::Error },
+
     #[error("{}", translate!("sort-compress-prog-terminated-abnormally", "prog" => .prog.quote()))]
     CompressProgTerminatedAbnormally { prog: String },
 
@@ -199,6 +202,15 @@ pub enum SortError {
 
     #[error("{}", translate_text!("sort-invalid-zero-length-filename", "file" => .file.maybe_quote(), "line_num" => .line_num))]
     ZeroLengthFileName { file: PathBuf, line_num: usize },
+}
+
+impl SortError {
+    fn write_failed(output: &OsStr, error: std::io::Error) -> Self {
+        Self::WriteFailed {
+            context: translate_text!("sort-error-write-failed", "output" => output.maybe_quote()),
+            error,
+        }
+    }
 }
 
 impl UError for SortError {
@@ -296,10 +308,7 @@ impl Output {
             .as_output_name()
             .unwrap_or(OsStr::new("standard output"))
             .to_owned();
-        move |error| SortError::WriteFailed {
-            context: translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote()),
-            error,
-        }
+        move |error| SortError::write_failed(&output_name, error)
     }
 }
 
