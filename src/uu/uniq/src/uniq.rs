@@ -19,7 +19,7 @@ use uucore::format_usage;
 use uucore::io::InputReader;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
 use uucore::posix::allows_traditional_usage;
-use uucore::translate;
+use uucore::{translate, translate_text};
 
 pub mod options {
     pub static ALL_REPEATED: &str = "all-repeated";
@@ -354,10 +354,10 @@ fn opt_parsed(opt_name: &str, error_key: &str, matches: &ArgMatches) -> UResult<
     match arg_str.parse::<usize>() {
         Ok(v) => Ok(Some(v)),
         Err(e) if *e.kind() == IntErrorKind::PosOverflow => Ok(Some(usize::MAX)),
-        // GNU prints the value as given, without quoting.
+        // translate_text! keeps number-like values such as "1.0" as given
         Err(_) => Err(USimpleError::new(
             1,
-            translate!(error_key, "arg" => arg_str.as_str()),
+            translate_text!(error_key, "arg" => arg_str.quote()),
         )),
     }
 }

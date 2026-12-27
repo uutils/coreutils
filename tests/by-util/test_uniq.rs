@@ -154,30 +154,20 @@ fn test_clustered_option_value_is_not_obsolete(#[case] arg: &str, #[case] expect
         .stdout_only(expected);
 }
 
-#[test]
-fn test_invalid_number_messages() {
-    for (opt, what) in [
-        ("-f", "fields to skip"),
-        ("-s", "bytes to skip"),
-        ("-w", "bytes to compare"),
-    ] {
-        new_ucmd!()
-            .args(&[opt, "1x"])
-            .fails_with_code(1)
-            .stderr_only(format!("uniq: 1x: invalid number of {what}\n"));
-    }
+#[rstest]
+#[case::fields(&["-f", "1x"], "'1x': invalid number of fields to skip")]
+#[case::bytes_to_skip(&["-s", "1x"], "'1x': invalid number of bytes to skip")]
+#[case::bytes_to_compare(&["-w", "1x"], "'1x': invalid number of bytes to compare")]
+#[case::long_option(&["--skip-fields=x"], "'x': invalid number of fields to skip")]
+#[case::empty(&["--skip-fields="], "'': invalid number of fields to skip")]
+#[case::space(&["-w", "a b"], "'a b': invalid number of bytes to compare")]
+#[case::decimal(&["-f", "2.50"], "'2.50': invalid number of fields to skip")]
+#[case::exponent(&["-s", "4e2"], "'4e2': invalid number of bytes to skip")]
+fn test_invalid_number_messages(#[case] args: &[&str], #[case] message: &str) {
     new_ucmd!()
-        .arg("--skip-fields=x")
+        .args(args)
         .fails_with_code(1)
-        .stderr_only("uniq: x: invalid number of fields to skip\n");
-    new_ucmd!()
-        .arg("--skip-fields=")
-        .fails_with_code(1)
-        .stderr_only("uniq: : invalid number of fields to skip\n");
-    new_ucmd!()
-        .args(&["-w", "a b"])
-        .fails_with_code(1)
-        .stderr_only("uniq: a b: invalid number of bytes to compare\n");
+        .stderr_only(format!("uniq: {message}\n"));
 }
 
 #[test]
