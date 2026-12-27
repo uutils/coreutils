@@ -28,9 +28,6 @@ uucore = { workspace = true, features = [
   "rustix",
 ] }
 
-[target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
-rustix = { workspace = true, features = ["std", "stdio"] }
-
 [dev-dependencies]
 divan = { workspace = true }
 rustix = { workspace = true, features = ["stdio", "fs"] }

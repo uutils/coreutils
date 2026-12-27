@@ -538,9 +538,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         handle_args(byte_args.into_iter(), &options, format_args.as_deref())
     } else {
         // std::io::Stdin treats EBADF as EOF.
-        #[cfg(any(unix, target_os = "wasi"))]
-        let stdin = std::io::BufReader::new(uucore::io::RawReader(rustix::stdio::stdin()));
-        #[cfg(not(any(unix, target_os = "wasi")))]
+        #[cfg(not(windows))]
+        let stdin = std::io::BufReader::new(uucore::io::StdinRaw::new());
+        #[cfg(windows)]
         let stdin = std::io::stdin().lock();
         handle_buffer(stdin, &options)
     };
