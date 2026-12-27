@@ -1334,13 +1334,17 @@ fn test_cut_chars_utf8_mixed_ascii_lines() {
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
-#[test]
+#[rstest::rstest]
+#[case::bytes("-b1")]
+#[case::characters("-c1")]
+#[case::fields("-f1")]
+#[case::whitespace_fields("-wf1")]
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn test_read_error() {
+fn test_read_error(#[case] selection: &str) {
     new_ucmd!()
-        .args(&["-c1", "/proc/self/mem"])
+        .args(&[selection, "/proc/self/mem"])
         .fails_with_code(1)
-        .stderr_is("cut: Input/output error\n");
+        .stderr_only("cut: /proc/self/mem: Input/output error\n");
 }
 
 #[cfg(unix)]
