@@ -1818,25 +1818,29 @@ impl OverwriteMode {
 /// are stable and WASI-backed, so use those instead there.
 // On non-wasi targets this can never fail, but the wasi branch below can.
 #[cfg_attr(not(target_os = "wasi"), allow(clippy::unnecessary_wraps))]
-fn source_times(source_metadata: &Metadata, context: &str) -> CopyResult<(FileTime, FileTime)> {
+fn source_times(
+    source_metadata: &Metadata,
+    source: &Path,
+    dest: &Path,
+) -> CopyResult<(FileTime, FileTime)> {
     #[cfg(target_os = "wasi")]
     {
         Ok((
             FileTime::from(
                 source_metadata
                     .accessed()
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?,
+                    .map_err(|e| CpError::IoErrContext(e, context_for(source, dest)))?,
             ),
             FileTime::from(
                 source_metadata
                     .modified()
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?,
+                    .map_err(|e| CpError::IoErrContext(e, context_for(source, dest)))?,
             ),
         ))
     }
     #[cfg(not(target_os = "wasi"))]
     {
-        let _ = context;
+        let _ = (source, dest);
         Ok((
             FileTime::from_last_access_time(source_metadata),
             FileTime::from_last_modification_time(source_metadata),
@@ -1975,10 +1979,8 @@ pub(crate) fn copy_attributes(
     dest_is_freshly_created_dir: bool,
     skip_selinux_xattr: bool,
 ) -> CopyResult<()> {
-    let context = context_for(source, dest);
-    let context = context.as_str();
-    let source_metadata =
-        fs::symlink_metadata(source).map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+    let source_metadata = fs::symlink_metadata(source)
+        .map_err(|e| CpError::IoErrContext(e, context_for(source, dest)))?;
 
     let mode_explicitly_disabled = matches!(attributes.mode, Preserve::No { explicit: true });
 
@@ -2057,7 +2059,7 @@ pub(crate) fn copy_attributes(
             let source_perms = source_metadata.permissions();
 
             fs::set_permissions(dest, source_perms)
-                .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+                .map_err(|e| CpError::IoErrContext(e, context_for(source, dest)))?;
             // GNU `cp -p` preserves POSIX ACLs as part of mode. On Linux the
             // ACLs are stored as `system.posix_acl_*` xattrs; copy just those
             // so we keep ACL parity with GNU without preserving user xattrs
@@ -2085,7 +2087,7 @@ pub(crate) fn copy_attributes(
     ownership_result?;
 
     handle_preserve(attributes.timestamps, || -> CopyResult<()> {
-        let (atime, mtime) = source_times(&source_metadata, context)?;
+        let (atime, mtime) = source_times(&source_metadata, source, dest)?;
         // `set_file_times` opens the destination (O_RDONLY) before calling
         // futimens; opening a FIFO or device with no peer blocks forever, and a
         // socket cannot be opened at all. For symlinks and these special files
@@ -2636,7 +2638,6 @@ fn handle_copy_mode(
     source: &Path,
     dest: &Path,
     options: &Options,
-    context: &str,
     source_metadata: &Metadata,
     symlinked_files: &mut HashSet<FileInformation>,
     source_in_command_line: bool,
@@ -2712,7 +2713,6 @@ fn handle_copy_mode(
                 source,
                 dest,
                 options,
-                context,
                 source_metadata,
                 symlinked_files,
                 source_in_command_line,
@@ -2750,7 +2750,6 @@ fn calculate_dest_permissions(
     dest: &Path,
     source_metadata: &Metadata,
     options: &Options,
-    context: &str,
 ) -> Permissions {
     if let Some(metadata) = dest_metadata {
         metadata.permissions()
@@ -2959,10 +2958,6 @@ fn copy_file(
         }
     }
 
-    // Calculate the context upfront before canonicalizing the path
-    let context = context_for(source, dest);
-    let context = context.as_str();
-
     let source_metadata = {
         let result = get_metadata(source, options.dereference(source_in_command_line));
         result.map_err(|err| {
@@ -2975,13 +2970,8 @@ fn copy_file(
 
     let dest_metadata = dest.symlink_metadata().ok();
 
-    let dest_permissions = calculate_dest_permissions(
-        dest_metadata.as_ref(),
-        dest,
-        &source_metadata,
-        options,
-        context,
-    );
+    let dest_permissions =
+        calculate_dest_permissions(dest_metadata.as_ref(), dest, &source_metadata, options);
 
     let source_is_stream = is_stream(&source_metadata);
 
@@ -2990,7 +2980,6 @@ fn copy_file(
         source,
         dest,
         options,
-        context,
         &source_metadata,
         symlinked_files,
         source_in_command_line,
@@ -3170,7 +3159,6 @@ fn copy_helper(
     source: &Path,
     dest: &Path,
     options: &Options,
-    context: &str,
     source_metadata: &Metadata,
     symlinked_files: &mut HashSet<FileInformation>,
     #[cfg_attr(not(unix), allow(unused_variables))] source_in_command_line: bool,
@@ -3235,7 +3223,6 @@ fn copy_helper(
             dest,
             options.reflink_mode,
             options.sparse_mode,
-            context,
             #[cfg(unix)]
             is_stream(source_metadata),
             #[cfg(unix)]
