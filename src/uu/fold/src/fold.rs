@@ -232,6 +232,7 @@ fn fold(
     spaces: bool,
     width: usize,
 ) -> io::Result<()> {
+    // std's stdin/stdout treat EBADF as EOF/success, so use the raw fds.
     #[cfg(not(windows))]
     let mut stdin = uucore::io::RawReader(rustix::stdio::stdin());
     #[cfg(not(windows))]
