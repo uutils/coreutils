@@ -781,6 +781,38 @@ fn test_chgrp_recursive_verbose_reports_failed_entry() {
         );
 }
 
+/// A group without a name is shown by its number, also when it is unchanged.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chgrp_verbose_retained_unnamed_group() {
+    const GID: &str = "1987654";
+    let map_group = format!("--map-group={GID}");
+
+    let unshare_works = std::process::Command::new("unshare")
+        .args([&map_group, "true"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !unshare_works {
+        println!("Test skipped: cannot map a group with unshare");
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("tree");
+    ts.fixtures.touch("tree/leaf");
+
+    ts.cmd("unshare")
+        .arg(&map_group)
+        .arg(&ts.bin_path)
+        .args(&["chgrp", "-R", "-v", GID, "tree"])
+        .succeeds()
+        .stdout_is(format!(
+            "group of 'tree' retained as {GID}\n\
+             group of 'tree/leaf' retained as {GID}\n"
+        ))
+        .no_stderr();
+}
+
 #[test]
 fn test_unknown_non_utf8_group_reports_lookup_error() {
     use std::ffi::OsStr;

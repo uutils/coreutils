@@ -20,7 +20,7 @@ doctest = false
 clap = { workspace = true }
 fluent = { workspace = true }
 libc = { workspace = true }
-uucore = { workspace = true, features = ["fs"] }
+uucore = { workspace = true, features = ["fs", "quoting-style"] }
 
 [lints]
 workspace = true

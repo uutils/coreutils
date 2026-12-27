@@ -379,19 +379,13 @@ fn test_chmod_permissions_too_large() {
         .ucmd()
         .args(&["10777", "file"])
         .fails_with_code(1)
-        .stderr_is(
-            // spell-checker:disable-next-line
-            "chmod: mode is too large (10777 > 7777)\n",
-        );
+        .usage_error("invalid mode: '10777'");
     // test around the boundary of the acceptable octal mode
     scenario
         .ucmd()
         .args(&["10000", "file"])
         .fails_with_code(1)
-        .stderr_is(
-            // spell-checker:disable-next-line
-            "chmod: mode is too large (10000 > 7777)\n",
-        );
+        .usage_error("invalid mode: '10000'");
     at.mkdir("dir");
     scenario.ucmd().args(&["7777", "dir"]).succeeds();
 }
@@ -1430,7 +1424,31 @@ fn test_chmod_invalid_mode_checked_before_any_file() {
     // The mode is checked once, up front: one message, and no walk.
     ucmd.args(&["-R", "g+rw?x", "d"])
         .fails_with_code(1)
-        .stderr_only("chmod: invalid operator (expected +, -, or =, but found ?)\n");
+        .usage_error("invalid mode: 'g+rw?x'");
+}
+
+#[rstest::rstest]
+#[case::not_octal(&["08", "file"], "08")]
+#[case::not_octal_with_op(&["u=0x", "file"], "u=0x")]
+#[case::overflow(&["0777777777777", "file"], "0777777777777")]
+#[case::too_large(&["1777777", "file"], "1777777")]
+#[case::bad_operator(&["1,x", "file"], "1,x")]
+#[case::no_operator(&["a", "file"], "a")]
+#[case::second_clause(&["u+rwx,z+r", "file"], "u+rwx,z+r")]
+#[case::empty(&["", "file"], "")]
+#[case::after_dashes(&["--", "-8", "file"], "-8")]
+#[case::option_like(&["-0x", "file"], "-0x")]
+#[case::option_like_joined(&["-w,8", "file"], "-w,8")]
+#[case::recursive(&["-R", "08", "file"], "08")]
+fn test_chmod_invalid_mode_is_named(#[case] args: &[&str], #[case] mode: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    set_permissions(at.plus("file"), Permissions::from_mode(0o600)).unwrap();
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .usage_error(format!("invalid mode: '{mode}'"));
+    assert_eq!(at.metadata("file").permissions().mode() & 0o7777, 0o600);
 }
 
 #[test]
@@ -1679,6 +1697,34 @@ fn test_chmod_no_dereference_symlink() {
         at.symlink_metadata(symlink).permissions().mode(),
         get_expected_symlink_permissions()
     );
+}
+
+// `--dereference` and `-h`/`--no-dereference` are opposites, so the one given
+// last decides whether the target or the link is affected, as GNU does.
+#[rstest::rstest]
+#[case::no_dereference_last(&["--dereference", "--no-dereference"], 0o100_664)]
+#[case::short_no_dereference_last(&["--dereference", "-h"], 0o100_664)]
+#[case::dereference_last(&["-h", "--dereference"], 0o100_764)]
+#[case::repeated_no_dereference_last(&["-h", "--dereference", "-h"], 0o100_664)]
+fn test_chmod_last_dereference_flag_wins(#[case] flags: &[&str], #[case] target_mode: u32) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    let target = "file";
+    let symlink = "symlink";
+
+    at.touch(target);
+    set_permissions(at.plus(target), Permissions::from_mode(0o664)).unwrap();
+    at.symlink_file(target, symlink);
+
+    scene
+        .ucmd()
+        .args(flags)
+        .arg("u+x")
+        .arg(symlink)
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.metadata(target).permissions().mode(), target_mode);
 }
 
 #[test]
@@ -2458,7 +2504,7 @@ mod diagnostics {
         // The test harness pipes stderr, so the report must not appear.
         ucmd.args(&["g+rw?x", "probe"])
             .fails_with_code(1)
-            .stderr_only("chmod: invalid operator (expected +, -, or =, but found ?)\n");
+            .usage_error("invalid mode: 'g+rw?x'");
     }
 
     #[cfg(unix)]

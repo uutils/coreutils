@@ -48,6 +48,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileStandardInfo, GetFileInformationByHandleEx,
 };
 
+#[cfg(feature = "json")]
+mod json;
+
 mod options {
     pub const HELP: &str = "help";
     pub const NULL: &str = "0";
@@ -92,6 +95,8 @@ struct TraversalOptions {
 
 struct StatPrinter {
     total: bool,
+    #[cfg(feature = "json")]
+    json: bool,
     inodes: bool,
     max_depth: Option<usize>,
     threshold: Option<Threshold>,
@@ -147,19 +152,6 @@ struct Stat {
 }
 
 impl Stat {
-    /// Add `other` to this stat. The sizes saturate at `u64::MAX` instead of
-    /// wrapping, since sparse files can add up past it.
-    fn accumulate(&mut self, other: &Self) {
-        self.size = self.size.saturating_add(other.size);
-        self.blocks = self.blocks.saturating_add(other.blocks);
-        self.inodes = self.inodes.saturating_add(other.inodes);
-        self.latest_time = match (self.latest_time, other.latest_time) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, None) => a,
-            (None, b) => b,
-        };
-    }
-
     fn new(
         path: &Path,
         dir_entry: Option<&DirEntry>,
@@ -231,6 +223,16 @@ impl Stat {
             metadata: std_metadata,
             latest_time,
         })
+    }
+
+    /// Count `entry`, a file or a directory's total, in the total of the directory holding it.
+    /// The totals saturate at `u64::MAX` instead of wrapping.
+    fn add_entry(&mut self, entry: &Self) {
+        self.size = self.size.saturating_add(entry.size);
+        self.blocks = self.blocks.saturating_add(entry.blocks);
+        self.inodes = self.inodes.saturating_add(entry.inodes);
+        // `None` sorts before any time
+        self.latest_time = self.latest_time.max(entry.latest_time);
     }
 }
 
@@ -622,7 +624,7 @@ fn safe_du(
             )?;
 
             if !options.separate_dirs {
-                my_stat.accumulate(&this_stat);
+                my_stat.add_entry(&this_stat);
             }
             print_tx.send(Ok(StatPrintInfo {
                 stat: this_stat,
@@ -630,7 +632,7 @@ fn safe_du(
                 is_dir: true,
             }))?;
         } else {
-            my_stat.accumulate(&this_stat);
+            my_stat.add_entry(&this_stat);
             if options.all {
                 print_tx.send(Ok(StatPrintInfo {
                     stat: this_stat,
@@ -771,7 +773,7 @@ fn du_regular(
                                 )?;
 
                                 if !options.separate_dirs {
-                                    my_stat.accumulate(&this_stat);
+                                    my_stat.add_entry(&this_stat);
                                 }
                                 print_tx.send(Ok(StatPrintInfo {
                                     stat: this_stat,
@@ -779,7 +781,7 @@ fn du_regular(
                                     is_dir: true,
                                 }))?;
                             } else {
-                                my_stat.accumulate(&this_stat);
+                                my_stat.add_entry(&this_stat);
                                 if options.all {
                                     print_tx.send(Ok(StatPrintInfo {
                                         stat: this_stat,
@@ -935,6 +937,9 @@ impl StatPrinter {
         // Total time starts at 1970-01-01 and moves forward only.
         let track_total_time = self.total && self.time.is_some();
         let mut grand_time = SystemTime::UNIX_EPOCH;
+        // Each line as it comes, as the text output.
+        #[cfg(feature = "json")]
+        let mut json_printer = self.json.then(uucore::json::ArrayPrinter::new);
         while let Ok(received) = rx.recv() {
             match received {
                 Ok(stat_info) => {
@@ -955,6 +960,11 @@ impl StatPrinter {
                             .is_none_or(|max_depth| stat_info.depth <= max_depth)
                         && (!self.summarize || stat_info.depth == 0)
                     {
+                        #[cfg(feature = "json")]
+                        if let Some(printer) = &mut json_printer {
+                            printer.push(&json::record(size, &stat_info.stat.path))?;
+                            continue;
+                        }
                         self.print_stat(&stat_info.stat, size)?;
                     }
                 }
@@ -962,6 +972,15 @@ impl StatPrinter {
             }
         }
 
+        #[cfg(feature = "json")]
+        if let Some(mut printer) = json_printer {
+            if self.total {
+                // Not translated: the JSON output does not depend on the locale.
+                printer.push(&json::record(grand_total, Path::new("total")))?;
+            }
+            printer.finish()?;
+            return Ok(());
+        }
         if self.total {
             let time = track_total_time.then_some(grand_time);
             self.write_size_and_time(grand_total, time)?;
@@ -1038,7 +1057,7 @@ impl StatPrinter {
 fn read_files_from(file_name: &OsStr) -> io::Result<Vec<PathBuf>> {
     let reader: Box<dyn BufRead> = if file_name == "-" {
         // Read from standard input
-        Box::new(BufReader::new(io::stdin()))
+        Box::new(io::stdin().lock())
     } else {
         // First, check if the file_name is a directory
         let path = PathBuf::from(file_name);
@@ -1243,6 +1262,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         line_ending: LineEnding::from_zero_flag(matches.get_flag(options::NULL)),
         separate_dirs: matches.get_flag(options::SEPARATE_DIRS),
         total_text: translate!("du-total"),
+        #[cfg(feature = "json")]
+        json: uucore::json::is_json(&matches),
     };
 
     if stat_printer.inodes
@@ -1458,7 +1479,7 @@ fn parse_depth(max_depth_str: Option<&str>, summarize: bool) -> UResult<Option<u
 }
 
 pub fn uu_app() -> Command {
-    Command::new("du")
+    let cmd = Command::new("du")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template(uucore::util_name()))
         .about(translate!("du-about"))
@@ -1709,7 +1730,12 @@ pub fn uu_app() -> Command {
                 .value_hint(clap::ValueHint::AnyPath)
                 .value_parser(clap::value_parser!(OsString))
                 .action(ArgAction::Append),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "du-help-output-format"
+    )));
+    cmd
 }
 
 #[derive(Clone, Copy)]

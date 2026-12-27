@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore xzaaa sixhundredfiftyonebytes ninetyonebytes threebytes asciilowercase ghijkl mnopq rstuv wxyz fivelines twohundredfortyonebytes onehundredlines nbbbb dxen ncccc rlimit NOFILE xdigit FSIZE sigxfsz
+// spell-checker:ignore xzaaa sixhundredfiftyonebytes ninetyonebytes threebytes asciilowercase ghijkl mnopq rstuv wxyz fivelines twohundredfortyonebytes onehundredlines nbbbb dxen ncccc rlimit NOFILE xdigit FSIZE sigxfsz nghijk
 
 use rand::{RngExt as _, SeedableRng, rng};
 use regex::Regex;
@@ -1320,6 +1320,34 @@ fn test_number_kth_of_n_round_robin() {
         .args(&["--number", "r/10/3", "fivelines.txt"])
         .fails()
         .stderr_contains("split: invalid chunk number: '10'");
+}
+
+/// The chunk number and count of `-n` are plain decimal numbers: a leading
+/// zero does not make them octal, and blanks and a `+` may come before them.
+#[rstest]
+#[case::leading_zeros("010/010", "z\n")]
+#[case::leading_zero_with_eight_and_nine("09/10", "xy")]
+#[case::blanks(" 2/\t5", "ghijkl")]
+#[case::plus_signs("+2/+5", "ghijkl")]
+fn test_number_kth_of_n_is_decimal(#[case] number: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-n", number, "asciilowercase.txt"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+/// Unlike a SIZE, the numbers of `-n` take no multiplier suffix and no hex.
+#[rstest]
+#[case::suffix("1/5k", "split: invalid number of chunks: '5k'\n")]
+#[case::block_suffix("1/5b", "split: invalid number of chunks: '5b'\n")]
+#[case::hex("1/0x5", "split: invalid number of chunks: '0x5'\n")]
+#[case::lines_suffix("l/1/5K", "split: invalid number of chunks: '5K'\n")]
+#[case::round_robin_hex("r/1/0x5", "split: invalid number of chunks: '0x5'\n")]
+fn test_number_rejects_size_syntax(#[case] number: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-n", number, "asciilowercase.txt"])
+        .fails_with_code(1)
+        .stderr_only(expected);
 }
 
 #[test]

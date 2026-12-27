@@ -1,4 +1,4 @@
-# spell-checker:ignore (features) extendedbigdecimal tzdb zoneinfo logind libcrypto xxhash
+# spell-checker:ignore (features) extendedbigdecimal zoneinfo logind libcrypto xxhash
 
 [package]
 name = "uucore"
@@ -32,6 +32,10 @@ jiff = { workspace = true, optional = true, features = [
   "tzdb-concatenated",
 ] }
 libc = { workspace = true, optional = true }
+# Use OpenSSL (libcrypto) for md5/sha1/sha2-family digests instead of the
+# pure-Rust crates. This dramatically speeds up checksum utilities on CPUs
+# without SHA-NI by using OpenSSL's optimized assembly implementations.
+openssl = { workspace = true, optional = true }
 os_display = { workspace = true }
 rustc-hash = { workspace = true }
 # Not optional: os_display already pulls unicode-width into every uucore build,
@@ -109,6 +113,11 @@ bstr = { workspace = true, optional = true }
 
 [target.'cfg(any(target_vendor = "apple", target_os = "cygwin", target_os = "freebsd", target_os = "linux", target_os = "netbsd"))'.dependencies]
 dns-lookup = { workspace = true, optional = true }
+time = { workspace = true, optional = true, features = [
+  "formatting",
+  "local-offset",
+  "macros",
+] }
 
 [target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
 rustix = { workspace = true, optional = true }
@@ -116,13 +125,6 @@ rustix = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 nix = { workspace = true, optional = true }
-# utmpx is unix-only, so its dependencies must not be pulled into other targets
-# (the uptime feature enables utmpx and now builds on windows too).
-time = { workspace = true, optional = true, features = [
-  "formatting",
-  "local-offset",
-  "macros",
-] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs = { workspace = true, optional = true }
@@ -184,7 +186,6 @@ lines = []
 format = [
   "bigdecimal",
   "extendedbigdecimal",
-  "itertools",
   "parser-num",
   "num-traits",
   "quoting-style",
@@ -203,9 +204,10 @@ i18n-datetime = [
   "jiff",
   "libc",
 ]
+json = []
 mode = ["libc", "quoting-style", "rustix/process"]
 numeric-str-cmp = ["i18n-decimal"]
-perms = ["entries", "safe-traversal", "walkdir"]
+perms = ["entries", "fs", "safe-traversal", "walkdir"]
 buf-copy = ["pipes"]
 parser-num = ["extendedbigdecimal", "num-traits"]
 parser-size = ["parser-num", "procfs"]
@@ -248,10 +250,6 @@ sum = [
   "zeroed-alloc",
 ]
 systemd_logind = ["utmpx", "libc"]
-# Use OpenSSL (libcrypto) for md5/sha1/sha2-family digests instead of the
-# pure-Rust crates. This dramatically speeds up checksum utilities on CPUs
-# without SHA-NI by using OpenSSL's optimized assembly implementations.
-openssl = ["dep:openssl"]
 update-control = ["parser"]
 utf8 = []
 utmpx = ["time", "time/macros", "libc", "dns-lookup"]
@@ -269,7 +267,7 @@ uptime = [
   "windows-sys/Win32_System_RemoteDesktop",
   "windows-sys/Win32_System_SystemInformation",
 ]
-benchmark = ["itertools", "tempfile"]
+benchmark = ["tempfile"]
 
 [lints]
 workspace = true

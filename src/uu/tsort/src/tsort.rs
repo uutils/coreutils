@@ -18,8 +18,8 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
-use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError};
+use uucore::quoting_style::{locale_aware_shell_escape, locale_aware_shell_escape_always};
 use uucore::{format_usage, show, translate};
 
 use crate::error::{Error, ReadError};
@@ -45,7 +45,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             1,
             translate!(
                 "tsort-error-extra-operand",
-                "operand" => extra.quote()
+                "operand" => locale_aware_shell_escape_always(extra)
             ),
         ));
     }
@@ -54,7 +54,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let mut g = Graph::new(input.to_string_lossy().to_string());
 
     if input == "-" {
-        process_input(io::stdin().lock(), &mut g)?;
+        #[cfg(not(windows))]
+        let stdin = BufReader::new(uucore::io::RawReader(rustix::stdio::stdin()));
+        #[cfg(windows)]
+        let stdin = io::stdin().lock();
+        process_input(stdin, &mut g)?;
     } else {
         let mut options: OpenOptions;
         // Windows and WASI do not report a directory as a read error.
@@ -78,7 +82,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         let file = options
             .read(true)
             .open(input)
-            .map_err_context(|| input.maybe_quote().to_string())?;
+            .map_err_context(|| locale_aware_shell_escape(input))?;
 
         // advise the OS we will access the data sequentially
         #[cfg(not(any(
@@ -164,7 +168,7 @@ fn process_input<R: BufRead>(reader: R, graph: &mut Graph) -> Result<(), Error> 
         if e.kind() == io::ErrorKind::IsADirectory {
             return Err(ReadError::IsDir(graph.name()).into());
         }
-        return Err(ReadError::Io(e).into());
+        return Err(ReadError::Io(graph.name(), e).into());
     }
 
     if pending.is_some() {

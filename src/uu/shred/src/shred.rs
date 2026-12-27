@@ -915,7 +915,7 @@ fn wipe_name(orig_path: &Path, verbose: bool, remove_method: RemoveMethod) -> io
                             "{}: {} {}",
                             last_path.maybe_quote().to_string(),
                             translate!("shred-renamed-to"),
-                            new_path.display().to_string()
+                            new_path.maybe_quote().to_string()
                         );
                     }
 

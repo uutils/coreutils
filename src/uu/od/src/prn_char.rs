@@ -62,7 +62,8 @@ fn format_item_c(bytes: &[u8]) -> String {
 }
 
 pub fn format_ascii_dump(bytes: &[u8]) -> String {
-    let mut result = String::new();
+    // reserve space for the input bytes and angle brackets
+    let mut result = String::with_capacity(bytes.len() + 2);
 
     result.push('>');
     for c in bytes {

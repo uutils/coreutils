@@ -892,9 +892,6 @@ fn apply_char_mapping(termios: &mut Termios, mapping: &(S, u8)) {
 /// The state is a pair of 2 arrays:
 /// - (input flags ,output flags, control flags, local flags)
 /// - control characters
-///
-/// If state has fewer than 4 elements, no changes are applied. This is a defensive
-/// check that should never trigger since `parse_saved_state` rejects such states.
 fn apply_saved_state(termios: &mut Termios, state: &(CFlags, CCFlags)) {
     let (c_flags, cc_flags) = state;
     // Apply the four flag groups, done (as _) for MacOS size compatibility

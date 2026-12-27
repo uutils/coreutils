@@ -16,9 +16,7 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use uucore::display::Quotable;
-use uucore::error::{
-    ExitCode, FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code, strip_errno,
-};
+use uucore::error::{ExitCode, FromIo, UError, UResult, UUsageError, set_exit_code, strip_errno};
 use uucore::fs::{FileInformation, display_permissions_unix, path_is_root_dir};
 use uucore::mode;
 use uucore::perms::{TraverseSymlinks, configure_symlink_and_recursion};
@@ -377,7 +375,11 @@ impl Chmoder {
                             // The diagnostic is already on stderr; exit quietly.
                             return Err(ExitCode::new(1));
                         }
-                        return Err(USimpleError::new(1, error.to_string()));
+                        // As GNU: name the whole mode, whichever clause failed.
+                        return Err(UUsageError::new(
+                            1,
+                            translate!("chmod-error-invalid-mode-operand", "operand" => cmode_unwrapped.quote()),
+                        ));
                     }
                 }
             }

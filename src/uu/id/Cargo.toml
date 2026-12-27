@@ -30,6 +30,8 @@ name = "id"
 path = "src/main.rs"
 
 [features]
+default = ["json"]
+json = ["uucore/json"]
 selinux = ["dep:selinux"]
 smack = ["uucore/smack"]
 

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore fullwidth refgh tefgh nefgh unflushed
+// spell-checker:ignore fullwidth refgh tefgh nefgh ndnext ncdnext xffaaaaaaaaa
 
 use bytecount::count;
 use rstest::rstest;

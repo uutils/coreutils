@@ -68,8 +68,6 @@ sort-failed-to-delete-temporary-directory = échec de suppression du répertoire
 sort-failed-to-set-up-signal-handler = échec de configuration du gestionnaire de signal : {$error}
 
 # Messages d'aide
-sort-help-help = Affiche les informations d'aide.
-sort-help-version = Affiche les informations de version.
 sort-help-human-numeric = compare selon les tailles lisibles par l'humain, par ex. 1M > 100k
 sort-help-month = compare selon l'abréviation du nom du mois
 sort-help-numeric = compare selon la valeur numérique de la chaîne

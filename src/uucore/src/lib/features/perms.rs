@@ -10,6 +10,7 @@
 use crate::display::Quotable;
 use crate::error::{UResult, USimpleError, strip_errno};
 pub use crate::features::entries;
+pub use crate::features::fs::get_metadata;
 use crate::{show_error, translate};
 
 use clap::{Arg, ArgMatches, Command};
@@ -150,7 +151,7 @@ fn report_chown(
             format!(
                 "group of {} retained as {}",
                 path.quote(),
-                entries::gid2grp(dest_gid).unwrap_or_default()
+                entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
             )
         } else {
             format!(
@@ -243,14 +244,6 @@ fn report_root(path: &Path) {
 fn fd_is(dir_fd: &DirFd, meta: &Metadata) -> std::io::Result<bool> {
     let opened = FileInfo::from_stat(&dir_fd.fstat()?);
     Ok(opened == FileInfo::new(meta.dev(), meta.ino()))
-}
-
-pub fn get_metadata(file: &Path, follow: bool) -> std::io::Result<Metadata> {
-    if follow {
-        file.metadata()
-    } else {
-        file.symlink_metadata()
-    }
 }
 
 impl ChownExecutor {
@@ -908,7 +901,7 @@ impl ChownExecutor {
                 format!(
                     "group of {} retained as {}",
                     path.quote(),
-                    entries::gid2grp(dest_gid).unwrap_or_default()
+                    entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
                 )
             } else {
                 format!(
@@ -1119,6 +1112,7 @@ pub fn common_args() -> Vec<Arg> {
                 "affect the referent of each symbolic link (this is the default), \
     rather than the symbolic link itself",
             )
+            .overrides_with(options::dereference::NO_DEREFERENCE)
             .action(clap::ArgAction::SetTrue),
         Arg::new(options::dereference::NO_DEREFERENCE)
             .short('h')
@@ -1127,6 +1121,7 @@ pub fn common_args() -> Vec<Arg> {
                 "affect symbolic links instead of any referenced file \
         (useful only on systems that can change the ownership of a symlink)",
             )
+            .overrides_with(options::dereference::DEREFERENCE)
             .action(clap::ArgAction::SetTrue),
     ]
 }
@@ -1263,5 +1258,33 @@ mod tests {
         // Only return true  we're about to "accidentally" recurse on "/".
         assert!(!is_root(&symlink_path, false));
         assert!(is_root(&symlink_path, true));
+    }
+
+    /// `--dereference` and `-h` are opposites, so the one that comes last
+    /// decides whether a symlink operand is followed.
+    #[test]
+    fn test_last_dereference_flag_wins() {
+        let dereference = |args: &[&str]| {
+            let matches = Command::new("chown")
+                .disable_help_flag(true)
+                .arg(
+                    Arg::new(options::RECURSIVE)
+                        .short('R')
+                        .long(options::RECURSIVE)
+                        .action(clap::ArgAction::SetTrue),
+                )
+                .args(common_args())
+                .try_get_matches_from(args)
+                .unwrap();
+            configure_symlink_and_recursion(&matches, TraverseSymlinks::None)
+                .unwrap()
+                .1
+        };
+
+        assert!(dereference(&["chown"]));
+        assert!(dereference(&["chown", "--dereference"]));
+        assert!(!dereference(&["chown", "-h"]));
+        assert!(!dereference(&["chown", "--dereference", "-h"]));
+        assert!(dereference(&["chown", "-h", "--dereference"]));
     }
 }
