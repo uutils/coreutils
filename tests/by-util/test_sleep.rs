@@ -25,6 +25,7 @@ fn test_invalid_time_interval() {
         .args(&["--", "-1"])
         .fails()
         .usage_error("invalid time interval '-1'");
+    new_ucmd!().args(&["--"]).fails(); // clap's error message
 }
 
 #[test]
