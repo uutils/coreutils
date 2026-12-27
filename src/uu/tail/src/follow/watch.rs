@@ -10,6 +10,7 @@ use crate::follow::files::{FileHandling, PathData};
 use crate::paths::{Input, InputKind, MetadataExtTail, PathExtTail, stdin_is_regular};
 use crate::{platform, text};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher, WatcherKind};
+use std::fs::Metadata;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, channel};
@@ -147,11 +148,15 @@ impl Observer {
         )
     }
 
+    /// `metadata` describes the file `reader` was opened on, before it was
+    /// read: a change made to the file once it has been read is then seen
+    /// as one, even if it happened before `path` was added.
     pub fn add_path(
         &mut self,
         path: &Path,
         display_name: &str,
         reader: Option<Box<dyn BufRead>>,
+        metadata: Option<Metadata>,
         update_last: bool,
     ) -> UResult<()> {
         if self.follow.is_some() {
@@ -160,7 +165,6 @@ impl Observer {
             } else {
                 path.to_owned()
             };
-            let metadata = path.metadata().ok();
             self.files.insert(
                 &path,
                 PathData::new(reader, metadata, display_name, path.is_symlink()),
@@ -178,7 +182,7 @@ impl Observer {
         update_last: bool,
     ) -> UResult<()> {
         if self.retry && self.follow.is_some() {
-            return self.add_path(path, display_name, None, update_last);
+            return self.add_path(path, display_name, None, path.metadata().ok(), update_last);
         }
 
         Ok(())
@@ -635,13 +639,15 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
                             translate!("tail-status-has-appeared-following-new-file", "file" => pd.display_name.quote())
                         );
                         observer.files.update_metadata(new_path, Some(md));
-                        observer.files.update_reader(new_path)?;
-                        _read_some = observer.files.tail_file(new_path, settings.verbose)?;
+                        // Watch before reading, so that data written after
+                        // the read still raises an event.
                         observer
                             .watcher_rx
                             .as_mut()
                             .unwrap()
                             .watch_with_parent(new_path)?;
+                        observer.files.update_reader(new_path)?;
+                        _read_some = observer.files.tail_file(new_path, settings.verbose)?;
                     }
                 }
             }

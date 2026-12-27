@@ -209,6 +209,7 @@ fn tail_file(
             path,
             input.display_name.as_str(),
             Some(Box::new(reader)),
+            Some(st),
             true,
         )?;
     } else {
