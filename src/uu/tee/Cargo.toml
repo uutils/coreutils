@@ -32,7 +32,7 @@ rustix = { workspace = true, features = ["fs"] }
 rustix = { workspace = true, features = ["stdio"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-rustix = { workspace = true, features = ["pipe"] }
+rustix = { workspace = true, features = ["event", "fs", "pipe"] }
 uucore = { workspace = true, features = ["pipes"] }
 
 [lints]

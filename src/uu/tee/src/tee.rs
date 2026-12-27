@@ -17,8 +17,6 @@ mod cli;
 pub use crate::cli::uu_app;
 use crate::cli::{Options, OutputErrorMode, options};
 
-#[cfg(target_os = "linux")]
-use uucore::signals::ensure_stdout_not_broken;
 #[cfg(all(unix, not(target_os = "fuchsia")))]
 use uucore::signals::{disable_pipe_errors, ignore_interrupts};
 
@@ -48,7 +46,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let options = Options {
         append,
         ignore_interrupts,
-        ignore_pipe_errors,
         files,
         output_error,
     };
@@ -76,24 +73,16 @@ fn tee(options: &Options) -> Result<(), ()> {
 
     writers.insert(
         0,
-        NamedWriter {
-            name: translate!("tee-standard-output").into(),
+        NamedWriter::new(
+            translate!("tee-standard-output").into(),
             #[cfg(not(windows))]
-            inner: Writer::Stdout(uucore::io::RawWriter(rustix::stdio::stdout())),
+            Writer::Stdout(uucore::io::RawWriter(rustix::stdio::stdout())),
             #[cfg(windows)]
-            inner: Writer::Stdout(io::stdout()),
-        },
+            Writer::Stdout(io::stdout()),
+        ),
     );
 
     let mut output = MultiWriter::new(writers, options.output_error);
-
-    #[cfg(target_os = "linux")]
-    if options.ignore_pipe_errors
-        && !ensure_stdout_not_broken().map_err(|_| ())?
-        && output.writers.len() == 1
-    {
-        return Ok(());
-    }
 
     // don't use io::copy since content of 1 read should be immediately written for posix requirement
     output.copy_unbuffered()?;
@@ -119,10 +108,7 @@ fn open(
         options.truncate(true)
     };
     match mode.write(true).create(true).open(path.as_path()) {
-        Ok(file) => Some(Ok(NamedWriter {
-            inner: Writer::File(file),
-            name: name.clone(),
-        })),
+        Ok(file) => Some(Ok(NamedWriter::new(name.clone(), Writer::File(file)))),
         Err(f) => {
             show_error!("{}: {}", name.maybe_quote(), strip_errno(&f));
             match output_error {
@@ -184,7 +170,9 @@ impl MultiWriter {
                     }
                 };
             }
-            while let Ok(s) = uucore::pipes::splice(&input, &pipe_write, MAX_ROOTLESS_PIPE_SIZE) {
+            while self.wait_for_input(input)
+                && let Ok(s) = uucore::pipes::splice(&input, &pipe_write, MAX_ROOTLESS_PIPE_SIZE)
+            {
                 if s == 0 {
                     return Ok(());
                 }
@@ -213,6 +201,10 @@ impl MultiWriter {
         #[cfg(windows)]
         let mut buf = [0u8; BUF_SIZE];
         loop {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if !self.wait_for_input(input) {
+                return Ok(());
+            }
             #[cfg(not(windows))]
             let res = rustix::io::read(input, &mut buf)
                 .map(|f| f.0)
@@ -236,6 +228,53 @@ impl MultiWriter {
                 return Ok(());
             }
         }
+    }
+
+    /// Waits until there is input to read, and drops the outputs whose reader goes away
+    /// in the meantime.
+    ///
+    /// A closed pipe is otherwise only noticed by writing to it, which cannot happen as
+    /// long as the input is idle. This matters only if broken pipes are not errors, and
+    /// if all outputs are pipes: any other output keeps `tee` running anyway.
+    ///
+    /// Returns `false` if no output is left.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn wait_for_input(&mut self, input: rustix::fd::BorrowedFd<'_>) -> bool {
+        use rustix::event::{PollFd, PollFlags, poll};
+
+        if !matches!(
+            self.output_error_mode,
+            Some(OutputErrorMode::WarnNoPipe | OutputErrorMode::ExitNoPipe)
+        ) {
+            return true;
+        }
+        while !self.writers.is_empty() && self.writers.iter().all(|w| w.is_pipe) {
+            // No event is requested for the outputs, since `ERR` is always reported.
+            let mut fds: Vec<_> = std::iter::once(PollFd::new(&input, PollFlags::IN))
+                .chain(
+                    self.writers
+                        .iter()
+                        .map(|w| PollFd::new(w, PollFlags::empty())),
+                )
+                .collect();
+            match poll(&mut fds, None) {
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                // let the read report what is wrong
+                Err(_) => return true,
+            }
+            let input_ready = !fds[0].revents().is_empty();
+            let broken: Vec<_> = fds[1..]
+                .iter()
+                .map(|fd| fd.revents().contains(PollFlags::ERR))
+                .collect();
+            let mut broken = broken.into_iter();
+            self.writers.retain(|_| broken.next() != Some(true));
+            if input_ready {
+                break;
+            }
+        }
+        !self.writers.is_empty()
     }
 
     fn new(writers: Vec<NamedWriter>, output_error_mode: Option<OutputErrorMode>) -> Self {
@@ -317,14 +356,35 @@ impl Writer {
 struct NamedWriter {
     inner: Writer,
     pub name: OsString,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    is_pipe: bool,
+}
+
+impl NamedWriter {
+    fn new(name: OsString, inner: Writer) -> Self {
+        Self {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            is_pipe: rustix::fs::fstat(&inner)
+                .is_ok_and(|s| rustix::fs::FileType::from_raw_mode(s.st_mode).is_fifo()),
+            inner,
+            name,
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl rustix::fd::AsFd for Writer {
+    fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
+        match self {
+            Self::File(f) => f.as_fd(),
+            Self::Stdout(s) => s.0,
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 impl rustix::fd::AsFd for NamedWriter {
     fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
-        match &self.inner {
-            Writer::File(f) => f.as_fd(),
-            Writer::Stdout(s) => s.0,
-        }
+        self.inner.as_fd()
     }
 }
