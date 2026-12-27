@@ -47,8 +47,8 @@ use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError};
 #[cfg(unix)]
 use uucore::fs::display_permissions_unix;
 use uucore::fs::{
-    MissingHandling, ResolveMode, are_hardlinks_or_one_way_symlink_to_same_file,
-    are_hardlinks_to_same_file, canonicalize, path_ends_with_terminator,
+    MissingHandling, ResolveMode, are_hardlinks_or_one_way_symlink_to_same_file, canonicalize,
+    path_ends_with_terminator,
 };
 #[cfg(any(
     target_os = "freebsd",
@@ -530,6 +530,29 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
     }
 }
 
+#[cfg(not(windows))]
+use uucore::fs::are_hardlinks_to_same_file as are_hard_links;
+
+/// Whether `source` and `target` are two hard links to the same file.
+#[cfg(windows)]
+fn are_hard_links(source: &Path, target: &Path) -> bool {
+    use uucore::fs::FileInformation;
+
+    let is_same = |a: &Path, b: &Path| {
+        // The target often doesn't exist, so look it up first.
+        let b = FileInformation::from_path(b, false).ok()?;
+        let a = FileInformation::from_path(a, false).ok()?;
+        // Some network drives report the index 0 for every file.
+        (a == b && a.file_index() != 0).then_some(a)
+    };
+    is_same(source, target).is_some_and(|info| info.number_of_links() > 1)
+        // `mv a A` only renames the file.
+        && !(is_same(&source.with_file_name("."), &target.with_file_name(".")).is_some()
+            && source.file_name().zip(target.file_name()).is_some_and(|(a, b)| {
+                a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+            }))
+}
+
 fn assert_not_same_file(
     source: &Path,
     target: &Path,
@@ -580,8 +603,8 @@ fn assert_not_same_file(
     // `rename` does nothing if the source and the entry to replace are hard links to one file.
     // A directory has no hard links, but it can have a second path.
     let is_hard_link = match source.file_name() {
-        Some(name) if target_is_dir => are_hardlinks_to_same_file(source, &target.join(name)),
-        _ => are_hardlinks_to_same_file(source, target),
+        Some(name) if target_is_dir => are_hard_links(source, &target.join(name)),
+        _ => are_hard_links(source, target),
     } && !source.symlink_metadata().is_ok_and(|m| m.is_dir());
     // On a case-insensitive file system, `mv link LINK` renames the symlink.
     let only_case_differs = || {
@@ -759,7 +782,7 @@ fn exchange_two_paths(from: &Path, to: &Path, opts: &Options) -> UResult<()> {
             .or_else(|_| absolute(p))
     };
     if canonicalize_or_absolute(from)?.eq(&canonicalize_or_absolute(to)?)
-        || are_hardlinks_to_same_file(from, to)
+        || are_hard_links(from, to)
     {
         return Err(MvError::SameFile(from.quote().to_string(), to.quote().to_string()).into());
     }

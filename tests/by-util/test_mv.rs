@@ -805,6 +805,40 @@ fn test_mv_same_hardlink_in_directory(#[case] args: &[&str], #[case] name: &str)
     assert!(at.plus("dir").join(name).symlink_metadata().is_ok());
 }
 
+#[rstest]
+#[case::onto_file(&["dir/file", "file"])]
+#[case::into_directory(&["file", "dir"])]
+#[case::update(&["-u", "file", "dir"])]
+#[case::other_case(&["file", "dir/FILE"])]
+#[cfg(windows)]
+fn test_mv_same_hardlink_windows(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.mkdir("dir");
+    at.hard_link("file", "dir/file");
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .stderr_contains("are the same file");
+    assert!(at.file_exists("file"));
+    assert!(at.file_exists("dir/file"));
+}
+
+#[test]
+#[cfg(windows)]
+fn test_mv_change_of_case_with_other_hard_link() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.hard_link("file", "other");
+
+    ucmd.args(&["file", "FILE"]).succeeds().no_output();
+    let names: Vec<_> = std::fs::read_dir(at.as_string())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(names.contains(&"FILE".into()), "{names:?}");
+}
+
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 #[cfg(not(target_os = "android"))]
