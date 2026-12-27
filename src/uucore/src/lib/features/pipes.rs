@@ -5,7 +5,7 @@
 
 //! Zero-copy-related functions.
 
-use crate::io::{RawReader, RawWriter, ReadWriteError};
+use crate::io::{RawReader, RawWriter, ReadWriteError, write_all_no_retry};
 use rustix::pipe::{SpliceFlags, fcntl_setpipe_size};
 use std::cell::Cell;
 use std::io::{PipeReader, PipeWriter, Read, Write};
@@ -64,19 +64,32 @@ pub fn splice(source: &impl AsFd, target: &impl AsFd, len: usize) -> rustix::io:
 /// splice `len` bytes from `pipe` into `dest`.
 ///
 /// On error, `pipe` may still hold bytes that were not written: don't reuse it.
+/// `RETRY_INTERRUPTED` preserves retries in the write fallback for callers that want them.
 #[inline]
-pub fn drain_pipe(pipe: &PipeReader, dest: &impl AsFd, len: usize) -> PipeRes {
+pub fn drain_pipe<const RETRY_INTERRUPTED: bool>(
+    pipe: &PipeReader,
+    dest: &impl AsFd,
+    len: usize,
+) -> PipeRes {
     debug_assert!(len <= MAX_ROOTLESS_PIPE_SIZE, "unexpected RAM usage");
     // 1st error is used to detect missing support for splice
-    let mut remaining = if let Ok(s) = splice(pipe, dest, len) {
-        len - s
-    } else {
-        // read/write fallback
-        // use read_to_end to make pipe empty for the case write failed
-        let mut drain = Vec::with_capacity(len);
-        pipe.take(len as u64).read_to_end(&mut drain)?;
-        RawWriter(&dest).write_all(&drain)?;
-        return Ok(Err(()));
+    let mut remaining = match splice(pipe, dest, len) {
+        Ok(s) => len - s,
+        Err(rustix::io::Errno::INTR) if !RETRY_INTERRUPTED => {
+            return Err(rustix::io::Errno::INTR.into());
+        }
+        Err(_) => {
+            // Read everything before writing so the pipe is empty even if the write fails.
+            let mut drain = Vec::with_capacity(len);
+            pipe.take(len as u64).read_to_end(&mut drain)?;
+            let mut writer = RawWriter(dest);
+            if RETRY_INTERRUPTED {
+                writer.write_all(&drain)?;
+            } else {
+                write_all_no_retry(&mut writer, &drain)?;
+            }
+            return Ok(Err(()));
+        }
     };
     // GNU cat catches all strace injections for 2nd+ splice
     while remaining > 0 {
@@ -91,6 +104,23 @@ pub fn drain_pipe(pipe: &PipeReader, dest: &impl AsFd, len: usize) -> PipeRes {
 /// This includes read ahead and optimization for stdout's pipe size
 #[inline]
 pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
+    source: &impl AsFd,
+    dest: &mut impl AsFd,
+) -> SpliceRes {
+    splice_unbounded_auto_impl::<DEST_IS_STDOUT, true>(source, dest)
+}
+
+/// Like [`splice_unbounded_auto`], but reports interruptions when draining the broker pipe.
+#[inline]
+pub fn splice_unbounded_auto_no_write_retry<const DEST_IS_STDOUT: bool>(
+    source: &impl AsFd,
+    dest: &mut impl AsFd,
+) -> SpliceRes {
+    splice_unbounded_auto_impl::<DEST_IS_STDOUT, false>(source, dest)
+}
+
+#[inline]
+fn splice_unbounded_auto_impl<const DEST_IS_STDOUT: bool, const RETRY_INTERRUPTED: bool>(
     source: &impl AsFd,
     dest: &mut impl AsFd,
 ) -> SpliceRes {
@@ -117,7 +147,7 @@ pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
     let res = match splice(&source, &pipe_wr, MAX_ROOTLESS_PIPE_SIZE) {
         Ok(0) => Ok(()),
         Ok(n) => {
-            if drain_pipe(&pipe_rd, dest, n)
+            if drain_pipe::<RETRY_INTERRUPTED>(&pipe_rd, dest, n)
                 .map_err(ReadWriteError::Write)?
                 .is_err()
             {
@@ -174,7 +204,7 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
             Ok(s) => {
                 n -= s as u64;
                 bytes_written += s as u64;
-                if drain_pipe(&broker_r, &target, s)?.is_err() {
+                if drain_pipe::<false>(&broker_r, &target, s)?.is_err() {
                     break;
                 }
             }

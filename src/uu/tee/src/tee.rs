@@ -7,10 +7,14 @@
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::{self, Error, ErrorKind, Write};
+#[cfg(windows)]
+use std::io::Write;
+use std::io::{self, Error, ErrorKind};
 use std::path::PathBuf;
 use uucore::display::Quotable;
 use uucore::error::{UResult, strip_errno};
+#[cfg(not(windows))]
+use uucore::io::write_all_no_retry;
 use uucore::{show_error, translate};
 
 mod cli;
@@ -137,7 +141,6 @@ struct MultiWriter {
     writers: Vec<NamedWriter>,
     output_error_mode: Option<OutputErrorMode>,
     ignored_errors: usize,
-    aborted: bool,
 }
 
 impl MultiWriter {
@@ -162,13 +165,13 @@ impl MultiWriter {
             let _ = rustix::pipe::fcntl_setpipe_size(&self.writers[0], MAX_ROOTLESS_PIPE_SIZE);
             macro_rules! splice_or_detach {
                 ($pipe_read:ident, $pipe_write:ident, $writer:expr, $len:expr) => {
-                    if let Err(e) = uucore::pipes::drain_pipe(&$pipe_read, &$writer, $len) {
-                        self.aborted |= process_error(
+                    if let Err(e) = uucore::pipes::drain_pipe::<false>(&$pipe_read, &$writer, $len) {
+                        process_error(
                             self.output_error_mode,
                             e,
                             &$writer,
                             &mut self.ignored_errors,
-                        ).is_err();
+                        )?;
                         $writer.name.clear(); //mark as exited
                         // the failed write can leave bytes in the pipe: replace it with an empty one.
                         // Free it first, so that the new one does not need more file descriptors.
@@ -201,9 +204,6 @@ impl MultiWriter {
                 // last one consumes input
                 splice_or_detach!(pipe_read, pipe_write, *last, s);
                 self.writers.retain(|w| !w.name.is_empty());
-                if self.aborted {
-                    return Err(());
-                }
             }
         }
 
@@ -243,25 +243,25 @@ impl MultiWriter {
             writers,
             output_error_mode,
             ignored_errors: 0,
-            aborted: false,
         }
     }
 
     fn write_flush(&mut self, buf: &[u8]) -> Result<(), ()> {
         let mode = self.output_error_mode;
-        self.writers
-            .retain_mut(|writer| match writer.inner.write_all(buf) {
+        let mut result = Ok(());
+        self.writers.retain_mut(|writer| {
+            if result.is_err() {
+                return true;
+            }
+            match writer.inner.write_all(buf) {
                 Ok(()) => true,
                 Err(e) => {
-                    self.aborted |=
-                        process_error(mode, e, writer, &mut self.ignored_errors).is_err();
+                    result = process_error(mode, e, writer, &mut self.ignored_errors);
                     false
                 }
-            });
-        if self.aborted {
-            return Err(());
-        }
-        Ok(())
+            }
+        });
+        result
     }
 }
 
@@ -300,10 +300,12 @@ enum Writer {
 impl Writer {
     pub fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
         match self {
-            // File does not have line buffering
+            #[cfg(not(windows))]
+            Self::File(f) => write_all_no_retry(f, buf),
+            #[cfg(windows)]
             Self::File(f) => f.write_all(buf),
             #[cfg(not(windows))]
-            Self::Stdout(s) => s.write_all(buf),
+            Self::Stdout(s) => write_all_no_retry(s, buf),
             #[cfg(windows)]
             Self::Stdout(s) => {
                 s.write_all(buf)?;
