@@ -5137,7 +5137,7 @@ fn test_cp_directory_into_itself_through_other_mount(#[case] target: &str) {
         "cp: cannot copy a directory, 'dir', into itself, '{target}'\n"
     ));
     let copy = target.replace("other", "dir");
-    assert_eq!(at.read(&format!("{copy}/sub/file")), "content");
+    assert_eq!(at.read(format!("{copy}/sub/file")), "content");
     assert!(!at.plus(copy).join("sub/new/sub").exists());
 }
 
