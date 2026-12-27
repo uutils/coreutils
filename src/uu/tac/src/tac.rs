@@ -136,10 +136,14 @@ impl SeparatorRegex {
     }
 }
 
-/// Print lines in reverse using a byte regex separator.
+/// Print lines of a buffer in reverse, with line separator given as a regex.
 ///
-/// If `before` is `true`, matches mark the start of a line. Otherwise,
-/// they mark the end of a line.
+/// `data` contains the bytes of the file.
+///
+/// `pattern` is compiled for byte-oriented matching. If `before` is `true`,
+/// each match of this pattern in `data` is interpreted as the start of a line.
+/// If `before` is `false`, then each match of this pattern is interpreted
+/// as the end of a line.
 ///
 /// This function writes each line in `data` to [`std::io::Stdout`] in
 /// reverse.
