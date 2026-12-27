@@ -192,7 +192,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
         [file_arg] => {
             let result = if *file_arg == "-" {
-                let fin = BufReader::new(std::io::stdin());
+                let fin = std::io::stdin().lock();
                 // For example, for echo "owt 40;33"|dircolors -b -
                 parse(fin.lines().map_while(Result::ok), out_format, "-")
             } else {

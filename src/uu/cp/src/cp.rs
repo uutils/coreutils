@@ -105,9 +105,8 @@ pub enum CpError {
     /// Result of a skipped file
     /// Currently happens when "no" is selected in interactive mode or when
     /// `no-clobber` flag is set and destination is already present.
-    /// `exit with error` is used to determine which exit code should be returned.
-    #[error("Skipped copying file (exit with error = {0})")]
-    Skipped(bool),
+    #[error("Skipped copying file")]
+    Skipped,
 
     /// Invalid argument error
     #[error("{0}")]
@@ -1479,9 +1478,8 @@ fn show_error_if_needed(error: &CpError) {
         CpError::NotAllFilesCopied => {
             // Need to return an error code
         }
-        CpError::Skipped(_) => {
-            // touch a b && echo "n"|cp -i a b && echo $?
-            // should return an error
+        CpError::Skipped => {
+            // Not an error, even when the user declined the prompt
         }
         // Format IoErrContext using strip_errno to remove "(os error N)" suffix
         // for GNU-compatible output
@@ -1595,7 +1593,7 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
                 &mut created_parent_dirs,
             ) {
                 show_error_if_needed(&error);
-                if !matches!(error, CpError::Skipped(false)) {
+                if !matches!(error, CpError::Skipped) {
                     non_fatal_errors = true;
                 }
             } else {
@@ -1762,7 +1760,7 @@ impl OverwriteMode {
                 if debug {
                     println!("{}", translate!("cp-debug-skipped", "path" => path.quote()));
                 }
-                Err(CpError::Skipped(false))
+                Err(CpError::Skipped)
             }
             Self::Interactive(_) => {
                 let prompt_yes_result = if let Some((octal, human_readable)) =
@@ -1782,7 +1780,7 @@ impl OverwriteMode {
                     if debug {
                         println!("{}", translate!("cp-debug-skipped", "path" => path.quote()));
                     }
-                    Err(CpError::Skipped(true))
+                    Err(CpError::Skipped)
                 }
             }
             Self::Clobber(_) => Ok(()),
@@ -2318,7 +2316,7 @@ fn handle_existing_dest(
         if options.debug {
             println!("{}", translate!("cp-debug-skipped", "path" => dest.quote()));
         }
-        return Err(CpError::Skipped(false));
+        return Err(CpError::Skipped);
     }
 
     // Disallow copying a file to itself, unless `--force` and
@@ -2577,11 +2575,11 @@ fn print_paths(parents: bool, source: &Path, dest: &Path, backup: Option<&Path>)
         // For example, if copying file `a/b/c` and its parents
         // to directory `d/`, then print
         //
-        //     a -> d/a
-        //     a/b -> d/a/b
+        //     'a' -> 'd/a'
+        //     'a/b' -> 'd/a/b'
         //
         for (x, y) in aligned_ancestors(source, dest) {
-            writeln!(out, "{} -> {}", x.display(), y.display()).map_err(write_err)?;
+            writeln!(out, "{}", context_for(x, y)).map_err(write_err)?;
         }
     }
 

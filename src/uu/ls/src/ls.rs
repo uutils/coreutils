@@ -1638,7 +1638,7 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             !match ft {
                 None => {
                     // If it metadata cannot be determined, treat as a file.
-                    get_metadata(&p.p_buf, true).map_or_else(|_| false, |m| m.is_dir())
+                    get_metadata(&p.p_buf, true).is_ok_and(|m| m.is_dir())
                 }
                 Some(ft) => ft.is_dir(),
             }

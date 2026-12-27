@@ -5,6 +5,7 @@
 
 // spell-checker:ignore wipesync couldnt defgh
 
+use uucore::display::Quotable;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::util::TestScenario;
@@ -135,7 +136,8 @@ fn test_shred_last_remove_option_wins(#[case] args: &[&str], #[case] expected: &
         .args(args)
         .arg("f")
         .succeeds()
-        .stderr_is(expected);
+        // On Windows, a name that starts with a digit is quoted.
+        .stderr_is(expected.replace("to 0", &format!("to {}", "0".maybe_quote())));
     assert!(!at.file_exists("f"));
 }
 
@@ -415,9 +417,9 @@ fn test_shred_rename_exhaustion() {
         .arg("-vu")
         .arg("test")
         .succeeds()
-        .stderr_contains("renamed to 0000")
-        .stderr_contains("renamed to 001")
-        .stderr_contains("renamed to 00")
+        .stderr_contains(format!("renamed to {}", "0000".maybe_quote()))
+        .stderr_contains(format!("renamed to {}", "001".maybe_quote()))
+        .stderr_contains(format!("renamed to {}", "00".maybe_quote()))
         .stderr_contains("removed");
 
     assert!(!at.file_exists("test"));
@@ -488,7 +490,7 @@ fn test_shred_twenty_passes_with_known_random_source() {
 
     // Also verify removal messages
     result.stderr_contains("removing");
-    result.stderr_contains("renamed to 0");
+    result.stderr_contains(format!("renamed to {}", "0".maybe_quote()));
     result.stderr_contains("removed");
 
     // File should be deleted
@@ -868,4 +870,20 @@ fn test_remove_reports_truncate_failure() {
         "shred: notes.txt: error truncating: Read-only file system\n"
     );
     assert!(at.file_exists("notes.txt"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_shred_verbose_quotes_new_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("a b");
+    at.touch("a b/cd");
+    ucmd.args(&["-u", "-v", "-n0", "a b/cd"])
+        .succeeds()
+        .stderr_only(
+            "shred: 'a b/cd': removing\n\
+             shred: 'a b/cd': renamed to 'a b/00'\n\
+             shred: 'a b/00': renamed to 'a b/0'\n\
+             shred: 'a b/cd': removed\n",
+        );
 }

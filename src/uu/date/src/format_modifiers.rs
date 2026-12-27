@@ -478,7 +478,7 @@ fn get_default_width(specifier: &str) -> usize {
         // Day of year: 3 digits (001-366)
         Some('j') => 3,
         // Week number: 2 digits (00-53)
-        Some('U' | 'W' | 'V') => 2,
+        Some('U'..='W') => 2,
         // Day of week: 1 digit (0-6 or 1-7)
         Some('w' | 'u') => 1,
         // Century: 2 digits (00-99)

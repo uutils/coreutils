@@ -54,7 +54,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let mut g = Graph::new(input.to_string_lossy().to_string());
 
     if input == "-" {
-        process_input(io::stdin().lock(), &mut g)?;
+        #[cfg(not(windows))]
+        let stdin = BufReader::new(uucore::io::RawReader(rustix::stdio::stdin()));
+        #[cfg(windows)]
+        let stdin = io::stdin().lock();
+        process_input(stdin, &mut g)?;
     } else {
         let mut options: OpenOptions;
         // Windows and WASI do not report a directory as a read error.
@@ -164,7 +168,7 @@ fn process_input<R: BufRead>(reader: R, graph: &mut Graph) -> Result<(), Error> 
         if e.kind() == io::ErrorKind::IsADirectory {
             return Err(ReadError::IsDir(graph.name()).into());
         }
-        return Err(ReadError::Io(e).into());
+        return Err(ReadError::Io(graph.name(), e).into());
     }
 
     if pending.is_some() {

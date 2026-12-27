@@ -37,6 +37,7 @@ jobs:
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@stable
       with:
+        toolchain: 1.100.1 # TODO: fix libstdbuf with 1.101.0+
         components: clippy, rust-src
     - uses: Swatinem/rust-cache@v2
     - name: Run sccache-cache
