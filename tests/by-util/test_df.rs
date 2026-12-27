@@ -1446,7 +1446,8 @@ fn test_output_prefix_is_not_ambiguous_with_output_format(#[case] arg: &str) {
         .stdout_str_check(|out| out.starts_with("Mounted on\n"));
 }
 
-#[cfg(unix)]
+// `at_and_ucmd` is not imported on FreeBSD or Windows.
+#[cfg(all(unix, not(target_os = "freebsd")))]
 #[test]
 fn test_df_unreadable_directory_and_fifo() {
     use std::os::unix::fs::PermissionsExt;
