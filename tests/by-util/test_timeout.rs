@@ -617,3 +617,43 @@ fn test_windows_command_cannot_invoke() {
         .args(&["1", ".\\not_executable.txt"])
         .fails_with_code(126);
 }
+
+#[test]
+fn test_repeated_options() {
+    let (ts, bin) = scenario_with_bin();
+
+    // GNU accepts flags given more than once.
+    ts.ucmd()
+        .args(&[
+            "--foreground",
+            "--foreground",
+            "--preserve-status",
+            "--preserve-status",
+            "-v",
+            "-v",
+            "1",
+            &bin,
+            "true",
+        ])
+        .succeeds();
+
+    // Every -s/-k value is validated, even one overridden later.
+    ts.ucmd()
+        .args(&["-k", "bogus", "-k", "1", "1", &bin, "true"])
+        .fails_with_code(125)
+        .stderr_contains("invalid time interval 'bogus'");
+    ts.ucmd()
+        .args(&["-s", "BOGUS", "-s", "TERM", "1", &bin, "true"])
+        .fails_with_code(125)
+        .stderr_contains("'BOGUS': invalid signal");
+
+    // The last -s wins.
+    #[cfg(unix)]
+    ts.ucmd()
+        .args(&["-s", "TERM", "-s", "KILL", ".1", &bin, "sleep", "10"])
+        .fails_with_code(137);
+    #[cfg(unix)]
+    ts.ucmd()
+        .args(&["-s", "KILL", "-s", "TERM", ".1", &bin, "sleep", "10"])
+        .fails_with_code(124);
+}
