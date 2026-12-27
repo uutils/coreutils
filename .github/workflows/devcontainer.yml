@@ -4,6 +4,9 @@ name: Devcontainer
 
 on:
   pull_request:
+    paths:
+      - '.github/workflows/devcontainer.yml'
+      - '.devcontainer/**'
   push:
     branches:
       - '*'
