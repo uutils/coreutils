@@ -69,6 +69,7 @@ pub const IEC_BASES: [u128; 11] = [
     1_267_650_600_228_229_401_496_703_205_376,
 ];
 
+use std::borrow::Cow;
 use std::num::{IntErrorKind, ParseIntError};
 use std::ops::Range;
 
@@ -162,6 +163,9 @@ pub struct Parser<'parser> {
     pub allow_list: Option<&'parser [&'parser str]>,
     /// Default unit when no suffix is provided
     pub default_unit: Option<&'parser str>,
+    /// Whether to read sizes the way util-linux does, see
+    /// [`Parser::with_util_linux_syntax`]
+    pub util_linux_syntax: bool,
 }
 
 enum NumberSystem {
@@ -204,6 +208,56 @@ fn numeric_prefix(size: &str, number_system: NumberSystem) -> &str {
     &size[..len.min(size.len())]
 }
 
+/// Drop the `+` in front of a util-linux size and lowercase its base prefix,
+/// so that the rest of the parser only has to know `0x` and `0b`.
+fn normalize_util_linux(size: &str) -> Cow<'_, str> {
+    let size = size.strip_prefix('+').unwrap_or(size);
+    if let Some(digits) = size.strip_prefix("0X") {
+        Cow::Owned(format!("0x{digits}"))
+    } else if let Some(digits) = size.strip_prefix("0B") {
+        Cow::Owned(format!("0b{digits}"))
+    } else {
+        Cow::Borrowed(size)
+    }
+}
+
+/// The base and exponent of a util-linux unit, or `None` if there is no such
+/// unit.
+///
+/// The multiplier may be in either case, and so may the `B` that follows it.
+fn util_linux_unit(unit: &str) -> Option<(u128, u32)> {
+    let mut rest = unit.chars();
+    let Some(multiplier) = rest.next() else {
+        return Some((1, 0));
+    };
+    let exponent = match multiplier.to_ascii_lowercase() {
+        'k' => 1,
+        'm' => 2,
+        'g' => 3,
+        't' => 4,
+        'p' => 5,
+        'e' => 6,
+        'z' => 7,
+        'y' => 8,
+        _ => return None,
+    };
+    match rest.as_str() {
+        "" | "iB" | "ib" => Some((1024, exponent)),
+        "B" | "b" => Some((1000, exponent)),
+        _ => None,
+    }
+}
+
+/// Compute `0.digits * factor`, rounded down.
+///
+/// Going from the last digit to the first keeps every intermediate result
+/// below `10 * factor`, however many digits there are.
+fn scale_fraction(digits: &str, factor: u128) -> u128 {
+    digits.bytes().rev().fold(0, |acc, digit| {
+        (acc + u128::from(digit - b'0') * factor) / 10
+    })
+}
+
 impl<'parser> Parser<'parser> {
     /// Change `allow_list` of the parser - whitelist for the suffix
     pub fn with_allow_list(&mut self, allow_list: &'parser [&str]) -> &mut Self {
@@ -228,6 +282,37 @@ impl<'parser> Parser<'parser> {
         self.no_empty_numeric = value;
         self
     }
+
+    /// Change `util_linux_syntax` of the parser - to read sizes the way util-linux does
+    ///
+    /// Compared to the default syntax, this accepts
+    ///
+    /// * a decimal fraction in front of a unit, as in `1.5K`. The result is
+    ///   rounded down to a whole number of bytes,
+    /// * a lowercase `b` in the unit, as in `1kb` (1000) and `1Kib` (1024),
+    /// * the base prefixes `0X` and `0B`,
+    /// * a leading `+`.
+    ///
+    /// The number is mandatory, and the units are limited to K, M, G, T, P, E,
+    /// Z and Y in either case, so `K`, `1b`, `1KD` and `50%` are errors.
+    ///
+    /// Do not combine this with `b_byte_count`, which would strip the `b` of
+    /// `1kb`.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use uucore::parser::parse_size::Parser;
+    /// let mut parser = Parser::default();
+    /// assert!(parser.parse("1.5K").is_err());
+    /// parser.with_util_linux_syntax(true);
+    /// assert_eq!(Ok(1536), parser.parse("1.5K"));
+    /// ```
+    pub fn with_util_linux_syntax(&mut self, value: bool) -> &mut Self {
+        self.util_linux_syntax = value;
+        self
+    }
+
     /// Parse a size string into a number of bytes.
     ///
     /// A size string comprises an integer and an optional unit. The integer
@@ -263,25 +348,43 @@ impl<'parser> Parser<'parser> {
             return Err(ParseSizeError::parse_failure(size));
         }
 
-        let number_system = Self::determine_number_system(size);
+        // `size` stays as typed for the error messages.
+        let operand = if self.util_linux_syntax {
+            normalize_util_linux(size)
+        } else {
+            Cow::Borrowed(size)
+        };
+        let operand = operand.as_ref();
+
+        let number_system = Self::determine_number_system(operand);
 
         // Split the size argument into numeric and unit parts
         // For example, if the argument is "123K", the numeric part is "123", and
         // the unit is "K"
         let numeric_string: String = match number_system {
-            NumberSystem::Hexadecimal => size
+            NumberSystem::Hexadecimal => operand
                 .chars()
                 .take(2)
-                .chain(size.chars().skip(2).take_while(char::is_ascii_hexdigit))
+                .chain(operand.chars().skip(2).take_while(char::is_ascii_hexdigit))
                 .collect(),
-            NumberSystem::Binary => size
+            NumberSystem::Binary => operand
                 .chars()
                 .take(2)
-                .chain(size.chars().skip(2).take_while(|c| c.is_digit(2)))
+                .chain(operand.chars().skip(2).take_while(|c| c.is_digit(2)))
                 .collect(),
-            _ => size.chars().take_while(char::is_ascii_digit).collect(),
+            _ => operand.chars().take_while(char::is_ascii_digit).collect(),
         };
-        let mut unit: &str = &size[numeric_string.len()..];
+        let mut unit: &str = &operand[numeric_string.len()..];
+
+        // The digits after the decimal point, if there is one
+        let mut fraction = None;
+        if self.util_linux_syntax
+            && let Some(rest) = unit.strip_prefix('.')
+        {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            fraction = Some(&rest[..digits]);
+            unit = &rest[digits..];
+        }
 
         if let Some(default_unit) = self.default_unit {
             // Check if `unit` is empty then assigns `default_unit` to `unit`
@@ -311,7 +414,7 @@ impl<'parser> Parser<'parser> {
 
         // Special case: for percentage, just compute the given fraction
         // of the total physical memory on the machine, if possible.
-        if unit == "%" {
+        if unit == "%" && !self.util_linux_syntax {
             let number: u128 = Self::parse_number(&numeric_string, 10, size)?;
             return match total_physical_memory() {
                 Ok(total) => (number / 100)
@@ -328,6 +431,13 @@ impl<'parser> Parser<'parser> {
         // "block" and the Posix block size is 512. The uppercase "B"
         // means "byte".
         let (base, exponent): (u128, u32) = match unit {
+            _ if self.util_linux_syntax => {
+                // There is no fraction of a byte, so `1.5` needs a unit.
+                if numeric_string.is_empty() || (fraction.is_some() && unit.is_empty()) {
+                    return Err(ParseSizeError::parse_failure(size));
+                }
+                util_linux_unit(unit).ok_or_else(|| ParseSizeError::invalid_suffix(size))?
+            }
             "" => (1, 0),
             "B" if self.capital_b_bytes => (1, 0),
             "b" => (512, 1),
@@ -381,6 +491,7 @@ impl<'parser> Parser<'parser> {
 
         number
             .checked_mul(factor)
+            .and_then(|n| n.checked_add(scale_fraction(fraction.unwrap_or_default(), factor)))
             .ok_or_else(|| ParseSizeError::size_too_big(size))
     }
 
@@ -969,6 +1080,119 @@ mod tests {
         assert!(parser.parse("b").is_err());
         assert!(parser.parse("1B").is_err());
         assert!(parser.parse("B").is_err());
+    }
+
+    #[test]
+    fn util_linux_syntax() {
+        let mut parser = Parser::default();
+        parser.with_util_linux_syntax(true);
+
+        for (size, expected) in [
+            ("0", 0),
+            ("3", 3),
+            ("010", 8),
+            ("1K", 1024),
+            ("1k", 1024),
+            ("1KiB", 1024),
+            ("1Kib", 1024),
+            ("1kib", 1024),
+            ("1KB", 1000),
+            ("1kb", 1000),
+            ("1Mb", 1_000_000),
+            ("1p", 1 << 50),
+            ("1e", 1 << 60),
+            ("1pib", 1 << 50),
+            ("1eb", 1_000_000_000_000_000_000),
+            ("0X2", 2),
+            ("0XaBk", 171 * 1024),
+            ("0B11", 3),
+            ("0B11K", 3 * 1024),
+            ("+3", 3),
+            ("+0X2", 2),
+            ("+1.5K", 1536),
+        ] {
+            assert_eq!(Ok(expected), parser.parse(size), "{size}");
+        }
+
+        for size in ["", "+", "++3", "-3", "K", "+K", "KiB", "0x"] {
+            assert!(
+                matches!(parser.parse(size), Err(ParseSizeError::ParseFailure(_))),
+                "{size}"
+            );
+        }
+        for size in [
+            "1b", "1B", "0b", "0B", "0b2", "1KD", "1KIB", "1kIb", "1Ki", "1R", "1Q", "50%", "3 K",
+            "1K ",
+        ] {
+            assert_eq!(
+                Err(ParseSizeError::invalid_suffix(size)),
+                parser.parse(size),
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    fn util_linux_fraction() {
+        let mut parser = Parser::default();
+        parser.with_util_linux_syntax(true);
+
+        for (size, expected) in [
+            ("1.5K", 1536),
+            ("1.50K", 1536),
+            ("1.K", 1024),
+            ("1.5KB", 1500),
+            ("1.25kb", 1250),
+            ("0.5K", 512),
+            ("0.1K", 102),
+            ("1.05K", 1075),
+            ("0.9999K", 1023),
+            ("0x1.8K", 1843),
+            ("010.5K", 8704),
+            ("1.00000000000000000000000000000000000000001Y", 1 << 80),
+        ] {
+            assert_eq!(Ok(expected), parser.parse(size), "{size}");
+        }
+
+        for size in ["1.5", "1.0", "1.", ".5K", "."] {
+            assert_eq!(
+                Err(ParseSizeError::parse_failure(size)),
+                parser.parse(size),
+                "{size}"
+            );
+        }
+        for size in ["1.5B", "1.5.5K", "1,5K", "1.-5K", "1.K5", "1.5%"] {
+            assert_eq!(
+                Err(ParseSizeError::invalid_suffix(size)),
+                parser.parse(size),
+                "{size}"
+            );
+        }
+
+        assert_eq!(
+            Err(ParseSizeError::size_too_big("16.5E")),
+            parser.parse_u64("16.5E")
+        );
+        assert_eq!(Ok(u64::MAX), parser.parse_u64_max("16.5E"));
+
+        // Without the fraction this would still fit.
+        let kilobytes = u128::MAX / 1000;
+        assert!(parser.parse(&format!("{kilobytes}KB")).is_ok());
+        let size = format!("{kilobytes}.9KB");
+        assert_eq!(
+            Err(ParseSizeError::size_too_big(&size)),
+            parser.parse(&size)
+        );
+
+        parser.with_default_unit("K");
+        assert_eq!(Ok(1536), parser.parse("1.5"));
+    }
+
+    #[test]
+    fn util_linux_syntax_is_opt_in() {
+        for size in ["1.5K", "1kb", "1Kib", "0X2", "0B11", "+3"] {
+            assert!(parse_size_u128(size).is_err(), "{size}");
+        }
     }
 
     #[test]
