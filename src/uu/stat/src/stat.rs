@@ -41,6 +41,8 @@ mod json;
 
 #[derive(Debug, thiserror::Error)]
 enum StatError {
+    #[error("{}: {}", translate!("common-write-error"), strip_errno(.0))]
+    Write(io::Error),
     #[error("{}", translate!("stat-error-invalid-directive", "directive" => directive))]
     InvalidDirective { directive: String },
     #[error("{}", translate!("stat-error-cannot-read-filesystem", "error" => error))]
@@ -185,12 +187,18 @@ enum Padding {
 /// currently only supports '0' & ' ' as the padding character
 /// because the format specification of print! does not support general
 /// fill characters.
-fn pad_and_print(result: &str, left: bool, width: usize, padding: Padding) {
+fn pad_and_print(
+    out: &mut dyn Write,
+    result: &str,
+    left: bool,
+    width: usize,
+    padding: Padding,
+) -> io::Result<()> {
     match (left, padding) {
-        (false, Padding::Zero) => print!("{result:0>width$}"),
-        (false, Padding::Space) => print!("{result:>width$}"),
-        (true, Padding::Zero) => print!("{result:0<width$}"),
-        (true, Padding::Space) => print!("{result:<width$}"),
+        (false, Padding::Zero) => write!(out, "{result:0>width$}"),
+        (false, Padding::Space) => write!(out, "{result:>width$}"),
+        (true, Padding::Zero) => write!(out, "{result:0<width$}"),
+        (true, Padding::Space) => write!(out, "{result:<width$}"),
     }
 }
 
@@ -374,7 +382,13 @@ struct Stater {
 /// * `precision` - How many digits of precision, if any.
 ///
 /// This function delegates the printing process to more specialized functions depending on the output type.
-fn print_it(output: &OutputType, flags: Flags, width: usize, precision: Precision) {
+fn print_it(
+    out: &mut dyn Write,
+    output: &OutputType,
+    flags: Flags,
+    width: usize,
+    precision: Precision,
+) -> io::Result<()> {
     // If the precision is given as just '.', the precision is taken to be zero.
     // A negative precision is taken as if the precision were omitted.
     // This gives the minimum number of digits to appear for d, i, o, u, x, and X conversions,
@@ -413,29 +427,30 @@ fn print_it(output: &OutputType, flags: Flags, width: usize, precision: Precisio
     };
 
     match output {
-        OutputType::Str(s) => print_str(s, flags, width, precision),
-        OutputType::OsStr(s) => print_os_str(s, flags, width, precision),
-        OutputType::Integer(num) => print_integer(*num, flags, width, precision, integer_padding),
+        OutputType::Str(s) => print_str(out, s, flags, width, precision),
+        OutputType::OsStr(s) => print_os_str(out, s, flags, width, precision),
+        OutputType::Integer(num) => {
+            print_integer(out, *num, flags, width, precision, integer_padding)
+        }
         OutputType::Unsigned(num) => {
-            print_unsigned(*num, flags, width, precision, integer_padding);
+            print_unsigned(out, *num, flags, width, precision, integer_padding)
         }
         OutputType::UnsignedOct(num) => {
-            print_unsigned_oct(*num, flags, width, precision, integer_padding);
+            print_unsigned_oct(out, *num, flags, width, precision, integer_padding)
         }
         OutputType::UnsignedHex(num) => {
-            print_unsigned_hex(*num, flags, width, precision, integer_padding);
+            print_unsigned_hex(out, *num, flags, width, precision, integer_padding)
         }
-        OutputType::Timestamp(seconds, nanoseconds) => {
-            print_timestamp(
-                *seconds,
-                *nanoseconds,
-                flags,
-                width,
-                precision,
-                padding_char,
-            );
-        }
-        OutputType::Unknown => print!("?"),
+        OutputType::Timestamp(seconds, nanoseconds) => print_timestamp(
+            out,
+            *seconds,
+            *nanoseconds,
+            flags,
+            width,
+            precision,
+            padding_char,
+        ),
+        OutputType::Unknown => out.write_all(b"?"),
     }
 }
 
@@ -464,39 +479,34 @@ fn determine_padding_char(flags: Flags) -> Padding {
 /// * `flags` - A reference to the Flags struct containing formatting flags.
 /// * `width` - The width of the field for the printed string.
 /// * `precision` - How many digits of precision, if any.
-fn print_str(s: &str, flags: Flags, width: usize, precision: Precision) {
+fn print_str(
+    out: &mut dyn Write,
+    s: &str,
+    flags: Flags,
+    width: usize,
+    precision: Precision,
+) -> io::Result<()> {
     // Truncate and pad on the byte representation, so a precision that lands inside a multibyte character does not cause a panic.
-    let _ = write_padded_bytes(io::stdout(), s.as_bytes(), flags.left, width, precision);
+    write_padded_bytes(out, s.as_bytes(), flags.left, width, precision)
 }
 
-/// Prints a `OsString` value based on the provided flags, width, and precision.
-/// for unix it converts it to bytes then tries to print it if failed print the lossy string version
-/// for windows, `OsString` uses UTF-16 internally which doesn't map directly to bytes like Unix,
-/// so we fall back to lossy string conversion to handle invalid UTF-8 sequences gracefully
-///
-/// # Arguments
-///
-/// * `s` - The `OsString` to be printed.
-/// * `flags` - A reference to the Flags struct containing formatting flags.
-/// * `width` - The width of the field for the printed string.
-/// * `precision` - How many digits of precision, if any.
-fn print_os_str(s: &OsString, flags: Flags, width: usize, precision: Precision) {
+/// Preserves raw bytes on Unix and uses a lossy UTF-8 conversion elsewhere.
+fn print_os_str(
+    out: &mut dyn Write,
+    s: &OsStr,
+    flags: Flags,
+    width: usize,
+    precision: Precision,
+) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
 
-        let bytes = s.as_bytes();
-
-        if write_padded_bytes(io::stdout(), bytes, flags.left, width, precision).is_err() {
-            // if an error occurred while trying to print bytes fall back to normal lossy string so it can be printed
-            let fallback_string = s.to_string_lossy();
-            print_str(&fallback_string, flags, width, precision);
-        }
+        write_padded_bytes(out, s.as_bytes(), flags.left, width, precision)
     }
     #[cfg(not(unix))]
     {
-        let lossy_string = s.to_string_lossy();
-        print_str(&lossy_string, flags, width, precision);
+        print_str(out, &s.to_string_lossy(), flags, width, precision)
     }
 }
 
@@ -556,14 +566,15 @@ fn get_quoted_file_name(
 }
 
 fn process_token_filesystem(
+    out: &mut dyn Write,
     t: &Token,
     meta: &StatFs,
     display_name: &str,
     quote_name: impl Fn(&str) -> String,
-) {
+) -> io::Result<()> {
     match *t {
-        Token::Byte(byte) => print_raw_byte(byte),
-        Token::Char(c) => print!("{c}"),
+        Token::Byte(byte) => out.write_all(&[byte]),
+        Token::Char(c) => write!(out, "{c}"),
         Token::Directive {
             flag,
             width,
@@ -600,7 +611,7 @@ fn process_token_filesystem(
                 _ => OutputType::Unknown,
             };
 
-            print_it(&output, flag, width, precision);
+            print_it(out, &output, flag, width, precision)
         }
     }
 }
@@ -615,12 +626,13 @@ fn process_token_filesystem(
 /// * `precision` - How many digits of precision, if any.
 /// * `padding_char` - The padding character as determined by `determine_padding_char`.
 fn print_integer(
+    out: &mut dyn Write,
     num: i64,
     flags: Flags,
     width: usize,
     precision: Precision,
     padding_char: Padding,
-) {
+) -> io::Result<()> {
     let num = num.to_string();
     let arg = if flags.group {
         group_num(&num)
@@ -638,7 +650,7 @@ fn print_integer(
         Precision::NotSpecified | Precision::NoNumber => format!("{prefix}{arg}"),
         Precision::Number(p) => format!("{prefix}{arg:0>p$}"),
     };
-    pad_and_print(&extended, flags.left, width, padding_char);
+    pad_and_print(out, &extended, flags.left, width, padding_char)
 }
 
 fn format_timestamp(seconds: i64, nanoseconds: u32, precision: Precision) -> String {
@@ -685,13 +697,14 @@ fn format_scaled_decimal(value: i128, precision: usize, negative: bool) -> Strin
 }
 
 fn print_timestamp(
+    out: &mut dyn Write,
     seconds: i64,
     nanoseconds: u32,
     flags: Flags,
     width: usize,
     precision: Precision,
     padding_char: Padding,
-) {
+) -> io::Result<()> {
     let prefix = if flags.sign {
         "+"
     } else if flags.space {
@@ -701,7 +714,7 @@ fn print_timestamp(
     };
     let num_str = format_timestamp(seconds, nanoseconds, precision);
     let extended = format!("{prefix}{num_str}");
-    pad_and_print(&extended, flags.left, width, padding_char);
+    pad_and_print(out, &extended, flags.left, width, padding_char)
 }
 
 /// Prints an unsigned integer value based on the provided flags, width, and precision.
@@ -714,12 +727,13 @@ fn print_timestamp(
 /// * `precision` - How many digits of precision, if any.
 /// * `padding_char` - The padding character as determined by `determine_padding_char`.
 fn print_unsigned(
+    out: &mut dyn Write,
     num: u64,
     flags: Flags,
     width: usize,
     precision: Precision,
     padding_char: Padding,
-) {
+) -> io::Result<()> {
     let num = num.to_string();
     let s = if flags.group {
         group_num(&num)
@@ -730,7 +744,7 @@ fn print_unsigned(
         Precision::NotSpecified | Precision::NoNumber => s,
         Precision::Number(p) => format!("{s:0>p$}").into(),
     };
-    pad_and_print(&s, flags.left, width, padding_char);
+    pad_and_print(out, &s, flags.left, width, padding_char)
 }
 
 /// Prints an unsigned octal integer value based on the provided flags, width, and precision.
@@ -743,12 +757,13 @@ fn print_unsigned(
 /// * `precision` - How many digits of precision, if any.
 /// * `padding_char` - The padding character as determined by `determine_padding_char`.
 fn print_unsigned_oct(
+    out: &mut dyn Write,
     num: u32,
     flags: Flags,
     width: usize,
     precision: Precision,
     padding_char: Padding,
-) {
+) -> io::Result<()> {
     let mut s = match precision {
         Precision::NotSpecified | Precision::NoNumber => format!("{num:o}"),
         Precision::Number(p) => format!("{num:0>p$o}"),
@@ -757,7 +772,7 @@ fn print_unsigned_oct(
     if flags.alter && !s.starts_with('0') {
         s.insert(0, '0');
     }
-    pad_and_print(&s, flags.left, width, padding_char);
+    pad_and_print(out, &s, flags.left, width, padding_char)
 }
 
 /// Prints an unsigned hexadecimal integer value based on the provided flags, width, and precision.
@@ -770,22 +785,19 @@ fn print_unsigned_oct(
 /// * `precision` - How many digits of precision, if any.
 /// * `padding_char` - The padding character as determined by `determine_padding_char`.
 fn print_unsigned_hex(
+    out: &mut dyn Write,
     num: u64,
     flags: Flags,
     width: usize,
     precision: Precision,
     padding_char: Padding,
-) {
+) -> io::Result<()> {
     let prefix = if flags.alter { "0x" } else { "" };
     let s = match precision {
         Precision::NotSpecified | Precision::NoNumber => format!("{prefix}{num:x}"),
         Precision::Number(p) => format!("{prefix}{num:0>p$x}"),
     };
-    pad_and_print(&s, flags.left, width, padding_char);
-}
-
-fn print_raw_byte(byte: u8) {
-    io::stdout().write_all(&[byte]).unwrap();
+    pad_and_print(out, &s, flags.left, width, padding_char)
 }
 
 impl Stater {
@@ -1168,13 +1180,16 @@ impl Stater {
         let stdin_is_fifo = rustix::fs::fstat(io::stdin())
             .is_ok_and(|s| rustix::fs::FileType::from_raw_mode(s.st_mode).is_fifo());
 
+        let mut stdout = uucore::io::stdout_line();
         let mut ret = 0;
         for f in &self.files {
-            ret |= self.do_stat(f, stdin_is_fifo)?;
+            ret |= self.do_stat(stdout.as_mut(), f, stdin_is_fifo)?;
         }
+        stdout.flush().map_err(StatError::Write)?;
         #[cfg(feature = "json")]
         if let Some(records) = &self.json_records {
-            uucore::json::print_json(&uucore::json::Value::Array(records.take()))?;
+            uucore::json::print_json(&uucore::json::Value::Array(records.take()))
+                .map_err(StatError::Write)?;
         }
         Ok(ret)
     }
@@ -1182,18 +1197,17 @@ impl Stater {
     #[allow(clippy::too_many_arguments)]
     fn process_token_files(
         &self,
+        out: &mut dyn Write,
         t: &Token,
         meta: &Metadata,
         display_name: &str,
         file: &OsString,
         file_type: FileType,
         follow_symbolic_links: bool,
-    ) -> Result<(), i32> {
+    ) -> io::Result<i32> {
         match *t {
-            Token::Byte(byte) => print_raw_byte(byte),
-            Token::Char(c) => io::stdout()
-                .write_all(c.to_string().as_bytes())
-                .map_err(|_| 1)?,
+            Token::Byte(byte) => out.write_all(&[byte]),
+            Token::Char(c) => write!(out, "{c}"),
 
             Token::Directive {
                 flag,
@@ -1268,12 +1282,15 @@ impl Stater {
                     'n' => OutputType::Str(display_name.to_string()),
                     // quoted file name with dereference if symbolic link
                     'N' => {
-                        let file_name = get_quoted_file_name(
+                        let file_name = match get_quoted_file_name(
                             display_name,
                             file,
                             file_type,
                             self.quoting_style(),
-                        )?;
+                        ) {
+                            Ok(name) => name,
+                            Err(code) => return Ok(code),
+                        };
                         OutputType::Str(file_name)
                     }
                     // optimal I/O transfer size hint
@@ -1334,26 +1351,26 @@ impl Stater {
                     'r' => OutputType::Unsigned(meta.rdev()),
                     _ => OutputType::Unknown,
                 };
-                print_it(&output, flag, width, precision);
+                print_it(out, &output, flag, width, precision)
             }
-        }
-        Ok(())
+        }?;
+        Ok(0)
     }
 
     /// Raise a bad directive, now that the tokens before it are printed.
     ///
     /// stdout is flushed first, or the report would land ahead of them.
-    fn raise_format_error(&self) -> UResult<()> {
+    fn raise_format_error(&self, out: &mut dyn Write) -> UResult<()> {
         match &self.format_error {
             None => Ok(()),
             Some(error) => {
-                io::stdout().flush()?;
+                out.flush().map_err(StatError::Write)?;
                 Err(error.to_error(self.diag_args.as_deref(), self.format_option.as_ref()))
             }
         }
     }
 
-    fn do_stat(&self, file: &OsStr, stdin_is_fifo: bool) -> UResult<i32> {
+    fn do_stat(&self, out: &mut dyn Write, file: &OsStr, stdin_is_fifo: bool) -> UResult<i32> {
         let display_name = file.to_string_lossy();
         let quoted_name = || quote_file_name(file, QuotingStyle::SHELL_ESCAPE_ALWAYS);
         let file = if cfg!(unix) && display_name == "-" {
@@ -1374,13 +1391,13 @@ impl Stater {
                 Ok(meta) => {
                     let tokens = &self.default_tokens;
 
-                    // Usage
                     for t in tokens {
-                        process_token_filesystem(t, &meta, &display_name, |name| {
+                        process_token_filesystem(out, t, &meta, &display_name, |name| {
                             quote_file_name(OsStr::new(name), self.quoting_style())
-                        });
+                        })
+                        .map_err(StatError::Write)?;
                     }
-                    self.raise_format_error()?;
+                    self.raise_format_error(out)?;
                 }
                 Err(error) => {
                     show_error!(
@@ -1415,18 +1432,22 @@ impl Stater {
                     };
 
                     for t in tokens {
-                        if let Err(code) = self.process_token_files(
-                            t,
-                            &meta,
-                            &display_name,
-                            &file,
-                            file_type,
-                            follow_symbolic_links,
-                        ) {
+                        let code = self
+                            .process_token_files(
+                                out,
+                                t,
+                                &meta,
+                                &display_name,
+                                &file,
+                                file_type,
+                                follow_symbolic_links,
+                            )
+                            .map_err(StatError::Write)?;
+                        if code != 0 {
                             return Ok(code);
                         }
                     }
-                    self.raise_format_error()?;
+                    self.raise_format_error(out)?;
                 }
                 Err(e) => {
                     show_error!(

@@ -26,6 +26,53 @@ fn test_invalid_option() {
     new_ucmd!().arg("-w").arg("-q").arg("/").fails();
 }
 
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest]
+#[case::buffered_filename(&["--printf", "%n"])]
+#[case::padded_filename(&["--printf", "%16384n"])]
+#[case::padded_number(&["--printf", "%16384s"])]
+#[case::raw_byte(&["--printf", r"\x0a"])]
+#[case::file_literal(&["--printf", "\n"])]
+#[case::filesystem_literal(&["-f", "--printf", "\n"])]
+fn test_stdout_write_error(#[case] args: &[&str]) {
+    let dev_full = File::options().write(true).open("/dev/full").unwrap();
+
+    new_ucmd!()
+        .args(args)
+        .arg(".")
+        .set_stdout(dev_full)
+        .fails_with_code(1)
+        .stderr_is("stat: write error: No space left on device\n");
+}
+
+#[cfg(all(unix, not(wasi_runner), not(target_os = "android")))]
+#[test]
+fn test_stdout_closed() {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", r#""$0" stat --printf '%n' . >&-"#])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_is("stat: write error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoPipeSignalSupport)]
+#[test]
+fn test_stdout_broken_pipe() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", r#"trap '' PIPE; exec "$0" stat --printf '%n' ."#])
+        .arg(&ts.bin_path)
+        .set_stdout(writer)
+        .fails_with_code(1)
+        .stderr_is("stat: write error: Broken pipe\n");
+}
+
 #[test]
 fn test_format_hyphen_leading_as_separate_arg() {
     // A hyphen-leading format string passed as its own argument (not
