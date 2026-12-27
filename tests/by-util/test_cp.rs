@@ -5510,7 +5510,7 @@ fn test_cp_archive_on_directory_ending_dot() {
 #[cfg(any(windows, target_vendor = "apple", target_os = "linux"))]
 fn test_cp_debug_default() {
     #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported\n";
+    let expected = "copy offload: unknown, reflink: yes, sparse detection: unsupported\n";
     #[cfg(target_os = "linux")]
     let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no\n";
     #[cfg(windows)]
@@ -5549,7 +5549,7 @@ fn test_cp_debug_multiple_default() {
         .succeeds();
 
     #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
+    let expected = "copy offload: unknown, reflink: yes, sparse detection: unsupported";
     #[cfg(target_os = "linux")]
     let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
     #[cfg(windows)]
@@ -5624,7 +5624,7 @@ fn test_cp_debug_sparse_auto() {
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     {
         #[cfg(target_vendor = "apple")]
-        let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
+        let expected = "copy offload: unknown, reflink: yes, sparse detection: unsupported";
         #[cfg(target_os = "linux")]
         let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
 
@@ -5643,7 +5643,7 @@ fn test_cp_debug_sparse_auto() {
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn test_cp_debug_reflink_auto() {
     #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
+    let expected = "copy offload: unknown, reflink: yes, sparse detection: unsupported";
     #[cfg(target_os = "linux")]
     let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
 
@@ -5658,6 +5658,23 @@ fn test_cp_debug_reflink_auto() {
         .arg("b")
         .succeeds()
         .stdout_contains(expected);
+}
+
+#[test]
+#[cfg(target_vendor = "apple")]
+fn test_cp_debug_reflink_never_macos() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.write("a", "hello\n");
+
+    ts.ucmd()
+        .arg("--debug")
+        .arg("--reflink=never")
+        .arg("a")
+        .arg("b")
+        .succeeds()
+        .stdout_contains("copy offload: unknown, reflink: no, sparse detection: unsupported");
+    assert_eq!(at.read("b"), "hello\n");
 }
 
 #[test]

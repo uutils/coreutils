@@ -106,7 +106,9 @@ pub(crate) fn copy_on_write(
             return Err(translate!("cp-error-failed-to-clone", "source" => source.quote(), "dest" => dest.quote(), "error" => error)
                 .into());
         }
-        copy_debug.reflink = OffloadReflinkDebug::Yes;
+        if reflink_mode == ReflinkMode::Never {
+            copy_debug.reflink = OffloadReflinkDebug::No;
+        }
         if source_is_stream {
             let mut src_file =
                 File::open(source).map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
@@ -150,6 +152,8 @@ pub(crate) fn copy_on_write(
             std::io::copy(&mut src_file, &mut dst_file)
                 .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
         }
+    } else {
+        copy_debug.reflink = OffloadReflinkDebug::Yes;
     }
 
     Ok(copy_debug)
