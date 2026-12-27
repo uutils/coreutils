@@ -6,7 +6,7 @@
 // spell-checker:ignore CLOEXEC RDONLY TOCTOU closedir dirp fdopendir fstatat openat REMOVEDIR unlinkat smallfile
 // spell-checker:ignore RAII dirfd fchownat fchown FchmodatFlags fchmodat fchmod mkdirat CREAT WRONLY ELOOP ENOTDIR EXCL EEXIST
 // spell-checker:ignore atimensec mtimensec ctimensec opath chmods fakeroot fakechroot EOVERFLOW chowned chmoded
-// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat FDCWD
+// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat FDCWD renameat
 
 // Safe directory traversal using openat() and related syscalls
 // This module provides TOCTOU-safe filesystem operations for recursive traversal
@@ -28,7 +28,7 @@ use std::{fs, io};
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::dir::Dir;
-use nix::fcntl::{OFlag, openat};
+use nix::fcntl::{OFlag, openat, renameat};
 use nix::libc;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::sys::stat::fstatat;
@@ -419,6 +419,16 @@ impl DirFd {
         })?;
 
         Ok(())
+    }
+
+    /// Rename an entry of this directory
+    pub fn rename_at(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        let from =
+            CString::new(from.as_bytes()).map_err(|_| SafeTraversalError::PathContainsNull)?;
+        let to = CString::new(to.as_bytes()).map_err(|_| SafeTraversalError::PathContainsNull)?;
+
+        renameat(&self.fd, from.as_c_str(), &self.fd, to.as_c_str())
+            .map_err(|e| io::Error::from_raw_os_error(e as i32))
     }
 
     /// Change ownership of a file relative to this directory
@@ -1428,6 +1438,23 @@ mod tests {
         dir_fd.unlink_at(OsStr::new("empty_dir"), true).unwrap();
 
         assert!(!subdir.exists());
+    }
+
+    #[test]
+    fn test_dirfd_rename_at_after_directory_was_moved() {
+        let temp_dir = TempDir::new().unwrap();
+        let [dir, moved] = ["dir", "moved"].map(|name| temp_dir.path().join(name));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("old"), "content").unwrap();
+
+        let dir_fd = DirFd::open(&dir, SymlinkBehavior::Follow).unwrap();
+        fs::rename(&dir, &moved).unwrap();
+        dir_fd
+            .rename_at(OsStr::new("old"), OsStr::new("new"))
+            .unwrap();
+
+        assert!(!moved.join("old").exists());
+        assert_eq!(fs::read_to_string(moved.join("new")).unwrap(), "content");
     }
 
     #[test]
