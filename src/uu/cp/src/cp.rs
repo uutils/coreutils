@@ -2197,6 +2197,25 @@ fn backup_dest(dest: &Path, backup_path: &Path, is_dest_symlink: bool) -> CopyRe
     Ok(())
 }
 
+/// Whether `dest` is already the hard link that `--link` would create.
+fn is_already_linked(
+    source: &Path,
+    dest: &Path,
+    options: &Options,
+    source_in_command_line: bool,
+) -> bool {
+    options.copy_mode == CopyMode::Link
+        && options.backup == BackupMode::None
+        && options.update != UpdateMode::NoneFail
+        && match (
+            FileInformation::from_path(source, options.dereference(source_in_command_line)),
+            FileInformation::from_path(dest, false),
+        ) {
+            (Ok(s), Ok(d)) => s == d && s.has_id(),
+            _ => false,
+        }
+}
+
 /// Whether removing `dest` would remove `source` itself. One entry can have two
 /// paths, e.g. through a bind mount or on a case-insensitive filesystem.
 fn is_same_entry(source: &Path, dest: &Path) -> bool {
@@ -2787,6 +2806,11 @@ fn copy_file(
         .as_ref()
         .is_some_and(|md| md.file_type().is_symlink());
     let dest_target_exists = dest.try_exists().unwrap_or(false);
+    if initial_dest_metadata.is_some()
+        && is_already_linked(source, dest, options, source_in_command_line)
+    {
+        return options.overwrite.verify(dest, options.debug);
+    }
     // Fail if dest is a dangling symlink or a symlink this program created previously
     if dest_is_symlink {
         if FileInformation::from_path(dest, false).is_ok_and(|info| symlinked_files.contains(&info))
@@ -2867,7 +2891,9 @@ fn copy_file(
         }
         backup_path =
             handle_existing_dest(source, dest, options, source_in_command_line, copied_files)?;
-        if are_hardlinks_to_same_file(source, dest) {
+        if are_hardlinks_to_same_file(source, dest)
+            && FileInformation::from_path(dest, false).is_ok_and(|info| info.has_id())
+        {
             if options.copy_mode == CopyMode::Copy {
                 return Ok(());
             }

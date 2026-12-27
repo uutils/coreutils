@@ -1667,6 +1667,12 @@ fn test_cp_verbose_remove_destination_link(#[case] symlink: bool, #[case] target
         at.hard_link(target, "dest");
     }
 
+    // An existing hard link to the source stays, without a message.
+    let expected = if symlink {
+        "removed 'dest'\n'source' -> 'dest'\n"
+    } else {
+        ""
+    };
     ucmd.args(&[
         "--link",
         "--remove-destination",
@@ -1675,7 +1681,7 @@ fn test_cp_verbose_remove_destination_link(#[case] symlink: bool, #[case] target
         "dest",
     ])
     .succeeds()
-    .stdout_only("removed 'dest'\n'source' -> 'dest'\n");
+    .stdout_only(expected);
 
     assert!(!at.symlink_exists("dest"));
     assert_eq!(at.metadata("source").ino(), at.metadata("dest").ino());
@@ -10374,5 +10380,53 @@ fn test_cp_parents_verbose_quotes_directories() {
         };
         let result = ucmd.args(&["-v", "--parents", source, "d"]).succeeds();
         result.stdout_contains("'a' -> 'd/a'\n\"a/it's\" -> \"d/a/it's\"\n");
+    }
+}
+
+/// The target is already the link that `--link` would create.
+#[rstest]
+#[case::itself("file")]
+#[case::other_spelling("./file")]
+#[case::hard_link("link")]
+#[cfg(not(target_os = "android"))]
+fn test_cp_link_onto_linked_file(
+    #[case] target: &str,
+    #[values("-l", "-lf", "-ln", "-lu")] link: &str,
+    #[values(false, true)] remove_destination: bool,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.hard_link("file", "link");
+
+    ucmd.arg(link);
+    if remove_destination {
+        ucmd.arg("--remove-destination");
+    }
+    ucmd.args(&["file", target]).succeeds().no_output();
+
+    assert_eq!(at.read("file"), "content");
+    assert_eq!(at.read("link"), "content");
+}
+
+/// The case of `cp -lf file FILE` on file systems that ignore it.
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn test_cp_link_onto_itself_with_other_case() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("file", "content");
+    if !at.file_exists("FILE") {
+        println!("TEST SKIPPED: the file system is case-sensitive");
+        return;
+    }
+
+    for args in [&["-lf"][..], &["-l", "--remove-destination"]] {
+        scene
+            .ucmd()
+            .args(args)
+            .args(&["file", "FILE"])
+            .succeeds()
+            .no_output();
+        assert_eq!(at.read("file"), "content");
     }
 }
