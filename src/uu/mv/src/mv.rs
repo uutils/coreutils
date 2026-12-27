@@ -1859,7 +1859,8 @@ fn preserve_ownership(from: &Path, to: &Path) -> io::Result<bool> {
 
 /// Rename the directory `from` to `to`, if that is an empty directory.
 ///
-/// Returns `false` if `from` has to be copied to another file system. Then `to` is removed.
+/// Returns `false` if `from` has to be copied to another file system. The empty `to` is removed
+/// then, as the copy creates it anew. A directory with files in it is never touched.
 fn rename_over_dir(from: &Path, to: &Path, no_copy: bool) -> io::Result<bool> {
     let not_empty = || {
         io::Error::new(
@@ -1903,8 +1904,12 @@ fn rename_over_dir(from: &Path, to: &Path, no_copy: bool) -> io::Result<bool> {
             Err(error)
         })
     });
-    if result.is_err() {
-        fs::rename(&old, to)?;
+    if result.is_err()
+        && let Err(error) = fs::rename(&old, to)
+    {
+        // Another program may have put files into it.
+        let _ = temp_dir.keep();
+        return Err(error);
     }
     result.map(|()| true)
 }
