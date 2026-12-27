@@ -1860,7 +1860,7 @@ fn rename_over_dir(from: &Path, to: &Path, no_copy: bool) -> io::Result<bool> {
         io::ErrorKind::ResourceBusy | io::ErrorKind::InvalidInput => return Err(error),
         io::ErrorKind::CrossesDevices if no_copy => return Err(error),
         io::ErrorKind::CrossesDevices => {
-            return match fs::remove_dir(to) {
+            return match remove_empty_dir(to) {
                 Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Err(not_empty()),
                 result => result.map(|()| false),
             };
@@ -1883,7 +1883,7 @@ fn rename_over_dir(from: &Path, to: &Path, no_copy: bool) -> io::Result<bool> {
         return Err(error);
     }
     let result = fs::rename(from, to).and_then(|()| {
-        fs::remove_dir(&old).or_else(|error| {
+        remove_empty_dir(&old).or_else(|error| {
             fs::rename(to, from)?;
             Err(error)
         })
@@ -1892,6 +1892,25 @@ fn rename_over_dir(from: &Path, to: &Path, no_copy: bool) -> io::Result<bool> {
         fs::rename(&old, to)?;
     }
     result.map(|()| true)
+}
+
+/// Delete an empty directory, even if it's read-only on Windows.
+fn remove_empty_dir(path: &Path) -> io::Result<()> {
+    let result = fs::remove_dir(path);
+    #[cfg(windows)]
+    if result.is_err() {
+        let read_only = path.symlink_metadata()?.permissions();
+        if read_only.readonly() {
+            let mut writable = read_only.clone();
+            #[allow(clippy::permissions_set_readonly_false)]
+            writable.set_readonly(false);
+            fs::set_permissions(path, writable)?;
+            return fs::remove_dir(path).inspect_err(|_| {
+                let _ = fs::set_permissions(path, read_only);
+            });
+        }
+    }
+    result
 }
 
 /// Check if file is writable, returning the mode for potential reuse.

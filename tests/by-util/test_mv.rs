@@ -1697,6 +1697,22 @@ fn test_mv_replaces_unreadable_empty_target() {
     assert!(!at.dir_exists("dir"));
 }
 
+#[cfg(windows)]
+#[test]
+fn test_mv_replaces_read_only_empty_target() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/file");
+    at.mkdir("empty");
+    let mut permissions = at.metadata("empty").permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(at.plus("empty"), permissions).unwrap();
+
+    ucmd.args(&["-T", "dir", "empty"]).succeeds().no_output();
+    assert!(at.file_exists("empty/file"));
+    assert!(!at.dir_exists("dir"));
+}
+
 #[cfg(all(unix, not(wasi_runner)))]
 #[test]
 fn test_mv_from_readonly_directory_keeps_empty_target() {
