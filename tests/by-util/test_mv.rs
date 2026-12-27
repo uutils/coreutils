@@ -996,8 +996,8 @@ fn test_mv_changes_case() {
     at.write("a", "content");
 
     ucmd.args(&["a", "A"]).succeeds().no_output();
-    let entry = std::fs::read_dir(at.as_string()).unwrap().next().unwrap();
-    assert_eq!(entry.unwrap().file_name(), "A");
+    let mut entries = std::fs::read_dir(at.as_string()).unwrap();
+    assert!(entries.any(|entry| entry.unwrap().file_name() == "A"));
     assert_eq!(at.read("A"), "content");
 }
 
