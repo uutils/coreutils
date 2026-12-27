@@ -1528,9 +1528,9 @@ fn test_overflowing_option_value(#[case] value: &str, #[case] valid: bool) {
         ("-w", "check-chars", "a\nb\n"),
     ] {
         let mut ucmd = new_ucmd!();
-        ucmd.args(&[opt, value]).pipe_in("a\nb\n");
+        ucmd.args(&[opt, value]);
         if valid {
-            ucmd.succeeds().stdout_only(expected);
+            ucmd.pipe_in("a\nb\n").succeeds().stdout_only(expected);
         } else {
             ucmd.fails_with_code(1).stderr_only(format!(
                 "uniq: Invalid argument for {name}: {}\n",
