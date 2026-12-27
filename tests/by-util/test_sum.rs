@@ -197,7 +197,6 @@ fn test_stdin_operand_prints_name() {
 #[case::closed("<&-")]
 #[case::write_only("0>/dev/null")]
 fn test_unreadable_stdin(#[case] redirect: &str, #[values("", "-s -")] args: &str) {
-    // Run through a shell so the process really starts with an unreadable fd 0.
     let (_, scene) = uutests::at_and_ts!();
     scene
         .cmd("sh")

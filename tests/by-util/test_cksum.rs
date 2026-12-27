@@ -3852,7 +3852,6 @@ fn test_unreadable_stdin(
     #[case] redirect: &str,
     #[values("-a md5", "--raw -a md5", "-a crc", "-a bsd -")] args: &str,
 ) {
-    // Run through a shell so the process really starts with an unreadable fd 0.
     let scene = TestScenario::new(util_name!());
     scene
         .cmd("sh")
@@ -3894,7 +3893,6 @@ fn test_check_list_from_unreadable_stdin() {
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 fn test_check_unreadable_stdin_is_not_ok() {
-    // The digest of empty input must not match a stdin that can't be read.
     let scene = TestScenario::new(util_name!());
     scene
         .fixtures
