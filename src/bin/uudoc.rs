@@ -870,4 +870,16 @@ mod tests {
         let result = post_process_manpage(input.to_string(), "2024-01-01");
         assert_eq!(result, expected);
     }
+
+    #[test]
+    fn test_utils_per_platform() {
+        for (platform, utils) in UTILS_PER_PLATFORM {
+            // The dependency behind `test` is named `uu_test`
+            for util in ["ls", "test"] {
+                assert!(utils.contains(&util), "{util} missing on {platform}");
+            }
+            assert_eq!(utils.contains(&"chcon"), *platform == "linux");
+            assert_eq!(utils.contains(&"chmod"), *platform != "windows");
+        }
+    }
 }

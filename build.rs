@@ -9,7 +9,6 @@ use std::env;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use std::process::Command;
 
 pub fn main() {
     const ENV_FEATURE_PREFIX: &str = "CARGO_FEATURE_";
@@ -127,23 +126,27 @@ pub fn main() {
 
     mf.flush().unwrap();
 
-    if env::var("CARGO_FEATURE_UUDOC").is_ok() {
-        write_utils_per_platform(Path::new(&out_dir));
-    }
+    #[cfg(feature = "uudoc")]
+    write_utils_per_platform(Path::new(&out_dir));
 }
 
 /// Save which utilities each platform supports, so that `uudoc` does not need
 /// the source tree at runtime.
+#[cfg(feature = "uudoc")]
 fn write_utils_per_platform(out_dir: &Path) {
     println!("cargo:rerun-if-changed=Cargo.toml");
 
+    let features = package_features();
     let entries = [
-        ("unix", "feat_os_unix"),
-        ("windows", "feat_os_windows"),
-        ("unix_android", "feat_os_unix_android"),
-        ("linux", "feat_os_unix,feat_selinux"),
+        ("unix", ["feat_os_unix"].as_slice()),
+        ("windows", &["feat_os_windows"]),
+        ("unix_android", &["feat_os_unix_android"]),
+        ("linux", &["feat_os_unix", "feat_selinux"]),
     ]
-    .map(|(platform, features)| format!("({platform:?}, &{:?})", utils_for_features(features)))
+    .map(|(platform, enabled)| {
+        let utils = utils_for_features(&features, enabled);
+        format!("({platform:?}, &{utils:?})")
+    })
     .join(", ");
 
     let mut file = File::create(out_dir.join("utils_per_platform.rs")).unwrap();
@@ -154,20 +157,46 @@ fn write_utils_per_platform(out_dir: &Path) {
     .unwrap();
 }
 
-fn utils_for_features(features: &str) -> Vec<String> {
-    let output = Command::new(env::var_os("CARGO").unwrap())
-        .args(["tree", "--depth", "1", "--format", "{lib}"])
-        .args(["--features", features, "--prefix", "none"])
+/// The `[features]` table of this package. With `--no-deps`, cargo only reads
+/// the manifests, so this works offline and never downloads a dependency.
+#[cfg(feature = "uudoc")]
+fn package_features() -> serde_json::Value {
+    let output = std::process::Command::new(env::var_os("CARGO").unwrap())
+        .args(["metadata", "--no-deps", "--format-version", "1"])
         .output()
-        .expect("failed to run `cargo tree`");
+        .expect("failed to run `cargo metadata`");
     assert!(
         output.status.success(),
-        "`cargo tree` failed: {}",
+        "`cargo metadata` failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout)
-        .expect("`cargo tree` output is not UTF-8")
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("uu_").map(ToString::to_string))
+    let mut metadata: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("`cargo metadata` output is not JSON");
+    metadata["packages"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|package| package["name"] == env!("CARGO_PKG_NAME"))
+        .expect("`cargo metadata` does not list this package")["features"]
+        .take()
+}
+
+/// Follow the features down to the utilities they enable: each utility is an
+/// optional dependency, listed as `dep:<name>` (`dep:uu_test` for `test`).
+/// Other optional dependencies are listed too, but `uudoc` never looks them up.
+#[cfg(feature = "uudoc")]
+fn utils_for_features<'a>(features: &'a serde_json::Value, enabled: &[&'a str]) -> Vec<&'a str> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec!["default"];
+    todo.extend(enabled);
+    while let Some(feature) = todo.pop() {
+        if seen.insert(feature) {
+            let implied = features[feature].as_array().into_iter().flatten();
+            todo.extend(implied.filter_map(serde_json::Value::as_str));
+        }
+    }
+    seen.into_iter()
+        .filter_map(|feature| feature.strip_prefix("dep:"))
+        .map(|dep| dep.strip_prefix("uu_").unwrap_or(dep))
         .collect()
 }
