@@ -24,19 +24,22 @@ use uucore::show_error;
 pub struct WatcherRx {
     watcher: Box<dyn Watcher>,
     receiver: Receiver<Result<notify::Event, notify::Error>>,
-    /// Whether `watcher` is a `notify::PollWatcher`.
+    /// Watches followed regular files themselves, as GNU does. Its events are
+    /// dropped: the directory watch reports them already, and a separate inotify
+    /// instance cannot steal the watch of a symlink to the same file, nor report a
+    /// file that is no longer followed. `None` with polling.
     #[cfg(target_os = "linux")]
-    polling: bool,
+    file_watcher: Option<Box<dyn Watcher>>,
 }
 
 impl WatcherRx {
     /// Whether a followed file is watched itself, not only through its directory.
-    /// With inotify every file is watched, as GNU does. With polling only symlinks
-    /// are (see `watch_file`), since the polling backend reorders events when it
-    /// watches both a file and its directory.
+    /// With inotify every file is watched. With polling only symlinks are (see
+    /// `watch_file`), since the polling backend reorders events when it watches both
+    /// a file and its directory.
     #[cfg(target_os = "linux")]
     fn watches_file(&self, path: &Path) -> bool {
-        path.is_symlink() || !self.polling
+        path.is_symlink() || self.file_watcher.is_some()
     }
 
     /// Watch a followed file itself, next to its directory.
@@ -47,9 +50,21 @@ impl WatcherRx {
     /// under the link's name, so failing to watch it is an error.
     #[cfg(target_os = "linux")]
     fn watch_file(&mut self, path: &Path) -> UResult<()> {
-        match self.watch(path, RecursiveMode::NonRecursive) {
-            Err(err) if path.is_symlink() => Err(err),
-            _ => Ok(()),
+        if path.is_symlink() {
+            return self.watch(path, RecursiveMode::NonRecursive);
+        }
+        if let Some(file_watcher) = &mut self.file_watcher {
+            let _ = file_watcher.watch(path, RecursiveMode::NonRecursive);
+        }
+        Ok(())
+    }
+
+    /// Drop the watch of a regular file in `file_watcher`. Unlike `watcher`, it has
+    /// no directory watch that drops it by itself once the name goes away.
+    #[cfg(target_os = "linux")]
+    fn unwatch_file(&mut self, path: &Path) {
+        if let Some(file_watcher) = &mut self.file_watcher {
+            let _ = file_watcher.unwatch(path);
         }
     }
 
@@ -68,8 +83,6 @@ impl WatcherRx {
             > On some platforms, if the `path` is renamed or removed while being watched, behavior may
             > be unexpected. See discussions in [#165] and [#166]. If less surprising behavior is wanted
             > one may non-recursively watch the _parent_ directory as well and manage related events.
-            NOTE: Both watches report a rename or removal of the file, so such events can
-            arrive twice for the same path.
             */
             if let Some(parent) = path.parent() {
                 if parent.is_dir() {
@@ -263,7 +276,16 @@ impl Observer {
             watcher,
             receiver: rx,
             #[cfg(target_os = "linux")]
-            polling: self.use_polling,
+            file_watcher: if self.use_polling {
+                None
+            } else {
+                RecommendedWatcher::new(
+                    |_: notify::Result<notify::Event>| (),
+                    notify::Config::default(),
+                )
+                .ok()
+                .map(|w| Box::new(w) as Box<dyn Watcher>)
+            },
         });
         self.init_files(&settings.inputs)?;
 
@@ -325,24 +347,16 @@ impl Observer {
     /// Open `path` again and, on Linux, watch the file it names now: a
     /// watch is bound to the inode it was added for, so one added before
     /// the file was replaced (or a symlink changed) still reports the old
-    /// file. The old watch is dropped before the old file is closed:
-    /// closing it may free a replaced inode, and its watch would then report
-    /// the name as deleted.
+    /// file.
     fn reopen(&mut self, path: &Path) -> UResult<()> {
-        #[cfg(target_os = "linux")]
-        let watch_file = path.is_file()
-            && self
-                .watcher_rx
-                .as_ref()
-                .is_some_and(|watcher_rx| watcher_rx.watches_file(path));
-        #[cfg(target_os = "linux")]
-        if watch_file && let Some(watcher_rx) = &mut self.watcher_rx {
-            let _ = watcher_rx.unwatch(path);
-        }
         self.files.update_reader(path)?;
         #[cfg(target_os = "linux")]
-        if watch_file && let Some(watcher_rx) = &mut self.watcher_rx {
-            watcher_rx.watch_file(path)?;
+        if let Some(watcher_rx) = &mut self.watcher_rx {
+            let _ = watcher_rx.unwatch(path);
+            watcher_rx.unwatch_file(path);
+            if path.is_file() && watcher_rx.watches_file(path) {
+                watcher_rx.watch_file(path)?;
+            }
         }
         Ok(())
     }
@@ -511,6 +525,10 @@ impl Observer {
             }
             EventKind::Remove(RemoveKind::File | RemoveKind::Any)
                 | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+                #[cfg(target_os = "linux")]
+                if let Some(watcher_rx) = &mut self.watcher_rx {
+                    watcher_rx.unwatch_file(event_path);
+                }
                 if self.follow_name() {
                     if settings.retry {
                         if self.files.get_mut_metadata(event_path).is_some_and(MetadataExtTail::is_tailable)
@@ -525,9 +543,7 @@ impl Observer {
                             // the link until it resolves again.
                             self.orphans.push(event_path.clone());
                         }
-                    } else if self.files.get(event_path).reader.is_some() {
-                        // Both the directory and the file watch report the name going away; say so
-                        // only once.
+                    } else {
                         show_error!(
                             "{}: {}",
                             display_name,
@@ -845,7 +861,7 @@ mod tests {
         WatcherRx {
             watcher: Box::new(ExhaustedWatcher),
             receiver: channel().1,
-            polling: false,
+            file_watcher: Some(Box::new(ExhaustedWatcher)),
         }
     }
 
