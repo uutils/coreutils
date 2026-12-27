@@ -394,7 +394,7 @@ sed -i 's/echo "changing security context/echo "chcon: changing security context
 # * the test says "maybe we should not fail when no context available"
 sed -i -e "s|returns_ 1||g" tests/cp/no-ctx.sh
 
-test "$(uname -s)" = Linux || exit
+test "$(uname -s)" = Linux || exit 0
 # avoid hang.
 sed -i "s|require_controlling_input_terminal_||" tests/stty/bad-speed.sh
 # This test intercepts `cfsetispeed` which corresponds with `rustix::termios::Termios::set_input_speed`.

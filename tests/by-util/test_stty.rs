@@ -249,20 +249,6 @@ fn invalid_setting() {
 
 #[test]
 fn invalid_baud_setting() {
-    #[cfg(not(any(
-        target_vendor = "apple",
-        target_os = "android",
-        target_os = "linux",
-        target_os = "freebsd",
-        target_os = "dragonfly",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )))]
-    new_ucmd!()
-        .args(&["100"])
-        .fails()
-        .stderr_contains("invalid argument '100'");
-
     new_ucmd!()
         .args(&["-1"])
         .fails()
@@ -278,6 +264,7 @@ fn invalid_baud_setting() {
         .fails()
         .stderr_contains("missing argument to 'ospeed'");
 
+    // Speeds are only checked by the OS, so this needs a terminal.
     #[cfg(not(any(
         target_vendor = "apple",
         target_os = "android",
@@ -287,24 +274,21 @@ fn invalid_baud_setting() {
         target_os = "netbsd",
         target_os = "openbsd"
     )))]
-    new_ucmd!()
-        .args(&["ispeed", "995"])
-        .fails()
-        .stderr_contains("invalid ispeed '995'");
-
-    #[cfg(not(any(
-        target_vendor = "apple",
-        target_os = "android",
-        target_os = "linux",
-        target_os = "freebsd",
-        target_os = "dragonfly",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )))]
-    new_ucmd!()
-        .args(&["ospeed", "995"])
-        .fails()
-        .stderr_contains("invalid ospeed '995'");
+    {
+        let (path, _controller, _replica) = pty_path();
+        new_ucmd!()
+            .args(&["--file", &path, "100"])
+            .fails()
+            .stderr_contains("invalid argument '100'");
+        new_ucmd!()
+            .args(&["--file", &path, "ispeed", "995"])
+            .fails()
+            .stderr_contains("invalid ispeed '995'");
+        new_ucmd!()
+            .args(&["--file", &path, "ospeed", "995"])
+            .fails()
+            .stderr_contains("invalid ospeed '995'");
+    }
 
     for speed in &[
         "9599..", "9600..", "9600.5.", "9600.50.", "9600.0.", "++9600", "0x2580", "96E2", "9600,0",
@@ -312,6 +296,17 @@ fn invalid_baud_setting() {
     ] {
         new_ucmd!().args(&["ispeed", speed]).fails();
     }
+}
+
+#[test]
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn set_non_standard_speed() {
+    let (path, _controller, _replica) = pty_path();
+    new_ucmd!().args(&["--file", &path, "995"]).succeeds();
+    new_ucmd!()
+        .args(&["--file", &path])
+        .succeeds()
+        .stdout_contains("speed 995 baud;");
 }
 
 #[test]
@@ -1572,24 +1567,6 @@ fn invalid_baud_rate() {
         .args(&["ispeed", "notabaud"])
         .fails()
         .stderr_contains("invalid ispeed");
-
-    // On Linux and BSD, any u32 is accepted, so we skip this test
-    // On other systems, test invalid numeric baud rate
-    #[cfg(not(any(
-        target_vendor = "apple",
-        target_os = "android",
-        target_os = "linux",
-        target_os = "freebsd",
-        target_os = "dragonfly",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )))]
-    {
-        new_ucmd!()
-            .args(&["ospeed", "999999999"])
-            .fails()
-            .stderr_contains("invalid ospeed");
-    }
 }
 
 #[test]

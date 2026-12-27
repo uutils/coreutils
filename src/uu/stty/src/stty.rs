@@ -723,7 +723,7 @@ fn control_char_to_string(cc: u8) -> io::Result<String> {
     Ok(format!("{meta_prefix}{ctrl_prefix}{character}"))
 }
 
-fn print_control_modes(
+fn print_control_chars(
     termios: &Termios,
     opts: &Options,
     term_size: Option<&Winsize>,
@@ -816,7 +816,7 @@ fn print_settings(termios: &Termios, opts: &Options) -> UResult<()> {
         };
 
         print_terminal_size(termios, opts, window_size.as_ref(), term_size.as_ref())?;
-        print_control_modes(termios, opts, window_size.as_ref())?;
+        print_control_chars(termios, opts, window_size.as_ref())?;
         print_flags(termios, opts, CONTROL_FLAGS, window_size.as_ref())?;
         print_flags(termios, opts, INPUT_FLAGS, window_size.as_ref())?;
         print_flags(termios, opts, OUTPUT_FLAGS, window_size.as_ref())?;
@@ -857,7 +857,7 @@ fn print_flags<T: TermiosFlag>(
 }
 
 /// Apply a single setting
-fn apply_setting(termios: &mut Termios, setting: &AllFlags) -> io::Result<()> {
+fn apply_setting(termios: &mut Termios, setting: &AllFlags) -> UResult<()> {
     match setting {
         AllFlags::Baud(_, _) => apply_baud_rate_flag(termios, setting)?,
         AllFlags::ControlFlags((setting, disable)) => {
@@ -876,12 +876,18 @@ fn apply_setting(termios: &mut Termios, setting: &AllFlags) -> io::Result<()> {
     Ok(())
 }
 
-fn apply_baud_rate_flag(termios: &mut Termios, input: &AllFlags) -> io::Result<()> {
+fn apply_baud_rate_flag(termios: &mut Termios, input: &AllFlags) -> UResult<()> {
     if let AllFlags::Baud(rate, baud_type) = input {
         match baud_type {
-            flags::BaudType::Input => termios.set_input_speed(*rate)?,
-            flags::BaudType::Output => termios.set_output_speed(*rate)?,
-            flags::BaudType::Both => termios.set_speed(*rate)?,
+            flags::BaudType::Input => termios
+                .set_input_speed(*rate)
+                .map_err(|_| invalid_speed("ispeed", &rate.to_string()))?,
+            flags::BaudType::Output => termios
+                .set_output_speed(*rate)
+                .map_err(|_| invalid_speed("ospeed", &rate.to_string()))?,
+            flags::BaudType::Both => termios
+                .set_speed(*rate)
+                .map_err(|_| invalid_arg(&rate.to_string()))?,
         }
     }
     Ok(())
@@ -906,7 +912,7 @@ fn apply_saved_state(termios: &mut Termios, state: &(CFlags, CCFlags)) {
 
     // Apply control characters if present
     for (cc, &cc_val) in termios.cc_raw_iter_mut().zip(cc_flags) {
-        *cc = cc_val as _;
+        *cc = cc_val;
     }
 }
 
