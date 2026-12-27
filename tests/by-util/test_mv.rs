@@ -1674,9 +1674,35 @@ fn test_mv_readonly_directory_replaces_empty_target() {
     assert!(!at.dir_exists("dir"));
 }
 
-#[cfg(all(any(target_os = "linux", target_os = "android"), not(wasi_runner)))]
+/// Only the parent directory has to be writable, so the target can be unreadable.
+#[cfg(unix)]
+#[test]
+fn test_mv_replaces_unreadable_empty_target() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/file");
+    at.mkdir("empty");
+    at.set_mode("empty", 0o000);
+
+    if cfg!(target_vendor = "apple") {
+        // The system refuses to rename onto it.
+        ucmd.args(&["-T", "dir", "empty"])
+            .fails_with_code(1)
+            .stderr_is("mv: cannot move 'dir' to 'empty': Permission denied\n");
+        assert!(at.file_exists("dir/file"));
+        return;
+    }
+    ucmd.args(&["-T", "dir", "empty"]).succeeds().no_output();
+    assert!(at.file_exists("empty/file"));
+    assert!(!at.dir_exists("dir"));
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
 #[test]
 fn test_mv_from_readonly_directory_keeps_empty_target() {
+    if rustix::process::geteuid().is_root() {
+        return; // root may write to the folder
+    }
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir_all("ro/dir");
     at.mkdir("empty");

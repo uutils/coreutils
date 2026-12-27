@@ -978,28 +978,7 @@ fn rename(
             .symlink_metadata()
             .is_ok_and(|metadata| metadata.is_dir())
         {
-            if is_empty_dir(to) {
-                if let Err(e) = fs::rename(from, to) {
-                    match e.kind() {
-                        // It fails without the target as well, e.g. for `dir/.`, so keep that.
-                        io::ErrorKind::ResourceBusy | io::ErrorKind::InvalidInput => return Err(e),
-                        io::ErrorKind::CrossesDevices if opts.no_copy => return Err(e),
-                        // Not on macOS, where the target can cause it. SFTP servers report EPERM
-                        // for that, so EPERM isn't enough to stop.
-                        #[cfg(any(target_os = "linux", target_os = "android"))]
-                        _ if e.raw_os_error() == Some(nix::libc::EACCES) => return Err(e),
-                        // Not every file system can replace an empty directory.
-                        _ => fs::remove_dir(to)?,
-                    }
-                } else {
-                    renamed = true;
-                }
-            } else {
-                return Err(io::Error::new(
-                    io::ErrorKind::DirectoryNotEmpty,
-                    translate!("mv-error-directory-not-empty"),
-                ));
-            }
+            renamed = rename_over_dir(from, to, opts.no_copy)?;
         }
     }
 
@@ -1863,8 +1842,56 @@ fn preserve_ownership(from: &Path, to: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-fn is_empty_dir(path: &Path) -> bool {
-    fs::read_dir(path).is_ok_and(|mut contents| contents.next().is_none())
+/// Rename the directory `from` to `to`, if that is an empty directory.
+///
+/// Returns `false` if `from` has to be copied to another file system. Then `to` is removed.
+fn rename_over_dir(from: &Path, to: &Path, no_copy: bool) -> io::Result<bool> {
+    let not_empty = || {
+        io::Error::new(
+            io::ErrorKind::DirectoryNotEmpty,
+            translate!("mv-error-directory-not-empty"),
+        )
+    };
+    let Err(error) = fs::rename(from, to) else {
+        return Ok(true);
+    };
+    match error.kind() {
+        // It fails without `to` as well, e.g. for `dir/.`.
+        io::ErrorKind::ResourceBusy | io::ErrorKind::InvalidInput => return Err(error),
+        io::ErrorKind::CrossesDevices if no_copy => return Err(error),
+        io::ErrorKind::CrossesDevices => {
+            return match fs::remove_dir(to) {
+                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Err(not_empty()),
+                result => result.map(|()| false),
+            };
+        }
+        _ => match fs::read_dir(to).map(|mut entries| entries.next().is_none()) {
+            Ok(true) => {}
+            Ok(false) => return Err(not_empty()),
+            // Unreadable. macOS can't replace such a directory, even if it's empty.
+            Err(_) => return Err(error),
+        },
+    }
+
+    // Not every file system can replace a directory. Move `to` aside, to put it back on failure.
+    let parent = to.parent().filter(|path| !path.as_os_str().is_empty());
+    let Ok(temp_dir) = tempfile::tempdir_in(parent.unwrap_or(Path::new("."))) else {
+        return Err(error);
+    };
+    let old = temp_dir.path().join("old");
+    if fs::rename(to, &old).is_err() {
+        return Err(error);
+    }
+    let result = fs::rename(from, to).and_then(|()| {
+        fs::remove_dir(&old).or_else(|error| {
+            fs::rename(to, from)?;
+            Err(error)
+        })
+    });
+    if result.is_err() {
+        fs::rename(&old, to)?;
+    }
+    result.map(|()| true)
 }
 
 /// Check if file is writable, returning the mode for potential reuse.
