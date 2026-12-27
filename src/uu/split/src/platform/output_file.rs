@@ -21,12 +21,7 @@ pub fn open_output_file(input: &OsStr, filename: &OsStr, is_new: bool) -> Result
     let file = OpenOptions::new()
         .append(true)
         .open(Path::new(filename))
-        .map_err(|_| {
-            Error::other(translate!(
-                "split-error-unable-to-reopen-file",
-                "file" => filename.quote()
-            ))
-        })?;
+        .map_err(|e| open_file_error(filename, e))?;
     check_not_input(input, filename, &file)?;
     Ok(file)
 }

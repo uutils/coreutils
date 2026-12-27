@@ -927,17 +927,17 @@ impl ManageOutFiles for OutFiles {
             let file_to_open_is_new = self[idx].is_new;
             let maybe_writer =
                 settings.instantiate_current_writer(filename_to_open, file_to_open_is_new);
-            if let Ok(writer) = maybe_writer {
-                self[idx].maybe_writer = Some(writer);
-                return Ok(self[idx].maybe_writer.as_mut().unwrap());
+            let error = match maybe_writer {
+                Ok(writer) => return Ok(self[idx].maybe_writer.insert(writer)),
+                Err(error) => error,
+            };
+
+            if settings.filter.is_some() || !platform::is_descriptor_limit(&error) {
+                // Propagate error if in `--filter` mode, or if closing other files can't help
+                return Err(error.into());
             }
 
-            if settings.filter.is_some() {
-                // Propagate error if in `--filter` mode
-                return Err(maybe_writer.err().unwrap().into());
-            }
-
-            // Could have hit system limit for open files.
+            // Hit the system limit for open files.
             // Try to close one previously instantiated writer first
             for (i, out_file) in self.iter_mut().enumerate() {
                 if i != idx
@@ -958,7 +958,7 @@ impl ManageOutFiles for OutFiles {
                 "{}",
                 translate!("split-error-file-descriptor-limit", "count" => count)
             );
-            return Err(maybe_writer.err().unwrap().into());
+            return Err(error.into());
         }
     }
 
