@@ -69,7 +69,8 @@ fn get_dest_gid(matches: &ArgMatches) -> UResult<(Option<u32>, String)> {
             .get_one::<OsString>(options::ARG_GROUP)
             .map(OsString::as_os_str)
             .unwrap_or_default();
-        raw_group = group.to_string_lossy().into_owned();
+        let shown = group.to_string_lossy();
+        raw_group = shown.strip_prefix('+').unwrap_or(&shown).to_string();
         if group.is_empty() {
             None
         } else {
