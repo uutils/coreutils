@@ -8,7 +8,7 @@
 //! This module is also used as work around for the limitations of Rust's `fs::copy` which
 //! does not handle copying special files (e.g pipes, character/block devices).
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 use std::os::fd::AsFd;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn copy_fast(
@@ -26,6 +26,28 @@ pub fn copy_fast(
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub use std::io::copy as copy_fast;
+
+/// Like [`copy_fast`], but tells whether reading or writing failed.
+#[cfg(unix)]
+pub fn copy_fast_labeled(
+    src: &mut (impl std::io::Read + AsFd),
+    dest: &mut (impl std::io::Write + AsFd),
+) -> Result<(), crate::io::ReadWriteError> {
+    use crate::io::ReadWriteError;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if crate::pipes::splice_unbounded_auto::<false>(src, dest)?.is_ok() {
+        return Ok(());
+    }
+    let mut buf = [0; crate::io::DEFAULT_BUF_SIZE];
+    loop {
+        match src.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => dest.write_all(&buf[..n]).map_err(ReadWriteError::Write)?,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(ReadWriteError::Read(e)),
+        }
+    }
+}
 
 #[cfg(test)]
 #[cfg(any(target_os = "linux", target_os = "android"))] // copy_fast is io::copy on other platforms. nothing to test.
@@ -70,5 +92,23 @@ mod tests {
         dest_file.read_to_end(&mut buf).unwrap();
 
         assert_eq!(buf, data);
+    }
+
+    #[test]
+    fn test_copy_fast_labeled_tells_read_from_write() {
+        use crate::io::ReadWriteError;
+
+        // /proc/self/mem opens fine but fails on the first read.
+        let mut src = File::open("/proc/self/mem").unwrap();
+        let result = copy_fast_labeled(&mut src, &mut new_temp_file());
+        assert!(matches!(result, Err(ReadWriteError::Read(_))));
+
+        // A file opened read-only cannot be written to.
+        let (mut pipe_read, mut pipe_write) = std::io::pipe().unwrap();
+        pipe_write.write_all(b"data").unwrap();
+        drop(pipe_write);
+        let mut dest = File::open("/dev/null").unwrap();
+        let result = copy_fast_labeled(&mut pipe_read, &mut dest);
+        assert!(matches!(result, Err(ReadWriteError::Write(_))));
     }
 }

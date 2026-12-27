@@ -23,11 +23,12 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process;
 use uucore::backup_control::{self, BackupMode, backup_would_destroy_source};
-use uucore::buf_copy::copy_fast;
+use uucore::buf_copy::copy_fast_labeled;
 use uucore::display::Quotable;
 use uucore::entries::{grp2gid, usr2uid};
 use uucore::error::{FromIo, UError, UResult, UUsageError, strip_errno};
 use uucore::fs::{are_files_identical, dir_strip_dot_for_creation};
+use uucore::io::ReadWriteError;
 use uucore::perms::{Verbosity, VerbosityLevel, wrap_chown};
 #[cfg(not(target_os = "redox"))]
 use uucore::safe_traversal::{DirFd, FileInfo, SymlinkBehavior, create_dir_all_safe};
@@ -1058,9 +1059,9 @@ fn cannot_create_target_error(target: &Path) -> Box<dyn UError> {
     let err = target
         .metadata()
         .err()
-        .unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
-    if err.raw_os_error() == Some(uucore::libc::ENOTDIR) {
-        return err.map_err_context(|| format!("cannot stat {}", target.quote()));
+        .unwrap_or_else(|| rustix::io::Errno::NOENT.into());
+    if err.kind() == std::io::ErrorKind::NotADirectory {
+        return InstallError::TargetStatFailed(target.to_path_buf(), err).into();
     }
     InstallError::CreateRegularFileFailed(target.to_path_buf(), err).into()
 }
@@ -1159,45 +1160,15 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
     copy_contents(from, to, &mut handle, &mut dest)
 }
 
-/// A source that remembers whether reading it failed, so that a failed copy
-/// can be blamed on the right file.
-struct ReadTracker<'a> {
-    file: &'a mut File,
-    failed: bool,
-}
-
-impl std::io::Read for ReadTracker<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let result = self.file.read(buf);
-        self.failed |= result
-            .as_ref()
-            .is_err_and(|e| e.kind() != std::io::ErrorKind::Interrupted);
-        result
-    }
-}
-
-impl std::os::fd::AsFd for ReadTracker<'_> {
-    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.file.as_fd()
-    }
-}
-
-/// Copy the contents of `src` into `dst`, reporting a failure as GNU does:
-/// a read error names the source, and a failure that could have come from
-/// either side, such as one from splice, names both.
+/// Copy the contents of `src` into `dst`: a read error names the source,
+/// a write error names both files.
 fn copy_contents(from: &Path, to: &Path, src: &mut File, dst: &mut File) -> UResult<()> {
-    let mut src = ReadTracker {
-        file: src,
-        failed: false,
-    };
-    copy_fast(&mut src, dst).map_err(|err| {
-        if src.failed {
-            InstallError::ReadFailed(from.to_path_buf(), err)
-        } else {
-            InstallError::CopyFailed(from.to_path_buf(), to.to_path_buf(), err)
+    copy_fast_labeled(src, dst).map_err(|err| match err {
+        ReadWriteError::Read(err) => InstallError::ReadFailed(from.to_path_buf(), err).into(),
+        ReadWriteError::Write(err) => {
+            InstallError::CopyFailed(from.to_path_buf(), to.to_path_buf(), err).into()
         }
-    })?;
-    Ok(())
+    })
 }
 
 /// Strip a file using an external program.

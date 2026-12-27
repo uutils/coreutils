@@ -2970,7 +2970,12 @@ fn test_install_unreadable_source_names_the_file() {
     at.touch("dst");
     at.mkdir("dir");
 
-    for args in [&["src", "dst2"][..], &["-C", "src", "dst"], &["src", "dir"]] {
+    for args in [
+        &["src", "dst2"][..],
+        &["-C", "src", "dst"],
+        &["src", "dir"],
+        &["-D", "src", "dir/dst"],
+    ] {
         scene
             .ucmd()
             .args(args)
@@ -2993,11 +2998,13 @@ fn test_install_unwritable_target_dir_names_the_file() {
     at.mkdir("ro");
     at.set_mode("ro", 0o500);
 
-    scene
-        .ucmd()
-        .args(&["src", "ro/dst"])
-        .fails_with_code(1)
-        .stderr_is("install: cannot create regular file 'ro/dst': Permission denied\n");
+    for args in [&["src", "ro/dst"][..], &["-D", "src", "ro/dst"]] {
+        scene
+            .ucmd()
+            .args(args)
+            .fails_with_code(1)
+            .stderr_is("install: cannot create regular file 'ro/dst': Permission denied\n");
+    }
 }
 
 #[test]
@@ -3010,10 +3017,11 @@ fn test_install_read_error_names_the_source() {
         "Input/output error"
     };
     let ts = TestScenario::new(util_name!());
-    for args in [&["-C", "-m644"][..], &[]] {
+    ts.fixtures.mkdir("d");
+    for args in [&["-C", "-m644"][..], &[], &["-D"]] {
         ts.ucmd()
             .args(args)
-            .args(&["/proc/self/mem", "a"])
+            .args(&["/proc/self/mem", "d/a"])
             .fails_with_code(1)
             .stderr_is(format!(
                 "install: error reading '/proc/self/mem': {error}\n"
