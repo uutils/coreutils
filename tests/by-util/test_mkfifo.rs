@@ -69,6 +69,20 @@ fn test_create_multiple_fifos() {
         .succeeds();
 }
 
+// macOS file systems refuse names that are not valid UTF-8.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_create_fifo_non_utf8_name() {
+    use std::os::unix::ffi::OsStrExt;
+    use uutests::at_and_ucmd;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = std::ffi::OsStr::from_bytes(b"fifo_\xFF\xFE");
+
+    ucmd.arg(name).succeeds().no_output();
+    assert!(at.plus(name).exists());
+}
+
 #[test]
 fn test_create_one_fifo_with_mode() {
     new_ucmd!().arg("abcde").arg("-m600").succeeds();
