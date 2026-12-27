@@ -13,8 +13,6 @@ use rstest::rstest;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
-#[cfg(all(target_os = "linux", not(wasi_runner)))]
-use std::process::Stdio;
 use std::{
     fs::{self, File},
     io::{BufWriter, Read, Write},
@@ -2190,7 +2188,7 @@ fn split_after_change(change: impl FnOnce(&AtPath)) -> CmdResult {
     let mut child = ucmd
         .args(&["-n", "r/30"])
         .limit(Resource::NOFILE, 9, 9)
-        .set_stdin(Stdio::piped())
+        .set_stdin(std::process::Stdio::piped())
         .ignore_stdin_write_error()
         .run_no_wait();
     child.write_in("1\n");
@@ -2202,8 +2200,7 @@ fn split_after_change(change: impl FnOnce(&AtPath)) -> CmdResult {
     }
 
     change(&at);
-    let rest: String = (2..=61).map(|i| format!("{i}\n")).collect();
-    child.pipe_in_and_wait(rest)
+    child.pipe_in_and_wait("2\n".repeat(60))
 }
 
 #[test]
@@ -2213,6 +2210,21 @@ fn test_reopened_output_was_removed() {
         .failure()
         .code_is(1)
         .stderr_only("split: xaa: No such file or directory\n");
+}
+
+// Whoever can write to the directory must not be able to redirect the rest of
+// the output to a file of their choice.
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_reopened_output_was_replaced() {
+    split_after_change(|at| {
+        at.write("target", "a\n");
+        at.remove("xaa");
+        at.symlink_file("target", "xaa");
+    })
+    .failure()
+    .code_is(1)
+    .stderr_only("split: 'xaa' was replaced while writing; aborting\n");
 }
 
 // A short write on the last chunk must not be silently dropped: the rest

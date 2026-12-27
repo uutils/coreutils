@@ -26,6 +26,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write, stdin}
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError, set_exit_code, strip_errno};
+use uucore::fs::FileInformation;
 use uucore::parser::parse_size::parse_size_u64;
 use uucore::translate;
 
@@ -410,14 +411,19 @@ impl Settings {
         Ok(result)
     }
 
-    fn instantiate_current_writer(&self, filename: &OsStr, is_new: bool) -> io::Result<Writer> {
+    /// Create the output `filename`, or re-open it if we `closed` it before
+    fn instantiate_current_writer(
+        &self,
+        filename: &OsStr,
+        closed: Option<&FileInformation>,
+    ) -> io::Result<Writer> {
         if platform::paths_refer_to_same_file(&self.input, filename) {
             return Err(io::Error::other(
                 translate!("split-error-would-overwrite-input", "file" => filename.quote()),
             ));
         }
 
-        platform::instantiate_current_writer(self.filter.as_deref(), &self.input, filename, is_new)
+        platform::instantiate_current_writer(self.filter.as_deref(), &self.input, filename, closed)
     }
 }
 
@@ -602,7 +608,7 @@ impl<'a> ByteChunkWriter<'a> {
         if settings.verbose {
             print_verbose_chunk(settings, &filename)?;
         }
-        let inner = settings.instantiate_current_writer(&filename, true)?;
+        let inner = settings.instantiate_current_writer(&filename, None)?;
         Ok(ByteChunkWriter {
             settings,
             chunk_size,
@@ -681,7 +687,7 @@ impl ByteChunkWriter<'_> {
                     if self.settings.verbose {
                         print_verbose_chunk(self.settings, &filename)?;
                     }
-                    self.inner = self.settings.instantiate_current_writer(&filename, true)?;
+                    self.inner = self.settings.instantiate_current_writer(&filename, None)?;
                     self.current_filename = filename;
                     self.error_reported = false;
                 }
@@ -773,7 +779,7 @@ impl<'a> LineChunkWriter<'a> {
         if settings.verbose {
             print_verbose_chunk(settings, &filename)?;
         }
-        settings.instantiate_current_writer(&filename, true)
+        settings.instantiate_current_writer(&filename, None)
     }
     /// Writes `buf[start..end]` to the current chunk, then starts a new one.
     fn flush_and_start_new_chunk(
@@ -842,7 +848,8 @@ impl<'a> LineChunkWriter<'a> {
 struct OutFile {
     filename: OsString,
     maybe_writer: Option<Writer>,
-    is_new: bool,
+    /// The file that the writer was closed on, to find out if `filename` still leads to it
+    closed: Option<FileInformation>,
 }
 
 /// A set of output files
@@ -866,7 +873,7 @@ trait ManageOutFiles {
     /// to free up resources and re-try instantiating current writer,
     /// except for `--filter` mode.
     /// The writers that get closed to free up resources for the current writer
-    /// are flagged as `is_new=false`, so they can be re-opened for appending
+    /// leave the file that they wrote to in `closed`, so it can be re-opened for appending
     /// instead of created anew if we need to keep writing into them later,
     /// i.e. in case of round robin distribution as in [`n_chunks_by_line_round_robin`]
     fn get_writer(&mut self, idx: usize, settings: &Settings) -> UResult<&mut Writer>;
@@ -890,7 +897,7 @@ impl ManageOutFiles for OutFiles {
             let maybe_writer = if is_writer_optional {
                 None
             } else {
-                let instantiated = settings.instantiate_current_writer(&filename, true);
+                let instantiated = settings.instantiate_current_writer(&filename, None);
                 // If there was an error instantiating the writer for a file,
                 // it could be due to hitting the system limit of open files,
                 // so record it as None and let [`get_writer`] function handle closing/re-opening
@@ -909,7 +916,7 @@ impl ManageOutFiles for OutFiles {
             out_files.push(OutFile {
                 filename,
                 maybe_writer,
-                is_new: true,
+                closed: None,
             });
         }
         Ok(out_files)
@@ -924,9 +931,8 @@ impl ManageOutFiles for OutFiles {
         // if split would be able to close another fd before cancellation.
         'loop1: loop {
             let filename_to_open = &self[idx].filename;
-            let file_to_open_is_new = self[idx].is_new;
-            let maybe_writer =
-                settings.instantiate_current_writer(filename_to_open, file_to_open_is_new);
+            let closed = self[idx].closed.as_ref();
+            let maybe_writer = settings.instantiate_current_writer(filename_to_open, closed);
             let error = match maybe_writer {
                 Ok(writer) => return Ok(self[idx].maybe_writer.insert(writer)),
                 Err(error) => error,
@@ -941,11 +947,11 @@ impl ManageOutFiles for OutFiles {
             // Try to close one previously instantiated writer first
             for (i, out_file) in self.iter_mut().enumerate() {
                 if i != idx
-                    && let Some(writer) = out_file.maybe_writer.as_mut()
+                    && let Some(Writer::File(file)) = out_file.maybe_writer.as_mut()
                 {
-                    writer.flush()?;
+                    file.flush()?;
+                    out_file.closed = Some(FileInformation::from_file(file)?);
                     out_file.maybe_writer = None;
-                    out_file.is_new = false;
                     count += 1;
 
                     // And then try to instantiate the writer again
@@ -977,10 +983,9 @@ impl ManageOutFiles for OutFiles {
             return Ok(());
         }
         for idx in 0..self.len() {
-            if self[idx].is_new && self[idx].maybe_writer.is_none() {
+            if self[idx].closed.is_none() && self[idx].maybe_writer.is_none() {
                 self.instantiate_writer(idx, settings)?.flush()?;
                 self[idx].maybe_writer = None;
-                self[idx].is_new = false;
             }
         }
         Ok(())
@@ -1448,7 +1453,7 @@ fn line_bytes(
         if settings.verbose {
             print_verbose_chunk(settings, &name)?;
         }
-        Ok(settings.instantiate_current_writer(&name, true)?)
+        Ok(settings.instantiate_current_writer(&name, None)?)
     };
 
     let mut writer = next_writer()?;

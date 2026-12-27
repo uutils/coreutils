@@ -8,7 +8,7 @@ use crate::platform::output_file::open_output_file;
 use std::ffi::OsStr;
 use std::io::Result;
 use std::path::Path;
-use uucore::fs;
+use uucore::fs::{self, FileInformation};
 
 /// Get a file writer
 ///
@@ -18,9 +18,9 @@ pub fn instantiate_current_writer(
     _filter: Option<&str>,
     input: &OsStr,
     filename: &OsStr,
-    is_new: bool,
+    closed: Option<&FileInformation>,
 ) -> Result<Writer> {
-    Ok(Writer::File(open_output_file(input, filename, is_new)?))
+    Ok(Writer::File(open_output_file(input, filename, closed)?))
 }
 
 pub fn paths_refer_to_same_file(p1: &OsStr, p2: &OsStr) -> bool {
