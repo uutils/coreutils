@@ -353,7 +353,7 @@ fn main() -> io::Result<()> {
         };
         let p = format!("docs/src/utils/{usage_name}.md");
 
-        let fluent = get_embedded_locale(&format!("{utils_name}/en-US.ftl")).map(str::to_owned);
+        let fluent = get_embedded_locale(&format!("{utils_name}/en-US.ftl"));
 
         if let Ok(f) = File::create(&p) {
             MDWriter {
@@ -402,7 +402,7 @@ struct MDWriter<'a, 'b> {
     name: &'a str,
     tldr_zip: &'b mut Option<ZipArchive<File>>,
     utils_per_platform: &'b HashMap<&'b str, &'b [&'b str]>,
-    fluent: Option<String>,
+    fluent: Option<&'static str>,
     fluent_key: String,
 }
 
@@ -421,8 +421,8 @@ impl MDWriter<'_, '_> {
 
     /// Extract value for a Fluent key from the .ftl content
     fn extract_fluent_value(&self, key: &str) -> Option<String> {
-        let content = self.fluent.as_ref()?;
-        let resource = parser::parse(content.clone()).ok()?;
+        let content = self.fluent?;
+        let resource = parser::parse(content).ok()?;
 
         for entry in resource.body {
             if let Entry::Message(Message {
@@ -435,12 +435,11 @@ impl MDWriter<'_, '_> {
                 // Simple text extraction - just concatenate text elements
                 let mut result = String::new();
                 for element in elements {
-                    if let TextElement { ref value } = element {
+                    if let TextElement { value } = element {
                         result.push_str(value);
                     }
                     if let Placeable {
-                        expression:
-                            Expression::Inline(InlineExpression::StringLiteral { ref value }),
+                        expression: Expression::Inline(InlineExpression::StringLiteral { value }),
                     } = element
                     {
                         result.push_str(value);
