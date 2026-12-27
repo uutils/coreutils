@@ -5050,3 +5050,47 @@ fn test_mv_symlink_with_slash_onto_itself(#[case] args: &[&str], #[case] target:
     assert_eq!(at.resolve_link("link"), "dir");
     assert!(at.dir_exists("dir"));
 }
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(unix)]
+fn test_mv_backup_same_file_through_symlinked_folder() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("dir");
+    at.relative_symlink_dir("dir", "link");
+    at.write("dir/file", "content");
+    at.relative_symlink_file("missing", "dir/dangling");
+    let same_file =
+        |source: &str, target: &str| format!("mv: '{source}' and '{target}' are the same file\n");
+
+    for name in ["file", "dangling"] {
+        let (direct, linked) = (format!("dir/{name}"), format!("link/{name}"));
+        // The folders are only the same if the symlink is followed, so -u compares the times.
+        scene
+            .ucmd()
+            .args(&["-u", "-b", &linked, "dir"])
+            .succeeds()
+            .no_output();
+        scene
+            .ucmd()
+            .args(&["-i", "-b", "-T", &linked, &direct])
+            .pipe_in("n\n")
+            .succeeds()
+            .stderr_contains("overwrite 'dir/");
+        // It's followed as the target folder.
+        scene
+            .ucmd()
+            .args(&["-u", "-b", &direct, "link"])
+            .fails_with_code(1)
+            .stderr_only(same_file(&direct, &linked));
+        scene
+            .ucmd()
+            .args(&["-b", &direct, &direct])
+            .fails_with_code(1)
+            .stderr_only(same_file(&direct, &direct));
+        assert!(at.symlink_exists("dir/dangling") && !at.symlink_exists("dir/dangling~"));
+        assert_eq!(at.read("dir/file"), "content");
+        assert!(!at.file_exists("dir/file~"));
+    }
+}

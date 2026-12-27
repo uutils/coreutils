@@ -48,8 +48,8 @@ use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError};
 #[cfg(unix)]
 use uucore::fs::display_permissions_unix;
 use uucore::fs::{
-    MissingHandling, ResolveMode, are_hardlinks_or_one_way_symlink_to_same_file,
-    are_hardlinks_to_same_file, canonicalize, path_ends_with_terminator,
+    FileInformation, MissingHandling, ResolveMode, are_hardlinks_or_one_way_symlink_to_same_file,
+    are_hardlinks_to_same_file, canonicalize, in_same_folder, path_ends_with_terminator,
 };
 #[cfg(any(
     target_os = "freebsd",
@@ -535,8 +535,6 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
 /// Whether replacing `target` would remove `source` itself. One entry can have two
 /// paths, e.g. through a bind mount or on a case-insensitive filesystem.
 fn is_same_entry(source: &Path, target: &Path) -> bool {
-    use uucore::fs::FileInformation;
-
     let is_same = |a: &Path, b: &Path, dereference| {
         // The target often doesn't exist, so look it up first.
         let b = FileInformation::from_path(b, dereference).ok()?;
@@ -649,8 +647,7 @@ fn assert_not_same_file(
     let source_is_symlink = source.is_symlink();
     let symlink_onto_other_link = source_is_symlink
         && canonicalized_source != canonicalized_target
-        && uucore::fs::FileInformation::from_path(target, false)
-            .is_ok_and(|info| info.number_of_links() > 1);
+        && FileInformation::from_path(target, false).is_ok_and(|info| info.number_of_links() > 1);
 
     let same_file = opts.backup == BackupMode::None
         && (canonicalized_source.eq(&canonicalized_target)
@@ -694,7 +691,8 @@ fn assert_not_same_file(
             return Ok(());
         }
         return Err(MvError::SameFile(source.quote().to_string(), target_display()).into());
-    } else if (same_file || canonicalized_target.starts_with(canonicalized_source))
+    } else if (same_file
+        || (source.is_dir() && canonicalized_target.starts_with(canonicalized_source)))
         // don't error if we're moving a symlink of a directory into itself;
         // a trailing slash makes lstat follow the link, so drop it first
         && !source.components().as_path().is_symlink()
@@ -712,14 +710,19 @@ fn assert_not_same_file(
         _ => Some(target.components().as_path().to_path_buf()),
     };
     if let Some(replaced) = replaced.filter(|replaced| is_same_entry(entry, replaced)) {
+        let source_is_dir = source.symlink_metadata().is_ok_and(|m| m.is_dir());
+        // A backup changes one of two paths, so they count as two files at first.
+        let in_other_folder = opts.backup != BackupMode::None
+            && !source_is_dir
+            && !in_same_folder(source, &replaced, target_is_dir.then_some(target));
         let nothing_to_replace = if opts.backup == BackupMode::None {
             is_change_of_case(entry, &replaced)
         } else {
-            // With -u, it's only an error under the same name. A directory is never skipped.
+            // With -u, it's only an error under the same path. A directory is never skipped.
             opts.update == UpdateMode::IfOlder
-                && source.file_name() != replaced.file_name()
+                && (source.file_name() != replaced.file_name() || in_other_folder)
                 && !path_ends_with_terminator(source)
-                && !source.symlink_metadata().is_ok_and(|m| m.is_dir())
+                && !source_is_dir
         };
         // As above, it's no error here if the target stays anyway (`rename` reports none-fail).
         // `rename` would replace a broken symlink with a trailing slash: it doesn't see it.
@@ -735,13 +738,11 @@ fn assert_not_same_file(
         }
         // `link/` is the directory, which can't replace a symlink.
         let target = if target_is_dir { &replaced } else { target };
-        if opts.backup == BackupMode::None
-            && target.is_symlink()
-            && source.symlink_metadata().is_ok_and(|m| m.is_dir())
-        {
-            if opts.overwrite == OverwriteMode::Interactive {
-                prompt_overwrite(target, None)?;
-            }
+        let replaces_link = source_is_dir && target.is_symlink();
+        if opts.overwrite == OverwriteMode::Interactive && (in_other_folder || replaces_link) {
+            prompt_overwrite(target, None)?;
+        }
+        if opts.backup == BackupMode::None && replaces_link {
             return Err(MvError::NonDirectoryToDirectory(
                 source.quote().to_string(),
                 target_display(),
