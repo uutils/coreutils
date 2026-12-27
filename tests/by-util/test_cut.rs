@@ -1573,3 +1573,32 @@ fn test_long_fields_across_input_chunks() {
         }
     }
 }
+
+// A stdin that cannot be read must not be taken for an empty one.
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::closed(r#"exec "$0" cut -b1 <&-"#)]
+#[case::write_only(r#"exec "$0" cut -c1 - 0>/dev/null"#)]
+#[case::after_a_file(r#"exec "$0" cut -f1 /dev/null - <&-"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, ts) = uutests::at_and_ts!();
+    ts.cmd("sh")
+        .args(&["-c", command])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_only("cut: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (at, ts) = uutests::at_and_ts!();
+    at.write("file", "a\tb\n");
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" cut -f2 file <&-"#])
+        .arg(&ts.bin_path)
+        .succeeds()
+        .stdout_only("b\n");
+}

@@ -10,7 +10,7 @@ use clap::builder::{PossibleValue, ValueParser};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, IsTerminal, Read, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, IsTerminal, Read, Write, stdout};
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError, set_exit_code, strip_errno};
@@ -1242,9 +1242,14 @@ where
                 continue;
             }
 
+            // std's Stdin reads EBADF as end of file.
+            #[cfg(not(windows))]
+            let reader = uucore::io::StdinRaw::new();
+            #[cfg(windows)]
+            let reader = std::io::stdin();
             let input = Input {
                 name: filename,
-                reader: stdin(),
+                reader,
             };
             show_if_err!(match mode {
                 Mode::Bytes(ranges, opts) => cut_chars(input, &mut out, ranges, opts, false),
