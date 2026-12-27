@@ -548,6 +548,7 @@ fn test_split_lines_number_is_decimal() {
         (&["-l", "010"][..], 2),
         (&["-010"][..], 2),
         (&["-l", "+5"][..], 4),
+        (&["-l", " 5"][..], 4),
     ] {
         scene.ucmd().args(args).arg(name).succeeds().no_output();
         assert_eq!(glob.count(), chunks);
@@ -2811,6 +2812,27 @@ split: invalid number of bytes: '7zq'
         // message says the rest.
         assert!(stderr.contains("invalid number of lines"), "{stderr}");
         assert!(!stderr.contains("not a known unit"), "{stderr}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_snippet_line_count_has_no_size_help() {
+        let result = new_ucmd!()
+            .terminal_sim_stderr()
+            .args(&["-l", "3k", "/dev/null"])
+            .fails_with_code(1);
+
+        // `-l` takes no unit, so the SIZE help must not suggest one.
+        assert_eq!(
+            result.stderr_as_displayed(),
+            "\
+split: invalid number of lines: '3k'
+   ╭─[ split:1:10 ]
+   │
+ 1 │ split -l 3k /dev/null
+   │          ──
+───╯"
+        );
     }
 
     #[test]

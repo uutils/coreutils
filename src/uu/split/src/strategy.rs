@@ -10,7 +10,7 @@ use crate::cli::options;
 use clap::{ArgMatches, parser::ValueSource};
 use std::ffi::OsString;
 use uucore::{
-    diagnostics::OptionValue,
+    diagnostics::{OptionValue, Snapshot},
     display::Quotable,
     parser::parse_size::{ParseSizeError, parse_size_u64_max},
     translate,
@@ -223,10 +223,20 @@ impl StrategyError {
     /// nothing could be drawn; the caller then falls back to the plain
     /// one-line message.
     pub fn render(&self, diag_args: &[OsString], message: &str) -> bool {
-        let (Self::Lines(error, Some(option)) | Self::Bytes(error, Some(option))) = self else {
-            return false;
-        };
-        error.render_size_value(diag_args, option, 0, message)
+        match self {
+            // A line count is not a SIZE: underline it without the SIZE help.
+            Self::Lines(_, Some(option)) => Snapshot::with_program(diag_args).render_option(
+                option,
+                0..option.value.len(),
+                message,
+                None,
+                None,
+            ),
+            Self::Bytes(error, Some(option)) => {
+                error.render_size_value(diag_args, option, 0, message)
+            }
+            _ => false,
+        }
     }
 }
 
