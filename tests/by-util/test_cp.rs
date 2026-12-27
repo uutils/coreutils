@@ -9952,6 +9952,35 @@ fn test_cp_preserve_root_owned_file_as_non_root_is_silent() {
     assert!(at.file_exists("dst"));
 }
 
+// A copy that cannot keep the owner keeps none of the special mode bits either.
+// A new directory that only gets its mode by default does keep the sticky bit.
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest]
+#[case::preserved("-p", 0o777)]
+#[case::by_default("--preserve=ownership", 0o1755)]
+#[cfg(target_os = "linux")]
+fn test_cp_sticky_directory_without_ownership(#[case] option: &str, #[case] expected: u32) {
+    // `/tmp` is a sticky directory of another user that anyone can copy from
+    let tmp = Path::new("/tmp").metadata();
+    if rustix::process::geteuid().is_root()
+        || !tmp.is_ok_and(|m| m.uid() == 0 && m.mode() & 0o7777 == 0o1777)
+    {
+        println!("Skipping test as root or without a sticky /tmp owned by root");
+        return;
+    }
+    let source = tempfile::NamedTempFile::new_in("/tmp").unwrap();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dst");
+
+    ucmd.args(&[option, "--parents"])
+        .arg(source.path())
+        .arg("dst")
+        .umask(0o022)
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.metadata("dst/tmp").mode() & 0o7777, expected);
+}
+
 // The setuid/setgid bits are only applied once the ownership has been set
 // (like GNU), so a mode-preserving copy must still end up with them, while a
 // plain copy drops them.
