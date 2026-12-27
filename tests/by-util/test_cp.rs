@@ -10407,3 +10407,47 @@ fn test_cp_attributes_only_makes_backup() {
     assert_eq!(at.read("b~"), "old");
     assert_eq!(at.read("b"), "");
 }
+
+#[test]
+fn test_cp_attributes_only_backup_skips_newer_destination() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("b", "old");
+    std::fs::File::options()
+        .write(true)
+        .open(at.plus("a"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+
+    ucmd.args(&["--attributes-only", "--backup", "-u", "a", "b"])
+        .succeeds();
+
+    assert_eq!(at.read("b"), "old");
+    assert!(!at.file_exists("b~"));
+}
+
+#[test]
+fn test_cp_attributes_only_backup_with_missing_source() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("b", "old");
+
+    ucmd.args(&["--attributes-only", "--backup", "missing", "b"])
+        .fails();
+
+    assert_eq!(at.read("b"), "old");
+    assert!(!at.file_exists("b~"));
+}
+
+#[test]
+fn test_cp_attributes_only_backup_keeps_backup_of_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.mkdir_all("dir/a");
+    at.write("dir/a~", "older");
+
+    ucmd.args(&["--attributes-only", "--backup", "a", "dir"])
+        .fails();
+
+    assert_eq!(at.read("dir/a~"), "older");
+}

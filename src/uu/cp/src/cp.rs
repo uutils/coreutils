@@ -2734,6 +2734,12 @@ fn calculate_dest_permissions(
     }
 }
 
+/// Whether `--update=older` leaves `dest` alone.
+fn is_not_newer(source: &Path, dest: &Path) -> bool {
+    let modified = |m: io::Result<Metadata>| m.and_then(|m| m.modified()).ok();
+    modified(fs::metadata(source)) <= modified(fs::symlink_metadata(dest))
+}
+
 /// Copy the a file from `source` to `dest`. `source` will be dereferenced if
 /// `options.dereference` is set to true. `dest` will be dereferenced only if
 /// the source was not a symlink.
@@ -2826,7 +2832,12 @@ fn copy_file(
                 options.overwrite,
                 OverwriteMode::Clobber(ClobberMode::RemoveDestination)
             )
-            || (options.backup != BackupMode::None && !source_is_symlink))
+            || (options.backup != BackupMode::None
+                && !source_is_symlink
+                // Back up only if `dest` is then going to be replaced.
+                && source.exists()
+                && !dest.is_dir()
+                && !(options.update == UpdateMode::IfOlder && is_not_newer(source, dest))))
     {
         if paths_refer_to_same_file(source, dest, true) && options.copy_mode == CopyMode::Link {
             if source_is_symlink {
