@@ -253,9 +253,6 @@ fn sparse_copy_fd(
 ) -> CopyResult<()> {
     let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_owned());
 
-    // Keep the size as u64: on 32-bit targets a usize conversion would
-    // panic for sources of 4 GiB and more.
-    let size = src_file.metadata().map_err(ctx_err)?.size();
     let blksize = regular_file_metadata(dst_file).map_err(ctx_err)?.blksize();
     let mut buf: Vec<u8> = vec![0; blksize as usize];
     let mut current_offset: u64 = 0;
@@ -264,11 +261,11 @@ fn sparse_copy_fd(
     // TODO Perhaps we can employ the "fiemap ioctl" API to get the
     // file extent mappings:
     // https://www.kernel.org/doc/html/latest/filesystems/fiemap.html
-    while current_offset < size {
+    loop {
+        // Up to the end, not up to the size at the start: the source can get
+        // shorter or longer in the meantime.
         let this_read = src_file.read(&mut buf).map_err(ctx_err)?;
         if this_read == 0 {
-            // EOF before the size seen at fstat time: the source was
-            // truncated concurrently.
             break;
         }
         let buf = &buf[..this_read];
@@ -729,6 +726,21 @@ mod tests {
             let mut src = File::open(&no_hole).unwrap();
             assert!(copy(&mut src, &File::create("/dev/null").unwrap()).is_err());
         }
+    }
+
+    /// The source can have more data than its size said at the start.
+    #[test]
+    fn test_sparse_copy_fd_ignores_size_of_source() {
+        // procfs says that the size is 0.
+        let source = Path::new("/proc/self/comm");
+        assert_eq!(source.metadata().unwrap().len(), 0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let mut src = File::open(source).unwrap();
+        let dst = File::create(&path).unwrap();
+        sparse_copy_fd(&mut src, &dst, &path, "").unwrap();
+        assert_eq!(read(&path).unwrap(), read(source).unwrap());
+        assert_ne!(path.metadata().unwrap().len(), 0);
     }
 
     #[test]
