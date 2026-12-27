@@ -9106,6 +9106,7 @@ fn test_ls_output_format_text(#[case] args: &[&str], #[case] plain: &str) {
     let expected = scene.ucmd().arg(plain).succeeds().stdout_move_str();
     scene.ucmd().args(args).succeeds().stdout_only(expected);
 }
+
 /// Runs `ls` while `strace` makes the stat of `gone.txt` fail with `error`, as if that
 /// entry had just vanished (or become inaccessible) after the directory was read.
 /// Returns `None` (after saying so) if `strace` cannot inject errors on this machine.
@@ -9149,6 +9150,8 @@ fn run_ls_with_injected_error(ls_args: &[&str], error: &str) -> Option<std::proc
 #[case::long_dereference(&["-l", "-L"])]
 #[case::size(&["-s"])]
 #[case::inode(&["-i"])]
+#[case::classify(&["-F"])]
+#[case::color(&["--color=always"])]
 fn test_ls_skips_entry_removed_during_listing(#[case] args: &[&str]) {
     let Some(output) = run_ls_with_injected_error(args, "ENOENT") else {
         return;

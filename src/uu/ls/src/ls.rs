@@ -58,7 +58,7 @@ use colors::StyleManager;
 use config::options::QUOTING_STYLE;
 use config::{Dereference, Files, Sort};
 use dired::DiredOutput;
-use display::{display_items, display_size, should_display, show_dir_name};
+use display::{IndicatorStyle, display_items, display_size, should_display, show_dir_name};
 
 #[derive(Debug, thiserror::Error)]
 enum LsError {
@@ -1376,11 +1376,12 @@ fn collect_directory_entries<O: LsOutput>(
     }
 
     sort_entries(entries, config);
-    // drop the entries which got vanished after being listed
-    // before column widths and rows are designed for this list
-    let needs_metadata = config.format == Format::Long || config.alloc_size;
-    #[cfg(unix)]
-    let needs_metadata = needs_metadata || config.inode;
+    // Drop the entries that vanished since `read_dir`, before the total
+    // and the column widths are computed.
+    let needs_metadata = config.format == Format::Long
+        || config.should_display_leading_info()
+        || config.color.is_some()
+        || config.indicator_style == Some(IndicatorStyle::Classify);
     #[cfg(feature = "json")]
     let needs_metadata = needs_metadata || config.json_long;
     entries.retain(|entry| {
