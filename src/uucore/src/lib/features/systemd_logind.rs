@@ -34,6 +34,8 @@ mod ffi {
     pub type SessionGetString = unsafe extern "C" fn(*const c_char, *mut *mut c_char) -> c_int;
 
     pub struct Libsystemd {
+        // Kept open for the life of the process so the pointers below stay valid.
+        _lib: Library,
         pub get_sessions: GetSessions,
         pub session_get_uid: SessionGetUid,
         pub session_get_start_time: SessionGetStartTime,
@@ -50,10 +52,8 @@ mod ffi {
     }
 
     fn load() -> Option<Libsystemd> {
-        // SAFETY: libsystemd has no unsound initializers. The library is leaked,
-        // so the function pointers copied out below stay valid.
-        let lib: &'static Library =
-            Box::leak(Box::new(unsafe { Library::new("libsystemd.so.0") }.ok()?));
+        // SAFETY: libsystemd has no unsound initializers.
+        let lib = unsafe { Library::new("libsystemd.so.0") }.ok()?;
         // SAFETY: each symbol's C signature (see sd-login(3)) matches its type.
         unsafe {
             Some(Libsystemd {
@@ -64,6 +64,7 @@ mod ffi {
                 session_get_remote_host: *lib.get(c"sd_session_get_remote_host").ok()?,
                 session_get_display: *lib.get(c"sd_session_get_display").ok()?,
                 session_get_seat: *lib.get(c"sd_session_get_seat").ok()?,
+                _lib: lib,
             })
         }
     }
