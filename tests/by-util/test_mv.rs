@@ -837,7 +837,11 @@ fn test_mv_onto_itself_through_bind_mount(
     result
         .failure()
         .code_is(1)
-        .stderr_contains("are the same file");
+        .stderr_contains(if source.ends_with('/') {
+            "cannot overwrite non-directory"
+        } else {
+            "are the same file"
+        });
     assert_eq!(entries(), before);
     assert_eq!(at.read("dir/file"), "content");
     assert_eq!(at.read("dir/linked"), "content");
@@ -5006,4 +5010,43 @@ fn test_mv_exchange_missing_target() {
         .stderr_contains("cannot move")
         .stderr_contains("present")
         .stderr_contains("absent");
+}
+
+/// `link/` is the directory behind the symlink.
+#[rstest]
+#[case::directory(&["link/", "."], "./link")]
+#[case::no_target_directory(&["-T", "link/", "link"], "link")]
+#[case::dot(&["-T", "link/.", "link"], "link")]
+#[cfg(all(unix, not(wasi_runner)))]
+fn test_mv_symlink_with_slash_onto_itself(#[case] args: &[&str], #[case] target: &str) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("dir");
+    at.relative_symlink_dir("dir", "link");
+    let source = args[args.len() - 2];
+    let error =
+        format!("mv: cannot overwrite non-directory '{target}' with directory '{source}'\n");
+    let prompt = format!("mv: overwrite '{target}'? ");
+
+    scene
+        .ucmd()
+        .args(args)
+        .fails_with_code(1)
+        .stderr_only(&error);
+    scene
+        .ucmd()
+        .arg("-i")
+        .args(args)
+        .pipe_in("n\n")
+        .succeeds()
+        .stderr_only(&prompt);
+    scene
+        .ucmd()
+        .arg("-i")
+        .args(args)
+        .pipe_in("y\n")
+        .fails_with_code(1)
+        .stderr_only(prompt + &error);
+    assert_eq!(at.resolve_link("link"), "dir");
+    assert!(at.dir_exists("dir"));
 }

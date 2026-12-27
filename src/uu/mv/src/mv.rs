@@ -733,6 +733,21 @@ fn assert_not_same_file(
         {
             return Ok(());
         }
+        // `link/` is the directory, which can't replace a symlink.
+        let target = if target_is_dir { &replaced } else { target };
+        if opts.backup == BackupMode::None
+            && target.is_symlink()
+            && source.symlink_metadata().is_ok_and(|m| m.is_dir())
+        {
+            if opts.overwrite == OverwriteMode::Interactive {
+                prompt_overwrite(target, None)?;
+            }
+            return Err(MvError::NonDirectoryToDirectory(
+                source.quote().to_string(),
+                target_display(),
+            )
+            .into());
+        }
         return Err(MvError::SameFile(source.quote().to_string(), target_display()).into());
     }
     Ok(())
@@ -951,7 +966,9 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
         // Check if we have mv dir1 dir2 dir2
         // And generate an error if this is the case
         if let Err(e) = assert_not_same_file(sourcepath, target_dir, true, options) {
-            show!(e);
+            if !is_declined_prompt(&e) {
+                show!(e);
+            }
             continue;
         }
 
