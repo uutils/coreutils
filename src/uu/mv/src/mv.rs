@@ -646,6 +646,21 @@ fn handle_multiple_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
 pub fn mv(files: &[OsString], opts: &Options) -> UResult<()> {
     let paths = parse_paths(files, opts);
 
+    // Without `-T`, only a directory can be moved to `new/`, even if the slash is stripped.
+    if opts.strip_slashes
+        && !opts.no_target_dir
+        && !opts.exchange
+        && opts.target_dir.is_none()
+        && let ([_, name], [source, target]) = (files, &*paths)
+        && path_ends_with_terminator(Path::new(name))
+        && source.symlink_metadata().is_ok_and(|m| !m.is_dir())
+        && target
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        return Err(MvError::FailedToAccessNotADirectory(name.quote().to_string()).into());
+    }
+
     if opts.exchange {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         return exchange_paths(&paths, opts);

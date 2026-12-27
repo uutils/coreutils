@@ -4945,3 +4945,28 @@ fn test_mv_exchange_both_missing_reports_stat() {
         .code_is(1)
         .stderr_is("mv: cannot stat 'x': No such file or directory\n");
 }
+
+/// A file can't get the name of a directory, but `-T` makes it a file name.
+#[rstest]
+#[case::default(&["file", "new/"], false)]
+#[case::both(&["file/", "new/"], false)]
+#[case::no_target_directory(&["-T", "file", "new/"], true)]
+#[case::directory(&["dir", "new/"], true)]
+#[case::existing(&["file", "other/"], true)]
+fn test_mv_strip_trailing_slashes_new_target(#[case] args: &[&str], #[case] is_moved: bool) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.write("other", "other");
+    at.mkdir("dir");
+    let result = ucmd.arg("--strip-trailing-slashes").args(args).run();
+    if is_moved {
+        result.success().no_output();
+        assert!(!at.plus(args[args.len() - 2]).exists());
+    } else {
+        result
+            .code_is(1)
+            .stderr_only("mv: failed to access 'new/': Not a directory\n");
+        assert_eq!(at.read("file"), "content");
+        assert!(!at.plus("new").exists());
+    }
+}
