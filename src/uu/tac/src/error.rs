@@ -5,16 +5,27 @@
 
 //! Errors returned by tac during processing of a file.
 
-use std::ffi::OsString;
+use regex_automata::nfa::thompson::BuildError;
+use std::{error::Error, ffi::OsString};
 use uucore::display::Quotable;
 use uucore::error::{UError, strip_errno};
 use uucore::{translate, translate_text};
 
+fn regex_error_message(error: &BuildError) -> String {
+    if let Some(limit) = error.size_limit() {
+        translate_text!("tac-error-regex-size-limit", "limit" => limit.to_string())
+    } else if let Some(source) = error.source() {
+        source.to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum TacError {
     /// A regular expression given by the user is invalid.
-    #[error("{}", translate!("tac-error-invalid-regex", "error" => .0))]
-    InvalidRegex(regex::Error),
+    #[error("{}", translate!("tac-error-invalid-regex", "error" => regex_error_message(.0)))]
+    InvalidRegex(BuildError),
     /// The separator given with `--regex` is empty.
     #[error("{}", translate!("tac-error-empty-separator"))]
     EmptySeparator,

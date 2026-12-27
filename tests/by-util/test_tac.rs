@@ -4,6 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore axxbxx bxxaxx axxx axxxx xxaxx xxax xxxxa axyz zyax zyxa bbaaa aaabc bcdddd cddddaaabc xyzabc abcxyzabc nbbaaa EISDIR SIGBUS mmap
+// spell-checker:ignore cedarqumaplequ maplequcedarqu firrowelmrow elmrowfirrow firxqucedar qumaple qufirxqucedar qufir
 
 #[cfg(unix)]
 use uutests::at_and_ucmd;
@@ -468,6 +469,24 @@ fn test_regex_or_operator() {
         .pipe_in("abc")
         .succeeds()
         .stdout_is("cba");
+}
+
+#[rstest::rstest]
+#[case(r"q\|qu", "cedarqumaplequ", "maplequcedarqu")]
+#[case(r"qu\|q", "cedarqumaplequ", "maplequcedarqu")]
+#[case(r"r\(o\|ow\)", "firrowelmrow", "elmrowfirrow")]
+#[case(r"\bq\|\bqu", "firxqucedar qumaple qu", "maple qufirxqucedar qu")]
+#[case(r"\bq\|\bqu", "fir éqé cedar qumaple qu", "maple qufir éqé cedar qu")]
+fn test_regex_chooses_longest_at_rightmost_start(
+    #[case] pattern: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&["-r", "-s", pattern])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 # coreutils (uutils)
 # * see the repository LICENSE, README, and CONTRIBUTING files for more information
 
-# spell-checker:ignore kqueue libcrypto libselinux startswith unnested logind cfgs xxhash
+# spell-checker:ignore kqueue libcrypto libselinux startswith unnested logind cfgs xxhash pikevm serde
 
 [package]
 name = "coreutils"
@@ -118,6 +118,14 @@ rand = { version = "0.10.1", features = ["std_rng"] }
 rand_chacha = { version = "0.10.0" }
 rayon = "1.10"
 regex = "1.10.4"
+regex-automata = { version = "0.4.19", default-features = false, features = [
+  "hybrid",
+  "std",
+  "syntax",
+  "nfa-pikevm",
+  "unicode",
+  "perf-inline",
+] }
 rlimit = "0.12.0"
 rstest = "0.29.1"
 rstest_reuse = "0.7.2"
