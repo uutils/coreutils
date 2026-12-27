@@ -451,10 +451,20 @@ pub(crate) fn copy_directory(
         // The directory we were in during the previous iteration
         let mut last_iter: Option<DirEntry> = None;
 
-        // The new directories that the current one and its parents are copied to. If one is also
-        // inside of `root`, e.g. through a bind mount, only its identity shows that.
-        let mut dest_dirs: Vec<Option<FileInformation>> = Vec::new();
+        // The directories that the current one and its parents are copied to, and if they are new.
+        // If a new one is also inside of `root`, e.g. through a bind mount, only its identity
+        // shows that.
+        let mut dest_dirs: Vec<(Option<FileInformation>, bool)> = Vec::new();
         let mut root_dest = PathBuf::new();
+        // Some file systems (btrfs, NTFS) don't list the new directory if it gets created
+        // while they list its parent. Then only the parent shows that it's inside of `root`.
+        let mut root_dest_parent = None;
+        let mut copies_dest_parent = false;
+        let show_into_itself = |root_dest: &Path| {
+            show!(CpError::from(
+                translate!("cp-error-cannot-copy-directory-into-itself", "source" => root.quote(), "dest" => root_dest.quote())
+            ));
+        };
 
         // With `-x`, the walker doesn't enter a directory on another file system.
         // `skip_current_dir` would then skip the rest of its parent.
@@ -500,16 +510,19 @@ pub(crate) fn copy_directory(
                         )?;
                     }
 
+                    let mut source_info = None;
                     if source_is_dir {
+                        source_info = FileInformation::from_path(direntry_path, true)
+                            .ok()
+                            .filter(is_entered);
                         dest_dirs.truncate(direntry.depth());
-                        if !dest_dirs.is_empty()
-                            && FileInformation::from_path(direntry_path, true).is_ok_and(|source| {
-                                is_entered(&source) && dest_dirs.contains(&Some(source))
-                            })
+                        if source_info.is_some()
+                            && dest_dirs
+                                .iter()
+                                .any(|(dir, is_new)| *is_new && *dir == source_info)
                         {
-                            show!(CpError::from(
-                                translate!("cp-error-cannot-copy-directory-into-itself", "source" => root.quote(), "dest" => root_dest.quote())
-                            ));
+                            show_into_itself(&root_dest);
+                            copies_dest_parent = false;
                             walker.skip_current_dir();
                             continue;
                         }
@@ -544,11 +557,23 @@ pub(crate) fn copy_directory(
                     };
 
                     if source_is_dir {
-                        let dest = FileInformation::from_path(&entry.local_to_target, true);
-                        dest_dirs.push(dest.ok().filter(|dest| created && dest.has_id()));
                         if direntry.depth() == 0 {
                             root_dest.clone_from(&entry.local_to_target);
+                            // `join("..")` doesn't work for `\\?\` paths on Windows.
+                            let parent = root_dest.parent().unwrap_or(Path::new(""));
+                            root_dest_parent = FileInformation::from_path(parent.join("."), true)
+                                .ok()
+                                .filter(|parent| created && parent.has_id());
                         }
+                        let dest_parent =
+                            dest_dirs.last().map_or(&root_dest_parent, |(dir, _)| dir);
+                        copies_dest_parent |= source_info.is_some()
+                            && (source_info == root_dest_parent
+                                || created && source_info == *dest_parent);
+                        let dest = FileInformation::from_path(&entry.local_to_target, true)
+                            .ok()
+                            .filter(FileInformation::has_id);
+                        dest_dirs.push((dest, created));
                     }
 
                     // We omit certain permissions when creating directories
@@ -625,6 +650,10 @@ pub(crate) fn copy_directory(
                 // Print an error message, but continue traversing the directory.
                 Err(e) => show!(CpError::WalkDirErr(e)),
             }
+        }
+
+        if copies_dest_parent {
+            show_into_itself(&root_dest);
         }
 
         // Fix permissions for all directories we created

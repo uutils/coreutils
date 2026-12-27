@@ -5109,6 +5109,38 @@ fn test_cp_directory_into_itself_through_mounted_subdirectory(
     }
 }
 
+/// Btrfs doesn't list the new directory while it lists the source, other file systems do.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::directly("other/new")]
+#[case::in_subdirectory("other/sub/new")]
+fn test_cp_directory_into_itself_through_other_mount(#[case] target: &str) {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("dir/sub");
+    at.mkdir("other");
+    at.write("dir/sub/file", "content");
+    let coreutils = uutests::util::get_tests_binary();
+    // Exit code 99: the mount failed.
+    let script = format!("mount --bind dir other || exit 99; {coreutils} cp -R dir {target}");
+
+    let result = ts.cmd("unshare").args(&["-rm", "sh", "-c", &script]).run();
+    if result.code() == 99 {
+        println!("TEST SKIPPED: bind mount not possible");
+        return;
+    }
+    result.code_is(1).stderr_is(format!(
+        "cp: cannot copy a directory, 'dir', into itself, '{target}'\n"
+    ));
+    let copy = target.replace("other", "dir");
+    assert_eq!(at.read(&format!("{copy}/sub/file")), "content");
+    assert!(!at.plus(copy).join("sub/new/sub").exists());
+}
+
 /// The target is mounted inside of the source, but another mount in it ends the loop.
 #[test]
 #[cfg(all(target_os = "linux", not(wasi_runner)))]
