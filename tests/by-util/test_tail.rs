@@ -2223,6 +2223,69 @@ fn test_follow_name_dir_removed_after_file_event() {
         .stdout_is("foo\nbar\n");
 }
 
+/// If the Linux inotify event queue overflows while `tail -F` is paused or
+/// busy, rotation events on the followed file are dropped and replaced by
+/// `IN_Q_OVERFLOW` (`Flag::Rescan`). Rescanning must still detect the
+/// replaced file and print its contents.
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_follow_name_inotify_overflow_detects_rotation() {
+    let max_queued: usize = std::fs::read_to_string("/proc/sys/fs/inotify/max_queued_events")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(16_384);
+    if max_queued > 262_144 {
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.mkdir("dir");
+    at.write("dir/file", "before\n");
+    at.write("dir/noise_a", "");
+
+    let mut p = ts.ucmd().args(&["-F", "-s.1", "dir/file"]).run_no_wait();
+    p.make_assertion_with_delay(500).is_alive();
+
+    let pid = Pid::from_raw(i32::try_from(p.id()).unwrap()).unwrap();
+    kill_process(pid, Signal::STOP).unwrap();
+    p.delay(100);
+
+    // Overflow the watched directory's inotify queue with distinct rename
+    // pairs (2 non-coalescable events per rename) before rotating `dir/file`.
+    let dir = at.plus("dir");
+    let noise_a = dir.join("noise_a");
+    let noise_b = dir.join("noise_b");
+    let renames = (max_queued / 2) + 512;
+    for i in 0..renames {
+        if i % 2 == 0 {
+            std::fs::rename(&noise_a, &noise_b).unwrap();
+        } else {
+            std::fs::rename(&noise_b, &noise_a).unwrap();
+        }
+    }
+
+    at.rename("dir/file", "dir/file.old");
+    at.write("dir/file", "after\n");
+
+    kill_process(pid, Signal::CONT).unwrap();
+    for _ in 0..50 {
+        if p.stdout_all().contains("after\n") {
+            break;
+        }
+        p.delay(100);
+    }
+
+    p.make_assertion().is_alive();
+    p.kill()
+        .make_assertion()
+        .with_all_output()
+        .stderr_is("tail: 'dir/file' has been replaced;  following new file\n")
+        .stdout_is("before\nafter\n");
+}
+
 #[uutests::wasi_ignore(TailFollowDisabled)]
 #[test]
 #[cfg(all(
