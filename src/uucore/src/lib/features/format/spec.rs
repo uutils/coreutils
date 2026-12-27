@@ -16,6 +16,7 @@ use super::{
 use crate::format::{FormatArgument, FormatArguments};
 use crate::os_str_as_bytes;
 use crate::quoting_style::{QuotingStyle, locale_aware_escape_name};
+use os_display::Quotable;
 use std::io::Write;
 use std::num::NonZero;
 use std::ops::ControlFlow;
@@ -357,7 +358,7 @@ impl Spec {
                 align_left,
                 position,
             } => {
-                let (width, neg_width) = resolve_asterisk_width(*width, args).unwrap_or_default();
+                let (width, neg_width) = resolve_asterisk_width(*width, args)?.unwrap_or_default();
                 write_padded(
                     writer,
                     &[args.next_char(*position)],
@@ -371,7 +372,7 @@ impl Spec {
                 precision,
                 position,
             } => {
-                let (width, neg_width) = resolve_asterisk_width(*width, args).unwrap_or_default();
+                let (width, neg_width) = resolve_asterisk_width(*width, args)?.unwrap_or_default();
 
                 // GNU does do this truncation on a byte level, see for instance:
                 //     printf "%.1s" 🙃
@@ -435,7 +436,8 @@ impl Spec {
                 alignment,
                 position,
             } => {
-                let (width, neg_width) = resolve_asterisk_width(*width, args).unwrap_or((0, false));
+                let (width, neg_width) =
+                    resolve_asterisk_width(*width, args)?.unwrap_or((0, false));
                 let precision = resolve_asterisk_precision(*precision, args)?;
                 let i = args.next_i64(*position);
 
@@ -463,7 +465,8 @@ impl Spec {
                 alignment,
                 position,
             } => {
-                let (width, neg_width) = resolve_asterisk_width(*width, args).unwrap_or((0, false));
+                let (width, neg_width) =
+                    resolve_asterisk_width(*width, args)?.unwrap_or((0, false));
                 let precision = resolve_asterisk_precision(*precision, args)?;
                 let i = args.next_u64(*position);
 
@@ -495,7 +498,8 @@ impl Spec {
                 position,
                 length: _,
             } => {
-                let (width, neg_width) = resolve_asterisk_width(*width, args).unwrap_or((0, false));
+                let (width, neg_width) =
+                    resolve_asterisk_width(*width, args)?.unwrap_or((0, false));
                 let precision = resolve_asterisk_precision(*precision, args)?;
                 let f: ExtendedBigDecimal = args.next_extended_big_decimal(*position);
 
@@ -526,22 +530,30 @@ impl Spec {
 
 /// Determine the width, potentially getting a value from args
 /// Returns the non-negative width and whether the value should be left-aligned.
+///
+/// A `*` width is an int argument, so a value outside the `i32` range is an
+/// error.
 fn resolve_asterisk_width(
     option: Option<CanAsterisk<usize>>,
     args: &mut FormatArguments,
-) -> Option<(usize, bool)> {
+) -> Result<Option<(usize, bool)>, FormatError> {
     match option {
-        None => None,
+        None => Ok(None),
         Some(CanAsterisk::Asterisk(loc)) => {
-            let nb = args.next_i64(loc);
-            if nb < 0 {
-                // Unsigned arithmetic, so `i64::MIN` (magnitude 2^63) doesn't overflow.
-                Some((usize::try_from(nb.unsigned_abs()).ok().unwrap_or(0), true))
-            } else {
-                Some((usize::try_from(nb).ok().unwrap_or(0), false))
-            }
+            let arg = args.next_arg(loc);
+            let value = FormatArguments::i64_value(arg);
+            // Checked before any conversion to usize, which is 32 bits on some targets.
+            let Ok(width) = i32::try_from(value) else {
+                // Report the argument as it was written.
+                let written = match arg {
+                    Some(FormatArgument::Unparsed(os)) => os.quote().to_string(),
+                    _ => value.to_string().quote().to_string(),
+                };
+                return Err(FormatError::InvalidFieldWidth(written));
+            };
+            Ok(Some((width.unsigned_abs() as usize, width < 0)))
         }
-        Some(CanAsterisk::Fixed(w)) => Some((w, false)),
+        Some(CanAsterisk::Fixed(w)) => Ok(Some((w, false))),
     }
 }
 
@@ -657,7 +669,7 @@ mod tests {
         fn no_width() {
             assert_eq!(
                 None,
-                resolve_asterisk_width(None, &mut FormatArguments::new(&[]))
+                resolve_asterisk_width(None, &mut FormatArguments::new(&[])).unwrap()
             );
         }
 
@@ -669,6 +681,7 @@ mod tests {
                     Some(CanAsterisk::Fixed(42)),
                     &mut FormatArguments::new(&[])
                 )
+                .unwrap()
             );
         }
 
@@ -680,6 +693,7 @@ mod tests {
                     Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
                     &mut FormatArguments::new(&[FormatArgument::SignedInt(42)]),
                 )
+                .unwrap()
             );
             assert_eq!(
                 Some((42, false)),
@@ -687,6 +701,7 @@ mod tests {
                     Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
                     &mut FormatArguments::new(&[FormatArgument::Unparsed("42".into())]),
                 )
+                .unwrap()
             );
 
             assert_eq!(
@@ -695,6 +710,7 @@ mod tests {
                     Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
                     &mut FormatArguments::new(&[FormatArgument::SignedInt(-42)]),
                 )
+                .unwrap()
             );
             assert_eq!(
                 Some((42, true)),
@@ -702,6 +718,7 @@ mod tests {
                     Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
                     &mut FormatArguments::new(&[FormatArgument::Unparsed("-42".into())]),
                 )
+                .unwrap()
             );
 
             assert_eq!(
@@ -716,26 +733,53 @@ mod tests {
                         FormatArgument::Unparsed("3".into())
                     ]),
                 )
+                .unwrap()
             );
         }
 
         #[test]
-        fn asterisk_i64_min_width() {
-            // Regression test for https://github.com/uutils/coreutils/issues/13766
-            // |i64::MIN| = 2^63 overflows i64, so the magnitude of a negative
-            // `*` width must be computed in unsigned arithmetic.
-            let expected = usize::try_from(i64::MIN.unsigned_abs()).unwrap_or(0);
-            for arg in [
-                FormatArgument::SignedInt(i64::MIN),
-                FormatArgument::Unparsed(i64::MIN.to_string().into()),
+        fn asterisk_width_int_range() {
+            for (value, expected) in [
+                (i64::from(i32::MAX), (i32::MAX as usize, false)),
+                (
+                    i64::from(i32::MIN),
+                    (i32::MIN.unsigned_abs() as usize, true),
+                ),
             ] {
                 assert_eq!(
-                    Some((expected, true)),
+                    Some(expected),
                     resolve_asterisk_width(
                         Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
-                        &mut FormatArguments::new(&[arg]),
+                        &mut FormatArguments::new(&[FormatArgument::SignedInt(value)]),
                     )
+                    .unwrap()
                 );
+            }
+        }
+
+        #[test]
+        fn asterisk_width_outside_int_range() {
+            for value in [
+                i64::from(i32::MAX) + 1,
+                i64::from(i32::MIN) - 1,
+                i64::MAX,
+                i64::MIN,
+            ] {
+                for arg in [
+                    FormatArgument::SignedInt(value),
+                    FormatArgument::Unparsed(value.to_string().into()),
+                ] {
+                    let result = resolve_asterisk_width(
+                        Some(CanAsterisk::Asterisk(ArgumentLocation::NextArgument)),
+                        &mut FormatArguments::new(&[arg]),
+                    );
+                    match result {
+                        Err(FormatError::InvalidFieldWidth(reported)) => {
+                            assert_eq!(reported, format!("'{value}'"));
+                        }
+                        other => panic!("expected InvalidFieldWidth for {value}, got {other:?}"),
+                    }
+                }
             }
         }
     }

@@ -75,6 +75,9 @@ pub enum FormatError {
     WrongSpecType,
     #[error("{}", translate_text!("format-error-invalid-precision", "precision" => .0))]
     InvalidPrecision(String),
+    /// A `*` field width outside the `int` range, quoted for display.
+    #[error("{}", translate_text!("format-error-invalid-field-width", "width" => .0))]
+    InvalidFieldWidth(String),
     /// The format specifier ends with a %, as in `%f%`.
     #[error("{}", translate_text!("format-error-ends-with-percent", "format" => String::from_utf8_lossy(.0).quote()))]
     EndsWithPercent(Vec<u8>),

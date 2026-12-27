@@ -105,7 +105,12 @@ impl<'a> FormatArguments<'a> {
     }
 
     pub fn next_i64(&mut self, position: ArgumentLocation) -> i64 {
-        match self.next_arg(position) {
+        Self::i64_value(self.next_arg(position))
+    }
+
+    /// The value of an argument already taken with [`Self::next_arg`], as an `i64`.
+    pub(crate) fn i64_value(arg: Option<&FormatArgument>) -> i64 {
+        match arg {
             Some(FormatArgument::SignedInt(n)) => *n,
             Some(FormatArgument::Unparsed(os)) => Self::get_num::<i64>(os),
             _ => 0,

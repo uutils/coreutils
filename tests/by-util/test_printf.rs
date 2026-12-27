@@ -1513,3 +1513,16 @@ fn test_ignored_chars_warning_is_quoted() {
         .stdout_is("90\n")
         .stderr_is(format!("printf: warning: '\\tW': {warning}\n"));
 }
+
+#[rstest]
+#[case::above_int_max("2147483648", "'2147483648'")]
+#[case::below_int_min("-2147483649", "'-2147483649'")]
+#[case::i64_min("-9223372036854775808", "'-9223372036854775808'")]
+#[case::hex_reported_as_written("0x80000000", "'0x80000000'")]
+fn test_asterisk_width_outside_int_range(#[case] width: &str, #[case] reported: &str) {
+    new_ucmd!()
+        .args(&["[%*s]", width, "x"])
+        .fails_with_code(1)
+        .stdout_is("[")
+        .stderr_is(format!("printf: invalid field width: {reported}\n"));
+}

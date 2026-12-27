@@ -10,6 +10,7 @@ format-error-too-many-specs = format '{ $format }' has too many % directives
 format-error-no-spec = format '{ $format }' has no % directive
 format-error-ends-with-percent = format { $format } ends in %
 format-error-invalid-precision = invalid precision: '{ $precision }'
+format-error-invalid-field-width = invalid field width: { $width }
 format-error-wrong-spec-type = wrong % directive type was given
 format-error-write = write error: { $error }
 format-error-no-more-arguments = no more arguments
