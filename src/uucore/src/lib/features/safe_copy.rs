@@ -83,13 +83,14 @@ pub fn create_dest_restrictive<P: AsRef<Path>>(path: P, nofollow: bool) -> io::R
 ///
 /// If the chown of the copy did not take, it belongs to whoever ran the
 /// copy, and keeping setuid/setgid would hand them a binary running as
-/// themselves that used to run as someone else, so those bits are dropped.
+/// themselves that used to run as someone else. Those bits are dropped, and
+/// so is the sticky bit, like GNU does.
 pub fn preserved_mode(src_mode: u32, ownership_preserved: bool) -> u32 {
     let mode = src_mode & 0o7777;
     if ownership_preserved {
         mode
     } else {
-        mode & !0o6000
+        mode & 0o777
     }
 }
 
@@ -101,9 +102,9 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn preserved_mode_drops_setuid_setgid_only_without_ownership() {
+    fn preserved_mode_drops_special_bits_only_without_ownership() {
         assert_eq!(preserved_mode(0o10_7755, true), 0o7755);
-        assert_eq!(preserved_mode(0o10_7755, false), 0o1755);
+        assert_eq!(preserved_mode(0o10_7755, false), 0o755);
     }
 
     #[test]
