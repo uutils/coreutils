@@ -140,10 +140,36 @@ fn test_unrecognized_keyword_location() {
         .stderr_only("dircolors: -:2: unrecognized keyword BOGUS\n");
 
     let (at, mut ucmd) = at_and_ucmd!();
-    at.write("db", "DIR 01;34\nbogus 01\n");
+    at.write("db", "DIR 01;34\nTERM xterm\nbogus 01\n");
     ucmd.args(&["-b", "db"])
+        .env("TERM", "xterm")
         .fails_with_code(1)
-        .stderr_only("dircolors: db:2: unrecognized keyword bogus\n");
+        .stderr_only("dircolors: db:3: unrecognized keyword bogus\n");
+}
+
+#[rstest]
+#[case::before_term(
+    "-b",
+    "DIR 1\nBOGUS 2\nLINK 3\n",
+    "LS_COLORS='di=1:ln=3:';\nexport LS_COLORS\n"
+)]
+#[case::before_matched_term(
+    "-b",
+    "BOGUS 1\nTERM xterm\nDIR 1\n",
+    "LS_COLORS='di=1:';\nexport LS_COLORS\n"
+)]
+#[case::csh("-c", "DIR 1\nbogus 2\n", "setenv LS_COLORS 'di=1:'\n")]
+fn test_unrecognized_keyword_outside_term_block(
+    #[case] fmt: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("db", input);
+    ucmd.args(&[fmt, "db"])
+        .env("TERM", "xterm")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]

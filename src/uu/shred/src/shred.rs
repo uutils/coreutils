@@ -269,15 +269,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         ));
     }
 
-    let iterations = {
-        let s = matches.get_one::<String>(options::ITERATIONS).unwrap(); // safe to unwrap, has default value
-        s.parse::<usize>().map_err(|_| {
-            USimpleError::new(
-                1,
-                translate!("shred-invalid-number-of-passes", "passes" => s.quote()),
-            )
-        })?
-    };
+    // The last -n wins, but every value given must be valid.
+    let iterations = matches
+        .get_many::<String>(options::ITERATIONS)
+        .unwrap() // safe to unwrap, has default value
+        .try_fold(0, |_, s| {
+            s.parse::<usize>().map_err(|_| {
+                USimpleError::new(
+                    1,
+                    translate!("shred-invalid-number-of-passes", "passes" => s.quote()),
+                )
+            })
+        })?;
 
     let random_source = match matches.get_one::<String>(options::RANDOM_SOURCE) {
         Some(filepath) => Some(RefCell::new(
@@ -303,10 +306,11 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     };
 
     let force = matches.get_flag(options::FORCE);
-    let size_arg = matches
-        .get_one::<String>(options::SIZE)
-        .map(ToOwned::to_owned);
-    let size = get_size(size_arg, diag_args.as_deref())?;
+    let size = matches
+        .get_many::<String>(options::SIZE)
+        .into_iter()
+        .flatten()
+        .try_fold(None, |_, s| get_size(s, diag_args.as_deref()).map(Some))?;
     let wipe_options = WipeOptions {
         n_passes: iterations,
         remove_method,
@@ -336,6 +340,7 @@ pub fn uu_app() -> Command {
                 .long(options::FORCE)
                 .short('f')
                 .help(translate!("shred-force-help"))
+                .overrides_with(options::FORCE)
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -344,14 +349,16 @@ pub fn uu_app() -> Command {
                 .short('n')
                 .help(translate!("shred-iterations-help"))
                 .value_name("NUMBER")
-                .default_value("3"),
+                .default_value("3")
+                .action(ArgAction::Append),
         )
         .arg(
             Arg::new(options::SIZE)
                 .long(options::SIZE)
                 .short('s')
                 .value_name("N")
-                .help(translate!("shred-size-help")),
+                .help(translate!("shred-size-help"))
+                .action(ArgAction::Append),
         )
         .arg(
             Arg::new(options::WIPESYNC)
@@ -381,6 +388,7 @@ pub fn uu_app() -> Command {
                 .long(options::VERBOSE)
                 .short('v')
                 .help(translate!("shred-verbose-help"))
+                .overrides_with(options::VERBOSE)
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -388,6 +396,7 @@ pub fn uu_app() -> Command {
                 .long(options::EXACT)
                 .short('x')
                 .help(translate!("shred-exact-help"))
+                .overrides_with(options::EXACT)
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -395,6 +404,7 @@ pub fn uu_app() -> Command {
                 .long(options::ZERO)
                 .short('z')
                 .help(translate!("shred-zero-help"))
+                .overrides_with(options::ZERO)
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -417,27 +427,20 @@ pub fn uu_app() -> Command {
 ///
 /// # Arguments
 ///
-/// * `size_str_opt` - The value as typed, or `None` when the option was not
-///   given.
+/// * `size` - The value as typed.
 /// * `diag_args` - The arguments as typed, for the caret, or `None` when they
 ///   were not kept.
-fn get_size(size_str_opt: Option<String>, diag_args: Option<&[OsString]>) -> UResult<Option<u64>> {
-    let Some(size) = size_str_opt else {
-        return Ok(None);
-    };
-    match parse_size_u64(&size) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) => {
-            let message = translate!("shred-invalid-file-size", "size" => size.quote());
-            Err(error.size_value_error(
-                diag_args,
-                &OptionValue::new(&size, 's', options::SIZE),
-                0,
-                &message,
-                USimpleError::new(1, message.clone()),
-            ))
-        }
-    }
+fn get_size(size: &str, diag_args: Option<&[OsString]>) -> UResult<u64> {
+    parse_size_u64(size).map_err(|error| {
+        let message = translate!("shred-invalid-file-size", "size" => size.quote());
+        error.size_value_error(
+            diag_args,
+            &OptionValue::new(size, 's', options::SIZE),
+            0,
+            &message,
+            USimpleError::new(1, message.clone()),
+        )
+    })
 }
 
 fn pass_name(pass_type: &PassType) -> String {
@@ -912,7 +915,7 @@ fn wipe_name(orig_path: &Path, verbose: bool, remove_method: RemoveMethod) -> io
                             "{}: {} {}",
                             last_path.maybe_quote().to_string(),
                             translate!("shred-renamed-to"),
-                            new_path.display().to_string()
+                            new_path.maybe_quote().to_string()
                         );
                     }
 

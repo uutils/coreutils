@@ -3,12 +3,29 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore readelf
+// spell-checker:ignore readelf xffcoreutils FFFD xffecho
 
 use uutests::util::TestScenario;
 
 #[cfg(unix)]
 use std::os::unix::fs::symlink as symlink_file;
+
+fn hard_link_or_copy(src: &std::path::Path, dest: &std::path::Path) {
+    if std::fs::hard_link(src, dest).is_err() {
+        // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
+        #[cfg(unix)]
+        {
+            let res = std::process::Command::new("cp")
+                .arg(src)
+                .arg(dest)
+                .status()
+                .unwrap();
+            assert!(res.success(), "{res:?}");
+        }
+        #[cfg(not(unix))]
+        std::fs::copy(src, dest).unwrap();
+    }
+}
 
 // Use the ctor attribute to run this function before any tests
 #[ctor::ctor(unsafe)]
@@ -19,6 +36,26 @@ fn init() {
         "UUTESTS_BINARY_PATH={}",
         uutests::util::try_get_tests_binary().unwrap_or("<not found>")
     );
+}
+
+#[rstest::rstest]
+#[case("true.false", 1)]
+#[case("false.true", 0)]
+#[cfg(all(
+    any(unix, windows),
+    not(wasi_runner),
+    feature = "true",
+    feature = "false"
+))]
+fn test_util_name_with_dot(#[case] name: &str, #[case] exit_code: i32) {
+    let ts = TestScenario::new(name);
+    #[cfg(unix)]
+    let name = ts.fixtures.plus(name);
+    #[cfg(windows)]
+    let name = ts.fixtures.plus(format!("{name}.exe"));
+    hard_link_or_copy(&ts.bin_path, &name);
+
+    ts.cmd(&name).run().code_is(exit_code).no_output();
 }
 
 // The multicall `coreutils` binary already has the strongest AppArmor
@@ -64,6 +101,20 @@ fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
             .status
             .success()
     );
+}
+
+#[test]
+#[cfg(all(unix, feature = "env"))]
+fn binary_name_argv0_slash() {
+    let ts = TestScenario::new("env");
+    ts.ucmd()
+        .arg("-a")
+        .arg("/")
+        .arg(&ts.bin_path)
+        .arg("env")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("coreutils: unknown program ''''\n");
 }
 
 #[rstest::rstest]
@@ -180,12 +231,11 @@ fn util_name_single() {
 }
 
 #[test]
-#[cfg(unix)]
 fn util_invalid_name_help() {
     use std::process::Command;
 
     let scenario = TestScenario::new("invalid_name");
-    symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
+    hard_link_or_copy(&scenario.bin_path, &scenario.fixtures.plus("invalid_name"));
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .arg("--help")
         .status()
@@ -195,18 +245,34 @@ fn util_invalid_name_help() {
 }
 
 #[cfg(target_os = "linux")]
-fn non_utf_with(name: &[u8], arg: &str) -> std::process::Output {
+fn non_utf_with(name: &[u8], arg: &[u8]) -> std::process::Output {
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
     let ts = TestScenario::new("invalid_name");
-    let path = ts.fixtures.plus(std::ffi::OsStr::from_bytes(name));
+    let path = ts.fixtures.plus(OsStr::from_bytes(name));
     symlink_file(&ts.bin_path, &path).unwrap();
-    std::process::Command::new(&path).arg(arg).output().unwrap()
+    std::process::Command::new(&path)
+        .arg(OsStr::from_bytes(arg))
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn util_non_utf8_option() {
+    let output = non_utf_with(b"coreutils", b"--\xFFflag");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        "coreutils: unrecognized option '--\u{FFFD}flag'\n".as_bytes()
+    );
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn util_non_utf8_not_found() {
-    let output = non_utf_with(b"\xff", "--help");
+    let output = non_utf_with(b"\xff", b"--help");
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(output.stderr, b"coreutils: unknown program '$'\\xFF''\n");
@@ -215,7 +281,7 @@ fn util_non_utf8_not_found() {
 #[test]
 #[cfg(target_os = "linux")]
 fn util_non_utf8_prefix_help() {
-    let output = non_utf_with(b"\xffcoreutils", "--help");
+    let output = non_utf_with(b"\xffcoreutils", b"--help");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stderr, b"");
     let output_str = String::from_utf8(output.stdout).unwrap();
@@ -229,7 +295,7 @@ fn util_non_utf8_prefix_help() {
 #[test]
 #[cfg(all(target_os = "linux", feature = "echo"))]
 fn util_non_utf8_dispatch() {
-    let output = non_utf_with(b"\xffecho", "hello");
+    let output = non_utf_with(b"\xffecho", b"hello");
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -237,12 +303,11 @@ fn util_non_utf8_dispatch() {
 }
 
 #[test]
-#[cfg(unix)]
 fn util_invalid_name_invalid_command() {
     use std::process::Command;
 
     let scenario = TestScenario::new("invalid_name");
-    symlink_file(&scenario.bin_path, scenario.fixtures.plus("invalid_name")).unwrap();
+    hard_link_or_copy(&scenario.bin_path, &scenario.fixtures.plus("invalid_name"));
 
     let code = Command::new(scenario.fixtures.plus("invalid_name"))
         .status()
@@ -330,14 +395,7 @@ fn test_utility_alias_symlink_chain(
     let at = &scene.fixtures;
     at.mkdir("bin");
     if real_binary_target {
-        if std::fs::hard_link(&scene.bin_path, at.plus("bin/echo")).is_err() {
-            // Copy from a child process: a test forking while we held the copy open would make running it fail with ETXTBSY
-            scene
-                .cmd("cp")
-                .arg(&scene.bin_path)
-                .arg(at.plus("bin/echo"))
-                .succeeds();
-        }
+        hard_link_or_copy(&scene.bin_path, &at.plus("bin/echo"));
     } else {
         symlink_file(&scene.bin_path, at.plus("bin/echo")).unwrap();
     }
@@ -394,6 +452,30 @@ fn test_utility_alias_rejects_unknown_target(#[case] chain: bool) {
 }
 
 #[test]
+#[cfg(all(feature = "cat", target_os = "linux"))]
+fn coreutils_prog_thread_name() {
+    let ts = TestScenario::new("cat");
+    ts.ucmd()
+        .arg("/proc/self/comm")
+        .succeeds()
+        .stdout_is("cat\n");
+    ts.cmd(&ts.bin_path)
+        .arg("--coreutils-prog=cat")
+        .arg("/proc/self/comm")
+        .succeeds()
+        .stdout_is("cat\n");
+    let hard = ts.fixtures.plus("cat");
+    let symlink = ts.fixtures.plus("dummy");
+    hard_link_or_copy(&ts.bin_path, &hard);
+    symlink_file(&hard, &symlink).unwrap();
+    ts.cmd(&symlink)
+        .arg("/proc/self/comm")
+        .succeeds()
+        // like an individual binary, and avoid `prctl(2)`.
+        .stdout_is("dummy\n");
+}
+
+#[test]
 #[cfg(all(feature = "echo", feature = "true", feature = "false"))]
 fn coreutils_prog_option() {
     use std::process::Command;
@@ -429,11 +511,11 @@ fn coreutils_prog_option() {
 }
 
 #[test]
-#[cfg(all(unix, feature = "true", feature = "ls"))]
+#[cfg(all(feature = "true", feature = "ls"))]
 fn recognized_name_takes_precedence_over_coreutils_prog() {
     let scene = TestScenario::new("dispatch");
     let true_path = scene.fixtures.plus("true");
-    symlink_file(&scene.bin_path, &true_path).unwrap();
+    hard_link_or_copy(&scene.bin_path, &true_path);
 
     scene
         .cmd(true_path)
@@ -445,11 +527,11 @@ fn recognized_name_takes_precedence_over_coreutils_prog() {
 #[rstest::rstest]
 #[case(&[])]
 #[case(&["--help"])]
-#[cfg(all(unix, feature = "true"))]
+#[cfg(feature = "true")]
 fn coreutils_prog_option_under_unknown_name(#[case] extra_args: &[&str]) {
     let scene = TestScenario::new("dispatch");
     let alias = scene.fixtures.plus("invalid_name");
-    symlink_file(&scene.bin_path, &alias).unwrap();
+    hard_link_or_copy(&scene.bin_path, &alias);
     let output = std::process::Command::new(&alias)
         .arg("--coreutils-prog=true")
         .args(extra_args)
@@ -481,10 +563,10 @@ fn coreutils_prog_diagnostics_use_selected_name() {
 // keep this test even if we dropped support of legacy kernel to avoid unnecessary syscall
 #[test]
 #[cfg(all(target_os = "linux", not(wasi_runner)))]
-fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
+fn coreutils_kernel_6_3_lacks_prctl_no_proc() {
     use std::process::Command;
-    // Don't care about intentionally hijacked /proc/self/exe, but care about the case VM accidentally saw host's /proc
-    let template = "mount -t tmpfs tmpfs /proc && mkdir -p /proc/self && ln -s /dev/null /proc/self/exe && strace -e trace=prctl -e fault=prctl {cmd} --version";
+    let template =
+        "mount -t tmpfs tmpfs /proc && strace -e trace=prctl -e fault=prctl {cmd} --version";
     if !Command::new("unshare")
         .args(["-rm", "sh", "-c"])
         .arg(template.replace("{cmd}", "strace"))
@@ -494,11 +576,24 @@ fn coreutils_kernel_6_3_lacks_prctl_bad_proc() {
         eprintln!("TEST SKIPPED: strace did not work under unshare");
         return;
     }
-    let coreutils = uutests::util::get_tests_binary();
-    let output = Command::new("unshare")
-        .args(["-rm", "sh", "-c"])
-        .arg(template.replace("{cmd}", coreutils))
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    let ts = TestScenario::new("coreutils");
+    ts.cmd("unshare")
+        .args(&["-rm", "sh", "-c"])
+        .arg(template.replace("{cmd}", &ts.bin_path.display().to_string()))
+        .succeeds()
+        .stdout_contains("(multi-call binary)");
+}
+
+#[test]
+#[cfg(all(unix, not(wasi_runner), feature = "true"))]
+fn coreutils_use_argv0_when_real_name_is_broken() {
+    let ts = TestScenario::new("coreutils");
+    // When VM accidentally saw host's /proc/self/exe, we misunderstand that the binary has
+    // an invalid name e.g. /usr/bin/qemu-system-x86_64 which is not an utility.
+    let real = ts.fixtures.plus("qemu-system-x86_64");
+    let symlink = ts.fixtures.plus("true");
+    hard_link_or_copy(&ts.bin_path, &real);
+    symlink_file(&real, &symlink).unwrap();
+    // Fallback to argv0
+    ts.cmd(&symlink).succeeds().no_output();
 }

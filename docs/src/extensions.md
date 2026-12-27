@@ -27,7 +27,6 @@ We also commonly provide short options: `-h` for help and `-V` for version.
 
 ## `coreutils`
 
-Our `coreutils` calls utility by `coreutils utility-name` and has `--list` to run against busybox test suite.
 Our `coreutils` is called as `utility-name` if its binary name ends with `utility-name` to support prefixed names.
 Longer name is prioritized e.g. `sum` with the prefix `ck` is called as `cksum`.
 

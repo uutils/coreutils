@@ -283,3 +283,39 @@ mod quoting_style {
             );
     }
 }
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json_named_variables() {
+    // In the order given; a missing variable is left out and fails the run.
+    let result = new_ucmd!()
+        .env("ZETA", "last letter")
+        .env("ALPHA", "a=1")
+        .args(&["--output-format=json", "ZETA", "UU_NOT_SET", "ALPHA"])
+        .fails_with_code(1);
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!([
+            {"name": "ZETA", "value": "last letter"},
+            {"name": "ALPHA", "value": "a=1"},
+        ])
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_write_error_exit_code() {
+    for args in [&["KEY"][..], &["-0", "KEY"], &[]] {
+        let dev_full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        new_ucmd!()
+            .env("KEY", "VALUE")
+            .args(args)
+            .set_stdout(dev_full)
+            .fails_with_code(2)
+            .stderr_is("printenv: write error: No space left on device\n");
+    }
+}

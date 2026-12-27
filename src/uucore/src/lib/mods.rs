@@ -11,6 +11,5 @@ pub mod error;
 pub mod io;
 pub mod line_ending;
 pub mod locale;
-pub mod os;
 pub mod panic;
 pub mod posix;

@@ -4,6 +4,9 @@ name: Devcontainer
 
 on:
   pull_request:
+    paths:
+      - '.github/workflows/devcontainer.yml'
+      - '.devcontainer/**'
   push:
     branches:
       - '*'
@@ -19,7 +22,7 @@ concurrency:
 jobs:
   test:
     name: Verify devcontainer
-    runs-on: incredibuild-ubuntu-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v7.0.1

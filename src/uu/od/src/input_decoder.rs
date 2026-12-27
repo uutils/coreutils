@@ -154,8 +154,34 @@ impl MemoryDecoder<'_> {
     /// This ensures that endianness swapping works correctly even if we lose precision.
     pub fn read_long_double(&self, start: usize) -> f64 {
         let bits = self.byte_order.read_u128(&self.data[start..start + 16]);
-        u128_to_f64(bits)
+        if cfg!(all(target_arch = "x86_64", not(target_env = "msvc"))) {
+            extended_to_f64(bits)
+        } else {
+            u128_to_f64(bits)
+        }
     }
+}
+
+/// Converts an x87 80-bit extended precision value, held in the low 80 bits, to f64.
+fn extended_to_f64(u: u128) -> f64 {
+    let sign = if (u >> 79) & 1 == 1 { -1.0 } else { 1.0 };
+    let exp = ((u >> 64) & 0x7FFF) as i32;
+    let mant = u as u64;
+    if exp == 0x7FFF {
+        return if mant << 1 == 0 {
+            sign * f64::INFINITY
+        } else {
+            f64::NAN
+        };
+    }
+    let mut e = exp.max(1) - 16383 - 63;
+    let mut f = mant as f64;
+    while e != 0 && f != 0.0 {
+        let step = e.clamp(-1000, 1000);
+        f *= 2f64.powi(step);
+        e -= step;
+    }
+    sign * f
 }
 
 fn u128_to_f64(u: u128) -> f64 {
@@ -211,6 +237,21 @@ mod tests {
     use crate::byteorder_io::ByteOrder;
     use crate::peek_reader::PeekReader;
     use std::io::Cursor;
+
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn test_extended_to_f64() {
+        assert_eq!(extended_to_f64(0x3FFF_8000_0000_0000_0000), 1.0);
+        assert_eq!(extended_to_f64(0xC000_A000_0000_0000_0000), -2.5);
+        assert_eq!(
+            extended_to_f64(0x4000_C90F_DAA2_2168_C235),
+            std::f64::consts::PI
+        );
+        assert_eq!(extended_to_f64(0x7FFF_8000_0000_0000_0000), f64::INFINITY);
+        assert!(extended_to_f64(0x7FFF_C000_0000_0000_0000).is_nan());
+        assert_eq!(extended_to_f64(0x0001_8000_0000_0000_0000), 0.0);
+        assert!(extended_to_f64(0x8000_0000_0000_0000_0000).is_sign_negative());
+    }
 
     #[test]
     #[allow(clippy::float_cmp)]

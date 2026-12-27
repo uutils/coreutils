@@ -7,13 +7,13 @@
 // spell-checker:ignore funnnnnnnnnnnnnnnnn
 
 use rstest::rstest;
-use uutests::new_ucmd;
+use uutests::{at_and_ucmd, new_ucmd};
 
 #[test]
 fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
-    new_ucmd!().arg("-g").arg("0").fails_with_code(1); // clap provided message
-    new_ucmd!().arg("-w").arg("0").fails_with_code(1); // clap provided message
+    new_ucmd!().arg("-g").arg("0").fails_with_code(1);
+    new_ucmd!().arg("-w").arg("0").fails_with_code(1);
 }
 #[test]
 fn test_reference_format_for_stdin() {
@@ -51,6 +51,20 @@ fn gnu_ext_disabled_chunk_no_over_reading() {
         .pipe_in(input)
         .succeeds()
         .stdout_only_fixture("gnu_ext_disabled_chunk_no_over_reading.expected");
+}
+
+#[test]
+fn test_no_truncation_mark_for_blanks_at_line_ends() {
+    new_ucmd!()
+        .pipe_in("a b \n")
+        .succeeds()
+        .stdout_only(format!("{}a b\n{}a   b\n", " ".repeat(39), " ".repeat(35)));
+
+    new_ucmd!()
+        .args(&["-G"])
+        .pipe_in("a\t\n")
+        .succeeds()
+        .stdout_only(".xx \"\" \"\" \"a\" \"\"\n");
 }
 
 #[test]
@@ -440,6 +454,53 @@ fn test_narrow_width_with_long_reference_no_panic() {
         .stdout_only(":1       content\n");
 }
 
+// -w and -g take C integers: octal and hexadecimal included.
+#[rstest]
+#[case::hex("-w", "0x10", "16")]
+#[case::hex_upper("-g", "0X5", "5")]
+#[case::octal("-w", "010", "8")]
+#[case::plus_and_blanks("-w", " +12", "12")]
+fn test_width_and_gap_accept_c_integers(
+    #[case] option: &str,
+    #[case] value: &str,
+    #[case] decimal: &str,
+) {
+    let input = "foo bar baz\n";
+    let expected = new_ucmd!()
+        .args(&[option, decimal])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_move_str();
+    new_ucmd!()
+        .args(&[option, value])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::zero("-w", "0", "width")]
+#[case::negative("-w", "-1", "width")]
+#[case::bad_octal("-w", "08", "width")]
+#[case::no_hex_digits("-w", "0x", "width")]
+#[case::trailing_blank("-w", "5 ", "width")]
+#[case::too_large("-w", "18446744073709551616", "width")]
+#[case::two_signs("-w", "++5", "width")]
+#[case::sign_after_prefix("-w", "0x+5", "width")]
+#[case::exponent("-g", "1e1", "gap-size")]
+#[case::gap_zero("-g", "0", "gap-size")]
+fn test_width_and_gap_reject_invalid_numbers(
+    #[case] option: &str,
+    #[case] value: &str,
+    #[case] long: &str,
+) {
+    new_ucmd!()
+        .args(&[option, value])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(format!("invalid value '{value}' for '--{long} <NUMBER>'"));
+}
+
 #[test]
 fn test_typeset_mode_default_width_100() {
     new_ucmd!()
@@ -477,6 +538,58 @@ fn test_missing_file_error_contains_filename() {
         .arg("zxc")
         .fails()
         .stderr_is("ptx: zxc: No such file or directory\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" ptx - <&-"#)]
+#[case::write_only(r#"exec "$0" ptx 0>/dev/null"#)]
+#[case::after_file(r#"exec "$0" ptx one_word - <&-"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("ptx: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::ignore("-i")]
+#[case::only("-o")]
+#[case::word_breaks("-b")]
+fn test_unreadable_filter_stdin(#[case] option: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" ptx "$1" - one_word <&-"#])
+        .arg(&scene.bin_path)
+        .arg(option)
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("Bad file descriptor");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" ptx -G one_word <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_only(".xx \"\" \"\" \"rust\" \"\"\n");
+}
+
+#[test]
+fn test_empty_stdin() {
+    new_ucmd!().pipe_in("").succeeds().no_output();
 }
 
 #[test]
@@ -580,4 +693,44 @@ fn test_whitespace_in_fields_is_output_as_space() {
             "                                       ab cd ef\n",
             "                               ab cd   ef\n",
         ));
+}
+
+#[test]
+fn test_ignore_case_applies_to_word_regexp() {
+    new_ucmd!()
+        .args(&["-f", "-w10", "-W", "bar"])
+        .pipe_in("BaR\n")
+        .succeeds()
+        .stdout_only("        BaR\n");
+    new_ucmd!()
+        .args(&["-w10", "-W", "bar"])
+        .pipe_in("BaR\n")
+        .succeeds()
+        .no_output();
+}
+
+#[test]
+fn test_ignore_case_does_not_apply_to_break_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("break", "x \n");
+    ucmd.args(&["-f", "-w20", "-b", "break"])
+        .pipe_in("aXb\n")
+        .succeeds()
+        .stdout_only("             aXb\n");
+}
+
+#[test]
+fn test_ignore_case_applies_to_sentence_regexp() {
+    let sentences = |args: &[&str]| {
+        new_ucmd!()
+            .args(args)
+            .args(&["-w20", "-S", "x"])
+            .pipe_in("aXb")
+            .succeeds()
+            .stdout_str()
+            .lines()
+            .count()
+    };
+    assert_eq!(sentences(&["-f"]), 2);
+    assert_eq!(sentences(&[]), 1);
 }

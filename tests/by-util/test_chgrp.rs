@@ -213,7 +213,7 @@ fn test_reference() {
     // skip for root or MS-WSL
     // * MS-WSL is bugged (as of 2019-12-25), allowing non-root accounts su-level privileges for `chgrp`
     // * for MS-WSL, succeeds and stdout == 'group of /etc retained as root'
-    if !(getegid().is_root() || uucore::os::is_wsl_1()) {
+    if !(getegid().is_root() || uutests::util::is_wsl_1()) {
         new_ucmd!()
             .arg("-v")
             .arg("--reference=/etc/passwd")
@@ -779,6 +779,38 @@ fn test_chgrp_recursive_verbose_reports_failed_entry() {
             "chgrp: changing group of 'dir': Operation not permitted\n\
              chgrp: changing group of 'dir/file': Operation not permitted\n",
         );
+}
+
+/// A group without a name is shown by its number, also when it is unchanged.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chgrp_verbose_retained_unnamed_group() {
+    const GID: &str = "1987654";
+    let map_group = format!("--map-group={GID}");
+
+    let unshare_works = std::process::Command::new("unshare")
+        .args([&map_group, "true"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !unshare_works {
+        println!("Test skipped: cannot map a group with unshare");
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("tree");
+    ts.fixtures.touch("tree/leaf");
+
+    ts.cmd("unshare")
+        .arg(&map_group)
+        .arg(&ts.bin_path)
+        .args(&["chgrp", "-R", "-v", GID, "tree"])
+        .succeeds()
+        .stdout_is(format!(
+            "group of 'tree' retained as {GID}\n\
+             group of 'tree/leaf' retained as {GID}\n"
+        ))
+        .no_stderr();
 }
 
 #[test]

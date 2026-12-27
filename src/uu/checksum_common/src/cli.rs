@@ -57,6 +57,10 @@ pub trait ChecksumCommand {
     fn with_zero(self) -> Self;
 
     fn with_debug(self) -> Self;
+
+    /// `--output-format=json`, for cksum only; a no-op without the `json`
+    /// feature.
+    fn with_output_format(self) -> Self;
 }
 
 impl ChecksumCommand for Command {
@@ -209,5 +213,18 @@ impl ChecksumCommand for Command {
                 .help(translate!("ck-common-help-debug"))
                 .action(ArgAction::SetTrue),
         )
+    }
+
+    fn with_output_format(self) -> Self {
+        #[cfg(feature = "json")]
+        // The --check report is a list of verdicts, not checksums, and raw
+        // binary digests have no place in a JSON string.
+        let cmd = self.arg(
+            uucore::json::output_format_arg(translate!("ck-common-help-output-format"))
+                .conflicts_with_all([options::CHECK, options::RAW]),
+        );
+        #[cfg(not(feature = "json"))]
+        let cmd = self;
+        cmd
     }
 }
