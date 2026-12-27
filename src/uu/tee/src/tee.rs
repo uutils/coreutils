@@ -73,13 +73,13 @@ fn tee(options: &Options) -> Result<(), ()> {
 
     writers.insert(
         0,
-        NamedWriter::new(
-            translate!("tee-standard-output").into(),
+        NamedWriter {
+            name: translate!("tee-standard-output").into(),
             #[cfg(not(windows))]
-            Writer::Stdout(uucore::io::RawWriter(rustix::stdio::stdout())),
+            inner: Writer::Stdout(uucore::io::RawWriter(rustix::stdio::stdout())),
             #[cfg(windows)]
-            Writer::Stdout(io::stdout()),
-        ),
+            inner: Writer::Stdout(io::stdout()),
+        },
     );
 
     let mut output = MultiWriter::new(writers, options.output_error);
@@ -108,7 +108,10 @@ fn open(
         options.truncate(true)
     };
     match mode.write(true).create(true).open(path.as_path()) {
-        Ok(file) => Some(Ok(NamedWriter::new(name.clone(), Writer::File(file)))),
+        Ok(file) => Some(Ok(NamedWriter {
+            inner: Writer::File(file),
+            name: name.clone(),
+        })),
         Err(f) => {
             show_error!("{}: {}", name.maybe_quote(), strip_errno(&f));
             match output_error {
@@ -234,13 +237,13 @@ impl MultiWriter {
     /// in the meantime.
     ///
     /// A closed pipe is otherwise only noticed by writing to it, which cannot happen as
-    /// long as the input is idle. This matters only if broken pipes are not errors, and
-    /// if all outputs are pipes: any other output keeps `tee` running anyway.
+    /// long as the input is idle. This matters only if broken pipes are not errors.
     ///
     /// Returns `false` if no output is left.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn wait_for_input(&mut self, input: rustix::fd::BorrowedFd<'_>) -> bool {
         use rustix::event::{PollFd, PollFlags, poll};
+        use rustix::pipe::fcntl_getpipe_size;
 
         if !matches!(
             self.output_error_mode,
@@ -248,7 +251,7 @@ impl MultiWriter {
         ) {
             return true;
         }
-        while !self.writers.is_empty() && self.writers.iter().all(|w| w.is_pipe) {
+        while !self.writers.is_empty() {
             // No event is requested for the outputs, since `ERR` is always reported.
             let mut fds: Vec<_> = std::iter::once(PollFd::new(&input, PollFlags::IN))
                 .chain(
@@ -269,8 +272,11 @@ impl MultiWriter {
                 .map(|fd| fd.revents().contains(PollFlags::ERR))
                 .collect();
             let mut broken = broken.into_iter();
-            self.writers.retain(|_| broken.next() != Some(true));
-            if input_ready {
+            let writers = self.writers.len();
+            // Anything but a pipe, like a terminal that is gone, has to fail on write.
+            self.writers
+                .retain(|w| broken.next() != Some(true) || fcntl_getpipe_size(w).is_err());
+            if input_ready || self.writers.len() == writers {
                 break;
             }
         }
@@ -356,35 +362,14 @@ impl Writer {
 struct NamedWriter {
     inner: Writer,
     pub name: OsString,
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    is_pipe: bool,
-}
-
-impl NamedWriter {
-    fn new(name: OsString, inner: Writer) -> Self {
-        Self {
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            is_pipe: rustix::fs::fstat(&inner)
-                .is_ok_and(|s| rustix::fs::FileType::from_raw_mode(s.st_mode).is_fifo()),
-            inner,
-            name,
-        }
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-impl rustix::fd::AsFd for Writer {
-    fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
-        match self {
-            Self::File(f) => f.as_fd(),
-            Self::Stdout(s) => s.0,
-        }
-    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 impl rustix::fd::AsFd for NamedWriter {
     fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
-        self.inner.as_fd()
+        match &self.inner {
+            Writer::File(f) => f.as_fd(),
+            Writer::Stdout(s) => s.0,
+        }
     }
 }

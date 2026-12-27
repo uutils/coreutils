@@ -715,6 +715,31 @@ mod linux_only {
     }
 
     #[test]
+    fn test_pipe_mode_reports_a_closed_terminal() {
+        use std::io::Write as _;
+
+        let (_path, controller, replica) = uutests::util::pty_path();
+        let (stdin_read, mut stdin_write) = std::io::pipe().unwrap();
+        let mut child = new_ucmd!()
+            .arg("-p")
+            .set_stdin(stdin_read)
+            .set_stdout(replica)
+            .run_no_wait();
+        child.delay(100);
+        drop(controller);
+        // unlike a closed pipe, it only fails once there is something to write
+        child.delay(100).make_assertion().is_alive();
+        stdin_write.write_all(b"x").unwrap();
+        drop(stdin_write);
+        child
+            .wait()
+            .unwrap()
+            .failure()
+            .code_is(1)
+            .stderr_only("tee: 'standard output': Input/output error\n");
+    }
+
+    #[test]
     fn test_warn_mode_waits_for_input_after_outputs_close() {
         check_outputs_closed_while_input_is_idle("--output-error=warn", true, false);
     }
