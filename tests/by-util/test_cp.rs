@@ -10438,3 +10438,84 @@ fn test_cp_parents_verbose_quotes_directories() {
         result.stdout_contains("'a' -> 'd/a'\n\"a/it's\" -> \"d/a/it's\"\n");
     }
 }
+
+/// Each symlink leads to the directory with the target: no copy is copied again.
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_cp_directories_into_themselves_through_symlinks() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("dir/new");
+    at.write("dir/file", "content");
+    let sources = ["a", "b", "c", "d", "e"];
+    for source in sources {
+        at.mkdir(source);
+        at.relative_symlink_dir("../dir", format!("{source}/link"));
+    }
+
+    ucmd.arg("-RL")
+        .args(&sources)
+        .arg("dir/new")
+        .fails_with_code(1);
+    for source in sources {
+        assert_eq!(at.read(format!("dir/new/{source}/link/file")), "content");
+        for other in sources {
+            let copy = format!("dir/new/{source}/link/new/{other}");
+            assert!(!at.plus(&copy).exists(), "{copy}");
+        }
+    }
+}
+
+/// A finished copy can be copied again if a symlink leads right to it.
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_cp_symlink_to_merged_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("dir/sub/new");
+    at.write("dir/sub/new/file", "content");
+    at.mkdir_all("target/sub");
+    at.write("target/sub/old", "old");
+    at.relative_symlink_dir("../target/sub", "dir/link");
+
+    ucmd.args(&["-RL", "dir/.", "target"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("target/link/old"), "old");
+}
+
+/// The target already has directories with the names of the sources, or `--parents` creates them.
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case::existing_directories("-RL", "", true)]
+#[case::parents("-RL --parents", "/link", false)]
+#[cfg(unix)]
+fn test_cp_directories_into_themselves_through_deeper_symlinks(
+    #[case] options: &str,
+    #[case] suffix: &str,
+    #[case] exist: bool,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("a/x");
+    at.touch("a/file");
+    let sources: Vec<String> = (0..7).map(|i| format!("p{i}")).collect();
+    for source in &sources {
+        at.mkdir(source);
+        at.relative_symlink_dir("../a", format!("{source}/link"));
+        if exist {
+            at.mkdir(format!("a/x/{source}"));
+        }
+    }
+
+    ucmd.args(&options.split(' ').collect::<Vec<_>>())
+        .args(
+            &sources
+                .iter()
+                .map(|s| format!("{s}{suffix}"))
+                .collect::<Vec<_>>(),
+        )
+        .arg("a/x")
+        .fails_with_code(1)
+        .stderr_contains("into itself");
+    // Each source used to double the number of copies.
+    let copies = walkdir::WalkDir::new(at.plus("a/x")).into_iter().count();
+    assert!(copies < 150, "{copies}");
+}

@@ -240,6 +240,12 @@ impl Entry {
     }
 }
 
+/// The directory that `dest` is in.
+fn dest_parent(dest: &Path) -> PathBuf {
+    // `join("..")` doesn't work for `\\?\` paths on Windows.
+    dest.parent().unwrap_or(Path::new("")).join(".")
+}
+
 /// Copy a single entry during a directory traversal.
 ///
 /// # Returns
@@ -350,6 +356,7 @@ pub(crate) fn copy_directory(
     copied_destinations: &HashSet<PathBuf>,
     copied_files: &mut HashMap<FileInformation, PathBuf>,
     created_parent_dirs: &mut HashSet<PathBuf>,
+    new_dirs: &mut HashSet<FileInformation>,
     source_in_command_line: bool,
 ) -> CopyResult<()> {
     // if no-dereference is enabled and this is a symlink, copy it as a file
@@ -401,6 +408,7 @@ pub(crate) fn copy_directory(
         .then(|| parents_destination(root, target))
         .transpose()?;
     let mut parent_dirs = Vec::new();
+    let target_dir = target;
     let mut copy_tree = || -> CopyResult<()> {
         let tmp = match (parents_dest.as_ref(), root.parent()) {
             (Some(parents_dest), Some(_)) => {
@@ -516,11 +524,27 @@ pub(crate) fn copy_directory(
                             .ok()
                             .filter(is_entered);
                         dest_dirs.truncate(direntry.depth());
-                        if source_info.is_some()
-                            && dest_dirs
+                        // In the target, the finished copies must not be copied again, either.
+                        let is_dest = |path: &Path| {
+                            FileInformation::from_path(path, true).is_ok_and(|info| {
+                                let is_info = |dir: &Option<FileInformation>| {
+                                    dir.as_ref().is_some_and(|dir| *dir == info)
+                                };
+                                dest_dirs.iter().any(|(dir, _)| is_info(dir))
+                                    || is_info(&FileInformation::from_path(target_dir, true).ok())
+                            })
+                        };
+                        if source_info.as_ref().is_some_and(|info| {
+                            dest_dirs
                                 .iter()
-                                .any(|(dir, is_new)| *is_new && *dir == source_info)
-                        {
+                                .any(|(dir, is_new)| *is_new && dir.as_ref() == Some(info))
+                                || new_dirs.contains(info)
+                                    && direntry_path
+                                        .ancestors()
+                                        .skip(1)
+                                        .take(direntry.depth())
+                                        .any(is_dest)
+                        }) {
                             show_into_itself(&root_dest);
                             copies_dest_parent = false;
                             walker.skip_current_dir();
@@ -559,11 +583,10 @@ pub(crate) fn copy_directory(
                     if source_is_dir {
                         if direntry.depth() == 0 {
                             root_dest.clone_from(&entry.local_to_target);
-                            // `join("..")` doesn't work for `\\?\` paths on Windows.
-                            let parent = root_dest.parent().unwrap_or(Path::new(""));
-                            root_dest_parent = FileInformation::from_path(parent.join("."), true)
-                                .ok()
-                                .filter(|parent| created && parent.has_id());
+                            root_dest_parent =
+                                FileInformation::from_path(dest_parent(&root_dest), true)
+                                    .ok()
+                                    .filter(|parent| created && parent.has_id());
                         }
                         let dest_parent =
                             dest_dirs.last().map_or(&root_dest_parent, |(dir, _)| dir);
@@ -573,6 +596,9 @@ pub(crate) fn copy_directory(
                         let dest = FileInformation::from_path(&entry.local_to_target, true)
                             .ok()
                             .filter(FileInformation::has_id);
+                        if created {
+                            new_dirs.extend(dest.clone());
+                        }
                         dest_dirs.push((dest, created));
                     }
 

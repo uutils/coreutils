@@ -1523,6 +1523,7 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
     // we can't use copied_files as it is because the key is the source file's information.
     let mut copied_destinations: HashSet<PathBuf> = HashSet::with_capacity(sources.len());
     let mut created_parent_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut new_dirs: HashSet<FileInformation> = HashSet::new();
 
     let progress_bar = if options.progress_bar {
         let pb = ProgressBar::new(disk_usage(sources, options.recursive)?)
@@ -1591,6 +1592,7 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
                 &copied_destinations,
                 &mut copied_files,
                 &mut created_parent_dirs,
+                &mut new_dirs,
             ) {
                 show_error_if_needed(&error);
                 if !matches!(error, CpError::Skipped) {
@@ -1659,6 +1661,7 @@ fn copy_source(
     copied_destinations: &HashSet<PathBuf>,
     copied_files: &mut HashMap<FileInformation, PathBuf>,
     created_parent_dirs: &mut HashSet<PathBuf>,
+    new_dirs: &mut HashSet<FileInformation>,
 ) -> CopyResult<()> {
     let source_path = Path::new(&source);
     // WASI resolves an empty path to the preopened directory instead of
@@ -1678,6 +1681,7 @@ fn copy_source(
             copied_destinations,
             copied_files,
             created_parent_dirs,
+            new_dirs,
             true,
         )
     } else {
