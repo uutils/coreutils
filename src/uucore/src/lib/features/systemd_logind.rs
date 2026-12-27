@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore logind libsystemd btime unref RAII testuser GETPW sysconf dlopen dlsym RTLD
+// spell-checker:ignore logind libsystemd btime unref RAII testuser GETPW sysconf dlopen
 
 //! Systemd-logind support for reading login records
 //!
@@ -24,8 +24,8 @@ use crate::error::{UResult, USimpleError};
 /// (and its dependencies) at startup, while only `who`, `users`, `pinky` and
 /// `uptime` need it.
 mod ffi {
-    use core::ffi::{CStr, c_char, c_int, c_uint, c_void};
-    use std::mem::transmute;
+    use core::ffi::{c_char, c_int, c_uint};
+    use libloading::Library;
     use std::sync::OnceLock;
 
     type GetSessions = unsafe extern "C" fn(*mut *mut *mut c_char) -> c_int;
@@ -50,45 +50,20 @@ mod ffi {
     }
 
     fn load() -> Option<Libsystemd> {
-        // SAFETY: the name is NUL-terminated. The handle is never closed, so the
-        // symbols looked up below stay valid for the life of the process.
-        let handle = unsafe {
-            libc::dlopen(
-                c"libsystemd.so.0".as_ptr(),
-                libc::RTLD_NOW | libc::RTLD_LOCAL,
-            )
-        };
-        if handle.is_null() {
-            return None;
-        }
-        let symbol = |name: &CStr| -> Option<*mut c_void> {
-            // SAFETY: `handle` is a live handle and `name` is NUL-terminated.
-            let address = unsafe { libc::dlsym(handle, name.as_ptr()) };
-            (!address.is_null()).then_some(address)
-        };
-        // SAFETY: each symbol is the libsystemd function of that name, whose C
-        // signature (see sd-login(3)) matches the function pointer type.
+        // SAFETY: libsystemd has no unsound initializers. The library is leaked,
+        // so the function pointers copied out below stay valid.
+        let lib: &'static Library =
+            Box::leak(Box::new(unsafe { Library::new("libsystemd.so.0") }.ok()?));
+        // SAFETY: each symbol's C signature (see sd-login(3)) matches its type.
         unsafe {
             Some(Libsystemd {
-                get_sessions: transmute::<*mut c_void, GetSessions>(symbol(c"sd_get_sessions")?),
-                session_get_uid: transmute::<*mut c_void, SessionGetUid>(symbol(
-                    c"sd_session_get_uid",
-                )?),
-                session_get_start_time: transmute::<*mut c_void, SessionGetStartTime>(symbol(
-                    c"sd_session_get_start_time",
-                )?),
-                session_get_tty: transmute::<*mut c_void, SessionGetString>(symbol(
-                    c"sd_session_get_tty",
-                )?),
-                session_get_remote_host: transmute::<*mut c_void, SessionGetString>(symbol(
-                    c"sd_session_get_remote_host",
-                )?),
-                session_get_display: transmute::<*mut c_void, SessionGetString>(symbol(
-                    c"sd_session_get_display",
-                )?),
-                session_get_seat: transmute::<*mut c_void, SessionGetString>(symbol(
-                    c"sd_session_get_seat",
-                )?),
+                get_sessions: *lib.get(b"sd_get_sessions\0").ok()?,
+                session_get_uid: *lib.get(b"sd_session_get_uid\0").ok()?,
+                session_get_start_time: *lib.get(b"sd_session_get_start_time\0").ok()?,
+                session_get_tty: *lib.get(b"sd_session_get_tty\0").ok()?,
+                session_get_remote_host: *lib.get(b"sd_session_get_remote_host\0").ok()?,
+                session_get_display: *lib.get(b"sd_session_get_display\0").ok()?,
+                session_get_seat: *lib.get(b"sd_session_get_seat\0").ok()?,
             })
         }
     }
