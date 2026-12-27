@@ -1513,3 +1513,31 @@ fn test_obsolete_skip_saturates_on_overflow(#[case] args: &[&str]) {
         .succeeds()
         .stdout_is("a\n");
 }
+
+// A stdin that cannot be read must not be taken for an empty one.
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" uniq <&-"#)]
+#[case::write_only(r#"exec "$0" uniq - 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, ts) = uutests::at_and_ts!();
+    ts.cmd("sh")
+        .args(&["-c", command])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_only("uniq: read error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (at, ts) = uutests::at_and_ts!();
+    at.write("file", "a\na\nb\n");
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" uniq file <&-"#])
+        .arg(&ts.bin_path)
+        .succeeds()
+        .stdout_only("a\nb\n");
+}
