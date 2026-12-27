@@ -430,6 +430,16 @@ pub enum UtmpxRecord {
     Systemd(systemd_logind::SystemdUtmpxCompat),
 }
 
+/// Whether login times take the C locale's "%b %e %H:%M" form rather than
+/// "%Y-%m-%d %H:%M".
+pub fn uses_c_time_format() -> bool {
+    ["LC_ALL", "LC_TIME", "LANG"]
+        .into_iter()
+        .find_map(std::env::var_os)
+        .as_deref()
+        == Some(std::ffi::OsStr::new("C"))
+}
+
 impl UtmpxRecord {
     /// A.K.A. `ut.ut_type`
     pub fn record_type(&self) -> i16 {
@@ -492,6 +502,30 @@ impl UtmpxRecord {
             #[cfg(all(feature = "systemd_logind", target_os = "linux"))]
             Self::Systemd(systemd) => systemd.login_time(),
         }
+    }
+
+    /// Render the login time.
+    pub fn formatted_login_time(&self) -> String {
+        const FORMAT_DESCRIPTION_VERSION: usize = 2;
+
+        thread_local! {
+            /// The C locale gets the terse month-and-day form; everything else gets
+            /// the ISO-like one. Neither the environment nor the descriptions change
+            /// while we print, so settle on one and parse it once.
+            static TIME_FORMAT: Vec<time::format_description::FormatItem<'static>> = {
+                let description = if uses_c_time_format() {
+                    // "%b %e %H:%M"
+                    "[month repr:short] [day padding:space] [hour]:[minute]"
+                } else {
+                    // "%Y-%m-%d %H:%M"
+                    "[year]-[month]-[day] [hour]:[minute]"
+                };
+                time::format_description::parse_borrowed::<FORMAT_DESCRIPTION_VERSION>(description)
+                    .unwrap()
+            };
+        }
+
+        TIME_FORMAT.with(|description| self.login_time().format(description).unwrap())
     }
 
     /// A.K.A. `ut.ut_exit`

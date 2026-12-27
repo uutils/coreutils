@@ -201,35 +201,6 @@ fn format_idle<'a>(when: i64, since_boot: i64) -> Cow<'a, str> {
     })
 }
 
-/// Whether login times take the C locale's "%b %e %H:%M" form rather than
-/// "%Y-%m-%d %H:%M".
-fn uses_c_time_format() -> bool {
-    ["LC_ALL", "LC_TIME", "LANG"]
-        .into_iter()
-        .find_map(std::env::var_os)
-        .as_deref()
-        == Some(std::ffi::OsStr::new("C"))
-}
-
-fn format_timestamp(ut: &UtmpxRecord) -> String {
-    const FORMAT_DESCRIPTION_VERSION: usize = 2;
-
-    let pattern: Vec<time::format_description::FormatItem> = if uses_c_time_format() {
-        // "%b %e %H:%M"
-        time::format_description::parse_borrowed::<FORMAT_DESCRIPTION_VERSION>(
-            "[month repr:short] [day padding:space] [hour]:[minute]",
-        )
-        .unwrap()
-    } else {
-        // "%Y-%m-%d %H:%M"
-        time::format_description::parse_borrowed::<FORMAT_DESCRIPTION_VERSION>(
-            "[year]-[month]-[day] [hour]:[minute]",
-        )
-        .unwrap()
-    };
-    ut.login_time().format(&pattern).unwrap()
-}
-
 fn current_tty() -> String {
     rustix::termios::ttyname(std::io::stdin(), Vec::with_capacity(16))
         .map(|s| s.to_string_lossy().trim_start_matches("/dev/").to_owned())
@@ -314,7 +285,7 @@ impl Who {
     }
 
     fn emit_event(&self, ut: &UtmpxRecord, event: Event) -> UResult<()> {
-        let time = format_timestamp(ut);
+        let time = ut.formatted_login_time();
         let pid = format!("{}", ut.pid());
         let note = translate!("who-login-id", "id" => ut.terminal_suffix());
 
@@ -432,7 +403,7 @@ impl Who {
             user: &ut.user(),
             write_state,
             line: &ut.tty_device(),
-            time: &format_timestamp(ut),
+            time: &ut.formatted_login_time(),
             idle: &idle,
             pid: &format!("{}", ut.pid()),
             note: &note,
@@ -444,7 +415,7 @@ impl Who {
 
     fn emit_row(&self, row: &Row) -> UResult<()> {
         // Width of "%b %e %H:%M" or "%Y-%m-%d %H:%M".
-        let time_width = if uses_c_time_format() { 12 } else { 16 };
+        let time_width = if utmpx::uses_c_time_format() { 12 } else { 16 };
 
         #[cfg(feature = "json")]
         if let Some(records) = &self.json {
