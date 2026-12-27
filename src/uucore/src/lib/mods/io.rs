@@ -51,6 +51,27 @@ impl From<ReadWriteError> for io::Error {
     }
 }
 
+/// Copy from a reader to a writer, preserving which operation failed.
+pub fn copy_with_errors(
+    reader: &mut impl io::Read,
+    writer: &mut impl io::Write,
+) -> Result<u64, ReadWriteError> {
+    let mut buffer = [0; DEFAULT_BUF_SIZE];
+    let mut copied = 0;
+    loop {
+        let len = match reader.read(&mut buffer) {
+            Ok(0) => return Ok(copied),
+            Ok(len) => len,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(ReadWriteError::Read(err)),
+        };
+        writer
+            .write_all(&buffer[..len])
+            .map_err(ReadWriteError::Write)?;
+        copied += len as u64;
+    }
+}
+
 #[cfg(windows)]
 type NativeType = OwnedHandle;
 #[cfg(not(windows))]

@@ -15,10 +15,10 @@ use std::num::TryFromIntError;
 use std::os::fd::AsFd;
 #[cfg(windows)]
 use std::path::Path;
-use std::path::PathBuf;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError, strip_errno};
+use uucore::io::{ReadWriteError, copy_with_errors};
 use uucore::line_ending::LineEnding;
 use uucore::parser::parse_signed_num::number_offset;
 use uucore::parser::parse_size::ParseSizeError;
@@ -40,9 +40,11 @@ use take::take_lines;
 
 #[derive(Debug, thiserror::Error)]
 enum HeadError {
-    /// Wrapper around `io::Error`
-    #[error("{}", translate!("head-error-reading-file", "name" => name.quote(), "err" => err))]
-    Io { name: PathBuf, err: io::Error },
+    #[error("{}", translate!("head-error-reading-file", "name" => name.quote(), "err" => strip_errno(err)))]
+    Read { name: OsString, err: io::Error },
+
+    #[error("{}", translate!("head-error-writing-stdout", "err" => strip_errno(.0)))]
+    Write(io::Error),
 
     #[error("{}", translate!("head-error-parse-error", "err" => .0))]
     ParseError(String),
@@ -57,6 +59,24 @@ enum HeadError {
     MatchOption(String),
 }
 
+impl HeadError {
+    fn read(operand: &OsStr, err: io::Error) -> Self {
+        let name = if operand == "-" {
+            translate!("head-name-stdin").into()
+        } else {
+            operand.to_owned()
+        };
+        Self::Read { name, err }
+    }
+
+    fn transfer(operand: &OsStr, error: ReadWriteError) -> Self {
+        match error {
+            ReadWriteError::Read(err) => Self::read(operand, err),
+            ReadWriteError::Write(err) => Self::Write(err),
+        }
+    }
+}
+
 impl UError for HeadError {
     fn code(&self) -> i32 {
         1
@@ -64,6 +84,7 @@ impl UError for HeadError {
 }
 
 type HeadResult<T> = Result<T, HeadError>;
+type CopyResult = Result<u64, ReadWriteError>;
 
 #[derive(Debug, PartialEq)]
 enum Mode {
@@ -234,28 +255,18 @@ impl HeadOptions {
     }
 }
 
-#[inline]
-fn wrap_in_stdout_error(err: io::Error) -> io::Error {
-    io::Error::new(
-        err.kind(),
-        translate!("head-error-writing-stdout", "err" => strip_errno(&err)),
-    )
-}
-
 // zero-copy fast-path
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn print_n_bytes(input: impl AsFd, n: u64, out: &mut impl Write) -> io::Result<u64> {
+fn print_n_bytes(input: impl AsFd, n: u64, out: &mut impl Write) -> CopyResult {
     // This writes to stdout directly, after what is buffered in `out`.
-    flush_stdout(out)?;
-    uucore::pipes::send_n_bytes(input, io::stdout(), n).map_err(wrap_in_stdout_error)
+    out.flush().map_err(ReadWriteError::Write)?;
+    uucore::pipes::send_n_bytes_with_errors(input, io::stdout(), n)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn print_n_bytes(input: impl Read, n: u64, out: &mut impl Write) -> io::Result<u64> {
+fn print_n_bytes(input: impl Read, n: u64, out: &mut impl Write) -> CopyResult {
     // Read the first `n` bytes from the `input` reader.
-    let mut reader = input.take(n);
-
-    io::copy(&mut reader, out).map_err(wrap_in_stdout_error)
+    copy_with_errors(&mut input.take(n), out)
 }
 
 fn print_n_lines(
@@ -263,18 +274,15 @@ fn print_n_lines(
     n: u64,
     separator: u8,
     out: &mut impl Write,
-) -> io::Result<u64> {
+) -> CopyResult {
     // Read the first `n` lines from the `input` reader.
-    let mut reader = take_lines(input, n, separator);
-
-    io::copy(&mut reader, out).map_err(wrap_in_stdout_error)
+    copy_with_errors(&mut take_lines(input, n, separator), out)
 }
 
-fn print_but_last_n_bytes(mut input: impl Read, n: u64, out: &mut impl Write) -> io::Result<u64> {
+fn print_but_last_n_bytes(mut input: impl Read, n: u64, out: &mut impl Write) -> CopyResult {
     let mut bytes_written: u64 = 0;
     if let Ok(n) = usize::try_from(n) {
-        bytes_written = copy_all_but_n_bytes(&mut input, out, n)
-            .map_err(wrap_in_stdout_error)?
+        bytes_written = copy_all_but_n_bytes(&mut input, out, n)?
             .try_into()
             .unwrap();
     }
@@ -286,14 +294,13 @@ fn print_but_last_n_lines(
     n: u64,
     separator: u8,
     out: &mut impl Write,
-) -> io::Result<u64> {
+) -> CopyResult {
     if n == 0 {
-        return io::copy(&mut input, out).map_err(wrap_in_stdout_error);
+        return copy_with_errors(&mut input, out);
     }
     let mut bytes_written: u64 = 0;
     if let Ok(n) = usize::try_from(n) {
-        bytes_written = copy_all_but_n_lines(input, out, n, separator)
-            .map_err(wrap_in_stdout_error)?
+        bytes_written = copy_all_but_n_lines(input, out, n, separator)?
             .try_into()
             .unwrap();
     }
@@ -404,7 +411,7 @@ fn head_backwards_file(
     st: &Metadata,
     options: &HeadOptions,
     out: &mut impl Write,
-) -> io::Result<u64> {
+) -> CopyResult {
     let blksize_limit = uucore::fs::sane_blksize::sane_blksize_from_metadata(st);
     if options.presume_input_pipe || st.len() <= blksize_limit || !is_seekable(input) {
         head_backwards_without_seek_file(input, options, out)
@@ -417,7 +424,7 @@ fn head_backwards_without_seek_file(
     input: &mut File,
     options: &HeadOptions,
     out: &mut impl Write,
-) -> io::Result<u64> {
+) -> CopyResult {
     match options.mode {
         Mode::AllButLastBytes(n) => print_but_last_n_bytes(input, n, out),
         Mode::AllButLastLines(n) => {
@@ -432,10 +439,11 @@ fn head_backwards_on_seekable_file(
     size: u64,
     options: &HeadOptions,
     out: &mut impl Write,
-) -> io::Result<u64> {
+) -> CopyResult {
     match options.mode {
         Mode::AllButLastBytes(n) => {
-            let remaining = size.saturating_sub(input.stream_position()?);
+            let position = input.stream_position().map_err(ReadWriteError::Read)?;
+            let remaining = size.saturating_sub(position);
             if n >= remaining {
                 Ok(0)
             } else {
@@ -443,19 +451,20 @@ fn head_backwards_on_seekable_file(
             }
         }
         Mode::AllButLastLines(n) => {
-            let found = find_nth_line_from_end(input, n, options.line_ending.into())?;
+            let found = find_nth_line_from_end(input, n, options.line_ending.into())
+                .map_err(ReadWriteError::Read)?;
             print_n_bytes(input, found, out)
         }
         _ => unreachable!(),
     }
 }
 
-fn flush_stdout(out: &mut impl Write) -> io::Result<()> {
-    out.flush().map_err(wrap_in_stdout_error)
+fn flush_stdout(out: &mut impl Write) -> HeadResult<()> {
+    out.flush().map_err(HeadError::Write)
 }
 
 /// Shows `err` after what is already written to stdout.
-fn flush_and_show(out: &mut impl Write, err: Box<dyn UError>) -> io::Result<()> {
+fn flush_and_show(out: &mut impl Write, err: Box<dyn UError>) -> HeadResult<()> {
     flush_stdout(out)?;
     show!(err);
     Ok(())
@@ -480,7 +489,7 @@ fn head_file(
     operand: &OsStr,
     options: &HeadOptions,
     out: &mut impl Write,
-) -> io::Result<u64> {
+) -> HeadResult<u64> {
     if options.mode.skips_input() {
         return Ok(0);
     }
@@ -512,9 +521,10 @@ fn head_file(
         ),
         Mode::AllButLastBytes(_) | Mode::AllButLastLines(_) => match metadata {
             Ok(st) => head_backwards_file(input, &st, options, out),
-            Err(err) => report_error("head-error-cannot-fstat", strip_errno(&err)),
+            Err(err) => return report_error("head-error-cannot-fstat", strip_errno(&err)),
         },
     }
+    .map_err(|error| HeadError::transfer(operand, error))
 }
 
 #[allow(clippy::cognitive_complexity)]
@@ -526,13 +536,13 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
     let mut out = BufWriter::with_capacity(BUF_SIZE, stdout.lock());
     let mut first = true;
     for file in &options.files {
-        let res = if file == "-" {
+        if file == "-" {
             if (options.files.len() > 1 && !options.quiet) || options.verbose {
                 if !first {
-                    writeln!(out)?;
+                    writeln!(out).map_err(HeadError::Write)?;
                 }
                 let name = locale_aware_shell_escape(translate!("head-name-stdin"));
-                writeln!(out, "==> {name} <==")?;
+                writeln!(out, "==> {name} <==").map_err(HeadError::Write)?;
                 if flush_each {
                     flush_stdout(&mut out)?;
                 }
@@ -541,7 +551,10 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
 
             #[cfg(unix)]
             {
-                let stdin_owned_fd = stdin.as_fd().try_clone_to_owned()?;
+                let stdin_owned_fd = stdin
+                    .as_fd()
+                    .try_clone_to_owned()
+                    .map_err(|err| HeadError::read(file, err))?;
                 let mut stdin_file = File::from(stdin_owned_fd);
                 let current_pos = stdin_file.stream_position();
                 if let Ok(current_pos) = current_pos {
@@ -550,7 +563,9 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                     // the stdin stream read from the correct place.
 
                     let bytes_read = head_file(&mut stdin_file, file, options, &mut out)?;
-                    stdin_file.seek(SeekFrom::Start(current_pos + bytes_read))?;
+                    stdin_file
+                        .seek(SeekFrom::Start(current_pos + bytes_read))
+                        .map_err(|err| HeadError::read(file, err))?;
                 } else {
                     let _bytes_read = head_file(&mut stdin_file, file, options, &mut out)?;
                 }
@@ -569,10 +584,9 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                     Mode::AllButLastLines(n) => {
                         print_but_last_n_lines(&mut stdin, n, options.line_ending.into(), &mut out)
                     }
-                }?;
+                }
+                .map_err(|error| HeadError::transfer(file, error))?;
             }
-
-            Ok(())
         } else {
             // GNU head prints "==> name <==" for existing files and
             // directories, but NOT for nonexistent ones — those produce
@@ -580,10 +594,10 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
             let mut print_header = |out: &mut BufWriter<io::StdoutLock<'static>>| -> UResult<()> {
                 if (options.files.len() > 1 && !options.quiet) || options.verbose {
                     if !first {
-                        writeln!(out)?;
+                        writeln!(out).map_err(HeadError::Write)?;
                     }
                     let name = locale_aware_shell_escape(file);
-                    writeln!(out, "==> {name} <==")?;
+                    writeln!(out, "==> {name} <==").map_err(HeadError::Write)?;
                     first = false;
                     if flush_each {
                         flush_stdout(out)?;
@@ -626,15 +640,6 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
 
             print_header(&mut out)?;
             head_file(&mut file_handle, file, options, &mut out)?;
-            Ok(())
-        };
-        if let Err(err) = res {
-            let name = if file == "-" {
-                "standard input".into()
-            } else {
-                file.into()
-            };
-            return Err(HeadError::Io { name, err }.into());
         }
         first = false;
         if flush_each {
