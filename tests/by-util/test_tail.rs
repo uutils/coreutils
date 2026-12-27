@@ -6574,3 +6574,29 @@ fn test_follow_name_unreadable_file() {
         .with_all_output()
         .stderr_only("tail: cannot open 'unreadable' for reading: Permission denied\n");
 }
+
+// A symlink and its target are the same inode; appends must still be reported under both names.
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_follow_symlink_and_its_target() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.touch("data.txt");
+    at.symlink_file("data.txt", "alias");
+
+    let mut p = ts
+        .ucmd()
+        .args(&["-f", "-s.1", "alias", "data.txt"])
+        .run_no_wait();
+    p.make_assertion_with_delay(500).is_alive();
+
+    at.append("data.txt", "appended\n");
+    p.make_assertion_with_delay(500).is_alive();
+    p.kill()
+        .make_assertion()
+        .with_all_output()
+        .stdout_contains("==> alias <==\nappended\n")
+        .stdout_contains("==> data.txt <==\nappended\n");
+}
