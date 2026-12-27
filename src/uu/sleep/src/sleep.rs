@@ -20,6 +20,12 @@ mod options {
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+    let args: Vec<_> = args.collect();
+    // GNU sleep accepts a lone "--" and exits successfully without sleeping.
+    if args.len() == 2 && args[1] == "--" {
+        return Ok(());
+    }
+
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
     #[expect(clippy::unwrap_used, reason = "set as required by clap")]

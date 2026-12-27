@@ -108,6 +108,24 @@ fn test_sleep_no_argument() {
 }
 
 #[test]
+fn test_sleep_double_dash_without_operand() {
+    new_ucmd!().arg("--").succeeds().no_output();
+}
+
+#[test]
+fn test_sleep_double_dash_with_operand() {
+    new_ucmd!().args(&["--", "0"]).succeeds().no_output();
+}
+
+#[test]
+fn test_sleep_double_dash_twice() {
+    new_ucmd!()
+        .args(&["--", "--"])
+        .fails_with_code(1)
+        .stderr_contains("invalid time interval");
+}
+
+#[test]
 fn test_sleep_sum_duration_same_suffix() {
     let millis_200 = Duration::from_millis(100 + 100);
     let before_test = Instant::now();
