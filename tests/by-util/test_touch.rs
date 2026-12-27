@@ -955,6 +955,7 @@ fn test_touch_fifo_does_not_open_it() {
     assert!(!opened, "touch opened the FIFO");
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_touch_device_without_write_permission() {
