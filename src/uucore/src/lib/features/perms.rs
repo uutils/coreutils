@@ -931,7 +931,13 @@ pub fn chown_base(
     let mut help = false;
     // stop processing options on --
     for arg in args.iter().take_while(|s| *s != "--") {
-        if arg.as_encoded_bytes().starts_with(b"--reference=") || arg == "--reference" {
+        let name = arg
+            .as_encoded_bytes()
+            .split(|&b| b == b'=')
+            .next()
+            .unwrap_or_default();
+        // `infer_long_args` also accepts abbreviations, the shortest being `--ref`
+        if name.starts_with(b"--ref") && b"--reference".starts_with(name) {
             reference = true;
         } else if arg == "--help" {
             // we stop processing once we see --help,

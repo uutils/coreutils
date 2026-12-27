@@ -5,6 +5,7 @@
 
 // spell-checker:ignore (words) nosuchgroup groupname conservé
 
+use rstest::rstest;
 use rustix::process::getegid;
 #[cfg(not(target_vendor = "apple"))]
 use rustix::process::getgroups;
@@ -847,4 +848,23 @@ fn test_unknown_non_utf8_group_reports_lookup_error() {
         ])
         .fails_with_code(1)
         .stderr_contains("invalid user:");
+}
+
+#[rstest]
+#[case::shortest_with_equals(&["--ref=ref_file"])]
+#[case::longer_with_equals(&["--refer=ref_file"])]
+#[case::separate_value(&["--ref", "ref_file"])]
+fn test_abbreviated_reference_keeps_first_file(#[case] reference: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("ref_file");
+    at.touch("a");
+    at.touch("b");
+
+    ucmd.arg("--verbose")
+        .args(reference)
+        .args(&["a", "b"])
+        .succeeds()
+        .stdout_contains("group of 'a' retained as")
+        .stdout_contains("group of 'b' retained as")
+        .no_stderr();
 }
