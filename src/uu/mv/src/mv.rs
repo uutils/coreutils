@@ -993,29 +993,25 @@ fn rename(
     }
 
     #[cfg(unix)]
-    {
-        rename_with_fallback(
-            from,
-            to,
-            display_manager,
-            opts.verbose,
-            opts.no_copy,
-            hardlink_tracker,
-            hardlink_scanner,
-        )?;
-    }
+    let method = rename_with_fallback(
+        from,
+        to,
+        display_manager,
+        opts.verbose,
+        opts.no_copy,
+        hardlink_tracker,
+        hardlink_scanner,
+    )?;
     #[cfg(not(unix))]
-    {
-        rename_with_fallback(
-            from,
-            to,
-            display_manager,
-            opts.verbose,
-            opts.no_copy,
-            None,
-            None,
-        )?;
-    }
+    let method = rename_with_fallback(
+        from,
+        to,
+        display_manager,
+        opts.verbose,
+        opts.no_copy,
+        None,
+        None,
+    )?;
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     if let Some(ref context) = opts.context {
@@ -1025,17 +1021,31 @@ fn rename(
     }
 
     if opts.verbose {
-        let message = if let Some(path) = backup_path {
-            translate!("mv-verbose-renamed-with-backup", "from" => from.quote(), "to" => to.quote(), "backup" => path.quote())
-        } else {
-            translate!("mv-verbose-renamed", "from" => from.quote(), "to" => to.quote())
-        };
-
-        match display_manager {
-            Some(pb) => pb.suspend(|| {
-                println!("{message}");
-            }),
-            None => println!("{message}"),
+        // Like GNU, a move that had to copy is reported as the copy and the
+        // removal it was made of.
+        match method {
+            MoveMethod::Renamed => {
+                let message = if let Some(path) = &backup_path {
+                    translate!("mv-verbose-renamed-with-backup", "from" => from.quote(), "to" => to.quote(), "backup" => path.quote())
+                } else {
+                    translate!("mv-verbose-renamed", "from" => from.quote(), "to" => to.quote())
+                };
+                print_verbose_message(display_manager, &message);
+            }
+            MoveMethod::Copied => {
+                let message = if let Some(path) = &backup_path {
+                    translate!("mv-verbose-copied-with-backup", "from" => from.quote(), "to" => to.quote(), "backup" => path.quote())
+                } else {
+                    translate!("mv-verbose-copied", "from" => from.quote(), "to" => to.quote())
+                };
+                print_verbose_message(display_manager, &message);
+                print_verbose_message(
+                    display_manager,
+                    &translate!("mv-verbose-removed", "file" => from.quote()),
+                );
+            }
+            // Each step was printed as it happened.
+            MoveMethod::CopiedDirectory => {}
         }
     }
     Ok(())
@@ -1110,10 +1120,11 @@ fn rename_with_fallback(
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
-) -> io::Result<()> {
+) -> io::Result<MoveMethod> {
     #[cfg(windows)]
     let to = strip_dir_target_slashes(from, to);
 
+    let mut method = MoveMethod::Renamed;
     fs::rename(from, to).or_else(|err| {
         // We will only copy if:
         // 1. Files are on different devices (CrossesDevices / EXDEV error)
@@ -1129,6 +1140,11 @@ fn rename_with_fallback(
         // Get metadata without following symlinks
         let metadata = from.symlink_metadata()?;
         let file_type = metadata.file_type();
+        method = if file_type.is_dir() {
+            MoveMethod::CopiedDirectory
+        } else {
+            MoveMethod::Copied
+        };
         if file_type.is_symlink() {
             rename_symlink_fallback(from, to)
         } else if file_type.is_dir() {
@@ -1173,7 +1189,28 @@ fn rename_with_fallback(
                 rename_file_fallback(from, to)
             }
         }
-    })
+    })?;
+    Ok(method)
+}
+
+/// How [`rename_with_fallback`] moved a file, which decides what `--verbose`
+/// reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoveMethod {
+    /// A single rename(2).
+    Renamed,
+    /// Copied to the destination, then removed (e.g. across filesystems).
+    Copied,
+    /// A directory copied and removed; its lines were printed along the way.
+    CopiedDirectory,
+}
+
+/// Print a `--verbose` line, keeping the progress bar (if any) intact.
+fn print_verbose_message(display_manager: Option<&MultiProgress>, message: &str) {
+    match display_manager {
+        Some(pb) => pb.suspend(|| println!("{message}")),
+        None => println!("{message}"),
+    }
 }
 
 /// Replace the destination with a new pipe with the same name as the source.
@@ -1374,8 +1411,45 @@ fn rename_dir_fallback(
     }
 
     // Remove the source directory after successful copy
-    fs::remove_dir_all(from)?;
+    if verbose {
+        remove_dir_all_verbose(from, display_manager)?;
+    } else {
+        fs::remove_dir_all(from)?;
+    }
 
+    Ok(())
+}
+
+/// Remove the source of a directory moved by copying, reporting each entry
+/// like GNU `mv -v`: the entries of a directory before the directory itself.
+/// Symlinks are removed, never followed.
+fn remove_dir_all_verbose(dir: &Path, display_manager: Option<&MultiProgress>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let file_type = path.symlink_metadata()?.file_type();
+        if file_type.is_dir() {
+            remove_dir_all_verbose(&path, display_manager)?;
+            continue;
+        }
+        // On Windows, a symlink to a directory is removed like a directory.
+        #[cfg(windows)]
+        if file_type.is_symlink() && path.is_dir() {
+            fs::remove_dir(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+        #[cfg(not(windows))]
+        fs::remove_file(&path)?;
+        print_verbose_message(
+            display_manager,
+            &translate!("mv-verbose-removed", "file" => path.quote()),
+        );
+    }
+    fs::remove_dir(dir)?;
+    print_verbose_message(
+        display_manager,
+        &translate!("mv-verbose-removed-directory", "dir" => dir.quote()),
+    );
     Ok(())
 }
 
@@ -1434,6 +1508,12 @@ fn copy_dir_contents(
 ) -> io::Result<()> {
     // Create the destination directory
     create_dir_fail_closed(to)?;
+    if verbose {
+        print_verbose_message(
+            display_manager,
+            &translate!("mv-verbose-created-directory", "dir" => to.quote()),
+        );
+    }
 
     #[cfg(unix)]
     {
@@ -1469,17 +1549,21 @@ fn copy_dir_contents_recursive(
     progress_bar: Option<&ProgressBar>,
     display_manager: Option<&MultiProgress>,
 ) -> io::Result<()> {
-    // Helper closure to print verbose messages
-    let print_verbose = |from: &Path, to: &Path| {
+    // GNU `mv -v` reports the steps of a move by copying.
+    let print_copied = |from: &Path, to: &Path| {
         if verbose {
-            let message =
-                translate!("mv-verbose-renamed", "from" => from.quote(), "to" => to.quote());
-            match display_manager {
-                Some(pb) => pb.suspend(|| {
-                    println!("{message}");
-                }),
-                None => println!("{message}"),
-            }
+            print_verbose_message(
+                display_manager,
+                &translate!("mv-verbose-copied", "from" => from.quote(), "to" => to.quote()),
+            );
+        }
+    };
+    let print_created_directory = |dir: &Path| {
+        if verbose {
+            print_verbose_message(
+                display_manager,
+                &translate!("mv-verbose-created-directory", "dir" => dir.quote()),
+            );
         }
     };
 
@@ -1512,7 +1596,7 @@ fn copy_dir_contents_recursive(
                 rename_symlink_fallback(&from_path, &to_path)?;
             }
 
-            print_verbose(&from_path, &to_path);
+            print_copied(&from_path, &to_path);
         } else if from_path.is_dir() {
             // Recursively copy subdirectory (only real directories, not symlinks)
             #[cfg(unix)]
@@ -1523,7 +1607,7 @@ fn copy_dir_contents_recursive(
             #[cfg(unix)]
             let _ = preserve_ownership(&from_path, &to_path);
 
-            print_verbose(&from_path, &to_path);
+            print_created_directory(&to_path);
 
             copy_dir_contents_recursive(
                 &from_path,
@@ -1556,7 +1640,7 @@ fn copy_dir_contents_recursive(
                 fs::copy(&from_path, &to_path)?;
             }
 
-            print_verbose(&from_path, &to_path);
+            print_copied(&from_path, &to_path);
         }
 
         if let Some(pb) = progress_bar

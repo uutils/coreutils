@@ -69,6 +69,11 @@ mv-help-context = like -Z, or if CTX is specified then set the SELinux security 
 mv-verbose-renamed = renamed {$from} -> {$to}
 mv-verbose-renamed-with-backup = renamed {$from} -> {$to} (backup: {$backup})
 mv-verbose-exchanged = exchanged {$from} <-> {$to}
+mv-verbose-copied = copied {$from} -> {$to}
+mv-verbose-copied-with-backup = copied {$from} -> {$to} (backup: {$backup})
+mv-verbose-created-directory = created directory {$dir}
+mv-verbose-removed = removed {$file}
+mv-verbose-removed-directory = removed directory {$dir}
 
 # Debug messages
 mv-debug-skipped = skipped {$target}

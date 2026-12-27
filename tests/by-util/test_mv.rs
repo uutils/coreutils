@@ -2324,6 +2324,101 @@ mod inter_partition_copying {
         );
     }
 
+    // A move that has to copy is reported as the copy and the removal, like GNU.
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[test]
+    fn test_mv_inter_partition_verbose_file() {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.write("src", "contents");
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        let dest = other_fs_tempdir.path().join("dest");
+
+        scene
+            .ucmd()
+            .arg("-v")
+            .arg("src")
+            .arg(&dest)
+            .succeeds()
+            .stdout_only(format!(
+                "copied 'src' -> '{}'\nremoved 'src'\n",
+                dest.display()
+            ));
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "contents");
+    }
+
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[test]
+    fn test_mv_inter_partition_verbose_backup() {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.write("src", "new");
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        let dest = other_fs_tempdir.path().join("dest");
+        write(&dest, "old").unwrap();
+
+        scene
+            .ucmd()
+            .args(&["-v", "-b", "src"])
+            .arg(&dest)
+            .succeeds()
+            .stdout_only(format!(
+                "copied 'src' -> '{0}' (backup: '{0}~')\nremoved 'src'\n",
+                dest.display()
+            ));
+    }
+
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[test]
+    fn test_mv_inter_partition_verbose_symlink() {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.symlink_file("target", "link");
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        let dest = other_fs_tempdir.path().join("link");
+
+        scene
+            .ucmd()
+            .arg("-v")
+            .arg("link")
+            .arg(&dest)
+            .succeeds()
+            .stdout_only(format!(
+                "copied 'link' -> '{}'\nremoved 'link'\n",
+                dest.display()
+            ));
+    }
+
+    // Each directory holds a single entry, so the order of the lines does not
+    // depend on the order in which the filesystem lists them.
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[test]
+    fn test_mv_inter_partition_verbose_dir() {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.mkdir_all("dir/sub");
+        at.write("dir/sub/file", "contents");
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        let dest = other_fs_tempdir.path().join("dir");
+        let dest = dest.display();
+
+        scene
+            .ucmd()
+            .arg("-v")
+            .arg("dir")
+            .arg(other_fs_tempdir.path())
+            .succeeds()
+            .stdout_only(format!(
+                "created directory '{dest}'\n\
+                 created directory '{dest}/sub'\n\
+                 copied 'dir/sub/file' -> '{dest}/sub/file'\n\
+                 removed 'dir/sub/file'\n\
+                 removed directory 'dir/sub'\n\
+                 removed directory 'dir'\n"
+            ));
+        assert!(!at.dir_exists("dir"));
+    }
+
     // The same goes for a file moved along with the directory holding it.
     #[uutests::wasi_ignore(HostPathsNotVisible)]
     #[test]
@@ -3692,15 +3787,18 @@ fn test_mv_verbose_directory_recursive() {
 
     let stdout = result.stdout_str();
 
-    // With cross-filesystem move, we MUST see recursive verbose output
-    assert!(stdout.contains("'mv-dir/a' -> "));
-    assert!(stdout.contains("'mv-dir/a/b' -> "));
-    assert!(stdout.contains("'mv-dir/a/b/c' -> "));
-    assert!(stdout.contains("'mv-dir/a/b/c/file1' -> "));
-    assert!(stdout.contains("'mv-dir/d' -> "));
-    assert!(stdout.contains("'mv-dir/d/e' -> "));
-    assert!(stdout.contains("'mv-dir/d/e/f' -> "));
-    assert!(stdout.contains("'mv-dir/d/e/f/file2' -> "));
+    // With cross-filesystem move, we MUST see recursive verbose output: like
+    // GNU, each step of the copy and of the removal of the source.
+    let dest = format!("{target_path}/mv-dir");
+    for dir in ["", "/a", "/a/b", "/a/b/c", "/d", "/d/e", "/d/e/f"] {
+        assert!(stdout.contains(&format!("created directory '{dest}{dir}'\n")));
+        assert!(stdout.contains(&format!("removed directory 'mv-dir{dir}'\n")));
+    }
+    for file in ["/a/b/c/file1", "/d/e/f/file2"] {
+        assert!(stdout.contains(&format!("copied 'mv-dir{file}' -> '{dest}{file}'\n")));
+        assert!(stdout.contains(&format!("removed 'mv-dir{file}'\n")));
+    }
+    assert!(!stdout.contains("renamed"));
 }
 
 #[uutests::wasi_ignore(NoPermissionBits)]
