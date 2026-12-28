@@ -596,7 +596,10 @@ pub(crate) fn copy_directory(
                         let dest = FileInformation::from_path(&entry.local_to_target, true)
                             .ok()
                             .filter(FileInformation::has_id);
-                        if created {
+                        // Without `-L`, the walker only gets into a new directory from the topmost
+                        // new one, so remembering that is enough and saves memory.
+                        let is_topmost = !dest_dirs.last().is_some_and(|(_, is_new)| *is_new);
+                        if created && (is_topmost || options.dereference) {
                             new_dirs.extend(dest.clone());
                         }
                         dest_dirs.push((dest, created));
