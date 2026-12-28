@@ -405,7 +405,8 @@ impl Observer {
                                 );
                                 self.reopen(event_path)?;
                             } else if event.kind == EventKind::Modify(ModifyKind::Name(RenameMode::To))
-                            || ((self.use_polling || self.follow_name()) && !old_md.file_id_eq(&new_md)) {
+                            || ((self.use_polling || (cfg!(unix) && self.follow_name()))
+                                && !old_md.file_id_eq(&new_md)) {
                                 show_error!(
                                     "{}",
                                     translate!("tail-status-has-been-replaced-following-new-file", "file" => display_name.quote())
@@ -608,7 +609,7 @@ impl Observer {
         let display_name = pd.display_name.clone();
         if let Ok(new_md) = path.metadata()
             && let Some(old_md) = &pd.metadata
-            && old_md.file_id_eq(&new_md)
+            && (!cfg!(unix) || old_md.file_id_eq(&new_md))
         {
             if old_md.got_truncated(&new_md)? {
                 show_error!(
@@ -637,10 +638,11 @@ impl Observer {
                     .is_ok_and(|m| m.file_type().is_symlink());
             let old_was_tailable = pd.metadata.as_ref().map(MetadataExtTail::is_tailable);
             let had_reader = pd.reader.is_some();
-            let file_id_changed = pd
-                .metadata
-                .as_ref()
-                .is_some_and(|old| !old.file_id_eq(&new_md));
+            let file_id_changed = cfg!(unix)
+                && pd
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|old| !old.file_id_eq(&new_md));
             let got_truncated = match pd.metadata.as_ref() {
                 Some(old) if !file_id_changed => old.got_truncated(&new_md)?,
                 _ => false,
@@ -1052,6 +1054,7 @@ mod tests {
         buf
     }
 
+    #[cfg(unix)]
     #[test]
     fn rescan_reopens_rotated_file_under_follow_name() {
         let dir = TempDir::new("rotate");
