@@ -5,11 +5,12 @@
 # "SKIP: <name>: disabled" instead of running them. The harness runs every
 # test with LC_ALL=C.
 #
-# Only add a case after checking that GNU coreutils (the release uutils
-# targets, 9.13 when this list was written) gives the same result as
-# uutils (point the suite's TESTDIR at GNU binaries, with VERBOSE=all so it
+# Only add a case that fails with uutils, after checking that GNU coreutils
+# (the release uutils targets, 9.13 when this list was written) fails it the
+# same way (point the suite's TESTDIR at GNU binaries, with VERBOSE=all so it
 # does not stop at the first failure of each command). A case that GNU passes
-# and uutils fails is a uutils bug: leave it enabled.
+# and uutils fails is a uutils bug: leave it enabled. A case that uutils
+# passes stays enabled too, even if GNU fails it.
 #
 # Format: "<test name> # <how GNU differs>", the name as printed after
 # "FAIL: ". '#' at the start of a line is a comment.
@@ -21,10 +22,6 @@ cut -DF # GNU cut has no -D or -F option
 cut -DF 2 # GNU cut has no -D or -F option
 cut -nb # GNU cut ignores -n and splits multibyte characters
 echo -e 'a\x123\ufb3bbc' | od -An -tx1 # GNU echo leaves \u unexpanded in the C locale
-fold combining umlaut wrap # GNU fold counts bytes in the C locale
-fold combining umlaut backspace wrap # GNU fold counts bytes in the C locale
-fold wide wrap # GNU fold counts bytes in the C locale
-fold wide combining wrap # GNU fold counts bytes in the C locale
 head -v stdin # GNU quotes the header: "==> 'standard input' <=="
 head file and stdin # GNU quotes the header: "==> 'standard input' <=="
 ls -w test 2 # GNU ls -Cw 19 fits three columns, Toybox two
