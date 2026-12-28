@@ -1661,6 +1661,26 @@ fn test_mv_no_target_dir_with_dest_not_existing_and_ending_with_slash() {
     assert!(at.dir_exists(dir_b));
 }
 
+// Windows sometimes refuses to rename a directory to a name ending with a slash.
+#[rstest]
+#[case::slash(&["dir", "new/"], "new")]
+#[case::several_slashes(&["dir", "new//"], "new")]
+#[case::both_slashes(&["dir/", "new/"], "new")]
+#[case::in_subdirectory(&["dir", "sub/new/"], "sub/new")]
+#[case::no_target_directory(&["-T", "dir", "new/"], "new")]
+#[cfg_attr(windows, case::backslash(&["dir", "new\\"], "new"))]
+fn test_mv_nonempty_dir_to_new_name_ending_with_slash(#[case] args: &[&str], #[case] dest: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.mkdir("sub");
+    at.write("dir/file", "content");
+
+    ucmd.args(args).succeeds().no_output();
+
+    assert!(!at.dir_exists("dir"));
+    assert_eq!(at.read(format!("{dest}/file")), "content");
+}
+
 #[test]
 fn test_mv_overwrite_nonempty_dir() {
     let (at, mut ucmd) = at_and_ucmd!();
