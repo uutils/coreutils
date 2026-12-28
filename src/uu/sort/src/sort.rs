@@ -164,11 +164,11 @@ pub enum SortError {
     #[error("{}", translate!("sort-open-tmp-file-failed", "error" => strip_errno(.error)))]
     OpenTmpFileFailed { error: std::io::Error },
 
-    #[error("{}", translate!("sort-compress-prog-execution-failed", "prog" => .prog, "error" => strip_errno(.error)))]
-    CompressProgExecutionFailed { prog: String, error: std::io::Error },
+    #[error("{}", translate!("sort-compress-prog-execution-failed", "prog" => .prog.to_string_lossy(), "error" => strip_errno(.error)))]
+    CompressProgExecutionFailed { prog: OsString, error: std::io::Error },
 
-    #[error("{}", translate!("sort-compress-prog-terminated-abnormally", "prog" => .prog.quote()))]
-    CompressProgTerminatedAbnormally { prog: String },
+    #[error("{}", translate_text!("sort-compress-prog-terminated-abnormally", "prog" => format!("{}", .prog.quote())))]
+    CompressProgTerminatedAbnormally { prog: OsString },
 
     #[error("{}", translate_text!("sort-cannot-create-tmp-file", "path" => format!("{}", .path.quote())))]
     TmpFileCreationFailed { path: PathBuf },
@@ -325,7 +325,7 @@ pub struct GlobalSettings {
     line_ending: LineEnding,
     buffer_size: usize,
     buffer_size_is_explicit: bool,
-    compress_prog: Option<String>,
+    compress_prog: Option<OsString>,
     merge_batch_size: usize,
     numeric_locale: NumInfoParseSettings,
     precomputed: Precomputed,
@@ -2165,7 +2165,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     // Same as -o: repeating --compress-program is fine as long as the value is the same
-    if has_conflicting_values::<String>(&matches, options::COMPRESS_PROG) {
+    if has_conflicting_values::<OsString>(&matches, options::COMPRESS_PROG) {
         return Err(SortError::MultipleCompressPrograms.into());
     }
 
@@ -2301,7 +2301,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         PathBuf::from,
     ));
 
-    settings.compress_prog = matches.get_one::<String>(options::COMPRESS_PROG).cloned();
+    settings.compress_prog = matches.get_one::<OsString>(options::COMPRESS_PROG).cloned();
 
     if let Some(n_merge) = matches.get_one::<String>(options::BATCH_SIZE) {
         // `None` means the value does not even fit in a `usize`, which is always too large.
@@ -2715,6 +2715,7 @@ pub fn uu_app() -> Command {
             .help(translate!("sort-help-compress-prog"))
             .value_name("PROG")
             .value_hint(clap::ValueHint::CommandName)
+            .value_parser(clap::value_parser!(OsString))
             // To detect multiple occurrences and raise an error
             .action(ArgAction::Append),
     )

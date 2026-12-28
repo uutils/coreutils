@@ -2098,6 +2098,38 @@ fn test_compress_fail() {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_compress_program_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let prog_path = at.plus(OsStr::from_bytes(b"c\xff"));
+    // Ignore `-d` when sort reopens the temporary file for decompression.
+    // Write a marker file so we prove the program actually ran instead of falling back.
+    std::fs::write(&prog_path, b"#!/bin/sh\necho ran >> marker\nexec cat\n").unwrap();
+    let mut perms = std::fs::metadata(&prog_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&prog_path, perms).unwrap();
+
+    let expected = scene
+        .ucmd()
+        .args(&["ext_sort.txt", "-n"])
+        .succeeds()
+        .stdout_move_str();
+
+    scene
+        .ucmd()
+        .args(&["ext_sort.txt", "-n", "-S", "10", "--compress-program"])
+        .arg(OsStr::from_bytes(b"./c\xff"))
+        .succeeds()
+        .stdout_only(expected);
+    assert!(at.file_exists("marker"), "compress program did not run");
+}
+
+#[test]
 fn test_merge_batches() {
     new_ucmd!()
         .timeout(Duration::from_secs(120))

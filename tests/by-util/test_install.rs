@@ -3694,3 +3694,32 @@ fn test_install_strip_program_sees_caller_umask() {
         "strip program saw umask {reported}"
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn test_install_strip_program_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let prog_name = OsStr::from_bytes(b"s\xff");
+    let prog_path = at.plus(prog_name);
+    std::fs::write(&prog_path, b"#!/bin/sh\necho ran > marker\n").unwrap();
+    let mut perms = std::fs::metadata(&prog_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&prog_path, perms).unwrap();
+    at.write("src", "data");
+
+    scene
+        .ucmd()
+        .arg("-s")
+        .arg("--strip-program")
+        .arg(OsStr::from_bytes(b"./s\xff"))
+        .arg("src")
+        .arg("dest")
+        .succeeds();
+
+    assert_eq!(at.read("marker"), "ran\n");
+}
