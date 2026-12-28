@@ -27,7 +27,6 @@
 # when there is no feedback arriving from the android device.
 
 this_repo="$(dirname "$(dirname -- "$(readlink -- "${0}")")")"
-cache_dir_name="__rust_cache__"
 dev_probe_dir=/sdcard
 dev_home_dir=/data/data/com.termux/files/home
 
@@ -79,11 +78,8 @@ where COMMAND is one of:
                 devices -- just set up termux and the dependencies yourself)
   sync_host [REPO]
                 push the repo at REPO to the device, deleting and restoring all symlinks (locally)
-                in the process; The cached rust directories are restored, too; by default, REPO is:
+                in the process; by default, REPO is:
                 $this_repo
-  sync_image [REPO]
-                copy the repo/target and the HOME/.cargo directories from the device back to the
-                host; by default, REPO is: $this_repo
   build         run \`cargo build --features feat_os_unix_android\` on the
                 device
   tests [SUITE] run tests on the device (SUITE: all or cksum-wc; default: all)
@@ -331,7 +327,6 @@ init() {
     # shellcheck disable=SC2015
     curl -sLO "https://github.com/termux/termux-app/releases/download/${termux}/termux-app_${termux}+github-debug_${arch}.apk" &&
         snapshot "termux-app_${termux}+github-debug_${arch}.apk" &&
-        hash_rustc &&
         exit_termux &&
         adb -s emulator-5554 emu avd snapshot save "$snapshot_name" &&
         echo "Emulator image created. Name: $snapshot_name" || {
@@ -373,10 +368,6 @@ setup_ssh_forwarding() {
 
 copy_file_or_dir_to_device_via_ssh() {
     scp -r "$1" "scp://$(termux_user)@127.0.0.1:9022/$2"
-}
-
-copy_file_or_dir_from_device_via_ssh() {
-    scp -r "scp://$(termux_user)@127.0.0.1:9022/$1" "$2"
 }
 
 # runs the in args provided command on android side via ssh. forwards return code.
@@ -556,8 +547,6 @@ snapshot() {
 
 sync_host() {
     repo="$1"
-    cache_home="${HOME}/${cache_dir_name}"
-    cache_dest="$dev_home_dir/${cache_dir_name}"
 
     # Keep Termux in the foreground so Android does not freeze its SSH processes.
     adb shell am start -n com.termux/.HomeActivity || return
@@ -568,34 +557,8 @@ sync_host() {
     # run_command_via_ssh "mkdir $dev_home_dir/coreutils"
 
     copy_file_or_dir_to_device_via_ssh "$repo" "$dev_home_dir" || return
-    if [[ -e "$cache_home" ]]; then
-        copy_file_or_dir_to_device_via_ssh "$cache_home" "$cache_dest" || return
-    fi
 
     echo "Finished sync host -> image: ${repo}"
-}
-
-sync_image() {
-    repo="$1"
-    cache_home="${HOME}/${cache_dir_name}"
-    cache_dest="$dev_probe_dir/${cache_dir_name}"
-
-    reinit_ssh_connection
-
-    echo "Running sync image -> host: ${repo}"
-
-    command="rm -rf $dev_probe_dir/coreutils ${cache_dest}; \
-mkdir -p ${cache_dest}; \
-cd ${cache_dest}; \
-tar czf cargo.tgz -C ~/ .cargo; \
-tar czf target.tgz -C ~/coreutils target; \
-ls -la ${cache_dest}"
-    run_command_via_ssh "$command" || return
-
-    rm -rf "$cache_home"
-    copy_file_or_dir_from_device_via_ssh "$cache_dest" "$cache_home" || return
-
-    echo "Finished sync image -> host: ${repo}"
 }
 
 build() {
@@ -625,25 +588,6 @@ tests() {
     echo "Finished tests"
 }
 
-hash_rustc() {
-    tmp_hash="__rustc_hash__.tmp"
-    hash="__rustc_hash__"
-
-    reinit_ssh_connection
-
-    echo "Hashing rustc version: ${HOME}/${hash}"
-
-    run_command_via_ssh "rustc -Vv" > rustc.log || return
-    rm -f "$tmp_hash"
-    mv "rustc.log" "$tmp_hash" || return
-    # sha256sum is not available. shasum is the macos native program.
-    shasum -a 256 "$tmp_hash" | cut -f 1 -d ' ' | tr -d '[:space:]' >"${HOME}/${hash}" || return
-
-    rm -f "$tmp_hash"
-
-    echo "Finished hashing rustc version: ${HOME}/${hash}"
-}
-
 #adb logcat &
 exit_code=0
 
@@ -651,10 +595,6 @@ if [ $# -eq 1 ]; then
     case "$1" in
         sync_host)
             sync_host "$this_repo"
-            exit_code=$?
-            ;;
-        sync_image)
-            sync_image "$this_repo"
             exit_code=$?
             ;;
         build)
@@ -679,10 +619,6 @@ elif [ $# -eq 2 ]; then
             ;;
         sync_host)
             sync_host "$2"
-            exit_code=$?
-            ;;
-        sync_image)
-            sync_image "$2"
             exit_code=$?
             ;;
         *)

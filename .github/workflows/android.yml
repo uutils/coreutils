@@ -1,6 +1,6 @@
 name: Android
 
-# spell-checker:ignore (people) reactivecircus juliangruber
+# spell-checker:ignore (people) reactivecircus
 # spell-checker:ignore (shell/tools) TERMUX nextest udevadm pkill cmdline commandlinetools sdkmanager
 # spell-checker:ignore (misc) swiftshader playstore noaudio
 
@@ -107,7 +107,6 @@ jobs:
           ~/.android/avd/*
           ~/.android/avd/*/snapshots/*
           ~/.android/adb*
-          ~/__rustc_hash__
         key: avd-${{ env.AVD_CACHE_KEY }}
     - name: Collect information about runner after AVD cache
       if: always()
@@ -148,22 +147,7 @@ jobs:
           ~/.android/avd/*
           ~/.android/avd/*/snapshots/*
           ~/.android/adb*
-          ~/__rustc_hash__
         key: avd-${{ env.AVD_CACHE_KEY }}
-    - uses: juliangruber/read-file-action@v1
-      id: read_rustc_hash
-      with:
-        # ~ expansion didn't work
-        path: ${{ runner.os == 'Linux' && '/home/runner/__rustc_hash__' || '/Users/runner/__rustc_hash__' }}
-        trim: true
-    - name: Restore rust cache
-      id: rust-cache
-      uses: actions/cache/restore@v6
-      with:
-        path: ~/__rust_cache__
-        # The version vX at the end of the key is just a development version to avoid conflicts in
-        # the github cache during the development of this workflow
-        key: ${{ matrix.arch }}_${{ matrix.target}}_${{ steps.read_rustc_hash.outputs.content }}_${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}_v3
     - name: Collect information about runner resources
       if: always()
       continue-on-error: true
@@ -191,19 +175,12 @@ jobs:
           timeout --verbose --kill-after=30s 10m util/android-commands.sh sync_host
           util/android-commands.sh build
           util/android-commands.sh tests "${{ matrix.test-suite }}"
-          if [ "${{ steps.rust-cache.outputs.cache-hit }}" != 'true' ]; then util/android-commands.sh sync_image; fi; exit 0
     - name: Collect information about runner resources
       if: always()
       continue-on-error: true
       run: |
         free -mh
         df -Th
-    - name: Save rust cache
-      if: steps.rust-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: ~/__rust_cache__
-        key: ${{ matrix.arch }}_${{ matrix.target}}_${{ steps.read_rustc_hash.outputs.content }}_${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}_v3
     - name: archive any output (error screenshots)
       if: always()
       uses: actions/upload-artifact@v7
