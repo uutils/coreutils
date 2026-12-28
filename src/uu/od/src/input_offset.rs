@@ -12,10 +12,14 @@ use uucore::translate;
 /// Returns `offset + n`, or an error if the sum does not fit in an `i64`
 /// (offsets are signed 64-bit file positions).
 pub fn checked_offset_add(offset: u64, n: u64) -> UResult<u64> {
-    let sum = offset.saturating_add(n);
-    i64::try_from(sum)
-        .map(|_| sum)
-        .map_err(|_| USimpleError::new(1, translate!("od-error-offset-overflow")))
+    checked_add(offset, n)
+        .ok_or_else(|| USimpleError::new(1, translate!("od-error-offset-overflow")))
+}
+
+fn checked_add(position: u64, n: u64) -> Option<u64> {
+    position
+        .checked_add(n)
+        .filter(|&sum| i64::try_from(sum).is_ok())
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -48,11 +52,12 @@ impl InputOffset {
     }
 
     /// Increase `byte_pos` and `label` if a label is used.
-    /// Fails if `byte_pos` would go past the largest offset.
+    /// Fails if either would go past the largest offset.
     pub fn increase_position(&mut self, n: u64) -> UResult<()> {
         self.byte_pos = checked_offset_add(self.byte_pos, n)?;
-        if let Some(l) = self.label {
-            self.label = Some(l + n);
+        if let Some(label) = &mut self.label {
+            *label = checked_add(*label, n)
+                .ok_or_else(|| USimpleError::new(1, translate!("od-error-label-overflow")))?;
         }
         Ok(())
     }

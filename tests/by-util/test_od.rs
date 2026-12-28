@@ -2067,6 +2067,55 @@ fn test_strings_with_type_option_is_error() {
     }
 }
 
+#[test]
+fn test_traditional_label_past_max_offset() {
+    let largest = i64::MAX as u64;
+    // The label can reach the largest offset, but not go past it.
+    new_ucmd!()
+        .args(&["--traditional", "-Ad", "-tx1", "-", "0"])
+        .arg(format!("{}.", largest - 3))
+        .pipe_in("xyz")
+        .succeeds()
+        .stdout_only(format!(
+            "0000000 ({}) 78 79 7a\n0000003 ({largest})\n",
+            largest - 3
+        ));
+    new_ucmd!()
+        .args(&["--traditional", "-Ad", "-tx1", "-", "0"])
+        .arg(format!("{}.", largest - 2))
+        .pipe_in("xyz")
+        .fails_with_code(1)
+        .stdout_does_not_contain("0000003 (")
+        .stderr_is("od: pseudo address too large for input\n");
+}
+
+#[rstest::rstest]
+#[case::label(&["--traditional", "-", "0"])]
+#[case::offset(&["--traditional", "-"])]
+#[case::offset_alone(&["--traditional"])]
+#[case::offset_without_traditional(&["-"])]
+fn test_operand_past_max_offset(
+    #[case] args: &[&str],
+    #[values("9223372036854775808.", "0x8000000000000000", "3000000000000000000000")] operand: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .arg(operand)
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(format!("od: {operand}: "));
+}
+
+/// Without a leading `+`, a lone operand is a file even if it looks like a huge offset.
+#[rstest::rstest]
+#[case::past_i64("3000000000000000000000")]
+#[case::past_u64("6000000000000000000000")]
+fn test_file_named_like_out_of_range_offset(#[case] name: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write(name, "xyz");
+    ucmd.arg(name).succeeds().stdout_contains("0000003\n");
+}
+
 #[cfg(target_os = "linux")]
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]

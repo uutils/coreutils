@@ -66,6 +66,7 @@ od-error-invalid-argument = invalid {$option} argument {$value}
 od-error-argument-too-large = {$option} argument {$value} too large
 od-error-skip-past-end = cannot skip past end of combined input
 od-error-offset-overflow = offset overflow
+od-error-label-overflow = pseudo address too large for input
 
 # Help messages
 od-help-help = Print help information.

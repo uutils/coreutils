@@ -7,6 +7,7 @@ use super::options;
 use clap::ArgMatches;
 use std::ffi::{OsStr, OsString};
 use uucore::display::Quotable;
+use uucore::error::strip_errno;
 use uucore::translate;
 
 /// Abstraction for getopts
@@ -72,38 +73,28 @@ pub fn parse_inputs(matches: &dyn CommandLineOpts) -> Result<CommandLineInputs, 
             options::WIDTH,
         ]) {
             // test if the last input can be parsed as an offset.
-            let offset = parse_offset_operand(input_strings[input_strings.len() - 1]);
-            match offset {
-                Ok(n) => {
-                    if let [first] = input_strings[..]
-                        && first.as_encoded_bytes().starts_with(b"+")
-                    {
-                        return Ok(CommandLineInputs::FileAndOffset(("-".into(), n, None)));
-                    }
-                    if let [first, _] = input_strings[..] {
-                        return Ok(CommandLineInputs::FileAndOffset((
-                            first.to_os_string(),
-                            n,
-                            None,
-                        )));
-                    }
+            // Without a file, only a leading `+` tells an offset from a file name.
+            let (file, operand) = match input_strings[..] {
+                [first, last] => (first, Some(last)),
+                [only] => (
+                    OsStr::new("-"),
+                    Some(only).filter(|s| s.as_encoded_bytes().starts_with(b"+")),
+                ),
+                _ => (OsStr::new("-"), None),
+            };
+            match operand.map(|s| (s, parse_offset_operand(s))) {
+                Some((_, Ok(n))) => {
+                    return Ok(CommandLineInputs::FileAndOffset((
+                        file.to_os_string(),
+                        n,
+                        None,
+                    )));
                 }
-                Err(e) => {
-                    // If it's an overflow error, propagate it
-                    // Otherwise, treat it as a filename
-                    let err = std::io::Error::from_raw_os_error(libc::ERANGE);
-                    let msg = err.to_string();
-                    let expected_msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
-
-                    if e == expected_msg {
-                        return Err(format!(
-                            "{}: {e}",
-                            input_strings[input_strings.len() - 1]
-                                .maybe_quote()
-                                .external(true)
-                        ));
-                    }
+                Some((operand, Err(e))) if e == out_of_range_message() => {
+                    return Err(operand_error(operand, &e));
                 }
+                // Not an offset: treat it as a file name.
+                _ => {}
             }
         }
     }
@@ -123,29 +114,27 @@ pub fn parse_inputs(matches: &dyn CommandLineOpts) -> Result<CommandLineInputs, 
 pub fn parse_inputs_traditional(input_strings: &[&OsStr]) -> Result<CommandLineInputs, String> {
     match input_strings.len() {
         0 => Ok(CommandLineInputs::FileNames(vec!["-".into()])),
-        1 => {
-            let offset0 = parse_offset_operand(input_strings[0]);
-            Ok(match offset0 {
-                Ok(n) => CommandLineInputs::FileAndOffset(("-".into(), n, None)),
-                _ => CommandLineInputs::FileNames(
-                    input_strings.iter().map(|&s| s.to_os_string()).collect(),
-                ),
-            })
-        }
+        1 => match parse_offset_operand(input_strings[0]) {
+            Ok(n) => Ok(CommandLineInputs::FileAndOffset(("-".into(), n, None))),
+            Err(e) if e == out_of_range_message() => Err(operand_error(input_strings[0], &e)),
+            Err(_) => Ok(CommandLineInputs::FileNames(vec![
+                input_strings[0].to_os_string(),
+            ])),
+        },
         2 => {
             let offset0 = parse_offset_operand(input_strings[0]);
             let offset1 = parse_offset_operand(input_strings[1]);
             match (offset0, offset1) {
                 (Ok(n), Ok(m)) => Ok(CommandLineInputs::FileAndOffset(("-".into(), n, Some(m)))),
+                (Err(e), Ok(_)) if e == out_of_range_message() => {
+                    Err(operand_error(input_strings[0], &e))
+                }
                 (_, Ok(m)) => Ok(CommandLineInputs::FileAndOffset((
                     input_strings[0].to_os_string(),
                     m,
                     None,
                 ))),
-                (_, Err(e)) => Err(format!(
-                    "{}: {e}",
-                    input_strings[1].maybe_quote().external(true)
-                )),
+                (_, Err(e)) => Err(operand_error(input_strings[1], &e)),
             }
         }
         3 => {
@@ -157,14 +146,8 @@ pub fn parse_inputs_traditional(input_strings: &[&OsStr]) -> Result<CommandLineI
                     n,
                     Some(m),
                 ))),
-                (Err(e), _) => Err(format!(
-                    "{}: {e}",
-                    input_strings[1].maybe_quote().external(true)
-                )),
-                (_, Err(e)) => Err(format!(
-                    "{}: {e}",
-                    input_strings[2].maybe_quote().external(true)
-                )),
+                (Err(e), _) => Err(operand_error(input_strings[1], &e)),
+                (_, Err(e)) => Err(operand_error(input_strings[2], &e)),
             }
         }
         _ => Err(
@@ -173,7 +156,16 @@ pub fn parse_inputs_traditional(input_strings: &[&OsStr]) -> Result<CommandLineI
     }
 }
 
+fn operand_error(operand: &OsStr, error: &str) -> String {
+    format!("{}: {error}", operand.maybe_quote().external(true))
+}
+
+fn out_of_range_message() -> String {
+    strip_errno(&std::io::Error::from_raw_os_error(libc::ERANGE))
+}
+
 /// parses format used by offset and label on the command line
+/// Both are signed 64-bit file positions, so larger values are out of range.
 pub fn parse_offset_operand(input: &OsStr) -> Result<u64, String> {
     let s = input
         .to_str()
@@ -224,29 +216,16 @@ pub fn parse_offset_operand(input: &OsStr) -> Result<u64, String> {
     }
 
     match u64::from_str_radix(&s[start..len], radix) {
-        Ok(i) => {
-            // Check for overflow during multiplication
-            if let Some(result) = i.checked_mul(multiply) {
-                Ok(result)
-            } else {
-                let err = std::io::Error::from_raw_os_error(libc::ERANGE);
-                let msg = err.to_string();
-                // Strip "(os error N)" if present to match Perl's $!
-                let msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
-                Err(msg)
-            }
-        }
+        Ok(i) => i
+            .checked_mul(multiply)
+            .filter(|&n| i64::try_from(n).is_ok())
+            .ok_or_else(out_of_range_message),
         Err(e) => {
             // Distinguish between overflow and parse failure
             // from_str_radix returns IntErrorKind::PosOverflow for overflow
             use std::num::IntErrorKind;
             match e.kind() {
-                IntErrorKind::PosOverflow => {
-                    let err = std::io::Error::from_raw_os_error(libc::ERANGE);
-                    let msg = err.to_string();
-                    let msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
-                    Err(msg)
-                }
+                IntErrorKind::PosOverflow => Err(out_of_range_message()),
                 _ => Err(translate!("od-error-parse-failed")),
             }
         }
@@ -378,6 +357,15 @@ mod tests {
             parse_inputs(&uu_app().get_matches_from(vec!["od", "--traditional", "file1", "10"]))
                 .unwrap()
         );
+
+        // an offset that is too large is not taken for a file
+        parse_inputs(&uu_app().get_matches_from(vec![
+            "od",
+            "--traditional",
+            "3000000000000000000000",
+            "7",
+        ]))
+        .unwrap_err();
 
         // only one file is allowed, it must be the first
         parse_inputs(&uu_app().get_matches_from(vec!["od", "--traditional", "10", "file1"]))
