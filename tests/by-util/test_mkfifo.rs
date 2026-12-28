@@ -80,7 +80,7 @@ fn test_create_fifo_non_utf8_name() {
     let name = std::ffi::OsStr::from_bytes(b"fifo_\xFF\xFE");
 
     ucmd.arg(name).succeeds().no_output();
-    assert!(at.plus(name).exists());
+    assert!(at.is_fifo(name));
 }
 
 #[test]
