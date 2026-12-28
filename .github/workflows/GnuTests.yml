@@ -207,7 +207,10 @@ jobs:
         path: ~/.cache/lima
         key: lima-${{ steps.lima-actions-setup.outputs.version }}
     - name: Start Fedora VM with SELinux
-      run: limactl start --plain --name=default --cpus=4 --disk=40 --memory=8 --network=lima:user-v2 template:fedora
+      run: |
+        start() { limactl start --plain --name=default --cpus=4 --disk=40 --memory=8 --network=lima:user-v2 template:fedora; }
+        # The download of the image sometimes breaks off. The instance exists by then, so delete it first.
+        start || { limactl delete --force default; start; }
     - name: Verify SELinux Status and Configuration
       run: |
         lima getenforce
