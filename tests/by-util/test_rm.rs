@@ -1260,8 +1260,8 @@ fn test_inaccessible_dir_interactive() {
 }
 
 // Without -r, a directory with entries cannot be removed, so GNU reports it
-// before asking about it.
-#[cfg(unix)]
+// before asking about it. WASI has no permission bits to tell what to ask.
+#[cfg(all(unix, not(wasi_runner)))]
 #[rstest]
 #[case::interactive(&["-d", "-i"], 0o755)]
 #[case::interactive_always(&["--dir", "--interactive=always"], 0o755)]
@@ -1301,16 +1301,18 @@ fn test_interactive_once_write_protected_without_terminal(
         at.touch("p");
         at.set_mode("p", 0o444);
     }
-    // -r -I still asks its one question first.
+    // Only -r -I reads input, for the one question it still asks first.
+    if args.contains(&"-r") {
+        ucmd.pipe_in("y\n");
+    }
     ucmd.args(args)
         .arg("p")
-        .pipe_in("y\n")
         .succeeds()
         .stderr_does_not_contain("write-protected");
     assert!(!at.file_exists("p") && !at.dir_exists("p"));
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(wasi_runner)))]
 #[test]
 fn test_interactive_once_write_protected_on_terminal() {
     let (at, mut ucmd) = at_and_ucmd!();
