@@ -5,11 +5,11 @@
 
 // spell-checker:ignore (ToDO) INFTY MULT accum breakwords linebreak linebreaking linebreaks linelen maxlength minlength nchars ostream overlen parasplit plass posn powf punct signum slen sstart tabwidth tlen underlen winfo wlen wordlen
 
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::mem;
 
+use crate::FmtOptions;
 use crate::parasplit::{ParaWords, Paragraph, WordInfo, tabbed_spacing};
-use crate::{FmtOptions, OutputWriter};
 
 struct BreakArgs<'a> {
     opts: &'a FmtOptions,
@@ -17,7 +17,7 @@ struct BreakArgs<'a> {
     indent: &'a [u8],
     indent_len: usize,
     uniform: bool,
-    ostream: &'a mut BufWriter<OutputWriter>,
+    ostream: &'a mut dyn Write,
     /// output column, used to expand the whitespace between words
     column: usize,
 }
@@ -71,7 +71,7 @@ impl BreakArgs<'_> {
 pub fn break_lines(
     para: &Paragraph,
     opts: &FmtOptions,
-    ostream: &mut BufWriter<OutputWriter>,
+    ostream: &mut dyn Write,
 ) -> std::io::Result<()> {
     // indent
     let p_indent = &para.indent_str;

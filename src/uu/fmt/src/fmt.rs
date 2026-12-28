@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fs::File;
 #[cfg(windows)]
 use std::io::stdin;
-use std::io::{BufReader, BufWriter, Read, Stdout, Write, stdout};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
@@ -76,11 +76,6 @@ mod options {
 }
 
 pub type FileOrStdReader = BufReader<Box<dyn Read + 'static>>;
-
-#[cfg(not(windows))]
-pub(crate) type OutputWriter = uucore::io::RawWriter<Stdout>;
-#[cfg(windows)]
-pub(crate) type OutputWriter = Stdout;
 
 pub struct FmtOptions {
     crown: bool,
@@ -210,7 +205,7 @@ impl FmtOptions {
 fn process_file(
     file_name: &OsString,
     fmt_opts: &FmtOptions,
-    ostream: &mut BufWriter<OutputWriter>,
+    ostream: &mut impl Write,
 ) -> UResult<()> {
     let mut fp = FileOrStdReader::new(if file_name == "-" {
         #[cfg(not(windows))]
@@ -422,10 +417,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let fmt_opts = FmtOptions::from_matches(&matches)?;
 
-    #[cfg(not(windows))]
-    let mut ostream = BufWriter::new(uucore::io::RawWriter(stdout()));
-    #[cfg(windows)]
-    let mut ostream = BufWriter::new(stdout());
+    let mut ostream = BufWriter::new(uucore::io::stdout_line());
 
     for file_name in &files {
         process_file(file_name, &fmt_opts, &mut ostream)?;
