@@ -12,6 +12,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Error, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::LazyLock;
 use uucore::display::Quotable;
@@ -43,7 +44,7 @@ enum NohupError {
     OpenFailed(i32, #[source] Error),
 
     #[error("{}", translate!("nohup-error-open-failed-both", "first_path" => NOHUP_OUT.quote(), "first_err" => _1, "second_path" => _2.quote(), "second_err" => _3))]
-    OpenFailed2(i32, #[source] Error, String, Error),
+    OpenFailed2(i32, #[source] Error, PathBuf, Error),
 }
 
 impl UError for NohupError {
@@ -118,21 +119,19 @@ pub fn uu_app() -> Command {
 /// Open the file the detached command's stdout is appended to: `nohup.out` in
 /// the current directory, falling back to `$HOME/nohup.out`.
 fn find_stdout() -> UResult<File> {
-    try_open_nohup_file(NOHUP_OUT).or_else(|e1| {
-        let Ok(home) = env::var("HOME") else {
+    try_open_nohup_file(Path::new(NOHUP_OUT)).or_else(|e1| {
+        let Some(home) = env::var_os("HOME") else {
             return Err(NohupError::OpenFailed(*FAILURE_CODE, e1).into());
         };
 
-        let home_out = std::path::PathBuf::from(home).join(NOHUP_OUT);
-        let home_out = home_out.to_str().unwrap();
+        let home_out = PathBuf::from(home).join(NOHUP_OUT);
 
-        try_open_nohup_file(home_out).map_err(|e2| {
-            NohupError::OpenFailed2(*FAILURE_CODE, e1, home_out.to_string(), e2).into()
-        })
+        try_open_nohup_file(&home_out)
+            .map_err(|e2| NohupError::OpenFailed2(*FAILURE_CODE, e1, home_out, e2).into())
     })
 }
 
-fn try_open_nohup_file(path: &str) -> std::io::Result<File> {
+fn try_open_nohup_file(path: &Path) -> std::io::Result<File> {
     let mut opt = std::fs::OpenOptions::new();
     opt.create(true).append(true);
     platform::set_output_file_mode(&mut opt);

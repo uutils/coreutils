@@ -292,6 +292,103 @@ fn test_nohup_non_utf8_command_path() {
         .stdout_only(format!("nohup {}\n", uucore::crate_version!()));
 }
 
+#[test]
+#[cfg(unix)]
+fn test_nohup_fallback_to_non_utf8_home_open_failed() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use uucore::display::Quotable;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    // Making nohup.out a directory forces opening ./nohup.out to fail with EISDIR,
+    // triggering the $HOME/nohup.out fallback without relying on chmod.
+    at.mkdir("nohup.out");
+
+    let missing_home = at.plus(OsStr::from_bytes(b"nonexistent-home-\x80"));
+    let expected_fallback = missing_home.join("nohup.out");
+
+    let result = ts
+        .ucmd()
+        .env("HOME", &missing_home)
+        .terminal_simulation(true)
+        .arg("true")
+        .fails_with_code(125);
+
+    let stderr = String::from_utf8_lossy(result.stderr());
+    assert!(
+        stderr.contains("failed to open 'nohup.out'"),
+        "expected ./nohup.out open failure in stderr, got: {stderr:?}"
+    );
+    assert!(
+        stderr.contains(&format!("failed to open {}", expected_fallback.quote())),
+        "expected fallback $HOME/nohup.out open failure in stderr, got: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains('\u{FFFD}'),
+        "stderr must quote non-UTF-8 bytes instead of using U+FFFD, got: {stderr:?}"
+    );
+}
+
+#[test]
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn test_nohup_fallback_to_non_utf8_home() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use uucore::display::Quotable;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    // Force ./nohup.out open failure (EISDIR) so nohup falls back to $HOME/nohup.out.
+    at.mkdir("nohup.out");
+
+    let non_utf8_home = at.plus(OsStr::from_bytes(b"bad\x80dir"));
+    let replacement_home = at.plus("bad\u{FFFD}dir");
+    std::fs::create_dir(&non_utf8_home).unwrap();
+    std::fs::create_dir(&replacement_home).unwrap();
+
+    let expected_out = non_utf8_home.join("nohup.out");
+    let unexpected_out = replacement_home.join("nohup.out");
+
+    let result = ts
+        .ucmd()
+        .env("HOME", &non_utf8_home)
+        .terminal_simulation(true)
+        .args(&["echo", "fallback non-utf8"])
+        .succeeds();
+
+    sleep(std::time::Duration::from_millis(10));
+
+    let stderr = String::from_utf8_lossy(result.stderr());
+    assert!(
+        stderr.contains(&format!(
+            "ignoring input and appending output to {}",
+            expected_out.quote()
+        )),
+        "expected quoted non-UTF-8 fallback path in stderr, got: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains('\u{FFFD}'),
+        "stderr must not contain U+FFFD replacement characters, got: {stderr:?}"
+    );
+
+    assert!(
+        expected_out.exists(),
+        "expected nohup.out under exact non-UTF-8 HOME bytes"
+    );
+    assert!(
+        !unexpected_out.exists(),
+        "nohup.out must not be created under the U+FFFD replacement path"
+    );
+    let content = std::fs::read_to_string(&expected_out).unwrap();
+    assert!(
+        content.contains("fallback non-utf8"),
+        "expected command output in fallback nohup.out, got: {content:?}"
+    );
+}
+
 // Test stderr is redirected to stdout
 #[test]
 #[cfg(any(
