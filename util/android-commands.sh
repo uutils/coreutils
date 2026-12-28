@@ -474,7 +474,7 @@ install_packages_via_ssh_using_apt() {
     echo "set apt repository url: $repo_url"
     run_command_via_ssh "echo $repo_url | dd of=\$PREFIX/etc/apt/sources.list"
 
-    run_command_via_ssh "apt update; yes | apt install $install_package_list -y"
+    run_command_via_ssh "apt update --error-on=any && yes | apt install $install_package_list -y"
 }
 
 apt_upgrade_all_packages() {
@@ -483,7 +483,7 @@ apt_upgrade_all_packages() {
     echo "set apt repository url: $repo_url"
     run_command_via_ssh "echo $repo_url | dd of=\$PREFIX/etc/apt/sources.list"
 
-    run_command_via_ssh "apt update; yes | apt upgrade -y"
+    run_command_via_ssh "apt update --error-on=any && yes | apt upgrade -y"
 }
 
 generate_and_install_public_key() {
@@ -519,9 +519,10 @@ snapshot() {
 
     reinit_ssh_connection || return 1
 
-    apt_upgrade_all_packages
+    # every try uses the next mirror
+    run_with_retry 3 apt_upgrade_all_packages || return 1
 
-    install_packages_via_ssh_using_apt "rust binutils openssl tar mount-utils"
+    run_with_retry 3 install_packages_via_ssh_using_apt "rust binutils openssl tar mount-utils" || return 1
 
     echo "Read /proc/cpuinfo"
     run_command_via_ssh "cat /proc/cpuinfo"
