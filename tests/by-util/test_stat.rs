@@ -35,6 +35,7 @@ fn test_invalid_option() {
 #[case::raw_byte(&["--printf", r"\x0a"])]
 #[case::file_literal(&["--printf", "\n"])]
 #[case::filesystem_literal(&["-f", "--printf", "\n"])]
+#[cfg_attr(feature = "json", case::json(&["--output-format=json"]))]
 fn test_stdout_write_error(#[case] args: &[&str]) {
     let dev_full = File::options().write(true).open("/dev/full").unwrap();
 
