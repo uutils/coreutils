@@ -16,14 +16,16 @@
 //! Even though they are distinct classes, they share common functionality.
 //! Access to this common functionality is provided in `OwnedFileDescriptorOrHandle`.
 
+use core::ops::Deref;
 use std::fs::{File, OpenOptions};
 use std::io;
-#[cfg(all(feature = "rustix", not(windows)))]
-use std::os::fd::BorrowedFd;
+use std::mem::ManuallyDrop;
 #[cfg(not(windows))]
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
 #[cfg(windows)]
-use std::os::windows::io::{AsHandle, OwnedHandle};
+use std::os::windows::io::{
+    AsHandle, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle,
+};
 use std::path::Path;
 use std::process::Stdio;
 
@@ -35,6 +37,148 @@ pub const DEFAULT_BUF_SIZE: usize = if cfg!(target_os = "espidf") {
 } else {
     8 * 1024
 };
+
+pub struct StdinFile(ManuallyDrop<File>);
+
+pub struct StdoutFile(ManuallyDrop<File>);
+
+pub struct StderrFile(ManuallyDrop<File>);
+
+pub fn stdin_file() -> StdinFile {
+    #[cfg(not(windows))]
+    // SAFETY: We ensure that the owned file descriptor is never closed by
+    // wrapping the `File` in `ManuallyDrop`.
+    let owned = unsafe { OwnedFd::from_raw_fd(io::stdin().as_raw_fd()) };
+    #[cfg(windows)]
+    // SAFETY: We ensure that the owned handle is never closed by wrapping
+    // the `File` in `ManuallyDrop`.
+    let owned = unsafe { OwnedHandle::from_raw_handle(io::stdin().as_raw_handle()) };
+    StdinFile(ManuallyDrop::new(File::from(owned)))
+}
+
+pub fn stdout_file() -> StdoutFile {
+    #[cfg(not(windows))]
+    // SAFETY: We ensure that the owned file descriptor is never closed by
+    // wrapping the `File` in `ManuallyDrop`.
+    let owned = unsafe { OwnedFd::from_raw_fd(io::stdout().as_raw_fd()) };
+    #[cfg(windows)]
+    // SAFETY: We ensure that the owned handle is never closed by wrapping
+    // the `File` in `ManuallyDrop`.
+    let owned = unsafe { OwnedHandle::from_raw_handle(io::stdout().as_raw_handle()) };
+    StdoutFile(ManuallyDrop::new(File::from(owned)))
+}
+
+pub fn stderr_file() -> StderrFile {
+    #[cfg(not(windows))]
+    // SAFETY: We ensure that the owned file descriptor is never closed by
+    // wrapping the `File` in `ManuallyDrop`.
+    let owned = unsafe { OwnedFd::from_raw_fd(io::stderr().as_raw_fd()) };
+    #[cfg(windows)]
+    // SAFETY: We ensure that the owned handle is never closed by wrapping
+    // the `File` in `ManuallyDrop`.
+    let owned = unsafe { OwnedHandle::from_raw_handle(io::stderr().as_raw_handle()) };
+    StderrFile(ManuallyDrop::new(File::from(owned)))
+}
+
+impl Deref for StdinFile {
+    type Target = File;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(not(windows))]
+impl AsFd for StdinFile {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+#[cfg(windows)]
+impl AsHandle for StdinFile {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.0.as_handle()
+    }
+}
+
+impl io::Read for StdinFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl io::Seek for StdinFile {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+impl Deref for StdoutFile {
+    type Target = File;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(not(windows))]
+impl AsFd for StdoutFile {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+#[cfg(windows)]
+impl AsHandle for StdoutFile {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.0.as_handle()
+    }
+}
+
+impl io::Write for StdoutFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl io::Seek for StdoutFile {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+impl Deref for StderrFile {
+    type Target = File;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(not(windows))]
+impl AsFd for StderrFile {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+#[cfg(windows)]
+impl AsHandle for StderrFile {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.0.as_handle()
+    }
+}
+
+impl io::Seek for StderrFile {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
 
 /// Label error by read or write
 #[derive(Debug)]
