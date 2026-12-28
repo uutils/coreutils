@@ -1,12 +1,13 @@
-# spell-checker:ignore busybox testsuite RLH RHP characher zTAIL bindir Dhhmm
+# spell-checker:ignore busybox testsuite RHP characher zTAIL bindir Dhhmm
 # BusyBox test-suite cases that GNU coreutils fails too: they expect BusyBox
 # behavior, and uutils follows GNU. util/disable-suite-tests.sh makes the
 # harness report them as "SKIPPED: <name> (disabled)" instead of running them.
 #
-# Only add a case after checking that GNU coreutils (the release uutils
-# targets, 9.13 when this list was written) gives the same result as
-# uutils (run the suite with bindir= pointing at GNU binaries). A case that
-# GNU passes and uutils fails is a uutils bug: leave it enabled.
+# Only add a case that fails with uutils, after checking that GNU coreutils
+# (the release uutils targets, 9.13 when this list was written) fails it the
+# same way (run the suite with bindir= pointing at GNU binaries). A case that
+# GNU passes and uutils fails is a uutils bug: leave it enabled. A case that
+# uutils passes stays enabled too, even if GNU fails it.
 #
 # Format: "<test name> # <how GNU differs>", the name as printed after
 # "FAIL: ". '#' at the start of a line is a comment.
@@ -17,7 +18,6 @@ cp -P # same "-r not specified" message
 cp -L # same "-r not specified" message
 cp -H # same "-r not specified" message
 cp -RHP # same "-r not specified" message
-cp -RLH # GNU lets the last of -L/-H win (-H: symlinks found while recursing are copied as symlinks), the test expects -L
 date-format-works # GNU date -d rejects BusyBox's YYYY.MM.DD-hh:mm:ss format
 date-u-works # GNU date -d rejects BusyBox's YYYY.MM.DD-hh:mm:ss format
 date-works # GNU date -d rejects BusyBox's MM.DD-hh:mm format ('1.2-3:4')
