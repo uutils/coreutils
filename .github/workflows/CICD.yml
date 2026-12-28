@@ -687,7 +687,7 @@ jobs:
         esac
         popd >/dev/null
     - name: Package manpages and completions
-      if: matrix.job.target == 'x86_64-unknown-linux-gnu' && matrix.job.features == 'feat_os_unix,uudoc'
+      if: matrix.job.target == 'x86_64-unknown-linux-gnu' && contains(matrix.job.features, 'uudoc')
       run: |
         mkdir -p share/{man/man1,bash-completion/completions,fish/vendor_completions.d,zsh/site-functions,elvish/lib}
         _uudoc=target/${{ matrix.job.target }}/release/uudoc
