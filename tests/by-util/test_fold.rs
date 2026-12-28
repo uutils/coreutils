@@ -1050,3 +1050,38 @@ fn test_fold_after_long_line_is_flushed(
         .succeeds()
         .stdout_is_bytes(expected);
 }
+
+#[test]
+fn test_invalid_width_rejected_even_when_overridden() {
+    // GNU checks every width, even one that a later width overrides.
+    let out_of_range = "Numerical result out of range";
+    for (args, bad) in [
+        (vec!["-w0", "-w5"], format!("0': {out_of_range}")),
+        (vec!["-w0", "-5"], format!("0': {out_of_range}")),
+        (vec!["-0", "-w5"], format!("0': {out_of_range}")),
+        (vec!["-wx", "-w5"], "x'".to_string()),
+        (
+            vec!["--width=0", "--width=5"],
+            format!("0': {out_of_range}"),
+        ),
+        (
+            vec!["-w", "0", "--width", "5"],
+            format!("0': {out_of_range}"),
+        ),
+        (vec!["-w-0", "-w5"], "-0'".to_string()),
+        (
+            vec!["-w99999999999999999999999999", "-w5"],
+            format!("99999999999999999999999999': {out_of_range}"),
+        ),
+        // with two bad widths, the first one is reported
+        (vec!["-w0", "-wx"], format!("0': {out_of_range}")),
+        (vec!["-wx", "-wy"], "x'".to_string()),
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .pipe_in("abcdef\n")
+            .fails_with_code(1)
+            .stdout_is("")
+            .stderr_is(format!("fold: invalid number of columns: '{bad}\n"));
+    }
+}

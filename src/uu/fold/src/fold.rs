@@ -60,36 +60,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let bytes = matches.get_flag(options::BYTES);
     let characters = matches.get_flag(options::CHARACTERS);
     let spaces = matches.get_flag(options::SPACES);
-    let poss_width = matches.get_one::<String>(options::WIDTH).cloned();
-
-    // leading blanks are skipped, trailing ones are not.
-    let width = match poss_width {
-        Some(inp_width) => match inp_width
-            .trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C'])
-            .parse::<usize>()
-        {
-            Ok(0) => {
-                return Err(USimpleError::new(
-                    1,
-                    translate!("fold-error-width-out-of-range", "width" => inp_width.quote()),
-                ));
-            }
-            Ok(parsed_width) => parsed_width,
-            Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
-                return Err(USimpleError::new(
-                    1,
-                    translate!("fold-error-width-out-of-range", "width" => inp_width.quote()),
-                ));
-            }
-            Err(_) => {
-                return Err(USimpleError::new(
-                    1,
-                    translate!("fold-error-illegal-width", "width" => inp_width.quote()),
-                ));
-            }
-        },
-        None => 80,
-    };
+    // GNU validates every width given, even one that a later width overrides.
+    let mut width = 80;
+    if let Some(widths) = matches.get_many::<String>(options::WIDTH) {
+        for inp_width in widths {
+            width = parse_width(inp_width)?;
+        }
+    }
 
     let files = match matches.get_many::<OsString>(options::FILE) {
         Some(v) => v.cloned().collect(),
@@ -97,6 +74,28 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     };
 
     fold(&files, bytes, characters, spaces, width)
+}
+
+fn parse_width(inp_width: &str) -> UResult<usize> {
+    // leading blanks are skipped, trailing ones are not.
+    match inp_width
+        .trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C'])
+        .parse::<usize>()
+    {
+        Ok(0) => Err(USimpleError::new(
+            1,
+            translate!("fold-error-width-out-of-range", "width" => inp_width.quote()),
+        )),
+        Ok(parsed_width) => Ok(parsed_width),
+        Err(e) if *e.kind() == IntErrorKind::PosOverflow => Err(USimpleError::new(
+            1,
+            translate!("fold-error-width-out-of-range", "width" => inp_width.quote()),
+        )),
+        Err(_) => Err(USimpleError::new(
+            1,
+            translate!("fold-error-illegal-width", "width" => inp_width.quote()),
+        )),
+    }
 }
 
 pub fn uu_app() -> Command {
@@ -136,6 +135,7 @@ pub fn uu_app() -> Command {
                 .short('w')
                 .help(translate!("fold-width-help"))
                 .value_name("WIDTH")
+                .action(ArgAction::Append)
                 .allow_hyphen_values(true),
         )
         .arg(
