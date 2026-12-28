@@ -271,10 +271,10 @@ fn test_realpath_strip_existing_requires_the_path_to_exist() {
     // -s resolves nothing, so -e has to do the existence check itself.
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
-    at.symlink_file("loop", "loop");
-    at.symlink_file("nowhere", "dangling");
+    at.relative_symlink_file("loop", "loop");
+    at.relative_symlink_file("nowhere", "dangling");
     at.touch("target");
-    at.symlink_file("target", "link");
+    at.relative_symlink_file("target", "link");
 
     for (path, error) in [
         ("missing", "No such file or directory"),

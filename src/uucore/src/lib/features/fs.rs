@@ -365,10 +365,10 @@ fn ensure_is_directory(path: &Path) -> IOResult<()> {
 /// Whether `err` is the system saying that a symbolic link could not be
 /// followed because it loops back on itself.
 fn is_symlink_loop_error(err: &Error) -> bool {
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     let code = libc::ELOOP;
     // ERROR_CANT_RESOLVE_FILENAME
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     let code = 1921;
     err.raw_os_error() == Some(code)
 }
