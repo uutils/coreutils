@@ -10516,3 +10516,17 @@ fn test_cp_attributes_only_backup_with_unreadable_source() {
 
     assert_eq!(at.read("b"), "old");
 }
+
+#[test]
+fn test_cp_attributes_only_backup_reports_source_at_risk() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("b", "current");
+    at.write("b~", "older");
+
+    ucmd.args(&["--attributes-only", "--backup", "b~", "b"])
+        .fails()
+        .stderr_contains("might destroy source");
+
+    assert_eq!(at.read("b"), "current");
+    assert_eq!(at.read("b~"), "older");
+}

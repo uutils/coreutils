@@ -2755,6 +2755,10 @@ fn attributes_only_replaces(source: &Path, dest: &Path, options: &Options) -> bo
     {
         return false;
     }
+    // `handle_existing_dest` reports this.
+    if backup_would_destroy_source(source, dest, &options.backup_suffix, options.backup, true) {
+        return true;
+    }
     // `source` is the backup that would be overwritten.
     !backup_control::get_backup_path(options.backup, dest, &options.backup_suffix)
         .is_some_and(|backup| paths_refer_to_same_file(source, &backup, true))
