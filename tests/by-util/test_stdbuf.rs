@@ -49,9 +49,10 @@ fn test_permission() {
 #[cfg(all(unix, not(feature = "feat_external_libstdbuf")))]
 #[test]
 fn test_command_path_through_file() {
-    let (at, mut ucmd) = at_and_ucmd!();
-    at.touch("file");
-    ucmd.args(&["-o1", "file/command"])
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.touch("file");
+    ts.ucmd()
+        .args(&["-o1", "file/command"])
         .fails_with_code(126)
         .stderr_is("stdbuf: failed to run command 'file/command': Not a directory\n");
 }
