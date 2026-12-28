@@ -1,0 +1,36 @@
+# spell-checker:ignore busybox testsuite RLH RHP characher zTAIL bindir Dhhmm
+# BusyBox test-suite cases that GNU coreutils fails too: they expect BusyBox
+# behavior, and uutils follows GNU. util/disable-suite-tests.sh makes the
+# harness report them as "SKIPPED: <name> (disabled)" instead of running them.
+#
+# Only add a case after checking that GNU coreutils (the release uutils
+# targets, 9.13 when this list was written) gives the same result as
+# uutils (run the suite with bindir= pointing at GNU binaries). A case that
+# GNU passes and uutils fails is a uutils bug: leave it enabled.
+#
+# Format: "<test name> # <how GNU differs>", the name as printed after
+# "FAIL: ". '#' at the start of a line is a comment.
+
+cp # GNU says "cp: -r not specified; omitting directory 'dir'", BusyBox "cp: omitting directory 'dir'"
+cp -d # same "-r not specified" message
+cp -P # same "-r not specified" message
+cp -L # same "-r not specified" message
+cp -H # same "-r not specified" message
+cp -RHP # same "-r not specified" message
+cp -RLH # GNU lets the last of -L/-H win (-H: symlinks found while recursing are copied as symlinks), the test expects -L
+date-format-works # GNU date -d rejects BusyBox's YYYY.MM.DD-hh:mm:ss format
+date-u-works # GNU date -d rejects BusyBox's YYYY.MM.DD-hh:mm:ss format
+date-works # GNU date -d rejects BusyBox's MM.DD-hh:mm format ('1.2-3:4')
+date-works-1 # GNU date -d rejects BusyBox's [[CC]YY]MMDDhhmm format ('200001231133')
+ls -q # harness: dash's printf builtin has no \x, so the fixture name is wrong; GNU and uutils match the expectation with the right name
+ls -Q # harness: same broken fixture as "ls -q"
+ls -qQ # harness: same broken fixture as "ls -q"
+od -f # GNU prints a zero float as "0", BusyBox as "0.0000000e+00"
+printf understands %d '"x' "'y" "'zTAIL" # GNU warns on stderr that the characters after the constant were ignored
+printf handles %d bad_input # GNU says "'bad': expected a numeric value" and "value not completely converted", BusyBox "invalid number 'bad'"
+printf aborts on bare % # GNU says "%: invalid conversion specification", BusyBox "invalid format"
+printf aborts on %r # GNU says "%r: invalid conversion specification", BusyBox "invalid format"
+seq count by zero # GNU rejects a zero increment ("invalid Zero increment value"), BusyBox prints the first number forever
+sum -r file doesn't print file's name # GNU sum -r prints the file name after the checksum
+unexpand case 7 # GNU leaves "123 <tab> 45678" unchanged
+unexpand with unicode characher 0x394 # GNU leaves the line unchanged

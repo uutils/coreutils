@@ -184,6 +184,8 @@ toybox-src:
 		sed -i -e "s|TESTDIR=\".*\"|TESTDIR=\"$(BUILDDIR)\"|g" $(TOYBOX_SRC)/scripts/test.sh; \
 		sed -i -e "s/ || exit 1//g" $(TOYBOX_SRC)/scripts/test.sh; \
 	fi ;
+	# skip the cases listed in util/toybox-disabled-tests.txt
+	$(BASEDIR)/util/disable-suite-tests.sh toybox "$(TOYBOX_SRC)"
 
 busybox-src:
 	if [ ! -e "$(BUSYBOX_SRC)" ] ; then \
@@ -191,6 +193,8 @@ busybox-src:
 		$(call fetch_verified,$(BUSYBOX_ROOT)/$(BUSYBOX_TAR),$(BUSYBOX_SHA),$(THIRDPARTY_URL)/busybox-$(BUSYBOX_VER)/$(BUSYBOX_TAR),https://busybox.net/downloads/$(BUSYBOX_TAR)) || exit 1 ; \
 		tar -C "$(BUSYBOX_ROOT)" -xf "$(BUSYBOX_ROOT)/$(BUSYBOX_TAR)" ; \
 	fi ;
+	# skip the cases listed in util/busybox-disabled-tests.txt
+	$(BASEDIR)/util/disable-suite-tests.sh busybox "$(BUSYBOX_SRC)"
 
 # This is a busybox-specific config file their test suite wants to parse.
 # Order-only on the build: it creates $(BUILDDIR), which a parallel make may not have yet.
