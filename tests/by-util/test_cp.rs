@@ -1870,7 +1870,8 @@ fn test_cp_backup_missing_source_keeps_fifo() {
 }
 
 #[test]
-#[cfg(all(unix, not(target_os = "android")))]
+// On NetBSD, renaming a file to another hard link of it removes the old name.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "netbsd"))))]
 fn test_cp_backup_is_already_a_hard_link_to_the_fifo() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("source", "content");
@@ -1888,7 +1889,8 @@ fn test_cp_backup_is_already_a_hard_link_to_the_fifo() {
 
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
-#[cfg(all(unix, not(target_os = "android")))]
+// On NetBSD, renaming a file to another hard link of it removes the old name.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "netbsd"))))]
 fn test_cp_backup_is_already_a_hard_link_to_the_symlink() {
     for (args, is_replaced) in [
         (&["source", "dest"][..], false),
