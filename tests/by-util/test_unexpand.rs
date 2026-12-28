@@ -704,3 +704,33 @@ fn test_bidi_directory_name_error() {
         .fails_with_code(1)
         .stderr_contains(format!("unexpand: {name}: "));
 }
+
+#[test]
+fn test_specifier_in_repeated_tabs_applies_after_all_stops() {
+    // A +N or /N that ends one --tabs value applies after all the tab stops,
+    // so `-t/2 -t4` is the list `4,/2` rather than `/2,4`.
+    let input = "\t\tx\n    y   z\n                q\n      r\n";
+    let slash2 = "\t\tx\n\ty\t\tz\n\t\t\t\t\t\t\tq\n\t\tr\n";
+    let slash3 = "\t\tx\n\t\ty\t  z\n\t\t\t\t\t\t q\n\t\t\tr\n";
+    for (args, expected) in [
+        (vec!["-t/2", "-t4"], slash2),
+        (vec!["-t4", "-t/2"], slash2),
+        (vec!["-t/2", "-t4", "-t6"], slash2),
+        (vec!["--tabs=/2", "--tabs=4"], slash2),
+        (vec!["-t/,2", "-t4"], slash2),
+        (vec!["-t/ 2", "-t4"], slash2),
+        (vec!["-t/3", "-t2,4"], slash3),
+        (vec!["-t2,/3", "-t4"], slash3),
+        (
+            vec!["-t", "/2", "-t", "4 8"],
+            "\t\tx\n\ty\tz\n\t\t\t\t\t\tq\n\t  r\n",
+        ),
+        (vec!["-t+3", "-t4"], "\t\tx\n\ty\t z\n\t\t\t\t\tq\n\t  r\n"),
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
