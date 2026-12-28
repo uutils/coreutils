@@ -292,6 +292,16 @@ fn reference_file_size(path: &Path, metadata: &Metadata) -> io::Result<u64> {
     options.open(path)?.seek(SeekFrom::End(0))
 }
 
+/// Metadata of an existing file, taken from its handle instead of its path.
+fn open_file_metadata(path: &Path) -> UResult<Metadata> {
+    let file = OpenOptions::new().write(true).open(path).map_err_context(
+        || translate!("truncate-error-cannot-open-for-writing", "filename" => path.quote()),
+    )?;
+    file.metadata().map_err_context(
+        || translate!("truncate-error-cannot-get-size", "filename" => path.quote()),
+    )
+}
+
 fn file_truncate(
     filename: &OsString,
     no_create: bool,
@@ -303,21 +313,29 @@ fn file_truncate(
     let path = Path::new(filename);
 
     // Get the length of the file.
-    let file_metadata = metadata(path);
-    let file_size = match file_metadata.as_ref() {
-        Ok(metadata) => {
-            // A pipe has no length. Do this check here to avoid duplicate `stat()` syscall.
-            #[cfg(unix)]
-            if metadata.file_type().is_fifo() {
-                return Err(USimpleError::new(
-                    1,
-                    translate!("truncate-error-cannot-open-no-device", "filename" => filename.to_string_lossy().quote()),
-                ));
-            }
-            metadata.len()
+    let needs_metadata = io_blocks || (reference_size.is_none() && !mode.is_absolute());
+    let file_metadata = match metadata(path) {
+        // Only a missing file has no length. Any other file may still have data
+        // to lose, so get its length from the opened file or give up.
+        Err(error) if needs_metadata && error.kind() != ErrorKind::NotFound => {
+            Some(open_file_metadata(path)?)
         }
-        Err(_) => 0,
+        result => result.ok(),
     };
+
+    // A pipe has no length. Do this check here to avoid duplicate `stat()` syscall.
+    #[cfg(unix)]
+    if file_metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.file_type().is_fifo())
+    {
+        return Err(USimpleError::new(
+            1,
+            translate!("truncate-error-cannot-open-no-device", "filename" => filename.to_string_lossy().quote()),
+        ));
+    }
+
+    let file_size = file_metadata.as_ref().map_or(0, Metadata::len);
 
     // The reference size can be either:
     //
@@ -326,7 +344,7 @@ fn file_truncate(
     let actual_reference_size = reference_size.unwrap_or(file_size);
 
     let mode = if io_blocks {
-        let factor = io_block_size(path, file_metadata.as_ref().ok());
+        let factor = io_block_size(path, file_metadata.as_ref());
         mode.scaled_by(factor).map_err(|error| match error {
             SizeCalculationError::Overflow => USimpleError::new(
                 1,

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) RFILE
+// spell-checker:ignore (words) RFILE newfstatat
 
 use std::io::{Seek, SeekFrom, Write};
 #[cfg(unix)]
@@ -567,6 +567,62 @@ fn test_no_such_dir() {
         .fails()
         .no_stdout()
         .stderr_contains("cannot open 'a/b' for writing: No such file or directory");
+}
+
+/// A failed size lookup must not be taken for an empty file, which would cut
+/// the file to the size it was meant to grow by.
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_relative_size_with_failing_stat() {
+    use std::process::Command;
+
+    const CONTENTS: &str = "scratch data only\n";
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let file = at.plus_as_string(FILE1);
+    // Truncate the file while `inject` makes its size lookups fail.
+    let run = |inject: &str, args: &[&str]| {
+        at.write(FILE1, CONTENTS);
+        Command::new("strace")
+            .args(["-qqq", "-o", "/dev/null", "-P", &file, "-e", inject])
+            .arg(&ts.bin_path)
+            .arg("truncate")
+            .args(args)
+            .arg(&file)
+            .output()
+    };
+    let stat_fails = "inject=stat,statx,newfstatat:error=EIO:when=1";
+    let all_fail = "inject=stat,statx,fstat,newfstatat:error=EIO";
+
+    if !run(stat_fails, &["-s", "3"]).is_ok_and(|output| output.status.success()) {
+        eprintln!("TEST SKIPPED: strace syscall injection is not available");
+        return;
+    }
+    assert_eq!(at.read(FILE1), "scr");
+
+    // The opened file still knows its size.
+    let output = run(stat_fails, &["-s", "+5"]).unwrap();
+    assert!(output.status.success());
+    assert_eq!(at.read(FILE1), format!("{CONTENTS}\0\0\0\0\0"));
+
+    // Without any size, report the error and leave the file alone.
+    for size in ["+5", "-5", "<5", ">5", "/5", "%5"] {
+        let output = run(all_fail, &["-s", size]).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{size}: {stderr}");
+        assert!(
+            stderr.contains("cannot get the size of") && stderr.contains("Input/output error"),
+            "{size}: {stderr}"
+        );
+        assert_eq!(at.read(FILE1), CONTENTS, "{size}");
+    }
+
+    // An absolute size does not depend on the current one.
+    let output = run(all_fail, &["-s", "5"]).unwrap();
+    assert!(output.status.success());
+    assert_eq!(at.read(FILE1), "scrat");
 }
 
 /// Test that truncate processes every file even if one fails.
