@@ -346,6 +346,7 @@ impl LineFormat {
         if !is_valid_algo {
             return None;
         }
+        debug_assert!(str::from_utf8(algo).is_ok());
         // SAFETY: we just validated the contents of algo, we can unsafely make a
         // String from it
         let algo_utf8 = unsafe { String::from_utf8_unchecked(algo.to_vec()) };
@@ -489,6 +490,7 @@ impl LineFormat {
             return None;
         }
 
+        debug_assert!(str::from_utf8(checksum).is_ok());
         // SAFETY: we just validated the contents of checksum, we can unsafely make a
         // String from it
         Some(unsafe { String::from_utf8_unchecked(checksum.to_vec()) })
@@ -1199,6 +1201,9 @@ mod tests {
             (b"\t MD5 (blanks) = fds65dsf46as5df4d6f54asds5d7f7g9", Some((b"MD5", None, b"blanks", b"fds65dsf46as5df4d6f54asds5d7f7g9"))),
             (b"\x0cMD5 (formfeed) = fds65dsf46as5df4d6f54asds5d7f7g9", None),
             (b"\rMD5 (return) = fds65dsf46as5df4d6f54asds5d7f7g9", None),
+            // the algorithm name and the digest are never valid with non-UTF-8 bytes
+            (b"MD5\xff (f) = fds65dsf46as5df4d6f54asds5d7f7g9", None),
+            (b"MD5 (f) = fds65dsf46as5df4d6f54asds5d7f7\xff9", None),
             // spell-checker:enable
         ];
 
