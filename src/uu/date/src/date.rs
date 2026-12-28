@@ -1093,10 +1093,7 @@ fn set_and_echo(input: &str, now: &ZonedDateTime, settings: &Settings) -> UResul
     let mut trace = settings.debug.then(|| debug::Trace::new(settings));
     match parse_date(input, now, trace.as_mut().map(|t| (input, t))) {
         Ok(ParsedDateTime::InRange(date)) => {
-            show_if_err!(set_system_datetime(convert_for_set(
-                date.clone(),
-                settings.utc
-            )));
+            show_if_err!(set_system_datetime(date.timestamp()));
 
             let output = OutputContext::new(settings);
             let mut stdout = BufWriter::new(uucore::io::stdout_line());
@@ -2205,27 +2202,18 @@ fn get_clock_resolution() -> Timestamp {
 }
 
 #[cfg(not(any(unix, windows, target_os = "wasi")))]
-fn set_system_datetime(_date: ZonedDateTime) -> UResult<()> {
+fn set_system_datetime(_timestamp: Timestamp) -> UResult<()> {
     unimplemented!("setting date not implemented (unsupported target)");
-}
-
-/// Convert a parsed date for the system clock.
-fn convert_for_set(date: ZonedDateTime, utc: bool) -> ZonedDateTime {
-    if utc {
-        date.timestamp().to_zoned_datetime(TimeZone::UTC)
-    } else {
-        date
-    }
 }
 
 #[cfg(target_os = "wasi")]
 /// The WASI sandbox has no syscall for setting the wall clock.
-fn set_system_datetime(_date: ZonedDateTime) -> UResult<()> {
+fn set_system_datetime(_timestamp: Timestamp) -> UResult<()> {
     Err(Box::new(DateError::SettingDateNotSupportedWasi))
 }
 
 #[cfg(target_os = "redox")]
-fn set_system_datetime(_date: ZonedDateTime) -> UResult<()> {
+fn set_system_datetime(_timestamp: Timestamp) -> UResult<()> {
     Err(Box::new(DateError::SettingDateNotSupportedRedox))
 }
 
@@ -2235,13 +2223,12 @@ fn set_system_datetime(_date: ZonedDateTime) -> UResult<()> {
 /// `<https://linux.die.net/man/3/clock_settime>`
 /// `<https://www.gnu.org/software/libc/manual/html_node/Time-Types.html>`
 #[cfg(all(unix, not(target_os = "redox")))]
-fn set_system_datetime(date: ZonedDateTime) -> UResult<()> {
+fn set_system_datetime(timestamp: Timestamp) -> UResult<()> {
     use rustix::time::{ClockId, Timespec, clock_settime};
 
-    let ts = date.timestamp();
     let timespec = Timespec {
-        tv_sec: ts.as_second() as _,
-        tv_nsec: ts.subsec_nanosecond() as _,
+        tv_sec: timestamp.as_second() as _,
+        tv_nsec: timestamp.subsec_nanosecond() as _,
     };
 
     clock_settime(ClockId::Realtime, timespec)
@@ -2249,13 +2236,11 @@ fn set_system_datetime(date: ZonedDateTime) -> UResult<()> {
         .map_err_context(|| translate!("date-error-cannot-set-date"))
 }
 
-/// System call to set date (Windows).
-/// See here for more:
-/// * <https://docs.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-setsystemtime>
-/// * <https://docs.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-systemtime>
 #[cfg(windows)]
-fn set_system_datetime(date: ZonedDateTime) -> UResult<()> {
-    let system_time = SYSTEMTIME {
+fn windows_system_time(timestamp: Timestamp) -> SYSTEMTIME {
+    // SetSystemTime expects UTC fields even when the input was local time.
+    let date = timestamp.to_zoned_datetime(TimeZone::UTC);
+    SYSTEMTIME {
         wYear: date.year() as u16,
         wMonth: date.month() as u16,
         // Ignored
@@ -2266,8 +2251,16 @@ fn set_system_datetime(date: ZonedDateTime) -> UResult<()> {
         wSecond: date.second() as u16,
         // TODO: be careful of leap seconds - valid range is [0, 999] - how to handle?
         wMilliseconds: ((date.subsec_nanosecond() / 1_000_000) % 1000) as u16,
-    };
+    }
+}
 
+/// System call to set date (Windows).
+/// See here for more:
+/// * <https://docs.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-setsystemtime>
+/// * <https://docs.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-systemtime>
+#[cfg(windows)]
+fn set_system_datetime(timestamp: Timestamp) -> UResult<()> {
+    let system_time = windows_system_time(timestamp);
     let result = unsafe { SetSystemTime(&raw const system_time) };
 
     if result == 0 {
@@ -2281,6 +2274,16 @@ fn set_system_datetime(date: ZonedDateTime) -> UResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn test_windows_system_time_uses_utc() {
+        let local: ZonedDateTime = "2024-01-01T01:02:03.456+08:00[+08:00]".parse().unwrap();
+        let utc = windows_system_time(local.timestamp());
+        assert_eq!((utc.wYear, utc.wMonth, utc.wDay), (2023, 12, 31));
+        assert_eq!((utc.wHour, utc.wMinute, utc.wSecond), (17, 2, 3));
+        assert_eq!(utc.wMilliseconds, 456);
+    }
 
     #[test]
     fn test_parse_military_timezone_with_offset() {
@@ -2324,18 +2327,6 @@ mod tests {
             .into_zoned()
             .unwrap();
         assert_eq!(result.date(), jiff::civil::date(2025, 3, 14));
-    }
-
-    #[test]
-    fn test_utc_conversion_preserves_offset() {
-        let now = ZonedDateTime::now();
-
-        let date = parse_date("Sat 20 Mar 2021 14:53:01 AWST", &now, None)
-            .unwrap()
-            .into_zoned()
-            .unwrap();
-        let utc = convert_for_set(date, true);
-        assert_eq!((utc.hour(), utc.minute(), utc.second()), (6, 53, 1)); // AWST(+08:00) -> -8h
     }
 
     #[test]
