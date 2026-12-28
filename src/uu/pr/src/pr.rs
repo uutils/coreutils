@@ -777,7 +777,7 @@ fn build_options(
 
     let is_merge_mode = matches.get_flag(options::MERGE);
 
-    if is_merge_mode && matches.contains_id(options::COLUMNS) {
+    if is_merge_mode && (matches.contains_id(options::COLUMNS) || operands.column.is_some()) {
         return Err(PrError::EncounteredErrors {
             msg: translate!("pr-error-column-merge-conflict"),
         });
