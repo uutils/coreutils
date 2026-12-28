@@ -385,7 +385,7 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          # - { os , target , default-features,  features , use-cross , toolchain, skip-tests, workspace-tests, skip-package, skip-publish }
+          # - { os , target , default-features,  features , use-cross , skip-tests, workspace-tests, skip-package, skip-publish }
           # `pgo: PGO` marks a published target whose instrumented binary the
           # runner can execute, which is what training a profile needs. It is
           # therefore off for the `cross` targets (no emulator) and the wasm
@@ -453,8 +453,6 @@ jobs:
         TOOLCHAIN="stable" ## default to "stable" toolchain
         # * specify alternate/non-default TOOLCHAIN for *-pc-windows-gnu targets; gnu targets on Windows are broken for the standard *-pc-windows-msvc toolchain (refs: GH:rust-lang/rust#47048, GH:rust-lang/rust#53454, GH:rust-lang/cargo#6754)
         case ${{ matrix.job.target }} in *-pc-windows-gnu) TOOLCHAIN="stable-${{ matrix.job.target }}" ;; esac;
-        # * use requested TOOLCHAIN if specified
-        if [ -n "${{ matrix.job.toolchain }}" ]; then TOOLCHAIN="${{ matrix.job.toolchain }}" ; fi
         outputs TOOLCHAIN
         # staging directory
         STAGING='_staging'
@@ -729,7 +727,7 @@ jobs:
           # FIXME: Re-enable macos code coverage
           # - { os: macos-latest   , features: macos }
           # FIXME: Re-enable Code Coverage on windows, which currently fails due to "profiler_builtins". See #6686.
-          # - { os: windows-latest , features: windows, toolchain: stable-x86_64-pc-windows-gnu }
+          # - { os: windows-latest , features: windows }
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -761,8 +759,6 @@ jobs:
         # * specify gnu-type TOOLCHAIN for windows; `grcov` requires gnu-style code coverage data files
         case ${{ matrix.job.os }} in windows-*) TOOLCHAIN="$TOOLCHAIN-x86_64-pc-windows-gnu" ;; esac;
 
-        # * use requested TOOLCHAIN if specified
-        if [ -n "${{ matrix.job.toolchain }}" ]; then TOOLCHAIN="${{ matrix.job.toolchain }}" ; fi
         outputs TOOLCHAIN
 
         # target-specific options
