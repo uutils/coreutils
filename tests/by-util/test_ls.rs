@@ -6157,9 +6157,14 @@ fn test_ls_dired_offsets_after_dir_without_entries() {
     at.touch("tree/b/y");
     let result = scene.ucmd().args(&["--dired", "-R", "tree"]).succeeds();
     assert_eq!(dired_names(result.stdout_str()), ["a", "b", "y"]);
+    let sep = std::path::MAIN_SEPARATOR;
     assert_eq!(
         subdired_names(result.stdout_str()),
-        ["tree", "tree/a", "tree/b"]
+        [
+            "tree".to_string(),
+            format!("tree{sep}a"),
+            format!("tree{sep}b")
+        ]
     );
 }
 
