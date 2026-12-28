@@ -1,4 +1,4 @@
-# spell-checker:ignore (misc) testsuite runtest findstring (targets) busytest toybox distclean pkgs nextest ; (vars/env) BINDIR BUILDDIR CARGOFLAGS CFLAGS DESTDIR DOCSDIR INSTALLDIR INSTALLEES MULTICALL DATAROOTDIR TESTDIR manpages
+# spell-checker:ignore (misc) testsuite runtest findstring (targets) busytest toybox distclean pkgs nextest ; (vars/env) BINDIR BUILDDIR CARGOFLAGS CFLAGS DESTDIR DOCSDIR INSTALLDIR INSTALLEES MULTICALL DATAROOTDIR TESTDIR manpages THIRDPARTY
 
 # Config options
 ifneq (,$(filter install, $(MAKECMDGOALS)))
@@ -56,12 +56,24 @@ PKG_BUILDDIR  := $(BUILDDIR)/deps
 DOCSDIR       := $(BASEDIR)/docs
 
 BUSYBOX_ROOT := $(BASEDIR)/tmp
-BUSYBOX_VER  := 1.36.1
+BUSYBOX_VER  := 1.38.0
 BUSYBOX_SRC  := $(BUSYBOX_ROOT)/busybox-$(BUSYBOX_VER)
+BUSYBOX_TAR  := busybox-$(BUSYBOX_VER).tar.bz2
+BUSYBOX_SHA  := 34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2
 
 TOYBOX_ROOT := $(BASEDIR)/tmp
-TOYBOX_VER  := 0.8.12
+TOYBOX_VER  := 0.8.15
 TOYBOX_SRC  := $(TOYBOX_ROOT)/toybox-$(TOYBOX_VER)
+TOYBOX_TAR  := toybox-$(TOYBOX_VER).tar.gz
+TOYBOX_SHA  := 44e2bab43dfe2c171743297631ce558c6d9ed38b87a66fd751cef617574b375e
+
+# Copies of the third-party test suites, see https://github.com/uutils/thirdparty-artifacts
+THIRDPARTY_URL := https://github.com/uutils/thirdparty-artifacts/releases/download
+
+# $(call fetch_verified,<output file>,<sha256>,<url>,<fallback url>)
+# Download from <url>, or from <fallback url> if that fails; fail unless the checksum matches.
+fetch_verified = { curl -fsSL "$(3)" -o "$(1)" || curl -fsSL "$(4)" -o "$(1)" ; } && \
+	echo "$(2)  $(1)" | sha256sum -c -
 
 # Detect the target system
 # See https://doc.rust-lang.org/beta/rustc/platform-support.html
@@ -167,8 +179,8 @@ test_toybox:
 toybox-src:
 	if [ ! -e "$(TOYBOX_SRC)" ] ; then \
 		$(INSTALL) -d "$(TOYBOX_ROOT)" ; \
-		curl -Ls "https://github.com/landley/toybox/archive/refs/tags/$(TOYBOX_VER).tar.gz" -o "$(TOYBOX_ROOT)/$(TOYBOX_VER).tar.gz" ; \
-		tar -C "$(TOYBOX_ROOT)" -xf "$(TOYBOX_ROOT)/$(TOYBOX_VER).tar.gz" ; \
+		$(call fetch_verified,$(TOYBOX_ROOT)/$(TOYBOX_TAR),$(TOYBOX_SHA),$(THIRDPARTY_URL)/toybox-$(TOYBOX_VER)/$(TOYBOX_TAR),https://landley.net/toybox/downloads/$(TOYBOX_TAR)) || exit 1 ; \
+		tar -C "$(TOYBOX_ROOT)" -xf "$(TOYBOX_ROOT)/$(TOYBOX_TAR)" ; \
 		sed -i -e "s|TESTDIR=\".*\"|TESTDIR=\"$(BUILDDIR)\"|g" $(TOYBOX_SRC)/scripts/test.sh; \
 		sed -i -e "s/ || exit 1//g" $(TOYBOX_SRC)/scripts/test.sh; \
 	fi ;
@@ -176,8 +188,8 @@ toybox-src:
 busybox-src:
 	if [ ! -e "$(BUSYBOX_SRC)" ] ; then \
 		$(INSTALL) -d "$(BUSYBOX_ROOT)" ; \
-		curl -Ls "https://github.com/mirror/busybox/archive/refs/tags/$(subst .,_,$(BUSYBOX_VER)).tar.gz" -o "$(BUSYBOX_ROOT)/busybox-$(BUSYBOX_VER).tar.gz" ; \
-		tar -C "$(BUSYBOX_ROOT)" -xf "$(BUSYBOX_ROOT)/busybox-$(BUSYBOX_VER).tar.gz" ; \
+		$(call fetch_verified,$(BUSYBOX_ROOT)/$(BUSYBOX_TAR),$(BUSYBOX_SHA),$(THIRDPARTY_URL)/busybox-$(BUSYBOX_VER)/$(BUSYBOX_TAR),https://busybox.net/downloads/$(BUSYBOX_TAR)) || exit 1 ; \
+		tar -C "$(BUSYBOX_ROOT)" -xf "$(BUSYBOX_ROOT)/$(BUSYBOX_TAR)" ; \
 	fi ;
 
 # This is a busybox-specific config file their test suite wants to parse.
