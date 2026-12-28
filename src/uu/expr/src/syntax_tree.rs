@@ -5,7 +5,7 @@
 
 // spell-checker:ignore (ToDO) ints paren prec multibytes aaaabc metacharacter zabc
 
-use std::{cell::Cell, collections::BTreeMap};
+use std::{cell::Cell, collections::BTreeMap, iter::Peekable};
 
 use fancy_regex::{Regex, RegexBuilder};
 use num_bigint::BigInt;
@@ -227,6 +227,39 @@ where
     }
 }
 
+/// Consume a BRE bracket expression after its opening `[`, including its closing `]`.
+fn consume_bre_bracket(
+    chars: &mut Peekable<impl Iterator<Item = char>>,
+    mut visit: impl FnMut(char),
+) {
+    if let Some(caret) = chars.next_if_eq(&'^') {
+        visit(caret);
+    }
+    // A closing bracket at the start of the list is a literal member.
+    if let Some(bracket) = chars.next_if_eq(&']') {
+        visit(bracket);
+    }
+
+    let mut element_delimiter = None;
+    let mut prev = '\0';
+    while let Some(curr) = chars.next() {
+        visit(curr);
+        match (element_delimiter, curr) {
+            // POSIX elements such as [:digit:] have their own closing bracket.
+            (None, '[') => {
+                element_delimiter = chars
+                    .peek()
+                    .copied()
+                    .filter(|c| matches!(c, ':' | '.' | '='));
+            }
+            (Some(delimiter), ']') if prev == delimiter => element_delimiter = None,
+            (None, ']') => break,
+            _ => {}
+        }
+        prev = curr;
+    }
+}
+
 /// Check for errors in a supplied regular expression
 ///
 /// GNU coreutils shows messages for invalid regular expressions
@@ -244,9 +277,15 @@ fn check_posix_regex_errors(pattern: &str) -> ExprResult<()> {
     let mut prev = '\0';
     let mut curr_is_escaped = false;
 
-    for curr in pattern.chars() {
+    let mut chars = pattern.chars().peekable();
+    while let Some(curr) = chars.next() {
         curr_is_escaped = prev == '\\' && !curr_is_escaped;
         match (curr_is_escaped, curr) {
+            (false, '[') => {
+                consume_bre_bracket(&mut chars, |_| {});
+                prev = ']';
+                continue;
+            }
             (true, '(') => escaped_parens += 1,
             (true, ')') => {
                 escaped_parens = escaped_parens
@@ -270,42 +309,26 @@ fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
     let mut pattern_chars = pattern_str.chars().peekable();
     let mut prev = '\0';
     let mut prev_is_escaped = false;
-    let mut in_bracket = false;
-    let mut bracket_start_idx = 0;
-    let mut bracket_element_delimiter = None;
     let mut is_start_of_expression = true;
     let mut after_anchor_caret = false;
 
-    while let Some(curr) = pattern_chars.next() {
+    while let Some(mut curr) = pattern_chars.next() {
         let curr_is_escaped = prev == '\\' && !prev_is_escaped;
         let mut next_is_start = false;
         let mut next_after_anchor = false;
 
-        if in_bracket {
-            let is_first = re_string.len() == bracket_start_idx + 1
-                || (re_string.ends_with("[^") && re_string.len() == bracket_start_idx + 2);
-            match (bracket_element_delimiter, curr) {
-                // POSIX elements such as [:digit:] have their own closing bracket.
-                (None, '[') => {
-                    bracket_element_delimiter = pattern_chars
-                        .peek()
-                        .copied()
-                        .filter(|c| matches!(c, ':' | '.' | '='));
-                }
-                (Some(delimiter), ']') if prev == delimiter => bracket_element_delimiter = None,
-                (None, ']') if !is_first => in_bracket = false,
-                // Escape the literal backslash for the regex engine.
-                (_, '\\') => re_string.push('\\'),
-                _ => {}
-            }
+        if curr == '[' && !curr_is_escaped {
             re_string.push(curr);
+            consume_bre_bracket(&mut pattern_chars, |c| {
+                // Escape the literal backslash for the regex engine.
+                if c == '\\' {
+                    re_string.push('\\');
+                }
+                re_string.push(c);
+            });
+            curr = ']';
         } else {
             match curr {
-                '[' if !curr_is_escaped => {
-                    in_bracket = true;
-                    bracket_start_idx = re_string.len();
-                    re_string.push('[');
-                }
                 // In BRE, '(', ')', '|', '+', '?', '{', '}' are literal by default,
                 // and become operators only when escaped. ERE has the exact opposite convention.
                 '(' | ')' | '|' | '+' | '?' | '{' | '}' => {
