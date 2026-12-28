@@ -1621,6 +1621,14 @@ fn test_od_options_after_filename() {
         .stdout_only(" 1c68 fdbb\n");
 }
 
+#[test]
+fn test_short_strings_requires_value() {
+    new_ucmd!()
+        .args(&["-An", "-S"])
+        .fails_with_code(1)
+        .no_stdout();
+}
+
 #[rstest::rstest]
 fn test_strings_without_value(
     #[values("--strings", "--str", "--st")] option: &str,
