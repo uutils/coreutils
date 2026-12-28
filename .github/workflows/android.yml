@@ -98,8 +98,11 @@ jobs:
         free -mh
         df -Th
     - name: Create emulator image
+      id: create-image
+      # The emulator can lose its adb connection seconds after it has booted.
+      continue-on-error: true
       uses: reactivecircus/android-emulator-runner@v2.38.0
-      with:
+      with: &create_image
         api-level: ${{ matrix.api-level }}
         target: ${{ matrix.target }}
         arch: ${{ matrix.arch }}
@@ -113,6 +116,10 @@ jobs:
         emulator-boot-timeout: ${{ env.EMULATOR_BOOT_TIMEOUT }}
         script: |
           util/android-commands.sh init "${{ matrix.arch }}" "${{ matrix.api-level }}" "${{ env.TERMUX }}"
+    - name: Create emulator image (second try)
+      if: steps.create-image.outcome == 'failure'
+      uses: reactivecircus/android-emulator-runner@v2.38.0
+      with: *create_image
     - name: Collect information about runner resources
       if: always()
       continue-on-error: true
