@@ -1255,7 +1255,7 @@ fn test_repeated_flags_are_accepted() {
 }
 
 #[cfg(unix)]
-#[rstest]
+#[rstest::rstest]
 #[case::plus_uid("+{uid}", "ownership of 'ghost' to {uid}")]
 #[case::plus_gid(":+{gid}", "group of 'ghost' to {gid}")]
 #[case::plus_both("+{uid}:+{gid}", "ownership of 'ghost' to {uid}:{gid}")]
