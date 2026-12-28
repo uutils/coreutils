@@ -655,7 +655,16 @@ fn is_same_entry(source: &Path, target: &Path) -> bool {
     let (Some(source_name), Some(target_name)) = (source.file_name(), target.file_name()) else {
         return false;
     };
-    if source_name != target_name || source.symlink_metadata().is_err() {
+    if source_name != target_name {
+        return false;
+    }
+    // The same entry is the same file. Look up the target first: it usually
+    // does not exist, and then the parent directories need no lookup.
+    let Ok(target_info) = uucore::fs::FileInformation::from_path(target, false) else {
+        return false;
+    };
+    if !uucore::fs::FileInformation::from_path(source, false).is_ok_and(|info| info == target_info)
+    {
         return false;
     }
     match (
