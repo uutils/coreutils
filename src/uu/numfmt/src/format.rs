@@ -310,24 +310,20 @@ fn parse_suffix(
     let number_part = &trimmed[..trimmed.len() - suffix_len];
 
     if suffix.is_some() {
-        let separator_len = if explicit_unit_separator {
-            if number_part.ends_with(unit_separator) {
-                unit_separator.len()
-            } else if unit_separator.is_empty() {
-                0
-            } else {
-                return Err(translate!("numfmt-error-invalid-suffix", "input" => s.quote()));
-            }
+        let number_part = if explicit_unit_separator {
+            number_part
+                .strip_suffix(unit_separator)
+                .unwrap_or(number_part)
         } else {
             let number_trimmed = number_part.trim_end_matches(is_blank);
             let whitespace = number_part.len() - number_trimmed.len();
             if whitespace > 1 {
                 return Err(translate!("numfmt-error-invalid-suffix", "input" => s.quote()));
             }
-            whitespace
+            number_trimmed
         };
 
-        let number = parse_number_part(&number_part[..number_part.len() - separator_len], s)?;
+        let number = parse_number_part(number_part, s)?;
 
         return Ok((number, suffix));
     }
