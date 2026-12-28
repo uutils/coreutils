@@ -1668,6 +1668,14 @@ fn test_mv_readonly_directory_replaces_empty_target() {
     at.mkdir("empty");
     at.set_mode("dir", 0o555);
 
+    if cfg!(target_os = "openbsd") {
+        // The system refuses to rename a read-only directory.
+        ucmd.args(&["-T", "dir", "empty"])
+            .fails_with_code(1)
+            .stderr_is("mv: cannot move 'dir' to 'empty': Permission denied\n");
+        assert!(at.dir_exists("empty"));
+        return;
+    }
     ucmd.args(&["-T", "dir", "empty"]).succeeds().no_output();
     at.set_mode("empty", 0o755);
     assert!(at.file_exists("empty/file"));
@@ -1684,7 +1692,7 @@ fn test_mv_replaces_unreadable_empty_target() {
     at.mkdir("empty");
     at.set_mode("empty", 0o000);
 
-    if cfg!(target_vendor = "apple") {
+    if cfg!(any(target_vendor = "apple", target_os = "openbsd")) {
         // The system refuses to rename onto it.
         ucmd.args(&["-T", "dir", "empty"])
             .fails_with_code(1)
