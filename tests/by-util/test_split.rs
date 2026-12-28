@@ -562,7 +562,7 @@ fn test_split_lines_number_is_decimal() {
         .ucmd()
         .args(&["-l", "0", name])
         .fails_with_code(1)
-        .stderr_only("split: invalid number of lines: 0\n");
+        .stderr_only("split: invalid number of lines: '0'\n");
 
     for count in ["1k", "1K", "0x10", "1e2", "5b"] {
         scene
