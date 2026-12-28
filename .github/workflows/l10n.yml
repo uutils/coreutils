@@ -82,7 +82,10 @@ jobs:
       run: |
         ## Test l10n functionality
         cargo test -p uucore locale
-        cargo test
+        # Only Linux gets extra locales above. CICD.yml already runs all tests on the others.
+        if [ "${RUNNER_OS}" = "Linux" ]; then
+          cargo test
+        fi
 
   l10n_fluent_syntax:
     name: L10n/Fluent Syntax Check
