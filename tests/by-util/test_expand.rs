@@ -655,3 +655,105 @@ fn test_bidi_directory_name_error() {
         .fails_with_code(1)
         .stderr_contains(format!("expand: {name}: "));
 }
+
+#[test]
+fn test_empty_stdin() {
+    new_ucmd!().pipe_in("").succeeds().no_output();
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" expand <&-"#)]
+#[case::closed_dash(r#"exec "$0" expand - <&-"#)]
+#[case::write_only(r#"exec "$0" expand 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("expand: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_unreadable_stdin_with_file() {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("f", "a\tb\n");
+
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" expand f - <&-"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stdout_is("a       b\n")
+        .stderr_is("expand: -: Bad file descriptor\n");
+
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" expand - f <&-"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stdout_is("a       b\n")
+        .stderr_is("expand: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("f", "a\tb\n");
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" expand f <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_only("a       b\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"printf 'a\tb\n' | "$0" expand >&-"#)]
+#[case::read_only(r#"printf 'a\tb\n' | "$0" expand 1</dev/null"#)]
+fn test_unwritable_stdout(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("expand: write error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_empty_input_with_closed_stdout() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" expand </dev/null >&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .no_output();
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_write_error_dev_full_stops_once() {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("f1", &"a\tb\n".repeat(4096));
+    at.write("f2", &"c\td\n".repeat(4096));
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" expand f1 f2 >/dev/full"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("expand: write error: No space left on device\n");
+}

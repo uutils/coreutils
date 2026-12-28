@@ -8,7 +8,9 @@
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write, stdin, stdout};
+#[cfg(windows)]
+use std::io::stdin;
+use std::io::{BufRead, BufReader, BufWriter, Write, stdout};
 use std::num::IntErrorKind;
 use std::path::Path;
 use std::str::from_utf8;
@@ -304,8 +306,28 @@ pub fn uu_app() -> Command {
     )
 }
 
-fn open(path: &OsString) -> UResult<InputReader> {
+#[cfg(not(windows))]
+type StdinReader = BufReader<uucore::io::StdinRaw>;
+#[cfg(windows)]
+type StdinReader = std::io::StdinLock<'static>;
+
+#[cfg(not(windows))]
+type OutputWriter = uucore::io::RawWriter<std::io::Stdout>;
+#[cfg(windows)]
+type OutputWriter = std::io::Stdout;
+
+enum ExpandError {
+    Read(Box<dyn UError>),
+    Write(std::io::Error),
+}
+
+fn open(path: &OsString) -> UResult<InputReader<BufReader<File>, StdinReader>> {
     if path == "-" {
+        #[cfg(not(windows))]
+        return Ok(InputReader::Stdin(BufReader::new(
+            uucore::io::StdinRaw::new(),
+        )));
+        #[cfg(windows)]
         return Ok(InputReader::Stdin(stdin().lock()));
     }
     let path_ref = Path::new(path);
@@ -430,7 +452,7 @@ fn write_spaces(output: &mut impl Write, mut n: usize) -> std::io::Result<()> {
 
 fn expand_buf(
     buf: &[u8],
-    output: &mut BufWriter<std::io::Stdout>,
+    output: &mut BufWriter<OutputWriter>,
     tabstops: &[usize],
     options: &Options,
     line: &mut LineState,
@@ -529,43 +551,55 @@ fn expand_buf(
 
 fn expand_file(
     file: &OsString,
-    output: &mut BufWriter<std::io::Stdout>,
+    output: &mut BufWriter<OutputWriter>,
     options: &Options,
     line: &mut LineState,
-) -> UResult<()> {
-    let mut input = open(file)?;
+) -> Result<(), ExpandError> {
+    let mut input = open(file).map_err(ExpandError::Read)?;
     let ts = options.tabstops.as_ref();
     loop {
         match input.fill_buf() {
             Ok([]) => break,
             Ok(buf) => {
-                expand_buf(buf, output, ts, options, line)
-                    .map_err_context(|| translate!("expand-error-failed-to-write-output"))?;
+                expand_buf(buf, output, ts, options, line).map_err(ExpandError::Write)?;
                 let len = buf.len();
                 input.consume(len);
             }
-            Err(e) => return Err(e.map_err_context(|| locale_aware_shell_escape(file))),
+            Err(e) => {
+                return Err(ExpandError::Read(
+                    e.map_err_context(|| locale_aware_shell_escape(file)),
+                ));
+            }
         }
     }
     Ok(())
 }
 
 fn expand(options: &Options) -> UResult<()> {
+    #[cfg(not(windows))]
+    let mut output = BufWriter::new(uucore::io::RawWriter(stdout()));
+    #[cfg(windows)]
     let mut output = BufWriter::new(stdout());
     // The files are one stream: a line without a newline at the end of a file
     // goes on in the next one.
     let mut line = LineState { col: 0, init: true };
 
     for file in &options.files {
-        if let Err(e) = expand_file(file, &mut output, options, &mut line) {
-            show!(e);
-            set_exit_code(1);
+        match expand_file(file, &mut output, options, &mut line) {
+            Ok(()) => {}
+            Err(ExpandError::Read(e)) => {
+                show!(e);
+                set_exit_code(1);
+            }
+            Err(ExpandError::Write(e)) => {
+                return Err(e.map_err_context(|| translate!("common-write-error")));
+            }
         }
     }
     // Flush once at the end
     output
         .flush()
-        .map_err_context(|| translate!("expand-error-failed-to-write-output"))?;
+        .map_err_context(|| translate!("common-write-error"))?;
     Ok(())
 }
 
