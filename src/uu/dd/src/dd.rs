@@ -22,7 +22,8 @@ use progress::ProgUpdateType;
 use progress::{ProgUpdate, ReadStat, StatusLevel, WriteStat, gen_prog_updater};
 #[cfg(target_os = "linux")]
 use progress::{check_and_reset_sigusr1, install_sigusr1_handler};
-use uucore::io::OwnedFileDescriptorOrHandle;
+#[cfg(unix)]
+use uucore::io::StdinFile;
 use uucore::translate;
 
 use std::cmp;
@@ -32,15 +33,12 @@ use std::ffi::OsString;
 use std::fs::Metadata;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::unix::fs::OpenOptionsExt;
-#[cfg(unix)]
-use std::os::unix::{
-    fs::FileTypeExt,
-    io::{AsRawFd, FromRawFd},
-};
 #[cfg(windows)]
-use std::os::windows::{fs::MetadataExt, io::AsHandle};
+use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, atomic::Ordering::Relaxed, mpsc};
@@ -207,9 +205,6 @@ impl AlignedBuf {
 }
 
 /// Data sources.
-///
-/// Use [`Source::stdin_as_file`] if available to enable more
-/// fine-grained access to reading from stdin.
 enum Source {
     /// Input from stdin.
     #[cfg(not(unix))]
@@ -220,28 +215,33 @@ enum Source {
 
     /// Input from stdin, opened from its file descriptor.
     #[cfg(unix)]
-    StdinFile(File),
+    StdinFile(StdinFile),
 
     /// Input from a named pipe, also known as a FIFO.
     #[cfg(unix)]
     Fifo(File),
 }
 
-impl Source {
-    /// Create a source from stdin using its raw file descriptor.
-    ///
-    /// This returns an instance of the `Source::StdinFile` variant,
-    /// using the raw file descriptor of [`io::Stdin`] to create
-    /// the [`File`] parameter. You can use this instead of
-    /// `Source::Stdin` to allow reading from stdin without consuming
-    /// the entire contents of stdin when this process terminates.
-    #[cfg(unix)]
-    fn stdin_as_file() -> Self {
-        let fd = io::stdin().as_raw_fd();
-        let f = unsafe { File::from_raw_fd(fd) };
-        Self::StdinFile(f)
-    }
+#[cfg(unix)]
+trait FileRead: Read + Seek {
+    fn metadata(&self) -> io::Result<Metadata>;
+}
 
+#[cfg(unix)]
+impl FileRead for File {
+    fn metadata(&self) -> io::Result<Metadata> {
+        Self::metadata(self)
+    }
+}
+
+#[cfg(unix)]
+impl FileRead for StdinFile {
+    fn metadata(&self) -> io::Result<Metadata> {
+        File::metadata(self)
+    }
+}
+
+impl Source {
     fn skip(&mut self, n: u64, ibs: usize) -> io::Result<u64> {
         match self {
             #[cfg(not(unix))]
@@ -385,7 +385,7 @@ impl<'a> Input<'a> {
     fn new_stdin(settings: &'a Settings) -> UResult<Self> {
         #[cfg(windows)]
         let mut src = {
-            let f = File::from(io::stdin().as_handle().try_clone_to_owned()?);
+            let f = uucore::io::stdin_file().try_clone()?;
             // this hack is needed as there is no other way on windows
             // to differentiate between the case where `seek` works
             // on a file handle or not. i.e. when the handle is no real
@@ -399,7 +399,7 @@ impl<'a> Input<'a> {
         #[cfg(all(not(unix), not(windows)))]
         let mut src = Source::Stdin(io::stdin());
         #[cfg(unix)]
-        let mut src = Source::stdin_as_file();
+        let mut src = Source::StdinFile(uucore::io::stdin_file());
         #[cfg(unix)]
         if let Source::StdinFile(f) = &src
             && settings.iflags.directory
@@ -612,7 +612,7 @@ enum Density {
 /// Data destinations.
 enum Dest {
     /// Output to stdout.
-    Stdout(File),
+    Stdout(uucore::io::StdoutFile),
 
     /// Output to a file.
     ///
@@ -855,8 +855,7 @@ struct Output<'a> {
 impl<'a> Output<'a> {
     /// Instantiate this struct with stdout as a destination.
     fn new_stdout(settings: &'a Settings) -> UResult<Self> {
-        let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
-        let mut dst = Dest::Stdout(fx.into_file());
+        let mut dst = Dest::Stdout(uucore::io::stdout_file());
         dst.seek(settings.seek, settings.obs)
             .map_err_context(|| translate!("dd-error-write-error"))?;
         Ok(Self { dst, settings })
@@ -922,21 +921,18 @@ impl<'a> Output<'a> {
     /// already opened by the system (stdout) and has a state
     /// (current position) that shall be used.
     fn new_file_from_stdout(settings: &'a Settings) -> UResult<Self> {
-        let fx = OwnedFileDescriptorOrHandle::try_from(io::stdout())?;
+        let stdout = uucore::io::stdout_file().try_clone()?;
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Some(libc_flags) = make_linux_oflags(&settings.oflags) {
             use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
             // `F_SETFL` replaces the status flags, so add to the current ones
             // to keep e.g. the `O_APPEND` set by a `>>` shell redirection.
-            let current = fcntl_getfl(fx.as_raw()).map_err(io::Error::from)?;
-            fcntl_setfl(
-                fx.as_raw(),
-                current | OFlags::from_bits_retain(libc_flags as _),
-            )
-            .map_err(io::Error::from)?;
+            let current = fcntl_getfl(&stdout).map_err(io::Error::from)?;
+            fcntl_setfl(&stdout, current | OFlags::from_bits_retain(libc_flags as _))
+                .map_err(io::Error::from)?;
         }
 
-        Self::prepare_file(fx.into_file(), settings)
+        Self::prepare_file(stdout, settings)
     }
 
     /// Instantiate this struct with the given named pipe as a destination.
@@ -1601,7 +1597,7 @@ fn is_stdout_redirected_to_seekable_file() -> bool {
 
 /// Try to get the len if it is a block device
 #[cfg(unix)]
-fn try_get_len_of_block_device(file: &mut File) -> io::Result<Option<u64>> {
+fn try_get_len_of_block_device(file: &mut impl FileRead) -> io::Result<Option<u64>> {
     let ftype = file.metadata()?.file_type();
     if !ftype.is_block_device() {
         return Ok(None);
