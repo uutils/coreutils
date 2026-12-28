@@ -142,19 +142,9 @@ pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
     Ok(res)
 }
 
-/// splice `n` bytes with read/write fallback
-/// return actually sent bytes
-#[inline]
-pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Result<u64> {
-    send_n_bytes_with_errors(input, target, n).map_err(Into::into)
-}
-
 /// Send up to `n` bytes, preserving whether a read or a write failed.
-pub fn send_n_bytes_with_errors(
-    input: impl AsFd,
-    target: impl AsFd,
-    n: u64,
-) -> Result<u64, ReadWriteError> {
+#[inline]
+pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> Result<u64, ReadWriteError> {
     let pipe_size = n.min(MAX_ROOTLESS_PIPE_SIZE as u64) as usize;
     let resize = pipe_size > KERNEL_DEFAULT_PIPE_SIZE;
     // improve throughput if output is pipe

@@ -51,25 +51,39 @@ impl From<ReadWriteError> for io::Error {
     }
 }
 
+struct TrackReadError<R> {
+    reader: R,
+    failed: bool,
+}
+
+impl<R: io::Read> io::Read for TrackReadError<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let result = self.reader.read(buf);
+        // io::copy retries interrupted reads.
+        self.failed = result
+            .as_ref()
+            .is_err_and(|err| err.kind() != io::ErrorKind::Interrupted);
+        result
+    }
+}
+
 /// Copy from a reader to a writer, preserving which operation failed.
 pub fn copy_with_errors(
     reader: &mut impl io::Read,
     writer: &mut impl io::Write,
 ) -> Result<u64, ReadWriteError> {
-    let mut buffer = [0; DEFAULT_BUF_SIZE];
-    let mut copied = 0;
-    loop {
-        let len = match reader.read(&mut buffer) {
-            Ok(0) => return Ok(copied),
-            Ok(len) => len,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(ReadWriteError::Read(err)),
-        };
-        writer
-            .write_all(&buffer[..len])
-            .map_err(ReadWriteError::Write)?;
-        copied += len as u64;
-    }
+    // Keep the original writer so io::copy can read directly into a BufWriter's buffer.
+    let mut reader = TrackReadError {
+        reader,
+        failed: false,
+    };
+    io::copy(&mut reader, writer).map_err(|err| {
+        if reader.failed {
+            ReadWriteError::Read(err)
+        } else {
+            ReadWriteError::Write(err)
+        }
+    })
 }
 
 #[cfg(windows)]

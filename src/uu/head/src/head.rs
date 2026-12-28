@@ -260,7 +260,7 @@ impl HeadOptions {
 fn print_n_bytes(input: impl AsFd, n: u64, out: &mut impl Write) -> CopyResult {
     // This writes to stdout directly, after what is buffered in `out`.
     out.flush().map_err(ReadWriteError::Write)?;
-    uucore::pipes::send_n_bytes_with_errors(input, io::stdout(), n)
+    uucore::pipes::send_n_bytes(input, io::stdout(), n)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
