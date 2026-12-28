@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) PSKIP linebreak ostream parasplit tabwidth xanti xprefix
+// spell-checker:ignore (ToDO) PSKIP linebreak parasplit tabwidth xanti xprefix
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::ffi::OsString;
@@ -197,7 +197,7 @@ impl FmtOptions {
 ///
 /// * `file_name` - The name of the file to process. A value of "-" represents the standard input.
 /// * `fmt_opts` - A reference to a `FmtOptions` struct containing the formatting options.
-/// * `ostream` - A mutable reference to a `BufWriter` wrapping the standard output.
+/// * `writer` - A mutable reference to a `Write` sink wrapping the standard output.
 ///
 /// # Returns
 ///
@@ -205,7 +205,7 @@ impl FmtOptions {
 fn process_file(
     file_name: &OsString,
     fmt_opts: &FmtOptions,
-    ostream: &mut impl Write,
+    writer: &mut impl Write,
 ) -> UResult<()> {
     let mut fp = FileOrStdReader::new(if file_name == "-" {
         #[cfg(not(windows))]
@@ -256,22 +256,22 @@ fn process_file(
                 break;
             }
             Err(parasplit::ParagraphStreamError::NoFormatLine(nfl)) => {
-                ostream
+                writer
                     .write_all(&nfl.line)
                     .map_err_context(|| translate!("common-write-error"))?;
                 if nfl.newline {
-                    ostream
+                    writer
                         .write_all(b"\n")
                         .map_err_context(|| translate!("common-write-error"))?;
                 }
             }
-            Ok(para) => break_lines(&para, fmt_opts, ostream)
+            Ok(para) => break_lines(&para, fmt_opts, writer)
                 .map_err_context(|| translate!("common-write-error"))?,
         }
     }
 
     // flush the output after each file
-    ostream
+    writer
         .flush()
         .map_err_context(|| translate!("common-write-error"))?;
 
@@ -417,10 +417,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let fmt_opts = FmtOptions::from_matches(&matches)?;
 
-    let mut ostream = BufWriter::new(uucore::io::stdout_line());
+    let mut writer = BufWriter::new(uucore::io::stdout_line());
 
     for file_name in &files {
-        process_file(file_name, &fmt_opts, &mut ostream)?;
+        process_file(file_name, &fmt_opts, &mut writer)?;
     }
 
     Ok(())

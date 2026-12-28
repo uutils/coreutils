@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) INFTY MULT accum breakwords linebreak linebreaking linebreaks linelen maxlength minlength nchars ostream overlen parasplit plass posn powf punct signum slen sstart tabwidth tlen underlen winfo wlen wordlen
+// spell-checker:ignore (ToDO) INFTY MULT accum breakwords linebreak linebreaking linebreaks linelen maxlength minlength nchars overlen parasplit plass posn powf punct signum slen sstart tabwidth tlen underlen winfo wlen wordlen
 
 use std::io::Write;
 use std::mem;
@@ -17,7 +17,7 @@ struct BreakArgs<'a> {
     indent: &'a [u8],
     indent_len: usize,
     uniform: bool,
-    ostream: &'a mut dyn Write,
+    writer: &'a mut dyn Write,
     /// output column, used to expand the whitespace between words
     column: usize,
 }
@@ -34,8 +34,8 @@ impl BreakArgs<'_> {
 
     /// Write a newline and add the indent.
     fn write_newline(&mut self) -> std::io::Result<()> {
-        self.ostream.write_all(b"\n")?;
-        self.ostream.write_all(self.indent)?;
+        self.writer.write_all(b"\n")?;
+        self.writer.write_all(self.indent)?;
         self.column = self.indent_len;
         Ok(())
     }
@@ -45,33 +45,33 @@ impl BreakArgs<'_> {
     /// written as tabs as far as they fit, then spaces. A lone tab that would only
     /// advance one column is written as a space.
     fn write_word(&mut self, winfo: &WordInfo, slen: usize, fresh: bool) -> std::io::Result<()> {
-        self.ostream.write_all(&b"  "[..slen])?;
+        self.writer.write_all(&b"  "[..slen])?;
         self.column += slen;
         if !fresh {
             if winfo.space_has_tab {
                 let target = self.column + winfo.space_width;
                 let (tabs, spaces) = tabbed_spacing(self.column, target, self.opts.tabwidth);
                 for _ in 0..tabs {
-                    self.ostream.write_all(b"\t")?;
+                    self.writer.write_all(b"\t")?;
                 }
                 for _ in 0..spaces {
-                    self.ostream.write_all(b" ")?;
+                    self.writer.write_all(b" ")?;
                 }
                 self.column = target;
             } else {
-                self.ostream.write_all(&winfo.word[..winfo.word_start])?;
+                self.writer.write_all(&winfo.word[..winfo.word_start])?;
                 self.column += winfo.space_width;
             }
         }
         self.column += winfo.word_nchars;
-        self.ostream.write_all(&winfo.word[winfo.word_start..])
+        self.writer.write_all(&winfo.word[winfo.word_start..])
     }
 }
 
 pub fn break_lines(
     para: &Paragraph,
     opts: &FmtOptions,
-    ostream: &mut dyn Write,
+    writer: &mut dyn Write,
 ) -> std::io::Result<()> {
     // indent
     let p_indent = &para.indent_str;
@@ -84,18 +84,18 @@ pub fn break_lines(
     // the first word will *always* appear on the first line
     // make sure of this here
     let Some(winfo) = p_words_words.next() else {
-        return ostream.write_all(b"\n");
+        return writer.write_all(b"\n");
     };
 
     // print the init, if it exists, and get its length
     let p_init_len = winfo.word_nchars
         + if opts.crown || opts.tagged {
             // handle "init" portion
-            ostream.write_all(&para.init_str)?;
+            writer.write_all(&para.init_str)?;
             para.init_len
         } else if !para.mail_header {
             // for non-(crown, tagged) that's the same as a normal indent
-            ostream.write_all(p_indent)?;
+            writer.write_all(p_indent)?;
             p_indent_len
         } else {
             // except that mail headers get no indent at all
@@ -103,7 +103,7 @@ pub fn break_lines(
         };
 
     // write first word after writing init
-    ostream.write_all(winfo.word)?;
+    writer.write_all(winfo.word)?;
 
     // does this paragraph require uniform spacing?
     let uniform = para.mail_header || opts.uniform;
@@ -114,7 +114,7 @@ pub fn break_lines(
         indent: p_indent,
         indent_len: p_indent_len,
         uniform,
-        ostream,
+        writer,
         column: p_init_len,
     };
 
@@ -137,7 +137,7 @@ fn break_simple<'a, T: Iterator<Item = &'a WordInfo<'a>>>(
     iter.try_fold((args.init_len, first_punct), |(l, prev_punct), winfo| {
         accum_words_simple(args, l, prev_punct, winfo)
     })?;
-    args.ostream.write_all(b"\n")
+    args.writer.write_all(b"\n")
 }
 
 fn accum_words_simple<'a>(
@@ -218,7 +218,7 @@ fn break_knuth_plass<'a, T: Clone + Iterator<Item = &'a WordInfo<'a>>>(
         prev_punct = winfo.ends_punct;
         fresh = false;
     }
-    args.ostream.write_all(b"\n")
+    args.writer.write_all(b"\n")
 }
 
 struct LineBreak<'a> {
