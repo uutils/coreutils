@@ -48,7 +48,11 @@ jobs:
             });
             var fs = require('fs');
             fs.writeFileSync('${{ github.workspace }}/comment.zip', Buffer.from(download.data));
-      - run: unzip comment.zip
+      - name: 'Unzip artifact'
+        run: |
+          if [ -f comment.zip ]; then
+            unzip comment.zip
+          fi
 
       - name: 'Comment on PR'
         uses: actions/github-script@v9
