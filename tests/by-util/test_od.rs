@@ -1845,7 +1845,7 @@ fn test_final_offset_printed_when_an_input_fails() {
         .stderr_contains("od: d:");
 }
 
-#[rstest]
+#[rstest::rstest]
 #[case::alone(&["d"])]
 #[case::limited_read(&["-N1", "d"])]
 #[case::after_empty_file(&["empty.txt", "d"])]
