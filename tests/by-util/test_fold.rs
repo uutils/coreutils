@@ -1077,9 +1077,10 @@ fn test_invalid_width_rejected_even_when_overridden() {
         (vec!["-w0", "-wx"], format!("0': {out_of_range}")),
         (vec!["-wx", "-wy"], "x'".to_string()),
     ] {
+        // No stdin is piped in: fold rejects the width and exits before
+        // reading input, so the write can lose a race and hit a broken pipe.
         new_ucmd!()
             .args(&args)
-            .pipe_in("abcdef\n")
             .fails_with_code(1)
             .stdout_is("")
             .stderr_is(format!("fold: invalid number of columns: '{bad}\n"));
