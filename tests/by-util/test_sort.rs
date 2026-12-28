@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) ints (linux) NOFILE dfgi abmon avril naab Xena
+// spell-checker:ignore (words) ints (linux) NOFILE FSIZE sigxfsz dfgi abmon avril naab Xena
 
 #![allow(clippy::cast_possible_wrap)]
 
@@ -2099,19 +2099,38 @@ fn test_compress_fail() {
 
 #[cfg(target_os = "linux")]
 #[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
-#[test]
-fn test_tmp_failure_when_flush_exceeds_file_size_limit() {
-    let mut input = String::new();
-    for number in 1..=5000 {
-        writeln!(input, "{number}").unwrap();
-    }
-
+#[rstest]
+#[case::flush("10k")]
+#[case::write_lines("64k")]
+fn test_tmp_failure_when_chunk_exceeds_file_size_limit(#[case] buffer_size: &str) {
     new_ucmd!()
-        .args(&["-S", "10k"])
+        .args(&[
+            "-S",
+            buffer_size,
+            "ext_sort.txt",
+            "ext_sort.txt",
+            "ext_sort.txt",
+        ])
         .env("LC_ALL", "C")
         .limit(Resource::FSIZE, 1024, 1024)
         .ignore_sigxfsz()
-        .pipe_in(input)
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("write failed")
+        .stderr_contains("File too large");
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
+#[test]
+fn test_tmp_failure_when_merge_exceeds_file_size_limit() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("sorted", &"a\n".repeat(5000));
+
+    ucmd.args(&["-m", "--batch-size=2", "sorted", "sorted", "sorted"])
+        .env("LC_ALL", "C")
+        .limit(Resource::FSIZE, 1024, 1024)
+        .ignore_sigxfsz()
         .fails_with_code(2)
         .no_stdout()
         .stderr_contains("write failed")
@@ -2121,18 +2140,24 @@ fn test_tmp_failure_when_flush_exceeds_file_size_limit() {
 #[cfg(target_os = "linux")]
 #[uutests::wasi_ignore(CompressProgramBypassed)]
 #[rstest]
-#[case::compress("cat >/dev/null\nkill -KILL \"$$\"\n")]
-#[case::decompress("if [ \"$1\" = -d ]; then kill -KILL \"$$\"; fi\nexec cat\n")]
-fn test_tmp_failure_when_compress_program_is_killed(#[case] script: &str) {
+#[case::compress("cat >/dev/null\nkill -KILL \"$$\"\n", "10k")]
+#[case::compress_during_write("kill -KILL \"$$\"\n", "64k")]
+#[case::decompress("if [ \"$1\" = -d ]; then kill -KILL \"$$\"; fi\nexec cat\n", "10k")]
+fn test_tmp_failure_when_compress_program_is_killed(
+    #[case] script: &str,
+    #[case] buffer_size: &str,
+) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("compress", &format!("#!/bin/sh\n{script}"));
     at.set_mode("compress", 0o700);
 
     ucmd.args(&[
         "-S",
-        "10k",
+        buffer_size,
         "--compress-program",
         "./compress",
+        "ext_sort.txt",
+        "ext_sort.txt",
         "ext_sort.txt",
     ])
     .fails_with_code(2)

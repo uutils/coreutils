@@ -185,14 +185,13 @@ pub fn merge_with_file_limit<
         while files.len() > 0 {
             // Create the output before opening this batch's inputs, so that
             // creating it doesn't compete with them for file descriptors.
-            let mut tmp_file =
-                Tmp::create(tmp_dir.next_file()?, settings.compress_prog.as_deref())?;
-            let merger = merge_without_limit(files.by_ref().take(batch_size), settings)?;
-            let (writer, path) = tmp_file.writer_and_path();
-            merger.write_all_to(settings, writer, |error| {
-                SortError::write_failed(path.as_os_str(), error)
-            })?;
-            temporary_files.push(tmp_file.finished_writing()?);
+            let tmp_file = Tmp::create(tmp_dir.next_file()?, settings.compress_prog.as_deref())?;
+            let merger = merge_without_limit(files.by_ref().take(batch_size), settings);
+            temporary_files.push(tmp_file.write_and_close(|writer, path| {
+                merger?.write_all_to(settings, writer, |error| {
+                    SortError::write_failed(path.as_os_str(), error)
+                })
+            })?);
         }
         merge_with_file_limit::<_, _, Tmp>(
             temporary_files
@@ -521,9 +520,11 @@ pub trait WriteableTmpFile: Sized {
     type Closed: ClosedTmpFile;
     type InnerWrite: Write;
     fn create(file: (File, TmpPath), compress_prog: Option<&str>) -> UResult<Self>;
-    /// Flushes and closes the temporary file.
-    fn finished_writing(self) -> UResult<Self::Closed>;
-    fn writer_and_path(&mut self) -> (&mut Self::InnerWrite, &Path);
+    /// Writes to the temporary file, then closes it even if writing fails.
+    fn write_and_close(
+        self,
+        write: impl FnOnce(&mut Self::InnerWrite, &Path) -> UResult<()>,
+    ) -> UResult<Self::Closed>;
 }
 /// A temporary file that is (temporarily) closed, but can be reopened.
 pub trait ClosedTmpFile {
@@ -562,15 +563,15 @@ impl WriteableTmpFile for WriteablePlainTmpFile {
         })
     }
 
-    fn finished_writing(mut self) -> UResult<Self::Closed> {
+    fn write_and_close(
+        mut self,
+        write: impl FnOnce(&mut Self::InnerWrite, &Path) -> UResult<()>,
+    ) -> UResult<Self::Closed> {
+        write(&mut self.file, self.path.path())?;
         self.file
             .flush()
             .map_err(|error| SortError::write_failed(self.path.path().as_os_str(), error))?;
         Ok(ClosedPlainTmpFile { path: self.path })
-    }
-
-    fn writer_and_path(&mut self) -> (&mut Self::InnerWrite, &Path) {
-        (&mut self.file, self.path.path())
     }
 }
 impl ClosedTmpFile for ClosedPlainTmpFile {
@@ -619,6 +620,45 @@ pub struct CompressedTmpMergeInput {
     child: Child,
     child_stdout: ChildStdout,
 }
+
+/// Turn SIGPIPE from a compressor write into an I/O error on this thread.
+#[cfg(unix)]
+fn write_to_compressor(write: impl FnOnce() -> UResult<()>) -> io::Result<UResult<()>> {
+    use std::mem::MaybeUninit;
+    use std::ptr;
+
+    // SAFETY: libc initializes each signal set before it is read. The saved
+    // mask belongs to this thread and is restored before returning.
+    unsafe {
+        let mut pipe = MaybeUninit::uninit();
+        libc::sigemptyset(pipe.as_mut_ptr());
+        libc::sigaddset(pipe.as_mut_ptr(), libc::SIGPIPE);
+        let mut old_mask = MaybeUninit::uninit();
+        let status = libc::pthread_sigmask(libc::SIG_BLOCK, pipe.as_ptr(), old_mask.as_mut_ptr());
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+
+        let result = write();
+        if result.is_err() && libc::sigismember(old_mask.as_ptr(), libc::SIGPIPE) == 0 {
+            // Consume the SIGPIPE from the failed write before unblocking it.
+            // An already-blocked SIGPIPE remains pending for the caller.
+            let mut pending = MaybeUninit::uninit();
+            if libc::sigpending(pending.as_mut_ptr()) == 0
+                && libc::sigismember(pending.as_ptr(), libc::SIGPIPE) == 1
+            {
+                let mut signal = 0;
+                libc::sigwait(pipe.as_ptr(), &mut signal);
+            }
+        }
+        let status = libc::pthread_sigmask(libc::SIG_SETMASK, old_mask.as_ptr(), ptr::null_mut());
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+        Ok(result)
+    }
+}
+
 impl WriteableTmpFile for WriteableCompressedTmpFile {
     type Closed = ClosedCompressedTmpFile;
     type InnerWrite = BufWriter<ChildStdin>;
@@ -642,22 +682,34 @@ impl WriteableTmpFile for WriteableCompressedTmpFile {
         })
     }
 
-    fn finished_writing(mut self) -> UResult<Self::Closed> {
-        let flush_result = self.child_stdin.flush();
-        drop(self.child_stdin);
-        // Reap the compressor even when flushing failed, and report its
+    fn write_and_close(
+        mut self,
+        write: impl FnOnce(&mut Self::InnerWrite, &Path) -> UResult<()>,
+    ) -> UResult<Self::Closed> {
+        let path = self.path.path();
+        let write_failed = |error| SortError::write_failed(path.as_os_str(), error);
+        let write = || {
+            write(&mut self.child_stdin, path)?;
+            self.child_stdin
+                .flush()
+                .map_err(|error| write_failed(error).into())
+        };
+        #[cfg(unix)]
+        let write_result = write_to_compressor(write)
+            .map_err(|error| write_failed(error).into())
+            .and_then(std::convert::identity);
+        #[cfg(not(unix))]
+        let write_result = write();
+        // Close stdin without retrying failed writes on drop.
+        drop(self.child_stdin.into_parts());
+        // Reap the compressor even when writing failed, and report its
         // failure first if it explains a broken pipe.
         check_child_success(self.child, &self.compress_prog)?;
-        flush_result
-            .map_err(|error| SortError::write_failed(self.path.path().as_os_str(), error))?;
+        write_result?;
         Ok(ClosedCompressedTmpFile {
             path: self.path,
             compress_prog: self.compress_prog,
         })
-    }
-
-    fn writer_and_path(&mut self) -> (&mut Self::InnerWrite, &Path) {
-        (&mut self.child_stdin, self.path.path())
     }
 }
 impl ClosedTmpFile for ClosedCompressedTmpFile {
@@ -732,7 +784,10 @@ mod tests {
         assert!(file.child.wait().unwrap().success());
 
         file.child_stdin.write_all(b"data\n").unwrap();
-        let error = file.finished_writing().err().expect("flush must fail");
+        let error = file
+            .write_and_close(|_, _| Ok(()))
+            .err()
+            .expect("flush must fail");
         assert_eq!(error.code(), 2);
     }
 
@@ -797,7 +852,7 @@ mod tests {
         let mut tmp_dir = TmpDirWrapper::new(dir.path().to_owned());
         let input = WriteablePlainTmpFile::create(tmp_dir.next_file().unwrap(), None)
             .unwrap()
-            .finished_writing()
+            .write_and_close(|_, _| Ok(()))
             .unwrap()
             .reopen()
             .unwrap();

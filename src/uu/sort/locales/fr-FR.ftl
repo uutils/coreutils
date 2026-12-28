@@ -18,6 +18,7 @@ sort-cannot-read = impossible de lire : {$path} : {$error}
 sort-read-failed = échec de lecture : {$error}
 sort-open-tmp-file-failed = échec d'ouverture du fichier temporaire : {$error}
 sort-compress-prog-execution-failed = impossible d'exécuter le programme de compression '{$prog}' : {$error}
+sort-compress-prog-wait-failed = impossible d'attendre la fin du programme de compression {$prog} : {$error}
 sort-compress-prog-terminated-abnormally = {$prog} s'est terminé anormalement
 sort-cannot-create-tmp-file = impossible de créer un fichier temporaire dans {$path} :
 sort-file-operands-combined = opérande supplémentaire {$file}
