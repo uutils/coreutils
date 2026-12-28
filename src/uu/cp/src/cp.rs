@@ -2314,7 +2314,8 @@ fn handle_existing_dest(
         .into());
     }
 
-    if options.update != UpdateMode::IfOlder {
+    // With `--attributes-only` nothing asks later, so ask before the backup.
+    if options.update != UpdateMode::IfOlder || options.attributes_only {
         options.overwrite.verify(dest, options.debug)?;
     }
 
@@ -2734,10 +2735,29 @@ fn calculate_dest_permissions(
     }
 }
 
-/// Whether `--update=older` leaves `dest` alone.
-fn is_not_newer(source: &Path, dest: &Path) -> bool {
+/// Whether `--attributes-only --backup` is going to replace `dest`.
+fn attributes_only_replaces(source: &Path, dest: &Path, options: &Options) -> bool {
     let modified = |m: io::Result<Metadata>| m.and_then(|m| m.modified()).ok();
-    modified(fs::metadata(source)) <= modified(fs::symlink_metadata(dest))
+    if !source.exists()
+        || dest.is_dir()
+        || (options.update == UpdateMode::IfOlder
+            && modified(fs::metadata(source)) <= modified(fs::symlink_metadata(dest)))
+        // Only regular files: opening a FIFO would block.
+        || (source.is_file() && fs::File::open(source).is_err())
+    {
+        return false;
+    }
+    // `source` is `dest` itself, maybe spelled in another case.
+    if !dest.is_symlink()
+        && paths_refer_to_same_file(source, dest, true)
+        && (!paths_are_distinct_entries(source, dest)
+            || FileInformation::from_path(dest, false).is_ok_and(|i| i.number_of_links() == 1))
+    {
+        return false;
+    }
+    // `source` is the backup that would be overwritten.
+    !backup_control::get_backup_path(options.backup, dest, &options.backup_suffix)
+        .is_some_and(|backup| paths_refer_to_same_file(source, &backup, true))
 }
 
 /// Copy the a file from `source` to `dest`. `source` will be dereferenced if
@@ -2834,10 +2854,7 @@ fn copy_file(
             )
             || (options.backup != BackupMode::None
                 && !source_is_symlink
-                // Back up only if `dest` is then going to be replaced.
-                && source.exists()
-                && !dest.is_dir()
-                && !(options.update == UpdateMode::IfOlder && is_not_newer(source, dest))))
+                && attributes_only_replaces(source, dest, options)))
     {
         if paths_refer_to_same_file(source, dest, true) && options.copy_mode == CopyMode::Link {
             if source_is_symlink {
