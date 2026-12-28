@@ -1,13 +1,16 @@
 #!/bin/bash -e
 ver="9.13"
+# for reproducibility
+backport_commit=36ebb9cb87718e75245968403beadc6e6aeed41d
 repo=https://github.com/coreutils/coreutils
 curl -L "${repo}/releases/download/v${ver}/coreutils-${ver}.tar.xz" | tar --strip-components=1 -xJf -
 
-# TODO stop backporting tests from master at GNU coreutils > $ver
+# TODO stop backporting tests at GNU coreutils > $ver
 backport=(
+  cat/splice.sh
 )
 for f in "${backport[@]}"
-  do curl -L ${repo}/raw/refs/heads/master/tests/$f > tests/$f
+  do curl -L https://raw.githubusercontent.com/coreutils/coreutils/${backport_commit}/tests/$f > tests/$f
 done
 
 # A test that does not exist in $ver at all is absent from its test list, so
