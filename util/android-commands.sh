@@ -322,14 +322,12 @@ init() {
     api_level="$2"
     termux="$3"
 
-    snapshot_name="${AVD_CACHE_KEY}"
-
     # shellcheck disable=SC2015
     curl -sLO "https://github.com/termux/termux-app/releases/download/${termux}/termux-app_${termux}+github-debug_${arch}.apk" &&
         snapshot "termux-app_${termux}+github-debug_${arch}.apk" &&
         exit_termux &&
-        adb -s emulator-5554 emu avd snapshot save "$snapshot_name" &&
-        echo "Emulator image created. Name: $snapshot_name" || {
+        adb -s emulator-5554 emu avd snapshot save "$SNAPSHOT_NAME" &&
+        echo "Emulator image created. Name: $SNAPSHOT_NAME" || {
         pkill -9 qemu-system-x86_64
         return 1
     }

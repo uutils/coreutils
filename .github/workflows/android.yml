@@ -21,7 +21,6 @@ concurrency:
 
 env:
   TERMUX: v0.118.0
-  KEY_POSTFIX: nextest+rustc-hash+adb+sshd+upgrade+XGB+inc18
   COMMON_EMULATOR_OPTIONS: -no-metrics -no-window -noaudio -no-boot-anim -camera-back none -gpu off
   EMULATOR_DISK_SIZE: 12GB
   EMULATOR_HEAP_SIZE: 2048M
@@ -52,11 +51,11 @@ jobs:
       EMULATOR_RAM_SIZE: ${{ matrix.ram }}
       EMULATOR_CORES: ${{ matrix.cores }}
       RUNNER_OS: ${{ matrix.os }}
-      AVD_CACHE_KEY: "set later due to limitations of github actions not able to concatenate env variables"
+      SNAPSHOT_NAME: "set later due to limitations of github actions not able to concatenate env variables"
     steps:
     - name: Concatenate values to environment file
       run: |
-        echo "AVD_CACHE_KEY=${{ matrix.os }}-${{ matrix.cores }}-${{ matrix.ram }}-${{ matrix.api-level }}-${{ matrix.target }}-${{ matrix.arch }}+termux-${{ env.TERMUX }}+${{ env.KEY_POSTFIX }}" >> $GITHUB_ENV
+        echo "SNAPSHOT_NAME=${{ matrix.os }}-${{ matrix.api-level }}-${{ matrix.target }}-${{ matrix.arch }}+termux-${{ env.TERMUX }}" >> $GITHUB_ENV
     - name: Collect information about runner
       if: always()
       continue-on-error: true
@@ -98,32 +97,7 @@ jobs:
       run: |
         free -mh
         df -Th
-    - name: Restore AVD cache
-      uses: actions/cache/restore@v6
-      id: avd-cache
-      continue-on-error: true
-      with:
-        path: |
-          ~/.android/avd/*
-          ~/.android/avd/*/snapshots/*
-          ~/.android/adb*
-        key: avd-${{ env.AVD_CACHE_KEY }}
-    - name: Collect information about runner after AVD cache
-      if: always()
-      continue-on-error: true
-      run: |
-        free -mh
-        df -Th
-        ls -lah /mnt/data
-        du -sch /mnt/data
-    - name: Delete AVD Lockfile when run from cache
-      if: steps.avd-cache.outputs.cache-hit == 'true'
-      run: |
-        rm -f \
-          ~/.android/avd/*.avd/*.lock \
-          ~/.android/avd/*/*.lock
-    - name: Create and cache emulator image
-      if: steps.avd-cache.outputs.cache-hit != 'true'
+    - name: Create emulator image
       uses: reactivecircus/android-emulator-runner@v2.38.0
       with:
         api-level: ${{ matrix.api-level }}
@@ -139,15 +113,6 @@ jobs:
         emulator-boot-timeout: ${{ env.EMULATOR_BOOT_TIMEOUT }}
         script: |
           util/android-commands.sh init "${{ matrix.arch }}" "${{ matrix.api-level }}" "${{ env.TERMUX }}"
-    - name: Save AVD cache
-      if: steps.avd-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: |
-          ~/.android/avd/*
-          ~/.android/avd/*/snapshots/*
-          ~/.android/adb*
-        key: avd-${{ env.AVD_CACHE_KEY }}
     - name: Collect information about runner resources
       if: always()
       continue-on-error: true
@@ -166,7 +131,7 @@ jobs:
         cores: ${{ env.EMULATOR_CORES }}
         force-avd-creation: false
         disable-animations: false
-        emulator-options: ${{ env.COMMON_EMULATOR_OPTIONS }} -no-snapshot-save -snapshot ${{ env.AVD_CACHE_KEY }}
+        emulator-options: ${{ env.COMMON_EMULATOR_OPTIONS }} -no-snapshot-save -snapshot ${{ env.SNAPSHOT_NAME }}
         emulator-boot-timeout: ${{ env.EMULATOR_BOOT_TIMEOUT }}
         # This is not a usual script. Every line is executed in a separate shell with `sh -c`. If
         # one of the lines returns with error the whole script is failed (like running a script with
@@ -185,7 +150,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: test_output_${{ env.AVD_CACHE_KEY }}
+        name: test_output_${{ env.SNAPSHOT_NAME }}
         path: output
     - name: Collect information about runner resources
       if: always()
