@@ -40,7 +40,7 @@ fn reference_errors() {
 }
 
 #[test]
-fn missing_file_error_has_no_errno() {
+fn missing_file() {
     new_ucmd!()
         .args(&["-t", "wombat_t", "no_such_burrow"])
         .fails_with_code(1)
