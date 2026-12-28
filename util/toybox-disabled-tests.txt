@@ -1,0 +1,39 @@
+# spell-checker:ignore toybox nocase japan toyonly TESTDIR
+# Toybox test-suite cases that GNU coreutils fails too: they expect Toybox
+# behavior (most are marked "toyonly" upstream), and uutils follows GNU.
+# util/disable-suite-tests.sh makes the harness report them as
+# "SKIP: <name>: disabled" instead of running them. The harness runs every
+# test with LC_ALL=C.
+#
+# Only add a case after checking that GNU coreutils (the release uutils
+# targets, 9.13 when this list was written) gives the same result as
+# uutils (point the suite's TESTDIR at GNU binaries, with VERBOSE=all so it
+# does not stop at the first failure of each command). A case that GNU passes
+# and uutils fails is a uutils bug: leave it enabled.
+#
+# Format: "<test name> # <how GNU differs>", the name as printed after
+# "FAIL: ". '#' at the start of a line is a comment.
+
+cp -Dt # GNU cp has no -D option
+cut -c japan.txt # GNU cut -c counts bytes, like -b
+cut -C test1.txt # GNU cut has no -C option
+cut -DF # GNU cut has no -D or -F option
+cut -DF 2 # GNU cut has no -D or -F option
+cut -nb # GNU cut ignores -n and splits multibyte characters
+echo -e 'a\x123\ufb3bbc' | od -An -tx1 # GNU echo leaves \u unexpanded in the C locale
+fold combining umlaut wrap # GNU fold counts bytes in the C locale
+fold combining umlaut backspace wrap # GNU fold counts bytes in the C locale
+fold wide wrap # GNU fold counts bytes in the C locale
+fold wide combining wrap # GNU fold counts bytes in the C locale
+head -v stdin # GNU quotes the header: "==> 'standard input' <=="
+head file and stdin # GNU quotes the header: "==> 'standard input' <=="
+ls -w test 2 # GNU ls -Cw 19 fits three columns, Toybox two
+ls --sort=reverse # GNU --sort only takes none, size, time, version, extension, name, width
+ls --sort=nocase,time # GNU --sort only takes one of none, size, time, version, extension, name, width
+readlink -nf multiple args # GNU ignores -n with several operands ("ignoring --no-newline with multiple arguments")
+sort negative -k # GNU sort rejects negative field numbers in -k
+sort negative -k2 # GNU sort rejects negative field numbers in -k
+sort negative straddle # GNU sort rejects negative field numbers in -k
+sort missing negative # GNU sort rejects negative field numbers in -k
+timeout -i # GNU timeout has no -i option
+tr -t one arg # GNU tr -t needs two sets ("missing operand")
