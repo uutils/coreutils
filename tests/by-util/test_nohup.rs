@@ -309,26 +309,14 @@ fn test_nohup_fallback_to_non_utf8_home_open_failed() {
     let missing_home = at.plus(OsStr::from_bytes(b"nonexistent-home-\x80"));
     let expected_fallback = missing_home.join("nohup.out");
 
-    let result = ts
-        .ucmd()
+    ts.ucmd()
         .env("HOME", &missing_home)
         .terminal_simulation(true)
         .arg("true")
-        .fails_with_code(125);
-
-    let stderr = String::from_utf8_lossy(result.stderr());
-    assert!(
-        stderr.contains("failed to open 'nohup.out'"),
-        "expected ./nohup.out open failure in stderr, got: {stderr:?}"
-    );
-    assert!(
-        stderr.contains(&format!("failed to open {}", expected_fallback.quote())),
-        "expected fallback $HOME/nohup.out open failure in stderr, got: {stderr:?}"
-    );
-    assert!(
-        !stderr.contains('\u{FFFD}'),
-        "stderr must quote non-UTF-8 bytes instead of using U+FFFD, got: {stderr:?}"
-    );
+        .fails_with_code(125)
+        .stderr_contains("failed to open 'nohup.out'")
+        .stderr_contains(format!("failed to open {}", expected_fallback.quote()))
+        .stderr_does_not_contain("\u{FFFD}");
 }
 
 #[test]
@@ -352,27 +340,18 @@ fn test_nohup_fallback_to_non_utf8_home() {
     let expected_out = non_utf8_home.join("nohup.out");
     let unexpected_out = replacement_home.join("nohup.out");
 
-    let result = ts
-        .ucmd()
+    ts.ucmd()
         .env("HOME", &non_utf8_home)
         .terminal_simulation(true)
         .args(&["echo", "fallback non-utf8"])
-        .succeeds();
-
-    sleep(std::time::Duration::from_millis(10));
-
-    let stderr = String::from_utf8_lossy(result.stderr());
-    assert!(
-        stderr.contains(&format!(
+        .succeeds()
+        .stderr_contains(format!(
             "ignoring input and appending output to {}",
             expected_out.quote()
-        )),
-        "expected quoted non-UTF-8 fallback path in stderr, got: {stderr:?}"
-    );
-    assert!(
-        !stderr.contains('\u{FFFD}'),
-        "stderr must not contain U+FFFD replacement characters, got: {stderr:?}"
-    );
+        ))
+        .stderr_does_not_contain("\u{FFFD}");
+
+    sleep(std::time::Duration::from_millis(10));
 
     assert!(
         expected_out.exists(),
