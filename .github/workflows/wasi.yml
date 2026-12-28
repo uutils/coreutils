@@ -82,6 +82,9 @@ jobs:
         #   csplit sort
         # nproc is not part of the default feature set, so it needs to be
         # requested explicitly for the host test crate to compile its tests.
+        # Compile the binary once, so that wasmtime has it in its cache. Otherwise the
+        # first tests all do that at the same time, and can run into their timeout.
+        wasmtime "target/${{ matrix.job.target }}/debug/coreutils.wasm" true
         UUTESTS_BINARY_PATH="$(pwd)/target/${{ matrix.job.target }}/debug/coreutils.wasm" \
         UUTESTS_WASM_RUNNER=wasmtime \
         cargo test --test tests --features nproc -- \
