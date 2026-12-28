@@ -119,7 +119,8 @@ impl FileInformation {
             }
             custom_flags |= windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
             open_options.custom_flags(custom_flags);
-            let file = open_options.read(true).open(path.as_ref())?;
+            // Works without the right to read, and if another program has locked the file.
+            let file = open_options.access_mode(0).open(path.as_ref())?;
             Self::from_file(&file)
         }
     }
@@ -161,6 +162,15 @@ impl FileInformation {
         #[cfg(not(target_os = "haiku"))]
         #[allow(clippy::useless_conversion)]
         return self.0.st_ino.into();
+    }
+
+    /// Whether the inode or file index identifies the file. Some network drives report 0
+    /// for every file, e.g. `WebDAV` on Windows, where the maximum also means "no unique ID".
+    pub fn has_id(&self) -> bool {
+        #[cfg(not(windows))]
+        return self.0.st_ino != 0;
+        #[cfg(windows)]
+        return !matches!(self.file_index(), 0 | u64::MAX);
     }
 
     pub fn dev(&self) -> u64 {
@@ -667,6 +677,24 @@ pub fn paths_refer_to_same_file<P: AsRef<Path>>(p1: P, p2: P, dereference: bool)
         FileInformation::from_path(p1, dereference),
         FileInformation::from_path(p2, dereference),
     )
+}
+
+/// Whether `source` and `dest` are in the same folder. If the path of a folder ends with a symlink,
+/// that counts as a folder of its own, except with `/.`, or if `dest` is in `target_dir`.
+pub fn in_same_folder(source: &Path, dest: &Path, target_dir: Option<&Path>) -> bool {
+    let folder_info = |path: &Path, target_dir: Option<&Path>| {
+        let folder = path.parent().filter(|folder| *folder != Path::new(""));
+        let folder = folder.unwrap_or(Path::new("."));
+        // `parent()` removes `/.`.
+        let rest = path.as_os_str().as_encoded_bytes();
+        let rest = rest.get(folder.as_os_str().len()..).unwrap_or_default();
+        let is_separator = |byte: &u8| std::path::is_separator(char::from(*byte));
+        let mut rest = rest.iter().skip_while(|byte| is_separator(byte));
+        let follow = Some(folder) == target_dir
+            || rest.next() == Some(&b'.') && rest.next().is_some_and(is_separator);
+        FileInformation::from_path(folder, follow).ok()
+    };
+    folder_info(source, None).is_some_and(|info| folder_info(dest, target_dir) == Some(info))
 }
 
 /// Checks if `p1` and `p2` are the same file information.
@@ -1944,5 +1972,27 @@ mod tests {
         let info = FileInformation::from_path(temp_file.path(), true).unwrap();
         let expected_ino = fs::metadata(temp_file.path()).unwrap().ino();
         assert_eq!(info.inode(), expected_ino);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_in_same_folder() {
+        let temp = tempdir().unwrap();
+        let path = |name: &str| temp.path().join(name);
+        fs::create_dir(path("dir")).unwrap();
+        unix::fs::symlink("dir", path("link")).unwrap();
+        let same = |a: &str, b: &str, dir: Option<&str>| {
+            in_same_folder(&path(a), &path(b), dir.map(path).as_deref())
+        };
+
+        assert!(same("dir/a", "dir//b", None));
+        assert!(same("dir/a", "dir/../dir/b", None));
+        assert!(same("link/a", "link/b", None));
+        assert!(!same("dir/a", "link/a", None));
+        assert!(same("dir/a", "link/./a", None));
+        assert!(same("dir/a", "link/a", Some("link")));
+        assert!(!same("link/a", "link/a", Some("link")));
+        assert!(same("dir/a", "link/./a", Some("link/.")));
+        assert!(!same("dir/a", "a", None));
     }
 }
