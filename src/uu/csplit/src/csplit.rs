@@ -11,7 +11,7 @@ use std::borrow::Borrow;
 use std::ffi::OsString;
 use std::io::{self, BufReader};
 use std::{
-    fs::{File, remove_file},
+    fs::{File, OpenOptions, remove_file},
     io::{BufRead, BufWriter, Write},
 };
 
@@ -303,18 +303,24 @@ impl SplitWriter<'_> {
     /// Returns an error if creating the split file fails.
     fn new_writer(&mut self) -> Result<(), CsplitError> {
         let file_name = self.options.split_name.get(self.counter);
-        // Creating the split truncates it, so refuse when it is the input we
-        // are still reading: the input would be destroyed. Comparing the file
-        // identity rather than the name also catches links to the input, and
-        // the input arriving on stdin.
-        if let Some(input_info) = &self.input_info
-            && FileInformation::from_path(&file_name, true).is_ok_and(|info| &info == input_info)
-        {
+        // Don't truncate on open: the split may be the input we are still
+        // reading. Checking the open file rather than its name leaves no window
+        // for it to be swapped, and catches links to the input and the input
+        // arriving on stdin.
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&file_name)
+            .map_err_context(|| file_name.clone())?;
+        let info = FileInformation::from_file(&file).map_err_context(|| file_name.clone())?;
+        if self.input_info.as_ref() == Some(&info) {
             return Err(CsplitError::WouldOverwriteInput(file_name));
         }
-        let file = File::create(&file_name)
-            .map_err_context(|| file_name.clone())
-            .map_err(CsplitError::from)?;
+        // Devices and FIFOs report no size, and can't be truncated.
+        if info.file_size() != 0 {
+            file.set_len(0).map_err_context(|| file_name.clone())?;
+        }
         self.current_writer = Some(BufWriter::new(file));
         self.counter += 1;
         self.size = 0;

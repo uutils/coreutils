@@ -2056,3 +2056,23 @@ fn test_keep_files_keeps_splits_when_input_would_be_overwritten() {
     assert_eq!(at.read("xx01"), generate(1, 51));
     assert!(at.file_exists("xx00"));
 }
+
+#[test]
+fn test_overwrites_a_longer_existing_split() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", &generate(1, 11));
+    at.write("xx00", &generate(1, 1001));
+    ucmd.args(&["in", "3"]).succeeds();
+    assert_eq!(at.read("xx00"), generate(1, 3));
+    assert_eq!(at.read("xx01"), generate(3, 11));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_split_that_cannot_be_truncated() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", &generate(1, 11));
+    at.symlink_file("/dev/null", "xx00");
+    ucmd.args(&["in", "3"]).succeeds().stdout_only("4\n17\n");
+    assert_eq!(at.read("xx01"), generate(3, 11));
+}
