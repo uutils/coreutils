@@ -85,7 +85,7 @@ jobs:
         persist-credentials: false
     - name: Install Android SDK command-line tools 22.0
       run: |
-        curl --fail --location --retry 3 --output "$RUNNER_TEMP/commandlinetools.zip" \
+        curl --fail --location --retry 3 --retry-all-errors --output "$RUNNER_TEMP/commandlinetools.zip" \
           https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip
         unzip -q "$RUNNER_TEMP/commandlinetools.zip" -d "$RUNNER_TEMP/android-tools"
         mv "$ANDROID_HOME/cmdline-tools/latest" "$RUNNER_TEMP/android-tools-previous"

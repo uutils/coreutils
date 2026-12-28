@@ -323,7 +323,7 @@ init() {
     termux="$3"
 
     # shellcheck disable=SC2015
-    curl -sLO "https://github.com/termux/termux-app/releases/download/${termux}/termux-app_${termux}+github-debug_${arch}.apk" &&
+    curl -sSfLO --retry 3 --retry-all-errors "https://github.com/termux/termux-app/releases/download/${termux}/termux-app_${termux}+github-debug_${arch}.apk" &&
         snapshot "termux-app_${termux}+github-debug_${arch}.apk" &&
         exit_termux &&
         adb -s emulator-5554 emu avd snapshot save "$SNAPSHOT_NAME" &&
