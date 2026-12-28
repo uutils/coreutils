@@ -46,6 +46,7 @@ jobs:
     ## ToDO: [2021-11-10; rivy] 'Style/deps' needs more informative output and better integration of results into the GHA dashboard
     name: Style/deps
     runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +95,7 @@ jobs:
   doc_warnings:
     name: Documentation/warnings
     runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -156,6 +158,7 @@ jobs:
   min_version:
     name: MinRustV # Minimum supported rust version (aka, MinSRV or MSRV)
     runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 60
     strategy:
       matrix:
         job:
@@ -928,6 +931,7 @@ jobs:
     name: Build/SELinux
     needs: [ min_version, deps ]
     runs-on: ubuntu-24.04 # use ubuntu-latest, https://github.com/uutils/coreutils/issues/15955
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -961,6 +965,7 @@ jobs:
   test_safe_traversal:
     name: Safe Traversal Security Check
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: [ min_version, deps ]
 
     steps:
@@ -981,6 +986,7 @@ jobs:
   test_open_once:
     name: Redundant Open Check
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: [ min_version, deps ]
 
     steps:
@@ -1001,6 +1007,7 @@ jobs:
   test_toctou:
     name: TOCTOU Security Check
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: [ min_version, deps ]
 
     steps:

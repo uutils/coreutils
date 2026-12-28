@@ -115,6 +115,7 @@ jobs:
     needs: detect
     if: needs.detect.outputs.all == 'true'
     runs-on: ubuntu-26.04 # Use GNU linked against newer glibc which enables some feature e.g. stty 51, and fuzz against it
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@v7.0.1
       with:
@@ -159,6 +160,7 @@ jobs:
     needs: detect
     if: needs.detect.outputs.all == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@v7.0.1
       with:

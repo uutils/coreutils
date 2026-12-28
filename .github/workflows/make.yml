@@ -39,6 +39,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -256,6 +257,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
       RUSTFLAGS: "-C link-arg=-Wl,--dynamicbase -C link-arg=-Wl,--enable-auto-image-base"
@@ -351,6 +353,7 @@ jobs:
   test_busybox:
     name: Tests/BusyBox test suite
     runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -437,6 +440,7 @@ jobs:
   test_toybox:
     name: Tests/Toybox test suite
     runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
