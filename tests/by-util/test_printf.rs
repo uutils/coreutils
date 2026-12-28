@@ -1320,7 +1320,7 @@ printf: invalid universal character name \\ud800
  1 │ printf x\\ud800y
    │         ──────
    │
-   │ Help: code points between D800 and DFFF or above 10FFFF are not Unicode characters
+   │ Help: code points between D800 and DFFF are not Unicode characters
 ───╯"
         );
     }

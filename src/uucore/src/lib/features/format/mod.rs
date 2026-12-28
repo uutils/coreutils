@@ -101,11 +101,7 @@ impl FormatError {
     fn spanned(self, span: Range<usize>) -> Self {
         match self {
             Self::MissingHex(_) => Self::MissingHex(Some(span)),
-            Self::InvalidCharacter(c, digits, _) => {
-                // Invalid Unicode digits are still unconsumed.
-                let end = span.end + digits.len();
-                Self::InvalidCharacter(c, digits, Some(span.start..end))
-            }
+            Self::InvalidCharacter(c, digits, _) => Self::InvalidCharacter(c, digits, Some(span)),
             other => other,
         }
     }

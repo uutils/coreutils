@@ -127,13 +127,12 @@ fn parse_unicode(input: &mut &[u8], width: usize) -> Result<EscapedChar, EscapeE
                 .map(|digit| (value << 4) | u32::from(digit))
         })
         .ok_or(EscapeError::MissingHexadecimalNumber)?;
-    let escaped = match char::from_u32(value) {
-        Some(c) => EscapedChar::Char(c),
-        None if value > u32::from(char::MAX) => EscapedChar::OutOfRangeCodePoint(value),
-        None => return Err(EscapeError::InvalidCharacters(digits.to_vec())),
-    };
     *input = rest;
-    Ok(escaped)
+    match char::from_u32(value) {
+        Some(c) => Ok(EscapedChar::Char(c)),
+        None if value > u32::from(char::MAX) => Ok(EscapedChar::OutOfRangeCodePoint(value)),
+        None => Err(EscapeError::InvalidCharacters(digits.to_vec())),
+    }
 }
 
 /// Represents an invalid escape sequence.
@@ -264,7 +263,7 @@ mod tests {
                 parse_unicode(&mut input, 4),
                 Err(EscapeError::InvalidCharacters(Vec::from(b"d800")))
             );
-            assert_eq!(input, b"d800 tail");
+            assert_eq!(input, b" tail");
         }
     }
 }
