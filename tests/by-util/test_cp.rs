@@ -1839,6 +1839,29 @@ fn test_cp_backup_existing_target_is_fifo() {
     );
 }
 
+// A backup made by copying is a new file owned by whoever ran cp, so it must
+// not keep the destination's set-user-ID or set-group-ID bits. The mode below
+// has no group execute bit, so the kernel leaves its set-group-ID alone on the
+// write that follows and the backup shows what cp left there.
+#[test]
+#[cfg(unix)]
+fn test_cp_backup_drops_setuid_setgid() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("replacement", "new\n");
+    at.write("target", "old\n");
+    at.set_mode("target", 0o6644);
+    assert_eq!(at.metadata("target").permissions().mode() & 0o7777, 0o6644);
+
+    ucmd.args(&["--backup=simple", "replacement", "target"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("target~"), "old\n");
+    assert_eq!(at.metadata("target~").permissions().mode() & 0o7777, 0o644);
+}
+
 #[rstest]
 #[case::existing("--backup=existing")]
 #[case::nil("--backup=nil")]
