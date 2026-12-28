@@ -370,15 +370,16 @@ pub fn uu_app() -> Command {
 /// First looks the value up by name (or by id) via `lookup`. When no matching
 /// entry exists but the value is a plain integer, that integer is used as the
 /// id directly. This matches GNU, which accepts unused numeric ids such as
-/// `install -o 1100`. Returns `None` when the value is neither known nor numeric.
+/// `install -o 1100`. Returns `None` when the value is neither known nor numeric,
+/// or when it resolves to `u32::MAX`.
 fn resolve_id(value: &str, lookup: impl Fn(&str) -> std::io::Result<u32>) -> Option<u32> {
-    if let Ok(id) = lookup(value) {
-        return Some(id);
-    }
-    // Fall back to a raw numeric id, except for `u32::MAX`. That is
-    // `(uid_t) -1`, which chown(2) reads as "leave this id alone", so taking
-    // it would silently ignore the option instead of applying it.
-    value.parse::<u32>().ok().filter(|&id| id != u32::MAX)
+    // `u32::MAX` is `(uid_t) -1`, which chown(2) reads as "leave this id
+    // alone", so taking it would silently ignore the option instead of applying
+    // it. Filter the lookup result too: macOS has a group with that id.
+    lookup(value)
+        .ok()
+        .or_else(|| value.parse::<u32>().ok())
+        .filter(|&id| id != u32::MAX)
 }
 
 /// Determine behavior, given command line arguments.
@@ -1644,6 +1645,8 @@ mod tests {
         assert_eq!(resolve_id("4294967294", no_names), Some(4_294_967_294));
         assert_eq!(resolve_id("0", no_names), Some(0));
         assert_eq!(resolve_id("not-a-number", no_names), None);
+        // The same goes for an id that comes from the user or group database.
+        assert_eq!(resolve_id("4294967295", |_| Ok(u32::MAX)), None);
     }
 
     #[test]
