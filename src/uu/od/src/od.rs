@@ -452,8 +452,7 @@ pub fn uu_app() -> Command {
                 .short('S')
                 .long(options::STRINGS)
                 .help(translate!("od-help-strings"))
-                .num_args(0..=1)
-                .default_missing_value(DEFAULT_MISSING_STRING_LENGTH)
+                .num_args(1)
                 .value_name("BYTES"),
         )
         .arg(
