@@ -8,7 +8,9 @@
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Stdout, Write, stdin, stdout};
+#[cfg(windows)]
+use std::io::stdin;
+use std::io::{BufReader, BufWriter, Read, Stdout, Write, stdout};
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
@@ -74,6 +76,11 @@ mod options {
 }
 
 pub type FileOrStdReader = BufReader<Box<dyn Read + 'static>>;
+
+#[cfg(not(windows))]
+pub(crate) type OutputWriter = uucore::io::RawWriter<Stdout>;
+#[cfg(windows)]
+pub(crate) type OutputWriter = Stdout;
 
 pub struct FmtOptions {
     crown: bool,
@@ -203,10 +210,14 @@ impl FmtOptions {
 fn process_file(
     file_name: &OsString,
     fmt_opts: &FmtOptions,
-    ostream: &mut BufWriter<Stdout>,
+    ostream: &mut BufWriter<OutputWriter>,
 ) -> UResult<()> {
     let mut fp = FileOrStdReader::new(if file_name == "-" {
-        Box::new(stdin())
+        #[cfg(not(windows))]
+        let reader: Box<dyn Read> = Box::new(uucore::io::StdinRaw::new());
+        #[cfg(windows)]
+        let reader: Box<dyn Read> = Box::new(stdin());
+        reader
     } else {
         let path = Path::new(file_name);
         // Like GNU fmt, report a file that can't be read and go on with the next one.
@@ -252,22 +263,22 @@ fn process_file(
             Err(parasplit::ParagraphStreamError::NoFormatLine(nfl)) => {
                 ostream
                     .write_all(&nfl.line)
-                    .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
+                    .map_err_context(|| translate!("common-write-error"))?;
                 if nfl.newline {
                     ostream
                         .write_all(b"\n")
-                        .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
+                        .map_err_context(|| translate!("common-write-error"))?;
                 }
             }
             Ok(para) => break_lines(&para, fmt_opts, ostream)
-                .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?,
+                .map_err_context(|| translate!("common-write-error"))?,
         }
     }
 
     // flush the output after each file
     ostream
         .flush()
-        .map_err_context(|| translate!("fmt-error-failed-to-write-output"))?;
+        .map_err_context(|| translate!("common-write-error"))?;
 
     Ok(())
 }
@@ -411,6 +422,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let fmt_opts = FmtOptions::from_matches(&matches)?;
 
+    #[cfg(not(windows))]
+    let mut ostream = BufWriter::new(uucore::io::RawWriter(stdout()));
+    #[cfg(windows)]
     let mut ostream = BufWriter::new(stdout());
 
     for file_name in &files {
