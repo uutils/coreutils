@@ -860,6 +860,15 @@ trait ManageOutFiles {
     fn init(num_files: u64, settings: &Settings, is_writer_optional: bool) -> UResult<Self>
     where
         Self: Sized;
+    /// Add the next output file to the set, with a writer unless `is_writer_optional`.
+    /// Fails when `filename_iterator` has run out of suffixes, which leaves the
+    /// files added before it as they are.
+    fn push_next(
+        &mut self,
+        filename_iterator: &mut FilenameIterator<'_>,
+        settings: &Settings,
+        is_writer_optional: bool,
+    ) -> UResult<()>;
     /// Get the writer for the output file by index.
     /// If system limit of open files has been reached
     /// it will try to close one of previously instantiated writers
@@ -884,35 +893,45 @@ impl ManageOutFiles for OutFiles {
             FilenameIterator::new(&settings.prefix, &settings.suffix);
         let mut out_files: Self = Self::new();
         for _ in 0..num_files {
-            let filename = filename_iterator.next().ok_or_else(|| {
-                USimpleError::new(1, translate!("split-error-output-file-suffixes-exhausted"))
-            })?;
-            let maybe_writer = if is_writer_optional {
-                None
-            } else {
-                let instantiated = settings.instantiate_current_writer(&filename, true);
-                // If there was an error instantiating the writer for a file,
-                // it could be due to hitting the system limit of open files,
-                // so record it as None and let [`get_writer`] function handle closing/re-opening
-                // of writers as needed within system limits.
-                // However, for `--filter` child process writers - propagate the error,
-                // as working around system limits of open files for child shell processes
-                // is currently not supported (same as in GNU)
-                match instantiated {
-                    Ok(writer) => Some(writer),
-                    Err(e) if settings.filter.is_some() => {
-                        return Err(e.into());
-                    }
-                    Err(_) => None,
-                }
-            };
-            out_files.push(OutFile {
-                filename,
-                maybe_writer,
-                is_new: true,
-            });
+            out_files.push_next(&mut filename_iterator, settings, is_writer_optional)?;
         }
         Ok(out_files)
+    }
+
+    fn push_next(
+        &mut self,
+        filename_iterator: &mut FilenameIterator<'_>,
+        settings: &Settings,
+        is_writer_optional: bool,
+    ) -> UResult<()> {
+        let filename = filename_iterator.next().ok_or_else(|| {
+            USimpleError::new(1, translate!("split-error-output-file-suffixes-exhausted"))
+        })?;
+        let maybe_writer = if is_writer_optional {
+            None
+        } else {
+            let instantiated = settings.instantiate_current_writer(&filename, true);
+            // If there was an error instantiating the writer for a file,
+            // it could be due to hitting the system limit of open files,
+            // so record it as None and let [`get_writer`] function handle closing/re-opening
+            // of writers as needed within system limits.
+            // However, for `--filter` child process writers - propagate the error,
+            // as working around system limits of open files for child shell processes
+            // is currently not supported (same as in GNU)
+            match instantiated {
+                Ok(writer) => Some(writer),
+                Err(e) if settings.filter.is_some() => {
+                    return Err(e.into());
+                }
+                Err(_) => None,
+            }
+        };
+        self.push(OutFile {
+            filename,
+            maybe_writer,
+            is_new: true,
+        });
+        Ok(())
     }
 
     fn instantiate_writer(&mut self, idx: usize, settings: &Settings) -> UResult<&mut Writer> {
@@ -998,9 +1017,9 @@ const MIN_CHUNK_BUF_SIZE: usize = 128 * 1024;
 ///
 /// In Kth chunk of N mode - writes to STDOUT the contents of the chunk identified by `kth_chunk`
 ///
-/// In N chunks mode - this function always creates one output file for each chunk, even
-/// if there is an error reading or writing one of the chunks or if
-/// the input file is truncated. However, if the `--filter` option is
+/// In N chunks mode - this function creates one output file for each chunk, when
+/// the chunk is reached, even if the input file is truncated. If an error stops it
+/// earlier, the files created before stay. However, if the `--filter` option is
 /// being used, then files will only be created if `$FILE` variable was used
 /// in filter command,
 /// i.e. `split -n 10 --filter='head -c1 > $FILE' in`
@@ -1076,16 +1095,19 @@ fn n_chunks_by_byte(
     let chunk_size_base = num_bytes / num_chunks;
     let chunk_size_reminder = num_bytes % num_chunks;
 
-    // If in N chunks mode
-    // Create one writer for each chunk.
-    // This will create each of the underlying files
-    // or stdin pipes to child shell/command processes if in `--filter` mode
-    if kth_chunk.is_none() {
-        out_files = OutFiles::init(num_chunks, settings, false)?;
-    }
+    let mut filename_iterator = FilenameIterator::new(&settings.prefix, &settings.suffix);
 
     let mut buf = uucore::zeroed_alloc::try_new_vec(io_blksize.max(MIN_CHUNK_BUF_SIZE))?;
     for i in 1_u64..=num_chunks {
+        // If in N chunks mode
+        // Create the writer for this chunk, i.e. the underlying file
+        // or stdin pipe to child shell/command process if in `--filter` mode.
+        // The previous chunks are already written, so they are kept
+        // if there is no suffix left for this one.
+        if kth_chunk.is_none() {
+            out_files.push_next(&mut filename_iterator, settings, false)?;
+        }
+
         let chunk_size = chunk_size_base + (chunk_size_reminder > i - 1) as u64;
         if num_bytes > 0 {
             // Copy `chunk_size` bytes from the reader to the output,
@@ -1122,7 +1144,7 @@ fn n_chunks_by_byte(
             if kth_chunk == Some(i) {
                 break;
             }
-        } else {
+        } else if kth_chunk.is_some() {
             break;
         }
     }
@@ -1140,9 +1162,9 @@ fn n_chunks_by_byte(
 /// In Kth chunk of N mode - writes to STDOUT the contents of the chunk identified by `kth_chunk`
 /// Note: the `elide_empty_files` flag is ignored in this mode
 ///
-/// In N chunks mode - this function always creates one output file for each chunk, even
-/// if there is an error reading or writing one of the chunks or if
-/// the input file is truncated. However, if the `--filter` option is
+/// In N chunks mode - this function creates one output file for each chunk, when
+/// the chunk is reached, even if the input file is truncated. If an error stops it
+/// earlier, the files created before stay. However, if the `--filter` option is
 /// being used, then files will only be created if `$FILE` variable was used
 /// in filter command,
 /// i.e. `split -n l/10 --filter='head -c1 > $FILE' in`
@@ -1208,16 +1230,7 @@ fn n_chunks_by_line(
     let chunk_size_base = num_bytes / num_chunks;
     let chunk_size_reminder = num_bytes % num_chunks;
 
-    // If in N chunks mode
-    // Generate filenames for each file and
-    // if `elide_empty_files` parameter is NOT enabled - instantiate the writer
-    // which will create each of the underlying files or stdin pipes
-    // to child shell/command processes if in `--filter` mode.
-    // Otherwise keep writer optional, to be instantiated later if there is data
-    // to write for the associated chunk.
-    if kth_chunk.is_none() {
-        out_files = OutFiles::init(num_chunks, settings, settings.elide_empty_files)?;
-    }
+    let mut filename_iterator = FilenameIterator::new(&settings.prefix, &settings.suffix);
 
     let mut chunk_number = 1;
     let mut file_index = 0;
@@ -1241,6 +1254,19 @@ fn n_chunks_by_line(
             }
         } else {
             // Should write into a file
+            // Generate the filenames up to the one for this chunk and
+            // if `elide_empty_files` parameter is NOT enabled - instantiate the writers
+            // which will create each of the underlying files or stdin pipes
+            // to child shell/command processes if in `--filter` mode.
+            // The previous chunks are already written, so they are kept
+            // if there is no suffix left for this one.
+            while out_files.len() <= file_index {
+                out_files.push_next(
+                    &mut filename_iterator,
+                    settings,
+                    settings.elide_empty_files,
+                )?;
+            }
             let writer = out_files.get_writer(file_index, settings)?;
             custom_write_all(bytes, writer, settings)?;
         }
@@ -1276,6 +1302,12 @@ fn n_chunks_by_line(
         }
         if kth_chunk.is_some_and(|k| chunk_number > k) {
             break;
+        }
+    }
+    // Create the files of the chunks that received no data
+    if kth_chunk.is_none() && !settings.elide_empty_files {
+        while (out_files.len() as u64) < num_chunks {
+            out_files.push_next(&mut filename_iterator, settings, false)?;
         }
     }
     out_files.create_unopened(settings)?;

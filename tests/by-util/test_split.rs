@@ -1167,6 +1167,40 @@ fn test_suffixes_exhausted() {
         .stderr_only("split: output file suffixes exhausted\n");
 }
 
+/// The chunks written before the suffixes run out keep their contents
+#[test]
+fn test_number_suffixes_exhausted_keeps_written_chunks() {
+    for (number, first, second) in [
+        ("-n3", "a\nb", "\nc"),
+        ("-nl/3", "a\n", "b\n"),
+        ("-nl/5", "a\n", "b\n"),
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        ucmd.args(&["-a1", number, "--numeric-suffixes=8"])
+            .pipe_in(if number == "-n3" {
+                "a\nb\nc\nd"
+            } else {
+                "a\nb\nc\n"
+            })
+            .fails_with_code(1)
+            .stderr_only("split: output file suffixes exhausted\n");
+        assert_eq!(at.read("x8"), first, "{number}");
+        assert_eq!(at.read("x9"), second, "{number}");
+    }
+}
+
+/// With `-e`, only the files that get data need a suffix
+#[test]
+fn test_number_lines_elide_empty_files_needs_no_spare_suffix() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-e", "-a1", "-nl/5", "--numeric-suffixes=8"])
+        .pipe_in("aaaaaaaa\nb\n")
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("x8"), "aaaaaaaa\n");
+    assert_eq!(at.read("x9"), "b\n");
+}
+
 #[test]
 fn test_suffix_length_req() {
     new_ucmd!()
