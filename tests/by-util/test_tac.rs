@@ -490,6 +490,36 @@ fn test_regex_chooses_longest_at_rightmost_start(
 }
 
 #[test]
+fn test_regex_overlapping_alternatives_before() {
+    new_ucmd!()
+        .args(&["-b", "-r", "-s", r"q\|qu"])
+        .pipe_in("cedarqumaplequ")
+        .succeeds()
+        .stdout_only(concat!("qu", "qu", "maple", "cedar"));
+}
+
+#[test]
+fn test_regex_invalid_syntax() {
+    new_ucmd!()
+        .args(&["-r", "-s", r"\("])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("invalid regular expression: regex parse error:")
+        .stderr_contains("error: unclosed group");
+}
+
+#[test]
+fn test_regex_size_limit() {
+    new_ucmd!()
+        .args(&["-r", "-s", r"[ab]\{999999\}"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is(
+            "tac: invalid regular expression: Compiled regex exceeds size limit of 10485760 bytes.\n",
+        );
+}
+
+#[test]
 fn test_unescaped_middle_anchor() {
     new_ucmd!()
         .args(&["-r", "-s", r"1^2"])

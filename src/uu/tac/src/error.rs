@@ -5,8 +5,8 @@
 
 //! Errors returned by tac during processing of a file.
 
-use regex_automata::nfa::thompson::BuildError;
-use std::{error::Error, ffi::OsString};
+use regex_automata::meta::BuildError;
+use std::ffi::OsString;
 use uucore::display::Quotable;
 use uucore::error::{UError, strip_errno};
 use uucore::{translate, translate_text};
@@ -14,8 +14,8 @@ use uucore::{translate, translate_text};
 fn regex_error_message(error: &BuildError) -> String {
     if let Some(limit) = error.size_limit() {
         translate_text!("tac-error-regex-size-limit", "limit" => limit.to_string())
-    } else if let Some(source) = error.source() {
-        source.to_string()
+    } else if let Some(syntax_error) = error.syntax_error() {
+        syntax_error.to_string()
     } else {
         error.to_string()
     }
