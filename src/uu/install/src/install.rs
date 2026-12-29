@@ -555,6 +555,7 @@ fn directory(paths: &[OsString], b: &Behavior) -> UResult<()> {
             let mut new_dirs = Vec::new();
             let created = create_dir_all_with(
                 &path_to_create,
+                b.mode(),
                 &mut label_new_directories(b),
                 &mut new_dirs,
             );
@@ -1529,37 +1530,82 @@ fn label_new_directories(_b: &Behavior) -> impl FnMut(&Path) -> std::io::Result<
 /// Like [`fs::create_dir_all`], and in the same steps so errors match, but calls
 /// `before_create` before each `mkdir` and keeps what it returns until it is done.
 /// Each directory it creates is pushed to `created`.
+///
+/// `path` is created with `mode`, the ancestors below it with [`DEFAULT_MODE`].
 fn create_dir_all_with<G>(
     path: &Path,
+    mode: u32,
     before_create: &mut impl FnMut(&Path) -> std::io::Result<G>,
     created: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     if path.as_os_str().is_empty() {
         return Ok(());
     }
-    match create_dir_with(path, before_create, created) {
+    match create_dir_with(path, mode, before_create, created) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         res => return res,
     }
     if let Some(parent) = path.parent() {
-        create_dir_all_with(parent, before_create, created)?;
+        create_dir_all_with(parent, DEFAULT_MODE, before_create, created)?;
     }
-    create_dir_with(path, before_create, created)
+    create_dir_with(path, mode, before_create, created)
 }
 
 /// One `mkdir` of [`create_dir_all_with`], accepting a directory already there.
+///
+/// The mode goes to `mkdir(2)`, which the caller runs with the umask cleared,
+/// so the directory never exists with more permissions than were asked for.
+/// The caller applies the mode again afterwards, because `mkdir(2)` drops the
+/// set-user-ID and set-group-ID bits.
 fn create_dir_with<G>(
     dir: &Path,
+    mode: u32,
     before_create: &mut impl FnMut(&Path) -> std::io::Result<G>,
     created: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
     let _created_with = before_create(dir)?;
-    match fs::DirBuilder::new().mode(DEFAULT_MODE).create(dir) {
+    match fs::DirBuilder::new().mode(mode).create(dir) {
         Ok(()) => {
             created.push(dir.to_path_buf());
             Ok(())
         }
         Err(_) if dir.is_dir() => Ok(()),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_MODE, create_dir_all_with};
+
+    /// `install -d -m MODE a/b/c` must not let `c` exist with more permissions
+    /// than `MODE` at any point, so `mkdir(2)` is given `MODE` rather than a
+    /// chmod after the fact. The ancestors keep [`DEFAULT_MODE`].
+    #[test]
+    fn test_create_dir_all_with_mode() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a/b/c");
+        let mut created = Vec::new();
+
+        let mode_of = |path: &std::path::Path| {
+            fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+        };
+
+        // The umask is cleared for the whole run, as `uumain` does.
+        uucore::mode::with_umask(0, || {
+            create_dir_all_with(&target, 0o700, &mut |_| Ok(()), &mut created)
+        })
+        .unwrap();
+
+        assert_eq!(
+            created,
+            [dir.path().join("a"), dir.path().join("a/b"), target.clone()]
+        );
+        assert_eq!(mode_of(&dir.path().join("a")), DEFAULT_MODE);
+        assert_eq!(mode_of(&dir.path().join("a/b")), DEFAULT_MODE);
+        assert_eq!(mode_of(&target), 0o700);
     }
 }
