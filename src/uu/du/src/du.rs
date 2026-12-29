@@ -12,6 +12,8 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirEntry, File, Metadata};
 use std::io::{self, BufRead, BufReader, Write, stdout};
+#[cfg(all(unix, not(target_os = "redox")))]
+use std::os::unix::ffi::OsStrExt;
 #[cfg(not(windows))]
 use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
@@ -516,7 +518,7 @@ fn safe_du(
     };
 
     // Read directory entries
-    let entries = match dir_fd.read_dir() {
+    let mut entries = match dir_fd.read_dir_names() {
         Ok(entries) => entries,
         Err(e) => {
             print_tx.send(Err(e.map_err_context(
@@ -526,16 +528,17 @@ fn safe_du(
         }
     };
 
-    'file_loop: for entry_name in entries {
+    'file_loop: while let Some(name) = entries.next_name() {
         const S_IFMT: u32 = 0o170_000;
         const S_IFDIR: u32 = 0o040_000;
         const S_IFLNK: u32 = 0o120_000;
+        let entry_name = OsStr::from_bytes(name.to_bytes());
 
         // First get the lstat (without following symlinks) to check if it's a symlink
-        let lstat = match dir_fd.stat_at(&entry_name, SymlinkBehavior::NoFollow) {
+        let lstat = match dir_fd.stat_at_cstr(name, SymlinkBehavior::NoFollow) {
             Ok(stat) => stat,
             Err(e) => {
-                let entry_path = path.join(&entry_name);
+                let entry_path = path.join(entry_name);
                 print_tx.send(Err(e.map_err_context(
                     || translate!("du-error-cannot-access", "path" => entry_path.quote()),
                 )))?;
@@ -576,7 +579,7 @@ fn safe_du(
         let this_stat = if is_dir {
             // For directories, recurse using safe_du
             Stat {
-                path: path.join(&entry_name),
+                path: path.join(entry_name),
                 size: 0,
                 #[allow(clippy::unnecessary_cast)]
                 blocks: entry_stat.st_blocks as u64,
@@ -590,7 +593,7 @@ fn safe_du(
         } else {
             // For files
             Stat {
-                path: path.join(&entry_name),
+                path: path.join(entry_name),
                 #[allow(clippy::unnecessary_cast)]
                 size: entry_stat.st_size as u64,
                 #[allow(clippy::unnecessary_cast)]
