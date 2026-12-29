@@ -99,7 +99,6 @@ date-help-output-format = print the date in FORMAT
 
 date-error-invalid-date = invalid date '{$date}'
 date-error-invalid-format = invalid format '{$format}' ({$error})
-date-error-expected-file-got-directory = expected file, got directory {$path}
 date-error-date-overflow = date overflow '{$date}'
 date-error-setting-date-not-supported-redox = setting the date is not supported by Redox
 date-error-setting-date-not-supported-wasi = setting the date is not supported by WASI
@@ -110,5 +109,6 @@ date-error-format-modifier-width-too-large = format modifier width '{$width}' is
 date-error-format-missing-plus = the argument '{$arg}' lacks a leading '+';
   when using an option to specify date(s), any non-option
   argument must be a format string beginning with '+'
+date-error-read = {$path}: read error: {$error}
 date-error-multiple-output-formats = multiple output formats specified
 date-error-json-out-of-range = cannot print a date outside years -9999 to 9999 as JSON
