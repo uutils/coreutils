@@ -10,7 +10,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Write, stdout};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Write};
 use std::path::Path;
 
 use clap::{Arg, ArgAction, Command};
@@ -148,10 +148,7 @@ fn read_lines<R: BufRead>(reader: R, path: &Path) -> UResult<Vec<String>> {
 }
 
 fn write_stdout(output: &str) -> UResult<()> {
-    #[cfg(not(windows))]
-    let mut out = BufWriter::new(uucore::io::RawWriter(stdout()));
-    #[cfg(windows)]
-    let mut out = BufWriter::new(stdout().lock());
+    let mut out = BufWriter::new(uucore::io::stdout_line());
 
     writeln!(out, "{output}")
         .and_then(|()| out.flush())
