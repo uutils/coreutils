@@ -7,7 +7,6 @@
 // spell-checker:ignore échec changement propriétaire
 
 #[cfg(all(unix, not(target_os = "openbsd")))]
-use rstest::rstest;
 use std::os::unix::fs::MetadataExt;
 use uutests::util::{CmdResult, TestScenario, is_ci, run_ucmd_as_root};
 use uutests::{at_and_ucmd, new_ucmd, util_name};
