@@ -13,7 +13,7 @@ use std::path::Path;
 use crate::checksum::{
     AlgoKind, ChecksumError, ReadingMode, SizedAlgoKind, digest_reader, escape_filename,
 };
-use crate::error::{FromIo, UResult, USimpleError};
+use crate::error::{FromIo, UError, UResult, USimpleError};
 use crate::line_ending::LineEnding;
 use crate::quoting_style::locale_aware_shell_escape;
 use crate::sum::DigestOutput;
@@ -214,6 +214,13 @@ fn write_untagged_checksum(
     w.write_all(escaped_filename.as_bytes())
 }
 
+fn flush_and_show(w: &mut impl io::Write, err: Box<dyn UError>) {
+    // Ignore flush errors so the diagnostic still prints and the final flush
+    // reports the write error.
+    let _ = w.flush();
+    show!(err);
+}
+
 /// Calculate checksum
 ///
 /// # Arguments
@@ -247,13 +254,16 @@ where
             } else {
                 let filepath = Path::new(filename);
                 if filepath.is_dir() {
-                    show!(USimpleError::new(
-                        1,
-                        translate_text!(
-                            "error-is-a-directory",
-                            "file" => locale_aware_shell_escape(filepath)
-                        )
-                    ));
+                    flush_and_show(
+                        &mut w,
+                        USimpleError::new(
+                            1,
+                            translate_text!(
+                                "error-is-a-directory",
+                                "file" => locale_aware_shell_escape(filepath)
+                            ),
+                        ),
+                    );
                     continue;
                 }
                 file_buf = match File::open(filepath) {
@@ -267,7 +277,10 @@ where
                         file
                     }
                     Err(err) => {
-                        show!(err.map_err_context(|| locale_aware_shell_escape(filepath)));
+                        flush_and_show(
+                            &mut w,
+                            err.map_err_context(|| locale_aware_shell_escape(filepath)),
+                        );
                         continue;
                     }
                 };
@@ -282,7 +295,10 @@ where
         let (digest_output, sz) = match digest_reader(&mut digest, &mut file, ReadingMode::Binary) {
             Ok(result) => result,
             Err(err) => {
-                show!(err.map_err_context(|| locale_aware_shell_escape(filename)));
+                flush_and_show(
+                    &mut w,
+                    err.map_err_context(|| locale_aware_shell_escape(filename)),
+                );
                 continue;
             }
         };
