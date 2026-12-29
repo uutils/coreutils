@@ -2622,7 +2622,7 @@ fn test_numeric_mode_must_be_the_whole_mode() {
         ts.ucmd()
             .args(&[mode, "probe"])
             .fails_with_code(1)
-            .stderr_contains("invalid operator");
+            .usage_error(format!("invalid mode: '{mode}'"));
         assert_eq!(
             ts.fixtures.metadata("probe").permissions().mode() & 0o777,
             initial_mode,
