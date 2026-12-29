@@ -194,7 +194,7 @@ fn test_stdin_operand_prints_name() {
 #[cfg(unix)]
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[rstest]
-#[case::closed("<&-")]
+#[cfg_attr(not(target_os = "android"), case::closed("<&-"))]
 #[case::write_only("0>/dev/null")]
 fn test_unreadable_stdin(#[case] redirect: &str, #[values("", "-s -")] args: &str) {
     let (_, scene) = uutests::at_and_ts!();

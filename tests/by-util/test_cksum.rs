@@ -3846,7 +3846,8 @@ fn test_check_stdin_read_error_names_standard_input() {
 #[cfg(unix)]
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[rstest]
-#[case::closed("<&-")]
+// Since Android 10, bionic opens /dev/null on a closed stdin.
+#[cfg_attr(not(target_os = "android"), case::closed("<&-"))]
 #[case::write_only("0>/dev/null")]
 fn test_unreadable_stdin(
     #[case] redirect: &str,
@@ -3869,7 +3870,10 @@ fn test_unreadable_stdin_does_not_stop_next_file() {
     scene.fixtures.write("empty", "");
     scene
         .cmd("sh")
-        .args(&["-c", r#"exec "$0" cksum -a md5 --untagged - empty <&-"#])
+        .args(&[
+            "-c",
+            r#"exec "$0" cksum -a md5 --untagged - empty 0>/dev/null"#,
+        ])
         .arg(&scene.bin_path)
         .fails_with_code(1)
         .stdout_is("d41d8cd98f00b204e9800998ecf8427e  empty\n")
@@ -3883,7 +3887,7 @@ fn test_check_list_from_unreadable_stdin() {
     let scene = TestScenario::new(util_name!());
     scene
         .cmd("sh")
-        .args(&["-c", r#"exec "$0" cksum -a md5 --check <&-"#])
+        .args(&["-c", r#"exec "$0" cksum -a md5 --check 0>/dev/null"#])
         .arg(&scene.bin_path)
         .fails_with_code(1)
         .stderr_only("cksum: 'standard input': read error\n");
@@ -3899,7 +3903,7 @@ fn test_check_unreadable_stdin_is_not_ok() {
         .write("sums", "d41d8cd98f00b204e9800998ecf8427e  -\n");
     scene
         .cmd("sh")
-        .args(&["-c", r#"exec "$0" cksum -a md5 --check sums <&-"#])
+        .args(&["-c", r#"exec "$0" cksum -a md5 --check sums 0>/dev/null"#])
         .arg(&scene.bin_path)
         .fails_with_code(1)
         .stdout_is("-: FAILED open or read\n")
@@ -4512,7 +4516,7 @@ fn test_json_unreadable_stdin() {
     let scene = TestScenario::new(util_name!());
     scene
         .cmd("sh")
-        .args(&["-c", r#"exec "$0" cksum --output-format=json <&-"#])
+        .args(&["-c", r#"exec "$0" cksum --output-format=json 0>/dev/null"#])
         .arg(&scene.bin_path)
         .fails_with_code(1)
         .stdout_is("[]\n")
