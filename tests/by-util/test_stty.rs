@@ -298,8 +298,9 @@ fn invalid_baud_setting() {
     }
 }
 
+// Android denies the ioctl needed for arbitrary speeds on ptys, so setting one fails with ERANGE.
 #[test]
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn set_non_standard_speed() {
     let (path, _controller, _replica) = pty_path();
     new_ucmd!().args(&["--file", &path, "995"]).succeeds();
