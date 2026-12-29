@@ -54,8 +54,8 @@ impl<'a> BufferedOutput<'a> {
     }
 
     /// Synchronize the inner block writer.
-    pub(crate) fn sync(&mut self) -> std::io::Result<()> {
-        self.inner.sync()
+    pub(crate) fn sync(&mut self) {
+        self.inner.sync();
     }
 
     /// Grow a sparse output file up to the current stream position.

@@ -52,7 +52,7 @@ use num_integer::Integer;
 use uucore::display::Quotable;
 #[cfg(unix)]
 use uucore::error::USimpleError;
-use uucore::error::{FromIo, UResult, set_exit_code};
+use uucore::error::{FromIo, UResult, set_exit_code, strip_errno};
 use uucore::show_if_err;
 use uucore::{format_usage, show_error};
 
@@ -1038,14 +1038,30 @@ impl<'a> Output<'a> {
     }
 
     /// Flush the output to disk, if configured to do so.
-    fn sync(&mut self) -> io::Result<()> {
-        if self.settings.oconv.fsync {
-            self.dst.fsync()
+    ///
+    /// A failure is only reported, so that the final statistics still get printed.
+    fn sync(&mut self) {
+        let (function, result) = if self.settings.oconv.fsync {
+            ("fsync", self.dst.fsync())
         } else if self.settings.oconv.fdatasync {
-            self.dst.fdatasync()
+            match self.dst.fdatasync() {
+                // The output does not support fdatasync, so try a full sync.
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput => ("fsync", self.dst.fsync()),
+                result => ("fdatasync", result),
+            }
         } else {
-            // Intentionally do nothing in this case.
-            Ok(())
+            return;
+        };
+        if let Err(e) = result {
+            let file = self.settings.outfile.as_ref().map_or_else(
+                || translate!("dd-standard-output"),
+                |f| f.quote().to_string(),
+            );
+            show_error!(
+                "{}",
+                translate!("dd-error-sync-failed", "function" => function, "file" => file, "error" => strip_errno(&e))
+            );
+            set_exit_code(1);
         }
     }
 
@@ -1083,7 +1099,7 @@ impl BlockWriter<'_> {
         }
     }
 
-    fn sync(&mut self) -> io::Result<()> {
+    fn sync(&mut self) {
         match self {
             Self::Unbuffered(o) => o.sync(),
             Self::Buffered(o) => o.sync(),
@@ -1425,7 +1441,7 @@ fn finalize<T>(
     output.extend_sparse()?;
 
     // Sync the output, if configured to do so.
-    output.sync()?;
+    output.sync();
 
     // Print the final read/write statistics.
     let wstat = wstat + wstat_update;
