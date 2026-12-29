@@ -131,16 +131,6 @@ impl AsFd for StdinRaw {
     }
 }
 
-#[cfg(all(feature = "checksum", not(windows)))]
-pub(crate) fn stdin_reader() -> impl io::Read {
-    StdinRaw::new()
-}
-
-#[cfg(all(feature = "checksum", windows))]
-pub(crate) fn stdin_reader() -> impl io::Read {
-    io::stdin()
-}
-
 // create writer without buffering
 // catch `EBADF` when fd is read-only or closed
 #[cfg(all(feature = "rustix", not(windows)))]

@@ -19,7 +19,7 @@ use crate::checksum::{
     Xxh3Length, digest_reader, parse_blake_length, unescape_filename,
 };
 use crate::error::{FromIo, UError, UResult, USimpleError, strip_errno};
-use crate::io::{stdin_reader, stdout_line};
+use crate::io::stdout_line;
 use crate::quoting_style::locale_aware_shell_escape;
 use crate::sum::{self, Blake2b, Blake3, DigestOutput};
 use crate::{
@@ -634,7 +634,12 @@ fn get_file_to_check(
     opts: ChecksumValidateOptions,
 ) -> Result<Box<dyn Read>, LineCheckError> {
     if filename == "-" {
-        Ok(Box::new(stdin_reader())) // Use stdin if "-" is specified in the checksum file
+        // Use stdin if "-" is specified in the checksum file
+        #[cfg(not(windows))]
+        let stdin = crate::io::StdinRaw::new();
+        #[cfg(windows)]
+        let stdin = io::stdin();
+        Ok(Box::new(stdin))
     } else {
         let failed_open = || {
             write_file_report(
@@ -996,7 +1001,11 @@ fn process_checksum_file(
 
     let file: Box<dyn Read> = if input_is_stdin {
         // Use stdin if "-" is specified
-        Box::new(stdin_reader())
+        #[cfg(not(windows))]
+        let stdin = crate::io::StdinRaw::new();
+        #[cfg(windows)]
+        let stdin = io::stdin();
+        Box::new(stdin)
     } else {
         match get_input_file(filename_input) {
             Ok(f) => f,
