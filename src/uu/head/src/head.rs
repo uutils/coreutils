@@ -503,6 +503,16 @@ fn head_file(
 
     // Forward counts only need the stream, even if fstat failed.
     match options.mode {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        Mode::FirstBytes(n)
+            if !metadata.as_ref().is_ok_and(Metadata::is_file)
+                && uucore::pipes::require_f_pos_lock(&io::stdout()) =>
+        {
+            use uucore::io::{RawReader, RawWriter};
+            flush_stdout(out)?;
+            io::copy(&mut RawReader(input).take(n), &mut RawWriter(io::stdout()))
+                .map_err(wrap_in_stdout_error)
+        }
         Mode::FirstBytes(n) => print_n_bytes(input, n, out),
         Mode::FirstLines(n) => print_n_lines(
             &mut io::BufReader::with_capacity(BUF_SIZE, input),
