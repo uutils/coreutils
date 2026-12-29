@@ -2516,6 +2516,7 @@ fn wait_for_output(
         child.delay(10);
     }
     child
+        .kill()
         .make_assertion()
         .with_all_output()
         .stdout_is(expected_stdout)
@@ -3199,19 +3200,26 @@ fn test_follow_replaced_by_fifo_does_not_block_other_files() {
         at.write("b", "b1\n");
 
         let mut p = ts.ucmd().args(&[follow, "a", "b"]).run_no_wait();
-        p.make_assertion_with_delay(500).is_alive();
+        wait_for_output(&mut p, "==> a <==\na1\n\n==> b <==\nb1\n", "");
 
         at.mkfifo("tmp_fifo");
         at.rename("tmp_fifo", "b");
+        // Give tail a chance to process the replacement before the append.
         p.make_assertion_with_delay(500).is_alive();
 
         at.append("a", "a2\n");
-        p.make_assertion_with_delay(1000).is_alive();
+        for _ in 0..500 {
+            if p.stdout_all().lines().any(|line| line == "a2") {
+                break;
+            }
+            p.delay(10);
+        }
+        p.make_assertion().is_alive();
 
         p.kill()
             .make_assertion()
             .with_all_output()
-            .stdout_contains("a2");
+            .stdout_contains_line("a2");
     }
 }
 
@@ -6308,6 +6316,26 @@ mod diagnostics {
             .args(&["-n", "5QQ", "/dev/null"])
             .fails_with_code(1)
             .stderr_is("tail: invalid number of lines: '5QQ'\n");
+    }
+}
+
+#[test]
+fn test_count_with_trailing_blank_is_rejected() {
+    // Blanks are skipped before the count, not after it.
+    new_ucmd!()
+        .args(&["-c", " 2"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_is("bc");
+    for count in ["2 ", "2K "] {
+        new_ucmd!()
+            .args(&["-c", count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("tail: invalid number of bytes: '{count}'\n"));
+        new_ucmd!()
+            .args(&["-n", count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("tail: invalid number of lines: '{count}'\n"));
     }
 }
 

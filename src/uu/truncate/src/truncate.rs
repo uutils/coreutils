@@ -7,17 +7,17 @@
 
 use clap::{Arg, ArgAction, Command};
 use std::ffi::OsString;
-use std::fs::{Metadata, OpenOptions, metadata};
+use std::fs::{File, Metadata, OpenOptions, metadata};
 use std::io::{self, ErrorKind, Seek, SeekFrom};
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::Path;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UResult, USimpleError};
+use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::format_usage;
-use uucore::show_if_err;
 use uucore::translate;
+use uucore::{show, show_if_err};
 
 use uucore::parser::parse_size::{
     ParseSizeError, Parser, allow_list_with_all_suffixes, size_offset,
@@ -240,17 +240,48 @@ pub fn uu_app() -> Command {
 ///
 /// # Errors
 ///
-/// If the file could not be opened, or there was a problem setting the
-/// size of the file.
+/// If the file could not be opened, there was a problem setting the
+/// size of the file, or the file could not be closed.
 fn do_file_truncate(filename: &Path, create: bool, size: u64) -> UResult<()> {
-    match OpenOptions::new().write(true).create(create).open(filename) {
-        Ok(file) => file.set_len(size),
-        Err(e) if e.kind() == ErrorKind::NotFound && !create => Ok(()),
-        Err(e) => Err(e),
+    let cannot_open =
+        || translate!("truncate-error-cannot-open-for-writing", "filename" => filename.quote());
+    let file = match OpenOptions::new().write(true).create(create).open(filename) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound && !create => return Ok(()),
+        Err(e) => return Err(e.map_err_context(cannot_open)),
+    };
+    let truncated = file.set_len(size).map_err_context(cannot_open);
+    let closed = close_file(file).map_err_context(
+        || translate!("truncate-error-failed-to-close", "filename" => filename.quote()),
+    );
+    // Like GNU, report both errors if both steps fail.
+    match (truncated, closed) {
+        (Err(truncate_err), Err(close_err)) => {
+            show!(truncate_err);
+            Err(close_err)
+        }
+        (truncated, closed) => truncated.and(closed),
     }
-    .map_err_context(
-        || translate!("truncate-error-cannot-open-for-writing", "filename" => filename.quote()),
-    )
+}
+
+/// Close `file`, reporting the error that dropping a [`File`] ignores. A file
+/// system can report a failure to write the data only when the file is closed,
+/// as network and FUSE file systems do.
+#[cfg(unix)]
+fn close_file(file: File) -> io::Result<()> {
+    // This takes ownership of the descriptor, which is released even if
+    // `close` fails, so it is never closed twice.
+    nix::unistd::close(file).map_err(io::Error::from)
+}
+
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the Unix version, which can fail"
+)]
+fn close_file(file: File) -> io::Result<()> {
+    drop(file);
+    Ok(())
 }
 
 /// Block size for file in question, or if file does not yet exist, for the
@@ -387,27 +418,6 @@ fn truncate(
     size: Option<String>,
     diag_args: Option<&[OsString]>,
 ) -> UResult<()> {
-    let reference_size = match reference {
-        Some(reference_path) => {
-            let reference_metadata = metadata(&reference_path).map_err(|error| match error.kind() {
-                ErrorKind::NotFound => USimpleError::new(
-                    1,
-                    translate!("truncate-error-cannot-stat-no-such-file", "filename" => reference_path.quote()),
-                ),
-                _ => error.map_err_context(String::new),
-            })?;
-
-            let reference_size =
-                reference_file_size(Path::new(&reference_path), &reference_metadata)
-                    .map_err_context(|| {
-                        translate!("truncate-error-cannot-get-size", "filename" => reference_path.quote())
-                    })?;
-
-            Some(reference_size)
-        }
-        None => None,
-    };
-
     let size_string = size.as_deref();
 
     // Omitting the mode is equivalent to extending a file by 0 bytes.
@@ -431,12 +441,33 @@ fn truncate(
     };
 
     // If a reference file has been given, the truncate mode cannot be absolute.
-    if reference_size.is_some() && mode.is_absolute() {
-        return Err(USimpleError::new(
+    if reference.is_some() && mode.is_absolute() {
+        return Err(UUsageError::new(
             1,
             translate!("truncate-error-must-specify-relative-size"),
         ));
     }
+
+    let reference_size = match reference {
+        Some(reference_path) => {
+            let reference_metadata = metadata(&reference_path).map_err(|error| match error.kind() {
+                ErrorKind::NotFound => USimpleError::new(
+                    1,
+                    translate!("truncate-error-cannot-stat-no-such-file", "filename" => reference_path.quote()),
+                ),
+                _ => error.map_err_context(String::new),
+            })?;
+
+            let reference_size =
+                reference_file_size(Path::new(&reference_path), &reference_metadata)
+                    .map_err_context(|| {
+                        translate!("truncate-error-cannot-get-size", "filename" => reference_path.quote())
+                    })?;
+
+            Some(reference_size)
+        }
+        None => None,
+    };
 
     // Process every file: a failure on one (e.g. a directory) must not
     // prevent the remaining files from being truncated.
