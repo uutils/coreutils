@@ -197,7 +197,7 @@ impl FmtOptions {
 ///
 /// * `file_name` - The name of the file to process. A value of "-" represents the standard input.
 /// * `fmt_opts` - A reference to a `FmtOptions` struct containing the formatting options.
-/// * `writer` - A mutable reference to a `BufWriter` wrapping the standard output.
+/// * `writer` - A mutable reference to a `BufWriter`.
 ///
 /// # Returns
 ///
