@@ -1082,7 +1082,7 @@ fn test_invalid_width_rejected_even_when_overridden() {
         new_ucmd!()
             .args(&args)
             .fails_with_code(1)
-            .stdout_is("")
+            .no_stdout()
             .stderr_is(format!("fold: invalid number of columns: '{bad}\n"));
     }
 }
