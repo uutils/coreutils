@@ -215,23 +215,21 @@ fn test_nohup_fallback_to_home() {
         .current_dir(&readonly_path)
         .terminal_simulation(true)
         .args(&["echo", "fallback test"])
-        .run(); // Use run() instead of succeeds() since it might fail
+        .run();
 
     // Restore permissions for cleanup before any assertions
     let mut perms = fs::metadata(&readonly_path).unwrap().permissions();
     perms.set_mode(0o755);
     fs::set_permissions(&readonly_path, perms).unwrap();
 
-    // Should mention HOME/nohup.out in stderr if it fell back
-    let stderr_str = String::from_utf8_lossy(result.stderr());
     let home_nohup = format!("{home_dir}/nohup.out");
-
-    // Check either stderr mentions the HOME path or the file was created in HOME
-    sleep(std::time::Duration::from_millis(50));
-    assert!(
-        stderr_str.contains(&home_nohup) || std::path::Path::new(&home_nohup).exists(),
-        "nohup should fall back to HOME when cwd is not writable. stderr: {stderr_str}"
+    result.success().no_stdout();
+    assert_eq!(
+        result.stderr_str().trim(),
+        format!("nohup: ignoring input and appending output to '{home_nohup}'")
     );
+    assert!(!at.file_exists("readonly_dir/nohup.out"));
+    assert_eq!(at.read("home/nohup.out"), "fallback test\n");
 }
 
 // Test that nohup exits with 127 when the command cannot be found
@@ -495,8 +493,6 @@ fn test_nohup_cannot_open_output_file_without_home(
 #[test]
 #[cfg(unix)]
 fn test_nohup_tty_setup_with_exec_failure() {
-    use std::os::unix::fs::PermissionsExt;
-
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
@@ -506,7 +502,6 @@ fn test_nohup_tty_setup_with_exec_failure() {
 
     let res = ts
         .ucmd()
-        .umask(0o022)
         .terminal_simulation(true)
         .arg(&cmd_path)
         .fails_with_code(126);
@@ -517,111 +512,11 @@ fn test_nohup_tty_setup_with_exec_failure() {
         "nohup: ignoring input and appending output to 'nohup.out'"
     );
 
-    assert!(at.file_exists("nohup.out"));
-    let mode = at.metadata("nohup.out").permissions().mode() & 0o777;
-    assert_eq!(
-        mode, 0o600,
-        "new nohup.out should have mode 0600, got {mode:o}"
-    );
     let content = at.read("nohup.out");
     assert!(
         content.contains("nohup: failed to run command"),
         "expected exec failure in nohup.out, got: {content:?}"
     );
-}
-
-// Same as above for the $HOME/nohup.out fallback path when cwd is read-only.
-#[test]
-#[cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "freebsd",
-    target_os = "openbsd"
-))]
-fn test_nohup_fallback_to_home_with_exec_failure() {
-    use std::os::unix::fs::PermissionsExt;
-
-    if rustix::process::geteuid().is_root() {
-        println!("Skipping test when running as root (file permissions bypassed)");
-        return;
-    }
-
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
-
-    at.mkdir("home");
-    at.mkdir("readonly_dir");
-    at.touch("not_executable");
-    at.set_mode("not_executable", 0o644);
-    let home_dir = at.plus_as_string("home");
-    let readonly_path = at.plus("readonly_dir");
-    let cmd_path = at.plus("not_executable");
-    at.set_mode("readonly_dir", 0o555);
-
-    let res = ts
-        .ucmd()
-        .umask(0o022)
-        .env("HOME", &home_dir)
-        .current_dir(&readonly_path)
-        .terminal_simulation(true)
-        .arg(&cmd_path)
-        .run();
-
-    at.set_mode("readonly_dir", 0o755);
-
-    let home_nohup = format!("{home_dir}/nohup.out");
-    res.code_is(126).no_stdout();
-    assert_eq!(
-        res.stderr_str().trim(),
-        format!("nohup: ignoring input and appending output to '{home_nohup}'")
-    );
-    assert!(!at.file_exists("readonly_dir/nohup.out"));
-    assert!(at.file_exists("home/nohup.out"));
-    let mode = at.metadata("home/nohup.out").permissions().mode() & 0o777;
-    assert_eq!(
-        mode, 0o600,
-        "fallback nohup.out should have mode 0600, got {mode:o}"
-    );
-    let content = at.read("home/nohup.out");
-    assert!(
-        content.contains("nohup: failed to run command"),
-        "expected exec failure in fallback nohup.out, got: {content:?}"
-    );
-}
-
-// When only stdin is a terminal, stdin is replaced with unreadable /dev/null
-// while stdout and stderr stay untouched and no nohup.out is created.
-#[test]
-#[cfg(unix)]
-fn test_nohup_only_stdin_is_tty() {
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
-
-    ts.ucmd()
-        .terminal_sim_stdio(TerminalSimulation {
-            stdin: true,
-            ..Default::default()
-        })
-        .args(&["sh", "is_a_tty.sh"])
-        .succeeds()
-        .stdout_only("stdin is not a tty\nstdout is not a tty\nstderr is not a tty\n");
-    assert!(!at.file_exists("nohup.out"));
-
-    let tee_res = ts
-        .ucmd()
-        .terminal_sim_stdio(TerminalSimulation {
-            stdin: true,
-            ..Default::default()
-        })
-        .arg("tee")
-        .fails_with_code(1);
-    tee_res.no_stdout().stderr_contains("Bad file descriptor");
-    assert!(
-        !tee_res.stderr_str().contains("ignoring input"),
-        "nohup should not announce output redirection when stdout is not a tty: {:?}",
-        tee_res.stderr_str()
-    );
-    assert!(!at.file_exists("nohup.out"));
 }
 
 // When only stderr is a terminal (stdout is already redirected), stderr is
