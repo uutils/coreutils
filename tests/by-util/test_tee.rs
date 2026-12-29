@@ -3,13 +3,15 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore nopipe FSIZE NOFILE sigxfsz
+// spell-checker:ignore nopipe FSIZE NOFILE sigxfsz lseek
 
 #![allow(clippy::borrow_as_ptr)]
 
 use uutests::{at_and_ucmd, new_ucmd};
 
 use regex::Regex;
+#[cfg(target_os = "linux")]
+use rstest::rstest;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -842,4 +844,43 @@ fn test_write_failure_reports_error_and_nonzero_exit() {
     let result = ucmd.arg("out_dir").pipe_in("data").fails();
 
     assert!(!result.stderr_str().is_empty());
+}
+
+#[rstest]
+#[case::default(&[])]
+#[case::warn(&["--output-error=warn"])]
+#[case::exit(&["--output-error=exit"])]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+fn test_close_error_is_reported(#[case] args: &[&str]) {
+    // Skip if strace is missing or is not allowed to trace here.
+    if !std::process::Command::new("strace")
+        .args(["-o", "/dev/null", "-e", "inject=lseek:error=EIO", "true"])
+        .output()
+        .is_ok_and(|output| output.status.success())
+    {
+        eprintln!("skipping: strace fault injection is unavailable");
+        return;
+    }
+
+    let (at, ts) = ::uutests::at_and_ts!();
+    let file = at.plus_as_string("out");
+    ts.cmd("strace")
+        .args(&[
+            "-f",
+            "-o",
+            "/dev/null",
+            "-P",
+            &file,
+            "-e",
+            "inject=close:error=EIO",
+        ])
+        .arg(&ts.bin_path)
+        .arg("tee")
+        .args(args)
+        .arg(&file)
+        .pipe_in("hi\n")
+        .fails_with_code(1)
+        .stdout_is("hi\n")
+        .stderr_is(format!("tee: {file}: Input/output error\n"));
 }

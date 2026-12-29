@@ -28,6 +28,9 @@ uucore = { workspace = true, features = ["benchmark"] }
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["fs"] }
 
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true }
+
 [target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
 rustix = { workspace = true, features = ["stdio"] }
 
