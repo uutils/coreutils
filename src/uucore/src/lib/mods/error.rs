@@ -55,6 +55,7 @@
 //! * Using [`ExitCode`] is not recommended but can be useful for converting utils to use
 //!   [`UResult`].
 
+#[cfg(feature = "clap")]
 use std::cell::Cell;
 use std::error::Error;
 use std::fmt::{Display, Formatter};
@@ -702,6 +703,7 @@ impl From<i32> for Box<dyn UError> {
     }
 }
 
+#[cfg(feature = "clap")]
 /// A wrapper for `clap::Error` that implements [`UError`]
 ///
 /// Contains a custom error code. When `Display::fmt` is called on this struct
@@ -728,12 +730,14 @@ pub struct ClapErrorWrapper {
     print_failed: Cell<bool>,
 }
 
+#[cfg(feature = "clap")]
 /// Extension trait for `clap::Error` to adjust the exit code.
 pub trait UClapError<T> {
     /// Set the exit code for the program if `uumain` returns `Ok(())`.
     fn with_exit_code(self, code: i32) -> T;
 }
 
+#[cfg(feature = "clap")]
 impl From<clap::Error> for Box<dyn UError> {
     fn from(e: clap::Error) -> Self {
         Box::new(ClapErrorWrapper {
@@ -744,6 +748,7 @@ impl From<clap::Error> for Box<dyn UError> {
     }
 }
 
+#[cfg(feature = "clap")]
 impl UClapError<ClapErrorWrapper> for clap::Error {
     fn with_exit_code(self, code: i32) -> ClapErrorWrapper {
         ClapErrorWrapper {
@@ -754,6 +759,7 @@ impl UClapError<ClapErrorWrapper> for clap::Error {
     }
 }
 
+#[cfg(feature = "clap")]
 impl UClapError<Result<clap::ArgMatches, ClapErrorWrapper>>
     for Result<clap::ArgMatches, clap::Error>
 {
@@ -762,6 +768,7 @@ impl UClapError<Result<clap::ArgMatches, ClapErrorWrapper>>
     }
 }
 
+#[cfg(feature = "clap")]
 impl UError for ClapErrorWrapper {
     fn code(&self) -> i32 {
         // If the error is a DisplayHelp or DisplayVersion variant,
@@ -776,9 +783,11 @@ impl UError for ClapErrorWrapper {
     }
 }
 
+#[cfg(feature = "clap")]
 impl Error for ClapErrorWrapper {}
 
 // This is abuse of the Display trait
+#[cfg(feature = "clap")]
 impl Display for ClapErrorWrapper {
     fn fmt(&self, _f: &mut Formatter<'_>) -> Result<(), std::fmt::Error> {
         // Check if printing succeeds. For DisplayHelp and DisplayVersion,

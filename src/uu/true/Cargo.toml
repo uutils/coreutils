@@ -17,9 +17,7 @@ test = false
 doctest = false
 
 [dependencies]
-clap = { workspace = true }
-fluent = { workspace = true }
-uucore = { workspace = true }
+uucore = { version = "0.13.0", path = "../../uucore", default-features = false, features = ["signals", "status-help"] }
 
 [[bin]]
 name = "true"
@@ -27,7 +25,7 @@ path = "src/main.rs"
 
 [dev-dependencies]
 divan = { workspace = true }
-uucore = { workspace = true, features = ["benchmark"] }
+uucore = { version = "0.13.0", path = "../../uucore", default-features = false, features = ["benchmark"] }
 
 [lints]
 workspace = true

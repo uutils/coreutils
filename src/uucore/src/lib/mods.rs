@@ -5,6 +5,7 @@
 
 // mods ~ cross-platforms modules (core/bundler file)
 
+#[cfg(feature = "clap")]
 pub mod clap_localization;
 pub mod display;
 pub mod error;
@@ -13,3 +14,5 @@ pub mod line_ending;
 pub mod locale;
 pub mod panic;
 pub mod posix;
+#[cfg(feature = "status-help")]
+pub mod status_help;

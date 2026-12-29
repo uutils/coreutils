@@ -534,6 +534,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "tempfile",
+ "terminal_size",
  "textwrap",
  "time",
  "unicode-width",
@@ -3432,9 +3433,7 @@ dependencies = [
 name = "uu_false"
 version = "0.13.0"
 dependencies = [
- "clap",
  "codspeed-divan-compat",
- "fluent",
  "uucore",
 ]
 
@@ -4199,9 +4198,7 @@ dependencies = [
 name = "uu_true"
 version = "0.13.0"
 dependencies = [
- "clap",
  "codspeed-divan-compat",
- "fluent",
  "uucore",
 ]
 
@@ -4366,6 +4363,7 @@ dependencies = [
 name = "uucore"
 version = "0.13.0"
 dependencies = [
+ "anstream",
  "ariadne",
  "base64-simd",
  "bigdecimal",
@@ -4412,6 +4410,7 @@ dependencies = [
  "sm3",
  "temp-env",
  "tempfile",
+ "terminal_size",
  "thiserror 2.0.21",
  "time",
  "unic-langid",

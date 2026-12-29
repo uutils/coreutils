@@ -39,8 +39,12 @@ mod mods; // core cross-platform modules
 pub use uucore_procs::*;
 
 // * cross-platform modules
+#[cfg(feature = "clap")]
+pub use crate::mods::clap_localization;
 pub use crate::mods::io;
-pub use crate::mods::{clap_localization, display, error, line_ending, locale, panic, posix};
+#[cfg(feature = "status-help")]
+pub use crate::mods::status_help;
+pub use crate::mods::{display, error, line_ending, locale, panic, posix};
 
 // * feature-gated modules
 #[cfg(feature = "backup-control")]
@@ -196,7 +200,7 @@ macro_rules! bin_inner {
 
             // suppress extraneous error output for SIGPIPE failures/panics
             uucore::panic::mute_sigpipe_panic();
-            locale::setup_localization(uucore::get_canonical_util_name(stringify!($util)))
+            locale::setup_localization_inline(uucore::get_canonical_util_name(stringify!($util)))
                 .unwrap_or_else(|err| {
                     match err {
                         uucore::locale::LocalizationError::ParseResource {
@@ -261,6 +265,7 @@ pub fn format_usage(s: &str) -> String {
     s.replace("{}", execution_phrase())
 }
 
+#[cfg(feature = "clap")]
 /// Creates a localized help template for clap commands.
 ///
 /// This function returns a help template that uses the localized
@@ -283,23 +288,26 @@ pub fn format_usage(s: &str) -> String {
 ///     .help_template(localized_help_template("myutil"));
 /// ```
 pub fn localized_help_template(util_name: &str) -> clap::builder::StyledStr {
+    localized_help_template_with_colors(util_name, help_colors_enabled())
+}
+
+#[cfg(any(feature = "clap", feature = "status-help"))]
+fn help_colors_enabled() -> bool {
     use std::io::IsTerminal;
 
-    // Determine if colors should be enabled - same logic as configure_localized_command
-    let colors_enabled = if std::env::var("NO_COLOR").is_ok() {
+    if std::env::var("NO_COLOR").is_ok() {
         false
     } else if std::env::var("CLICOLOR_FORCE").is_ok() || std::env::var("FORCE_COLOR").is_ok() {
         true
     } else {
         IsTerminal::is_terminal(&std::io::stdout())
             && std::env::var("TERM").unwrap_or_default() != "dumb"
-    };
-
-    localized_help_template_with_colors(util_name, colors_enabled)
+    }
 }
 
 /// Create a localized help template with explicit color control
 /// This ensures color detection consistency between clap and our template
+#[cfg(feature = "clap")]
 pub fn localized_help_template_with_colors(
     util_name: &str,
     colors_enabled: bool,
@@ -694,10 +702,12 @@ impl<'a> IntoCharByteIterator<'a> for &'a [u8] {
 }
 
 // setup clap with `--help/--version` without short `-h/-V` aliases.
+#[cfg(feature = "clap")]
 pub trait HelpVersion {
     fn help_version(self) -> Self;
 }
 
+#[cfg(feature = "clap")]
 impl HelpVersion for clap::Command {
     fn help_version(self) -> Self {
         self.disable_help_flag(true)

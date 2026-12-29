@@ -51,6 +51,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         ) },
     }
 
+    println!("cargo:rustc-check-cfg=cfg(eager_english)");
     let out_dir = env::var("OUT_DIR")?;
 
     let mut embedded_file = File::create(Path::new(&out_dir).join("embedded_locales.rs"))?;
@@ -63,13 +64,15 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     // No imports needed for match-based lookup
     writeln!(embedded_file)?;
 
-    // Generate optimized lookup function instead of HashMap
+    // Match the component separately so a known utility or a shared resource
+    // (e.g. uucore-errors with a runtime locale) can discard unrelated arms.
+    writeln!(embedded_file, "#[inline(always)]")?;
     writeln!(embedded_file, "#[allow(clippy::match_same_arms)]")?; // needed for dir and vdir aliases for ls
     writeln!(
         embedded_file,
-        "pub fn get_embedded_locale(key: &str) -> Option<&'static str> {{"
+        "fn embedded_locale(component: &str, locale: &str) -> Option<&'static str> {{"
     )?;
-    writeln!(embedded_file, "    match key {{")?;
+    writeln!(embedded_file, "    match (component, locale) {{")?;
 
     // Try to detect if we're building for a specific utility by checking build configuration
     // This attempts to identify individual utility builds vs multicall binary builds
@@ -438,6 +441,26 @@ where
     Ok(())
 }
 
+/// Use the same parser as `FluentResource::try_new`. A valid `common-error`
+/// message guarantees that the combined English bundle passes its presence
+/// check, provided no resource overrides it with a term.
+fn can_defer_english(component: &str, content: &str) -> bool {
+    use fluent_syntax::ast::Entry;
+
+    let Ok(resource) = fluent_syntax::parser::parse_runtime(content) else {
+        return false;
+    };
+    let mut has_common_error = false;
+    for entry in resource.body {
+        match entry {
+            Entry::Message(m) if m.id.name == "common-error" => has_common_error = true,
+            Entry::Term(t) if t.id.name == "common-error" => return false,
+            _ => {}
+        }
+    }
+    component != "uucore" || has_common_error
+}
+
 /// Helper function to embed a single locale file.
 ///
 /// # Errors
@@ -447,7 +470,6 @@ where
 fn embed_locale_file(
     embedded_file: &mut File,
     locale_path: &Path,
-    locale_key: &str,
     locale: &str,
     component: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -455,16 +477,21 @@ fn embed_locale_file(
 
     if locale_path.exists() || locale_path.is_file() {
         let content = fs::read_to_string(locale_path)?;
+        // Keep reporting malformed resources at setup, even for commands that
+        // never translate a message. Only the affected utility should fail.
+        if locale == "en-US" && !can_defer_english(component, &content) {
+            println!("cargo:rustc-cfg=eager_english");
+        }
         writeln!(
             embedded_file,
-            "        // Locale for {component} ({locale})"
+            "        // Locale for {component}/{locale}.ftl"
         )?;
         // Never a raw string: `r#"..."#` ends at `"#`, so content holding that
         // pair closes the literal and the rest is compiled as Rust. `{:?}`
         // escapes every quote and has no terminator the content can reach.
         writeln!(
             embedded_file,
-            "        {locale_key:?} => Some({content:?}),"
+            "        ({component:?}, {locale:?}) => Some({content:?}),"
         )?;
 
         // Tell Cargo to rerun if this file changes
@@ -505,13 +532,7 @@ where
             if path.extension().is_some_and(|e| e == "ftl")
                 && let Some(locale) = path.file_stem().and_then(|s| s.to_str())
             {
-                embed_locale_file(
-                    embedded_file,
-                    &path,
-                    &format!("{component_name}/{locale}.ftl"),
-                    locale,
-                    component_name,
-                )?;
+                embed_locale_file(embedded_file, &path, locale, component_name)?;
             }
         }
     }
@@ -533,19 +554,23 @@ where
 
     for_each_locale(locales, |locale| {
         let locale_path = path_builder(locale);
-        embed_locale_file(
-            embedded_file,
-            &locale_path,
-            &format!("{component_name}/{locale}.ftl"),
-            locale,
-            component_name,
-        )
+        embed_locale_file(embedded_file, &locale_path, locale, component_name)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_defer_english_when_setup_cannot_fail() {
+        assert!(can_defer_english("uucore", "common-error = error"));
+        assert!(can_defer_english("true", "true-about = ok"));
+        assert!(!can_defer_english("true", "true-about = {"));
+        assert!(!can_defer_english("checksum_common", "bad = {"));
+        assert!(!can_defer_english("uucore", "other = error"));
+        assert!(!can_defer_english("true", "-common-error = term"));
+    }
 
     #[test]
     fn consumer_lock_file_found_above_target_dir() {

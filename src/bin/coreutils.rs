@@ -3,10 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-use clap::Command;
 use coreutils::validation::{self, exit};
-use itertools::Itertools as _;
-use std::cmp;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
@@ -15,7 +12,12 @@ use uucore::{Args, error::strip_errno};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
+type UtilityMap<T> = phf::OrderedMap<&'static str, fn(T) -> i32>;
+
+#[allow(clippy::too_many_lines, clippy::unreadable_literal)]
+fn util_map<T: Args>() -> UtilityMap<T> {
+    include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"))
+}
 
 /// strip executable's suffix e.g. `.exe`, `.EXE`, `.wasm` only on required platforms.
 /// Using the executable without suffix on those platforms are not supported.
@@ -48,11 +50,10 @@ fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
     matched_utility(name.as_encoded_bytes(), utils)
 }
 
-fn usage<T>(utils: &UtilityMap<T>, name: &[u8]) {
+fn usage(name: &[u8]) {
     let name = String::from_utf8_lossy(name);
-    let display_list = utils.keys().copied().join(", ");
-    let width = cmp::min(textwrap::termwidth(), 100) - 8; // (opinion/heuristic) max 100 chars wide with 4 character side indentions
-    let indent_list = textwrap::indent(&textwrap::fill(&display_list, width), "    ");
+    let indent_list =
+        validation::format_utility_list(include_str!(concat!(env!("OUT_DIR"), "/uutils_list.txt")));
     let s = format!(
         "{name} {VERSION} (multi-call binary)
 
@@ -77,7 +78,7 @@ Currently defined functions:
 #[allow(clippy::cognitive_complexity)]
 fn main() -> ExitCode {
     let utils = util_map();
-    let mut args = uucore::args_os().peekable();
+    let mut args = uucore::args_os();
 
     let binary = validation::binary_path(args.next().unwrap_or_default());
     let binary = util_name_from_path(&binary);
@@ -87,24 +88,23 @@ fn main() -> ExitCode {
     let is_coreutils = binary_as_util.ends_with(b"utils");
     let util_name = if let Some(util) = matched_utility(binary_as_util, &utils) {
         Some(OsString::from(util))
-    } else if is_coreutils
-        && let Some(util) = args
-            .peek()
-            .and_then(|arg| arg.to_str())
-            .and_then(|arg| arg.strip_prefix("--coreutils-prog="))
-    {
-        if !utils.contains_key(util) {
-            return validation::not_found(&OsString::from(util));
-        }
-        uucore::set_utility_name(util.to_owned());
-        let util = OsString::from(util);
-        uucore::set_utility_is_second_arg();
-        args.next();
-        Some(util)
     } else if is_coreutils || binary_as_util.ends_with(b"box") {
         // todo: Remove support of "*box" from binary
+        let mut arg = args.next();
+        if is_coreutils
+            && let Some(util) = arg
+                .as_ref()
+                .and_then(|arg| arg.to_str())
+                .and_then(|arg| arg.strip_prefix("--coreutils-prog="))
+        {
+            if !utils.contains_key(util) {
+                return validation::not_found(&OsString::from(util));
+            }
+            uucore::set_utility_name(util.to_owned());
+            arg = Some(OsString::from(util));
+        }
         uucore::set_utility_is_second_arg();
-        args.next()
+        arg
     } else if cfg!(target_os = "linux")
         && let Some(util) = utility_from_real(&utils)
     {
@@ -142,7 +142,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             b if b == b"-h" || (b.starts_with(b"--h") && b"--help".starts_with(b)) => {
-                usage(&utils, binary_as_util);
+                usage(binary_as_util);
                 return ExitCode::SUCCESS;
             }
             b if b.starts_with(b"-") => {
@@ -159,7 +159,7 @@ fn main() -> ExitCode {
         let Some(util) = util_os.to_str() else {
             return validation::not_found(&util_os);
         };
-        let Some(&(uumain, _)) = utils.get(util) else {
+        let Some(&uumain) = utils.get(util) else {
             return validation::not_found(&util_os);
         };
         // only change `coreutils`. The symlink alias `dummy` -> `cat` should keep `dummy`.
@@ -174,7 +174,7 @@ fn main() -> ExitCode {
         // Could be something like:
         // #[cfg(not(feature = "only_english"))]
         validation::setup_localization_or_exit(util);
-        let code = uumain(vec![util_os].into_iter().chain(args));
+        let code = uumain(std::iter::once(util_os).chain(args));
         // `exit` remaps the code for WASI's `proc_exit`; preview 2 also maps
         // every nonzero `ExitCode` returned from main to 1, so WASI always
         // has to go through `exit` rather than return.
@@ -187,7 +187,7 @@ fn main() -> ExitCode {
     // GNU just fails, but busybox tests needs usage
     // todo: patch the test suite instead
     if binary_as_util.ends_with(b"box") {
-        usage(&utils, binary_as_util);
+        usage(binary_as_util);
     } else {
         let _ = writeln!(io::stderr(), "coreutils: missing argument");
     }

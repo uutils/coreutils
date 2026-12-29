@@ -19,9 +19,10 @@ all-features = true
 path = "src/lib/lib.rs"
 
 [dependencies]
+anstream = { workspace = true, optional = true }
 ariadne = { workspace = true, optional = true }
 base64-simd = { workspace = true, optional = true }
-clap = { workspace = true }
+clap = { workspace = true, optional = true }
 data-encoding = { workspace = true, optional = true }
 data-encoding-macro = { workspace = true, optional = true }
 dunce = { workspace = true, optional = true }
@@ -38,6 +39,7 @@ libc = { workspace = true, optional = true }
 openssl = { workspace = true, optional = true }
 os_display = { workspace = true }
 rustc-hash = { workspace = true }
+terminal_size = { workspace = true, optional = true }
 # Not optional: os_display already pulls unicode-width into every uucore build,
 # so making it a direct dependency here is free and keeps char_width available
 # on all targets (a feature-gated optional dep failed to activate on wasm).
@@ -146,9 +148,10 @@ utmp-classic = { workspace = true, optional = true }
 walkdir = { workspace = true, optional = true }
 
 [features]
-default = ["signals"]
+default = ["clap", "signals"]
 # * non-default features
-backup-control = ["fs"]
+backup-control = ["clap", "fs"]
+clap = ["dep:clap"]
 colors = []
 diagnostics = ["dep:ariadne"]
 checksum = ["base64-simd", "quoting-style", "rustix/fs", "signals", "sum"]
@@ -204,12 +207,12 @@ i18n-datetime = [
   "jiff",
   "libc",
 ]
-json = []
+json = ["clap"]
 mode = ["libc", "quoting-style", "rustix/process"]
 numeric-str-cmp = ["i18n-decimal"]
-perms = ["entries", "fs", "safe-traversal", "walkdir"]
+perms = ["clap", "entries", "fs", "safe-traversal", "walkdir"]
 buf-copy = ["pipes"]
-parser-num = ["extendedbigdecimal", "num-traits"]
+parser-num = ["clap", "extendedbigdecimal", "num-traits"]
 parser-size = ["parser-num", "procfs"]
 parser-glob = ["glob"]
 parser = ["parser-num", "parser-size", "parser-glob"]
@@ -232,6 +235,7 @@ safe-traversal = ["fs", "libc", "nix/fs", "nix/dir", "nix/user", "rustix/fs"]
 selinux = ["dep:selinux", "libc"]
 smack = ["xattr"]
 signals = ["nix/fs", "nix/signal", "nix/poll"]
+status-help = ["dep:anstream", "dep:terminal_size"]
 sum = [
   "digest",
   "hex",

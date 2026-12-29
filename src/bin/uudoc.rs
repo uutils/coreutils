@@ -26,14 +26,30 @@ use fluent_syntax::{
 };
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use regex::Regex;
-use textwrap::{fill, indent, termwidth};
 use zip::ZipArchive;
 
 use coreutils::validation;
-use uucore::Args;
 use uucore::locale::get_message;
 
-include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
+type UtilityMap = phf::OrderedMap<&'static str, fn() -> Command>;
+
+#[allow(clippy::too_many_lines, clippy::unreadable_literal)]
+fn util_map() -> UtilityMap {
+    include!(concat!(env!("OUT_DIR"), "/uudoc_map.rs"))
+}
+
+// These utilities have no argument parser. Only the documentation tools
+// need a Command describing their two informational options.
+#[cfg(any(feature = "true", feature = "false"))]
+fn status_command(name: &'static str, about: &str) -> Command {
+    use uucore::HelpVersion as _;
+
+    Command::new(name)
+        .version(uucore::crate_version!())
+        .help_template(uucore::localized_help_template(name))
+        .about(get_message(about))
+        .help_version()
+}
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -95,7 +111,7 @@ fn post_process_manpage(manpage: String, date: &str) -> String {
 }
 
 /// Print usage information for uudoc
-fn usage<T: Args>(utils: &UtilityMap<T>) {
+fn usage(utils: &UtilityMap) {
     println!("uudoc - Documentation generator for uutils coreutils");
     println!();
     println!("Usage: uudoc [command] [args]");
@@ -108,14 +124,13 @@ fn usage<T: Args>(utils: &UtilityMap<T>) {
     println!("Available utilities:");
     let all_utilities = validation::get_all_utilities(utils);
     let display_list = all_utilities.join(", ");
-    let width = std::cmp::min(termwidth(), 100) - 4 * 2;
-    println!("{}", indent(&fill(&display_list, width), "    "));
+    println!("{}", validation::format_utility_list(&display_list));
 }
 
 /// Generates the coreutils app for the utility map
-fn gen_coreutils_app<T: Args>(util_map: &UtilityMap<T>) -> Command {
+fn gen_coreutils_app(util_map: &UtilityMap) -> Command {
     let mut command = Command::new("coreutils");
-    for (name, (_, sub_app)) in util_map {
+    for (name, sub_app) in util_map {
         // Recreate a small subcommand with only the relevant info
         // (name & short description)
         let about = sub_app()
@@ -142,10 +157,10 @@ fn description_from_after_help(cmd: Command) -> Command {
 }
 
 /// Generate the manpage for the utility in the first parameter
-fn gen_manpage<T: Args>(
+fn gen_manpage(
     tldr: &mut Option<ZipArchive<File>>,
     args: impl Iterator<Item = OsString>,
-    util_map: &UtilityMap<T>,
+    util_map: &UtilityMap,
 ) -> ! {
     uucore::set_utility_is_second_arg();
     let all_utilities = validation::get_all_utilities(util_map);
@@ -164,7 +179,7 @@ fn gen_manpage<T: Args>(
         gen_coreutils_app(util_map)
     } else {
         validation::setup_localization_or_exit(utility);
-        let mut cmd = util_map.get(utility).unwrap().1();
+        let mut cmd = util_map.get(utility).unwrap()();
         cmd.set_bin_name(utility.clone());
         let mut cmd = description_from_after_help(cmd.display_name(utility));
         if let Some(zip) = tldr
@@ -203,7 +218,7 @@ fn gen_manpage<T: Args>(
 }
 
 /// Generate shell completions for the utility in the first parameter
-fn gen_completions<T: Args>(args: impl Iterator<Item = OsString>, util_map: &UtilityMap<T>) -> ! {
+fn gen_completions(args: impl Iterator<Item = OsString>, util_map: &UtilityMap) -> ! {
     let all_utilities = validation::get_all_utilities(util_map);
 
     let matches = Command::new("completion")
@@ -227,7 +242,7 @@ fn gen_completions<T: Args>(args: impl Iterator<Item = OsString>, util_map: &Uti
         gen_coreutils_app(util_map)
     } else {
         validation::setup_localization_or_exit(utility);
-        util_map.get(utility).unwrap().1()
+        util_map.get(utility).unwrap()()
     };
     let bin_name = std::env::var("PROG_PREFIX").unwrap_or_default() + utility;
 
@@ -252,18 +267,14 @@ fn main() -> io::Result<()> {
         match command {
             "manpage" => {
                 let args_iter = args.into_iter().skip(2);
-                gen_manpage(
-                    &mut tldr_zip,
-                    args_iter,
-                    &util_map::<Box<dyn Iterator<Item = OsString>>>(),
-                );
+                gen_manpage(&mut tldr_zip, args_iter, &util_map());
             }
             "completion" => {
                 let args_iter = args.into_iter().skip(2);
-                gen_completions(args_iter, &util_map::<Box<dyn Iterator<Item = OsString>>>());
+                gen_completions(args_iter, &util_map());
             }
             "--help" | "-h" => {
-                usage(&util_map::<Box<dyn Iterator<Item = OsString>>>());
+                usage(&util_map());
                 process::exit(0);
             }
             _ => {
@@ -273,7 +284,7 @@ fn main() -> io::Result<()> {
             }
         }
     }
-    let utils = util_map::<Box<dyn Iterator<Item = OsString>>>();
+    let utils = util_map();
     // Initialize localization for uucore common strings (used by tldr example attribution)
     let _ = uucore::locale::setup_localization("uudoc");
     match fs::create_dir("docs/src/utils/") {
@@ -386,7 +397,7 @@ fn main() -> io::Result<()> {
     let shared_fluent = load_all_ftl("src/uu");
 
     println!("Writing to utils");
-    for (&name, (_, command)) in utils {
+    for (&name, command) in utils {
         let (utils_name, usage_name, command) = match name {
             "[" => {
                 continue;
