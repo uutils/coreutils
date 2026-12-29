@@ -17,6 +17,7 @@ mod custom_str_cmp;
 mod diagnostics;
 mod ext_sort;
 mod merge;
+mod parallel;
 mod tmp_dir;
 
 use bigdecimal::BigDecimal;
@@ -28,8 +29,6 @@ use ext_sort::ext_sort;
 use foldhash::fast::FoldHasher;
 use foldhash::{HashMap, SharedSeed};
 use rand::{RngExt as _, rng};
-#[cfg(not(target_os = "wasi"))]
-use rayon::slice::ParallelSliceMut;
 use std::cmp::Ordering;
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -2263,13 +2262,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         Some(value) => parse_parallel(value)?,
         None => std::thread::available_parallelism().map_or(1, |n| n.get() as u64),
     };
-    // WASI doesn't support threads, so the value is only validated there
-    #[cfg(not(target_os = "wasi"))]
-    let _ = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads as usize)
-        .build_global();
-    #[cfg(target_os = "wasi")]
-    let _ = threads;
+    parallel::init_thread_pool(Some(threads));
 
     if let Some(size_str) = matches.get_one::<String>(options::BUF_SIZE) {
         settings.buffer_size = GlobalSettings::parse_byte_count(size_str).map_err(|error| {
@@ -2291,11 +2284,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let mut tmp_dir = TmpDirWrapper::new(matches.get_one::<String>(options::TMP_DIR).map_or_else(
         || {
             // WASI does not support std::env::temp_dir() — it panics with
-            // "no filesystem on wasm". Use /tmp as a nominal fallback;
-            // the WASI ext_sort path never actually creates temp files.
+            // "no filesystem on wasm".
             #[cfg(target_os = "wasi")]
             {
-                PathBuf::from("/tmp")
+                env::var_os("TMPDIR").map_or_else(uucore::fs::wasi_default_tmp_dir, PathBuf::from)
             }
             #[cfg(not(target_os = "wasi"))]
             {
@@ -2779,18 +2771,10 @@ fn exec(
 
 fn sort_by<'a>(unsorted: &mut Vec<Line<'a>>, settings: &GlobalSettings, line_data: &LineData<'a>) {
     let cmp = |a: &Line<'a>, b: &Line<'a>| compare_by(a, b, settings, line_data, line_data);
-    // WASI does not support threads, so use non-parallel sort to avoid
-    // rayon's thread pool which triggers an unreachable trap.
     if settings.stable || settings.unique {
-        #[cfg(not(target_os = "wasi"))]
-        unsorted.par_sort_by(cmp);
-        #[cfg(target_os = "wasi")]
-        unsorted.sort_by(cmp);
+        parallel::sort_by(unsorted, cmp);
     } else {
-        #[cfg(not(target_os = "wasi"))]
-        unsorted.par_sort_unstable_by(cmp);
-        #[cfg(target_os = "wasi")]
-        unsorted.sort_unstable_by(cmp);
+        parallel::sort_unstable_by(unsorted, cmp);
     }
 }
 

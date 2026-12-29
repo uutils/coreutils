@@ -43,12 +43,21 @@ fn test_helper(file_name: &str, possible_args: &[&str]) {
 
 #[test]
 fn test_buffer_sizes() {
-    #[cfg(target_os = "linux")]
-    let buffer_sizes = ["0", "50K", "50k", "1M", "100M", "0%", "10%"];
-    // TODO Percentage sizes are not yet supported beyond Linux.
-    #[cfg(not(target_os = "linux"))]
     let buffer_sizes = ["0", "50K", "50k", "1M", "100M"];
     for buffer_size in &buffer_sizes {
+        new_ucmd!()
+            .arg("-n")
+            .arg("-S")
+            .arg(buffer_size)
+            .arg("ext_sort.txt")
+            .succeeds()
+            .stdout_is_fixture("ext_sort.expected");
+    }
+
+    // TODO Percentage sizes are not yet supported beyond Linux. A WASI guest
+    // also cannot inspect the Linux host's physical memory.
+    #[cfg(all(target_os = "linux", not(wasi_runner)))]
+    for buffer_size in ["0%", "10%"] {
         new_ucmd!()
             .arg("-n")
             .arg("-S")
@@ -170,7 +179,9 @@ fn test_invalid_buffer_size() {
     // A percentage can fit in a u128 while its product with the total
     // physical memory does not; the parser must report it as too large
     // rather than panicking or silently wrapping.
-    #[cfg(target_os = "linux")]
+    // The test runner is built for Linux, but the binary under test may not
+    // expose Linux host memory information (e.g. wasm32-wasip1).
+    #[cfg(all(target_os = "linux", not(wasi_runner)))]
     new_ucmd!()
         .arg("-S")
         .arg("340282366920938463463374607431768211455%")
@@ -649,8 +660,8 @@ fn test_random_source_reads_only_the_salt_length() {
     assert_eq!(from_16, from_longer);
 }
 
-#[test]
 #[uutests::wasi_ignore(NoFifo)]
+#[test]
 #[cfg(unix)]
 fn test_random_source_pipe_only_needs_16_bytes() {
     use std::io::Write;
@@ -964,9 +975,9 @@ fn month_sort_input_expected(months: &[String]) -> (String, String) {
     (input, expected)
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
 #[cfg(unix)]
-#[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_french_locale() {
     let locale = FR_LOCALE;
     uutests::skip_if_locale_unavailable!(locale);
@@ -1006,9 +1017,9 @@ fn test_month_sort_french_locale() {
         .stdout_is(expected);
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
 #[cfg(unix)]
-#[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_hungarian_locale() {
     let locale = "hu_HU.UTF-8";
     uutests::skip_if_locale_unavailable!(locale);
@@ -1048,9 +1059,9 @@ fn test_month_sort_hungarian_locale() {
 
 /// Test that embedded blanks in month names cause a non-match (GNU compat).
 /// E.g. "av   ril" should NOT match "avril" — GNU treats it as unknown.
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
 #[cfg(unix)]
-#[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_french_embedded_blanks() {
     let locale = FR_LOCALE;
     uutests::skip_if_locale_unavailable!(locale);
@@ -1111,9 +1122,9 @@ fn test_month_sort_french_embedded_blanks() {
         .stdout_is(expected);
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
 #[cfg(unix)]
-#[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_japanese_locale() {
     let locale = "ja_JP.UTF-8";
     uutests::skip_if_locale_unavailable!(locale);
@@ -1560,7 +1571,6 @@ fn test_unterminated_file_not_fused_across_chunk_boundary() {
 }
 
 #[test]
-#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_interleaved() {
     new_ucmd!()
         .arg("-m")
@@ -1572,7 +1582,6 @@ fn test_merge_interleaved() {
 }
 
 #[test]
-#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_preserves_long_lines() {
     use std::fmt::Write;
 
@@ -1632,7 +1641,6 @@ fn test_ext_sort_preserves_long_lines() {
 // receivers while the reader was still sending, and `chunks::read` unwraps that send.
 #[test]
 #[cfg(target_os = "linux")]
-#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_write_error_does_not_panic() {
     use std::fs::File;
 
@@ -1733,7 +1741,6 @@ fn test_merge_flush_error_is_reported() {
 }
 
 #[test]
-#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_unique() {
     new_ucmd!()
         .arg("-m")
@@ -1749,7 +1756,6 @@ fn test_merge_unique() {
 }
 
 #[test]
-#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_stable() {
     new_ucmd!()
         .arg("-m")
@@ -1762,7 +1768,6 @@ fn test_merge_stable() {
 }
 
 #[test]
-#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_reversed() {
     new_ucmd!()
         .arg("-m")
@@ -2026,6 +2031,7 @@ fn sort_empty_chunk() {
         .stdout_is("a\na\n");
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn test_compress() {
@@ -2042,9 +2048,9 @@ fn test_compress() {
         .stdout_only_fixture("ext_sort.expected");
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
-#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_compress_merge() {
     new_ucmd!()
         .args(&[
@@ -2066,9 +2072,9 @@ fn test_compress_merge() {
         .stdout_only_fixture("merge_ints_interleaved.expected");
 }
 
+#[uutests::wasi_ignore(CompressProgramBypassed)]
 #[test]
 #[cfg(not(target_os = "android"))]
-#[uutests::wasi_ignore(CompressProgramBypassed)]
 fn test_compress_fail() {
     let result = new_ucmd!()
         .args(&[
@@ -2139,7 +2145,6 @@ fn test_batch_size_too_large() {
 }
 
 #[test]
-#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_batch_size() {
     new_ucmd!()
         .arg("--batch-size=2")
@@ -2155,11 +2160,11 @@ fn test_merge_batch_size() {
         .stdout_only_fixture("merge_ints_interleaved.expected");
 }
 
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
 #[test]
 // TODO(#7542): Re-enable on Android once we figure out why setting limit is broken.
 // #[cfg(any(target_os = "linux", target_os = "android"))]
 #[cfg(target_os = "linux")]
-#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_batch_size_with_limit() {
     // Currently need...
     // 3 descriptors for stdin, stdout, stderr
@@ -2181,6 +2186,7 @@ fn test_merge_batch_size_with_limit() {
         .stdout_only_fixture("merge_ints_interleaved.expected");
 }
 
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
 #[test]
 // TODO(#7542): Re-enable on Android once we figure out why setting limit is broken.
 #[cfg(target_os = "linux")]
@@ -2199,6 +2205,7 @@ fn test_batch_size_above_fd_limit_is_rejected() {
         .stderr_contains("maximum --batch-size argument with current rlimit is 24");
 }
 
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_batch_size_at_fd_limit_is_accepted() {
@@ -2262,6 +2269,7 @@ fn test_more_files_than_fd_limit() {
         .stdout_only(expected);
 }
 
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_temporary_files_with_few_file_descriptors() {
@@ -2312,6 +2320,7 @@ fn test_sigpipe_panic() {
     child.wait().unwrap().no_stderr();
 }
 
+#[uutests::wasi_ignore(NoFifo)]
 #[test]
 #[cfg(unix)]
 fn test_fifo_without_trailing_newline() {
@@ -2397,9 +2406,9 @@ fn test_verifies_files_after_keys() {
         .stderr_contains("invalid field specification '0'");
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(unix)]
-#[uutests::wasi_ignore(HostPathsNotVisible)]
 fn test_verifies_input_files() {
     new_ucmd!()
         .args(&["/dev/random", "nonexistent_file"])
@@ -2407,6 +2416,7 @@ fn test_verifies_input_files() {
         .stderr_is("sort: cannot read: nonexistent_file: No such file or directory\n");
 }
 
+#[uutests::wasi_ignore(NoAccessCheck)]
 #[test]
 #[cfg(unix)]
 fn test_verifies_input_files_without_opening_them() {
@@ -2626,8 +2636,53 @@ fn test_merge_output_file_is_truncated() {
 }
 
 #[test]
-#[cfg(unix)]
+fn test_output_is_input_without_merge() {
+    let input = "a\nb\n";
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.write("file", input);
+
+    ucmd.args(&["-r", "-o", "file", "file"]).succeeds();
+    assert_eq!(at.read("file"), "b\na\n");
+}
+
+#[test]
+fn test_merge_with_output_reads_repeated_stdin_once() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "old contents\n");
+
+    ucmd.args(&["-m", "-o", "file", "-", "-"])
+        .pipe_in("a\n")
+        .succeeds();
+
+    assert_eq!(at.read("file"), "a\n");
+}
+
+#[test]
+fn test_merge_output_is_repeated_stdin() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "a\nb\n");
+
+    ucmd.args(&["-m", "-o", "file", "-", "-"])
+        .set_stdin(std::fs::File::open(at.plus("file")).unwrap())
+        .succeeds();
+
+    assert_eq!(at.read("file"), "a\nb\n");
+}
+
+#[test]
+fn test_output_named_stdin_marker_reads_stdin() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("-", "old contents\n");
+
+    ucmd.args(&["-o", "-", "-"]).pipe_in("b\na\n").succeeds();
+
+    assert_eq!(at.read("-"), "a\nb\n");
+}
+
 #[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(unix)]
 fn test_output_device() {
     new_ucmd!()
         .args(&["-o", "/dev/null"])
@@ -2636,7 +2691,6 @@ fn test_output_device() {
 }
 
 #[test]
-#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_empty_input() {
     new_ucmd!()
         .args(&["-m", "empty.txt"])
@@ -2660,9 +2714,9 @@ fn test_wrong_args_exit_code() {
         .stderr_contains("--misspelled");
 }
 
+#[uutests::wasi_ignore(NoPipeSignalSupport)]
 #[test]
 #[cfg(unix)]
-#[uutests::wasi_ignore(NoPipeSignalSupport)]
 fn test_tmp_files_deleted_on_sigint() {
     use rand::{RngExt as _, SeedableRng, rngs::SmallRng};
     use rustix::process::{Pid, Signal, kill_process};
@@ -2709,6 +2763,7 @@ fn test_tmp_files_deleted_on_sigint() {
     assert!(read_dir(at.plus("tmp_dir")).unwrap().next().is_none());
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(unix)]
 fn test_tmp_files_are_private() {
@@ -2754,6 +2809,7 @@ fn test_tmp_files_are_private() {
     child.wait().unwrap().code_is(2);
 }
 
+#[uutests::wasi_ignore(NoFifo)]
 #[test]
 #[cfg(all(unix, not(target_os = "redox")))]
 fn test_tmp_dir_replaced_by_a_symlink() {
@@ -2893,6 +2949,7 @@ fn test_error_on_multiple_compress_programs() {
         .stderr_only("sort: multiple compress programs specified\n");
 }
 
+#[uutests::wasi_ignore(CompressProgramBypassed)]
 #[test]
 fn test_same_compress_program_twice_ok() {
     // The input is far below the buffer size, so the program is never spawned.
@@ -2996,16 +3053,18 @@ fn test_read_error_on_reader_thread(#[case] args: &[&str]) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("dir");
     at.write("input", "a\nb\n");
-    ucmd.args(args)
-        .fails_with_code(2)
+    let result = ucmd.args(args).fails_with_code(2);
+    result
         .stderr_contains("sort: read failed: ")
-        .stderr_contains("Is a directory")
         .stderr_does_not_contain("sort-read-failed");
+    // WASI reports a different error when reading a directory.
+    #[cfg(not(wasi_runner))]
+    result.stderr_contains("Is a directory");
 }
 
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 #[cfg(unix)]
-#[uutests::wasip2_ignore(OsErrorMessageDiffers)]
 fn test_files0_from_unreadable_source() {
     new_ucmd!()
         .args(&["--files0-from", "."])
@@ -3014,9 +3073,9 @@ fn test_files0_from_unreadable_source() {
 }
 
 #[cfg(unix)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 // Test files0-from with non-regular empty file
-#[uutests::wasi_ignore(HostPathsNotVisible)]
 fn test_files0_from_dev_null_is_empty() {
     new_ucmd!()
         .args(&["--files0-from", "/dev/null"])
@@ -3100,10 +3159,10 @@ fn test_files0_from_two_entries_trailing_nul() {
         .stdout_only("kiwi\nkiwi\nmango\nmango\n");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 // Test files0-from with non-UTF-8 filenames
 #[cfg(all(unix, not(target_vendor = "apple")))]
-#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 fn test_files0_from_non_utf8_content() {
     use std::os::unix::ffi::OsStringExt;
     let (at, mut ucmd) = at_and_ucmd!();
@@ -4154,8 +4213,8 @@ fn test_locale_collation_utf8() {
     }
 }
 
-#[test]
 #[uutests::wasi_ignore(NoLocaleData)]
+#[test]
 fn test_locale_interleaved_en_us_utf8() {
     // Test case for issue: locale-based collation support
     // In en_US.UTF-8, lowercase and uppercase letters should interleave
@@ -4223,8 +4282,8 @@ fn test_locale_with_ignore_case_flag() {
     );
 }
 
-#[test]
 #[uutests::wasi_ignore(NoLocaleData)]
+#[test]
 fn test_locale_complex_utf8_sorting() {
     // More complex test with mixed case and special characters
     // In en_US.UTF-8, should respect locale collation rules
@@ -4248,8 +4307,8 @@ fn test_locale_posix_sort_debug_message() {
         .stderr_contains("text ordering performed using simple byte comparison");
 }
 
-#[test]
 #[uutests::wasi_ignore(NoLocaleData)]
+#[test]
 fn test_locale_utf8_sort_debug_message() {
     new_ucmd!()
         .env("LC_ALL", "en_US.UTF-8")
@@ -4259,6 +4318,7 @@ fn test_locale_utf8_sort_debug_message() {
         .stderr_contains("text ordering performed using ‘en_US.UTF-8’ sorting rules");
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
 #[cfg(unix)]
 fn test_failed_to_set_locale_debug_message() {
@@ -4303,8 +4363,8 @@ fn test_empty_input_empty_output() {
     assert_eq!(at.read("file"), "");
 }
 
-#[test]
 #[uutests::wasi_ignore(NoLocaleData)]
+#[test]
 fn test_consistent_sorting_with_i18n_collate() {
     // Regression test for issue #11980
     // Lexicographic fallback sorting for equal sorting keys for 01 and 0_1
@@ -4525,6 +4585,7 @@ fn test_sort_locale_punctuation() {
     }
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
 fn test_locale_empty_env_vars_hungarian_lc_collate() {
     // Regression test for issue #11136
