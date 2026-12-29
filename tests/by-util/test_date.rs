@@ -2955,6 +2955,35 @@ fn test_date_strftime_timezone_flag_precedence() {
 }
 
 #[test]
+fn test_date_strftime_timezone_width() {
+    // The hour loses its zero padding, then the offset is padded to
+    // the width (by default its natural width) with zeros after the sign.
+    for (tz, format, expected) in [
+        (
+            "IST-5:30",
+            "+%3z %8z %_z %-z %+6z %^z",
+            "+530 +0000530  +530 +530 +00530 +0530\n",
+        ),
+        (
+            "IST-5:30",
+            "+%3:z %8:z %_8:z %#9::z %2:::z %_:::z",
+            "+5:30 +0005:30    +5:30 +05:30:00 +5:30  +5:30\n",
+        ),
+        ("EST5", "+%3z %2:::z %:::z %_4:::z", "-500 -5 -05   -5\n"),
+        ("UTC0", "+%1z %3z %1:z %_:z", "+0 +00 +0:00  +0:00\n"),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .env("TZ", tz)
+            .arg("-d")
+            .arg("2024-06-15")
+            .arg(format)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
 fn test_date_strftime_o_modifier() {
     // In C locale the `O` modifier is a no-op (alternative numeric symbols).
     // GNU renders `%Om` as `06` for June; uutils renders it as the literal `%Om`.
@@ -2966,6 +2995,36 @@ fn test_date_strftime_o_modifier() {
         .arg("+%Om-%Oy-%Od")
         .succeeds()
         .stdout_is("06-24-15\n");
+}
+
+#[test]
+fn test_date_strftime_timezone_offset_seconds_and_minutes() {
+    // The seconds of an offset are dropped in `%z` and `%:z`, and `-` strips
+    // `%z` as one number (-0020 becomes -20)
+    let format = "+%z %:z %::z %:::z %-z %-:z %_z";
+    for (tz, expected) in [
+        (
+            "LMT0:44:30",
+            "-0044 -00:44 -00:44:30 -00:44:30 -44 -0:44   -44\n",
+        ),
+        (
+            "LMT-4:56:02",
+            "+0456 +04:56 +04:56:02 +04:56:02 +456 +4:56  +456\n",
+        ),
+        (
+            "AMT-0:20",
+            "+0020 +00:20 +00:20:00 +00:20 +20 +0:20   +20\n",
+        ),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .env("TZ", tz)
+            .arg("-d")
+            .arg("2024-06-15")
+            .arg(format)
+            .succeeds()
+            .stdout_is(expected);
+    }
 }
 
 #[test]

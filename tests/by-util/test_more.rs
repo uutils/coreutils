@@ -234,9 +234,10 @@ fn test_basic_display() {
 #[cfg(unix)]
 fn test_squeeze_blank_lines() {
     let (child, mut controller, output) =
-        run_more_with_pty(&["-s"], "test.txt", "line1\n\n\n\nline2\n");
-    assert!(output.contains("line1"));
+        run_more_with_pty(&["-s", "-n", "10"], "test.txt", "line1\n\n\n\nline2\n");
     quit_more(&mut controller, child);
+    // The three blank lines are shown as one
+    assert!(output.contains("\rline1\n\r\n\rline2\n"), "{output:?}");
 }
 
 #[test]

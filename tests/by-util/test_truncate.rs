@@ -3,8 +3,9 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) RFILE
+// spell-checker:ignore (words) RFILE EFBIG
 
+use rstest::rstest;
 use std::io::{Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -278,6 +279,19 @@ fn test_size_and_reference() {
     assert_eq!(expected, actual, "expected '{expected}' got '{actual}'");
 }
 
+#[rstest]
+#[case::reference_exists(&["--reference", FILE1, "--size", "5", FILE2])]
+#[case::reference_missing(&["-r", "missing", "-s", "5", FILE2])]
+#[case::zero_size(&["-s", "0", "-r", "missing", FILE2])]
+fn test_absolute_size_with_reference(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write(FILE1, "1234567890");
+    ucmd.args(args)
+        .fails_with_code(1)
+        .usage_error("you must specify a relative '--size' with '--reference'");
+    assert!(!at.file_exists(FILE2));
+}
+
 #[test]
 fn test_error_filename_only() {
     // truncate: you must specify either '--size' or '--reference'
@@ -313,6 +327,10 @@ fn test_invalid_numbers() {
         .args(&["-s", "1b", "file"])
         .fails()
         .stderr_contains("Invalid number: '1b'");
+    new_ucmd!()
+        .args(&["-s", "x", "-r", "missing", "file"])
+        .fails_with_code(1)
+        .stderr_only("truncate: Invalid number: 'x'\n");
     new_ucmd!()
         .args(&["-s", "+5f", "file"])
         .fails()
@@ -636,6 +654,45 @@ fn test_repeated_size_takes_the_last() {
     at.make_file("repeated");
     ucmd.args(&["-s", "1", "-s", "2", "repeated"]).succeeds();
     assert_eq!(at.metadata("repeated").len(), 2);
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(not(wasi_runner))]
+fn test_reports_close_failure() {
+    // FUSE and network file systems can report a failure to store the data
+    // only when the file is closed.
+    use std::process::Command;
+
+    let (at, _ucmd) = at_and_ucmd!();
+    at.touch(FILE1);
+
+    // -P limits the injection to the descriptors of the file, so `when=1` is
+    // its first close however many files the C library closes before it.
+    let Ok(out) = Command::new("strace")
+        .current_dir(at.as_string())
+        .args(["-o", "/dev/null", "-P"])
+        .arg(at.plus(FILE1))
+        .args(["-e", "inject=close:error=EFBIG:when=1"])
+        .arg(uutests::util::get_tests_binary())
+        .args(["truncate", "-s", "10", FILE1])
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .output()
+    else {
+        return; // missing strace
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("ptrace") {
+        return; // tracing not permitted here
+    }
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    // The text of EFBIG comes from the C library, glibc or musl.
+    assert!(
+        stderr.contains(&format!("truncate: failed to close '{FILE1}': ")),
+        "{stderr}"
+    );
+    assert_eq!(at.metadata(FILE1).len(), 10);
 }
 
 #[cfg(unix)]
