@@ -8,16 +8,14 @@
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::ffi::OsString;
 use std::fs::File;
-#[cfg(windows)]
-use std::io::stdin;
-use std::io::{BufRead, BufReader, BufWriter, Write, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::num::IntErrorKind;
 use std::path::Path;
 use std::str::from_utf8;
 use uucore::char_width::char_width_at;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, set_exit_code};
-use uucore::io::InputReader;
+use uucore::io::{InputReader, ReadWriteError, StdinReader, StdoutRaw, stdin_reader, stdout_raw};
 use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::{format_usage, show, translate};
 
@@ -306,29 +304,9 @@ pub fn uu_app() -> Command {
     )
 }
 
-#[cfg(not(windows))]
-type StdinReader = BufReader<uucore::io::StdinRaw>;
-#[cfg(windows)]
-type StdinReader = std::io::StdinLock<'static>;
-
-#[cfg(not(windows))]
-type OutputWriter = uucore::io::RawWriter<std::io::Stdout>;
-#[cfg(windows)]
-type OutputWriter = std::io::Stdout;
-
-enum ExpandError {
-    Read(Box<dyn UError>),
-    Write(std::io::Error),
-}
-
 fn open(path: &OsString) -> UResult<InputReader<BufReader<File>, StdinReader>> {
     if path == "-" {
-        #[cfg(not(windows))]
-        return Ok(InputReader::Stdin(BufReader::new(
-            uucore::io::StdinRaw::new(),
-        )));
-        #[cfg(windows)]
-        return Ok(InputReader::Stdin(stdin().lock()));
+        return Ok(InputReader::Stdin(stdin_reader()));
     }
     let path_ref = Path::new(path);
     // some platforms cannot catch this as read error. accept additional overhead.
@@ -452,7 +430,7 @@ fn write_spaces(output: &mut impl Write, mut n: usize) -> std::io::Result<()> {
 
 fn expand_buf(
     buf: &[u8],
-    output: &mut BufWriter<OutputWriter>,
+    output: &mut BufWriter<StdoutRaw>,
     tabstops: &[usize],
     options: &Options,
     line: &mut LineState,
@@ -549,49 +527,49 @@ fn expand_buf(
     Ok(())
 }
 
-fn expand_file(
-    file: &OsString,
-    output: &mut BufWriter<OutputWriter>,
+fn expand_input(
+    input: &mut impl BufRead,
+    output: &mut BufWriter<StdoutRaw>,
     options: &Options,
     line: &mut LineState,
-) -> Result<(), ExpandError> {
-    let mut input = open(file).map_err(ExpandError::Read)?;
+) -> Result<(), ReadWriteError> {
     let ts = options.tabstops.as_ref();
     loop {
         match input.fill_buf() {
             Ok([]) => break,
             Ok(buf) => {
-                expand_buf(buf, output, ts, options, line).map_err(ExpandError::Write)?;
+                expand_buf(buf, output, ts, options, line).map_err(ReadWriteError::Write)?;
                 let len = buf.len();
                 input.consume(len);
             }
-            Err(e) => {
-                return Err(ExpandError::Read(
-                    e.map_err_context(|| locale_aware_shell_escape(file)),
-                ));
-            }
+            Err(e) => return Err(ReadWriteError::Read(e)),
         }
     }
     Ok(())
 }
 
 fn expand(options: &Options) -> UResult<()> {
-    #[cfg(not(windows))]
-    let mut output = BufWriter::new(uucore::io::RawWriter(stdout()));
-    #[cfg(windows)]
-    let mut output = BufWriter::new(stdout());
+    let mut output = BufWriter::new(stdout_raw());
     // The files are one stream: a line without a newline at the end of a file
     // goes on in the next one.
     let mut line = LineState { col: 0, init: true };
 
     for file in &options.files {
-        match expand_file(file, &mut output, options, &mut line) {
-            Ok(()) => {}
-            Err(ExpandError::Read(e)) => {
+        let mut input = match open(file) {
+            Ok(input) => input,
+            Err(e) => {
                 show!(e);
                 set_exit_code(1);
+                continue;
             }
-            Err(ExpandError::Write(e)) => {
+        };
+        match expand_input(&mut input, &mut output, options, &mut line) {
+            Ok(()) => {}
+            Err(ReadWriteError::Read(e)) => {
+                show!(e.map_err_context(|| locale_aware_shell_escape(file)));
+                set_exit_code(1);
+            }
+            Err(ReadWriteError::Write(e)) => {
                 return Err(e.map_err_context(|| translate!("common-write-error")));
             }
         }

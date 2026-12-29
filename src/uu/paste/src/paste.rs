@@ -16,14 +16,9 @@ use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
 use uucore::i18n::charmap::mb_char_len;
+use uucore::io::{StdinReader, stdin_reader};
 use uucore::line_ending::LineEnding;
 use uucore::translate;
-
-// Unlike `std::io::Stdin`, this does not read EBADF as end of file.
-#[cfg(not(windows))]
-type StdinReader = BufReader<uucore::io::StdinRaw>;
-#[cfg(windows)]
-type StdinReader = std::io::StdinLock<'static>;
 
 mod options {
     pub const DELIMITER: &str = "delimiters";
@@ -115,7 +110,7 @@ fn paste(
         let input_source = if filename == "-" {
             InputSource::StandardInput(
                 stdin_once_cell
-                    .get_or_init(|| Rc::new(RefCell::new(new_stdin_reader())))
+                    .get_or_init(|| Rc::new(RefCell::new(stdin_reader())))
                     .clone(),
             )
         } else {
@@ -394,13 +389,6 @@ impl<'a> DelimiterState<'a> {
             DelimiterState::NoDelimiters => {}
         }
     }
-}
-
-fn new_stdin_reader() -> StdinReader {
-    #[cfg(not(windows))]
-    return BufReader::new(uucore::io::StdinRaw::new());
-    #[cfg(windows)]
-    return std::io::stdin().lock();
 }
 
 enum InputSource {
