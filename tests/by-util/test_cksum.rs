@@ -60,6 +60,28 @@ fn test_openssl_link() {
     );
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    not(target_feature = "crt-static"),
+    not(feature = "openssl")
+))]
+#[test]
+fn test_missing_libcrypto_falls_back_to_rust() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    // Shadow the system library with an invalid file so dlopen fails.
+    at.touch("libcrypto.so.3");
+    scene
+        .ucmd()
+        .env("LD_LIBRARY_PATH", at.as_string())
+        .args(&["-a", "sha256"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        .no_stderr();
+}
+
 #[test]
 fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);

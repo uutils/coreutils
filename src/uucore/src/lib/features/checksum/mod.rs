@@ -22,6 +22,9 @@ use crate::{show_error, translate, translate_text};
 pub mod compute;
 pub mod validate;
 
+#[cfg(openssl_on_demand)]
+mod libcrypto;
+
 pub const ALGORITHM_OPTIONS_SYSV: &str = "sysv";
 pub const ALGORITHM_OPTIONS_BSD: &str = "bsd";
 pub const ALGORITHM_OPTIONS_CRC: &str = "crc";
@@ -417,6 +420,12 @@ impl SizedAlgoKind {
 
     pub fn create_digest(&self) -> Box<dyn Digest + 'static> {
         use ShaLength::{Len224, Len256, Len384, Len512};
+
+        #[cfg(openssl_on_demand)]
+        if let Some(digest) = libcrypto::new(*self) {
+            return Box::new(digest);
+        }
+
         match self {
             Self::Sysv => Box::new(SysV::default()),
             Self::Bsd => Box::new(Bsd::default()),
@@ -511,6 +520,9 @@ pub enum ChecksumError {
     AlgorithmNotSupportedWithCheck,
     #[error("{}", translate_text!("checksum-error-unknown-algorithm", "algorithm" => _0))]
     UnknownAlgorithm(String),
+    #[cfg(openssl_on_demand)]
+    #[error("{}", translate!("checksum-error-openssl", "error" => _0))]
+    OpenSsl(String),
     #[error("{}: {}", translate!("common-write-error"), strip_errno(.0))]
     Write(io::Error),
 }

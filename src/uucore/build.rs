@@ -13,6 +13,13 @@ use std::path::{Path, PathBuf};
 
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     cfg_aliases! {
+        // Only probe the system library when OpenSSL is not explicitly linked.
+        openssl_on_demand: { all(
+            not(feature = "openssl"),
+            target_os = "linux",
+            target_env = "gnu",
+            not(target_feature = "crt-static")
+        ) },
         // Directory open flags that grant search but not read access.
         // tests/by-util/test_install.rs repeats the union of these targets.
         has_o_path: { any(target_os = "linux", target_os = "android") },

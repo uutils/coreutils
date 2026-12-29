@@ -40,6 +40,7 @@ checksum-error-zero-check = l'option --zero n'est pas prise en charge lors de la
 checksum-error-text-after-tag = --tag ne prend pas en charge le mode --text
 checksum-error-algorithm-not-supported-with-check = --check n'est pas pris en charge avec --algorithm={"{"}bsd,sysv,crc,crc32b{"}"}
 checksum-error-unknown-algorithm = algorithme inconnu : { $algorithm } : clap aurait dû empêcher ce cas
+checksum-error-openssl = erreur OpenSSL : { $error }
 
 # Étiquettes de diagnostic : ce que le caret désigne dans une TAILLE
 size-diag-label-invalid-suffix = unité inconnue
