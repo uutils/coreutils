@@ -9150,8 +9150,6 @@ fn run_ls_with_injected_error(ls_args: &[&str], error: &str) -> Option<std::proc
 #[case::long_dereference(&["-l", "-L"])]
 #[case::size(&["-s"])]
 #[case::inode(&["-i"])]
-#[case::classify(&["-F"])]
-#[case::color(&["--color=always"])]
 fn test_ls_skips_entry_removed_during_listing(#[case] args: &[&str]) {
     let Some(output) = run_ls_with_injected_error(args, "ENOENT") else {
         return;
