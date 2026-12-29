@@ -523,6 +523,16 @@ fn test_check_zero_terminated_failure() {
 }
 
 #[test]
+fn test_check_silent_zero_terminated_failure() {
+    new_ucmd!()
+        .arg("-z")
+        .arg("-C")
+        .arg("zero-terminated.txt")
+        .fails_with_code(1)
+        .no_output();
+}
+
+#[test]
 fn test_check_zero_terminated_success() {
     new_ucmd!()
         .arg("-z")

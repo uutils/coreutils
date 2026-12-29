@@ -55,7 +55,8 @@ fn disorder_error(
         silent,
     };
     if !silent && settings.line_ending == LineEnding::Nul {
-        let _ = write!(stderr(), "{}: {}\0", uucore::util_name(), error(false));
+        let msg = format!("{}: {}\0", uucore::util_name(), error(false));
+        let _ = stderr().write_all(msg.as_bytes());
         silent = true;
     }
     error(silent).into()
