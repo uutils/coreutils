@@ -3522,7 +3522,6 @@ dependencies = [
  "clap",
  "fluent",
  "rustix",
- "selinux",
  "thiserror 2.0.21",
  "uucore",
 ]
@@ -4212,6 +4211,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
+ "nix",
  "uucore",
 ]
 
