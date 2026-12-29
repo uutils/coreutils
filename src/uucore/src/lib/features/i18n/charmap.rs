@@ -64,26 +64,46 @@ pub fn locale_encoding() -> Encoding {
     })
 }
 
+/// Classification of the leading byte sequence in a given [`Encoding`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CharClass {
+    /// A complete valid character of the given byte length (`1..=4`).
+    Valid(usize),
+    /// A valid prefix of a multi-byte character that needs more bytes.
+    Incomplete,
+    /// The first byte cannot start a valid character in this encoding.
+    Invalid,
+}
+
 impl Encoding {
+    /// Classify the leading byte sequence in `bytes` under this encoding.
+    #[inline]
+    pub fn classify(self, bytes: &[u8]) -> CharClass {
+        debug_assert!(!bytes.is_empty());
+        let b0 = bytes[0];
+        if b0 <= 0x7F {
+            return CharClass::Valid(1);
+        }
+        match self {
+            // `C`/`POSIX` and 8-bit encodings have `MB_CUR_MAX == 1`, so each
+            // byte is its own character even when it would start a multi-byte
+            // sequence in another encoding.
+            Self::SingleByte => CharClass::Valid(1),
+            Self::Utf8 => classify_utf8(bytes, b0),
+            Self::Gb18030 => classify_gb18030(bytes, b0),
+            Self::EucJp => classify_eucjp(bytes, b0),
+            Self::EucKr => classify_euckr(bytes, b0),
+            Self::Big5 => classify_big5(bytes, b0),
+        }
+    }
+
     /// Byte length of the first character in `bytes`. Never returns more than
     /// `bytes.len()`, and never `0` for a non-empty slice.
     #[inline]
     pub fn char_len(self, bytes: &[u8]) -> usize {
-        debug_assert!(!bytes.is_empty());
-        let b0 = bytes[0];
-        if b0 <= 0x7F {
-            return 1;
-        }
-        let len = match self {
-            // `C`/`POSIX` and 8-bit encodings have `MB_CUR_MAX == 1`, so a byte
-            // is never part of a longer character, even when it would form a
-            // valid UTF-8 sequence.
-            Self::SingleByte => 1,
-            Self::Utf8 => utf8_len(bytes, b0),
-            Self::Gb18030 => gb18030_len(bytes, b0),
-            Self::EucJp => eucjp_len(bytes, b0),
-            Self::EucKr => euckr_len(bytes, b0),
-            Self::Big5 => big5_len(bytes, b0),
+        let len = match self.classify(bytes) {
+            CharClass::Valid(len) => len,
+            CharClass::Incomplete | CharClass::Invalid => 1,
         };
         debug_assert!((1..=bytes.len()).contains(&len));
         len
@@ -127,27 +147,56 @@ fn is_unicode_blank(c: char) -> bool {
 
 // All helpers below assume b0 > 0x7F (ASCII already handled by caller).
 
-fn utf8_len(b: &[u8], b0: u8) -> usize {
-    // Two-byte sequences are by far the most common outside ASCII, so they get
-    // a single continuation-byte test rather than a loop.
-    if (0xC2..=0xDF).contains(&b0) {
-        return if b.get(1).is_some_and(|&b| is_continuation(b)) {
-            2
-        } else {
-            1
-        };
-    }
-    let n = match b0 {
-        0xE0..=0xEF => 3,
-        0xF0..=0xF4 => 4,
-        _ => return 1,
-    };
-    if b.get(1..n)
-        .is_some_and(|s| s.iter().copied().all(is_continuation))
-    {
-        n
-    } else {
-        1
+fn classify_utf8(b: &[u8], b0: u8) -> CharClass {
+    match b0 {
+        0xC2..=0xDF => match b.get(1) {
+            None => CharClass::Incomplete,
+            Some(&b1) if is_continuation(b1) => CharClass::Valid(2),
+            Some(_) => CharClass::Invalid,
+        },
+        0xE0..=0xEF => {
+            let Some(&b1) = b.get(1) else {
+                return CharClass::Incomplete;
+            };
+            let valid_b1 = match b0 {
+                0xE0 => (0xA0..=0xBF).contains(&b1),
+                0xED => (0x80..=0x9F).contains(&b1),
+                _ => is_continuation(b1),
+            };
+            if !valid_b1 {
+                return CharClass::Invalid;
+            }
+            match b.get(2) {
+                None => CharClass::Incomplete,
+                Some(&b2) if is_continuation(b2) => CharClass::Valid(3),
+                Some(_) => CharClass::Invalid,
+            }
+        }
+        0xF0..=0xF4 => {
+            let Some(&b1) = b.get(1) else {
+                return CharClass::Incomplete;
+            };
+            let valid_b1 = match b0 {
+                0xF0 => (0x90..=0xBF).contains(&b1),
+                0xF4 => (0x80..=0x8F).contains(&b1),
+                _ => is_continuation(b1),
+            };
+            if !valid_b1 {
+                return CharClass::Invalid;
+            }
+            let Some(&b2) = b.get(2) else {
+                return CharClass::Incomplete;
+            };
+            if !is_continuation(b2) {
+                return CharClass::Invalid;
+            }
+            match b.get(3) {
+                None => CharClass::Incomplete,
+                Some(&b3) if is_continuation(b3) => CharClass::Valid(4),
+                Some(_) => CharClass::Invalid,
+            }
+        }
+        _ => CharClass::Invalid,
     }
 }
 
@@ -155,65 +204,146 @@ fn is_continuation(byte: u8) -> bool {
     byte & 0xC0 == 0x80
 }
 
-// 2-byte: [81-FE][40-7E,80-FE]  4-byte: [81-FE][30-39][81-FE][30-39]
-fn gb18030_len(b: &[u8], b0: u8) -> usize {
+// GB18030:
+// - 2-byte: [81-FE][40-7E, 80-FE]
+// - 4-byte: [81-FE][30-39][81-FE][30-39] within:
+//   - BMP range:           [81 30 81 30]..=[84 31 A4 39]
+//   - Supplementary range: [90 30 81 30]..=[E3 32 9A 35]
+fn classify_gb18030(b: &[u8], b0: u8) -> CharClass {
     if !(0x81..=0xFE).contains(&b0) {
-        return 1;
+        return CharClass::Invalid;
     }
-    if b.len() >= 4
-        && (0x30..=0x39).contains(&b[1])
-        && (0x81..=0xFE).contains(&b[2])
-        && (0x30..=0x39).contains(&b[3])
+    let Some(&b1) = b.get(1) else {
+        return CharClass::Incomplete;
+    };
+    if (0x40..=0x7E).contains(&b1) || (0x80..=0xFE).contains(&b1) {
+        return CharClass::Valid(2);
+    }
+    if !(0x30..=0x39).contains(&b1) {
+        return CharClass::Invalid;
+    }
+    if !(([0x81, 0x30]..=[0x84, 0x31]).contains(&[b0, b1])
+        || ([0x90, 0x30]..=[0xE3, 0x32]).contains(&[b0, b1]))
     {
-        return 4;
+        return CharClass::Invalid;
     }
-    if b.len() >= 2 && ((0x40..=0x7E).contains(&b[1]) || (0x80..=0xFE).contains(&b[1])) {
-        return 2;
+    let Some(&b2) = b.get(2) else {
+        return CharClass::Incomplete;
+    };
+    if !(0x81..=0xFE).contains(&b2) {
+        return CharClass::Invalid;
     }
-    1
+    if !(([0x81, 0x30, 0x81]..=[0x84, 0x31, 0xA4]).contains(&[b0, b1, b2])
+        || ([0x90, 0x30, 0x81]..=[0xE3, 0x32, 0x9A]).contains(&[b0, b1, b2]))
+    {
+        return CharClass::Invalid;
+    }
+    let Some(&b3) = b.get(3) else {
+        return CharClass::Incomplete;
+    };
+    if !(0x30..=0x39).contains(&b3) {
+        return CharClass::Invalid;
+    }
+    let seq = [b0, b1, b2, b3];
+    if ([0x81, 0x30, 0x81, 0x30]..=[0x84, 0x31, 0xA4, 0x39]).contains(&seq)
+        || ([0x90, 0x30, 0x81, 0x30]..=[0xE3, 0x32, 0x9A, 0x35]).contains(&seq)
+    {
+        CharClass::Valid(4)
+    } else {
+        CharClass::Invalid
+    }
 }
 
 // 3-byte: [8F][A1-FE][A1-FE]  2-byte: [8E][A1-DF] or [A1-FE][A1-FE]
-fn eucjp_len(b: &[u8], b0: u8) -> usize {
-    if b0 == 0x8F && b.len() >= 3 && (0xA1..=0xFE).contains(&b[1]) && (0xA1..=0xFE).contains(&b[2])
-    {
-        return 3;
+fn classify_eucjp(b: &[u8], b0: u8) -> CharClass {
+    match b0 {
+        0x8E => match b.get(1) {
+            None => CharClass::Incomplete,
+            Some(0xA1..=0xDF) => CharClass::Valid(2),
+            Some(_) => CharClass::Invalid,
+        },
+        0x8F => match b.get(1) {
+            None => CharClass::Incomplete,
+            Some(0xA1..=0xFE) => match b.get(2) {
+                None => CharClass::Incomplete,
+                Some(0xA1..=0xFE) => CharClass::Valid(3),
+                Some(_) => CharClass::Invalid,
+            },
+            Some(_) => CharClass::Invalid,
+        },
+        0xA1..=0xFE => match b.get(1) {
+            None => CharClass::Incomplete,
+            Some(0xA1..=0xFE) => CharClass::Valid(2),
+            Some(_) => CharClass::Invalid,
+        },
+        _ => CharClass::Invalid,
     }
-    if b.len() >= 2 {
-        if b0 == 0x8E && (0xA1..=0xDF).contains(&b[1]) {
-            return 2;
-        }
-        if (0xA1..=0xFE).contains(&b0) && (0xA1..=0xFE).contains(&b[1]) {
-            return 2;
-        }
-    }
-    1
 }
 
 // 2-byte: [A1-FE][A1-FE]
-fn euckr_len(b: &[u8], b0: u8) -> usize {
-    if (0xA1..=0xFE).contains(&b0) && b.len() >= 2 && (0xA1..=0xFE).contains(&b[1]) {
-        2
+fn classify_euckr(b: &[u8], b0: u8) -> CharClass {
+    if (0xA1..=0xFE).contains(&b0) {
+        match b.get(1) {
+            None => CharClass::Incomplete,
+            Some(0xA1..=0xFE) => CharClass::Valid(2),
+            Some(_) => CharClass::Invalid,
+        }
     } else {
-        1
+        CharClass::Invalid
     }
 }
 
 // 2-byte: [81-FE][40-7E,A1-FE]
-fn big5_len(b: &[u8], b0: u8) -> usize {
-    if (0x81..=0xFE).contains(&b0)
-        && b.len() >= 2
-        && ((0x40..=0x7E).contains(&b[1]) || (0xA1..=0xFE).contains(&b[1]))
-    {
-        2
+fn classify_big5(b: &[u8], b0: u8) -> CharClass {
+    if (0x81..=0xFE).contains(&b0) {
+        match b.get(1) {
+            None => CharClass::Incomplete,
+            Some(&b1) if (0x40..=0x7E).contains(&b1) || (0xA1..=0xFE).contains(&b1) => {
+                CharClass::Valid(2)
+            }
+            Some(_) => CharClass::Invalid,
+        }
     } else {
-        1
+        CharClass::Invalid
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Encoding, is_unicode_blank};
+    use super::{CharClass, Encoding, is_unicode_blank};
+
+    #[test]
+    fn classify_encodings() {
+        assert_eq!(
+            Encoding::SingleByte.classify(b"\xb0\xa1"),
+            CharClass::Valid(1)
+        );
+        assert_eq!(Encoding::Utf8.classify(b"\xe2\x80"), CharClass::Incomplete);
+        assert_eq!(Encoding::Utf8.classify(b"\xed\xa0\x80"), CharClass::Invalid);
+        assert_eq!(
+            Encoding::Utf8.classify("\u{2003}".as_bytes()),
+            CharClass::Valid(3)
+        );
+        assert_eq!(
+            Encoding::Gb18030.classify(b"\x81\x30\x81"),
+            CharClass::Incomplete
+        );
+        assert_eq!(
+            Encoding::Gb18030.classify(b"\x81\x30\x81\x30"),
+            CharClass::Valid(4)
+        );
+        assert_eq!(
+            Encoding::Gb18030.classify(b"\x84\x31\xa5\x30"),
+            CharClass::Invalid
+        );
+        assert_eq!(Encoding::EucJp.classify(b"\x8f\xb0"), CharClass::Incomplete);
+        assert_eq!(
+            Encoding::EucJp.classify(b"\x8f\xb0\xa1"),
+            CharClass::Valid(3)
+        );
+        assert_eq!(Encoding::EucKr.classify(b"\xb0"), CharClass::Incomplete);
+        assert_eq!(Encoding::Big5.classify(b"\xa4\x40"), CharClass::Valid(2));
+    }
 
     #[test]
     fn blank_len_ascii_is_encoding_independent() {

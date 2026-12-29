@@ -41,7 +41,7 @@ use uucore::{
 use crate::{
     count_fast::{count_bytes_chars_and_lines_fast, count_bytes_fast},
     countable::WordCountable,
-    multibyte::{count_bytes_chars_and_lines_multibyte, count_multibyte},
+    multibyte::count_multibyte,
     word_count::WordCount,
 };
 
@@ -550,26 +550,12 @@ fn word_count_from_reader<T: WordCountable>(
             count.chars = count.bytes;
             (count, error)
         }
-        // show_chars (non-UTF-8 multibyte locale)
-        (show_bytes, true, show_lines, false, false) if settings.is_non_utf8_multibyte() => {
-            match (show_bytes, show_lines) {
-                (false, false) => count_bytes_chars_and_lines_multibyte::<_, false, false>(
-                    &mut reader,
-                    settings.encoding,
-                ),
-                (false, true) => count_bytes_chars_and_lines_multibyte::<_, false, true>(
-                    &mut reader,
-                    settings.encoding,
-                ),
-                (true, false) => count_bytes_chars_and_lines_multibyte::<_, true, false>(
-                    &mut reader,
-                    settings.encoding,
-                ),
-                (true, true) => count_bytes_chars_and_lines_multibyte::<_, true, true>(
-                    &mut reader,
-                    settings.encoding,
-                ),
-            }
+        // Non-UTF-8 multibyte locales need encoding-aware decoding whenever
+        // characters, words, or max line length are requested.
+        (_, true, _, _, _) | (_, _, _, true, _) | (_, _, _, _, true)
+            if settings.is_non_utf8_multibyte() =>
+        {
+            count_multibyte(&mut reader, settings, *IS_POSIXLY_CORRECT)
         }
         // show_chars
         (false, true, false, false, false) => {
@@ -590,10 +576,6 @@ fn word_count_from_reader<T: WordCountable>(
         // show_bytes, show_chars, show_lines
         (true, true, true, false, false) => {
             count_bytes_chars_and_lines_fast::<_, true, true, true>(&mut reader)
-        }
-        // show_words / show_max_line_length (non-UTF-8 multibyte locale)
-        (_, _, _, true, _) | (_, _, _, _, true) if settings.is_non_utf8_multibyte() => {
-            count_multibyte(&mut reader, settings, *IS_POSIXLY_CORRECT)
         }
         // show_words
         (_, false, false, false, true) => {
