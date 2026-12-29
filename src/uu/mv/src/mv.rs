@@ -25,7 +25,6 @@ use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 ))]
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
-use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, IsTerminal};
@@ -44,7 +43,7 @@ use crate::hardlink::{
 };
 use uucore::backup_control::{self, backup_would_destroy_source};
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code};
+use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError};
 #[cfg(unix)]
 use uucore::fs::display_permissions_unix;
 use uucore::fs::{
@@ -208,8 +207,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let overwrite_mode = determine_overwrite_mode(&matches);
     let exchange = matches.get_flag(OPT_EXCHANGE);
-    let backup_mode =
-        backup_control::determine_backup_mode(env::var("VERSION_CONTROL").ok(), &matches)?;
+    let backup_mode = backup_control::determine_backup_mode(&matches)?;
     let update_mode = update_control::determine_update_mode(&matches);
 
     if exchange
@@ -485,8 +483,13 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
     if target_is_dir {
         if opts.no_target_dir {
             if source.is_dir() {
-                rename(source, target, opts, None, None, None)
-                    .map_err(|e| cannot_move_error(e, source, target))
+                rename(source, target, opts, None, None, None).map_err(|e| {
+                    if is_declined_prompt(&e) {
+                        e.into()
+                    } else {
+                        cannot_move_error(e, source, target)
+                    }
+                })
             } else {
                 Err(MvError::DirectoryToNonDirectory(
                     target.quote().to_string(),
@@ -660,8 +663,22 @@ pub fn mv(files: &[OsString], opts: &Options) -> UResult<()> {
     }
 
     match paths.as_slice() {
-        [path0, path1] => handle_two_paths(path0, path1, opts),
+        [path0, path1] => ignore_declined_prompt(handle_two_paths(path0, path1, opts)),
         _ => handle_multiple_paths(&paths, opts),
+    }
+}
+
+/// Whether the user declined the prompt, which [`prompt_overwrite`] reports as an
+/// empty error.
+fn is_declined_prompt(error: &impl ToString) -> bool {
+    error.to_string().is_empty()
+}
+
+/// A declined prompt is not a failure.
+fn ignore_declined_prompt(result: UResult<()>) -> UResult<()> {
+    match result {
+        Err(e) if is_declined_prompt(&e) => Ok(()),
+        result => result,
     }
 }
 
@@ -680,7 +697,9 @@ fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
             1,
             translate!("mv-error-exchange-two-operands"),
         )),
-        [from, to] if opts.no_target_dir => exchange_two_paths(from, to, opts),
+        [from, to] if opts.no_target_dir => {
+            ignore_declined_prompt(exchange_two_paths(from, to, opts))
+        }
         [_, _, extra, ..] if opts.no_target_dir => Err(UUsageError::new(
             1,
             translate!("mv-error-extra-operand", "operand" => extra.quote()),
@@ -688,7 +707,7 @@ fn exchange_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
         [sources @ .., target_dir] if target_dir.is_dir() => {
             exchange_files_into_dir(sources, target_dir, opts)
         }
-        [from, to] => exchange_two_paths(from, to, opts),
+        [from, to] => ignore_declined_prompt(exchange_two_paths(from, to, opts)),
         [.., target] => Err(MvError::TargetNotADirectory(target.quote().to_string()).into()),
     }
 }
@@ -704,12 +723,9 @@ fn exchange_files_into_dir(sources: &[PathBuf], target_dir: &Path, opts: &Option
             show!(MvError::NoSuchFile(source.quote().to_string()));
             continue;
         };
-        if let Err(e) = exchange_two_paths(source, &target_dir.join(name), opts) {
-            if e.to_string().is_empty() {
-                set_exit_code(e.code());
-            } else {
-                show!(e);
-            }
+        let result = exchange_two_paths(source, &target_dir.join(name), opts);
+        if let Err(e) = ignore_declined_prompt(result) {
+            show!(e);
         }
     }
     Ok(())
@@ -730,25 +746,26 @@ fn exchange_two_paths(from: &Path, to: &Path, opts: &Options) -> UResult<()> {
         return Err(MvError::SameFile(from.quote().to_string(), to.quote().to_string()).into());
     }
 
-    if to.symlink_metadata().is_ok() {
-        from.symlink_metadata()
-            .map_err(|e| cannot_move_error(e, from, to))?;
-        if !should_replace(from, to, opts).map_err(|e| {
+    // The source is stat'd before anything is attempted, so a missing source
+    // is a failure to stat it whether or not the target happens to exist.
+    from.symlink_metadata()
+        .map_err_context(|| translate!("mv-error-cannot-stat", "path" => from.quote()))?;
+
+    if to.symlink_metadata().is_ok()
+        && !should_replace(from, to, opts).map_err(|e| {
             if e.raw_os_error().is_some() {
-                cannot_move_error(e, from, to)
+                cannot_exchange_error(e, from, to)
             } else {
                 USimpleError::new(1, e.to_string())
             }
-        })? {
-            return Ok(());
-        }
+        })?
+    {
+        return Ok(());
     }
 
     renameat_with(CWD, from, CWD, to, RenameFlags::EXCHANGE)
         .map_err(io::Error::from)
-        .map_err_context(
-            || translate!("mv-error-cannot-move", "source" => from.quote(), "target" => to.quote()),
-        )?;
+        .map_err(|e| cannot_exchange_error(e, from, to))?;
     if opts.verbose {
         println!(
             "{}",
@@ -843,7 +860,7 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
             hardlink_params.0,
             hardlink_params.1,
         ) {
-            Err(e) if e.to_string().is_empty() => set_exit_code(1),
+            Err(e) if is_declined_prompt(&e) => {}
             Err(e) => {
                 let e = cannot_move_error(e, sourcepath, &targetpath);
                 if let Some(ref pb) = display_manager {
@@ -1042,6 +1059,18 @@ fn is_fifo(_filetype: fs::FileType) -> bool {
 /// copying and removing.
 /// Add GNU's "cannot move" (or "cannot overwrite" for a non-empty
 /// directory) context to an error from `rename`.
+/// `--exchange` swaps two paths, so neither is the "source" being moved onto
+/// the other. Report the pair instead of a direction.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn cannot_exchange_error(e: io::Error, source: &Path, target: &Path) -> Box<dyn UError> {
+    let message = translate!(
+        "mv-error-cannot-exchange",
+        "source" => source.quote(),
+        "target" => target.quote()
+    );
+    e.map_err_context(|| message)
+}
+
 fn cannot_move_error(e: io::Error, source: &Path, target: &Path) -> Box<dyn UError> {
     let message = if is_directory_not_empty_error(&e) {
         translate!(
@@ -1137,11 +1166,30 @@ fn rename_fifo_fallback(from: &Path, to: &Path) -> io::Result<()> {
     if to.try_exists()? {
         fs::remove_file(to)?;
     }
-    // rustix::fs::mkfifoat is linux only
-    nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))?;
-    #[cfg(not(target_os = "redox"))]
-    preserve_times_by_path(&from.symlink_metadata()?, to);
+    copy_fifo(from, to)?;
     fs::remove_file(from)
+}
+
+/// Create a FIFO at `to` with the ownership, mode and times of the one at `from`.
+#[cfg(unix)]
+fn copy_fifo(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::os::unix::fs::MetadataExt;
+
+    let from_meta = from.symlink_metadata()?;
+    // Private until it has its owner, as for regular files.
+    // rustix::fs::mkfifoat is linux only
+    nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o600))?;
+    // Opening for reading with O_NONBLOCK does not wait for a writer.
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fifo = open(to, flags, Mode::empty()).map(fs::File::from);
+    let ownership_preserved = preserve_ownership(from, to).unwrap_or(false);
+    if let Ok(fifo) = fifo {
+        let mode = preserved_mode(from_meta.mode(), ownership_preserved);
+        let _ = fifo.set_permissions(fs::Permissions::from_mode(mode));
+        preserve_times(&from_meta, &fifo);
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -1545,7 +1593,7 @@ fn preserve_times(source: &fs::Metadata, dest: &fs::File) {
     }
 }
 
-/// Like [`preserve_times`], for a symlink or a FIFO, which cannot be opened.
+/// Like [`preserve_times`], for a symlink, which cannot be opened.
 #[cfg(all(unix, not(target_os = "redox")))]
 fn preserve_times_by_path(source: &fs::Metadata, dest: &Path) {
     use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
@@ -1611,12 +1659,7 @@ fn copy_file_with_hardlinks_helper(
         // rename_symlink_fallback already preserves ownership and removes the source.
         rename_symlink_fallback(from, to)?;
     } else if is_fifo(from.symlink_metadata()?.file_type()) {
-        // rustix::fs::mkfifoat is linux only
-        nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))?;
-        // Preserve ownership (uid/gid) from the source
-        let _ = preserve_ownership(from, to);
-        #[cfg(not(target_os = "redox"))]
-        preserve_times_by_path(&from.symlink_metadata()?, to);
+        copy_fifo(from, to)?;
     } else {
         copy_regular_file(from, to)?;
     }
@@ -1856,7 +1899,7 @@ fn get_interactive_prompt(to: &Path, _cached_mode: Option<u32>) -> String {
     translate!("mv-prompt-overwrite", "target" => to.quote())
 }
 
-/// Prompts the user for confirmation and returns an error if declined.
+/// Prompts the user for confirmation and returns an empty error if declined.
 fn prompt_overwrite(to: &Path, cached_mode: Option<u32>) -> io::Result<()> {
     if !prompt_yes!("{}", get_interactive_prompt(to, cached_mode)) {
         return Err(io::Error::other(""));

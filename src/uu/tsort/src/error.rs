@@ -5,7 +5,9 @@
 
 use std::io;
 
-use uucore::{quoting_style::locale_aware_shell_escape, translate};
+use uucore::error::strip_errno;
+use uucore::quoting_style::locale_aware_shell_escape;
+use uucore::translate;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -36,6 +38,6 @@ pub(crate) enum ReadError {
     NumTokensOdd(String),
 
     /// Wrapper for bubbling up input IO errors.
-    #[error("{message}: {0}", message = translate!("common-read-error"))]
-    Io(io::Error),
+    #[error("{input}: {message}: {}", strip_errno(.1), input = locale_aware_shell_escape(.0), message = translate!("common-read-error"))]
+    Io(String, io::Error),
 }

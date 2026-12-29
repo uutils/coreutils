@@ -2623,6 +2623,7 @@ fn test_date_format_ampm_markers_use_c_locale_on_wasi(
 
 /// `bg_BG`'s `date_fmt` has the year only inside `%x`, which therefore has to
 /// be expanded before an out-of-range year is put in.
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn test_date_extended_year_in_locale_date_format() {
@@ -2635,6 +2636,27 @@ fn test_date_extended_year_in_locale_date_format() {
         .arg("10000-01-19T20:17:48")
         .succeeds()
         .stdout_only("19.01.10000 (ср) 20:17:48 UTC\n");
+}
+
+#[uutests::wasi_ignore(NoLocaleData)]
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn test_date_extended_year_in_modified_locale_formats() {
+    if !is_locale_available("en_US.UTF-8") {
+        return;
+    }
+    for (format, expected) in [
+        ("+%-x", "01/19/10000\n"),
+        ("+%^x", "01/19/10000\n"),
+        ("+%12x", " 01/19/10000\n"),
+        ("+%^c", "WED 19 JAN 10000 08:17:48 PM UTC\n"),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "en_US.UTF-8")
+            .args(&["-u", "-d", "10000-01-19T20:17:48", format])
+            .succeeds()
+            .stdout_only(expected);
+    }
 }
 
 #[test]
@@ -4339,4 +4361,34 @@ fn test_date_json_file_gives_array() {
         days,
         ["1999-06-07T05:04:00+00:00", "2031-12-25T18:00:00+00:00"]
     );
+}
+
+#[rstest]
+#[case::plus("+%+F", "+14736-08-23\n")]
+#[case::plus_narrow("+%+4F", "+14736-08-23\n")]
+#[case::plus_exact("+%+12F", "+14736-08-23\n")]
+#[case::plus_wide("+%+15F", "+00014736-08-23\n")]
+#[case::plain("+%F", "+14736-08-23\n")]
+#[case::upper("+%^F", "+14736-08-23\n")]
+#[case::swap_case("+%#F", "+14736-08-23\n")]
+#[case::no_pad("+%-F", "14736-08-23\n")]
+#[case::space_pad("+%_F", "14736-08-23\n")]
+#[case::wide("+%13F", "0014736-08-23\n")]
+#[case::escaped_percent("+%%-F|%-F", "%-F|14736-08-23\n")]
+#[case::upper_date_time("+%^c", "SUN AUG 23 00:00:00 14736\n")]
+#[case::wide_date_time("+%33c", "        Sun Aug 23 00:00:00 14736\n")]
+fn test_full_date_modifiers_with_large_year(#[case] format: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["-u", "-d", "14736-08-23", format])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_full_date_plus_modifier_with_four_digit_year() {
+    new_ucmd!()
+        .args(&["-d", "1987-11-30", "+%+F|%+4F|%+12F|%+11F"])
+        .succeeds()
+        .stdout_only("1987-11-30|1987-11-30|+01987-11-30|+1987-11-30\n");
 }

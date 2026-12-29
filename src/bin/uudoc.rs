@@ -8,7 +8,7 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Seek, Write},
     process,
 };
@@ -277,7 +277,7 @@ fn main() -> io::Result<()> {
     // Initialize localization for uucore common strings (used by tldr example attribution)
     let _ = uucore::locale::setup_localization("uudoc");
     let utils_per_platform: HashMap<_, _> = UTILS_PER_PLATFORM.iter().copied().collect();
-    std::fs::create_dir_all("docs/src/utils/")?;
+    fs::create_dir_all("docs/src/utils/")?;
 
     println!("Writing initial info to SUMMARY.md");
     let mut summary = File::create("docs/src/SUMMARY.md")?;
@@ -343,6 +343,10 @@ fn main() -> io::Result<()> {
         }
     }
 
+    // Keys of every utility, so that keys shared across crates (e.g. sha224sum
+    // using ck-common-help-* from checksum_common) resolve too.
+    let shared_fluent = load_all_ftl(utils.iter().map(|(name, _)| **name));
+
     println!("Writing to utils");
     for (&name, (_, command)) in utils {
         let (utils_name, usage_name, command) = match name {
@@ -353,7 +357,9 @@ fn main() -> io::Result<()> {
         };
         let p = format!("docs/src/utils/{usage_name}.md");
 
-        let fluent = get_embedded_locale(&format!("{utils_name}/en-US.ftl"));
+        let fluent = get_embedded_locale(&format!("{utils_name}/en-US.ftl"))
+            .map(parse_fluent)
+            .unwrap_or_default();
 
         if let Ok(f) = File::create(&p) {
             MDWriter {
@@ -363,6 +369,7 @@ fn main() -> io::Result<()> {
                 tldr_zip: &mut tldr_zip,
                 utils_per_platform: &utils_per_platform,
                 fluent,
+                shared_fluent: &shared_fluent,
                 fluent_key: utils_name.to_string(),
             }
             .markdown()?;
@@ -373,6 +380,60 @@ fn main() -> io::Result<()> {
         writeln!(summary, "* [{usage_name}](utils/{usage_name}.md)")?;
     }
     Ok(())
+}
+
+/// Fluent keys mapped to their text.
+type FluentMap = HashMap<String, String>;
+
+/// Parse `.ftl` content into a [`FluentMap`]. Entries that fail to parse are
+/// skipped, and the first definition of a key wins.
+fn parse_fluent(content: &str) -> FluentMap {
+    let resource = parser::parse(content).unwrap_or_else(|(resource, _)| resource);
+    let mut map = FluentMap::new();
+    for entry in resource.body {
+        if let Entry::Message(Message {
+            id,
+            value: Some(Pattern { elements }),
+            ..
+        }) = entry
+        {
+            // Simple text extraction: variables are only known at runtime, so
+            // keep them as `{ $name }` rather than leaving a gap.
+            let mut result = String::new();
+            for element in elements {
+                match element {
+                    TextElement { value }
+                    | Placeable {
+                        expression: Expression::Inline(InlineExpression::StringLiteral { value }),
+                    } => result.push_str(value),
+                    Placeable {
+                        expression: Expression::Inline(InlineExpression::VariableReference { id }),
+                    } => result.extend(["{ $", id.name, " }"]),
+                    Placeable { .. } => {}
+                }
+            }
+            map.entry(id.name.to_string()).or_insert(result);
+        }
+    }
+    map
+}
+
+/// Parse the embedded `en-US.ftl` files of `utils` and of `checksum_common`, in
+/// sorted order so that a key defined in several files always resolves to the
+/// same text.
+fn load_all_ftl<'a>(utils: impl Iterator<Item = &'a str>) -> FluentMap {
+    // Not a utility, but holds the keys shared by the checksum utilities
+    let mut names: Vec<_> = utils.chain(["checksum_common"]).collect();
+    names.sort_unstable();
+    let mut map = FluentMap::new();
+    for name in names {
+        if let Some(content) = get_embedded_locale(&format!("{name}/en-US.ftl")) {
+            for (key, value) in parse_fluent(content) {
+                map.entry(key).or_insert(value);
+            }
+        }
+    }
+    map
 }
 
 fn fix_usage(name: &str, usage: String) -> String {
@@ -402,7 +463,10 @@ struct MDWriter<'a, 'b> {
     name: &'a str,
     tldr_zip: &'b mut Option<ZipArchive<File>>,
     utils_per_platform: &'b HashMap<&'b str, &'b [&'b str]>,
-    fluent: Option<&'static str>,
+    /// Keys of this utility's own `.ftl` file.
+    fluent: FluentMap,
+    /// Keys of every utility, used when the key is not in `fluent`.
+    shared_fluent: &'b FluentMap,
     fluent_key: String,
 }
 
@@ -419,36 +483,12 @@ impl MDWriter<'_, '_> {
         self.examples()
     }
 
-    /// Extract value for a Fluent key from the .ftl content
+    /// Look up a Fluent key, in the utility's own file first.
     fn extract_fluent_value(&self, key: &str) -> Option<String> {
-        let content = self.fluent?;
-        let resource = parser::parse(content).ok()?;
-
-        for entry in resource.body {
-            if let Entry::Message(Message {
-                id,
-                value: Some(Pattern { elements }),
-                ..
-            }) = entry
-                && id.name == key
-            {
-                // Simple text extraction - just concatenate text elements
-                let mut result = String::new();
-                for element in elements {
-                    if let TextElement { value } = element {
-                        result.push_str(value);
-                    }
-                    if let Placeable {
-                        expression: Expression::Inline(InlineExpression::StringLiteral { value }),
-                    } = element
-                    {
-                        result.push_str(value);
-                    }
-                }
-                return Some(result);
-            }
-        }
-        None
+        self.fluent
+            .get(key)
+            .or_else(|| self.shared_fluent.get(key))
+            .cloned()
     }
 
     /// # Errors
@@ -587,12 +627,9 @@ impl MDWriter<'_, '_> {
             }
             writeln!(self.w, "</dt>")?;
             let help_text = arg.get_help().unwrap_or_default().to_string();
-            // Try to resolve Fluent key if it looks like one, otherwise use as-is
-            let resolved_help = if help_text.starts_with(&format!("{}-help-", self.fluent_key)) {
-                self.extract_fluent_value(&help_text).unwrap_or(help_text)
-            } else {
-                help_text
-            };
+            // Resolve the help text as a Fluent key, or use it as-is. Shared keys
+            // (e.g. "base-common-help-*") lack the utility prefix.
+            let resolved_help = self.extract_fluent_value(&help_text).unwrap_or(help_text);
             writeln!(
                 self.w,
                 "<dd>\n\n{}\n\n</dd>",
@@ -881,5 +918,182 @@ mod tests {
             assert_eq!(utils.contains(&"chcon"), *platform == "linux");
             assert_eq!(utils.contains(&"chmod"), *platform != "windows");
         }
+    }
+
+    /// Create an `MDWriter` with the given own and shared FTL content.
+    fn make_test_writer(
+        own_ftl: &str,
+        shared_ftl: &str,
+        fluent_key: &str,
+    ) -> MDWriter<'static, 'static> {
+        // Leak the borrowed fields to get 'static references (fine in tests)
+        let platforms: &'static HashMap<&'static str, &'static [&'static str]> =
+            Box::leak(Box::new(HashMap::new()));
+        let tldr_zip: &'static mut Option<ZipArchive<File>> = Box::leak(Box::new(None));
+        let shared_fluent: &'static FluentMap = Box::leak(Box::new(parse_fluent(shared_ftl)));
+        MDWriter {
+            w: Box::new(Vec::new()),
+            command: Command::new("test"),
+            name: "test",
+            tldr_zip,
+            utils_per_platform: platforms,
+            fluent: parse_fluent(own_ftl),
+            shared_fluent,
+            fluent_key: fluent_key.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_extract_fluent_value_resolves_utility_specific_keys() {
+        let ftl = "base32-about = encode/decode data and print to standard output\n\
+                    base32-usage = base32 [OPTION]... [FILE]\n";
+        let writer = make_test_writer(ftl, "", "base32");
+
+        assert_eq!(
+            writer.extract_fluent_value("base32-about"),
+            Some("encode/decode data and print to standard output".to_string())
+        );
+        assert_eq!(
+            writer.extract_fluent_value("base32-usage"),
+            Some("base32 [OPTION]... [FILE]".to_string())
+        );
+    }
+
+    #[test]
+    fn test_extract_fluent_value_returns_none_for_missing_keys() {
+        let writer = make_test_writer("base32-about = encode/decode data\n", "", "base32");
+        assert_eq!(writer.extract_fluent_value("nonexistent-key"), None);
+
+        let writer = make_test_writer("", "", "test");
+        assert_eq!(writer.extract_fluent_value("any-key"), None);
+    }
+
+    #[test]
+    fn test_extract_fluent_value_own_key_wins() {
+        let writer = make_test_writer(
+            "shared-key = from the utility\n",
+            "shared-key = from another crate\n",
+            "test",
+        );
+
+        assert_eq!(
+            writer.extract_fluent_value("shared-key"),
+            Some("from the utility".to_string())
+        );
+    }
+
+    #[test]
+    fn test_parse_fluent_skips_malformed_entries() {
+        let map = parse_fluent(
+            "base32-about = encode/decode data\n\
+             broken-key has no equals sign\n\
+             ck-common-help-check = read checksums from the FILEs and check them\n",
+        );
+
+        assert_eq!(map.get("base32-about").unwrap(), "encode/decode data");
+        assert_eq!(
+            map.get("ck-common-help-check").unwrap(),
+            "read checksums from the FILEs and check them"
+        );
+    }
+
+    #[test]
+    fn test_parse_fluent_keeps_variables() {
+        let map = parse_fluent("wrap = wrap after COLS (default {$default}, 0 to disable)\n");
+        assert_eq!(
+            map.get("wrap").unwrap(),
+            "wrap after COLS (default { $default }, 0 to disable)"
+        );
+    }
+
+    #[test]
+    fn test_parse_fluent_first_definition_wins() {
+        let map = parse_fluent("shared-key = first\nshared-key = second\n");
+        assert_eq!(map.get("shared-key").unwrap(), "first");
+    }
+
+    /// A shared buffer that implements Write for use in tests.
+    #[derive(Clone)]
+    struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl SharedBuf {
+        fn new() -> Self {
+            Self(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
+        }
+        fn contents(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    impl Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_options_resolves_cross_crate_fluent_keys() {
+        // Like sha224sum: its own FTL only has sha224sum-about/usage, while
+        // its options use ck-common-help-* keys from checksum_common's FTL.
+        let own_ftl = "\
+sha224sum-about = Print or check the SHA224 checksums
+sha224sum-usage = sha224sum [OPTIONS] [FILE]...
+";
+        let shared_ftl = "\
+ck-common-help-check = read checksums from the FILEs and check them
+ck-common-help-warn = warn about improperly formatted checksum lines
+ck-common-help-status = don't output anything, status code shows success
+";
+        let buf = SharedBuf::new();
+        let mut writer = make_test_writer(own_ftl, shared_ftl, "sha224sum");
+        writer.w = Box::new(buf.clone());
+        writer.command = Command::new("sha224sum")
+            .arg(
+                Arg::new("check")
+                    .short('c')
+                    .long("check")
+                    .help("ck-common-help-check")
+                    .action(clap::ArgAction::SetTrue),
+            )
+            .arg(
+                Arg::new("warn")
+                    .short('w')
+                    .long("warn")
+                    .help("ck-common-help-warn")
+                    .action(clap::ArgAction::SetTrue),
+            )
+            .arg(
+                Arg::new("status")
+                    .long("status")
+                    .help("ck-common-help-status")
+                    .action(clap::ArgAction::SetTrue),
+            );
+
+        writer.options().unwrap();
+        let html = buf.contents();
+
+        for text in [
+            "read checksums from the FILEs and check them",
+            "warn about improperly formatted checksum lines",
+            "don't output anything, status code shows success",
+        ] {
+            assert!(html.contains(text), "Expected {text:?}, got:\n{html}");
+        }
+        assert!(
+            !html.contains("ck-common-help-"),
+            "Raw Fluent keys should not appear, got:\n{html}"
+        );
+    }
+
+    #[test]
+    fn test_load_all_ftl_uses_embedded_files() {
+        let map = load_all_ftl(["ls", "not-a-utility"].into_iter());
+
+        assert!(map.contains_key("ls-about"));
+        assert!(map.contains_key("ck-common-help-check"));
+        assert!(!map.contains_key("cat-about"));
     }
 }

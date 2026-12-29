@@ -2562,6 +2562,35 @@ fn test_merge_output_is_hard_link_to_multiple_inputs(#[case] args: &[&str]) {
     assert_eq!(at.read("other"), other);
 }
 
+#[rstest]
+#[case::stdin_only(&["-", "updates"], 1)]
+#[case::stdin_and_path(&["-", "ledger", "updates"], 2)]
+fn test_merge_output_is_stdin(#[case] inputs: &[&str], #[case] copies: usize) {
+    // `sort -m -o ledger - updates < ledger`: standard input is the output
+    // file, so it must be read before the output truncates it. With
+    // `- ledger`, both the stdin copy and the path copy are merged.
+    let mut ledger = String::new();
+    let mut expected = String::new();
+    for i in 1..=10_000 {
+        writeln!(ledger, "{i:05}").unwrap();
+        for _ in 0..copies {
+            writeln!(expected, "{i:05}").unwrap();
+        }
+    }
+    expected.push_str("10001\n");
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("ledger", &ledger);
+    at.write("updates", "10001\n");
+
+    ucmd.args(&["-m", "-o", "ledger"])
+        .args(inputs)
+        .set_stdin(std::fs::File::open(at.plus("ledger")).unwrap())
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("ledger"), expected);
+}
+
 #[test]
 fn test_output_file_is_truncated() {
     // The output file is opened without O_TRUNC (so it can also be an input),
@@ -4162,11 +4191,7 @@ fn test_locale_posix_byte_order() {
 
 #[test]
 fn test_locale_with_ignore_case_flag() {
-    // When -f (ignore case) is used, the comparison uses custom_str_cmp
-    // which converts to uppercase for comparison. With -f flag, all letters
-    // are treated as equivalent regardless of case, so original order is preserved
-    // for equal keys (stable sort behavior within equal elements).
-    // Note: This may differ slightly from GNU in tie-breaking behavior.
+    // Case folding groups both spellings of each letter together.
     let result = new_ucmd!()
         .env("LC_ALL", "en_US.UTF-8")
         .arg("-f")
@@ -4342,6 +4367,40 @@ fn test_merge_breaks_collator_ties_like_a_full_sort() {
             .succeeds()
             .stdout_is(expected);
     }
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_merge_unique() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("catalog", "SKU1\nSKU-2\n");
+    at.write("updates", "sku-2\n");
+    ucmd.env("LC_ALL", "en_US.UTF-8")
+        .args(&["-mfu", "catalog", "updates"])
+        .succeeds()
+        .stdout_only("SKU1\nSKU-2\n");
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_field_keys() {
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["-t|", "-k1,1f", "-k2,2n", "-k3,3f", "-u"])
+        .pipe_in("sku-2|10|WH-2\nSKU1|10|X\nSKU-2|10|WH1\nSKU2|2|A\nsKu-2|10|wh1\nSKU-2|2|X\n")
+        .succeeds()
+        .stdout_only("SKU1|10|X\nSKU-2|2|X\nSKU-2|10|WH1\nsku-2|10|WH-2\nSKU2|2|A\n");
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_unique_control_bytes() {
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("-fu")
+        .pipe_in("ITEM\x01\nitem\x02\nItem\x01\n")
+        .succeeds()
+        .stdout_only("ITEM\x01\nitem\x02\n");
 }
 
 #[test]

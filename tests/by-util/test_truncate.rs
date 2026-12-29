@@ -701,6 +701,32 @@ mod fifo {
     }
 
     #[test]
+    fn test_fifo_as_reference_is_not_opened() {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkfifo("fifo");
+        at.write(FILE1, "1234567890");
+        let fifo = at.plus("fifo");
+
+        // A blocking write-only open returns as soon as a reader shows up, so a
+        // writer still waiting afterwards proves the FIFO was not opened.
+        let writer = {
+            let fifo = fifo.clone();
+            std::thread::spawn(move || std::fs::OpenOptions::new().write(true).open(fifo))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        ucmd.args(&["-r", "fifo", FILE1]).fails_with_code(1);
+
+        let opened = writer.is_finished();
+
+        // Release the writer so the thread can be joined either way.
+        drop(std::fs::File::open(&fifo));
+        writer.join().unwrap().unwrap();
+
+        assert!(!opened, "truncate opened the FIFO");
+    }
+
+    #[test]
     fn test_fifo_error_reference_file_only() {
         let (at, mut ucmd) = at_and_ucmd!();
         at.mkfifo("fifo");

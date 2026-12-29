@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (paths) atim sublink subwords azerty azeaze xcwww azeaz amaz azea qzerty tazerty tsublink testfile1 testfile2 filelist fpath testdir testfile lxsc ramfs
-// spell-checker:ignore selfref ELOOP smallfile xstrtoumax
+// spell-checker:ignore selfref ELOOP smallfile xstrtoumax KOI
 
 #[cfg(not(windows))]
 use regex::Regex;
@@ -339,51 +339,59 @@ fn test_du_invalid_block_size_env_fallback() {
 }
 
 #[rstest]
-#[case(Some("-BK"), None, "1K")]
-#[case(Some("-Bk"), None, "1K")]
-#[case(Some("-BKiB"), None, "1KiB")]
-#[case(Some("-BkiB"), None, "1KiB")]
-#[case(Some("-BM"), None, "1M")]
-#[case(Some("-Bm"), None, "1M")]
-#[case(Some("-B1M"), None, "1")]
-#[case(Some("-B'M"), None, "1M")]
-#[case(Some("-B'1M"), None, "1")]
-#[case(Some("-BMiB"), None, "1MiB")]
-#[case(Some("-BmiB"), None, "1MiB")]
-#[case(Some("-BkB"), None, "1kB")]
-#[case(Some("-BKB"), None, "1kB")]
-#[case(Some("-BMB"), None, "1MB")]
-#[case(Some("-BmB"), None, "1MB")]
+#[case("-BK", "1K")]
+#[case("-Bk", "1K")]
+#[case("-BKiB", "1KiB")]
+#[case("-BkiB", "1KiB")]
+#[case("-BM", "1M")]
+#[case("-Bm", "1M")]
+#[case("-B1M", "1")]
+#[case("-B'M", "1M")]
+#[case("-B'1M", "1")]
+#[case("-BMiB", "1MiB")]
+#[case("-BmiB", "1MiB")]
+#[case("-BkB", "1kB")]
+#[case("-BKB", "1kB")]
+#[case("-BMB", "1MB")]
+#[case("-BmB", "1MB")]
 // 'D' selects powers of 1000 like 'B', but displays only the unit letter ('K'), not "kB".
-#[case(Some("-BkD"), None, "1K")]
-#[case(Some("--block-size=KiB"), None, "1KiB")]
-#[case(Some("--block-size=1KiB"), None, "1")]
-#[case(None, Some(("DU_BLOCK_SIZE", "M")), "1M")]
-#[case(None, Some(("BLOCK_SIZE", "KB")), "1kB")]
-#[case(None, Some(("BLOCKSIZE", "MiB")), "1MiB")]
-#[case(None, Some(("DU_BLOCK_SIZE", "'KiB")), "1KiB")]
-#[case(None, Some(("DU_BLOCK_SIZE", "'1KiB")), "1")]
-#[case(None, Some(("DU_BLOCK_SIZE", "1M")), "1")]
-#[case(None, Some(("BLOCK_SIZE", "1KB")), "1")]
-#[case(None, Some(("BLOCKSIZE", "1MiB")), "1")]
-fn test_du_suffix_only_block_size(
-    #[case] arg: Option<&str>,
-    #[case] env: Option<(&str, &str)>,
+#[case("-BkD", "1K")]
+#[case("-BKD", "1K")]
+#[case("-BmD", "1M")]
+#[case("--block-size=KiB", "1KiB")]
+#[case("--block-size=1KiB", "1")]
+fn test_du_suffix_only_block_size(#[case] arg: &str, #[case] expected: &str) {
+    let ts = TestScenario::new(util_name!());
+    let file = "file";
+    ts.fixtures.write(file, "x");
+
+    ts.ucmd()
+        .args(&[arg, "--apparent-size", file])
+        .succeeds()
+        .stdout_only(format!("{expected}\t{file}\n"));
+}
+
+#[rstest]
+#[case("DU_BLOCK_SIZE", "M", "1M")]
+#[case("BLOCK_SIZE", "KB", "1kB")]
+#[case("BLOCKSIZE", "MiB", "1MiB")]
+#[case("DU_BLOCK_SIZE", "'KiB", "1KiB")]
+#[case("DU_BLOCK_SIZE", "'1KiB", "1")]
+#[case("DU_BLOCK_SIZE", "1M", "1")]
+#[case("BLOCK_SIZE", "1KB", "1")]
+#[case("BLOCKSIZE", "1MiB", "1")]
+fn test_du_suffix_only_block_size_env(
+    #[case] var: &str,
+    #[case] value: &str,
     #[case] expected: &str,
 ) {
     let ts = TestScenario::new(util_name!());
     let file = "file";
     ts.fixtures.write(file, "x");
 
-    let mut cmd = ts.ucmd();
-    if let Some(arg) = arg {
-        cmd.arg(arg);
-    }
-    if let Some((var, value)) = env {
-        cmd.env(var, value);
-    }
-    cmd.arg("--apparent-size")
-        .arg(file)
+    ts.ucmd()
+        .env(var, value)
+        .args(&["--apparent-size", file])
         .succeeds()
         .stdout_only(format!("{expected}\t{file}\n"));
 }
@@ -404,6 +412,9 @@ fn test_du_suffix_only_block_size(
 #[case(1_000_001, "-BMB", "2MB")]
 #[case(1_048_576, "-BM", "1M")]
 #[case(1_048_577, "-BM", "2M")]
+// The C locale has no grouping separator.
+#[case(2_500_000, "-B'KiB", "2442KiB")]
+#[case(2_500_000, "-B'1KiB", "2442")]
 fn test_du_suffix_only_block_size_rounding(
     #[case] len: u64,
     #[case] arg: &str,
@@ -419,41 +430,63 @@ fn test_du_suffix_only_block_size_rounding(
         .stdout_only(format!("{expected}\t{file}\n"));
 }
 
-#[test]
-fn test_du_block_size_locale_grouping() {
-    let ts = TestScenario::new(util_name!());
-    let file = "file";
-    let fpath = ts.fixtures.plus(file);
-    std::fs::File::create(&fpath)
-        .expect("cannot create test file")
-        .set_len(100_000_000)
-        .expect("cannot set file size");
-
-    for (block_size, expected) in [("'KiB", "97\u{202f}657KiB"), ("'1KiB", "97\u{202f}657")] {
-        ts.ucmd()
-            .arg("--apparent-size")
-            .arg(format!("--block-size={block_size}"))
-            .arg(file)
-            .env("LC_ALL", "fr_FR.UTF-8")
-            .succeeds()
-            .stdout_only(format!("{expected}\t{file}\n"));
+// The C library of these systems may use another separator than ICU does.
+// Same list as `libc_grouping_separator` in src/uucore/build.rs, minus glibc.
+#[cfg(not(any(
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "illumos",
+    target_os = "solaris"
+)))]
+#[rstest]
+#[case::unit("fr_FR.UTF-8", "UTF-8", "'KiB", "2\u{202f}442KiB".as_bytes())]
+#[case::number("fr_FR.UTF-8", "UTF-8", "'1KiB", "2\u{202f}442".as_bytes())]
+#[case::latin1("fr_FR", "ISO-8859-1", "'KiB", b"2\xa0442KiB")]
+#[cfg_attr(wasi_runner, ignore = "WASI: locale env vars not propagated")]
+fn test_du_block_size_locale_grouping(
+    #[case] locale: &str,
+    #[case] charmap: &str,
+    #[case] block_size: &str,
+    #[case] expected: &[u8],
+) {
+    // glibc reads the separator from the installed locale, ICU needs none.
+    let installed = !cfg!(all(target_os = "linux", not(target_env = "musl")))
+        || std::process::Command::new("locale")
+            .env("LC_ALL", locale)
+            .arg("charmap")
+            .output()
+            .is_ok_and(|output| {
+                output.status.success()
+                    && output.stderr.is_empty()
+                    && String::from_utf8_lossy(&output.stdout).trim() == charmap
+            });
+    if !installed {
+        println!("test skipped: {locale} is not installed");
+        return;
     }
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.make_file("plum").set_len(2_500_000).unwrap();
 
+    let mut line = expected.to_vec();
+    line.extend_from_slice(b"\tplum\n");
     ts.ucmd()
-        .arg("--apparent-size")
-        .arg(file)
-        .env("BLOCK_SIZE", "'KiB")
-        .env("LC_ALL", "fr_FR.UTF-8")
+        .args(&["--apparent-size", "-B", block_size, "plum"])
+        .env("LC_ALL", locale)
         .succeeds()
-        .stdout_only(format!("97\u{202f}657KiB\t{file}\n"));
+        .stdout_only_bytes(&line);
+    ts.ucmd()
+        .args(&["--apparent-size", "plum"])
+        .env("LC_ALL", locale)
+        .env("BLOCK_SIZE", block_size)
+        .succeeds()
+        .stdout_only_bytes(&line);
+}
 
-    ts.ucmd()
-        .arg("--apparent-size")
-        .arg("--block-size='KiB")
-        .arg(file)
-        .env("LC_ALL", "fr_FR")
-        .succeeds()
-        .stdout_only_bytes(&b"97\xa0657KiB\tfile\n"[..]);
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+#[test]
+fn test_du_block_size_grouping_in_locale_encoding() {
+    // The no-break space is 0x9A in KOI8-R, not the Latin-1 0xA0.
+    test_du_block_size_locale_grouping("ru_RU.KOI8-R", "KOI8-R", "'KiB", b"2\x9a442KiB");
 }
 
 #[test]
@@ -3530,6 +3563,18 @@ du: invalid suffix in --block-size argument '1fb'
             "{}",
             result.stderr_as_displayed()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_snippet_skips_the_grouping_quote_of_a_block_size() {
+        let result = new_ucmd!()
+            .terminal_sim_stderr()
+            .arg("--block-size='7zb")
+            .fails_with_code(1);
+
+        // `du --block-size='7` puts the unit at column 19.
+        assert_eq!(result.caret_column(), Some(19));
     }
 
     #[cfg(unix)]

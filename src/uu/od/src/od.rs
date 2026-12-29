@@ -28,7 +28,7 @@ use std::io::{BufReader, Read};
 use crate::byteorder_io::ByteOrder;
 use crate::formatter_item_info::FormatWriter;
 use crate::input_decoder::{InputDecoder, MemoryDecoder};
-use crate::input_offset::{InputOffset, Radix};
+use crate::input_offset::{InputOffset, Radix, checked_offset_add};
 use crate::multifile_reader::{HasError, InputSource, MultifileReader};
 use crate::output_info::OutputInfo;
 use crate::parse_formats::{ParsedFormatterItemInfo, parse_format_flags};
@@ -300,6 +300,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             &mut out,
         )
     } else {
+        let buffer_len = od_options.line_bytes.checked_add(PEEK_BUFFER_SIZE);
+        if buffer_len.is_none_or(|len| Vec::<u8>::new().try_reserve_exact(len).is_err()) {
+            return Err(USimpleError::new(
+                1,
+                translate!("od-error-width-too-large", "width" => od_options.line_bytes.to_string()),
+            ));
+        }
         let mut input_offset =
             InputOffset::new(od_options.radix, od_options.skip_bytes, od_options.label);
 
@@ -669,7 +676,7 @@ where
                     )?;
                 }
 
-                input_offset.increase_position(length as u64);
+                input_offset.increase_position(length as u64)?;
             }
             Err(e) => {
                 show_error!("{e}");
@@ -725,7 +732,7 @@ fn extract_strings_from_input(
         if read_bytes.is_some_and(|l| bytes_read >= l) {
             // Special case: when -N limit is reached with a pending string
             // that meets min_length, output it even without null terminator
-            if current_string.len() >= min_length {
+            if !current_string.is_empty() && current_string.len() >= min_length {
                 print_string(string_start_offset, &current_string)?;
             }
             break;
@@ -758,7 +765,7 @@ fn extract_strings_from_input(
                     current_string.clear();
                 }
 
-                current_offset += 1;
+                current_offset = checked_offset_add(current_offset, 1)?;
             }
             Err(e) => {
                 // Note: GNU od does not output unterminated strings at EOF
