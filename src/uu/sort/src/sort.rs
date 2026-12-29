@@ -165,7 +165,10 @@ pub enum SortError {
     OpenTmpFileFailed { error: std::io::Error },
 
     #[error("{}", translate!("sort-compress-prog-execution-failed", "prog" => .prog.to_string_lossy(), "error" => strip_errno(.error)))]
-    CompressProgExecutionFailed { prog: OsString, error: std::io::Error },
+    CompressProgExecutionFailed {
+        prog: OsString,
+        error: std::io::Error,
+    },
 
     #[error("{}", translate_text!("sort-compress-prog-terminated-abnormally", "prog" => format!("{}", .prog.quote())))]
     CompressProgTerminatedAbnormally { prog: OsString },

@@ -2103,6 +2103,7 @@ fn test_compress_program_non_utf8() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
+    use uutests::util_name;
 
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;

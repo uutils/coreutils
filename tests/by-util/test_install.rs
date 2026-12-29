@@ -3706,10 +3706,10 @@ fn test_install_strip_program_non_utf8() {
     let at = &scene.fixtures;
     let prog_name = OsStr::from_bytes(b"s\xff");
     let prog_path = at.plus(prog_name);
-    std::fs::write(&prog_path, b"#!/bin/sh\necho ran > marker\n").unwrap();
-    let mut perms = std::fs::metadata(&prog_path).unwrap().permissions();
+    fs::write(&prog_path, b"#!/bin/sh\necho ran > marker\n").unwrap();
+    let mut perms = fs::metadata(&prog_path).unwrap().permissions();
     perms.set_mode(0o755);
-    std::fs::set_permissions(&prog_path, perms).unwrap();
+    fs::set_permissions(&prog_path, perms).unwrap();
     at.write("src", "data");
 
     scene
