@@ -43,7 +43,9 @@ use crate::hardlink::{
 };
 use uucore::backup_control::{self, backup_would_destroy_source};
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use uucore::error::UError;
+use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 #[cfg(unix)]
 use uucore::fs::display_permissions_unix;
 use uucore::fs::{
