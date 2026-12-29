@@ -58,3 +58,15 @@ range-diag-label-inverted = this range ends before it starts
 
 # Invalid QUOTING_STYLE env var
 invalid-quoting-style-env-var = ignoring invalid value of environment variable QUOTING_STYLE: { $invalid }
+
+# Ownership changes reported by chown/chgrp (uucore::perms), only with
+# --verbose, --changes or on failure
+perms-group-changed = changed group of { $file } from { $from } to { $to }
+perms-ownership-changed = changed ownership of { $file } from { $from } to { $to }
+perms-group-change-failed = failed to change group of { $file } from { $from } to { $to }
+perms-ownership-change-failed = failed to change ownership of { $file } from { $from } to { $to }
+perms-ownership-change-failed-unknown = failed to change ownership of { $file } to { $to }
+perms-group-retained = group of { $file } retained as { $owner }
+perms-ownership-retained = ownership of { $file } retained as { $owner }
+perms-error-changing-group = changing group of { $file }: { $error }
+perms-error-changing-ownership = changing ownership of { $file }: { $error }

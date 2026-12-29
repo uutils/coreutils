@@ -9,13 +9,15 @@ use clap::builder::{TypedValueParser, ValueParserFactory};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use uucore::display::{Quotable, println_verbatim};
 use uucore::error::{FromIo, UError, UResult, UUsageError};
+#[cfg(all(unix, not(target_os = "redox")))]
+use uucore::safe_traversal::DirFd;
 use uucore::translate;
 use uucore::{format_usage, os_str_from_bytes};
 
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use rand::{
@@ -384,20 +386,60 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
     }
 
-    let path = mktemp(&options)?;
+    let params = Params::from(options.clone())?;
+    let parent = (!options.dry_run).then(|| Parent::open(&params.directory));
+    let path = create(&options, params)?;
     if let Err(e) = println_verbatim(&path) {
         // The caller never learns the name, so leaving the file behind would
         // litter the temporary directory with something nothing can clean up.
-        if !options.dry_run {
-            let _ = if options.directory {
-                fs::remove_dir(&path)
-            } else {
-                fs::remove_file(&path)
-            };
+        if let Some(parent) = parent {
+            let _ = parent.remove(&path, options.directory);
         }
         return Err(e).map_err_context(|| translate!("common-write-error"));
     }
     Ok(())
+}
+
+/// The directory that the temporary file is created in.
+///
+/// It is opened before the file is created, because its path may lead to another
+/// directory by the time that the file has to be removed.
+#[cfg(all(unix, not(target_os = "redox")))]
+struct Parent(io::Result<DirFd>);
+
+#[cfg(all(unix, not(target_os = "redox")))]
+impl Parent {
+    fn open(directory: &Path) -> Self {
+        let is_empty = directory.as_os_str().is_empty();
+        Self(DirFd::open_anchor(if is_empty {
+            Path::new(".")
+        } else {
+            directory
+        }))
+    }
+
+    fn remove(self, path: &Path, is_dir: bool) -> io::Result<()> {
+        let name = path.file_name().unwrap_or_default();
+        self.0?.unlink_at(name, is_dir)
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "redox"))))]
+struct Parent;
+
+#[cfg(not(all(unix, not(target_os = "redox"))))]
+impl Parent {
+    fn open(_directory: &Path) -> Self {
+        Self
+    }
+
+    fn remove(self, path: &Path, is_dir: bool) -> io::Result<()> {
+        if is_dir {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
+        }
+    }
 }
 
 pub fn uu_app() -> Command {
@@ -618,12 +660,16 @@ fn get_tmpdir_env_or_default() -> PathBuf {
 /// The function is public so it can be used by nushell and others.
 pub fn mktemp(options: &Options) -> UResult<PathBuf> {
     // Parse file path parameters from the command-line options.
+    create(options, Params::from(options.clone())?)
+}
+
+fn create(options: &Options, params: Params) -> UResult<PathBuf> {
     let Params {
         directory: tmpdir,
         prefix,
         num_rand_chars: rand,
         suffix,
-    } = Params::from(options.clone())?;
+    } = params;
 
     // Create the temporary file or directory, or simulate creating it.
     let res = if options.dry_run {

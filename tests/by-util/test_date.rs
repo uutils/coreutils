@@ -2623,6 +2623,7 @@ fn test_date_format_ampm_markers_use_c_locale_on_wasi(
 
 /// `bg_BG`'s `date_fmt` has the year only inside `%x`, which therefore has to
 /// be expanded before an out-of-range year is put in.
+#[uutests::wasi_ignore(NoLocaleData)]
 #[test]
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn test_date_extended_year_in_locale_date_format() {
@@ -2635,6 +2636,27 @@ fn test_date_extended_year_in_locale_date_format() {
         .arg("10000-01-19T20:17:48")
         .succeeds()
         .stdout_only("19.01.10000 (ср) 20:17:48 UTC\n");
+}
+
+#[uutests::wasi_ignore(NoLocaleData)]
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn test_date_extended_year_in_modified_locale_formats() {
+    if !is_locale_available("en_US.UTF-8") {
+        return;
+    }
+    for (format, expected) in [
+        ("+%-x", "01/19/10000\n"),
+        ("+%^x", "01/19/10000\n"),
+        ("+%12x", " 01/19/10000\n"),
+        ("+%^c", "WED 19 JAN 10000 08:17:48 PM UTC\n"),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "en_US.UTF-8")
+            .args(&["-u", "-d", "10000-01-19T20:17:48", format])
+            .succeeds()
+            .stdout_only(expected);
+    }
 }
 
 #[test]
@@ -2933,6 +2955,35 @@ fn test_date_strftime_timezone_flag_precedence() {
 }
 
 #[test]
+fn test_date_strftime_timezone_width() {
+    // The hour loses its zero padding, then the offset is padded to
+    // the width (by default its natural width) with zeros after the sign.
+    for (tz, format, expected) in [
+        (
+            "IST-5:30",
+            "+%3z %8z %_z %-z %+6z %^z",
+            "+530 +0000530  +530 +530 +00530 +0530\n",
+        ),
+        (
+            "IST-5:30",
+            "+%3:z %8:z %_8:z %#9::z %2:::z %_:::z",
+            "+5:30 +0005:30    +5:30 +05:30:00 +5:30  +5:30\n",
+        ),
+        ("EST5", "+%3z %2:::z %:::z %_4:::z", "-500 -5 -05   -5\n"),
+        ("UTC0", "+%1z %3z %1:z %_:z", "+0 +00 +0:00  +0:00\n"),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .env("TZ", tz)
+            .arg("-d")
+            .arg("2024-06-15")
+            .arg(format)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
 fn test_date_strftime_o_modifier() {
     // In C locale the `O` modifier is a no-op (alternative numeric symbols).
     // GNU renders `%Om` as `06` for June; uutils renders it as the literal `%Om`.
@@ -2944,6 +2995,36 @@ fn test_date_strftime_o_modifier() {
         .arg("+%Om-%Oy-%Od")
         .succeeds()
         .stdout_is("06-24-15\n");
+}
+
+#[test]
+fn test_date_strftime_timezone_offset_seconds_and_minutes() {
+    // The seconds of an offset are dropped in `%z` and `%:z`, and `-` strips
+    // `%z` as one number (-0020 becomes -20)
+    let format = "+%z %:z %::z %:::z %-z %-:z %_z";
+    for (tz, expected) in [
+        (
+            "LMT0:44:30",
+            "-0044 -00:44 -00:44:30 -00:44:30 -44 -0:44   -44\n",
+        ),
+        (
+            "LMT-4:56:02",
+            "+0456 +04:56 +04:56:02 +04:56:02 +456 +4:56  +456\n",
+        ),
+        (
+            "AMT-0:20",
+            "+0020 +00:20 +00:20:00 +00:20 +20 +0:20   +20\n",
+        ),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .env("TZ", tz)
+            .arg("-d")
+            .arg("2024-06-15")
+            .arg(format)
+            .succeeds()
+            .stdout_is(expected);
+    }
 }
 
 #[test]
@@ -4339,4 +4420,34 @@ fn test_date_json_file_gives_array() {
         days,
         ["1999-06-07T05:04:00+00:00", "2031-12-25T18:00:00+00:00"]
     );
+}
+
+#[rstest]
+#[case::plus("+%+F", "+14736-08-23\n")]
+#[case::plus_narrow("+%+4F", "+14736-08-23\n")]
+#[case::plus_exact("+%+12F", "+14736-08-23\n")]
+#[case::plus_wide("+%+15F", "+00014736-08-23\n")]
+#[case::plain("+%F", "+14736-08-23\n")]
+#[case::upper("+%^F", "+14736-08-23\n")]
+#[case::swap_case("+%#F", "+14736-08-23\n")]
+#[case::no_pad("+%-F", "14736-08-23\n")]
+#[case::space_pad("+%_F", "14736-08-23\n")]
+#[case::wide("+%13F", "0014736-08-23\n")]
+#[case::escaped_percent("+%%-F|%-F", "%-F|14736-08-23\n")]
+#[case::upper_date_time("+%^c", "SUN AUG 23 00:00:00 14736\n")]
+#[case::wide_date_time("+%33c", "        Sun Aug 23 00:00:00 14736\n")]
+fn test_full_date_modifiers_with_large_year(#[case] format: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["-u", "-d", "14736-08-23", format])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_full_date_plus_modifier_with_four_digit_year() {
+    new_ucmd!()
+        .args(&["-d", "1987-11-30", "+%+F|%+4F|%+12F|%+11F"])
+        .succeeds()
+        .stdout_only("1987-11-30|1987-11-30|+01987-11-30|+1987-11-30\n");
 }

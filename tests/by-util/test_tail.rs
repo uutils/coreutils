@@ -1502,6 +1502,46 @@ fn test_lowercase_multiplier_suffixes_rejected() {
     }
 }
 
+// GNU parses every -c/-n value, not just the one that survives the
+// override, and reports the first invalid one in argument order.
+#[rstest]
+#[case("--bytes", "1,2", "--lines", "2", "invalid number of bytes")]
+#[case("-n", "1-3", "-c", "5", "invalid number of lines")]
+#[case("--bytes", "1,2", "--bytes", "3", "invalid number of bytes")]
+#[case("-n", "1-3", "-c", "1,2", "invalid number of lines")]
+fn test_every_count_is_validated_even_when_overridden(
+    #[case] first_flag: &str,
+    #[case] first_value: &str,
+    #[case] second_flag: &str,
+    #[case] second_value: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&[first_flag, first_value, second_flag, second_value])
+        .fails_with_code(1)
+        .stderr_contains(expected);
+}
+
+#[test]
+fn test_last_count_wins_when_both_are_valid() {
+    let input = "abcdefghij\n";
+    new_ucmd!()
+        .args(&["-c", "5", "-n", "2"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(input);
+    new_ucmd!()
+        .args(&["-n", "2", "-c", "5"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("ghij\n");
+    new_ucmd!()
+        .args(&["-c5", "-c7"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("efghij\n");
+}
+
 #[test]
 fn test_accepted_multiplier_suffixes() {
     for suffix in [
@@ -2476,6 +2516,7 @@ fn wait_for_output(
         child.delay(10);
     }
     child
+        .kill()
         .make_assertion()
         .with_all_output()
         .stdout_is(expected_stdout)
@@ -3159,19 +3200,26 @@ fn test_follow_replaced_by_fifo_does_not_block_other_files() {
         at.write("b", "b1\n");
 
         let mut p = ts.ucmd().args(&[follow, "a", "b"]).run_no_wait();
-        p.make_assertion_with_delay(500).is_alive();
+        wait_for_output(&mut p, "==> a <==\na1\n\n==> b <==\nb1\n", "");
 
         at.mkfifo("tmp_fifo");
         at.rename("tmp_fifo", "b");
+        // Give tail a chance to process the replacement before the append.
         p.make_assertion_with_delay(500).is_alive();
 
         at.append("a", "a2\n");
-        p.make_assertion_with_delay(1000).is_alive();
+        for _ in 0..500 {
+            if p.stdout_all().lines().any(|line| line == "a2") {
+                break;
+            }
+            p.delay(10);
+        }
+        p.make_assertion().is_alive();
 
         p.kill()
             .make_assertion()
             .with_all_output()
-            .stdout_contains("a2");
+            .stdout_contains_line("a2");
     }
 }
 
@@ -3294,6 +3342,12 @@ fn test_fifo_with_pid_reads_while_writer_stays_open() {
 
 #[cfg(target_os = "linux")]
 fn tail_input_flags(pid: u32, target: &Path) -> std::io::Result<Option<u32>> {
+    // /proc/<pid>/fd/<n> resolves symlinks, so compare against the
+    // canonical path: the target may sit behind one (a symlinked TMPDIR,
+    // or /tmp -> /var/volatile/tmp on volatile-tmp systems).
+    let target = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
     let read_flags = || -> std::io::Result<Option<u32>> {
         for descriptor in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
             let descriptor = descriptor?;
@@ -6262,6 +6316,26 @@ mod diagnostics {
             .args(&["-n", "5QQ", "/dev/null"])
             .fails_with_code(1)
             .stderr_is("tail: invalid number of lines: '5QQ'\n");
+    }
+}
+
+#[test]
+fn test_count_with_trailing_blank_is_rejected() {
+    // Blanks are skipped before the count, not after it.
+    new_ucmd!()
+        .args(&["-c", " 2"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_is("bc");
+    for count in ["2 ", "2K "] {
+        new_ucmd!()
+            .args(&["-c", count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("tail: invalid number of bytes: '{count}'\n"));
+        new_ucmd!()
+            .args(&["-n", count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("tail: invalid number of lines: '{count}'\n"));
     }
 }
 

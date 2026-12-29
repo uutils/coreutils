@@ -322,6 +322,21 @@ fn test_install_mode_symbolic_ignore_umask() {
     assert_eq!(0o100_222_u32, PermissionsExt::mode(&permissions));
 }
 
+#[rstest]
+#[case::minus_w_plus_x(&["-m", "-w+x"], 0o111)]
+#[case::long_minus_x(&["--mode", "-x,u+rw"], 0o600)]
+#[case::minus_octal(&["-m", "-7,u+r"], 0o400)]
+fn test_install_mode_starting_with_hyphen(#[case] mode_args: &[&str], #[case] expected: u32) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("src");
+    ucmd.args(mode_args)
+        .args(&["src", "dst"])
+        .umask(0o022)
+        .succeeds()
+        .no_output();
+    assert_eq!(at.metadata("dst").permissions().mode() & 0o7777, expected);
+}
+
 #[test]
 fn test_install_mode_failing() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1308,6 +1323,40 @@ fn test_install_backup_file_to_dir(#[case] backup_arg: &str) {
 }
 
 #[rstest]
+#[case::single(&["a.conf"])]
+#[case::multiple(&["a.conf", "b.conf"])]
+fn test_install_backup_files_to_own_dir(#[case] files: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    for &file in files {
+        at.write(file, &format!("current {file}"));
+        at.write(format!("{file}~"), &format!("previous {file}"));
+    }
+
+    let result = ucmd.arg("-b").args(files).arg(".").fails_with_code(1);
+
+    for &file in files {
+        result.stderr_contains(format!("'{file}' and './{file}' are the same file"));
+        assert_eq!(at.read(file), format!("current {file}"));
+        assert_eq!(at.read(format!("{file}~")), format!("previous {file}"));
+    }
+}
+
+#[test]
+#[cfg(not(target_os = "android"))] // The Android test filesystem does not support hard links.
+fn test_install_backup_hard_link_in_other_dir() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dest");
+    at.write("file", "contents");
+    at.hard_link("file", "dest/file");
+
+    ucmd.args(&["-b", "file", "dest"]).succeeds().no_output();
+    assert_eq!(at.read("dest/file"), "contents");
+    at.write("file", "changed");
+    assert_eq!(at.read("dest/file~"), "changed");
+    assert_eq!(at.read("dest/file"), "contents");
+}
+
+#[rstest]
 #[case::simple("-b", "~")]
 #[case::numbered("--backup=numbered", ".~1~")]
 fn test_install_backup_dangling_symlink(#[case] backup_arg: &str, #[case] suffix: &str) {
@@ -1401,6 +1450,56 @@ fn test_install_backup_error_includes_cause() {
         .args(&["--backup", "source", "target"])
         .fails()
         .stderr_is(format!("install: cannot backup 'target': {error}\n"));
+}
+
+#[uutests::wasi_ignore(NoUnixDomainSockets)]
+#[rstest]
+#[case::ordinary("-b")]
+#[case::create_leading("-Db")]
+fn test_install_restores_backup_on_open_error(#[case] options: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mksocket("source");
+    at.mkdir("bin");
+    at.write("bin/dest", "original");
+    at.set_mode("bin/dest", 0o751);
+    let error = strip_errno(&fs::File::open(at.plus("source")).unwrap_err());
+
+    ucmd.args(&[options, "source", "bin/dest"])
+        .fails_with_code(1)
+        .stderr_contains(error);
+
+    assert_eq!(at.read("bin/dest"), "original");
+    assert_eq!(at.metadata("bin/dest").mode() & 0o777, 0o751);
+    assert!(!at.file_exists("bin/dest~"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
+#[rstest]
+#[case::ordinary("-b")]
+#[case::create_leading("-Db")]
+fn test_install_restores_backup_on_partial_write(#[case] options: &str) {
+    use rlimit::Resource;
+
+    const LIMIT: u64 = 1024;
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("bin");
+    at.write("bin/dest", "original");
+    at.set_mode("bin/dest", 0o751);
+
+    // A pipe source forces a write even on filesystems that support reflinks.
+    ucmd.args(&[options, "/dev/fd/0", "bin/dest"])
+        .pipe_in(vec![b'x'; 2 * LIMIT as usize])
+        // The file-size limit would also truncate a shared LLVM coverage profile.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .limit(Resource::FSIZE, LIMIT, LIMIT)
+        .ignore_sigxfsz()
+        .fails_with_code(1)
+        .stderr_contains("File too large");
+
+    assert_eq!(at.read("bin/dest"), "original");
+    assert_eq!(at.metadata("bin/dest").mode() & 0o777, 0o751);
+    assert!(!at.file_exists("bin/dest~"));
 }
 
 #[rstest]
@@ -2868,6 +2967,47 @@ fn test_selinux_default_context_per_created_directory(#[case] args: &[&str]) {
     ] {
         assert_eq!(&selinux_type(&dir.path().join(name)), ty, "{name}");
     }
+}
+
+// Like GNU, -Z gives a file the policy's default context.
+#[rstest]
+#[case::plain(&["-Z", "source", "parent/file"], "parent/file")]
+#[case::leading(&["-D", "-Z", "source", "parent/new/file"], "parent/new/file")]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_default_context_file(#[case] args: &[&str], #[case] file: &str) {
+    let Some((scene, dir, expected)) = selinux_scene_in_policy_default_dir() else {
+        return;
+    };
+    fs::write(dir.path().join("source"), "content").unwrap();
+
+    scene.ucmd().current_dir(dir.path()).args(args).succeeds();
+
+    assert_eq!(selinux_type(&dir.path().join(file)), expected);
+}
+
+// Where the policy has no default, as under /tmp, -Z leaves a file the label
+// the kernel gave it, like GNU.
+#[test]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_default_context_file_without_policy_default() {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("source");
+    at.touch("plain");
+    if !selinux_type(&at.plus("plain")).contains("tmp") {
+        println!("Skipping SELinux test: the fixture is not in a tmp directory");
+        return;
+    }
+
+    ucmd.args(&["-Z", "source", "dest"]).succeeds();
+
+    assert_eq!(
+        selinux_type(&at.plus("dest")),
+        selinux_type(&at.plus("plain"))
+    );
 }
 
 #[test]

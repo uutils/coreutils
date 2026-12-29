@@ -2441,6 +2441,43 @@ mod inter_partition_copying {
         }
     }
 
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[rstest::rstest]
+    #[case::private("queue", 0o600)]
+    #[case::wider_than_umask("queue", 0o662)]
+    #[case::private_in_directory("spool", 0o600)]
+    #[case::wider_than_umask_in_directory("spool", 0o662)]
+    fn test_mv_inter_partition_keeps_fifo_mode(#[case] source: &str, #[case] mode: u32) {
+        use std::os::unix::fs::FileTypeExt;
+
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.mkdir("spool");
+        for fifo in ["queue", "spool/queue"] {
+            at.mkfifo(fifo);
+            set_permissions(at.plus(fifo), PermissionsExt::from_mode(mode)).unwrap();
+        }
+
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        scene
+            .ucmd()
+            .umask(0o027)
+            .arg(source)
+            .arg(other_fs_tempdir.path())
+            .succeeds()
+            .no_output();
+
+        let source_fifo = if source == "spool" {
+            "spool/queue"
+        } else {
+            source
+        };
+        let meta = fs::symlink_metadata(other_fs_tempdir.path().join(source_fifo)).unwrap();
+        assert!(meta.file_type().is_fifo());
+        assert_eq!(meta.permissions().mode() & 0o7777, mode);
+        assert!(!at.plus(source).exists());
+    }
+
     // Directories below the moved one keep their mode and their ACL (#15784).
     #[uutests::wasi_ignore(HostPathsNotVisible)]
     #[test]
@@ -4781,12 +4818,42 @@ fn test_mv_exchange_missing_target() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("present", "data");
 
+    // `--exchange` swaps the two paths, so neither is moved onto the other.
     ucmd.arg("--exchange")
         .arg("present")
         .arg("absent")
         .fails()
         .code_is(1)
-        .stderr_contains("cannot move")
-        .stderr_contains("present")
-        .stderr_contains("absent");
+        .stderr_is("mv: cannot exchange 'present' and 'absent': No such file or directory\n");
+
+    assert_eq!(at.read("present"), "data");
+    assert!(!at.plus("absent").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_missing_source_reports_stat() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("d2");
+
+    ucmd.args(&["--exchange", "d", "d2"])
+        .fails()
+        .code_is(1)
+        .stderr_is("mv: cannot stat 'd': No such file or directory\n");
+
+    assert!(at.file_exists("d2"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_both_missing_reports_stat() {
+    // The source is stat'd first, so it is the one named even when neither
+    // path exists.
+    new_ucmd!()
+        .args(&["--exchange", "x", "y"])
+        .fails()
+        .code_is(1)
+        .stderr_is("mv: cannot stat 'x': No such file or directory\n");
 }

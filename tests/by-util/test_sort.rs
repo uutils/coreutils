@@ -2562,6 +2562,35 @@ fn test_merge_output_is_hard_link_to_multiple_inputs(#[case] args: &[&str]) {
     assert_eq!(at.read("other"), other);
 }
 
+#[rstest]
+#[case::stdin_only(&["-", "updates"], 1)]
+#[case::stdin_and_path(&["-", "ledger", "updates"], 2)]
+fn test_merge_output_is_stdin(#[case] inputs: &[&str], #[case] copies: usize) {
+    // `sort -m -o ledger - updates < ledger`: standard input is the output
+    // file, so it must be read before the output truncates it. With
+    // `- ledger`, both the stdin copy and the path copy are merged.
+    let mut ledger = String::new();
+    let mut expected = String::new();
+    for i in 1..=10_000 {
+        writeln!(ledger, "{i:05}").unwrap();
+        for _ in 0..copies {
+            writeln!(expected, "{i:05}").unwrap();
+        }
+    }
+    expected.push_str("10001\n");
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("ledger", &ledger);
+    at.write("updates", "10001\n");
+
+    ucmd.args(&["-m", "-o", "ledger"])
+        .args(inputs)
+        .set_stdin(std::fs::File::open(at.plus("ledger")).unwrap())
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("ledger"), expected);
+}
+
 #[test]
 fn test_output_file_is_truncated() {
     // The output file is opened without O_TRUNC (so it can also be an input),
@@ -3620,6 +3649,35 @@ fn test_debug_key_annotations() {
 }
 
 #[test]
+fn test_debug_annotations_edge_cases() {
+    for (args, input, expected) in [
+        // -r alone, unlike a key or -R, brings in no last resort comparison
+        (&["-r"][..], "2\n1\n", "2\n_\n1\n_\n"),
+        (&["-k1"], "x\n", "x\n_\n_\n"),
+        (&["-R"], "x\n", "x\n_\n_\n"),
+        // a number is looked for after the blanks of the key
+        (&["-n"], "  x\n", "  x\n  ^ no match for key\n___\n"),
+        (&["-k2n"], "1  \n", "1  \n   ^ no match for key\n___\n"),
+        (&["-n"], " \r5\n", " \r5\n ^ no match for key\n__\n"),
+        // control characters take no column
+        (&[], "a\u{1}b\n", "a\u{1}b\n__\n"),
+        (
+            &["-n"],
+            "\u{1}\n",
+            "\u{1}\n^ no match for key\n^ no match for key\n",
+        ),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .arg("--debug")
+            .args(args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
 fn test_debug_key_annotations_locale() {
     let ts = TestScenario::new("sort");
 
@@ -4162,11 +4220,7 @@ fn test_locale_posix_byte_order() {
 
 #[test]
 fn test_locale_with_ignore_case_flag() {
-    // When -f (ignore case) is used, the comparison uses custom_str_cmp
-    // which converts to uppercase for comparison. With -f flag, all letters
-    // are treated as equivalent regardless of case, so original order is preserved
-    // for equal keys (stable sort behavior within equal elements).
-    // Note: This may differ slightly from GNU in tie-breaking behavior.
+    // Case folding groups both spellings of each letter together.
     let result = new_ucmd!()
         .env("LC_ALL", "en_US.UTF-8")
         .arg("-f")
@@ -4342,6 +4396,40 @@ fn test_merge_breaks_collator_ties_like_a_full_sort() {
             .succeeds()
             .stdout_is(expected);
     }
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_merge_unique() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("catalog", "SKU1\nSKU-2\n");
+    at.write("updates", "sku-2\n");
+    ucmd.env("LC_ALL", "en_US.UTF-8")
+        .args(&["-mfu", "catalog", "updates"])
+        .succeeds()
+        .stdout_only("SKU1\nSKU-2\n");
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_field_keys() {
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["-t|", "-k1,1f", "-k2,2n", "-k3,3f", "-u"])
+        .pipe_in("sku-2|10|WH-2\nSKU1|10|X\nSKU-2|10|WH1\nSKU2|2|A\nsKu-2|10|wh1\nSKU-2|2|X\n")
+        .succeeds()
+        .stdout_only("SKU1|10|X\nSKU-2|2|X\nSKU-2|10|WH1\nsku-2|10|WH-2\nSKU2|2|A\n");
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_unique_control_bytes() {
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("-fu")
+        .pipe_in("ITEM\x01\nitem\x02\nItem\x01\n")
+        .succeeds()
+        .stdout_only("ITEM\x01\nitem\x02\n");
 }
 
 #[test]
@@ -4772,4 +4860,36 @@ fn test_debug_incompatible_with_check() {
             .fails_with_code(2)
             .stderr_only(format!("sort: options '-{opt} --debug' are incompatible\n"));
     }
+}
+
+#[rstest]
+#[case::shared_prefix(|i| format!("/opt/spool/queue/{:05}", i * 7919 % 6007).into_bytes())]
+#[case::few_directories(|i| format!("/{}/{:05}", ["etc/init", "home/eve", "mnt"][i % 3], i * 7919 % 6007).into_bytes())]
+#[case::trailing_nuls(|i| [b"key".as_slice(), &vec![0; i * 31 % 40]].concat())]
+#[case::nested_prefixes(|i| vec![b'z'; i * 7919 % 607])]
+#[case::high_bytes(|i| vec![(i * 89 % 251) as u8 | 0x80, (i % 7) as u8 + b'0'])]
+#[case::descending(|i| format!("{:05}", 9000 - i).into_bytes())]
+fn test_c_locale_byte_order(
+    #[case] line: fn(usize) -> Vec<u8>,
+    // sequential and parallel
+    #[values(500, 6000)] count: usize,
+    #[values(false, true)] reverse: bool,
+) {
+    let mut lines: Vec<_> = (0..count).map(line).collect();
+    let mut input = lines.join(&b'\n');
+    input.push(b'\n');
+
+    lines.sort();
+    if reverse {
+        lines.reverse();
+    }
+    let mut expected = lines.join(&b'\n');
+    expected.push(b'\n');
+
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(if reverse { &["-r"] } else { &[] })
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only_bytes(expected);
 }

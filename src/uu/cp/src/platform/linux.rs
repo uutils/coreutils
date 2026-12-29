@@ -338,7 +338,7 @@ pub(crate) fn copy_on_write(
             } else {
                 let mut src_file = open_source(source, nofollow)
                     .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
-                let result = handle_reflink_never_sparse_never(&mut src_file);
+                let result = handle_sparse_never(&mut src_file);
                 if let Ok(debug) = result {
                     copy_debug = debug;
                 }
@@ -406,7 +406,7 @@ pub(crate) fn copy_on_write(
             } else {
                 let mut src_file = open_source(source, nofollow)
                     .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
-                let result = handle_reflink_auto_sparse_never(&mut src_file);
+                let result = handle_sparse_never(&mut src_file);
                 if let Ok(debug) = result {
                     copy_debug = debug;
                 }
@@ -492,36 +492,13 @@ fn handle_reflink_auto_sparse_always(
     Ok((copy_debug, copy_method))
 }
 
-/// Handles debug results when flags are "--reflink=auto" and "--sparse=auto" and specifies what
-/// type of copy should be used
-fn handle_reflink_never_sparse_never(src_file: &mut File) -> io::Result<CopyDebug> {
+/// Handles debug results when the flag is "--sparse=never", whether or not cloning is attempted
+fn handle_sparse_never(src_file: &mut File) -> io::Result<CopyDebug> {
     let mut copy_debug = CopyDebug {
         offload: OffloadReflinkDebug::Unknown,
         reflink: OffloadReflinkDebug::No,
         sparse_detection: SparseDebug::No,
     };
-    let (data_flag, size, _blocks) = check_for_data(src_file)?;
-    let sparse_flag = check_sparse_detection(src_file)?;
-
-    if sparse_flag {
-        copy_debug.sparse_detection = SparseDebug::SeekHole;
-    }
-
-    if data_flag || size < 512 {
-        copy_debug.offload = OffloadReflinkDebug::Avoided;
-    }
-    Ok(copy_debug)
-}
-
-/// Handles debug results when flags are "--reflink=auto" and "--sparse=never", files will be copied
-/// through cloning them with fallback switching to [`buf_copy::copy_fast`]
-fn handle_reflink_auto_sparse_never(src_file: &mut File) -> io::Result<CopyDebug> {
-    let mut copy_debug = CopyDebug {
-        offload: OffloadReflinkDebug::Unknown,
-        reflink: OffloadReflinkDebug::No,
-        sparse_detection: SparseDebug::No,
-    };
-
     let (data_flag, size, _blocks) = check_for_data(src_file)?;
     let sparse_flag = check_sparse_detection(src_file)?;
 
