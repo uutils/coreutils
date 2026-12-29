@@ -332,7 +332,9 @@ impl Observer {
             show_error!("{}", translate!("tail-debug-using-polling-mode"));
         }
         self.orphans.push(path.to_owned());
-        let _ = self.watcher_rx.as_mut().unwrap().unwatch(path);
+        if let Some(watcher_rx) = &mut self.watcher_rx {
+            let _ = watcher_rx.unwatch(path);
+        }
     }
 
     /// A watched directory was removed. The removal of a followed file in it
@@ -349,6 +351,252 @@ impl Observer {
             self.files.reset_reader(&path);
             self.orphan_after_parent_removed(&path, settings);
         }
+    }
+
+    fn handle_existing_path(
+        &mut self,
+        path: &Path,
+        display_name: &str,
+        new_md: std::fs::Metadata,
+        settings: &Settings,
+        replaced_by_event: bool,
+        from_rescan: bool,
+    ) -> UResult<bool> {
+        let (old_was_tailable, had_reader, replaced, got_truncated, replaced_by_symlink) = {
+            let pd = self.files.get(path);
+            // `metadata()` follows symlinks, so under --follow=name a
+            // watched file swapped for a symlink would otherwise be
+            // silently followed to its target, and is treated as
+            // untailable instead. A path that already was a symlink
+            // is followed to its target, as GNU does.
+            let replaced_by_symlink = self.follow_name()
+                && !pd.symlink
+                && path
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.file_type().is_symlink());
+            let old_was_tailable = pd.metadata.as_ref().map(MetadataExtTail::is_tailable);
+            let had_reader = pd.reader.is_some();
+            let check_file_id =
+                self.use_polling || (from_rescan && cfg!(unix) && self.follow_name());
+            let replaced = replaced_by_event
+                || (check_file_id
+                    && pd
+                        .metadata
+                        .as_ref()
+                        .is_some_and(|old| !old.file_id_eq(&new_md)));
+            let got_truncated = match pd.metadata.as_ref() {
+                Some(old) if !replaced => old.got_truncated(&new_md)?,
+                _ => false,
+            };
+            (
+                old_was_tailable,
+                had_reader,
+                replaced,
+                got_truncated,
+                replaced_by_symlink,
+            )
+        };
+
+        let is_tailable = !replaced_by_symlink && new_md.is_tailable();
+        let mut should_tail = false;
+        let mut rewatched = false;
+
+        if let Some(old_tailable) = old_was_tailable {
+            if is_tailable {
+                // The path was untailable (missing, or not a
+                // regular file) and has become tailable again:
+                // open the new file and read it from the start.
+                if !old_tailable {
+                    show_error!(
+                        "{}",
+                        translate!("tail-status-has-become-accessible", "file" => display_name.quote())
+                    );
+                    self.reopen(path)?;
+                    rewatched = true;
+                } else if !had_reader {
+                    show_error!(
+                        "{}",
+                        translate!("tail-status-has-appeared-following-new-file", "file" => display_name.quote())
+                    );
+                    self.reopen(path)?;
+                    rewatched = true;
+                } else if replaced {
+                    if from_rescan {
+                        let _ = self.files.tail_file(path, settings.verbose)?;
+                    }
+                    show_error!(
+                        "{}",
+                        translate!("tail-status-has-been-replaced-following-new-file", "file" => display_name.quote())
+                    );
+                    self.reopen(path)?;
+                    rewatched = true;
+                } else if got_truncated {
+                    // A file that has lost content is read again
+                    // from offset zero, since shortening a log
+                    // almost always means it was emptied outright.
+                    show_error!(
+                        "{}",
+                        translate_text!("tail-status-file-truncated", "file" => display_name)
+                    );
+                    self.reopen(path)?;
+                }
+                should_tail = true;
+            } else if old_tailable {
+                if replaced_by_symlink {
+                    show_error!(
+                        "{}",
+                        translate!("tail-status-replaced-with-untailable-symlink", "file" => display_name.quote())
+                    );
+                    self.files.reset_reader(path);
+                } else if had_reader {
+                    self.files.reset_reader(path);
+                } else {
+                    show_error!(
+                        "{}",
+                        translate!("tail-status-replaced-with-untailable-file", "file" => display_name.quote())
+                    );
+                }
+            }
+        } else if is_tailable {
+            show_error!(
+                "{}",
+                translate!("tail-status-has-appeared-following-new-file", "file" => display_name.quote())
+            );
+            self.reopen(path)?;
+            rewatched = true;
+            should_tail = true;
+        } else if settings.retry {
+            if self.follow_descriptor() {
+                show_error!(
+                    "{}",
+                    translate!("tail-status-replaced-with-untailable-file-giving-up", "file" => display_name.quote())
+                );
+                if let Some(watcher_rx) = &mut self.watcher_rx {
+                    let _ = watcher_rx.watcher.unwatch(path);
+                }
+                self.files.remove(path);
+                if self.files.no_files_remaining(settings) {
+                    return Err(USimpleError::new(1, translate!("tail-no-files-remaining")));
+                }
+                return Ok(false);
+            }
+            show_error!(
+                "{}",
+                translate!("tail-status-replaced-with-untailable-file", "file" => display_name.quote())
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        if from_rescan
+            && rewatched
+            && !self.use_polling
+            && let Some(watcher_rx) = &mut self.watcher_rx
+        {
+            let _ = watcher_rx.watch_with_parent(path);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = rewatched;
+
+        self.files.update_metadata(path, Some(new_md));
+        Ok(should_tail)
+    }
+
+    fn handle_missing_name_path(
+        &mut self,
+        path: &Path,
+        display_name: &str,
+        settings: &Settings,
+        from_rescan: bool,
+    ) -> UResult<()> {
+        let (had_reader, was_tailable) = {
+            let pd = self.files.get(path);
+            (
+                pd.reader.is_some(),
+                pd.metadata
+                    .as_ref()
+                    .is_some_and(MetadataExtTail::is_tailable),
+            )
+        };
+
+        if from_rescan {
+            if !had_reader {
+                if settings.retry
+                    && !path.has_active_parent()
+                    && !self.orphans.contains(&path.to_path_buf())
+                {
+                    self.orphan_after_parent_removed(path, settings);
+                }
+                return Ok(());
+            }
+            let _ = self.files.tail_file(path, settings.verbose)?;
+        }
+
+        if settings.retry {
+            if was_tailable && had_reader {
+                report_inaccessible(display_name);
+            }
+            if !path.has_active_parent() && !self.orphans.contains(&path.to_path_buf()) {
+                self.orphan_after_parent_removed(path, settings);
+            } else if path.is_symlink() && !self.orphans.contains(&path.to_path_buf()) {
+                // The target of the link is gone, and nothing
+                // reports the name it will come back under: poll
+                // the link until it resolves again.
+                self.orphans.push(path.to_path_buf());
+            }
+            self.files.reset_reader(path);
+        } else {
+            show_error!(
+                "{}: {}",
+                display_name,
+                translate!("tail-no-such-file-or-directory")
+            );
+            self.files.reset_reader(path);
+            if !self.files.files_remaining() {
+                // GNU's tail exits here for both inotify and polling when
+                // --follow=name is used without --retry and no files remain.
+                return Err(USimpleError::new(1, translate!("tail-no-files-remaining")));
+            }
+        }
+        Ok(())
+    }
+
+    fn rename_descriptor(&mut self, old_path: &Path, new_path: &Path) -> UResult<()> {
+        let was_last = self.files.get_last().is_some_and(|last| last == old_path);
+        let new_data = PathData::from_other_with_path(
+            self.files.remove(old_path),
+            new_path,
+            self.files.nonblocking,
+        );
+        self.files.insert(new_path, new_data, was_last);
+
+        // Unwatch old path and watch new path
+        if let Some(watcher_rx) = &mut self.watcher_rx {
+            let _ = watcher_rx.unwatch(old_path);
+            watcher_rx.watch_with_parent(new_path)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn find_renamed_descriptor(
+        &self,
+        old_path: &Path,
+        old_md: &std::fs::Metadata,
+    ) -> Option<(PathBuf, std::fs::Metadata)> {
+        let parent = old_path.parent()?;
+        let entries = std::fs::read_dir(parent).ok()?;
+        for entry in entries.flatten() {
+            let candidate = entry.path();
+            if candidate == old_path || self.files.contains_key(&candidate) {
+                continue;
+            }
+            if let Ok(md) = candidate.metadata()
+                && old_md.file_id_eq(&md)
+            {
+                return Some((candidate, md));
+            }
+        }
+        None
     }
 
     #[allow(clippy::cognitive_complexity)]
@@ -372,99 +620,26 @@ impl Observer {
             // appends are never followed on those platforms (see GH issue #4827).
             // Linux inotify and the polling fallback report the more specific
             // `Modify(Data(..))`/`Modify(Metadata(..))` instead, so this is a no-op there.
-            EventKind::Modify(ModifyKind::Any | ModifyKind::Metadata(MetadataKind::Any | MetadataKind::WriteTime) | ModifyKind::Data(DataChange::Any) | ModifyKind::Name(RenameMode::To)) |
-            EventKind::Create(CreateKind::File | CreateKind::Folder | CreateKind::Any) => {
+            EventKind::Modify(
+                ModifyKind::Any
+                | ModifyKind::Metadata(MetadataKind::Any | MetadataKind::WriteTime)
+                | ModifyKind::Data(DataChange::Any)
+                | ModifyKind::Name(RenameMode::To),
+            )
+            | EventKind::Create(CreateKind::File | CreateKind::Folder | CreateKind::Any) => {
                 if let Ok(new_md) = event_path.metadata() {
-                    let pd = self.files.get(event_path);
-                    // `metadata()` follows symlinks, so under --follow=name a
-                    // watched file swapped for a symlink would otherwise be
-                    // silently followed to its target, and is treated as
-                    // untailable instead. A path that already was a symlink
-                    // is followed to its target, as GNU does.
-                    let replaced_by_symlink = self.follow_name()
-                        && !pd.symlink
-                        && event_path
-                            .symlink_metadata()
-                            .is_ok_and(|m| m.file_type().is_symlink());
-                    let is_tailable = !replaced_by_symlink && new_md.is_tailable();
-                    if let Some(old_md) = &pd.metadata {
-                        if is_tailable {
-                            // The path was untailable (missing, or not a
-                            // regular file) and has become tailable again:
-                            // open the new file and read it from the start.
-                            if !old_md.is_tailable() {
-                                show_error!(
-                                    "{}",
-                                    translate!("tail-status-has-become-accessible", "file" => display_name.quote())
-                                );
-                                self.reopen(event_path)?;
-                            } else if pd.reader.is_none() {
-                                show_error!(
-                                    "{}",
-                                    translate!("tail-status-has-appeared-following-new-file", "file" => display_name.quote())
-                                );
-                                self.reopen(event_path)?;
-                            } else if event.kind == EventKind::Modify(ModifyKind::Name(RenameMode::To))
-                            || ((self.use_polling || (cfg!(unix) && self.follow_name()))
-                                && !old_md.file_id_eq(&new_md)) {
-                                show_error!(
-                                    "{}",
-                                    translate!("tail-status-has-been-replaced-following-new-file", "file" => display_name.quote())
-                                );
-                                self.reopen(event_path)?;
-                            } else if old_md.got_truncated(&new_md)? {
-                                // A file that has lost content is read again
-                                // from offset zero, since shortening a log
-                                // almost always means it was emptied outright.
-                                show_error!(
-                                    "{}",
-                                    translate_text!("tail-status-file-truncated", "file" => display_name)
-                                );
-                                self.reopen(event_path)?;
-                            }
-                            paths.push(event_path.clone());
-                        } else if !is_tailable && old_md.is_tailable() {
-                            if replaced_by_symlink {
-                                show_error!(
-                                    "{}",
-                                    translate!("tail-status-replaced-with-untailable-symlink", "file" => display_name.quote())
-                                );
-                                self.files.reset_reader(event_path);
-                            } else if pd.reader.is_some() {
-                                self.files.reset_reader(event_path);
-                            } else {
-                                show_error!(
-                                    "{}",
-                                    translate!("tail-status-replaced-with-untailable-file", "file" => display_name.quote())
-                                );
-                            }
-                        }
-                    } else if is_tailable {
-                        show_error!(
-                            "{}",
-                            translate!("tail-status-has-appeared-following-new-file", "file" => display_name.quote())
-                        );
-                        self.reopen(event_path)?;
+                    let replaced_by_event =
+                        event.kind == EventKind::Modify(ModifyKind::Name(RenameMode::To));
+                    if self.handle_existing_path(
+                        event_path,
+                        &display_name,
+                        new_md,
+                        settings,
+                        replaced_by_event,
+                        false,
+                    )? {
                         paths.push(event_path.clone());
-                    } else if settings.retry {
-                        if self.follow_descriptor() {
-                            show_error!(
-                                "{}",
-                                translate!("tail-status-replaced-with-untailable-file-giving-up", "file" => display_name.quote())
-                            );
-                            let _ = self.watcher_rx.as_mut().unwrap().watcher.unwatch(event_path);
-                            self.files.remove(event_path);
-                            if self.files.no_files_remaining(settings) {
-                                return Err(USimpleError::new(1, translate!("tail-no-files-remaining")));
-                            }
-                        } else {
-                            show_error!(
-                                "{}",
-                                translate!("tail-status-replaced-with-untailable-file", "file" => display_name.quote())
-                            );
-                        }
                     }
-                    self.files.update_metadata(event_path, Some(new_md));
                 } else if self.follow_descriptor() && self.files.get(event_path).reader.is_some() {
                     // The link no longer resolves, but the file it led to is
                     // still open and is what --follow=descriptor follows.
@@ -480,34 +655,9 @@ impl Observer {
                 }
             }
             EventKind::Remove(RemoveKind::File | RemoveKind::Any)
-                | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+            | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
                 if self.follow_name() {
-                    if settings.retry {
-                        if self.files.get_mut_metadata(event_path).is_some_and(MetadataExtTail::is_tailable)
-                            && self.files.get(event_path).reader.is_some() {
-                                report_inaccessible(&display_name);
-                        }
-                        if !event_path.has_active_parent() && !self.orphans.contains(event_path) {
-                            self.orphan_after_parent_removed(event_path, settings);
-                        } else if event_path.is_symlink() && !self.orphans.contains(event_path) {
-                            // The target of the link is gone, and nothing
-                            // reports the name it will come back under: poll
-                            // the link until it resolves again.
-                            self.orphans.push(event_path.clone());
-                        }
-                    } else {
-                        show_error!(
-                            "{}: {}",
-                            display_name,
-                            translate!("tail-no-such-file-or-directory")
-                        );
-                        if !self.files.files_remaining() {
-                            // GNU's tail exits here for both inotify and polling when
-                            // --follow=name is used without --retry and no files remain.
-                            return Err(USimpleError::new(1, translate!("tail-no-files-remaining")));
-                        }
-                    }
-                    self.files.reset_reader(event_path);
+                    self.handle_missing_name_path(event_path, &display_name, settings, false)?;
                 } else if self.follow_descriptor_retry() {
                     // --retry only effective for the initial open
                     let _ = self.watcher_rx.as_mut().unwrap().unwatch(event_path);
@@ -545,20 +695,8 @@ impl Observer {
 
                 if self.follow_descriptor() => {
                     let new_path = event.paths.last().unwrap();
+                    self.rename_descriptor(event_path, new_path)?;
                     paths.push(new_path.clone());
-
-                    let new_data = PathData::from_other_with_path(
-                        self.files.remove(event_path), new_path, self.files.nonblocking
-                    );
-                    self.files.insert(
-                        new_path,
-                        new_data,
-                        self.files.get_last().unwrap() == event_path
-                    );
-
-                    // Unwatch old path and watch new path
-                    let _ = self.watcher_rx.as_mut().unwrap().unwatch(event_path);
-                    self.watcher_rx.as_mut().unwrap().watch_with_parent(new_path)?;
                 }
             _ => {}
         }
@@ -586,7 +724,7 @@ impl Observer {
 
     fn rescan_path(&mut self, path: &Path, settings: &Settings) -> UResult<Option<PathBuf>> {
         if self.follow_descriptor() {
-            return self.rescan_descriptor_path(path);
+            return self.rescan_descriptor_path(path, settings);
         }
         if !self.follow_name() {
             return Ok(None);
@@ -594,185 +732,85 @@ impl Observer {
 
         let display_name = self.files.get(path).display_name.clone();
         if let Ok(new_md) = path.metadata() {
-            self.rescan_existing_name_path(path, &display_name, new_md, settings)
+            Ok(self
+                .handle_existing_path(path, &display_name, new_md, settings, false, true)?
+                .then(|| path.to_path_buf()))
         } else {
-            self.rescan_missing_name_path(path, &display_name, settings)?;
+            self.handle_missing_name_path(path, &display_name, settings, true)?;
             Ok(None)
         }
     }
 
-    fn rescan_descriptor_path(&mut self, path: &Path) -> UResult<Option<PathBuf>> {
-        let pd = self.files.get(path);
-        if pd.reader.is_none() {
-            return Ok(None);
-        }
-        let display_name = pd.display_name.clone();
-        if let Ok(new_md) = path.metadata()
-            && let Some(old_md) = &pd.metadata
-            && (!cfg!(unix) || old_md.file_id_eq(&new_md))
-        {
-            if old_md.got_truncated(&new_md)? {
-                show_error!(
-                    "{}",
-                    translate_text!("tail-status-file-truncated", "file" => display_name)
-                );
-                self.reopen(path)?;
-            }
-            self.files.update_metadata(path, Some(new_md));
-        }
-        Ok(Some(path.to_path_buf()))
-    }
-
-    fn rescan_existing_name_path(
+    fn rescan_descriptor_path(
         &mut self,
         path: &Path,
-        display_name: &str,
-        new_md: std::fs::Metadata,
         settings: &Settings,
     ) -> UResult<Option<PathBuf>> {
-        let (old_was_tailable, had_reader, file_id_changed, got_truncated, replaced_by_symlink) = {
+        let (has_reader, display_name, old_md) = {
             let pd = self.files.get(path);
-            let replaced_by_symlink = !pd.symlink
-                && path
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.file_type().is_symlink());
-            let old_was_tailable = pd.metadata.as_ref().map(MetadataExtTail::is_tailable);
-            let had_reader = pd.reader.is_some();
-            let file_id_changed = cfg!(unix)
-                && pd
-                    .metadata
-                    .as_ref()
-                    .is_some_and(|old| !old.file_id_eq(&new_md));
-            let got_truncated = match pd.metadata.as_ref() {
-                Some(old) if !file_id_changed => old.got_truncated(&new_md)?,
-                _ => false,
-            };
             (
-                old_was_tailable,
-                had_reader,
-                file_id_changed,
-                got_truncated,
-                replaced_by_symlink,
+                pd.reader.is_some(),
+                pd.display_name.clone(),
+                pd.metadata.clone(),
             )
         };
+        if !has_reader {
+            if self.retry
+                && let Ok(new_md) = path.metadata()
+            {
+                return Ok(self
+                    .handle_existing_path(path, &display_name, new_md, settings, false, true)?
+                    .then(|| path.to_path_buf()));
+            }
+            return Ok(None);
+        }
 
-        let is_tailable = !replaced_by_symlink && new_md.is_tailable();
-        if is_tailable {
-            let mut rewatched = false;
-            if old_was_tailable == Some(false) {
-                show_error!(
-                    "{}",
-                    translate!("tail-status-has-become-accessible", "file" => display_name.quote())
-                );
-                self.reopen(path)?;
-                rewatched = true;
-            } else if !had_reader {
-                show_error!(
-                    "{}",
-                    translate!("tail-status-has-appeared-following-new-file", "file" => display_name.quote())
-                );
-                self.reopen(path)?;
-                rewatched = true;
-            } else if file_id_changed {
-                let _ = self.files.tail_file(path, settings.verbose)?;
-                show_error!(
-                    "{}",
-                    translate!("tail-status-has-been-replaced-following-new-file", "file" => display_name.quote())
-                );
-                self.reopen(path)?;
-                rewatched = true;
-            } else if got_truncated {
+        if let Ok(new_md) = path.metadata()
+            && old_md
+                .as_ref()
+                .is_none_or(|old| !cfg!(unix) || old.file_id_eq(&new_md))
+        {
+            if let Some(old_md) = &old_md
+                && old_md.got_truncated(&new_md)?
+            {
                 show_error!(
                     "{}",
                     translate_text!("tail-status-file-truncated", "file" => display_name)
                 );
                 self.reopen(path)?;
             }
-
-            #[cfg(target_os = "linux")]
-            if rewatched
-                && !self.use_polling
-                && let Some(watcher_rx) = &mut self.watcher_rx
-            {
-                let _ = watcher_rx.watch_with_parent(path);
-            }
-            #[cfg(not(target_os = "linux"))]
-            let _ = rewatched;
-
             self.files.update_metadata(path, Some(new_md));
             return Ok(Some(path.to_path_buf()));
         }
 
-        if old_was_tailable == Some(true) {
-            if replaced_by_symlink {
-                show_error!(
-                    "{}",
-                    translate!("tail-status-replaced-with-untailable-symlink", "file" => display_name.quote())
-                );
-                self.files.reset_reader(path);
-            } else if had_reader {
-                self.files.reset_reader(path);
-            } else {
-                show_error!(
-                    "{}",
-                    translate!("tail-status-replaced-with-untailable-file", "file" => display_name.quote())
-                );
-            }
-        } else if old_was_tailable.is_none() && settings.retry {
-            show_error!(
-                "{}",
-                translate!("tail-status-replaced-with-untailable-file", "file" => display_name.quote())
-            );
-        }
-        self.files.update_metadata(path, Some(new_md));
-        Ok(None)
-    }
-
-    fn rescan_missing_name_path(
-        &mut self,
-        path: &Path,
-        display_name: &str,
-        settings: &Settings,
-    ) -> UResult<()> {
-        let (had_reader, was_tailable) = {
-            let pd = self.files.get(path);
-            (
-                pd.reader.is_some(),
-                pd.metadata
-                    .as_ref()
-                    .is_some_and(MetadataExtTail::is_tailable),
-            )
-        };
-        if had_reader {
-            let _ = self.files.tail_file(path, settings.verbose)?;
-            if settings.retry {
-                if was_tailable {
-                    report_inaccessible(display_name);
-                }
-                if !path.has_active_parent() && !self.orphans.contains(&path.to_path_buf()) {
-                    self.orphan_after_parent_removed(path, settings);
-                } else if path.is_symlink() && !self.orphans.contains(&path.to_path_buf()) {
-                    self.orphans.push(path.to_path_buf());
-                }
-                self.files.reset_reader(path);
-            } else {
-                show_error!(
-                    "{}: {}",
-                    display_name,
-                    translate!("tail-no-such-file-or-directory")
-                );
-                self.files.reset_reader(path);
-                if !self.files.files_remaining() {
-                    return Err(USimpleError::new(1, translate!("tail-no-files-remaining")));
-                }
-            }
-        } else if settings.retry
-            && !path.has_active_parent()
-            && !self.orphans.contains(&path.to_path_buf())
+        // The file at `path` disappeared or was replaced by a different inode,
+        // so a rename event may have been dropped during the overflow.
+        // On Unix, look for the same inode in its parent directory so future
+        // inotify events keep matching `self.files`.
+        #[cfg(unix)]
+        if let Some(old_md) = &old_md
+            && let Some((new_path, entry_md)) = self.find_renamed_descriptor(path, old_md)
         {
-            self.orphan_after_parent_removed(path, settings);
+            let truncated = old_md.got_truncated(&entry_md)?;
+            self.rename_descriptor(path, &new_path)?;
+            if truncated {
+                show_error!(
+                    "{}",
+                    translate_text!("tail-status-file-truncated", "file" => display_name)
+                );
+                self.reopen(&new_path)?;
+            }
+            self.files.update_metadata(&new_path, Some(entry_md));
+            return Ok(Some(new_path));
         }
-        Ok(())
+
+        // The descriptor is no longer at `path` (e.g. moved to another
+        // directory or unlinked while still open), so path-based events will
+        // not arrive for it; poll its open reader in the follow loop.
+        if !self.orphans.contains(&path.to_path_buf()) {
+            self.orphans.push(path.to_path_buf());
+        }
+        Ok(Some(path.to_path_buf()))
     }
 }
 
@@ -993,6 +1031,12 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
             // This is a workaround because `Notify::PollWatcher`
             // does not recognize the "renaming" of files.
             paths = observer.files.keys().cloned().collect::<Vec<_>>();
+        } else if observer.follow_descriptor() {
+            for p in &observer.orphans {
+                if observer.files.contains_key(p) && !paths.contains(p) {
+                    paths.push(p.clone());
+                }
+            }
         }
 
         // main print loop
@@ -1018,27 +1062,25 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::{self, File};
+    use std::fs::{self, File, OpenOptions};
+    #[cfg(unix)]
+    use std::io::Write;
     use std::io::{BufReader, Read};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime};
 
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir()
-                .join(format!("uu_tail_watch_{label}_{}_{n}", std::process::id()));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    fn observe_file(
+        observer: &mut Observer,
+        path: &Path,
+        display_name: &str,
+        initial_expected: &str,
+    ) {
+        let mut reader = BufReader::new(File::open(path).unwrap());
+        let mut initial = String::new();
+        reader.read_to_string(&mut initial).unwrap();
+        assert_eq!(initial, initial_expected);
+        observer
+            .add_path(path, display_name, Some(Box::new(reader)), false)
+            .unwrap();
     }
 
     fn read_to_string(observer: &mut Observer, path: &Path) -> String {
@@ -1057,9 +1099,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn rescan_reopens_rotated_file_under_follow_name() {
-        let dir = TempDir::new("rotate");
-        let file = dir.0.join("log.txt");
-        let rotated = dir.0.join("log.txt.old");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("log.txt");
+        let rotated = dir.path().join("log.txt.old");
         fs::write(&file, "before\n").unwrap();
 
         let settings = Settings {
@@ -1068,14 +1110,7 @@ mod tests {
             ..Settings::default()
         };
         let mut observer = Observer::from(&settings);
-        let mut reader = BufReader::new(File::open(&file).unwrap());
-        let mut initial = String::new();
-        reader.read_to_string(&mut initial).unwrap();
-        assert_eq!(initial, "before\n");
-
-        observer
-            .add_path(&file, "log.txt", Some(Box::new(reader)), false)
-            .unwrap();
+        observe_file(&mut observer, &file, "log.txt", "before\n");
 
         fs::rename(&file, &rotated).unwrap();
         fs::write(&file, "after\n").unwrap();
@@ -1087,8 +1122,8 @@ mod tests {
 
     #[test]
     fn rescan_handles_missing_and_reappeared_file_under_follow_name_retry() {
-        let dir = TempDir::new("reappear");
-        let file = dir.0.join("log.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("log.txt");
         fs::write(&file, "first\n").unwrap();
 
         let settings = Settings {
@@ -1097,13 +1132,7 @@ mod tests {
             ..Settings::default()
         };
         let mut observer = Observer::from(&settings);
-        let mut reader = BufReader::new(File::open(&file).unwrap());
-        let mut initial = String::new();
-        reader.read_to_string(&mut initial).unwrap();
-
-        observer
-            .add_path(&file, "log.txt", Some(Box::new(reader)), false)
-            .unwrap();
+        observe_file(&mut observer, &file, "log.txt", "first\n");
 
         fs::remove_file(&file).unwrap();
         let paths = observer.rescan(&settings).unwrap();
@@ -1114,5 +1143,161 @@ mod tests {
         let paths = observer.rescan(&settings).unwrap();
         assert_eq!(paths, vec![file.clone()]);
         assert_eq!(read_to_string(&mut observer, &file), "second\n");
+    }
+
+    #[test]
+    fn rescan_missing_file_without_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone.txt");
+        let kept = dir.path().join("kept.txt");
+        fs::write(&missing, "one\n").unwrap();
+        fs::write(&kept, "two\n").unwrap();
+
+        let settings = Settings {
+            follow: Some(FollowMode::Name),
+            retry: false,
+            ..Settings::default()
+        };
+        let mut observer = Observer::from(&settings);
+        observe_file(&mut observer, &missing, "gone.txt", "one\n");
+        observe_file(&mut observer, &kept, "kept.txt", "two\n");
+
+        // Removing one of two files resets only that reader and keeps going.
+        fs::remove_file(&missing).unwrap();
+        let paths = observer.rescan(&settings).unwrap();
+        assert_eq!(paths, vec![kept.clone()]);
+        assert!(observer.files.get(&missing).reader.is_none());
+        assert!(observer.files.get(&kept).reader.is_some());
+
+        // Removing the last remaining file errors out without --retry.
+        fs::remove_file(&kept).unwrap();
+        assert!(observer.rescan(&settings).is_err());
+        assert!(observer.files.get(&kept).reader.is_none());
+    }
+
+    #[test]
+    fn rescan_reopens_truncated_file_under_follow_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("log.txt");
+        fs::write(&file, "a longer initial line\n").unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(2))
+            .unwrap();
+
+        let settings = Settings {
+            follow: Some(FollowMode::Name),
+            retry: false,
+            ..Settings::default()
+        };
+        let mut observer = Observer::from(&settings);
+        observe_file(&mut observer, &file, "log.txt", "a longer initial line\n");
+
+        fs::write(&file, "short\n").unwrap();
+        let paths = observer.rescan(&settings).unwrap();
+        assert_eq!(paths, vec![file.clone()]);
+        assert_eq!(read_to_string(&mut observer, &file), "short\n");
+    }
+
+    #[test]
+    fn rescan_descriptor_reopens_truncated_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("log.txt");
+        fs::write(&file, "initial longer content\n").unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(2))
+            .unwrap();
+
+        let settings = Settings {
+            follow: Some(FollowMode::Descriptor),
+            retry: false,
+            ..Settings::default()
+        };
+        let mut observer = Observer::from(&settings);
+        observe_file(&mut observer, &file, "log.txt", "initial longer content\n");
+
+        fs::write(&file, "new\n").unwrap();
+        let paths = observer.rescan(&settings).unwrap();
+        assert_eq!(paths, vec![file.clone()]);
+        assert_eq!(read_to_string(&mut observer, &file), "new\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rescan_descriptor_remaps_same_dir_rename_and_follows_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_path = dir.path().join("a.txt");
+        let new_path = dir.path().join("b.txt");
+        fs::write(&old_path, "first\n").unwrap();
+
+        let settings = Settings {
+            follow: Some(FollowMode::Descriptor),
+            retry: false,
+            ..Settings::default()
+        };
+        let mut observer = Observer::from(&settings);
+        observe_file(&mut observer, &old_path, "a.txt", "first\n");
+
+        // Simulate a rename + replacement whose events were dropped in overflow.
+        fs::rename(&old_path, &new_path).unwrap();
+        fs::write(&old_path, "unrelated\n").unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&new_path)
+            .unwrap()
+            .write_all(b"second\n")
+            .unwrap();
+
+        let paths = observer.rescan(&settings).unwrap();
+        assert_eq!(paths, vec![new_path.clone()]);
+        assert!(!observer.files.contains_key(&old_path));
+        assert!(observer.files.contains_key(&new_path));
+        assert_eq!(observer.files.get(&new_path).display_name, "a.txt");
+        assert_eq!(read_to_string(&mut observer, &new_path), "second\n");
+
+        // Subsequent appends to the renamed file are still tracked under new_path.
+        OpenOptions::new()
+            .append(true)
+            .open(&new_path)
+            .unwrap()
+            .write_all(b"third\n")
+            .unwrap();
+        assert_eq!(read_to_string(&mut observer, &new_path), "third\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rescan_descriptor_polls_file_moved_to_another_directory() {
+        let dir1 = tempfile::tempdir().unwrap();
+        let dir2 = tempfile::tempdir().unwrap();
+        let old_path = dir1.path().join("a.txt");
+        let moved_path = dir2.path().join("b.txt");
+        fs::write(&old_path, "first\n").unwrap();
+
+        let settings = Settings {
+            follow: Some(FollowMode::Descriptor),
+            retry: false,
+            ..Settings::default()
+        };
+        let mut observer = Observer::from(&settings);
+        observe_file(&mut observer, &old_path, "a.txt", "first\n");
+
+        fs::rename(&old_path, &moved_path).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&moved_path)
+            .unwrap()
+            .write_all(b"after-move\n")
+            .unwrap();
+
+        let paths = observer.rescan(&settings).unwrap();
+        assert_eq!(paths, vec![old_path.clone()]);
+        assert!(observer.orphans.contains(&old_path));
+        assert_eq!(read_to_string(&mut observer, &old_path), "after-move\n");
     }
 }
