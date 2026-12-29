@@ -197,7 +197,7 @@ impl FmtOptions {
 ///
 /// * `file_name` - The name of the file to process. A value of "-" represents the standard input.
 /// * `fmt_opts` - A reference to a `FmtOptions` struct containing the formatting options.
-/// * `writer` - A mutable reference to a `Write` sink wrapping the standard output.
+/// * `writer` - A mutable reference to a `BufWriter` wrapping the standard output.
 ///
 /// # Returns
 ///
@@ -205,7 +205,7 @@ impl FmtOptions {
 fn process_file(
     file_name: &OsString,
     fmt_opts: &FmtOptions,
-    writer: &mut impl Write,
+    writer: &mut BufWriter<Box<dyn Write>>,
 ) -> UResult<()> {
     let mut fp = FileOrStdReader::new(if file_name == "-" {
         #[cfg(not(windows))]
