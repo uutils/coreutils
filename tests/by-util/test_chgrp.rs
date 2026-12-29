@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) nosuchgroup groupname
+// spell-checker:ignore (words) nosuchgroup groupname conservé
 
 use rustix::process::getegid;
 #[cfg(not(target_vendor = "apple"))]
@@ -810,6 +810,22 @@ fn test_chgrp_verbose_retained_unnamed_group() {
             "group of 'tree' retained as {GID}\n\
              group of 'tree/leaf' retained as {GID}\n"
         ))
+        .no_stderr();
+}
+
+#[test]
+fn test_chgrp_verbose_is_localized() {
+    if !uutests::util::is_locale_available("fr_FR.UTF-8") {
+        println!("Test skipped: locale fr_FR.UTF-8 is not available");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+
+    ucmd.env("LANG", "fr_FR.UTF-8")
+        .args(&["-v", "--reference=file", "file"])
+        .succeeds()
+        .stdout_contains("groupe de 'file' conservé : ")
         .no_stderr();
 }
 
