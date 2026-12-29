@@ -2372,9 +2372,9 @@ fn test_oflag_directory_fails_when_file_is_passed_via_std_out() {
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn test_oflag_directory_passes_when_dir_is_redirected() {
-    new_ucmd!()
-        .args(&["oflag=directory", "count=0"])
-        .set_stdout(Stdio::from(File::open(".").unwrap()))
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["oflag=directory", "count=0"])
+        .set_stdout(Stdio::from(at.open(".")))
         .succeeds();
 }
 
@@ -2382,7 +2382,9 @@ fn test_oflag_directory_passes_when_dir_is_redirected() {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn test_oflag_directory_fails_when_std_out_is_a_pipe() {
     new_ucmd!()
-        .args(&["oflag=directory", "count=0"])
+        .arg("oflag=directory")
+        .pipe_in("abc")
+        .ignore_stdin_write_error()
         .set_stdout(Stdio::piped())
         .fails()
         .stderr_only("dd: setting flags for 'standard output': Not a directory\n");
