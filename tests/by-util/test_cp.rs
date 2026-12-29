@@ -9354,9 +9354,10 @@ fn test_cp_rlh_copies_inner_symlink_as_symlink() {
 
 /// With --link and -H, a symlink found while recursing is hard-linked
 /// itself rather than its target.
+// Linux only, like the other hard-link tests: the Android emulator refuses hard links.
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn test_cp_recursive_link_cli_deref_keeps_inner_symlink() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("dir");
