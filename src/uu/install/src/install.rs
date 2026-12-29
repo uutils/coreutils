@@ -269,7 +269,8 @@ pub fn uu_app() -> Command {
                 .short('m')
                 .long(OPT_MODE)
                 .help(translate!("install-help-mode"))
-                .value_name("MODE"),
+                .value_name("MODE")
+                .allow_hyphen_values(true),
         )
         .arg(
             Arg::new(OPT_OWNER)
@@ -412,8 +413,7 @@ fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Beh
         None
     };
 
-    let backup_mode =
-        backup_control::determine_backup_mode(std::env::var("VERSION_CONTROL").ok(), matches)?;
+    let backup_mode = backup_control::determine_backup_mode(matches)?;
     let target_dir = matches.get_one::<OsString>(OPT_TARGET_DIRECTORY).cloned();
     let no_target_dir = matches.get_flag(OPT_NO_TARGET_DIRECTORY);
     if target_dir.is_some() && no_target_dir {

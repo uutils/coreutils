@@ -6786,6 +6786,30 @@ fn test_ls_invalid_block_size() {
         .fails_with_code(2)
         .no_stdout()
         .stderr_is("ls: invalid --block-size argument '0'\n");
+
+    // A later -h/--si must not skip validation of an invalid --block-size.
+    new_ucmd!()
+        .arg("--block-size=0")
+        .arg("--si")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("ls: invalid --block-size argument '0'\n");
+
+    new_ucmd!()
+        .arg("--block-size=invalid")
+        .arg("--human-readable")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("ls: invalid --block-size argument 'invalid'\n");
+
+    // --block-size and its value can be two separate arguments.
+    new_ucmd!()
+        .arg("--block-size")
+        .arg("0")
+        .arg("-h")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("ls: invalid --block-size argument '0'\n");
 }
 
 #[test]
@@ -8755,6 +8779,17 @@ ls: invalid --block-size argument '1fb'
         assert!(!stderr.contains("not a known unit"), "{stderr}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_snippet_underlines_a_zero_block_size_next_to_human_readable() {
+        let result = new_ucmd!()
+            .terminal_sim_stderr()
+            .args(&["--block-size", "0", "-h"])
+            .fails_with_code(2);
+
+        assert_eq!(result.caret_column(), Some(17));
+    }
+
     #[test]
     fn test_plain_message_when_stderr_is_a_pipe() {
         new_ucmd!()
@@ -8869,20 +8904,30 @@ fn test_ls_dereference_sibling_alias_not_already_listed() {
 }
 
 #[rstest::rstest]
-#[case(&["-lL", "."], "entry")]
-#[case(&["-lLZ", "."], "entry")]
-#[case(&["-lLd", "entry"], "entry")]
-#[case(&["--dereference-command-line-symlink-to-dir", "-d", "--color=always", "entry"], "entry")]
+#[case(&["-lL", "."], "entry", None)]
+#[case(&["-lLZ", "."], "entry", None)]
+#[case(&["-lLd", "entry"], "entry", None)]
+#[case(&["--dereference-command-line-symlink-to-dir", "-d", "--color=always", "entry"], "entry", None)]
+#[case::missing_color(&["-L", "--color=always", "."], "entry", Some("mi=01;31"))]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[cfg(not(wasi_runner))]
-fn test_dereferenced_metadata_is_cached(#[case] args: &[&str], #[case] path: &str) {
+fn test_dereferenced_metadata_is_cached(
+    #[case] args: &[&str],
+    #[case] path: &str,
+    #[case] ls_colors: Option<&str>,
+) {
     use std::process::Command;
 
     let scene = TestScenario::new(util_name!());
     scene.fixtures.mkdir("target");
     scene.fixtures.symlink_dir("target", "entry");
 
-    let Ok(output) = Command::new("strace")
+    let mut strace = Command::new("strace");
+    match ls_colors {
+        Some(colors) => strace.env("LS_COLORS", colors),
+        None => strace.env_remove("LS_COLORS"),
+    };
+    let Ok(output) = strace
         .args(["-qq", "-e", "trace=stat,statx,lstat,newfstatat"])
         .arg(&scene.bin_path)
         .arg(scene.util_name.as_str())

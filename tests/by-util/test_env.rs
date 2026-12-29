@@ -618,6 +618,22 @@ fn test_invalid_quoting_style_env_var_silent_with_command() {
         .no_output();
 }
 
+#[cfg(unix)]
+#[rstest]
+#[case::env0_from("--env0-from=/dev/null", "")]
+#[cfg_attr(feature = "json", case::json("--output-format=json", "[]\r\n"))]
+fn test_invalid_quoting_style_env_var_silent_when_unused(
+    #[case] option: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .env("QUOTING_STYLE", "wavy")
+        .args(&["-i", option])
+        .terminal_simulation(true)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[rstest]
 #[case::null_last(&["--quoting-style=c", "-0"], "my key=a value\0")]
 #[case::style_last(&["-0", "--quoting-style=c"], "\"my key\"=\"a value\"\0")]

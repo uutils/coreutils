@@ -795,7 +795,7 @@ fn compute_and_check_digest_from_file(
 ) -> Result<(), LineCheckError> {
     // Only names on lines starting with a backslash are escaped.
     let filename_to_check_unescaped = if escaped {
-        unescape_filename(filename).0
+        unescape_filename(filename).ok_or(LineCheckError::ImproperlyFormatted)?
     } else {
         filename.to_vec()
     };
