@@ -52,9 +52,9 @@ ls-help-long-format-no-group = Long format without group information.
   Identical to --format=long with --no-group.
 ls-help-long-no-owner = Long format without owner information.
 ls-help-long-numeric-uid-gid = -l with numeric UIDs and GIDs.
-ls-help-literal-quoting-style = Use literal quoting style. Equivalent to `--quoting-style=literal`
-ls-help-escape-quoting-style = Use escape quoting style. Equivalent to `--quoting-style=escape`
-ls-help-c-quoting-style = Use C quoting style. Equivalent to `--quoting-style=c`
+ls-help-literal-quoting-style = Print entry names without quoting or escaping. Equivalent to `--quoting-style=literal`
+ls-help-escape-quoting-style = Print entry names without surrounding quotes, using C-style escapes for nongraphic characters, backslashes and spaces. Equivalent to `--quoting-style=escape`
+ls-help-c-quoting-style = Print entry names with surrounding double quotes, using C-style escapes for nongraphic characters, backslashes and double quotes. Equivalent to `--quoting-style=c`
 ls-help-replace-control-chars = Replace control characters with '?' if they are not escaped.
 ls-help-show-control-chars = Show control characters 'as is' if they are not escaped.
 ls-help-time-type = If the long listing format (e.g., -l, -o) is being used, print the time corresponding to `<type>`.
