@@ -2756,7 +2756,7 @@ fn test_env0_from_does_not_acquire_controlling_terminal() {
 
     let scene = TestScenario::new(util_name!());
     let (tty_path, mut controller, _replica) = uutests::util::pty_path();
-    // In canonical mode, the data followed by two VEOFs gives env "A=1\0"
+    // In canonical mode, the data followed by two ^D gives env "A=1\0"
     // and then EOF.
     controller.write_all(b"A=1\0\x04\x04").unwrap();
 
@@ -2774,6 +2774,7 @@ fn test_env0_from_does_not_acquire_controlling_terminal() {
     // Start env as a session leader with no controlling terminal. Opening the
     // tty without O_NOCTTY would make it the controlling terminal, which the
     // child process (cat) would inherit.
+    // SAFETY: setsid() is async-signal-safe and the closure doesn't allocate.
     unsafe {
         cmd.pre_exec(|| {
             if libc::setsid() == -1 {
