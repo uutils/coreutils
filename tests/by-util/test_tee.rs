@@ -731,12 +731,17 @@ mod linux_only {
         child.delay(100).make_assertion().is_alive();
         stdin_write.write_all(b"x").unwrap();
         drop(stdin_write);
+        let error = if cfg!(target_env = "musl") {
+            "I/O error"
+        } else {
+            "Input/output error"
+        };
         child
             .wait()
             .unwrap()
             .failure()
             .code_is(1)
-            .stderr_only("tee: 'standard output': Input/output error\n");
+            .stderr_only(format!("tee: 'standard output': {error}\n"));
     }
 
     #[test]
