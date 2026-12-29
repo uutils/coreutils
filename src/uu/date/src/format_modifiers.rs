@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore strtime Yhello
+// spell-checker:ignore strtime Yhello février FéVRIER juin
 
 //! GNU date format modifier support
 //!
@@ -19,8 +19,8 @@
 //! - `-`: Do not pad the field
 //! - `_`: Pad with spaces instead of zeros
 //! - `0`: Pad with zeros (default for numeric fields)
-//! - `^`: Convert to uppercase
-//! - `#`: Swap the case of names; lowercase %p and %Z, even with `^`;
+//! - `^`: Convert ASCII letters to uppercase
+//! - `#`: Uppercase names like `^`; lowercase %p and %Z, even with `^`;
 //!   no effect on %c and %r (%P is always lowercase)
 //! - `+`: Pad with zeros, and put `+` before a year (%C, %g, %G, %y, %Y, %F)
 //!   that is wider than its natural width
@@ -154,6 +154,47 @@ pub fn parse_format_spec(s: &str) -> Option<ParsedSpec<'_>> {
     })
 }
 
+/// Return the length of the literal `%` at the start of `s`. jiff reads `%10%` or `%-%` like `%%`.
+pub fn literal_percent_len(s: &str) -> Option<usize> {
+    let rest = s
+        .strip_prefix('%')?
+        .trim_start_matches(|c: char| "_0^#+-".contains(c) || c.is_ascii_digit());
+    rest.starts_with('%').then(|| s.len() - rest.len() + 1)
+}
+
+/// Replace the specifiers that have a localized value, and keep the others for later formatting.
+#[cfg(feature = "i18n-datetime")]
+pub fn localize_specifiers(
+    format_string: &str,
+    localized_value: impl Fn(&str) -> Option<String>,
+) -> Result<String, FormatError> {
+    let mut result = String::with_capacity(format_string.len());
+    let mut rest = format_string;
+    while let Some(start) = rest.find('%') {
+        result.push_str(&rest[..start]);
+        rest = &rest[start..];
+
+        let (len, value) = if let Some(len) = literal_percent_len(rest) {
+            (len, None)
+        } else if let Some(parsed) = parse_format_spec(rest) {
+            let value = localized_value(parsed.spec)
+                .map(|value| apply_spec_modifiers(value, &parsed))
+                .transpose()?;
+            (parsed.len, value)
+        } else {
+            (1, None)
+        };
+        match value {
+            // The result is still a format, so a `%` in the value has to be doubled.
+            Some(value) => result.push_str(&value.replace('%', "%%")),
+            None => result.push_str(&rest[..len]),
+        }
+        rest = &rest[len..];
+    }
+    result.push_str(rest);
+    Ok(result)
+}
+
 /// Check if format string contains any GNU modifiers and format if present.
 ///
 /// This function combines modifier detection and formatting in a single pass
@@ -245,20 +286,7 @@ fn format_with_modifiers(
                 base_format.push_str(parsed.spec);
                 let formatted = broken_down.to_string_with_config(config, &base_format)?;
 
-                if !parsed.flags.is_empty() || parsed.width.is_some() {
-                    // Composite conversions are already expanded as a whole;
-                    // timezone conversions need sign-aware width handling.
-                    let modified = if is_composite_specifier(parsed.spec) {
-                        apply_composite_modifiers(&formatted, &parsed)?
-                    } else if parsed.spec.ends_with('z') && !parsed.flags.is_empty() {
-                        apply_timezone_modifiers(&formatted, &parsed)?
-                    } else {
-                        apply_modifiers(&formatted, &parsed)?
-                    };
-                    result.push_str(&modified);
-                } else {
-                    result.push_str(&formatted);
-                }
+                result.push_str(&apply_spec_modifiers(formatted, &parsed)?);
 
                 i += parsed.len;
                 continue;
@@ -272,6 +300,22 @@ fn format_with_modifiers(
     }
 
     Ok(result)
+}
+
+/// Apply the flags and width of `parsed`, if any, to a formatted value.
+fn apply_spec_modifiers(value: String, parsed: &ParsedSpec<'_>) -> Result<String, FormatError> {
+    if parsed.flags.is_empty() && parsed.width.is_none() {
+        return Ok(value);
+    }
+    // Composite conversions are already expanded as a whole;
+    // timezone conversions need sign-aware width handling.
+    if is_composite_specifier(parsed.spec) {
+        apply_composite_modifiers(&value, parsed)
+    } else if parsed.spec.ends_with('z') && !parsed.flags.is_empty() {
+        apply_timezone_modifiers(&value, parsed)
+    } else {
+        apply_modifiers(&value, parsed)
+    }
 }
 
 /// Composite strftime conversions are expanded atomically by GNU date. In
@@ -305,7 +349,7 @@ pub fn apply_composite_modifiers(
     }
 
     let result = if uppercase {
-        value.to_uppercase()
+        value.to_ascii_uppercase()
     } else {
         value.to_string()
     };
@@ -588,25 +632,15 @@ pub fn apply_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<String, F
         }
     }
 
-    // `#` only acts on names, %p and %Z; on %p and %Z it lowercases and wins
-    // over `^`. %P is always lowercase.
+    // `#` turns names to uppercase, but %p and %Z to lowercase, even with `^`. %P never changes.
+    // Only ASCII letters change: "février" becomes "FéVRIER".
     let conversion = specifier.chars().last();
     if swap_case && matches!(conversion, Some('p' | 'Z')) {
-        result = result.to_lowercase();
-    } else if uppercase && conversion != Some('P') {
-        result = result.to_uppercase();
-    } else if swap_case && matches!(conversion, Some('a' | 'A' | 'b' | 'B' | 'h')) {
-        if result
-            .chars()
-            .all(|c| !c.is_alphabetic() || c.is_uppercase())
-        {
-            result = result.to_lowercase();
-        } else if !result
-            .chars()
-            .all(|c| !c.is_alphabetic() || c.is_lowercase())
-        {
-            result = result.to_uppercase();
-        }
+        result.make_ascii_lowercase();
+    } else if (uppercase && conversion != Some('P'))
+        || (swap_case && matches!(conversion, Some('a' | 'A' | 'b' | 'B' | 'h')))
+    {
+        result.make_ascii_uppercase();
     }
 
     // %N is a fraction, not an integer, so it has its own width and padding rules.
@@ -822,6 +856,10 @@ mod tests {
             apply_composite_modifiers(value, &spec("-", Some(usize::MAX), "r")).unwrap(),
             value
         );
+        assert_eq!(
+            apply_composite_modifiers("03:00:00 μμ", &spec("^", None, "r")).unwrap(),
+            "03:00:00 μμ"
+        );
     }
 
     #[test]
@@ -912,6 +950,25 @@ mod tests {
         // %#B: swap case on "June" (mixed case) → uppercase
         let result = format_with_modifiers(&date, "%#B", &config).unwrap();
         assert_eq!(result, "JUNE");
+    }
+
+    #[test]
+    #[cfg(feature = "i18n-datetime")]
+    fn test_localize_specifiers() {
+        let value_of = |spec: &str| match spec {
+            "B" => Some("février".to_string()),
+            "d" => Some("01".to_string()),
+            "b" => Some("50%".to_string()),
+            "D" => Some("06/14/26".to_string()),
+            _ => None,
+        };
+        let result = localize_specifiers("%B|%^B|%-d|%_d|%10b|%%B|%H|%:z|%b", value_of).unwrap();
+        assert_eq!(result, "février|FéVRIER|1| 1|       50%%|%%B|%H|%:z|50%%");
+        // The B after %10% is plain text
+        let result = localize_specifiers("%10%B|%-%%B", value_of).unwrap();
+        assert_eq!(result, "%10%B|%-%février");
+        let result = localize_specifiers("%-D|%_D|%10D", value_of).unwrap();
+        assert_eq!(result, "06/14/26|06/14/26|  06/14/26");
     }
 
     #[test]
@@ -1014,6 +1071,7 @@ mod tests {
             apply_modifiers("UTC", &spec("#", None, "Z")).unwrap(),
             "utc"
         );
+        assert_eq!(apply_modifiers("ÖS", &spec("#", None, "p")).unwrap(), "Ös");
         // Swap case: mixed case → uppercase
         assert_eq!(
             apply_modifiers("June", &spec("#", None, "B")).unwrap(),
@@ -1071,14 +1129,18 @@ mod tests {
             apply_modifiers("June", &spec("#^", None, "B")).unwrap(),
             "JUNE"
         );
-        // Test # alone (swap case)
+        // Test # alone
         assert_eq!(
             apply_modifiers("June", &spec("#", None, "B")).unwrap(),
             "JUNE"
         );
         assert_eq!(
             apply_modifiers("JUNE", &spec("#", None, "B")).unwrap(),
-            "june"
+            "JUNE"
+        );
+        assert_eq!(
+            apply_modifiers("juin", &spec("#", None, "B")).unwrap(),
+            "JUIN"
         );
     }
 
