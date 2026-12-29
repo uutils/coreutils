@@ -488,6 +488,32 @@ fn test_date_utc_vs_local() {
     }
 }
 
+// GNU prints the zone abbreviation as the zone spells it and only changes its
+// case for the `^` and `#` flags.
+#[uutests::wasi_ignore(NoTzdb)]
+#[rstest]
+#[case::plain("+%Z", "ChST\n")]
+#[case::default_format("", "Fri Mar  1 02:30:00 ChST 2024\n")]
+#[case::width("+%6Z", "  ChST\n")]
+#[case::no_pad("+%-Z", "ChST\n")]
+#[case::upper("+%^Z", "CHST\n")]
+#[case::swap("+%#Z", "chst\n")]
+#[case::literal_percent("+%%Z %Z", "%Z ChST\n")]
+fn test_date_zone_abbreviation_case(#[case] format: &str, #[case] expected: &str) {
+    for tz in ["Pacific/Guam", "ChST-10"] {
+        let mut args = vec!["-d", "@1709224200"];
+        if !format.is_empty() {
+            args.push(format);
+        }
+        new_ucmd!()
+            .env("TZ", tz)
+            .env("LC_ALL", "C")
+            .args(&args)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
 #[test]
 fn test_date_utc_output_formats() {
     let cases = [
