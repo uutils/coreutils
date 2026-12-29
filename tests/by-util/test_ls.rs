@@ -1131,11 +1131,30 @@ fn test_ls_commas() {
 #[case::shell(&["--quoting-style=shell", "n\nl"], "'n?l'\n")]
 #[case::dir_heading(&["n\nl", "d\nr"], "n?l\n\nd?r:\n")]
 #[case::single_line(&["-C", "-w0", "n\nl", "d\nr"], "n\nl\n\nd\nr:\n")]
+#[case::zero(&["--zero", "n\nl", "d\nr"], "n\nl\0\nd\nr:\n")]
 fn test_ls_newline_in_name(#[case] args: &[&str], #[case] expected: &str) {
     let scene = TestScenario::new(util_name!());
     scene.fixtures.touch("n\nl");
     scene.fixtures.mkdir("d\nr");
     scene.ucmd().args(args).succeeds().stdout_only(expected);
+}
+
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::long(&["-l"], " n?l\n\nd?r:\ntotal 0\n")]
+#[case::dired(&["--dired"], " n\nl\n\n  d\nr:\n  total 0\n//DIRED// ")]
+#[case::long_zero(&["-l", "--zero"], " n\nl\0\nd\nr:\ntotal 0\0")]
+fn test_ls_newline_in_name_long(#[case] args: &[&str], #[case] expected: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("n\nl");
+    scene.fixtures.mkdir("d\nr");
+    scene
+        .ucmd()
+        .args(args)
+        .args(&["n\nl", "d\nr"])
+        .succeeds()
+        .no_stderr()
+        .stdout_contains(expected);
 }
 
 #[test]
@@ -3321,24 +3340,22 @@ mod quoting {
             &["--show-control-chars"],
         );
 
-        check_quoting_dirname(
-            // Linefeed character WITH hide-control-chars
-            "dir\nname",
-            &[
-                ("literal", "dir?name", "./dir?name"),
-                ("shell", "'dir?name'", "'./dir?name'"),
-                ("shell-always", "'dir?name'", "'./dir?name'"),
-                ("shell-escape", "'dir'$'\\n''name'", "'./dir'$'\\n''name'"),
-                (
-                    "shell-escape-always",
-                    "'dir'$'\\n''name'",
-                    "'./dir'$'\\n''name'",
-                ),
-                ("c", "\"dir\\nname\"", "\"./dir\\nname\""),
-                ("escape", "dir\\nname", "./dir\\nname"),
-            ],
-            &["--hide-control-chars"],
-        );
+        // Without an option, a newline is shown as with hide-control-chars
+        let hidden = [
+            ("literal", "dir?name", "./dir?name"),
+            ("shell", "'dir?name'", "'./dir?name'"),
+            ("shell-always", "'dir?name'", "'./dir?name'"),
+            ("shell-escape", "'dir'$'\\n''name'", "'./dir'$'\\n''name'"),
+            (
+                "shell-escape-always",
+                "'dir'$'\\n''name'",
+                "'./dir'$'\\n''name'",
+            ),
+            ("c", "\"dir\\nname\"", "\"./dir\\nname\""),
+            ("escape", "dir\\nname", "./dir\\nname"),
+        ];
+        check_quoting_dirname("dir\nname", &hidden, &[]);
+        check_quoting_dirname("dir\nname", &hidden, &["--hide-control-chars"]);
     }
 
     #[test]
