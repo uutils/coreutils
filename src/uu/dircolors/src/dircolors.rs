@@ -369,6 +369,8 @@ where
             continue;
         }
 
+        let (raw_key, _) = line.split_two();
+
         // --print-ls-colors only displays the entries, so nothing is quoted there.
         let line = if fmt == OutputFmt::Display {
             line.to_string()
@@ -418,7 +420,7 @@ where
                     && state != ParseState::Global
                 {
                     return Err(
-                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key.quote()),
+                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => raw_key.quote()),
                     );
                 }
             }
