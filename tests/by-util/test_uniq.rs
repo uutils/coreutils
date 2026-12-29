@@ -1300,12 +1300,14 @@ fn test_skip_chars_invalid_utf8_counts_bytes() {
         .stdout_is_bytes(&b"      2 a\xff\xfeX\n"[..]);
 }
 
-#[test]
-fn test_c_locale_counts_bytes() {
+#[rstest]
+#[case("C")]
+#[case("POSIX@utf-8.dict")]
+fn test_c_locale_counts_bytes(#[case] locale: &str) {
     let input = "가나다라마\n가나다바사\n";
     new_ucmd!()
         .args(&["-w", "4"])
-        .env("LC_ALL", "C")
+        .env("LC_ALL", locale)
         .pipe_in(input)
         .succeeds()
         .stdout_is("가나다라마\n");
