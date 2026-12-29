@@ -692,16 +692,25 @@ fn print_timestamp(
     precision: Precision,
     padding_char: Padding,
 ) {
-    let prefix = if flags.sign {
-        "+"
-    } else if flags.space {
-        " "
-    } else {
-        ""
-    };
     let num_str = format_timestamp(seconds, nanoseconds, precision);
-    let extended = format!("{prefix}{num_str}");
-    pad_and_print(&extended, flags.left, width, padding_char);
+    let (prefix, magnitude) = match num_str.strip_prefix('-') {
+        Some(magnitude) => ("-", magnitude),
+        None if flags.sign => ("+", num_str.as_str()),
+        None if flags.space => (" ", num_str.as_str()),
+        None => ("", num_str.as_str()),
+    };
+    if matches!(padding_char, Padding::Zero) {
+        print!("{prefix}");
+        pad_and_print(
+            magnitude,
+            flags.left,
+            width.saturating_sub(prefix.len()),
+            padding_char,
+        );
+    } else {
+        let extended = format!("{prefix}{magnitude}");
+        pad_and_print(&extended, flags.left, width, padding_char);
+    }
 }
 
 /// Prints an unsigned integer value based on the provided flags, width, and precision.
