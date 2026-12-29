@@ -50,6 +50,7 @@ rlimit = { workspace = true }
 
 [dev-dependencies]
 divan = { workspace = true }
+rstest = { workspace = true }
 tempfile = { workspace = true }
 uucore = { workspace = true, features = [
   "benchmark",
