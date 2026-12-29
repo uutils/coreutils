@@ -200,6 +200,24 @@ fn test_du_time_style_empty() {
         .stderr_contains("du: invalid argument '' for 'time style'");
 }
 
+#[rstest]
+#[case::arg(&["--time", "--time-style=bogus", "a"], None)]
+#[case::env(&["--time", "a"], Some("bogus"))]
+fn test_du_invalid_time_style_has_no_help_hint(#[case] args: &[&str], #[case] env: Option<&str>) {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("a");
+    let mut cmd = ts.ucmd();
+    if let Some(style) = env {
+        cmd.env("TIME_STYLE", style);
+    }
+    cmd.args(args)
+        .fails_with_code(1)
+        .stderr_contains("du: invalid argument 'bogus' for 'time style'\n")
+        // The message lists the valid styles itself, so the redundant
+        // "Try ... for more information" hint was removed.
+        .stderr_does_not_contain("for more information");
+}
+
 #[test]
 fn test_du_zero_env_block_size() {
     let ts = TestScenario::new(util_name!());
