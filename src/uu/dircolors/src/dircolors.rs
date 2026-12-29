@@ -418,7 +418,7 @@ where
                     && state != ParseState::Global
                 {
                     return Err(
-                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key),
+                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key.quote()),
                     );
                 }
             }
@@ -494,7 +494,7 @@ fn escape(s: &str, fmt: OutputFmt) -> String {
                 result.push('\\');
                 result.push(c);
             }
-            '!' if fmt == OutputFmt::CShell => result.push_str("\\!"),
+            '!' if fmt == OutputFmt::CShell => result.push_str("'\\!'"),
             _ => result.push(c),
         }
         in_escape = !in_escape && matches!(c, '\\' | '^');
@@ -574,7 +574,7 @@ mod tests {
         assert_eq!("x\\\\\\:y", escape("x\\\\:y", sh));
         assert_eq!("^^\\:", escape("^^:", sh));
         assert_eq!("!", escape("!", sh));
-        assert_eq!("\\!", escape("!", OutputFmt::CShell));
+        assert_eq!("'\\!'", escape("!", OutputFmt::CShell));
     }
 
     #[test]
