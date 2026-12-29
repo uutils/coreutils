@@ -323,6 +323,7 @@ pub struct GlobalSettings {
     selectors: Vec<FieldSelector>,
     separator: Option<u8>,
     line_ending: LineEnding,
+    threads: usize,
     buffer_size: usize,
     buffer_size_is_explicit: bool,
     compress_prog: Option<String>,
@@ -345,11 +346,27 @@ struct Precomputed {
     fast_locale_collation: bool,
     fast_ascii_insensitive: bool,
     whole_line_numeric: bool,
+    /// Direction of the key when there is exactly one general numeric selector.
+    general_numeric_reverse: Option<bool>,
     tokenize_blank_thousands_sep: bool,
     tokenize_allow_unit_after_blank: bool,
 }
 
 impl GlobalSettings {
+    /// Start Rayon on first use, after the reader or sorter thread has started.
+    /// If the pool cannot be built, even querying its size can panic.
+    fn use_rayon(&self) -> bool {
+        static RAYON_READY: OnceLock<bool> = OnceLock::new();
+        !cfg!(target_os = "wasi")
+            && self.threads > 1
+            && *RAYON_READY.get_or_init(|| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(self.threads)
+                    .build_global()
+                    .is_ok()
+            })
+    }
+
     /// Parse a SIZE string into a number of bytes.
     /// A size string comprises an optional `+`, an integer and an optional unit.
     /// The unit may be k, K, m, M, g, G, t, T, P, E, Z, Y (powers of 1024), or b which is 1.
@@ -425,6 +442,17 @@ impl GlobalSettings {
                 .count();
         }
         self.precomputed.whole_line_numeric = self.can_use_whole_line_numeric();
+        self.precomputed.general_numeric_reverse = self
+            .single_general_numeric()
+            .map(|selector| selector.settings.reverse);
+    }
+
+    /// A single general numeric key needs only one parsed value per line.
+    fn single_general_numeric(&self) -> Option<&FieldSelector> {
+        match self.selectors.as_slice() {
+            [selector] if self.precomputed.floats_per_line == 1 => Some(selector),
+            _ => None,
+        }
     }
 
     /// Returns true when a number parsed from the whole line can stand in for
@@ -512,6 +540,7 @@ impl Default for GlobalSettings {
             selectors: vec![],
             separator: None,
             line_ending: LineEnding::Newline,
+            threads: 1,
             buffer_size: FALLBACK_AUTOMATIC_BUF_SIZE,
             buffer_size_is_explicit: false,
             compress_prog: None,
@@ -711,11 +740,54 @@ type Field = Range<usize>;
 #[derive(Clone, Debug)]
 pub struct Line<'a> {
     line: &'a [u8],
-    /// Index in `LineData`, or the sort key in `sort_by_bytes`.
-    index: usize,
+    // A nonnegative index into the chunk's side arrays, or a negative
+    // fixed-point key for a single general numeric selector. `sort_by_bytes`
+    // stores its own key here.
+    key: isize,
 }
 
 impl<'a> Line<'a> {
+    // A Vec of lines cannot have an index above isize::MAX. Bias the
+    // fixed-point coefficients into the negative half of the same word,
+    // preserving their order without increasing the size of every line.
+    const FIXED_ZERO: isize = isize::MIN / 2;
+
+    fn indexed(line: &'a [u8], index: usize) -> Self {
+        debug_assert!(isize::try_from(index).is_ok());
+        Self {
+            line,
+            key: index.cast_signed(),
+        }
+    }
+
+    fn index(&self) -> usize {
+        debug_assert!(self.key >= 0);
+        self.key.cast_unsigned()
+    }
+
+    fn is_fixed(&self) -> bool {
+        self.key < 0
+    }
+
+    fn set_fixed(&mut self, value: isize) -> bool {
+        if let Some(key) = Self::FIXED_ZERO.checked_add(value)
+            && key < 0
+        {
+            self.key = key;
+            return true;
+        }
+        false
+    }
+
+    fn expand(&self) -> GeneralBigDecimalParseResult {
+        debug_assert!(self.is_fixed());
+        let value = BigDecimal::new(
+            (self.key - Self::FIXED_ZERO).into(),
+            i64::from(chunks::FIXED_SCALE),
+        );
+        GeneralBigDecimalParseResult::Number(value)
+    }
+
     /// Creates a new `Line`.
     ///
     /// If additional data is needed for sorting it is added to `line_data`.
@@ -730,7 +802,7 @@ impl<'a> Line<'a> {
         #[cfg(feature = "i18n-collator")]
         if settings.precomputed.fast_locale_collation {
             line_data.push_collation_key(line);
-            return Self { line, index };
+            return Self::indexed(line, index);
         }
 
         let needs_line_data = settings.precomputed.needs_tokens
@@ -739,7 +811,7 @@ impl<'a> Line<'a> {
             || settings.precomputed.floats_per_line > 0
             || settings.precomputed.whole_line_numeric;
         if !needs_line_data {
-            return Self { line, index };
+            return Self::indexed(line, index);
         }
         token_buffer.clear();
         if settings.precomputed.needs_tokens {
@@ -778,7 +850,7 @@ impl<'a> Line<'a> {
                 }
             }
         }
-        Self { line, index }
+        Self::indexed(line, index)
     }
 
     fn write(&self, writer: &mut impl Write, settings: &GlobalSettings) -> std::io::Result<()> {
@@ -1415,12 +1487,7 @@ impl FieldSelector {
             range_str = &range_str[num_range];
             Selection::WithNumInfo(range_str, info)
         } else if self.settings.mode == SortMode::GeneralNumeric {
-            // Parse this number as BigDecimal, as this is the requirement for general numeric sorting.
-            let decimal_pt = locale_decimal_pt();
-            Selection::AsBigDecimal(general_bd_parse(
-                &range_str[get_leading_gen(range_str, decimal_pt)],
-                decimal_pt,
-            ))
+            Selection::AsBigDecimal(parse_general_numeric(range_str))
         } else {
             // This is not a numeric sort, so we don't need a NumCache.
             Selection::Str(range_str)
@@ -2255,17 +2322,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     settings.ignore_non_printing = ignore_non_printing && !dictionary_order;
     settings.ignore_case = ignore_case;
 
-    let threads = match matches.get_one::<String>(options::PARALLEL) {
-        Some(value) => parse_parallel(value)?,
-        None => std::thread::available_parallelism().map_or(1, |n| n.get() as u64),
+    settings.threads = match matches.get_one::<String>(options::PARALLEL) {
+        Some(value) => parse_parallel(value)? as usize,
+        None => std::thread::available_parallelism().map_or(1, usize::from),
     };
-    // WASI doesn't support threads, so the value is only validated there
-    #[cfg(not(target_os = "wasi"))]
-    let _ = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads as usize)
-        .build_global();
-    #[cfg(target_os = "wasi")]
-    let _ = threads;
 
     if let Some(size_str) = matches.get_one::<String>(options::BUF_SIZE) {
         settings.buffer_size = GlobalSettings::parse_byte_count(size_str).map_err(|error| {
@@ -2786,18 +2846,19 @@ fn common_prefix<'a>(mut prefix: &'a [u8], lines: &[Line]) -> &'a [u8] {
 }
 
 /// The first bytes, zero-padded, as an integer with the same ordering.
-fn byte_key(bytes: &[u8]) -> usize {
-    const SIZE: usize = size_of::<usize>();
+fn byte_key(bytes: &[u8]) -> isize {
+    const SIZE: usize = size_of::<isize>();
     let key = bytes.first_chunk::<SIZE>().copied().unwrap_or_else(|| {
         let mut padded = [0; SIZE];
         padded[..bytes.len()].copy_from_slice(bytes);
         padded
     });
-    usize::from_be_bytes(key)
+    // Flip the sign bit so that the signed order matches the byte order.
+    isize::from_be_bytes(key) ^ isize::MIN
 }
 
 /// Sort by the bytes after the common prefix, then recurse on lines with equal keys.
-fn sort_by_bytes(lines: &mut [Line], depth: usize) {
+fn sort_by_bytes(lines: &mut [Line], depth: usize, settings: &GlobalSettings) {
     const MIN_KEYED: usize = 32;
     const MIN_PARALLEL: usize = 4096;
     /// Bounds the recursion on `a`, `aa`, `aaa`, ...
@@ -2811,8 +2872,7 @@ fn sort_by_bytes(lines: &mut [Line], depth: usize) {
         return;
     }
 
-    // WASI does not support threads.
-    let parallel = !cfg!(target_os = "wasi") && lines.len() >= MIN_PARALLEL;
+    let parallel = lines.len() >= MIN_PARALLEL && settings.use_rayon();
 
     if lines.len() < MIN_KEYED || depth == MAX_DEPTH {
         if parallel {
@@ -2832,43 +2892,37 @@ fn sort_by_bytes(lines: &mut [Line], depth: usize) {
         common_prefix(first, lines).len()
     };
 
-    let set_key = |line: &mut Line| line.index = byte_key(&line.line[skip..]);
+    let set_key = |line: &mut Line| line.key = byte_key(&line.line[skip..]);
     if parallel {
         lines.par_iter_mut().for_each(set_key);
-        lines.par_sort_unstable_by_key(|line| line.index);
+        lines.par_sort_unstable_by_key(|line| line.key);
         lines
-            .par_chunk_by_mut(|a, b| a.index == b.index)
-            .for_each(|run| sort_by_bytes(run, depth + 1));
+            .par_chunk_by_mut(|a, b| a.key == b.key)
+            .for_each(|run| sort_by_bytes(run, depth + 1, settings));
     } else {
         lines.iter_mut().for_each(set_key);
-        lines.sort_unstable_by_key(|line| line.index);
-        for run in lines.chunk_by_mut(|a, b| a.index == b.index) {
-            sort_by_bytes(run, depth + 1);
+        lines.sort_unstable_by_key(|line| line.key);
+        for run in lines.chunk_by_mut(|a, b| a.key == b.key) {
+            sort_by_bytes(run, depth + 1, settings);
         }
     }
 }
 
 fn sort_by<'a>(unsorted: &mut Vec<Line<'a>>, settings: &GlobalSettings, line_data: &LineData<'a>) {
     if settings.precomputed.fast_lexicographic {
-        sort_by_bytes(unsorted, 0);
+        sort_by_bytes(unsorted, 0, settings);
         if settings.reverse {
             unsorted.reverse();
         }
         return;
     }
     let cmp = |a: &Line<'a>, b: &Line<'a>| compare_by(a, b, settings, line_data, line_data);
-    // WASI does not support threads, so use non-parallel sort to avoid
-    // rayon's thread pool which triggers an unreachable trap.
-    if settings.stable || settings.unique {
-        #[cfg(not(target_os = "wasi"))]
-        unsorted.par_sort_by(cmp);
-        #[cfg(target_os = "wasi")]
-        unsorted.sort_by(cmp);
-    } else {
-        #[cfg(not(target_os = "wasi"))]
-        unsorted.par_sort_unstable_by(cmp);
-        #[cfg(target_os = "wasi")]
-        unsorted.sort_unstable_by(cmp);
+    let stable = settings.stable || settings.unique;
+    match (settings.use_rayon(), stable) {
+        (true, true) => unsorted.par_sort_by(cmp),
+        (true, false) => unsorted.par_sort_unstable_by(cmp),
+        (false, true) => unsorted.sort_by(cmp),
+        (false, false) => unsorted.sort_unstable_by(cmp),
     }
 }
 
@@ -2910,24 +2964,9 @@ fn compare_lines_with_collator(a: &Line<'_>, b: &Line<'_>, settings: &GlobalSett
     if settings.reverse { cmp.reverse() } else { cmp }
 }
 
-// Keep this dispatch out of the merge heap's inline locale comparison.
-#[inline(never)]
+// Keep plain byte comparisons independent of numeric key dispatch.
+#[inline]
 fn compare_by<'a>(
-    a: &Line<'a>,
-    b: &Line<'a>,
-    global_settings: &GlobalSettings,
-    a_line_data: &LineData<'a>,
-    b_line_data: &LineData<'a>,
-) -> Ordering {
-    // Keep comparisons for the other sort modes free of folded-key bookkeeping.
-    #[cfg(feature = "i18n-collator")]
-    if global_settings.precomputed.folded_keys_per_line != 0 {
-        return compare_lines::<true>(a, b, global_settings, a_line_data, b_line_data);
-    }
-    compare_lines::<false>(a, b, global_settings, a_line_data, b_line_data)
-}
-
-fn compare_lines<'a, const FOLDED_KEYS: bool>(
     a: &Line<'a>,
     b: &Line<'a>,
     global_settings: &GlobalSettings,
@@ -2942,11 +2981,48 @@ fn compare_lines<'a, const FOLDED_KEYS: bool>(
             cmp
         };
     }
+    compare_keys(a, b, global_settings, a_line_data, b_line_data)
+}
 
+#[inline]
+fn compare_keys<'a>(
+    a: &Line<'a>,
+    b: &Line<'a>,
+    global_settings: &GlobalSettings,
+    a_line_data: &LineData<'a>,
+    b_line_data: &LineData<'a>,
+) -> Ordering {
+    if let Some(reverse) = global_settings.precomputed.general_numeric_reverse {
+        let cmp = general_numeric_compare(a, b, a_line_data, b_line_data);
+        return if cmp == Ordering::Equal {
+            last_resort_compare(a, b, global_settings)
+        } else if reverse {
+            cmp.reverse()
+        } else {
+            cmp
+        };
+    }
+    // Keep comparisons for the other sort modes free of folded-key bookkeeping.
+    #[cfg(feature = "i18n-collator")]
+    if global_settings.precomputed.folded_keys_per_line != 0 {
+        return compare_lines::<true>(a, b, global_settings, a_line_data, b_line_data);
+    }
+    compare_lines::<false>(a, b, global_settings, a_line_data, b_line_data)
+}
+
+// Keep the full selector loop out of the byte and single-key comparisons.
+#[inline(never)]
+fn compare_lines<'a, const FOLDED_KEYS: bool>(
+    a: &Line<'a>,
+    b: &Line<'a>,
+    global_settings: &GlobalSettings,
+    a_line_data: &LineData<'a>,
+    b_line_data: &LineData<'a>,
+) -> Ordering {
     #[cfg(feature = "i18n-collator")]
     if global_settings.precomputed.fast_locale_collation {
-        let a_key = a_line_data.collation_key(a.index);
-        let b_key = b_line_data.collation_key(b.index);
+        let a_key = a_line_data.collation_key(a.index());
+        let b_key = b_line_data.collation_key(b.index());
         let mut cmp = a_key.cmp(b_key);
         // If collation keys are equal, fall back to lexicographic comparison
         // This can be the case for inputs like `01` and `0_1`, which have equal keys
@@ -2979,8 +3055,8 @@ fn compare_lines<'a, const FOLDED_KEYS: bool>(
     let mut parsed_float_index = 0;
 
     if let (Some(Some(a_f64)), Some(Some(b_f64))) = (
-        a_line_data.line_num_floats.get(a.index),
-        b_line_data.line_num_floats.get(b.index),
+        a_line_data.line_num_floats.get(a.index()),
+        b_line_data.line_num_floats.get(b.index()),
     ) {
         // we don't use total_cmp() because it always sorts -0 before 0
         if let Some(cmp) = a_f64.partial_cmp(b_f64) {
@@ -2999,9 +3075,9 @@ fn compare_lines<'a, const FOLDED_KEYS: bool>(
         let (a_str, b_str) = if selector.needs_selection {
             let selections = (
                 a_line_data.selections
-                    [a.index * global_settings.precomputed.selections_per_line + selection_index],
+                    [a.index() * global_settings.precomputed.selections_per_line + selection_index],
                 b_line_data.selections
-                    [b.index * global_settings.precomputed.selections_per_line + selection_index],
+                    [b.index() * global_settings.precomputed.selections_per_line + selection_index],
             );
             selection_index += 1;
             selections
@@ -3041,27 +3117,26 @@ fn compare_lines<'a, const FOLDED_KEYS: bool>(
             }
             SortMode::Numeric => {
                 let a_num_info = &a_line_data.num_infos
-                    [a.index * global_settings.precomputed.num_infos_per_line + num_info_index];
+                    [a.index() * global_settings.precomputed.num_infos_per_line + num_info_index];
                 let b_num_info = &b_line_data.num_infos
-                    [b.index * global_settings.precomputed.num_infos_per_line + num_info_index];
+                    [b.index() * global_settings.precomputed.num_infos_per_line + num_info_index];
                 num_info_index += 1;
                 numeric_str_cmp((a_str, a_num_info), (b_str, b_num_info))
             }
             SortMode::HumanNumeric => {
                 let a_num_info = &a_line_data.num_infos
-                    [a.index * global_settings.precomputed.num_infos_per_line + num_info_index];
+                    [a.index() * global_settings.precomputed.num_infos_per_line + num_info_index];
                 let b_num_info = &b_line_data.num_infos
-                    [b.index * global_settings.precomputed.num_infos_per_line + num_info_index];
+                    [b.index() * global_settings.precomputed.num_infos_per_line + num_info_index];
                 num_info_index += 1;
                 human_numeric_str_cmp((a_str, a_num_info), (b_str, b_num_info))
             }
             SortMode::GeneralNumeric => {
-                let a_float = &a_line_data.parsed_floats
-                    [a.index * global_settings.precomputed.floats_per_line + parsed_float_index];
-                let b_float = &b_line_data.parsed_floats
-                    [b.index * global_settings.precomputed.floats_per_line + parsed_float_index];
+                let stride = global_settings.precomputed.floats_per_line;
+                let offset = parsed_float_index;
                 parsed_float_index += 1;
-                general_numeric_compare(a_float, b_float)
+                a_line_data.parsed_floats[a.index() * stride + offset]
+                    .cmp(&b_line_data.parsed_floats[b.index() * stride + offset])
             }
             SortMode::Month => month_compare(a_str, b_str),
             SortMode::Version if settings.ignore_case => {
@@ -3072,8 +3147,8 @@ fn compare_lines<'a, const FOLDED_KEYS: bool>(
             #[cfg(feature = "i18n-collator")]
             SortMode::Default if FOLDED_KEYS && settings.ignore_case => {
                 let stride = global_settings.precomputed.folded_keys_per_line;
-                let a_key = a_line_data.collation_key(a.index * stride + folded_key_index);
-                let b_key = b_line_data.collation_key(b.index * stride + folded_key_index);
+                let a_key = a_line_data.collation_key(a.index() * stride + folded_key_index);
+                let b_key = b_line_data.collation_key(b.index() * stride + folded_key_index);
                 folded_key_index += 1;
                 // ICU can assign identical weights to distinct bytes, such as control characters.
                 a_key.cmp(b_key).then_with(|| {
@@ -3122,7 +3197,10 @@ fn compare_lines<'a, const FOLDED_KEYS: bool>(
         }
     }
 
-    // Call "last resort compare" if all selectors returned Equal
+    last_resort_compare(a, b, global_settings)
+}
+
+fn last_resort_compare(a: &Line<'_>, b: &Line<'_>, global_settings: &GlobalSettings) -> Ordering {
     let cmp = if global_settings.mode == SortMode::Random
         || global_settings.stable
         || global_settings.unique
@@ -3234,7 +3312,7 @@ fn get_leading_gen(inp: &[u8], decimal_pt: u8) -> Range<usize> {
     leading_whitespace_len..inp.len()
 }
 
-#[derive(Clone, PartialEq, PartialOrd, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum GeneralBigDecimalParseResult {
     Invalid,
     MinusNan,
@@ -3244,10 +3322,10 @@ pub enum GeneralBigDecimalParseResult {
     Infinity,
 }
 
-/// Parse the beginning string into a [`GeneralBigDecimalParseResult`].
-/// Using a [`GeneralBigDecimalParseResult`] instead of [`ExtendedBigDecimal`] is necessary to correctly order floats.
-#[inline(always)]
-fn general_bd_parse(a: &[u8], decimal_pt: u8) -> GeneralBigDecimalParseResult {
+/// Parse the leading number, retaining the ordering of special values for `-g`.
+fn parse_general_numeric(bytes: &[u8]) -> GeneralBigDecimalParseResult {
+    let decimal_pt = locale_decimal_pt();
+    let a = &bytes[get_leading_gen(bytes, decimal_pt)];
     let parsed_bytes = (decimal_pt != DECIMAL_PT).then(|| {
         a.iter()
             .map(|&b| if b == decimal_pt { DECIMAL_PT } else { b })
@@ -3282,14 +3360,35 @@ fn general_bd_parse(a: &[u8], decimal_pt: u8) -> GeneralBigDecimalParseResult {
     }
 }
 
-/// Compares two floats, with errors and non-numerics assumed to be -inf.
-/// Stops coercing at the first non-numeric char.
-/// We explicitly need to convert to f64 in this case.
+// Keep the full-precision path out of the hot loop for two inline keys.
+#[inline]
 fn general_numeric_compare(
-    a: &GeneralBigDecimalParseResult,
-    b: &GeneralBigDecimalParseResult,
+    a: &Line<'_>,
+    b: &Line<'_>,
+    left: &LineData<'_>,
+    right: &LineData<'_>,
 ) -> Ordering {
-    a.partial_cmp(b).unwrap()
+    #[inline(never)]
+    fn compare_full(
+        a: &Line<'_>,
+        b: &Line<'_>,
+        left: &LineData<'_>,
+        right: &LineData<'_>,
+    ) -> Ordering {
+        if a.is_fixed() {
+            a.expand().cmp(&right.parsed_floats[b.index()])
+        } else if b.is_fixed() {
+            left.parsed_floats[a.index()].cmp(&b.expand())
+        } else {
+            left.parsed_floats[a.index()].cmp(&right.parsed_floats[b.index()])
+        }
+    }
+
+    if a.is_fixed() && b.is_fixed() {
+        a.key.cmp(&b.key)
+    } else {
+        compare_full(a, b, left, right)
+    }
 }
 
 /// Generate a 128-bit salt from a uniform RNG distribution.
@@ -3698,6 +3797,21 @@ mod tests {
         // We should make sure to not regress the size of the Line struct because
         // it is unconditional overhead for every line we sort.
         assert_eq!(size_of::<Line>(), 24);
+    }
+
+    #[test]
+    fn fixed_keys_cannot_alias_indices() {
+        let mut line = Line::indexed(b"", 123);
+        let half = isize::MAX / 2;
+        for value in [isize::MIN, -half - 2, half + 1, isize::MAX] {
+            assert!(!line.set_fixed(value));
+            assert_eq!(line.index(), 123);
+        }
+        for value in [-half - 1, -1, 0, 1, half] {
+            assert!(line.set_fixed(value));
+            assert!(line.is_fixed());
+            assert_eq!(line.key - Line::FIXED_ZERO, value);
+        }
     }
 
     #[test]

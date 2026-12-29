@@ -323,10 +323,7 @@ mod tests {
 
     #[test]
     fn write_lines_propagates_write_errors() {
-        let lines = [Line {
-            line: b"line",
-            index: 0,
-        }];
+        let lines = [Line::indexed(b"line", 0)];
 
         let result = write_lines(
             &lines,
