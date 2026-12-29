@@ -234,3 +234,65 @@ fn test_not_a_directory_clean() {
         .fails()
         .stderr_is("pathchk: /dev/full/: Not a directory\n");
 }
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_default_mode_name_max_for_missing_directory() {
+    // A component longer than the file system's NAME_MAX is reported even when
+    // a directory above it does not exist yet, so lstat alone cannot catch it.
+    const NAME_MAX: usize = 255;
+    let long = "a".repeat(NAME_MAX + 1);
+    let expected = format!(
+        "pathchk: limit {NAME_MAX} exceeded by length {} of file name component '{long}'\n",
+        NAME_MAX + 1
+    );
+    let relative = format!("missing/{long}");
+    let absolute = format!("/missing-pathchk-dir/{long}");
+    for args in [
+        &[relative.as_str()][..],
+        &[absolute.as_str()],
+        &["-P", relative.as_str()],
+        &["-P", absolute.as_str()],
+    ] {
+        new_ucmd!()
+            .args(args)
+            .fails_with_code(1)
+            .stderr_only(&expected);
+    }
+    new_ucmd!()
+        .arg(format!("missing/{}", "a".repeat(NAME_MAX)))
+        .succeeds()
+        .no_output();
+    // When the name itself is too long for lstat, its error is reported instead.
+    // musl spells strerror(ENAMETOOLONG) "Filename too long", unlike glibc.
+    let too_long = if cfg!(target_env = "musl") {
+        "Filename too long"
+    } else {
+        "File name too long"
+    };
+    new_ucmd!()
+        .arg(&long)
+        .fails_with_code(1)
+        .stderr_only(format!("pathchk: {long}: {too_long}\n"));
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_default_mode_name_max_counts_raw_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut path = b"missing/".to_vec();
+    path.extend([0xff; 255]);
+    new_ucmd!()
+        .arg(OsStr::from_bytes(&path))
+        .succeeds()
+        .no_output();
+    path.push(0xff);
+    new_ucmd!()
+        .arg(OsStr::from_bytes(&path))
+        .fails_with_code(1)
+        .stderr_contains("limit 255 exceeded by length 256 of file name component");
+}
