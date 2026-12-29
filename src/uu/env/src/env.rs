@@ -329,7 +329,23 @@ fn read_env0_file(file: &OsStr) -> UResult<Vec<u8>> {
         let mut buf = Vec::new();
         io::stdin().read_to_end(&mut buf).map(|_| buf)
     } else {
-        std::fs::read(file)
+        #[cfg(all(unix, not(target_os = "fuchsia")))]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+
+            // Opening a tty without O_NOCTTY lets a session leader acquire it
+            // as its controlling terminal.
+            let mut buf = Vec::new();
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOCTTY)
+                .open(file)
+                .and_then(|mut f| f.read_to_end(&mut buf).map(|_| buf))
+        }
+        #[cfg(any(not(unix), target_os = "fuchsia"))]
+        {
+            std::fs::read(file)
+        }
     };
     let bytes = res.map_err(|e| {
         USimpleError::new(
