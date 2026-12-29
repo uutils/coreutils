@@ -131,13 +131,13 @@ impl AsFd for StdinRaw {
     }
 }
 
-#[cfg(all(feature = "rustix", not(windows)))]
-pub fn stdin_reader() -> impl io::Read {
+#[cfg(all(feature = "checksum", not(windows)))]
+pub(crate) fn stdin_reader() -> impl io::Read {
     StdinRaw::new()
 }
 
-#[cfg(not(all(feature = "rustix", not(windows))))]
-pub fn stdin_reader() -> impl io::Read {
+#[cfg(all(feature = "checksum", windows))]
+pub(crate) fn stdin_reader() -> impl io::Read {
     io::stdin()
 }
 
