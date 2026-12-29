@@ -8,7 +8,7 @@
 use clap::builder::{TypedValueParser, ValueParserFactory};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use uucore::display::{Quotable, println_verbatim};
-use uucore::error::{FromIo, UError, UResult, UUsageError};
+use uucore::error::{OrWriteError, UError, UResult, UUsageError};
 #[cfg(all(unix, not(target_os = "redox")))]
 use uucore::safe_traversal::DirFd;
 use uucore::translate;
@@ -395,7 +395,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         if let Some(parent) = parent {
             let _ = parent.remove(&path, options.directory);
         }
-        return Err(e).map_err_context(|| translate!("common-write-error"));
+        return Err(e).or_write_error();
     }
     Ok(())
 }

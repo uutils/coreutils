@@ -7,13 +7,13 @@ use clap::{Arg, ArgAction, Command};
 use std::cell::{OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write, stdout};
+use std::io::{BufRead, BufReader, BufWriter, IsTerminal, Read, Write, stdout};
 use std::iter::Cycle;
 use std::path::Path;
 use std::rc::Rc;
 use std::slice::Iter;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UResult, USimpleError};
+use uucore::error::{FromIo, OrWriteError, UResult, USimpleError};
 use uucore::format_usage;
 use uucore::i18n::charmap::mb_char_len;
 use uucore::line_ending::LineEnding;
@@ -252,17 +252,6 @@ fn write_single_input_source(
     writer.flush().or_write_error()?;
 
     Ok(())
-}
-
-/// Turns an output failure into the "write error" diagnostic.
-trait OrWriteError<T> {
-    fn or_write_error(self) -> UResult<T>;
-}
-
-impl<T> OrWriteError<T> for io::Result<T> {
-    fn or_write_error(self) -> UResult<T> {
-        self.map_err_context(|| translate!("common-write-error"))
-    }
 }
 
 fn parse_delimiters(delimiters: &OsString) -> UResult<Box<[Box<[u8]>]>> {

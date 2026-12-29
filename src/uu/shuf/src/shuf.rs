@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) cmdline evec nonrepeating seps shufable rvec fdata
+// spell-checker:ignore (ToDO) cmdline evec nonrepeating seps shufable rvec fdata strtoul
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -20,7 +20,7 @@ use rand::{
 };
 
 use uucore::display::{OsWrite, Quotable};
-use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
+use uucore::error::{FromIo, OrWriteError, UResult, USimpleError, UUsageError};
 use uucore::format_usage;
 use uucore::quoting_style::{locale_aware_shell_escape, locale_aware_shell_escape_always};
 use uucore::translate;
@@ -423,12 +423,6 @@ impl Writable for u64 {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn handle_write_error(e: io::Error) -> Box<dyn uucore::error::UError> {
-    e.map_err_context(|| translate!("common-write-error"))
-}
-
 fn shuf_exec(
     input: &mut impl Shufable,
     opts: &Options,
@@ -445,19 +439,19 @@ fn shuf_exec(
         }
         for _ in 0..opts.head_count {
             let r = input.choose(rng)?;
-            r.write_all_to(output).map_err(handle_write_error)?;
-            output.write_all(&sep).map_err(handle_write_error)?;
+            r.write_all_to(output).or_write_error()?;
+            output.write_all(&sep).or_write_error()?;
         }
     } else {
         let shuffled = input.partial_shuffle(rng, opts.head_count)?;
 
         for r in shuffled {
             let r = r?;
-            r.write_all_to(output).map_err(handle_write_error)?;
-            output.write_all(&sep).map_err(handle_write_error)?;
+            r.write_all_to(output).or_write_error()?;
+            output.write_all(&sep).or_write_error()?;
         }
     }
-    output.flush().map_err(handle_write_error)?;
+    output.flush().or_write_error()?;
 
     Ok(())
 }
