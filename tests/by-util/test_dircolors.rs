@@ -148,6 +148,25 @@ fn test_unrecognized_keyword_location() {
 }
 
 #[rstest]
+#[case::bourne_shell("-b")]
+#[case::c_shell("-c")]
+fn test_unrecognized_keyword_is_not_escaped(#[case] fmt: &str) {
+    new_ucmd!()
+        .pipe_in("TERM xterm\nit's 1\n")
+        .env("TERM", "xterm")
+        .args(&[fmt, "-"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: -:2: unrecognized keyword \"it's\"\n");
+
+    new_ucmd!()
+        .pipe_in("TERM xterm\na:b=c! 1\n")
+        .env("TERM", "xterm")
+        .args(&[fmt, "-"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: -:2: unrecognized keyword 'a:b=c!'\n");
+}
+
+#[rstest]
 #[case::before_term(
     "-b",
     "DIR 1\nBOGUS 2\nLINK 3\n",
