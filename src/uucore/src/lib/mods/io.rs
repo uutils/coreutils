@@ -133,7 +133,7 @@ impl AsFd for StdinRaw {
 
 #[cfg(all(feature = "checksum", not(windows)))]
 pub(crate) fn stdin_reader() -> impl io::Read {
-    StdinRaw::new()
+    BufReader::new(StdinRaw::new())
 }
 
 #[cfg(all(feature = "checksum", windows))]
