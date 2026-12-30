@@ -6,7 +6,7 @@
 use super::ExtendedBigDecimal;
 use crate::error::set_exit_code;
 use crate::format::spec::ArgumentLocation;
-use crate::parser::num_parser::{ExtendedParser, ExtendedParserError};
+use crate::parser::num_parser::{ExtendedParser, ExtendedParserError, clamp_to_long_double};
 use crate::quoting_style::{QuotingStyle, locale_aware_escape_name};
 use crate::{os_str_as_bytes, show_error, show_warning};
 use os_display::Quotable;
@@ -123,7 +123,7 @@ impl<'a> FormatArguments<'a> {
     pub fn next_extended_big_decimal(&mut self, position: ArgumentLocation) -> ExtendedBigDecimal {
         match self.next_arg(position) {
             Some(FormatArgument::Float(n)) => n.clone(),
-            Some(FormatArgument::Unparsed(os)) => Self::get_num::<ExtendedBigDecimal>(os),
+            Some(FormatArgument::Unparsed(os)) => Self::get_float(os),
             _ => ExtendedBigDecimal::zero(),
         }
     }
@@ -191,6 +191,19 @@ impl<'a> FormatArguments<'a> {
         };
 
         // Get the best possible value, even if parsed was an error.
+        extract_value(parsed, &s, quote_start)
+    }
+
+    /// Like [`Self::get_num`], but limits the value to the range of a `long double`,
+    /// as GNU does.
+    fn get_float(os: &OsStr) -> ExtendedBigDecimal {
+        let s = os.to_string_lossy();
+        let quote_start = matches!(s.as_bytes().first(), Some(b'"' | b'\''));
+        let parsed = if quote_start {
+            Self::parse_quote_start(os)
+        } else {
+            ExtendedBigDecimal::extended_parse(&s).and_then(clamp_to_long_double)
+        };
         extract_value(parsed, &s, quote_start)
     }
 

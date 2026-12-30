@@ -502,6 +502,37 @@ fn test_overflow() {
 }
 
 #[test]
+fn test_float_outside_long_double_range() {
+    // GNU reads float arguments as a `long double`: past its range they overflow
+    // to inf, and tiny values round to the nearest subnormal or to 0.
+    for (arg, out) in [
+        ("1e5000", "inf"),
+        ("-1e5000", "-inf"),
+        ("1.189731495357231765085e4932", "inf"),
+        ("0x1p16384", "inf"),
+        ("1e-5000", "0"),
+        ("-1e-5000", "-0"),
+        ("4e-4951", "3.6452e-4951"),
+        ("0x1.8p-16445", "7.2904e-4951"),
+    ] {
+        new_ucmd!()
+            .args(&["%g", arg])
+            .fails_with_code(1)
+            .stdout_is(out)
+            .stderr_is(format!("printf: '{arg}': Numerical result out of range\n"));
+    }
+
+    // The largest finite value and exact subnormals are in range.
+    for (arg, out) in [
+        ("1.18973149535723176502e4932", "1.18973e+4932"),
+        ("0x1p-16445", "3.6452e-4951"),
+        ("0x1p-16382", "3.3621e-4932"),
+    ] {
+        new_ucmd!().args(&["%g", arg]).succeeds().stdout_only(out);
+    }
+}
+
+#[test]
 fn test_extreme_exponent_does_not_overflow() {
     // A value whose decimal exponent does not fit in an i32 used to overflow the
     // exponent arithmetic in the float formatters (panic in debug, wrong value or

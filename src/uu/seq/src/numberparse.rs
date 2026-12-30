@@ -14,7 +14,7 @@ use std::str::FromStr;
 
 use bigdecimal::BigDecimal;
 use num_traits::Zero;
-use uucore::parser::num_parser::{ExtendedParser, ExtendedParserError};
+use uucore::parser::num_parser::{ExtendedParser, ExtendedParserError, clamp_to_long_double};
 
 use crate::number::PreciseNumber;
 use uucore::extendedbigdecimal::ExtendedBigDecimal;
@@ -115,6 +115,15 @@ impl FromStr for PreciseNumber {
     fn from_str(input: &str) -> Result<Self, Self::Err> {
         let (ebd, underflow) = match ExtendedBigDecimal::extended_parse(input) {
             Ok(ebd) => match ebd {
+                // Like GNU, reject a number that is too large for a `long double`.
+                ExtendedBigDecimal::BigDecimal(_)
+                    if matches!(
+                        clamp_to_long_double(ebd.clone()),
+                        Err(ExtendedParserError::Overflow(_))
+                    ) =>
+                {
+                    return Err(ParseNumberError::Float);
+                }
                 ExtendedBigDecimal::BigDecimal(bd) if is_underflow(&bd) => {
                     let zero = if bd < BigDecimal::zero() {
                         ExtendedBigDecimal::MinusZero
