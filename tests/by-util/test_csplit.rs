@@ -2034,7 +2034,7 @@ fn test_refuses_to_overwrite_input_read_from_stdin() {
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))] // Android denies hard links in the test directory.
 fn test_refuses_to_overwrite_a_link_to_the_input() {
     // The names differ, so only the file identity catches this one.
     let (at, mut ucmd) = at_and_ucmd!();
