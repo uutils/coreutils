@@ -366,8 +366,7 @@ pub fn uu_app() -> Command {
 /// First looks the value up by name (or by id) via `lookup`. When no matching
 /// entry exists but the value is a plain integer, that integer is used as the
 /// id directly. This matches GNU, which accepts unused numeric ids such as
-/// `install -o 1100`. Returns `None` when the value is neither known nor numeric,
-/// or when it resolves to `u32::MAX`.
+/// `install -o 1100`. Returns `None` when the value is neither known nor a usable id.
 fn resolve_id(value: &str, lookup: impl Fn(&str) -> std::io::Result<u32>) -> Option<u32> {
     // `u32::MAX` is `(uid_t) -1`, which chown(2) reads as "leave this id
     // alone", so taking it would silently ignore the option instead of applying
