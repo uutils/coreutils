@@ -1105,3 +1105,22 @@ fn test_invalid_width_rejected_even_when_overridden() {
             .stderr_is(format!("fold: invalid number of columns: '{bad}\n"));
     }
 }
+
+#[uutests::wasi_ignore(Usize32BitOverflow)]
+#[test]
+fn test_width_close_to_max_rejected_even_when_overridden() {
+    let width = usize::MAX - 8;
+    for args in [
+        vec![format!("-w{width}"), "-w5".to_string()],
+        vec![format!("--width={width}"), "--width=5".to_string()],
+        vec![format!("-{width}"), "-w5".to_string()],
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(format!(
+                "fold: invalid number of columns: '{width}': Numerical result out of range\n"
+            ));
+    }
+}
