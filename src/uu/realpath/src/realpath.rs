@@ -16,11 +16,12 @@ use std::{
 };
 use uucore::translate;
 use uucore::{
-    display::{Quotable, print_verbatim},
+    display::print_verbatim,
     error::{FromIo, UResult},
     format_usage,
     fs::{MissingHandling, ResolveMode, canonicalize},
     line_ending::LineEnding,
+    quoting_style::locale_aware_shell_escape,
 };
 use uucore::{error::set_exit_code, fs::make_path_relative_to, show};
 
@@ -114,7 +115,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             relative_to.as_deref(),
             relative_base.as_deref(),
         );
-        if let Err(e) = result.map_err_context(|| path.maybe_quote().to_string()) {
+        if let Err(e) = result.map_err_context(|| locale_aware_shell_escape(path)) {
             if quiet {
                 set_exit_code(e.code());
             } else {
@@ -254,7 +255,7 @@ fn canonicalize_relative_option(
         None => None,
         Some(p) => Some(
             canonicalize_relative(&p, can_mode, resolve_mode)
-                .map_err_context(|| p.maybe_quote().to_string())?,
+                .map_err_context(|| locale_aware_shell_escape(&p))?,
         ),
     })
 }

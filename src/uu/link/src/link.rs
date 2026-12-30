@@ -8,9 +8,9 @@ use clap::{Arg, Command};
 use std::ffi::OsString;
 use std::fs::hard_link;
 use std::path::Path;
-use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult};
 use uucore::format_usage;
+use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::translate;
 
 pub mod options {
@@ -29,7 +29,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let new = Path::new(files[1]);
 
     hard_link(old, new).map_err_context(
-        || translate!("link-error-cannot-create-link", "new" => new.quote(), "old" => old.quote()),
+        || translate!("link-error-cannot-create-link", "new" => locale_aware_shell_escape_always(new), "old" => locale_aware_shell_escape_always(old)),
     )
 }
 
