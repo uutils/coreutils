@@ -2195,13 +2195,52 @@ fn backup_dest(dest: &Path, backup_path: &Path, is_dest_symlink: bool) -> CopyRe
     Ok(())
 }
 
+/// Whether `dest` is already the hard link that `--link` would create.
+fn is_already_linked(
+    source: &Path,
+    dest: &Path,
+    options: &Options,
+    source_in_command_line: bool,
+) -> bool {
+    options.copy_mode == CopyMode::Link
+        && options.backup == BackupMode::None
+        && options.update != UpdateMode::NoneFail
+        && match (
+            FileInformation::from_path(source, options.dereference(source_in_command_line)),
+            FileInformation::from_path(dest, false),
+        ) {
+            (Ok(s), Ok(d)) => s == d && s.has_id(),
+            _ => false,
+        }
+}
+
+/// Whether removing `dest` would remove `source` itself. One entry can have two
+/// paths, e.g. through a bind mount or on a case-insensitive filesystem.
+fn is_same_entry(source: &Path, dest: &Path) -> bool {
+    match (
+        FileInformation::from_path(source, false),
+        FileInformation::from_path(dest, false),
+    ) {
+        (Ok(s), Ok(d)) if s == d && s.has_id() => {
+            s.number_of_links() < 2
+                || (source.file_name() == dest.file_name()
+                    && paths_refer_to_same_file(
+                        source.with_file_name("."),
+                        dest.with_file_name("."),
+                        true,
+                    ))
+        }
+        _ => false,
+    }
+}
+
 /// Only allow a backup or unlink of a hard link if the paths resolve to
 /// distinct entries. A failed lookup cannot establish that it is safe.
 fn paths_are_distinct_entries(source: &Path, dest: &Path) -> bool {
     canonicalize(source, MissingHandling::Normal, ResolveMode::Physical)
         .ok()
         .zip(canonicalize(dest, MissingHandling::Normal, ResolveMode::Physical).ok())
-        .is_some_and(|(s, d)| s != d)
+        .is_some_and(|(s, d)| s != d && !is_same_entry(source, dest))
 }
 
 /// Decide whether source and destination files are the same and
@@ -2366,7 +2405,7 @@ fn delete_dest_if_needed_and_allowed(
                             // `cp -bf f f` only makes the backup, so keep the source.
                             && paths_are_distinct_entries(source, dest))
                 }
-                ClobberMode::RemoveDestination => true,
+                ClobberMode::RemoveDestination => !is_same_entry(source, dest),
                 ClobberMode::Standard => {
                     // Consider the following files:
                     //
@@ -2765,6 +2804,14 @@ fn copy_file(
         .as_ref()
         .is_some_and(|md| md.file_type().is_symlink());
     let dest_target_exists = dest.try_exists().unwrap_or(false);
+    if initial_dest_metadata.is_some()
+        && is_already_linked(source, dest, options, source_in_command_line)
+    {
+        if options.update == UpdateMode::All {
+            options.overwrite.verify(dest, options.debug)?;
+        }
+        return Err(CpError::Skipped);
+    }
     // Fail if dest is a dangling symlink or a symlink this program created previously
     if dest_is_symlink {
         if FileInformation::from_path(dest, false).is_ok_and(|info| symlinked_files.contains(&info))
@@ -2782,13 +2829,14 @@ fn copy_file(
             ));
         }
 
+        let removes_dest = matches!(
+            options.overwrite,
+            OverwriteMode::Clobber(ClobberMode::RemoveDestination)
+        ) && !is_same_entry(source, dest);
         let copy_contents = options.dereference(source_in_command_line) || !source_is_symlink;
         if copy_contents
             && !dest_target_exists
-            && !matches!(
-                options.overwrite,
-                OverwriteMode::Clobber(ClobberMode::RemoveDestination)
-            )
+            && !removes_dest
             && !is_symlink_loop(dest)
             && std::env::var_os("POSIXLY_CORRECT").is_none()
         {
@@ -2797,10 +2845,7 @@ fn copy_file(
             ));
         }
         if paths_refer_to_same_file(source, dest, true)
-            && matches!(
-                options.overwrite,
-                OverwriteMode::Clobber(ClobberMode::RemoveDestination)
-            )
+            && removes_dest
             && options.backup == BackupMode::None
         {
             delete_path(dest, options)?;
@@ -2847,7 +2892,9 @@ fn copy_file(
         }
         backup_path =
             handle_existing_dest(source, dest, options, source_in_command_line, copied_files)?;
-        if are_hardlinks_to_same_file(source, dest) {
+        if are_hardlinks_to_same_file(source, dest)
+            && FileInformation::from_path(dest, false).is_ok_and(|info| info.has_id())
+        {
             if options.copy_mode == CopyMode::Copy {
                 return Ok(());
             }
