@@ -618,7 +618,6 @@ fn string_to_combo(arg: &str) -> Option<&str> {
 ///   - If followed only by zeros (or nothing): banker's rounding (round to nearest even)
 ///
 /// Examples: "9600.49" -> 9600, "9600.51" -> 9600, "9600.5" -> 9600 (even), "9601.5" -> 9602 (even)
-/// TODO: there are two special cases "exta" → B19200 and "extb" → B38400
 fn parse_baud_with_rounding(normalized: &str) -> Option<u32> {
     let (int_part, frac_part) = match normalized.split_once('.') {
         Some((i, f)) => (i, Some(f)),
@@ -656,6 +655,13 @@ fn parse_baud_with_rounding(normalized: &str) -> Option<u32> {
 }
 
 fn string_to_baud(arg: &str, baud_type: flags::BaudType) -> Option<AllFlags<'_>> {
+    // Old names of these two speeds
+    let arg = match arg {
+        "exta" => "19200",
+        "extb" => "38400",
+        _ => arg,
+    };
+
     // Reject invalid formats
     if arg != arg.trim_end()
         || arg.trim().starts_with('-')
@@ -892,9 +898,6 @@ fn apply_char_mapping(termios: &mut Termios, mapping: &(S, u8)) {
 /// The state is a pair of 2 arrays:
 /// - (input flags ,output flags, control flags, local flags)
 /// - control characters
-///
-/// If state has fewer than 4 elements, no changes are applied. This is a defensive
-/// check that should never trigger since `parse_saved_state` rejects such states.
 fn apply_saved_state(termios: &mut Termios, state: &(CFlags, CCFlags)) {
     let (c_flags, cc_flags) = state;
     // Apply the four flag groups, done (as _) for MacOS size compatibility

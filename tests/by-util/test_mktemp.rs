@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) gpghome EILSEQ
+// spell-checker:ignore (words) gpghome EILSEQ GETPIPE
 
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
@@ -306,6 +306,53 @@ fn test_mktemp_dry_run() {
         .arg("-u")
         .arg(TEST_TEMPLATE9)
         .fails();
+}
+
+#[rstest::rstest]
+#[case::directory("-d")]
+#[case::dry_run("-u")]
+#[case::quiet("-q")]
+#[case::t("-t")]
+fn test_mktemp_repeated_flag(#[case] flag: &str) {
+    new_ucmd!()
+        .args(&[flag, flag, "-u", TEST_TEMPLATE1])
+        .succeeds();
+}
+
+#[rstest::rstest]
+#[case::p(&["-p", "a", "-p", "b"], "b", "")]
+#[case::tmpdir(&["--tmpdir=a", "--tmpdir=b"], "b", "")]
+#[case::suffix(&["-p", "a", "--suffix=.a", "--suffix=.b"], "a", ".b")]
+fn test_mktemp_repeated_option_keeps_last(
+    #[case] args: &[&str],
+    #[case] dir: &str,
+    #[case] suffix: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("a");
+    at.mkdir("b");
+    ucmd.args(args)
+        .args(&["-u", "XXXXXX"])
+        .succeeds()
+        .stdout_str_check(|out| {
+            let out = out.trim_end();
+            std::path::Path::new(out).parent() == Some(std::path::Path::new(dir))
+                && out.ends_with(suffix)
+        });
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_mktemp_tmpdir_without_value_resets_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("a");
+    let tmp = at.as_string();
+    ucmd.env(TMPDIR, &tmp)
+        .args(&["--tmpdir=a", "--tmpdir", "-u", "XXXXXX"])
+        .succeeds()
+        .stdout_str_check(|out| {
+            std::path::Path::new(out.trim_end()).parent() == Some(std::path::Path::new(&tmp))
+        });
 }
 
 #[test]
@@ -1028,6 +1075,7 @@ fn test_default_issue_4821_t_tmpdir_p() {
     let pathname = scene.fixtures.as_string();
     let result = scene
         .ucmd()
+        .env(TMPDIR, "")
         .arg("-t")
         .arg("-p")
         .arg(&pathname)
@@ -1354,4 +1402,60 @@ fn test_write_error_removes_the_temporary_directory() {
         .filter(|name| name.starts_with("keep-none-"))
         .collect();
     assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
+}
+
+// By the time that the name cannot be printed, its path may lead to a directory
+// that someone else put there. Nothing in that one is ours to remove.
+#[rstest::rstest]
+#[case::file(false)]
+#[case::directory(true)]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_write_error_after_the_parent_was_replaced(#[case] is_dir: bool) {
+    use nix::fcntl::{FcntlArg, fcntl};
+    use std::io::Write;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("ours");
+    at.mkdir("theirs");
+
+    // A full pipe holds mktemp back between creating the file and printing its name
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let capacity = fcntl(&writer, FcntlArg::F_GETPIPE_SZ).unwrap();
+    writer.write_all(&vec![0; capacity as usize]).unwrap();
+    // Ignore SIGPIPE, for the write to fail instead of killing mktemp
+    let option = if is_dir { "-d" } else { "" };
+    let mut child = ts
+        .cmd_shell(format!(
+            "trap '' PIPE; exec \"$BIN\" mktemp {option} -p ours XXXXXX"
+        ))
+        .env("BIN", &ts.bin_path)
+        .set_stdout(writer)
+        .run_no_wait();
+    let created = (0..500)
+        .find_map(|_| {
+            child.delay(10);
+            std::fs::read_dir(at.plus("ours")).unwrap().next()
+        })
+        .unwrap()
+        .unwrap()
+        .file_name();
+
+    at.rename("ours", "moved");
+    at.symlink_dir("theirs", "ours");
+    let same_name = at.plus("theirs").join(&created);
+    if is_dir {
+        std::fs::create_dir(&same_name).unwrap();
+    } else {
+        std::fs::write(&same_name, "a").unwrap();
+    }
+
+    drop(reader);
+    child
+        .wait()
+        .unwrap()
+        .code_is(1)
+        .stderr_is("mktemp: write error: Broken pipe\n");
+    assert!(same_name.exists());
+    assert!(!at.plus("moved").join(&created).exists());
 }

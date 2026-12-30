@@ -112,6 +112,16 @@ fn test_decode() {
 }
 
 #[test]
+fn test_decode_alias_hidden_from_help() {
+    // `-D` is kept for macOS compatibility, but should not be advertised.
+    new_ucmd!()
+        .arg("--help")
+        .succeeds()
+        .stdout_contains("--decode")
+        .stdout_does_not_contain("-D");
+}
+
+#[test]
 fn test_decode_repeat_flags() {
     let input = "aGVsbG8sIHdvcmxkIQ==\n"; // spell-checker:disable-line
     new_ucmd!()
@@ -297,6 +307,19 @@ cyBvdmVyIHRoZSBsYXp5IGRvZy4=
 ",
             // spell-checker:enable
         );
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_decode_with_closed_stdin() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" base64 -d <&-"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("base64: read error: Bad file descriptor\n");
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]

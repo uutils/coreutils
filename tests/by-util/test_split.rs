@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore xzaaa sixhundredfiftyonebytes ninetyonebytes threebytes asciilowercase ghijkl mnopq rstuv wxyz fivelines twohundredfortyonebytes onehundredlines nbbbb dxen ncccc rlimit NOFILE xdigit FSIZE sigxfsz
+// spell-checker:ignore xzaaa sixhundredfiftyonebytes ninetyonebytes threebytes asciilowercase ghijkl mnopq rstuv wxyz fivelines twohundredfortyonebytes onehundredlines nbbbb dxen ncccc rlimit NOFILE xdigit FSIZE sigxfsz nghijk
 
 use rand::{RngExt as _, SeedableRng, rng};
 use regex::Regex;
@@ -305,10 +305,53 @@ fn test_split_additional_suffix_hyphen_value() {
     assert_eq!(glob.collate(), at.read_bytes(name));
 }
 
+#[rstest]
+#[case::elide_empty_files("-e")]
+#[case::unbuffered("-u")]
+#[case::verbose("--verbose")]
+fn test_split_repeated_flag(#[case] flag: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n2\n");
+    ucmd.args(&[flag, flag, "in"]).succeeds();
+    assert_eq!(at.read("xaa"), "1\n2\n");
+}
+
+#[rstest]
+#[case::suffix_length(&["-a", "3", "-a", "1"], "xa")]
+#[case::additional_suffix(&["--additional-suffix=.a", "--additional-suffix=.b"], "xaa.b")]
+fn test_split_repeated_option_keeps_last(#[case] args: &[&str], #[case] file: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n");
+    ucmd.args(args).arg("in").succeeds();
+    assert_eq!(at.read(file), "1\n");
+}
+
+#[rstest]
+#[case::bytes(&["-b", "2", "-b", "3"])]
+#[case::line_bytes(&["-C", "2", "-C", "3"])]
+#[case::lines(&["-l", "2", "-l", "3"])]
+#[case::number(&["-n", "2", "-n", "3"])]
+fn test_split_repeated_strategy_fails(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", "1\n");
+    ucmd.args(args).arg("in").fails_with_code(1);
+}
+
 // note: the test_filter* tests below are unix-only
 // windows support has been waived for now because of the difficulty of getting
 // the `cmd` call right
 // see https://github.com/rust-lang/rust/issues/29494
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+#[cfg(unix)]
+fn test_filter_repeated_keeps_last() {
+    new_ucmd!()
+        .args(&["--filter=echo first", "--filter=cat"])
+        .pipe_in("1\n")
+        .succeeds()
+        .stdout_is("1\n");
+}
 
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
@@ -394,6 +437,28 @@ fn test_filter_broken_pipe() {
         .succeeds();
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_round_robin_filter_exiting_early_keeps_other_records() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    // The first record exceeds the pipe capacity, so split observes the filter closing.
+    let mut input = "x".repeat(2 * 1024 * 1024);
+    input.push_str("\n2\n3\n4\n5\n6\n");
+    at.write("input", &input);
+
+    ucmd.args(&[
+        "-n",
+        "r/2",
+        r#"--filter=if [ "$FILE" = xab ]; then cat > "$FILE"; fi"#,
+        "input",
+    ])
+    .succeeds()
+    .no_output();
+
+    assert_eq!(at.read("xab"), "2\n4\n6\n");
+}
+
 #[test]
 #[cfg(unix)]
 fn test_filter_with_kth_chunk() {
@@ -466,6 +531,46 @@ fn test_split_lines_number() {
         .args(&["--lines", "file"])
         .fails_with_code(1)
         .stderr_only("split: invalid number of lines: 'file'\n");
+}
+
+/// The line count is a plain decimal number, not a SIZE like `-b` takes.
+#[test]
+fn test_split_lines_number_is_decimal() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let name = "lines-decimal";
+    RandomFile::new(at, name).add_lines(20);
+    let glob = Glob::new(at, ".", r"x[[:alpha:]][[:alpha:]]$");
+
+    // A leading zero does not make the count octal, in `-l` or the
+    // obsolete `-NUMBER` form, and a leading `+` is allowed.
+    for (args, chunks) in [
+        (&["-l", "010"][..], 2),
+        (&["-010"][..], 2),
+        (&["-l", "+5"][..], 4),
+        (&["-l", " 5"][..], 4),
+    ] {
+        scene.ucmd().args(args).arg(name).succeeds().no_output();
+        assert_eq!(glob.count(), chunks);
+        assert_eq!(glob.collate(), at.read_bytes(name));
+        for file in glob.collect() {
+            at.remove(&file);
+        }
+    }
+
+    scene
+        .ucmd()
+        .args(&["-l", "0", name])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '0'\n");
+
+    for count in ["1k", "1K", "0x10", "1e2", "5b"] {
+        scene
+            .ucmd()
+            .args(&["-l", count, name])
+            .fails_with_code(1)
+            .stderr_only(format!("split: invalid number of lines: '{count}'\n"));
+    }
 }
 
 /// Test interference between split line size and IO buffer capacity.
@@ -1279,6 +1384,34 @@ fn test_number_kth_of_n_round_robin() {
         .stderr_contains("split: invalid chunk number: '10'");
 }
 
+/// The chunk number and count of `-n` are plain decimal numbers: a leading
+/// zero does not make them octal, and blanks and a `+` may come before them.
+#[rstest]
+#[case::leading_zeros("010/010", "z\n")]
+#[case::leading_zero_with_eight_and_nine("09/10", "xy")]
+#[case::blanks(" 2/\t5", "ghijkl")]
+#[case::plus_signs("+2/+5", "ghijkl")]
+fn test_number_kth_of_n_is_decimal(#[case] number: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-n", number, "asciilowercase.txt"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+/// Unlike a SIZE, the numbers of `-n` take no multiplier suffix and no hex.
+#[rstest]
+#[case::suffix("1/5k", "split: invalid number of chunks: '5k'\n")]
+#[case::block_suffix("1/5b", "split: invalid number of chunks: '5b'\n")]
+#[case::hex("1/0x5", "split: invalid number of chunks: '0x5'\n")]
+#[case::lines_suffix("l/1/5K", "split: invalid number of chunks: '5K'\n")]
+#[case::round_robin_hex("r/1/0x5", "split: invalid number of chunks: '0x5'\n")]
+fn test_number_rejects_size_syntax(#[case] number: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .args(&["-n", number, "asciilowercase.txt"])
+        .fails_with_code(1)
+        .stderr_only(expected);
+}
+
 #[test]
 fn test_split_number_with_io_blksize() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -2025,6 +2158,32 @@ fn test_round_robin_limited_file_descriptors() {
         .succeeds();
 }
 
+#[test]
+// TODO(#7542): Re-enable on Android once we figure out why rlimit is broken.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_number_bytes_chunk_larger_than_memory_limit() {
+    let scene = TestScenario::new(util_name!());
+    File::create(scene.fixtures.plus("large"))
+        .unwrap()
+        .set_len(256 * 1024 * 1024)
+        .unwrap();
+    // Coverage instrumentation and profile merging need additional address space.
+    let memory_limit = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+        128 * 1024 * 1024
+    } else {
+        64 * 1024 * 1024
+    };
+    for n in ["1/2", "2/2"] {
+        scene
+            .ucmd()
+            .args(&["-n", n, "large"])
+            .limit(Resource::AS, memory_limit, memory_limit)
+            .set_stdout(std::process::Stdio::null())
+            .succeeds()
+            .no_stderr();
+    }
+}
+
 // Chunks deferred because of the open files limit must still be created or
 // truncated when they receive no data, so a reused prefix keeps no stale bytes.
 #[rstest]
@@ -2653,6 +2812,27 @@ split: invalid number of bytes: '7zq'
         // message says the rest.
         assert!(stderr.contains("invalid number of lines"), "{stderr}");
         assert!(!stderr.contains("not a known unit"), "{stderr}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_snippet_line_count_has_no_size_help() {
+        let result = new_ucmd!()
+            .terminal_sim_stderr()
+            .args(&["-l", "3k", "/dev/null"])
+            .fails_with_code(1);
+
+        // `-l` takes no unit, so the SIZE help must not suggest one.
+        assert_eq!(
+            result.stderr_as_displayed(),
+            "\
+split: invalid number of lines: '3k'
+   ╭─[ split:1:10 ]
+   │
+ 1 │ split -l 3k /dev/null
+   │          ──
+───╯"
+        );
     }
 
     #[test]

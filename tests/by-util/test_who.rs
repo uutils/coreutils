@@ -40,6 +40,11 @@ fn test_count() {
     ignore = "Issue #7174 - Test not supported on ARM64 Linux"
 )]
 fn test_boot() {
+    // Without a utmp file, GNU guesses the boot time from other files; we print nothing.
+    #[cfg(target_os = "linux")]
+    if !std::path::Path::new("/var/run/utmp").exists() {
+        return;
+    }
     let ts = TestScenario::new(util_name!());
     for opt in ["-b", "--boot", "--b"] {
         let expected_stdout = unwrap_or_return!(expected_result(&ts, &[opt])).stdout_move_str();
@@ -320,6 +325,7 @@ fn test_short_list_piped_to_dev_full() {
 /// field sizes.
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 mod utmp_file {
+    use rstest::rstest;
     use uutests::at_and_ucmd;
     use uutests::util::CmdResult;
 
@@ -455,6 +461,26 @@ mod utmp_file {
         run_who(&records(), &[]).stdout_is("alice    ttyNotThere  Nov 14 22:13 (example.org)\n");
     }
 
+    #[rstest]
+    #[case::c_locale(
+        "C",
+        "NAME     LINE         TIME         COMMENT\nalice    ttyNotThere  Nov 14 22:13 (example.org)\n"
+    )]
+    #[case::other_locale(
+        "C.UTF-8",
+        "NAME     LINE         TIME             COMMENT\nalice    ttyNotThere  2023-11-14 22:13 (example.org)\n"
+    )]
+    fn test_heading_matches_time_width(#[case] locale: &str, #[case] expected: &str) {
+        let (at, mut ucmd) = at_and_ucmd!();
+        let bytes: Vec<u8> = records().iter().flat_map(Record::to_bytes).collect();
+        at.write_bytes("utmp", &bytes);
+        ucmd.env("LC_ALL", locale)
+            .env("TZ", "UTC")
+            .args(&["-H", "utmp"])
+            .succeeds()
+            .stdout_is(expected);
+    }
+
     #[test]
     fn test_each_selector() {
         let cases = [
@@ -515,5 +541,25 @@ alice    ? ttyNotThere  Nov 14 22:13   ?          3456 (example.org)
     #[test]
     fn test_run_level_without_previous_level() {
         run_who(&[run_level(0, b'5')], &["-r"]).stdout_is("         run-level 5  Nov 14 22:13\n");
+    }
+
+    #[cfg(feature = "json")]
+    #[rstest::rstest]
+    #[case::boot("-b", serde_json::json!({"tty": "system boot", "time": "Nov 14 22:13"}))]
+    #[case::dead("-d", serde_json::json!({
+        "tty": "pts/98", "time": "Nov 14 22:13", "pid": 4567, "comment": "id=ts/8 term=1 exit=2"
+    }))]
+    #[case::users("-u", serde_json::json!({
+        "user": "alice", "tty": "ttyNotThere", "time": "Nov 14 22:13", "idle": "?", "pid": 3456,
+        "comment": "(example.org)"
+    }))]
+    #[case::mesg("-T", serde_json::json!({
+        "user": "alice", "writeable_tty": "?", "tty": "ttyNotThere", "time": "Nov 14 22:13",
+        "comment": "(example.org)"
+    }))]
+    fn test_json(#[case] arg: &str, #[case] expected: serde_json::Value) {
+        let result = run_who(&records(), &["--output-format=json", arg]);
+        let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+        assert_eq!(value, serde_json::json!([expected]));
     }
 }

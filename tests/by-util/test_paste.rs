@@ -9,6 +9,8 @@
 use std::os::unix::ffi::OsStringExt;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
+#[cfg(unix)]
+use uutests::{util::TestScenario, util_name};
 
 struct TestData<'b> {
     name: &'b str,
@@ -526,6 +528,43 @@ fn test_dev_zero_closed_pipe() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn test_serial_with_limited_memory() {
+    use rlimit::Resource;
+    use std::io::Write;
+    use std::process::Stdio;
+    use uutests::util::TestScenario;
+
+    let ts = TestScenario::new(uutests::util_name!());
+    // Serial mode joins every line of a file into one output line; the input is
+    // larger than the child's memory limit, so that line must not be held whole.
+    let path = ts.fixtures.plus("many-lines");
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let chunk = b"a\n".repeat(512 * 1024);
+    for _ in 0..128 {
+        file.write_all(&chunk).unwrap();
+    }
+    file.flush().unwrap();
+    drop(file);
+    let mut cmd = ts.ucmd();
+    cmd.args(&["-s", "many-lines"]).set_stdout(Stdio::null());
+    if std::env::var("UUTESTS_WASM_RUNNER").is_ok() {
+        cmd.env(
+            "WASMTIME_WASM_MAX_MEMORY_SIZE",
+            (64 * 1024 * 1024).to_string(),
+        );
+    } else {
+        let memory_limit = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            128 * 1024 * 1024
+        } else {
+            64 * 1024 * 1024
+        };
+        cmd.limit(Resource::AS, memory_limit, memory_limit);
+    }
+    cmd.succeeds().no_stderr();
+}
+
+#[test]
 fn test_repeated_delimiter_takes_the_last() {
     // GNU lets a later -d override an earlier one rather than erroring.
     new_ucmd!()
@@ -628,4 +667,40 @@ fn test_read_error_names_the_file() {
     ucmd.arg("sub")
         .fails_with_code(1)
         .stderr_only("paste: sub: Is a directory\n");
+}
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+#[cfg(unix)]
+fn test_closed_stdin() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("in", "a\n");
+    let bad_descriptor = "paste: -: Bad file descriptor\n";
+    for (command, stdout, stderr) in [
+        ("in - <&-", "", "paste: standard input is closed\n"),
+        ("- in <&-", "", "paste: standard input is closed\n"),
+        (
+            "- missing <&-",
+            "",
+            "paste: missing: No such file or directory\n",
+        ),
+        ("- <&-", "", bad_descriptor),
+        ("- - <&-", "", bad_descriptor),
+        ("-s in - <&-", "a\n", bad_descriptor),
+        // A write-only stdin cannot be read either.
+        ("- 0>out", "", bad_descriptor),
+    ] {
+        scene
+            .cmd_shell(format!("\"$BIN\" paste {command}"))
+            .env("BIN", &scene.bin_path)
+            .fails_with_code(1)
+            .stdout_is(stdout)
+            .stderr_is(stderr);
+    }
+    // It does not matter when stdin is not read.
+    scene
+        .cmd_shell("\"$BIN\" paste in <&-")
+        .env("BIN", &scene.bin_path)
+        .succeeds()
+        .stdout_only("a\n");
 }

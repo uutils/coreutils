@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore fname, tname, fpath, specfile, testfile, unspec, ifile, ofile, outfile, fullblock, urand, fileio, atoe, atoibm, availible, behaviour, bmax, bremain, btotal, cflags, creat, ctable, ctty, datastructures, doesnt, etoa, fileout, fname, gnudd, iconvflags, iseek, nocache, noctty, noerror, nofollow, nolinks, nonblock, oconvflags, oseek, outfile, parseargs, rlen, rmax, rposition, rremain, rsofar, rstat, sigusr, sigval, wlen, wstat abcdefghijklm abcdefghi nabcde nabcdefg abcdefg fifoname FADV DONTNEED FSIZE SIGXFSZ rusage maxrss cdefg ncdefg cdefh
+// spell-checker:ignore fname, tname, fpath, specfile, testfile, unspec, ifile, ofile, outfile, fullblock, urand, fileio, atoe, atoibm, availible, behaviour, bmax, bremain, btotal, cflags, creat, ctable, ctty, datastructures, doesnt, etoa, fileout, fname, gnudd, iconvflags, iseek, nocache, noctty, noerror, nofollow, nolinks, nonblock, oconvflags, oseek, outfile, parseargs, rlen, rmax, rposition, rremain, rsofar, rstat, sigusr, sigval, wlen, wstat abcdefghijklm abcdefghi nabcde nabcdefg abcdefg fifoname FADV DONTNEED FSIZE SIGXFSZ rusage maxrss cdefg ncdefg cdefh lseek ESPIPE
 
 use rstest::rstest;
 use uutests::at_and_ucmd;
@@ -382,13 +382,36 @@ fn test_final_stats_noxfer() {
         .stderr_only("0+0 records in\n0+0 records out\n");
 }
 
+#[rstest]
+#[case::none_last("progress,none", "")]
+#[case::noxfer_last("none,noxfer", "0+1 records in\n0+1 records out\n")]
+fn test_status_level_list_last_wins(#[case] level: &str, #[case] stderr: &str) {
+    new_ucmd!()
+        .arg(format!("status={level}"))
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_is("abc")
+        .stderr_is(stderr);
+}
+
+#[rstest]
+#[case::unknown("none,bogus", "bogus")]
+#[case::empty("none,", "")]
+fn test_status_level_list_invalid(#[case] level: &str, #[case] invalid: &str) {
+    new_ucmd!()
+        .arg(format!("status={level}"))
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(format!("dd: invalid status level: '{invalid}'\n"));
+}
+
 #[test]
 fn test_final_stats_unspec() {
     new_ucmd!()
         .succeeds()
         .stderr_contains("0+0 records in\n0+0 records out\n0 bytes copied, ")
         .stderr_matches(&Regex::new(r"\d(\.\d+)?(e-\d\d)? s, ").unwrap())
-        .stderr_contains("0.0 B/s");
+        .stderr_contains("0.0 kB/s");
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -501,7 +524,7 @@ fn test_null_stats() {
         .succeeds()
         .stderr_contains("0+0 records in\n0+0 records out\n0 bytes copied, ")
         .stderr_matches(&Regex::new(r"\d(\.\d+)?(e-\d\d)? s, ").unwrap())
-        .stderr_contains("0.0 B/s");
+        .stderr_contains("0.0 kB/s");
 }
 
 #[test]
@@ -843,6 +866,76 @@ fn test_skip_beyond_file_seekable_stdin() {
                 "'standard input': cannot skip to specified offset\n0+0 records in\n0+0 records out\n",
             );
     }
+}
+
+#[cfg(target_os = "linux")]
+fn dd_with_seek_error(scene: &TestScenario, error: &str) -> Option<UCommand> {
+    let injection = format!("inject=lseek:error={error}");
+    if !Command::new("strace")
+        .args(["-o", "/dev/null", "-e", &injection, "true"])
+        .output()
+        .is_ok_and(|output| output.status.success())
+    {
+        eprintln!("Skipping: strace fault injection is unavailable");
+        return None;
+    }
+
+    let input_path = scene.fixtures.plus_as_string("in");
+    let mut cmd = scene.cmd("strace");
+    cmd.args(&["-o", "/dev/null", "-e", &injection])
+        // Limit injected errors to the input, leaving coverage profile seeks intact.
+        .args(&["-P", &input_path])
+        .arg(&scene.bin_path)
+        .arg(util_name!())
+        .arg("if=in");
+    Some(cmd)
+}
+
+#[rstest]
+#[case("ESPIPE", None)]
+#[case("EIO", Some("Input/output error"))]
+#[case("EINVAL", Some("Invalid input"))]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+fn test_skip_file_seek_error(
+    #[case] error: &str,
+    #[case] expected_error: Option<&str>,
+    #[values(&["bs=1", "skip=4"], &["bs=2", "skip=2"], &["bs=3", "skip=4", "iflag=skip_bytes"])]
+    args: &[&str],
+) {
+    // EFI variable files are readable but reject lseek with ESPIPE.
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("in", "1234payload");
+    let Some(mut cmd) = dd_with_seek_error(&scene, error) else {
+        return;
+    };
+    let result = cmd.arg("status=none").args(args).run();
+    if let Some(message) = expected_error {
+        result.failure().no_stdout().stderr_contains(message);
+    } else {
+        result.success().stdout_only("payload");
+    }
+}
+
+#[rstest]
+#[case::short(
+    "123",
+    "status=noxfer",
+    "dd: 'in': cannot skip to specified offset\n0+0 records in\n0+0 records out\n"
+)]
+#[case::exact("1234", "status=noxfer", "0+0 records in\n0+0 records out\n")]
+#[case::quiet("123", "status=none", "")]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+fn test_skip_file_eof(#[case] input: &str, #[case] status: &str, #[case] stderr: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("in", input);
+    let Some(mut cmd) = dd_with_seek_error(&scene, "ESPIPE") else {
+        return;
+    };
+    cmd.args(&["bs=2", "skip=2", status])
+        .succeeds()
+        .stderr_only(stderr);
 }
 
 #[test]
@@ -1859,6 +1952,61 @@ fn test_skip_input_fifo() {
         .stderr_only("0+0 records in\n0+0 records out\n");
 }
 
+/// A plain write to an output FIFO, which `dd` opens without looking up
+/// its type first.
+#[test]
+#[cfg(unix)]
+fn test_write_output_fifo() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkfifo("fifo");
+
+    let mut ucmd = ts.ucmd();
+    let child = ucmd
+        .args(&["of=fifo", "status=noxfer"])
+        .pipe_in("hello")
+        .run_no_wait();
+
+    assert_eq!(std::fs::read(at.plus("fifo")).unwrap(), b"hello");
+
+    child
+        .wait()
+        .unwrap()
+        .success()
+        .stderr_only("0+1 records in\n0+1 records out\n");
+}
+
+/// `dd` must not stat `if=` or `of=` when no option needs the file type.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::new_output(false)]
+#[case::existing_output(true)]
+fn test_no_stat_of_operands(#[case] existing: bool) {
+    let (at, ts) = uutests::at_and_ts!();
+    at.write("infile", "hello");
+    if existing {
+        at.write("outfile", "old contents");
+    }
+    if !Command::new("strace")
+        .args(["-o", "/dev/null", "true"])
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("skipping: strace is unavailable");
+        return;
+    }
+    ts.cmd("strace")
+        .args(&["-y", "-o", "trace", "-e", "trace=%%stat"])
+        .arg(&ts.bin_path)
+        .args(&["dd", "if=infile", "of=outfile", "status=none"])
+        .succeeds();
+    assert_eq!(at.read("outfile"), "hello");
+    let trace = at.read("trace");
+    assert!(!trace.contains("infile"), "{trace}");
+    assert!(!trace.contains("outfile"), "{trace}");
+}
+
 /// Test for reading part of stdin from each of two child processes.
 #[cfg(not(windows))]
 #[test]
@@ -2143,7 +2291,9 @@ fn test_iflag_direct_read_uses_aligned_buffer() {
 }
 
 // `dd` has to accept a `bs=` far larger than the data it will copy, the way
-// GNU dd does, so the copy buffer must not fault in its pages.
+// GNU dd does, so the copy buffer must not fault in its pages. 512 MiB is
+// large enough that faulting it in would exceed the RSS threshold below,
+// while still fitting in the address space of memory-constrained CI hosts.
 #[test]
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn test_large_bs_does_not_fault_in_copy_buffer() {
@@ -2169,10 +2319,10 @@ fn test_large_bs_does_not_fault_in_copy_buffer() {
         usage.ru_maxrss
     }
 
-    let growth = peak_rss_kib("bs=4G") - peak_rss_kib("bs=4K");
+    let growth = peak_rss_kib("bs=512M") - peak_rss_kib("bs=4K");
     assert!(
         growth < 64 << 10,
-        "a 4 GiB copy buffer raised peak RSS by {growth} KiB"
+        "a 512 MiB copy buffer raised peak RSS by {growth} KiB"
     );
 }
 
@@ -2442,32 +2592,38 @@ fn test_nocache_eof_fadvise_zero_length() {
 }
 
 #[test]
-#[cfg(not(target_os = "openbsd"))]
+#[cfg(not(any(target_os = "openbsd", windows)))]
 #[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_iso8859_1_case_conversion() {
     use std::process::Command;
     // Test ISO-8859-1 case conversion for accented characters
     // Skip test if required locale is not available (common in CI environments)
-    let locale_test = Command::new("locale")
+    let locale = Command::new("locale")
         .arg("-a")
         .output()
         .ok()
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .is_some_and(|locales| locales.contains("fr_FR"));
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .and_then(|locales| {
+            locales
+                .lines()
+                .find(|name| {
+                    let name = name.to_lowercase().replace('-', "");
+                    name == "fr_fr.iso88591"
+                })
+                .map(str::to_owned)
+        });
 
-    if !locale_test {
-        eprintln!("Skipping ISO-8859-1 test: French locale not available");
+    let Some(locale) = locale else {
+        eprintln!("Skipping ISO-8859-1 test: ISO-8859-1 French locale not available");
         return;
-    }
-
-    let locale = "fr_FR";
+    };
 
     // É (0xC9) should convert to é (0xE9) with lcase
     let input = vec![0xC9, 0x0A]; // É\n in ISO-8859-1
     let expected = vec![0xE9, 0x0A]; // é\n in ISO-8859-1
     let result = new_ucmd!()
         .args(&["conv=lcase", "status=none"])
-        .env("LC_ALL", locale)
+        .env("LC_ALL", &locale)
         .pipe_in(input)
         .succeeds();
     assert_eq!(result.stdout(), expected);
@@ -2477,7 +2633,7 @@ fn test_iso8859_1_case_conversion() {
     let expected = vec![0xC9, 0x0A]; // É\n in ISO-8859-1
     let result = new_ucmd!()
         .args(&["conv=ucase", "status=none"])
-        .env("LC_ALL", locale)
+        .env("LC_ALL", &locale)
         .pipe_in(input)
         .succeeds();
     assert_eq!(result.stdout(), expected);

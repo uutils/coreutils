@@ -420,7 +420,7 @@ fn short_circuit_write_error() {
         .arg("12")
         .arg("10")
         .set_stdout(f)
-        .fails()
+        .fails_with_code(1)
         .stderr_is("factor: write error: No space left on device\n");
 }
 
@@ -1759,6 +1759,67 @@ fn invalid_number_error_keeps_its_place_in_the_output() {
         .stdout_is(expected);
 }
 
+#[test]
+fn test_empty_stdin() {
+    new_ucmd!().pipe_in("").succeeds().no_output();
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::closed(r#"exec "$0" factor <&-"#)]
+#[case::write_only(r#"exec "$0" factor 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("factor: error reading input: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_operand_with_closed_stdin() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" factor 1 <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_only("1:\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::closed(r#"exec "$0" factor 1 >&-"#)]
+#[case::read_only(r#"echo 1 | "$0" factor 1</dev/null"#)]
+fn test_unwritable_stdout(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("factor: write error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_empty_input_with_closed_stdout() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" factor </dev/null >&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .no_output();
+}
+
 #[cfg(unix)]
 #[test]
 fn test_stdin_clean_error_message() {
@@ -1777,4 +1838,24 @@ fn test_stdin_clean_error_message() {
         .set_stdin(dir_as_file)
         .fails()
         .stderr_is("factor: error reading input: Is a directory\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_terminal_input_flushes_before_eof() {
+    let mut child = new_ucmd!()
+        .terminal_sim_stdio(uutests::util::TerminalSimulation {
+            stdin: true,
+            ..Default::default()
+        })
+        .run_no_wait();
+    child.write_in("12\n");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while child.stdout_all().is_empty() && std::time::Instant::now() < deadline {
+        child.delay(10);
+    }
+    let output_before_eof = child.stdout_all();
+    child.close_stdin();
+    child.wait().unwrap().success().no_stderr();
+    assert_eq!(output_before_eof, "12: 2 2 3\n");
 }

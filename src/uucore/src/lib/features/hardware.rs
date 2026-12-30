@@ -44,6 +44,7 @@
 
 use std::collections::BTreeSet;
 use std::env;
+use std::str::FromStr;
 use std::sync::OnceLock;
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
@@ -66,10 +67,10 @@ pub enum HardwareFeature {
 
 pub struct InvalidHardwareFeature;
 
-impl TryFrom<&str> for HardwareFeature {
-    type Error = InvalidHardwareFeature;
+impl FromStr for HardwareFeature {
+    type Err = InvalidHardwareFeature;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         use HardwareFeature::{Asimd, Avx, Avx2, Avx512, Pclmulqdq, Pmull, Sse2};
         // TODO: like GNU, accept `PCLMULQDQ` for `Pclmulqdq` and `PMULL` for
         // `Pmull`.
@@ -154,18 +155,10 @@ impl CpuFeatures {
     }
 
     fn detect_impl() -> Self {
-        let set = [
-            (HardwareFeature::Avx512, detect_avx512 as fn() -> bool),
-            (HardwareFeature::Avx2, detect_avx2),
-            (HardwareFeature::Avx, detect_avx),
-            (HardwareFeature::Pclmulqdq, detect_pclmulqdq),
-            (HardwareFeature::Pmull, detect_pmull),
-            (HardwareFeature::Sse2, detect_sse2),
-            (HardwareFeature::Asimd, detect_asimd),
-        ]
-        .into_iter()
-        .filter_map(|(feat, detect)| detect().then_some(feat))
-        .collect();
+        let set = FEATURE_DETECTORS
+            .iter()
+            .filter_map(|(feat, detect)| detect().then_some(*feat))
+            .collect();
 
         Self { set }
     }
@@ -251,15 +244,32 @@ impl HasHardwareFeatures for SimdPolicy {
 
 // Platform-specific feature detection
 
+/// A feature this architecture can have, with its detector.
+type FeatureDetector = (HardwareFeature, fn() -> bool);
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const FEATURE_DETECTORS: &[FeatureDetector] = &[
+    (HardwareFeature::Avx512, detect_avx512),
+    (HardwareFeature::Avx2, detect_avx2),
+    (HardwareFeature::Avx, detect_avx),
+    (HardwareFeature::Pclmulqdq, detect_pclmulqdq),
+    (HardwareFeature::Sse2, detect_sse2),
+];
+
+#[cfg(target_arch = "aarch64")]
+const FEATURE_DETECTORS: &[FeatureDetector] = &[
+    (HardwareFeature::Pmull, detect_pmull),
+    (HardwareFeature::Asimd, detect_asimd),
+];
+
+// No hardware feature detectors are currently supported on this target.
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+const FEATURE_DETECTORS: &[FeatureDetector] = &[];
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_avx512() -> bool {
     std::arch::is_x86_feature_detected!("avx512f")
         && std::arch::is_x86_feature_detected!("avx512bw")
-}
-
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn detect_avx512() -> bool {
-    false
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -267,19 +277,9 @@ fn detect_avx2() -> bool {
     std::arch::is_x86_feature_detected!("avx2")
 }
 
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn detect_avx2() -> bool {
-    false
-}
-
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_avx() -> bool {
     std::arch::is_x86_feature_detected!("avx")
-}
-
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn detect_avx() -> bool {
-    false
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -287,19 +287,9 @@ fn detect_pclmulqdq() -> bool {
     std::arch::is_x86_feature_detected!("pclmulqdq")
 }
 
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn detect_pclmulqdq() -> bool {
-    false
-}
-
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn detect_sse2() -> bool {
     std::arch::is_x86_feature_detected!("sse2")
-}
-
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn detect_sse2() -> bool {
-    false
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -307,20 +297,9 @@ fn detect_asimd() -> bool {
     std::arch::is_aarch64_feature_detected!("asimd")
 }
 
-#[cfg(not(target_arch = "aarch64"))]
-fn detect_asimd() -> bool {
-    false
-}
-
 #[cfg(target_arch = "aarch64")]
 fn detect_pmull() -> bool {
-    // PMULL is an optional extension. ASIMD alone is not enough.
     std::arch::is_aarch64_feature_detected!("pmull")
-}
-
-#[cfg(not(target_arch = "aarch64"))]
-fn detect_pmull() -> bool {
-    false
 }
 
 // GLIBC_TUNABLES parsing
@@ -349,7 +328,7 @@ fn parse_disabled_features(tunables: &str) -> BTreeSet<HardwareFeature> {
     hwcaps
         .split(',')
         .filter_map(|item| item.strip_prefix('-'))
-        .filter_map(|name| HardwareFeature::try_from(name).ok())
+        .filter_map(|name| HardwareFeature::from_str(name).ok())
         .collect()
 }
 

@@ -196,7 +196,7 @@ fn parse_range_list(list: &str, is_field: bool) -> Result<Vec<Range>, RangeError
     // each, so stepping past an item is its length plus one.
     let mut at = 0;
 
-    for item in list.split([',', ' ']) {
+    for item in list.split([',', ' ', '\t']) {
         let span = at..at + item.len();
         at = span.end + 1;
         // A stray separator leaves an empty item, which GNU reads as position

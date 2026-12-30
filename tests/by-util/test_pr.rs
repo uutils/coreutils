@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) Sdivide ading tfre xfeab xffe
+// spell-checker:ignore (ToDO) Sdivide ading tfre xfeab xffe nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 use jiff::{Timestamp, ToSpan};
 use regex::Regex;
@@ -367,6 +367,20 @@ fn test_with_columns() {
     }
 }
 
+#[rstest]
+#[case::short(&["-2", "-W9"])]
+#[case::long(&["--columns=2", "--page-width=9"])]
+#[case::page_width_first(&["-2", "-W9", "-w15"])]
+#[case::page_width_last(&["-2", "-w15", "-W9"])]
+fn test_page_width_with_columns(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(&["-t", "-S,"])
+        .args(args)
+        .pipe_in("abcdefgh\nx\nABCDEFGH\nY\n")
+        .succeeds()
+        .stdout_only("abcd,ABCD\nx   ,Y\n");
+}
+
 #[test]
 fn test_with_columns_and_across_option() {
     let test_file_path = "column.log";
@@ -446,14 +460,23 @@ fn test_with_mpr() {
         );
 }
 
-#[test]
-fn test_with_mpr_and_columns_options() {
-    let test_file_path = "column.log";
+#[rstest]
+#[case::long(&["--columns=2", "-m"])]
+#[case::short_before_merge(&["-2", "-m"])]
+#[case::short_after_merge(&["-m", "-2"])]
+#[case::single_column(&["-1", "-m"])]
+#[case::short_with_across(&["-a", "-2", "-m"])]
+fn test_merge_rejects_columns(#[case] args: &[&str]) {
     new_ucmd!()
-        .args(&["--columns=2", "-m", "-n", test_file_path])
-        .fails()
+        .args(args)
+        .arg("column.log")
+        .fails_with_code(1)
         .stderr_only("pr: cannot specify number of columns when printing in parallel\n");
+}
 
+#[test]
+fn test_merge_rejects_across() {
+    let test_file_path = "column.log";
     new_ucmd!()
         .args(&["-a", "-m", "-n", test_file_path])
         .fails()
@@ -914,12 +937,26 @@ fn test_b_flag_backwards_compat() {
 
 #[test]
 fn test_page_header_width() {
-    let whitespace = " ".repeat(50);
     let blank_lines = "\n".repeat(61);
     let datetime_pattern = r"\d\d\d\d-\d\d-\d\d \d\d:\d\d";
-    let pattern = format!("\n\n{datetime_pattern}{whitespace}Page 1\n\n\na{blank_lines}");
-    let regex = Regex::new(&pattern).unwrap();
-    new_ucmd!().pipe_in("a").succeeds().stdout_matches(&regex);
+    // The header fills the page width, with or without -J.
+    for (args, padding) in [
+        (&[][..], 50),
+        (&["-W", "40"], 18),
+        (&["-w", "40"], 18),
+        (&["-J", "-W", "40"], 18),
+        (&["-J", "-w", "40"], 18),
+        (&["-J", "-W", "100"], 78),
+    ] {
+        let whitespace = " ".repeat(padding);
+        let pattern = format!("^\n\n{datetime_pattern}{whitespace}Page 1\n\n\na{blank_lines}$");
+        let regex = Regex::new(&pattern).unwrap();
+        new_ucmd!()
+            .args(args)
+            .pipe_in("a")
+            .succeeds()
+            .stdout_matches(&regex);
+    }
 }
 
 #[test]
@@ -936,15 +973,58 @@ fn test_separator_options_default_values() {
         .succeeds();
 }
 
-#[test]
-fn test_omit_pagination_option() {
-    // -T/--omit-pagination omits headers/trailers and eliminates form feeds
-    // TODO: verify output matches GNU pr behavior (form feed elimination)
-    new_ucmd!().args(&["-T"]).pipe_in("a\nb\n").succeeds();
+#[rstest]
+#[case::short_option(&["-t", "-l", "12", "+2:2"], 12)]
+#[case::long_option(&["--omit-header", "-l12", "--pages=2:2"], 12)]
+#[case::omit_pagination(&["-T", "-l12", "+2:2"], 12)]
+#[case::default_length(&["-t", "+2:2"], 66)]
+#[case::form_feed(&["-t", "-F", "+2:2"], 66)]
+fn test_full_page_length_without_headers(#[case] args: &[&str], #[case] length: usize) {
+    let expected = "second\n".repeat(length);
+    let input = format!("{}{expected}third\n", "first\n".repeat(length));
     new_ucmd!()
-        .args(&["--omit-pagination"])
-        .pipe_in("a\nb\n")
-        .succeeds();
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::after_newline(&["-t"], "A\n\x0cB\n", "A\n\x0cB\n")]
+#[case::down(&["-t", "-2", "-J", "-S:"], "A\nB\n\x0cC\nD\n", "A:B\n\x0cC:D\n")]
+#[case::across(&["-t", "-2", "-a", "-J", "-S:"], "A\nB\nC\x0cD\nE\n", "A:B\nC\n\x0cD:E\n")]
+#[case::empty_pages(&["-t", "-n:1"], "\x0c\x0c\nA\n\x0c", "\x0c\x0c1:A\n\x0c")]
+#[case::selected_page(&["-t", "+2:2"], "A\x0cB\x0cC", "B\n\x0c")]
+#[case::implicit_omit_header(&["-l10"], "A\x0c\nB", "A\n\x0cB\n")]
+#[case::short_page_implies_t(&["-T", "-l2"], "A\n\x0cB\n", "A\n\x0cB\n")]
+#[case::full_page(&["-t", "-l2", "+2:2"], "A\nB\n\x0c\nC\n", "C\n")]
+#[case::full_columns_down(&["-t", "-l2", "-2", "-J", "-S:", "+2"], "1\n2\n3\n4\nA\nB\n\x0cC\n", "A:C\nB\n")]
+#[case::full_columns_across(&["-t", "-l2", "-2", "-a", "-J", "-S:", "+2"], "1\n2\n3\n4\nA\n\x0cB\nC\n", "A:B\nC\n")]
+#[case::only_input_breaks(&["-t", "-F", "-l2"], "A\nB\nC\n\x0cD", "A\nB\nC\n\x0cD\n")]
+#[case::double_space(&["-t", "-d"], "A\x0cB\n\x0c", "A\n\x0cB\n\n\x0c")]
+#[case::omit_pagination(&["-T"], "\x0cA\n\x0c\x0cB\n", "A\nB\n")]
+#[case::omit_last(&["-t", "--omit-pagination"], "A\n\x0cB\n", "A\nB\n")]
+#[case::keep_last(&["-T", "-t"], "A\n\x0cB\n", "A\n\x0cB\n")]
+fn test_input_form_feeds_without_headers(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_merge_input_form_feeds_without_headers() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("left", "A\n\x0c\x0cB\n");
+    at.write("right", "1\n\x0c2\n");
+    ucmd.args(&["-m", "-t", "-J", "-S:", "left", "right"])
+        .succeeds()
+        .stdout_only("A:1\n\x0c:2\n\x0cB:\n");
 }
 
 #[test]
@@ -1221,6 +1301,42 @@ fn test_simple_expand_tab() {
         .pipe_in("hello\tworld\nabc\tdef\n\tleading\ntrail\t\n8chars00\t\n")
         .succeeds()
         .stdout_matches(&output_regex);
+}
+
+#[test]
+fn test_expand_tab_after_non_ascii_character() {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["-t", "-e4"])
+        .pipe_in("aé\tQ\n")
+        .succeeds()
+        .stdout_only("aé   Q\n");
+}
+
+#[test]
+fn test_backspace_at_start_of_column() {
+    new_ucmd!()
+        .arg("-t")
+        .pipe_in("\x08L\nx\x08\x08R\n\t\x08\x08Z\n")
+        .succeeds()
+        .stdout_only("L\nx\x08R\n\t\x08\x08Z\n");
+}
+
+#[rstest]
+#[case::tab("-e4", "ab\x08\tQ\n", "ab\x08   Q\n")]
+#[case::zero_width_control("-e4", "a\r\x08\tQ\n", "a\r\x08    Q\n")]
+#[case::custom_tab_then_tab("-e@3", "ab\x08@Q\tR\n", "ab\x08  Q    R\n")]
+#[case::backspace_as_input_tab("-e\x083", "\x08a\x08Q\n", "   a  Q\n")]
+fn test_tab_expansion_with_backspaces(
+    #[case] option: &str,
+    #[case] input: &str,
+    #[case] output: &str,
+) {
+    new_ucmd!()
+        .args(&["-t", option])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(output);
 }
 
 #[test]
@@ -1517,6 +1633,28 @@ fn test_missing_file_error_message() {
         .stderr_does_not_contain("(os error");
 }
 
+#[rstest]
+#[case::first(&["-t", "missing", "a"], "a\n")]
+#[case::between(&["-t", "a", "missing", "b"], "a\nb\n")]
+#[case::suppressed(&["-t", "-r", "missing", "a"], "a\n")]
+#[case::merge_first(&["-t", "-m", "missing", "a"], "a\n")]
+#[case::merge_last(&["-t", "-m", "a", "missing"], "a\n")]
+#[case::merge_between(&["-t", "-m", "-s,", "a", "missing", "b"], "a,b\n")]
+#[case::merge_keeps_width(&["-t", "-m", "missing", "long"], "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n")]
+fn test_missing_file_does_not_stop_the_others(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "a\n");
+    at.write("b", "b\n");
+    at.write("long", &format!("{}\n", "x".repeat(40)));
+    let result = ucmd.args(args).fails_with_code(1);
+    result.stdout_is(expected);
+    if args.contains(&"-r") {
+        result.no_stderr();
+    } else {
+        result.stderr_contains("pr: missing: ");
+    }
+}
+
 #[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -1641,6 +1779,10 @@ fn test_numeric_option_diagnostics() {
         ),
         (
             &["-W", "x"],
+            "pr: '-W PAGE_WIDTH' invalid number of characters: 'x'\n",
+        ),
+        (
+            &["-J", "-W", "x"],
             "pr: '-W PAGE_WIDTH' invalid number of characters: 'x'\n",
         ),
         (

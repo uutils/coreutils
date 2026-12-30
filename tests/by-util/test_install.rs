@@ -322,6 +322,21 @@ fn test_install_mode_symbolic_ignore_umask() {
     assert_eq!(0o100_222_u32, PermissionsExt::mode(&permissions));
 }
 
+#[rstest]
+#[case::minus_w_plus_x(&["-m", "-w+x"], 0o111)]
+#[case::long_minus_x(&["--mode", "-x,u+rw"], 0o600)]
+#[case::minus_octal(&["-m", "-7,u+r"], 0o400)]
+fn test_install_mode_starting_with_hyphen(#[case] mode_args: &[&str], #[case] expected: u32) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("src");
+    ucmd.args(mode_args)
+        .args(&["src", "dst"])
+        .umask(0o022)
+        .succeeds()
+        .no_output();
+    assert_eq!(at.metadata("dst").permissions().mode() & 0o7777, expected);
+}
+
 #[test]
 fn test_install_mode_failing() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1267,6 +1282,21 @@ fn test_install_backup_control(#[case] args: &[&str], #[case] backup_suffix: Opt
     }
 }
 
+// The destination is only reported as removed when it is not backed up.
+#[rstest]
+#[case::simple(&["-b", "source", "dest"], "'source' -> 'dest' (backup: 'dest~')\n")]
+#[case::numbered(&["--backup=numbered", "source", "dest"], "'source' -> 'dest' (backup: 'dest.~1~')\n")]
+#[case::target_dir(&["-b", "-t", "dir", "source"], "'source' -> 'dir/source' (backup: 'dir/source~')\n")]
+#[case::none(&["--backup=none", "source", "dest"], "removed 'dest'\n'source' -> 'dest'\n")]
+fn test_install_verbose_backup(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("source", "new");
+    at.write("dest", "old");
+    at.write("dir/source", "old");
+    ucmd.arg("-v").args(args).succeeds().stdout_only(expected);
+}
+
 // The long --backup option takes an optional value, so it is checked
 // separately from '-b' when the last operand is a directory.
 #[rstest]
@@ -1290,6 +1320,40 @@ fn test_install_backup_file_to_dir(#[case] backup_arg: &str) {
     assert!(at.file_exists(file));
     assert!(at.file_exists(&expect));
     assert!(at.file_exists(format!("{expect}~")));
+}
+
+#[rstest]
+#[case::single(&["a.conf"])]
+#[case::multiple(&["a.conf", "b.conf"])]
+fn test_install_backup_files_to_own_dir(#[case] files: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    for &file in files {
+        at.write(file, &format!("current {file}"));
+        at.write(format!("{file}~"), &format!("previous {file}"));
+    }
+
+    let result = ucmd.arg("-b").args(files).arg(".").fails_with_code(1);
+
+    for &file in files {
+        result.stderr_contains(format!("'{file}' and './{file}' are the same file"));
+        assert_eq!(at.read(file), format!("current {file}"));
+        assert_eq!(at.read(format!("{file}~")), format!("previous {file}"));
+    }
+}
+
+#[test]
+#[cfg(not(target_os = "android"))] // The Android test filesystem does not support hard links.
+fn test_install_backup_hard_link_in_other_dir() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dest");
+    at.write("file", "contents");
+    at.hard_link("file", "dest/file");
+
+    ucmd.args(&["-b", "file", "dest"]).succeeds().no_output();
+    assert_eq!(at.read("dest/file"), "contents");
+    at.write("file", "changed");
+    assert_eq!(at.read("dest/file~"), "changed");
+    assert_eq!(at.read("dest/file"), "contents");
 }
 
 #[rstest]
@@ -1386,6 +1450,56 @@ fn test_install_backup_error_includes_cause() {
         .args(&["--backup", "source", "target"])
         .fails()
         .stderr_is(format!("install: cannot backup 'target': {error}\n"));
+}
+
+#[uutests::wasi_ignore(NoUnixDomainSockets)]
+#[rstest]
+#[case::ordinary("-b")]
+#[case::create_leading("-Db")]
+fn test_install_restores_backup_on_open_error(#[case] options: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mksocket("source");
+    at.mkdir("bin");
+    at.write("bin/dest", "original");
+    at.set_mode("bin/dest", 0o751);
+    let error = strip_errno(&fs::File::open(at.plus("source")).unwrap_err());
+
+    ucmd.args(&[options, "source", "bin/dest"])
+        .fails_with_code(1)
+        .stderr_contains(error);
+
+    assert_eq!(at.read("bin/dest"), "original");
+    assert_eq!(at.metadata("bin/dest").mode() & 0o777, 0o751);
+    assert!(!at.file_exists("bin/dest~"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
+#[rstest]
+#[case::ordinary("-b")]
+#[case::create_leading("-Db")]
+fn test_install_restores_backup_on_partial_write(#[case] options: &str) {
+    use rlimit::Resource;
+
+    const LIMIT: u64 = 1024;
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("bin");
+    at.write("bin/dest", "original");
+    at.set_mode("bin/dest", 0o751);
+
+    // A pipe source forces a write even on filesystems that support reflinks.
+    ucmd.args(&[options, "/dev/fd/0", "bin/dest"])
+        .pipe_in(vec![b'x'; 2 * LIMIT as usize])
+        // The file-size limit would also truncate a shared LLVM coverage profile.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .limit(Resource::FSIZE, LIMIT, LIMIT)
+        .ignore_sigxfsz()
+        .fails_with_code(1)
+        .stderr_contains("File too large");
+
+    assert_eq!(at.read("bin/dest"), "original");
+    assert_eq!(at.metadata("bin/dest").mode() & 0o777, 0o751);
+    assert!(!at.file_exists("bin/dest~"));
 }
 
 #[rstest]
@@ -1589,6 +1703,21 @@ fn test_install_dir_req_verbose() {
         .stdout_contains("install: creating directory 'sub5/a'\ninstall: creating directory 'sub5/a/b'\ninstall: creating directory 'sub5/a/b/c'\n'source_file1' -> 'sub5/a/b/c/file'");
 }
 
+#[rstest]
+#[case::nested(&["a/b"], "install: creating directory 'a'\ninstall: creating directory 'a/b'\n")]
+#[case::existing_parent(&["dir/b/c"], "install: creating directory 'dir/b'\ninstall: creating directory 'dir/b/c'\n")]
+#[case::several(&["x", "y/z"], "install: creating directory 'x'\ninstall: creating directory 'y'\ninstall: creating directory 'y/z'\n")]
+#[case::dot_and_slashes(&["p/./q", "r//s"], "install: creating directory 'p'\ninstall: creating directory 'p/./q'\ninstall: creating directory 'r'\ninstall: creating directory 'r//s'\n")]
+#[case::existing(&["dir"], "")]
+fn test_install_dir_verbose(#[case] dirs: &[&str], #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(&["-d", "-v"])
+        .args(dirs)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_install_chown_file_invalid() {
     let scene = TestScenario::new(util_name!());
@@ -1722,6 +1851,18 @@ fn test_install_compare_option() {
         .args(&["-C", "--strip", "--strip-program=echo", first, second])
         .fails_with_code(1)
         .stderr_contains("Options --compare and --strip are mutually exclusive");
+}
+
+#[test]
+fn test_install_strip_with_directory() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    scene
+        .ucmd()
+        .args(&["-d", "-s", "newdir"])
+        .fails_with_code(1); // clap's error message
+    assert!(!at.dir_exists("newdir"));
 }
 
 #[test]
@@ -2185,6 +2326,49 @@ fn test_install_symlink_same_file() {
         ));
 }
 
+#[rstest]
+#[case::plain(&["a", "e"], "e", "a", false)]
+#[case::compare(&["-C", "a", "e"], "e", "a", false)]
+#[case::backup(&["-b", "a", "e"], "e", "a", true)]
+#[case::target_dir(&["-t", "d", "a"], "d/a", "../a", false)]
+#[case::dir_operand(&["a", "d"], "d/a", "../a", false)]
+#[case::create_leading(&["-D", "a", "d/a"], "d/a", "../a", false)]
+#[case::chain(&["a", "f"], "f", "e", false)]
+fn test_install_replaces_symlink_to_source(
+    #[case] args: &[&str],
+    #[case] dest: &str,
+    #[case] link_target: &str,
+    #[case] backup: bool,
+) {
+    // The link is removed before writing, so the source is never touched.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "data");
+    at.mkdir("d");
+    at.relative_symlink_file("a", "e");
+    if dest != "e" {
+        at.relative_symlink_file(link_target, dest);
+    }
+    ucmd.args(&["-m644"]).args(args).succeeds().no_output();
+    assert!(!at.is_symlink(dest));
+    assert_eq!(at.read(dest), "data");
+    assert_eq!(at.read("a"), "data");
+    if backup {
+        assert!(at.is_symlink("e~"));
+    }
+}
+
+#[test]
+fn test_install_symlink_source_to_dest_is_same_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "data");
+    at.relative_symlink_file("a", "e");
+    ucmd.args(&["e", "a"])
+        .fails()
+        .stderr_contains("'e' and 'a' are the same file");
+    assert_eq!(at.read("a"), "data");
+    assert!(at.is_symlink("e"));
+}
+
 #[test]
 fn test_install_create_leading_same_file() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -2314,6 +2498,25 @@ fn test_install_no_target_directory_failing_combine_with_target_directory() {
         );
 }
 
+#[rstest]
+#[case::different(&["-t", "d1", "-t", "d2"])]
+#[case::same(&["-t", "d1", "-t", "d1"])]
+#[case::long(&["--target-directory=d1", "-t", "d2"])]
+#[case::missing_first(&["-t", "missing", "-t", "d2"])]
+#[case::no_target_directory(&["-T", "-t", "d1", "-t", "d2"])]
+fn test_install_multiple_target_directories(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("f");
+    at.mkdir("d1");
+    at.mkdir("d2");
+    ucmd.args(args)
+        .arg("f")
+        .fails_with_code(1)
+        .stderr_only("install: multiple target directories specified\n");
+    assert!(!at.file_exists("d1/f"));
+    assert!(!at.file_exists("d2/f"));
+}
+
 #[test]
 fn test_install_no_target_directory_failing_usage_with_target_directory() {
     let scene = TestScenario::new(util_name!());
@@ -2331,6 +2534,19 @@ fn test_install_no_target_directory_failing_usage_with_target_directory() {
             "a value is required for '--target-directory <DIRECTORY>' but none was supplied",
         )
         .stderr_contains("For more information, try '--help'");
+}
+
+#[rstest]
+#[case::short(&["-d", "-t", "dir", "newdir"])]
+#[case::reversed(&["-t", "dir", "-d", "newdir"])]
+#[case::clustered(&["-dt", "dir", "newdir"])]
+#[case::long(&["--directory", "--target-directory=dir", "newdir"])]
+fn test_install_target_directory_with_directory(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    ucmd.args(args).fails_with_code(1); // clap's error message
+    assert!(!at.dir_exists("newdir"));
+    assert!(!at.dir_exists("dir/newdir"));
 }
 
 #[test]
@@ -2422,6 +2638,15 @@ fn test_context_without_selinux() {
             .stderr_is(stderr);
         assert!(scene.fixtures.dir_exists("dir1"));
         assert!(scene.fixtures.dir_exists("dir2"));
+
+        // The option must not take the next operand as its value.
+        scene
+            .ucmd()
+            .args(&[arg, "source", "dest"])
+            .succeeds()
+            .no_stdout()
+            .stderr_is(stderr);
+        assert_eq!(scene.fixtures.read("dest"), "installed data");
     }
 }
 
@@ -2751,6 +2976,47 @@ fn test_selinux_default_context_per_created_directory(#[case] args: &[&str]) {
     ] {
         assert_eq!(&selinux_type(&dir.path().join(name)), ty, "{name}");
     }
+}
+
+// Like GNU, -Z gives a file the policy's default context.
+#[rstest]
+#[case::plain(&["-Z", "source", "parent/file"], "parent/file")]
+#[case::leading(&["-D", "-Z", "source", "parent/new/file"], "parent/new/file")]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_default_context_file(#[case] args: &[&str], #[case] file: &str) {
+    let Some((scene, dir, expected)) = selinux_scene_in_policy_default_dir() else {
+        return;
+    };
+    fs::write(dir.path().join("source"), "content").unwrap();
+
+    scene.ucmd().current_dir(dir.path()).args(args).succeeds();
+
+    assert_eq!(selinux_type(&dir.path().join(file)), expected);
+}
+
+// Where the policy has no default, as under /tmp, -Z leaves a file the label
+// the kernel gave it, like GNU.
+#[test]
+#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+fn test_selinux_default_context_file_without_policy_default() {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("Skipping SELinux test: SELinux is not enabled");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("source");
+    at.touch("plain");
+    if !selinux_type(&at.plus("plain")).contains("tmp") {
+        println!("Skipping SELinux test: the fixture is not in a tmp directory");
+        return;
+    }
+
+    ucmd.args(&["-Z", "source", "dest"]).succeeds();
+
+    assert_eq!(
+        selinux_type(&at.plus("dest")),
+        selinux_type(&at.plus("plain"))
+    );
 }
 
 #[test]

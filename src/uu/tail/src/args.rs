@@ -89,18 +89,25 @@ impl FilterMode {
         };
 
         let zero_term = matches.get_flag(options::ZERO_TERM);
-        // The last of -c and -n decides the unit and the count, but a `+` on any
-        // of them (earlier ones included) makes the count start from the beginning.
-        let last_of = |id: &str| {
-            let values = matches.get_many::<String>(id)?;
-            let indices = matches.indices_of(id)?;
-            indices.zip(values).next_back()
-        };
-        let any_plus = [options::BYTES, options::LINES]
-            .iter()
-            .filter_map(|id| matches.get_many::<String>(id))
-            .flatten()
-            .any(|v| v.starts_with('+'));
+        // Every -c/-n occurrence is validated, even when a later one
+        // overrides it; the last occurrence decides the mode, matching GNU.
+        let mut counts = Vec::new();
+        for (id, is_bytes) in [(options::BYTES, true), (options::LINES, false)] {
+            if let (Some(indices), Some(values)) =
+                (matches.indices_of(id), matches.get_many::<String>(id))
+            {
+                counts.extend(
+                    indices
+                        .zip(values)
+                        .map(|(index, value)| (index, is_bytes, value)),
+                );
+            }
+        }
+        counts.sort_by_key(|(index, ..)| *index);
+
+        // A `+` on any count, overridden ones included, makes the final count
+        // start from the beginning.
+        let any_plus = counts.iter().any(|(.., value)| value.starts_with('+'));
         let make_signum = |arg: &str| {
             parse_num(arg).map(|signum| match signum {
                 Signum::Negative(n) if any_plus => Signum::Positive(n),
@@ -108,39 +115,35 @@ impl FilterMode {
                 other => other,
             })
         };
-        let bytes = last_of(options::BYTES);
-        let lines = last_of(options::LINES);
-        let use_bytes = match (&bytes, &lines) {
-            (Some((b, _)), Some((l, _))) => b > l,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        let mode = if let (true, Some((_, arg))) = (use_bytes, &bytes) {
-            match make_signum(arg) {
-                Ok(signum) => Self::Bytes(signum),
-                Err(e) => {
-                    let message =
-                        translate!("tail-error-invalid-number-of-bytes", "arg" => e.to_string());
-                    return Err(raise(message, arg, 'c', "bytes", &e));
-                }
-            }
-        } else if let Some((_, arg)) = &lines {
-            match make_signum(arg) {
-                Ok(signum) => {
-                    let delimiter = if zero_term { 0 } else { b'\n' };
-                    Self::Lines(signum, delimiter)
-                }
-                Err(e) => {
-                    let message =
-                        translate!("tail-error-invalid-number-of-lines", "arg" => arg.quote());
-                    return Err(raise(message, arg, 'n', "lines", &e));
-                }
-            }
-        } else if zero_term {
+
+        let mut mode = if zero_term {
             Self::default_zero()
         } else {
             Self::default()
         };
+        for (_, is_bytes, arg) in counts {
+            if is_bytes {
+                match make_signum(arg) {
+                    Ok(signum) => mode = Self::Bytes(signum),
+                    Err(e) => {
+                        let message = translate!("tail-error-invalid-number-of-bytes", "arg" => e.to_string());
+                        return Err(raise(message, arg, 'c', "bytes", &e));
+                    }
+                }
+            } else {
+                match make_signum(arg) {
+                    Ok(signum) => {
+                        let delimiter = if zero_term { 0 } else { b'\n' };
+                        mode = Self::Lines(signum, delimiter);
+                    }
+                    Err(e) => {
+                        let message =
+                            translate!("tail-error-invalid-number-of-lines", "arg" => arg.quote());
+                        return Err(raise(message, arg, 'n', "lines", &e));
+                    }
+                }
+            }
+        }
 
         Ok(mode)
     }

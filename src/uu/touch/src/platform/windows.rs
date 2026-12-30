@@ -6,7 +6,6 @@
 // spell-checker:ignore (ToDO) lpszfilepath
 
 use std::io::stdout;
-use std::os::windows::prelude::AsRawHandle;
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::{
@@ -21,6 +20,8 @@ use crate::error::TouchError;
 /// Returns a [`PathBuf`] to stdout, using `GetFinalPathNameByHandleW` to
 /// attempt to get the path from the stdout handle.
 pub fn pathbuf_from_stdout() -> Result<PathBuf, TouchError> {
+    use std::os::windows::io::AsRawHandle;
+
     let handle = stdout().lock().as_raw_handle() as HANDLE;
     let mut file_path_buffer: [u16; MAX_PATH as usize] = [0; MAX_PATH as usize];
 

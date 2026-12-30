@@ -16,7 +16,7 @@ use std::path::Path;
 use clap::{Arg, ArgAction, Command};
 use uucore::colors::{FILE_ATTRIBUTE_CODES, FILE_COLORS, FILE_TYPES, TERMS};
 use uucore::display::Quotable;
-use uucore::error::{UResult, USimpleError, UUsageError, strip_errno};
+use uucore::error::{FromIo, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::translate;
 
 use uucore::{format_usage, parser::parse_glob};
@@ -182,22 +182,17 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             })?
     };
 
-    match files.as_slice() {
-        [] => {
-            let colors = generate_ls_colors(out_format, ":");
-            // GNU prints nothing at all when TERM matches no entry
-            if !(colors.is_empty() && out_format == OutputFmt::Display) {
-                writeln!(stdout(), "{colors}")?;
-            }
-            Ok(())
+    let colors = match files.as_slice() {
+        [] => generate_ls_colors(out_format, ":"),
+        [_file_arg, extra, ..] => {
+            return Err(UUsageError::new(
+                1,
+                translate!("dircolors-error-extra-operand", "operand" => extra.quote()),
+            ));
         }
-        [_file_arg, extra, ..] => Err(UUsageError::new(
-            1,
-            translate!("dircolors-error-extra-operand", "operand" => extra.quote()),
-        )),
         [file_arg] => {
             let result = if *file_arg == "-" {
-                let fin = BufReader::new(std::io::stdin());
+                let fin = std::io::stdin().lock();
                 // For example, for echo "owt 40;33"|dircolors -b -
                 parse(fin.lines().map_while(Result::ok), out_format, "-")
             } else {
@@ -216,7 +211,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                             translate!("dircolors-error-read-directory", "path" => path.maybe_quote()),
                         )
                     } else {
-                        USimpleError::new(1, format!("{}: {e}", path.maybe_quote()))
+                        e.map_err_context(|| path.maybe_quote().to_string())
                     }
                 })?;
                 let mut lines = Vec::new();
@@ -230,11 +225,15 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 parse(lines.into_iter(), out_format, &path.to_string_lossy())
             };
 
-            let string = result.map_err(|s| USimpleError::new(1, s))?;
-            writeln!(stdout(), "{string}")?;
-            Ok(())
+            result.map_err(|s| USimpleError::new(1, s))?
         }
+    };
+
+    // Print nothing at all when no entry applies
+    if !(colors.is_empty() && out_format == OutputFmt::Display) {
+        writeln!(stdout(), "{colors}")?;
     }
+    Ok(())
 }
 
 pub fn uu_app() -> Command {
@@ -370,7 +369,12 @@ where
             continue;
         }
 
-        let line = escape(line, fmt);
+        // --print-ls-colors only displays the entries, so nothing is quoted there.
+        let line = if fmt == OutputFmt::Display {
+            line.to_string()
+        } else {
+            escape(line, fmt)
+        };
 
         let (key, val) = line.split_two();
         if val.is_empty() {
@@ -408,8 +412,14 @@ where
                     // cancelling the input
                     state = ParseState::Continue;
                 }
-                if state != ParseState::Pass {
-                    append_entry(&mut result, fmt, key, &lower, val)?;
+                // unknown keywords are only an error inside a matched TERM block
+                if state != ParseState::Pass
+                    && append_entry(&mut result, fmt, key, &lower, val).is_err()
+                    && state != ParseState::Global
+                {
+                    return Err(
+                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key),
+                    );
                 }
             }
         }
@@ -430,7 +440,7 @@ fn append_entry(
     key: &str,
     lower: &str,
     val: &str,
-) -> Result<(), String> {
+) -> Result<(), ()> {
     if key.starts_with(['.', '*']) {
         let entry = if key.starts_with('.') {
             format!("*{key}")
@@ -458,32 +468,36 @@ fn append_entry(
                 result.push_str(&disp);
                 Ok(())
             } else {
-                Err(translate!("dircolors-error-unrecognized-keyword", "keyword" => key))
+                Err(())
             }
         }
     }
 }
 
-/// Escape single quotes because they are not allowed between single quotes in shell code, and code
-/// enclosed by single quotes is what is returned by `parse()`.
+/// Escapes a config line for the shell code that `parse()` returns.
 ///
-/// We also escape ":" to make the "quote" test pass in the GNU test suite:
-/// <https://github.com/coreutils/coreutils/blob/master/tests/misc/dircolors.pl>
+/// Single quotes are escaped because the value is enclosed in single quotes. `ls` reads a `:` or
+/// `=` in an `LS_COLORS` entry as the end of a field, unless a `\` or a `^` right before it makes
+/// it part of an escape sequence (see `parse_funky_string` in `ls`). So a backslash goes before
+/// every `:` and `=` that is not already taken by such a sequence.
 ///
 /// For csh, "!" is escaped as well, because csh performs history substitution
 /// even inside single quotes.
 fn escape(s: &str, fmt: OutputFmt) -> String {
     let mut result = String::new();
-    let mut previous = ' ';
+    let mut in_escape = false;
 
     for c in s.chars() {
         match c {
             '\'' => result.push_str("'\\''"),
-            ':' if previous != '\\' => result.push_str("\\:"),
+            ':' | '=' if !in_escape => {
+                result.push('\\');
+                result.push(c);
+            }
             '!' if fmt == OutputFmt::CShell => result.push_str("\\!"),
             _ => result.push(c),
         }
-        previous = c;
+        in_escape = !in_escape && matches!(c, '\\' | '^');
     }
 
     result
@@ -555,6 +569,10 @@ mod tests {
         assert_eq!("'\\''", escape("'", sh));
         assert_eq!("\\:", escape(":", sh));
         assert_eq!("\\:", escape("\\:", sh));
+        assert_eq!("x\\=y", escape("x=y", sh));
+        assert_eq!("^:x", escape("^:x", sh));
+        assert_eq!("x\\\\\\:y", escape("x\\\\:y", sh));
+        assert_eq!("^^\\:", escape("^^:", sh));
         assert_eq!("!", escape("!", sh));
         assert_eq!("\\!", escape("!", OutputFmt::CShell));
     }

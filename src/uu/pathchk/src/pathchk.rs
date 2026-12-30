@@ -169,8 +169,7 @@ fn check_basic(path: &[String]) -> bool {
             return false;
         }
     }
-    // permission checks
-    check_searchable(&joined_path)
+    true
 }
 
 /// check a path in extra compatibility mode

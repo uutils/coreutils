@@ -119,3 +119,19 @@ macro_rules! unwrap_or_return {
         }
     };
 }
+
+/// Skip the current test when the given locale is not available on the
+/// system (e.g. minimal CI containers or cross-compiled test images).
+///
+/// Must be called from inside a `#[test]` function (it `return`s). To skip
+/// only a single case of a bilingual test instead, call
+/// `uutests::util::is_locale_available()` directly and `continue`.
+#[macro_export]
+macro_rules! skip_if_locale_unavailable {
+    ($locale:expr) => {
+        if !$crate::util::is_locale_available($locale) {
+            println!("Skipping test: locale {} is not available", $locale);
+            return;
+        }
+    };
+}

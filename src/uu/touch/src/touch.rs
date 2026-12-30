@@ -213,13 +213,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let mut filenames: Vec<&OsString> = matches
         .get_many::<OsString>(ARG_FILES)
-        .ok_or_else(|| {
-            USimpleError::new(
-                1,
-                translate!("touch-error-missing-file-operand", "help_command" => uucore::execution_phrase().to_string()),
-            )
-        })?
-        .collect();
+        .map(Iterator::collect)
+        .unwrap_or_default();
 
     let no_deref = matches.get_flag(options::NO_DEREF);
 
@@ -282,6 +277,7 @@ pub fn uu_app() -> Command {
         .about(translate!("touch-about"))
         .override_usage(format_usage(&translate!("touch-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .disable_help_flag(true)
         .arg(
             Arg::new(options::HELP)
@@ -351,6 +347,7 @@ pub fn uu_app() -> Command {
                 .long(options::TIME)
                 .help(translate!("touch-help-time"))
                 .value_name("WORD")
+                .action(ArgAction::Append)
                 .value_parser(ShortcutValueParser::new([
                     PossibleValue::new("atime").alias("access").alias("use"),
                     PossibleValue::new("mtime").alias("modify"),
@@ -379,6 +376,7 @@ pub fn uu_app() -> Command {
 /// # Errors
 ///
 /// Possible causes:
+/// - `files` is empty
 /// - The user doesn't have permission to access the file
 /// - One of the directory components of the file path doesn't exist.
 /// - Dangling symlink is given and -r/--reference is used.
@@ -445,6 +443,11 @@ pub fn touch(files: &[InputFile], opts: &Options) -> Result<(), TouchError> {
         (atime, mtime)
     };
 
+    // Checked only now so that a bad date or reference file is reported first.
+    if files.is_empty() {
+        return Err(TouchError::MissingFileOperand);
+    }
+
     for (ind, file) in files.iter().enumerate() {
         let (path, is_stdout) = match file {
             InputFile::Stdout => (Cow::Owned(pathbuf_from_stdout()?), true),
@@ -509,11 +512,9 @@ fn touch_file(
         path.as_os_str()
     };
 
-    let metadata_result = if opts.no_deref {
-        path.symlink_metadata()
-    } else {
-        path.metadata()
-    };
+    let metadata_result = uucore::fs::get_metadata(path, !opts.no_deref);
+    // A file that does not exist yet is created as a regular one.
+    let is_regular = metadata_result.as_ref().map_or(true, fs::Metadata::is_file);
 
     if let Err(e) = metadata_result {
         if e.kind() != ErrorKind::NotFound {
@@ -570,7 +571,7 @@ fn touch_file(
         }
     }
 
-    update_times(path, is_stdout, opts, atime, mtime)
+    update_times(path, is_stdout, is_regular, opts, atime, mtime)
 }
 
 /// Returns which of the times (access, modification) are to be changed.
@@ -580,18 +581,14 @@ fn touch_file(
 /// - If `-m` is passed but not `-a`, only modification time is changed
 /// - If neither or both are passed, both times are changed
 fn determine_atime_mtime_change(matches: &ArgMatches) -> ChangeTimes {
-    // If `--time` is given, Some(true) if equivalent to `-a`, Some(false) if equivalent to `-m`
-    // If `--time` not given, None
-    let time_access_only = if matches.contains_id(options::TIME) {
+    // Repeated `--time` values add up, like `-a` and `-m`.
+    let time_given = |name: &str| {
         matches
-            .get_one::<String>(options::TIME)
-            .map(|time| time.contains("access") || time.contains("atime") || time.contains("use"))
-    } else {
-        None
+            .get_many::<String>(options::TIME)
+            .is_some_and(|mut times| times.any(|time| time == name))
     };
-
-    let atime_only = matches.get_flag(options::ACCESS) || time_access_only.unwrap_or_default();
-    let mtime_only = matches.get_flag(options::MODIFICATION) || !time_access_only.unwrap_or(true);
+    let atime_only = matches.get_flag(options::ACCESS) || time_given("atime");
+    let mtime_only = matches.get_flag(options::MODIFICATION) || time_given("mtime");
 
     if atime_only && !mtime_only {
         ChangeTimes::AtimeOnly
@@ -610,6 +607,7 @@ fn determine_atime_mtime_change(matches: &ArgMatches) -> ChangeTimes {
 fn update_times(
     path: &Path,
     is_stdout: bool,
+    #[cfg_attr(not(unix), allow(unused_variables))] is_regular: bool,
     opts: &Options,
     atime: FileTime,
     mtime: FileTime,
@@ -660,29 +658,34 @@ fn update_times(
                 );
         }
 
-        // Open write-only and use futimens to trigger IN_CLOSE_WRITE on Linux.
-        let write_error = match try_futimens_via_write_fd(path, atime, mtime) {
-            Ok(()) => return Ok(()),
-            Err(e) => e,
+        // Open write-only and use futimens to trigger IN_CLOSE_WRITE on Linux,
+        // but only for a regular file: closing a FIFO gives its reader an EOF.
+        let write_error = if is_regular {
+            match try_futimens_via_write_fd(path, atime, mtime) {
+                Ok(()) => return Ok(()),
+                Err(e) => Some(e),
+            }
+        } else {
+            None
         };
-        // The write-FD approach fails on special files such as FIFOs (the
-        // write-only open returns ENXIO when there is no reader). Set the times
-        // by path with utimensat, which never opens the file and so never
-        // blocks — unlike filetime::set_file_times, which opens O_RDONLY and
-        // would hang on a reader-less FIFO.
+        // Set the times by path with utimensat, which never opens the file and
+        // so never blocks — unlike filetime::set_file_times, which opens
+        // O_RDONLY and would hang on a reader-less FIFO.
         match set_times_by_path(path, atime, mtime) {
             Ok(()) => Ok(()),
-            Err(e)
+            Err(e) => {
                 if e.kind() == ErrorKind::PermissionDenied
-                    && cannot_touch_on_access_error(opts, &write_error) =>
-            {
-                Err(write_error.map_err_context(
-                    || translate!("touch-error-cannot-touch", "filename" => path.quote()),
+                    && let Some(write_error) = write_error
+                    && cannot_touch_on_access_error(opts, &write_error)
+                {
+                    return Err(write_error.map_err_context(
+                        || translate!("touch-error-cannot-touch", "filename" => path.quote()),
+                    ));
+                }
+                Err(e.map_err_context(
+                    || translate!("touch-error-setting-times-of-path", "path" => path.quote()),
                 ))
             }
-            Err(e) => Err(e.map_err_context(
-                || translate!("touch-error-setting-times-of-path", "path" => path.quote()),
-            )),
         }
     }
 

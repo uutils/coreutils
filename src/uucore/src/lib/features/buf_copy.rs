@@ -15,7 +15,7 @@ pub fn copy_fast(
     src: &mut (impl std::io::Read + AsFd),
     dest: &mut impl AsFd,
 ) -> std::io::Result<()> {
-    if crate::pipes::splice_unbounded_auto(src, dest)?.is_err() {
+    if crate::pipes::splice_unbounded_auto::<false>(src, dest)?.is_err() {
         // fall back on writing "without buffering", or order of output would be wrong
         // unrelated for cp /dev/stdin since cp does not have multiple input? <https://github.com/uutils/coreutils/issues/5186>
         // RawWriter also removes io::copy's specialization e.g. copy_file_range which might use reflink

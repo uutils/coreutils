@@ -4,9 +4,8 @@
 // file that was distributed with this source code.
 
 use regex::Regex;
-use std::env;
 use uutests::new_ucmd;
-use uutests::util::is_ci;
+use uutests::util::login_name_available;
 
 #[test]
 fn test_invalid_arg() {
@@ -16,15 +15,8 @@ fn test_invalid_arg() {
 #[test]
 fn test_normal() {
     let result = new_ucmd!().run();
-    println!("env::var(CI).is_ok() = {}", env::var("CI").is_ok());
-
-    for (key, value) in env::vars() {
-        println!("{key}: {value}");
-    }
-    if (is_ci() || uucore::os::is_wsl()) && result.stderr_str().contains("no login name") {
-        // ToDO: investigate WSL failure
-        // In the CI, some server are failing to return logname.
-        // As seems to be a configuration issue, ignoring it
+    if !login_name_available() {
+        result.code_is(1);
         return;
     }
 
@@ -43,7 +35,8 @@ fn test_help() {
 #[test]
 fn test_output_format() {
     let result = new_ucmd!().run();
-    if (is_ci() || uucore::os::is_wsl()) && result.stderr_str().contains("no login name") {
+    if !login_name_available() {
+        result.code_is(1);
         return;
     }
     result.success();

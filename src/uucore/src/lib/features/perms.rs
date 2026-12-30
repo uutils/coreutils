@@ -10,7 +10,8 @@
 use crate::display::Quotable;
 use crate::error::{UResult, USimpleError, strip_errno};
 pub use crate::features::entries;
-use crate::{show_error, translate};
+pub use crate::features::fs::get_metadata;
+use crate::{show_error, translate, translate_text};
 
 use clap::{Arg, ArgMatches, Command};
 
@@ -100,69 +101,80 @@ fn report_chown(
 ) -> Result<String, String> {
     let dest_uid = dest_uid.unwrap_or_else(|| meta.uid());
     let dest_gid = dest_gid.unwrap_or_else(|| meta.gid());
-    let mut out: String = String::new();
 
-    if let Err(e) = change(dest_uid, dest_gid) {
-        if verbosity.level != VerbosityLevel::Silent {
-            out = format!(
-                "changing {} of {}: {}",
-                if verbosity.groups_only {
-                    "group"
-                } else {
-                    "ownership"
-                },
-                path.quote(),
-                strip_errno(&e),
-            );
-        }
-        return Err(out);
+    match change(dest_uid, dest_gid) {
+        Ok(()) => Ok(describe_change(path, meta, dest_uid, dest_gid, &verbosity)),
+        Err(_) if verbosity.level == VerbosityLevel::Silent => Err(String::new()),
+        Err(e) => Err(describe_error(path, &e, &verbosity)),
     }
+}
 
+/// The name of the user `uid`, or the number itself if it has none.
+fn user_name(uid: u32) -> String {
+    entries::uid2usr(uid).unwrap_or_else(|_| uid.to_string())
+}
+
+/// The name of the group `gid`, or the number itself if it has none.
+fn group_name(gid: u32) -> String {
+    entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string())
+}
+
+/// `group` for chgrp, `user:group` otherwise.
+fn owner_name(uid: u32, gid: u32, verbosity: &Verbosity) -> String {
+    if verbosity.groups_only {
+        group_name(gid)
+    } else {
+        format!("{}:{}", user_name(uid), group_name(gid))
+    }
+}
+
+/// Describe a successful change of the file `meta` described before it; empty
+/// if `verbosity` does not ask for it.
+fn describe_change(
+    path: &Path,
+    meta: &impl MetadataExt,
+    dest_uid: u32,
+    dest_gid: u32,
+    verbosity: &Verbosity,
+) -> String {
     let changed = dest_uid != meta.uid() || dest_gid != meta.gid();
-    if changed {
-        match verbosity.level {
-            VerbosityLevel::Changes | VerbosityLevel::Verbose => {
-                let gid = meta.gid();
-                out = if verbosity.groups_only {
-                    format!(
-                        "changed group of {} from {} to {}",
-                        path.quote(),
-                        entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()),
-                        entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-                    )
-                } else {
-                    let gid = meta.gid();
-                    let uid = meta.uid();
-                    format!(
-                        "changed ownership of {} from {}:{} to {}:{}",
-                        path.quote(),
-                        entries::uid2usr(uid).unwrap_or_else(|_| uid.to_string()),
-                        entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()),
-                        entries::uid2usr(dest_uid).unwrap_or_else(|_| dest_uid.to_string()),
-                        entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-                    )
-                };
-            }
-            _ => (),
+    match verbosity.level {
+        VerbosityLevel::Changes | VerbosityLevel::Verbose if changed => {
+            let key = if verbosity.groups_only {
+                "perms-group-changed"
+            } else {
+                "perms-ownership-changed"
+            };
+            translate_text!(
+                key,
+                "file" => path.quote(),
+                "from" => owner_name(meta.uid(), meta.gid(), verbosity),
+                "to" => owner_name(dest_uid, dest_gid, verbosity)
+            )
         }
-    } else if verbosity.level == VerbosityLevel::Verbose {
-        out = if verbosity.groups_only {
-            format!(
-                "group of {} retained as {}",
-                path.quote(),
-                entries::gid2grp(dest_gid).unwrap_or_default()
-            )
-        } else {
-            format!(
-                "ownership of {} retained as {}:{}",
-                path.quote(),
-                entries::uid2usr(dest_uid).unwrap_or_else(|_| dest_uid.to_string()),
-                entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-            )
-        };
+        VerbosityLevel::Verbose => {
+            describe_retained(path, &owner_name(dest_uid, dest_gid, verbosity), verbosity)
+        }
+        _ => String::new(),
     }
+}
 
-    Ok(out)
+fn describe_retained(path: &Path, owner: &str, verbosity: &Verbosity) -> String {
+    let key = if verbosity.groups_only {
+        "perms-group-retained"
+    } else {
+        "perms-ownership-retained"
+    };
+    translate_text!(key, "file" => path.quote(), "owner" => owner)
+}
+
+fn describe_error(path: &Path, error: &std::io::Error, verbosity: &Verbosity) -> String {
+    let key = if verbosity.groups_only {
+        "perms-error-changing-group"
+    } else {
+        "perms-error-changing-ownership"
+    };
+    translate_text!(key, "file" => path.quote(), "error" => strip_errno(error))
 }
 
 pub enum IfFrom {
@@ -245,14 +257,6 @@ fn fd_is(dir_fd: &DirFd, meta: &Metadata) -> std::io::Result<bool> {
     Ok(opened == FileInfo::new(meta.dev(), meta.ino()))
 }
 
-pub fn get_metadata(file: &Path, follow: bool) -> std::io::Result<Metadata> {
-    if follow {
-        file.metadata()
-    } else {
-        file.symlink_metadata()
-    }
-}
-
 impl ChownExecutor {
     pub fn exec(&self) -> UResult<()> {
         use std::io::Write;
@@ -275,10 +279,10 @@ impl ChownExecutor {
         let path = root.as_ref();
         let Some(meta) = self.obtain_meta(path, self.dereference) else {
             if self.verbosity.level == VerbosityLevel::Verbose {
-                self.write_verbose_line(&format!(
-                    "failed to change ownership of {} to {}",
-                    path.quote(),
-                    self.raw_owner
+                self.write_verbose_line(&translate_text!(
+                    "perms-ownership-change-failed-unknown",
+                    "file" => path.quote(),
+                    "to" => self.raw_owner.as_str()
                 ));
             }
             return 1;
@@ -338,8 +342,14 @@ impl ChownExecutor {
             // Use safe syscalls for root directory to prevent TOCTOU attacks on Linux
             #[cfg(target_os = "linux")]
             let chown_result = if let Some(dir_fd) = operand_fd.as_ref() {
-                self.safe_chown_dir(dir_fd, path, &meta)
-                    .map(|_| String::new())
+                report_chown(
+                    path,
+                    &meta,
+                    self.dest_uid,
+                    self.dest_gid,
+                    self.verbosity.clone(),
+                    |_, _| std::os::unix::fs::fchown(dir_fd, self.dest_uid, self.dest_gid),
+                )
             } else if meta.is_dir() && self.recursive {
                 // The open failed; safe_dive_into reports it. As with GNU,
                 // a directory that -R cannot read is left alone.
@@ -426,26 +436,6 @@ impl ChownExecutor {
         } else {
             ret
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn safe_chown_dir(&self, dir_fd: &DirFd, path: &Path, meta: &Metadata) -> Result<(), String> {
-        std::os::unix::fs::fchown(dir_fd, self.dest_uid, self.dest_gid).map_err(|e| {
-            format!(
-                "changing {} of {}: {}",
-                if self.verbosity.groups_only {
-                    "group"
-                } else {
-                    "ownership"
-                },
-                path.quote(),
-                strip_errno(&e),
-            )
-        })?;
-
-        // Report the change if verbose (similar to wrap_chown)
-        self.report_ownership_change_success(path, meta.uid(), meta.gid());
-        Ok(())
     }
 
     /// Keep `file` if it is the one `meta` describes, which passed `--from`, and
@@ -600,22 +590,21 @@ impl ChownExecutor {
                 } else if let Err(e) = changed {
                     *ret = 1;
                     if self.verbosity.level != VerbosityLevel::Silent {
-                        let msg = format!(
-                            "changing {} of {}: {}",
-                            if self.verbosity.groups_only {
-                                "group"
-                            } else {
-                                "ownership"
-                            },
-                            entry_path.quote(),
-                            strip_errno(&e)
-                        );
-                        show_error!("{msg}");
+                        show_error!("{}", describe_error(&entry_path, &e, &self.verbosity));
                     }
                     self.report_failed_change(&entry_path, &meta);
                 } else {
-                    // Report the successful ownership change using the shared helper
-                    self.report_ownership_change_success(&entry_path, meta.uid(), meta.gid());
+                    let line = describe_change(
+                        &entry_path,
+                        &meta,
+                        self.dest_uid.unwrap_or_else(|| meta.uid()),
+                        self.dest_gid.unwrap_or_else(|| meta.gid()),
+                        &self.verbosity,
+                    );
+                    if !line.is_empty() {
+                        // A failed write is reported by the final flush in `exec`.
+                        self.write_verbose_line(&line);
+                    }
                 }
             } else if self.print_verbose_ownership_retained_as(
                 &entry_path,
@@ -804,45 +793,28 @@ impl ChownExecutor {
         let (uid, gid) = (meta.uid(), meta.gid());
         let dest_uid = self.dest_uid.unwrap_or(uid);
         let dest_gid = self.dest_gid.unwrap_or(gid);
-        let line = if self.verbosity.groups_only {
-            format!(
-                "failed to change group of {} from {} to {}",
-                path.quote(),
-                entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()),
-                entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-            )
+        let key = if self.verbosity.groups_only {
+            "perms-group-change-failed"
         } else {
-            format!(
-                "failed to change ownership of {} from {}:{} to {}:{}",
-                path.quote(),
-                entries::uid2usr(uid).unwrap_or_else(|_| uid.to_string()),
-                entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string()),
-                entries::uid2usr(dest_uid).unwrap_or_else(|_| dest_uid.to_string()),
-                entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-            )
+            "perms-ownership-change-failed"
         };
+        let line = translate_text!(
+            key,
+            "file" => path.quote(),
+            "from" => owner_name(uid, gid, &self.verbosity),
+            "to" => owner_name(dest_uid, dest_gid, &self.verbosity)
+        );
         self.write_verbose_line(&line);
     }
 
     fn print_verbose_ownership_retained_as(&self, path: &Path, uid: u32, gid: Option<u32>) -> i32 {
         if self.verbosity.level == VerbosityLevel::Verbose {
             let ownership = match (self.dest_uid, self.dest_gid, gid) {
-                (Some(_), Some(_), Some(gid)) => format!(
-                    "{}:{}",
-                    entries::uid2usr(uid).unwrap_or_else(|_| uid.to_string()),
-                    entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string())
-                ),
-                (None, Some(_), Some(gid)) => {
-                    entries::gid2grp(gid).unwrap_or_else(|_| gid.to_string())
-                }
-                _ => entries::uid2usr(uid).unwrap_or_else(|_| uid.to_string()),
+                (Some(_), Some(_), Some(gid)) => format!("{}:{}", user_name(uid), group_name(gid)),
+                (None, Some(_), Some(gid)) => group_name(gid),
+                _ => user_name(uid),
             };
-            let line = if self.verbosity.groups_only {
-                format!("group of {} retained as {ownership}", path.quote())
-            } else {
-                format!("ownership of {} retained as {ownership}", path.quote())
-            };
-            return self.write_verbose_line(&line);
+            return self.write_verbose_line(&describe_retained(path, &ownership, &self.verbosity));
         }
         0
     }
@@ -860,68 +832,6 @@ impl ChownExecutor {
                 }
             })
             .ok()
-    }
-
-    /// Report ownership change with proper verbose output
-    /// Returns 0 on success
-    #[cfg(target_os = "linux")]
-    fn report_ownership_change_success(
-        &self,
-        path: &Path,
-        original_uid: u32,
-        original_gid: u32,
-    ) -> i32 {
-        let dest_uid = self.dest_uid.unwrap_or(original_uid);
-        let dest_gid = self.dest_gid.unwrap_or(original_gid);
-        let changed = dest_uid != original_uid || dest_gid != original_gid;
-
-        if changed {
-            match self.verbosity.level {
-                VerbosityLevel::Changes | VerbosityLevel::Verbose => {
-                    let output = if self.verbosity.groups_only {
-                        format!(
-                            "changed group of {} from {} to {}",
-                            path.quote(),
-                            entries::gid2grp(original_gid)
-                                .unwrap_or_else(|_| original_gid.to_string()),
-                            entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-                        )
-                    } else {
-                        format!(
-                            "changed ownership of {} from {}:{} to {}:{}",
-                            path.quote(),
-                            entries::uid2usr(original_uid)
-                                .unwrap_or_else(|_| original_uid.to_string()),
-                            entries::gid2grp(original_gid)
-                                .unwrap_or_else(|_| original_gid.to_string()),
-                            entries::uid2usr(dest_uid).unwrap_or_else(|_| dest_uid.to_string()),
-                            entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-                        )
-                    };
-                    // GNU: informational verbose/changes output goes to stdout.
-                    return self.write_verbose_line(&output);
-                }
-                _ => (),
-            }
-        } else if self.verbosity.level == VerbosityLevel::Verbose {
-            let output = if self.verbosity.groups_only {
-                format!(
-                    "group of {} retained as {}",
-                    path.quote(),
-                    entries::gid2grp(dest_gid).unwrap_or_default()
-                )
-            } else {
-                format!(
-                    "ownership of {} retained as {}:{}",
-                    path.quote(),
-                    entries::uid2usr(dest_uid).unwrap_or_else(|_| dest_uid.to_string()),
-                    entries::gid2grp(dest_gid).unwrap_or_else(|_| dest_gid.to_string())
-                )
-            };
-            // GNU: informational verbose output goes to stdout.
-            return self.write_verbose_line(&output);
-        }
-        0
     }
 }
 
@@ -1034,11 +944,11 @@ pub fn chown_base(
     if help || !reference {
         // add both positional arguments
         // arg_group is only required if
-        command = command.arg(
-            Arg::new(add_arg_if_not_reference)
-                .value_name(add_arg_if_not_reference)
-                .required(true),
-        );
+        let owner_arg = Arg::new(add_arg_if_not_reference)
+            .value_name(add_arg_if_not_reference)
+            .required(true)
+            .value_parser(clap::value_parser!(OsString));
+        command = command.arg(owner_arg);
     }
     command = command.arg(
         Arg::new(options::ARG_FILES)
@@ -1119,6 +1029,7 @@ pub fn common_args() -> Vec<Arg> {
                 "affect the referent of each symbolic link (this is the default), \
     rather than the symbolic link itself",
             )
+            .overrides_with(options::dereference::NO_DEREFERENCE)
             .action(clap::ArgAction::SetTrue),
         Arg::new(options::dereference::NO_DEREFERENCE)
             .short('h')
@@ -1127,6 +1038,7 @@ pub fn common_args() -> Vec<Arg> {
                 "affect symbolic links instead of any referenced file \
         (useful only on systems that can change the ownership of a symlink)",
             )
+            .overrides_with(options::dereference::DEREFERENCE)
             .action(clap::ArgAction::SetTrue),
     ]
 }
@@ -1263,5 +1175,33 @@ mod tests {
         // Only return true  we're about to "accidentally" recurse on "/".
         assert!(!is_root(&symlink_path, false));
         assert!(is_root(&symlink_path, true));
+    }
+
+    /// `--dereference` and `-h` are opposites, so the one that comes last
+    /// decides whether a symlink operand is followed.
+    #[test]
+    fn test_last_dereference_flag_wins() {
+        let dereference = |args: &[&str]| {
+            let matches = Command::new("chown")
+                .disable_help_flag(true)
+                .arg(
+                    Arg::new(options::RECURSIVE)
+                        .short('R')
+                        .long(options::RECURSIVE)
+                        .action(clap::ArgAction::SetTrue),
+                )
+                .args(common_args())
+                .try_get_matches_from(args)
+                .unwrap();
+            configure_symlink_and_recursion(&matches, TraverseSymlinks::None)
+                .unwrap()
+                .1
+        };
+
+        assert!(dereference(&["chown"]));
+        assert!(dereference(&["chown", "--dereference"]));
+        assert!(!dereference(&["chown", "-h"]));
+        assert!(!dereference(&["chown", "--dereference", "-h"]));
+        assert!(dereference(&["chown", "-h", "--dereference"]));
     }
 }

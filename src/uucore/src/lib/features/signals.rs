@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (vars/api) fcntl setrlimit setitimer rubout pollable sysconf pgrp GETFD pfds revents POLLRDBAND POLLERR unblockable
+// spell-checker:ignore (vars/api) fcntl setitimer rubout pollable sysconf pgrp GETFD pfds revents POLLRDBAND POLLERR unblockable
 // spell-checker:ignore (vars/signals) ABRT ALRM CHLD SEGV SIGABRT SIGALRM SIGBUS SIGCHLD SIGCONT SIGDANGER SIGEMT SIGFPE SIGHUP SIGILL SIGINFO SIGINT SIGIO SIGIOT SIGKILL KILLTHR SIGMIGRATE SIGMSG SIGPIPE SIGPRE SIGPROF SIGPWR SIGQUIT SIGSEGV SIGSTOP SIGSYS SIGTALRM SIGTERM SIGTRAP SIGTSTP SIGTHR SIGTTIN SIGTTOU SIGURG SIGUSR SIGVIRT SIGVTALRM SIGWINCH SIGXCPU SIGXFSZ STKFLT PWR THR TSTP TTIN TTOU VIRT VTALRM XCPU XFSZ SIGCLD SIGPOLL SIGWAITING SIGAIOCANCEL SIGLWP SIGFREEZE SIGTHAW SIGCANCEL SIGLOST SIGXRES SIGJVM SIGRTMIN SIGRT SIGRTMAX TALRM AIOCANCEL XRES RTMIN RTMAX LTOSTOP SIGSIGTERM SIGSIGKILL
 
 //! This module provides a way to handle signals in a platform-independent way.
@@ -735,8 +735,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 static STDIN_WAS_CLOSED: AtomicBool = AtomicBool::new(false);
 #[cfg(unix)]
-static STDOUT_WAS_CLOSED: AtomicBool = AtomicBool::new(false);
-#[cfg(unix)]
 static STDERR_WAS_CLOSED: AtomicBool = AtomicBool::new(false);
 
 // SIGPIPE state capture - captures whether SIGPIPE was ignored at process startup
@@ -749,7 +747,7 @@ static STARTUP_STATE_WAS_CAPTURED: AtomicBool = AtomicBool::new(false);
 /// Captures stdio and SIGPIPE state at process initialization, before `main()` runs.
 ///
 /// # Safety
-/// Called from `.init_array` before `main()`. Only reads current state.
+/// Called from `.init_array` before `main()`. Only reads stdio/SIGPIPE state and reopens closed stdio.
 #[cfg(unix)]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn capture_startup_state() {
@@ -763,19 +761,25 @@ pub unsafe extern "C" fn capture_startup_state() {
     }
 
     // Capture stdio state
-    unsafe {
-        STDIN_WAS_CLOSED.store(
-            libc::fcntl(libc::STDIN_FILENO, libc::F_GETFD) == -1,
-            Ordering::Relaxed,
-        );
-        STDOUT_WAS_CLOSED.store(
-            libc::fcntl(libc::STDOUT_FILENO, libc::F_GETFD) == -1,
-            Ordering::Relaxed,
-        );
-        STDERR_WAS_CLOSED.store(
-            libc::fcntl(libc::STDERR_FILENO, libc::F_GETFD) == -1,
-            Ordering::Relaxed,
-        );
+    let is_closed = |i: libc::c_int| unsafe { libc::fcntl(i, libc::F_GETFD) == -1 };
+    let stdin_was_closed = is_closed(libc::STDIN_FILENO);
+    STDIN_WAS_CLOSED.store(stdin_was_closed, Ordering::Relaxed);
+    let stdout_was_closed = is_closed(libc::STDOUT_FILENO);
+    let stderr_was_closed = is_closed(libc::STDERR_FILENO);
+    STDERR_WAS_CLOSED.store(stderr_was_closed, Ordering::Relaxed);
+    // open read-only stdout and stderr, and write-only stdin. Then `rustix::io` reports `EBADF`.
+    // TODO(MSRV>=1.102): remove all of STD*_WAS_CLOSED <https://github.com/rust-lang/rust/pull/166117>
+    let dev_null = c"/dev/null".as_ptr();
+    // SAFETY: `dev_null` is a valid NUL-terminated path.
+    if (stdin_was_closed && unsafe { libc::open(dev_null, libc::O_WRONLY) } != libc::STDIN_FILENO)
+        || (stdout_was_closed
+            && unsafe { libc::open(dev_null, libc::O_RDONLY) } != libc::STDOUT_FILENO)
+        || (stderr_was_closed
+            && unsafe { libc::open(dev_null, libc::O_RDONLY) } != libc::STDERR_FILENO)
+    {
+        // `std` crashes when `/dev` is not mounted and stdio was closed.
+        // SAFETY: no preconditions.
+        unsafe { libc::abort() }
     }
 
     // Capture SIGPIPE state
@@ -820,16 +824,6 @@ pub fn stdin_was_closed() -> bool {
 
 #[cfg(not(unix))]
 pub const fn stdin_was_closed() -> bool {
-    false
-}
-
-#[cfg(unix)]
-pub fn stdout_was_closed() -> bool {
-    STDOUT_WAS_CLOSED.load(Ordering::Relaxed)
-}
-
-#[cfg(not(unix))]
-pub const fn stdout_was_closed() -> bool {
     false
 }
 

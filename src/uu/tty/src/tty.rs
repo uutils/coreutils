@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) ttyname filedesc
+// spell-checker:ignore (ToDO) ttyname filedesc devpts
 
 #![cfg(any(all(unix, not(target_os = "fuchsia")), windows, target_os = "wasi"))]
 

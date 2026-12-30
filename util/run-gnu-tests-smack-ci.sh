@@ -44,7 +44,7 @@ echo -e "root:x:0:\nnobody:x:65534:" > "$QEMU_DIR/rootfs/etc/group"
 touch "$QEMU_DIR/rootfs/etc/mtab"
 
 # Copy GNU tests, and init.cfg which defines helpers such as print_ver_ and require_smack_
-cp -r "$GNU_DIR/tests" "$QEMU_DIR/rootfs/gnu/"
+cp -R "$GNU_DIR/tests" "$QEMU_DIR/rootfs/gnu/"
 cp "$GNU_DIR/init.cfg" "$QEMU_DIR/rootfs/gnu/"
 
 # getlimits_ (from init.cfg) runs GNU's getlimits helper; build only that program
@@ -94,7 +94,7 @@ chmod +x "$QEMU_DIR/rootfs/init"
 
 # Build utilities for SMACK/ROOTFS tests
 echo "Building utilities for SMACK/ROOTFS tests..."
-cargo build --profile="${PROFILE}" --features=feat_smack,id,ls,mkdir,mkfifo,mknod,df --no-default-features
+cargo build --profile="${PROFILE}" --features=smack,id,ls,mkdir,mkfifo,mknod,df --no-default-features
 
 # Ship the multicall binary inside the VM; a link to the host path would dangle
 install -m755 "$REPO_DIR/target/${PROFILE}/coreutils" "$QEMU_DIR/rootfs/bin/coreutils"

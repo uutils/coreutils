@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) bamf chdir rlimit prlimit COMSPEC cout cerr FFFD winsize xpixel ypixel Secho Sprintf Cdata iCdata uFOOa sighandler putenv
+// spell-checker:ignore (words) bamf chdir rlimit prlimit COMSPEC cout cerr FFFD winsize xpixel ypixel Secho Sprintf Cdata iCdata uFOOa sighandler putenv NOEQUAL STARTEQUAL
 
 #![allow(clippy::missing_errors_doc)]
 
@@ -493,14 +493,22 @@ fn test_fail_change_directory() {
     let some_non_existing_path = "some_nonexistent_path";
     assert!(!Path::new(some_non_existing_path).is_dir());
 
-    let out = scene
+    let result = scene
         .ucmd()
         .arg("--chdir")
         .arg(some_non_existing_path)
         .arg("pwd")
-        .fails()
-        .stderr_move_str();
-    assert!(out.contains("env: cannot change directory to "));
+        .fails_with_code(125);
+    let err = result.no_stdout().stderr_str();
+    assert!(err.starts_with("env: cannot change directory to 'some_nonexistent_path': "));
+    assert!(!err.contains("os error"));
+    // The error text itself is platform specific
+    if cfg!(unix) {
+        assert_eq!(
+            err,
+            "env: cannot change directory to 'some_nonexistent_path': No such file or directory\n"
+        );
+    }
 }
 
 #[test]
@@ -555,12 +563,15 @@ fn test_split_string_after_assignment_is_an_assignment() {
 }
 
 #[rstest]
-#[case::literal("literal", "my key=a value\n")]
-#[case::shell_always("shell-always", "'my key'='a value'\n")]
-#[case::c("c", "\"my key\"=\"a value\"\n")]
-fn test_quoting_style_option(#[case] style: &str, #[case] expected: &str) {
+#[case::literal(&["--quoting-style=literal"], "my key=a value\n")]
+#[case::shell_always(&["--quoting-style=shell-always"], "'my key'='a value'\n")]
+#[case::c(&["--quoting-style=c"], "\"my key\"=\"a value\"\n")]
+#[case::c_detached(&["--quoting-style", "c"], "\"my key\"=\"a value\"\n")]
+fn test_quoting_style_option(#[case] style: &[&str], #[case] expected: &str) {
     new_ucmd!()
-        .args(&["-i", &format!("--quoting-style={style}"), "my key=a value"])
+        .arg("-i")
+        .args(style)
+        .arg("my key=a value")
         .succeeds()
         .stdout_only(expected);
 }
@@ -568,11 +579,71 @@ fn test_quoting_style_option(#[case] style: &str, #[case] expected: &str) {
 #[test]
 fn test_quoting_style_env_var_ignored_when_redirected() {
     new_ucmd!()
-        .args(&["-i", "QUOTING_STYLE=shell-always", "my key=a value"])
+        .env("QUOTING_STYLE", "shell-always")
+        .args(&["-i", "my key=a value"])
         .succeeds()
-        // the order of the variables is platform dependent
-        .stdout_contains_line("QUOTING_STYLE=shell-always")
-        .stdout_contains_line("my key=a value");
+        .stdout_only("my key=a value\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_quoting_style_env_var_read_before_clearing_env() {
+    new_ucmd!()
+        .env("QUOTING_STYLE", "shell-always")
+        .args(&["-i", "my key=a value"])
+        .terminal_simulation(true)
+        .succeeds()
+        .stdout_only("'my key'='a value'\r\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_quoting_style_env_var_ignored_with_null() {
+    new_ucmd!()
+        .env("QUOTING_STYLE", "shell-always")
+        .args(&["-i", "-0", "my key=a value"])
+        .terminal_simulation(true)
+        .succeeds()
+        .stdout_only("my key=a value\0");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_invalid_quoting_style_env_var_silent_with_command() {
+    new_ucmd!()
+        .env("QUOTING_STYLE", "wavy")
+        .arg("true")
+        .terminal_simulation(true)
+        .succeeds()
+        .no_output();
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::env0_from("--env0-from=/dev/null", "")]
+#[cfg_attr(feature = "json", case::json("--output-format=json", "[]\r\n"))]
+fn test_invalid_quoting_style_env_var_silent_when_unused(
+    #[case] option: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .env("QUOTING_STYLE", "wavy")
+        .args(&["-i", option])
+        .terminal_simulation(true)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::null_last(&["--quoting-style=c", "-0"], "my key=a value\0")]
+#[case::style_last(&["-0", "--quoting-style=c"], "\"my key\"=\"a value\"\0")]
+fn test_quoting_style_and_null_order(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .arg("-i")
+        .args(args)
+        .arg("my key=a value")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[cfg(not(windows))] // windows has no executable "echo", its only supported as part of a batch-file
@@ -2253,9 +2324,10 @@ fn test_simulation_of_terminal_pty_write_in_data_and_sends_eot_automatically() {
 
 #[test]
 fn test_env_french() {
+    uutests::skip_if_locale_unavailable!("fr_FR");
     new_ucmd!()
         .arg("--verbo")
-        .env("LANG", "fr_FR")
+        .env("LC_ALL", "fr_FR")
         .fails()
         .stderr_contains("erreur : argument inattendu");
 }
@@ -2300,7 +2372,7 @@ fn test_braced_variable_error_missing_closing_brace() {
     new_ucmd!()
         .arg("-Secho ${FOO")
         .fails_with_code(125)
-        .stderr_contains("only ${VARNAME} expansion is supported, error at: ${FOO");
+        .stderr_contains("only ${VARNAME} expansion is supported, error at: '${FOO'");
 }
 
 #[test]
@@ -2316,7 +2388,7 @@ fn test_braced_variable_error_starts_with_digit() {
     new_ucmd!()
         .arg("-Secho ${1FOO}")
         .fails_with_code(125)
-        .stderr_contains("only ${VARNAME} expansion is supported, error at: ${1FOO}");
+        .stderr_contains("only ${VARNAME} expansion is supported, error at: '${1FOO}'");
 }
 
 #[test]
@@ -2673,4 +2745,32 @@ fn test_env0_from_hyphen_value_not_split() {
         .args(&["-i", "--env0-from", "-S env"])
         .succeeds()
         .stdout_is("A=1\n");
+}
+
+#[cfg(feature = "json")]
+#[rstest]
+// One variable per case: the order of the environment depends on the libc.
+#[case::json(
+    &["--output-format=json", "-i", "PAIR=k=v"],
+    "[{\"name\":\"PAIR\",\"value\":\"k=v\"}]\n"
+)]
+#[case::json_empty_value(
+    &["--output-format=json", "-i", "BLANK="],
+    "[{\"name\":\"BLANK\",\"value\":\"\"}]\n"
+)]
+#[case::text_last(&["--output-format=json", "--output-format=text", "-i", "LONE=1"], "LONE=1\n")]
+fn test_env_json(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!().args(args).succeeds().stdout_only(expected);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_env_json_after_assignment() {
+    // After a NAME=VALUE, an argument with `=` is one more assignment, not an option.
+    let result = new_ucmd!()
+        .args(&["-i", "LONE=1", "--output-format=json"])
+        .succeeds();
+    let mut lines: Vec<&str> = result.stdout_str().lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["--output-format=json", "LONE=1"]);
 }

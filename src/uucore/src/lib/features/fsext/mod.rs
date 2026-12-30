@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore DATETIME getmntinfo subsecond (fs) cifs smbfs ohos virtiofs automounts
+// spell-checker:ignore DATETIME getmntinfo subsecond (fs) cifs smbfs virtiofs automounts autofs ceph cephfs vxfs
 
 //! Set of functions to manage file systems
 
@@ -175,12 +175,16 @@ fn replace_special_chars(s: &[u8]) -> Vec<u8> {
 
     // Replace
     //
-    // * ASCII space with a regular space character,
+    // * \040 ASCII space with a regular space character,
     // * \011 ASCII horizontal tab with a tab character,
-    // * ASCII backslash with an actual backslash character.
+    // * \012 ASCII line feed with a newline character,
+    // * \134 ASCII backslash with an actual backslash character.
     //
+    // The backslash must be replaced last, so that an escaped backslash
+    // followed by digits (e.g. "\134012") is not decoded a second time.
     s.replace(r"\040", " ")
         .replace(r"\011", "	")
+        .replace(r"\012", "\n")
         .replace(r"\134", r"\")
 }
 
@@ -310,9 +314,15 @@ fn is_dummy_filesystem(fs_type: &str, mount_option: &str) -> bool {
 
 #[cfg(all(unix, not(any(target_os = "aix", target_os = "redox"))))]
 fn is_remote_filesystem(dev_name: &str, fs_type: &str) -> bool {
-    dev_name.find(':').is_some()
-        || (dev_name.starts_with("//") && fs_type == "smbfs" || fs_type == "cifs")
+    // Network mount types from nfs(5), mount.cifs(8), mount_smbfs(8), and
+    // the Linux filesystem guides for AFS, Ceph and Coda. The source may
+    // omit the server entirely, e.g. "none" for an AFS dynamic root.
+    dev_name.contains(':')
         || dev_name == "-hosts"
+        || matches!(
+            fs_type,
+            "afs" | "ceph" | "coda" | "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs"
+        )
 }
 
 /// Parse the `major:minor` field of a mountinfo line like [`mount_dev_id`].
@@ -398,7 +408,7 @@ pub fn read_fs_list() -> UResult<Vec<MountInfo>> {
     {
         let mut mount_buffer_ptr: *mut StatFs = ptr::null_mut();
         let len = unsafe { libc::getmntinfo(&raw mut mount_buffer_ptr, 1_i32) };
-        if len < 0 {
+        if len <= 0 {
             return Err(USimpleError::new(1, "getmntinfo() failed"));
         }
         let mounts = unsafe { slice::from_raw_parts(mount_buffer_ptr, len as usize) };
@@ -928,6 +938,17 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(all(unix, not(any(target_os = "aix", target_os = "redox"))))]
+    fn test_remote_filesystem_device_names() {
+        assert!(is_remote_filesystem("none", "afs"));
+        assert!(is_remote_filesystem("client@.cephfs=/", "ceph"));
+        assert!(is_remote_filesystem("server:/export", "unknown"));
+        assert!(is_remote_filesystem("-hosts", "unknown"));
+        assert!(!is_remote_filesystem("systemd-1", "autofs"));
+        assert!(!is_remote_filesystem("/dev/disk", "vxfs"));
+    }
+
+    #[test]
     #[cfg(unix)]
     fn test_file_type() {
         assert_eq!("block special file", pretty_filetype(S_IFBLK, 0));
@@ -1016,6 +1037,55 @@ mod tests {
         .unwrap();
 
         assert_eq!(info.mount_dir, r"/mnt/f\ 	oo");
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn test_mountinfo_dir_newline() {
+        let info = MountInfo::new(
+            LINUX_MOUNTINFO,
+            &br"317 61 7:0 / /mnt/foo\012bar rw,relatime shared:641 - tmpfs tmpfs rw"
+                .split(|c| *c == b' ')
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        assert_eq!(info.mount_dir, "/mnt/foo\nbar");
+
+        let info = MountInfo::new(
+            LINUX_MTAB,
+            &br"tmpfs /mnt/a\040b\011c\012d\134e tmpfs rw,relatime 0 0"
+                .split(|c| *c == b' ')
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        assert_eq!(info.mount_dir, "/mnt/a b\tc\nd\\e");
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn test_mountinfo_dir_escaped_backslash_digits() {
+        // A literal "\012" in the name is escaped by the kernel as "\134012".
+        let info = MountInfo::new(
+            LINUX_MOUNTINFO,
+            &br"317 61 7:0 / /mnt/x\134012 rw,relatime shared:641 - tmpfs tmpfs rw"
+                .split(|c| *c == b' ')
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        assert_eq!(info.mount_dir, r"/mnt/x\012");
+
+        let info = MountInfo::new(
+            LINUX_MTAB,
+            &br"tmpfs /mnt/x\134012 tmpfs rw,relatime 0 0"
+                .split(|c| *c == b' ')
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+
+        assert_eq!(info.mount_dir, r"/mnt/x\012");
     }
 
     #[test]

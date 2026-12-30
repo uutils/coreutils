@@ -208,7 +208,7 @@ impl Range {
 }
 
 impl Range {
-    /// Parse a list of ranges separated by commas and/or spaces
+    /// Parse a list of ranges separated by commas, spaces and/or tabs
     ///
     /// # Returns
     ///
@@ -221,7 +221,7 @@ impl Range {
         // separators are one byte each, so stepping over them is enough to
         // keep count.
         let mut start = 0;
-        for item in list.split(&[',', ' ']) {
+        for item in list.split(&[',', ' ', '\t']) {
             let range_item = Self::parse(item).map_err(|invalid| RangeError {
                 message: format!("range {} was invalid: {}", item.quote(), invalid.reason),
                 span: start + invalid.span.start..start + invalid.span.end,

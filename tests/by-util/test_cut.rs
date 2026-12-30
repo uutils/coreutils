@@ -164,6 +164,21 @@ fn test_field_sequence() {
 }
 
 #[test]
+fn test_list_separated_by_tab() {
+    new_ucmd!()
+        .args(&["-c", "2\t4-5"])
+        .pipe_in("abcdef\n")
+        .succeeds()
+        .stdout_only("bde\n");
+
+    new_ucmd!()
+        .args(&["-d", ",", "-f", "1\t3"])
+        .pipe_in("a,b,c\n")
+        .succeeds()
+        .stdout_only("a,c\n");
+}
+
+#[test]
 fn test_whitespace_delimited() {
     new_ucmd!()
         .args(&["-w", "-f", COMPLEX_SEQUENCE, INPUT])

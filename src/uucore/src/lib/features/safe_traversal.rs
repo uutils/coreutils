@@ -6,7 +6,7 @@
 // spell-checker:ignore CLOEXEC RDONLY TOCTOU closedir dirp fdopendir fstatat openat REMOVEDIR unlinkat smallfile
 // spell-checker:ignore RAII dirfd fchownat fchown FchmodatFlags fchmodat fchmod mkdirat CREAT WRONLY ELOOP ENOTDIR EXCL EEXIST
 // spell-checker:ignore atimensec mtimensec ctimensec opath chmods fakeroot fakechroot EOVERFLOW chowned chmoded
-// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat FDCWD
+// spell-checker:ignore LARGEFILE getdents atim mtim ctim statat FDCWD renameat
 
 // Safe directory traversal using openat() and related syscalls
 // This module provides TOCTOU-safe filesystem operations for recursive traversal
@@ -28,7 +28,7 @@ use std::{fs, io};
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::dir::Dir;
-use nix::fcntl::{OFlag, openat};
+use nix::fcntl::{OFlag, openat, renameat};
 use nix::libc;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::sys::stat::fstatat;
@@ -247,6 +247,10 @@ const SEARCH_ONLY: Option<OFlag> = Some(OFlag::O_SEARCH);
 #[cfg(not(any(has_o_path, has_o_search)))]
 const SEARCH_ONLY: Option<OFlag> = None;
 
+/// How many directory descriptors a recursive walk keeps open; directories
+/// further up get theirs back through [`DirFd::reopen_parent`].
+pub const OPEN_DIR_FDS: usize = 16;
+
 impl DirFd {
     /// Open a directory and return a file descriptor
     ///
@@ -324,6 +328,17 @@ impl DirFd {
             }
         })?;
         Ok(Self { fd })
+    }
+
+    /// Reopen this directory's parent through "..", checking it is still the
+    /// directory `parent` identifies and not one swapped in since.
+    pub fn reopen_parent(&self, parent: &FileInfo) -> io::Result<Self> {
+        let fd = self.open_subdir(OsStr::new(".."), SymlinkBehavior::NoFollow)?;
+        if fd.metadata()?.file_info() == *parent {
+            Ok(fd)
+        } else {
+            Err(io::ErrorKind::NotFound.into())
+        }
     }
 
     /// Hold the file `name` relative to this directory, see [`PinnedFile`]
@@ -404,6 +419,16 @@ impl DirFd {
         })?;
 
         Ok(())
+    }
+
+    /// Rename an entry of this directory
+    pub fn rename_at(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        let from =
+            CString::new(from.as_bytes()).map_err(|_| SafeTraversalError::PathContainsNull)?;
+        let to = CString::new(to.as_bytes()).map_err(|_| SafeTraversalError::PathContainsNull)?;
+
+        renameat(&self.fd, from.as_c_str(), &self.fd, to.as_c_str())
+            .map_err(|e| io::Error::from_raw_os_error(e as i32))
     }
 
     /// Change ownership of a file relative to this directory
@@ -1416,6 +1441,23 @@ mod tests {
     }
 
     #[test]
+    fn test_dirfd_rename_at_after_directory_was_moved() {
+        let temp_dir = TempDir::new().unwrap();
+        let [dir, moved] = ["dir", "moved"].map(|name| temp_dir.path().join(name));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("old"), "content").unwrap();
+
+        let dir_fd = DirFd::open(&dir, SymlinkBehavior::Follow).unwrap();
+        fs::rename(&dir, &moved).unwrap();
+        dir_fd
+            .rename_at(OsStr::new("old"), OsStr::new("new"))
+            .unwrap();
+
+        assert!(!moved.join("old").exists());
+        assert_eq!(fs::read_to_string(moved.join("new")).unwrap(), "content");
+    }
+
+    #[test]
     fn test_from_raw_fd() {
         let temp_dir = TempDir::new().unwrap();
         let dir_fd = DirFd::open(temp_dir.path(), SymlinkBehavior::Follow).unwrap();
@@ -1759,6 +1801,29 @@ mod tests {
 
         // subdir should have been created inside the real target directory
         assert!(target.join("subdir").exists());
+    }
+
+    /// A walk that reopens a parent through ".." must notice that the directory
+    /// it descended into was moved elsewhere meanwhile.
+    #[test]
+    fn test_reopen_parent_refuses_moved_child() {
+        let temp_dir = TempDir::new().unwrap();
+        let (parent, other) = (
+            temp_dir.path().join("parent"),
+            temp_dir.path().join("other"),
+        );
+        fs::create_dir_all(parent.join("child")).unwrap();
+        fs::create_dir(&other).unwrap();
+        let info = DirFd::open(&parent, SymlinkBehavior::NoFollow)
+            .and_then(|dir| dir.metadata())
+            .unwrap()
+            .file_info();
+        let child = DirFd::open(&parent.join("child"), SymlinkBehavior::NoFollow).unwrap();
+        assert!(child.reopen_parent(&info).is_ok());
+
+        fs::rename(parent.join("child"), other.join("child")).unwrap();
+        let err = child.reopen_parent(&info).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

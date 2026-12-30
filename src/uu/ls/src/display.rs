@@ -140,6 +140,7 @@ pub enum Format {
     OneLine,
     Across,
     Commas,
+    Json,
 }
 
 #[allow(dead_code)]
@@ -218,9 +219,9 @@ fn escape_name_with_locale(name: &OsStr, config: &Config) -> OsString {
     escaped
 }
 
-pub fn should_display(entry: &DirEntry, config: &Config) -> bool {
+pub fn should_display(entry: &DirEntry, file_name: &OsStr, config: &Config) -> bool {
     // check if hidden
-    if config.files == Files::Normal && is_hidden(entry) {
+    if config.files == Files::Normal && is_hidden(entry, file_name) {
         return false;
     }
 
@@ -232,7 +233,6 @@ pub fn should_display(entry: &DirEntry, config: &Config) -> bool {
         case_sensitive: true,
     };
 
-    let file_name = entry.file_name();
     // If the decoding fails, still match best we can
     // FIXME: use OsStrings or Paths once we have a glob crate that supports it:
     // https://github.com/rust-lang/glob/issues/23
@@ -333,6 +333,12 @@ fn alt_access_indicator(item: &PathData, config: &Config, is_acl_set: bool) -> u
 
 /// Checks if any item names will be displayed with quotes.
 fn has_quoted_names(items: &[PathData], config: &Config) -> bool {
+    // This style escapes a name to an unchanged copy, so check the name itself.
+    if config.quoting_style == (QuotingStyle::Literal { show_control: true }) {
+        return items
+            .iter()
+            .any(|item| os_str_starts_with(item.display_name(), b"'"));
+    }
     items.iter().any(|item| {
         let name = escape_name_with_locale(item.display_name(), config);
         os_str_starts_with(&name, b"'")
@@ -605,7 +611,7 @@ fn display_additional_leading_info(
 // Currently getpwuid is `linux` target only. If it's broken state.out into
 // a posix-compliant attribute this can be updated...
 #[cfg(unix)]
-fn display_uname<'a>(
+pub(crate) fn display_uname<'a>(
     metadata: &Metadata,
     config: &Config,
     uid_cache: &'a mut FxHashMap<u32, String>,
@@ -622,7 +628,7 @@ fn display_uname<'a>(
 }
 
 #[cfg(unix)]
-fn display_group<'a>(
+pub(crate) fn display_group<'a>(
     metadata: &Metadata,
     config: &Config,
     gid_cache: &'a mut FxHashMap<u32, String>,
@@ -656,7 +662,7 @@ fn display_group(_metadata: &Metadata, config: &Config, _gid_cache: &mut ()) -> 
     "somegroup"
 }
 
-fn display_date(
+pub(crate) fn display_date(
     metadata: &Metadata,
     config: &Config,
     recent_time_range: &RangeInclusive<SystemTime>,
@@ -1292,17 +1298,16 @@ fn create_hyperlink(name: &OsStr, path: &PathData) -> OsString {
     ret
 }
 
-fn is_hidden(file_path: &DirEntry) -> bool {
-    #[cfg(windows)]
-    {
-        let metadata = file_path.metadata().unwrap();
-        let attr = metadata.file_attributes();
-        (attr & 0x2) > 0
-    }
-    #[cfg(not(windows))]
-    {
-        file_path.file_name().as_encoded_bytes().starts_with(b".")
-    }
+#[cfg(windows)]
+fn is_hidden(entry: &DirEntry, _file_name: &OsStr) -> bool {
+    let metadata = entry.metadata().unwrap();
+    let attr = metadata.file_attributes();
+    (attr & 0x2) > 0
+}
+
+#[cfg(not(windows))]
+fn is_hidden(_entry: &DirEntry, file_name: &OsStr) -> bool {
+    file_name.as_encoded_bytes().starts_with(b".")
 }
 
 fn update_dired_for_item(

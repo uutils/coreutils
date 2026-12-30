@@ -3,8 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) abcdefghijklmnopqrstuvwxyz efghijklmnopqrstuvwxyz vwxyz emptyfile file siette ocho nueve diez MULT watchme nofile wxyz cdefghijkl hijklmnop retargeted
-// spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE setrlimit SIGXFSZ
+// spell-checker:ignore (ToDO) abcdefghijklmnopqrstuvwxyz efghijklmnopqrstuvwxyz vwxyz emptyfile file siette ocho nueve diez MULT watchme nofile wxyz cdefghijkl hijklmnop retargeted fdinfo
+// spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE SIGXFSZ
 // spell-checker:ignore (jargon) tailable untailable datasame runneradmin tmpi
 // spell-checker:ignore (cmd) taskkill
 
@@ -1005,12 +1005,7 @@ fn test_follow_with_pid() {
     let third_append = "should\nbe\nignored\n";
     at.append(FOOBAR_TXT, third_append);
 
-    child
-        .make_assertion_with_delay(DEFAULT_SLEEP_INTERVAL_MILLIS)
-        .is_not_alive()
-        .with_current_output()
-        .no_output()
-        .success();
+    child.wait().unwrap().no_output().success();
 }
 
 #[test]
@@ -1507,6 +1502,47 @@ fn test_lowercase_multiplier_suffixes_rejected() {
     }
 }
 
+// GNU parses every -c/-n value, not just the one that survives the
+// override, and reports the first invalid one in argument order.
+#[rstest]
+#[case("--bytes", "1,2", "--lines", "2", "invalid number of bytes")]
+#[case("-n", "1-3", "-c", "5", "invalid number of lines")]
+#[case("--bytes", "1,2", "--bytes", "3", "invalid number of bytes")]
+#[case("-n", "1-3", "-c", "1,2", "invalid number of lines")]
+#[case("-n", "foo", "-n", "3", "invalid number of lines")]
+fn test_every_count_is_validated_even_when_overridden(
+    #[case] first_flag: &str,
+    #[case] first_value: &str,
+    #[case] second_flag: &str,
+    #[case] second_value: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&[first_flag, first_value, second_flag, second_value])
+        .fails_with_code(1)
+        .stderr_contains(expected);
+}
+
+#[test]
+fn test_last_count_wins_when_both_are_valid() {
+    let input = "abcdefghij\n";
+    new_ucmd!()
+        .args(&["-c", "5", "-n", "2"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(input);
+    new_ucmd!()
+        .args(&["-n", "2", "-c", "5"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("ghij\n");
+    new_ucmd!()
+        .args(&["-c5", "-c7"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is("efghij\n");
+}
+
 #[test]
 fn test_accepted_multiplier_suffixes() {
     for suffix in [
@@ -1727,10 +1763,10 @@ fn test_retry_descriptor_detects_truncation() {
     let at = &ts.fixtures;
     let missing = "watchme";
 
-    let expected_stderr = "tail: warning: --retry only effective for the initial open\n\
-        tail: cannot open 'watchme' for reading: No such file or directory\n\
-        tail: 'watchme' has appeared;  following new file\n\
-        tail: watchme: file truncated\n";
+    let initial_stderr = "tail: warning: --retry only effective for the initial open\n\
+        tail: cannot open 'watchme' for reading: No such file or directory\n";
+    let appeared = format!("{initial_stderr}tail: 'watchme' has appeared;  following new file\n");
+    let expected_stderr = format!("{appeared}tail: watchme: file truncated\n");
     let expected_stdout = "greetings\nhi\n";
     let mut args = vec![
         "-s.1",
@@ -1740,32 +1776,30 @@ fn test_retry_descriptor_detects_truncation() {
         missing,
         "---disable-inotify",
     ];
-    let mut delay = 150;
     for _ in 0..2 {
         let mut p = ts.ucmd().args(&args).run_no_wait();
 
-        p.make_assertion_with_delay(delay).is_alive();
+        wait_for_output(&mut p, "", initial_stderr);
 
         at.touch(missing);
-        p.delay(delay);
+        wait_for_output(&mut p, "", &appeared);
 
         at.truncate(missing, "greetings\n");
-        p.delay(delay);
+        wait_for_output(&mut p, "greetings\n", &appeared);
 
         // shorter than the previous content, so tail sees the shrink as a truncation
         at.truncate(missing, "hi\n");
-        p.delay(delay);
+        wait_for_output(&mut p, expected_stdout, &expected_stderr);
 
         p.make_assertion().is_alive();
         p.kill()
             .make_assertion()
             .with_all_output()
-            .stderr_is(expected_stderr)
+            .stderr_is(&expected_stderr)
             .stdout_is(expected_stdout);
 
         at.remove(missing);
         args.pop();
-        delay /= 3;
     }
 }
 
@@ -2350,35 +2384,33 @@ fn test_follow_name_shows_headers_on_creation() {
         "---disable-inotify",
     ];
 
-    let mut delay = 150;
+    let initial_stderr = "tail: cannot open 'log1' for reading: No such file or directory\n\
+        tail: cannot open 'log2' for reading: No such file or directory\n";
+    let first_stderr = format!("{initial_stderr}tail: 'log1' has appeared;  following new file\n");
+    let expected_stderr = format!("{first_stderr}tail: 'log2' has appeared;  following new file\n");
+    let expected_stdout = "\n==> log1 <==\nping\n\n==> log2 <==\npong\n";
+
     for _ in 0..2 {
         let mut p = ts.ucmd().args(&args).run_no_wait();
 
-        p.make_assertion_with_delay(delay).is_alive();
+        wait_for_output(&mut p, "", initial_stderr);
 
         at.truncate(file_a, "ping\n");
-        p.delay(delay);
+        wait_for_output(&mut p, "\n==> log1 <==\nping\n", &first_stderr);
 
         at.truncate(file_b, "pong\n");
-        p.delay(delay);
-
-        let expected_stderr = "tail: cannot open 'log1' for reading: No such file or directory\n\
-                tail: cannot open 'log2' for reading: No such file or directory\n\
-                tail: 'log1' has appeared;  following new file\n\
-                tail: 'log2' has appeared;  following new file\n";
-        let expected_stdout = "\n==> log1 <==\nping\n\n==> log2 <==\npong\n";
+        wait_for_output(&mut p, expected_stdout, &expected_stderr);
 
         p.make_assertion().is_alive();
         p.kill()
             .make_assertion()
             .with_all_output()
             .stdout_is(expected_stdout)
-            .stderr_is(expected_stderr);
+            .stderr_is(&expected_stderr);
 
         at.remove(file_a);
         at.remove(file_b);
         args.pop();
-        delay /= 3;
     }
 }
 
@@ -2485,6 +2517,7 @@ fn wait_for_output(
         child.delay(10);
     }
     child
+        .kill()
         .make_assertion()
         .with_all_output()
         .stdout_is(expected_stdout)
@@ -2496,43 +2529,27 @@ fn wait_for_output(
 #[cfg(all(not(target_os = "android"), not(target_os = "freebsd")))] // FIXME: for currently not working platforms
 fn test_follow_name_truncate1() {
     // This test triggers a truncate event while `tail --follow=name file` is running.
-    // $ cp file backup && head file > file && sleep 1 && cp backup file
 
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
 
     let source = FOLLOW_NAME_TXT;
-    let backup = "backup";
-
+    let contents = at.read(source);
+    let initial_stdout = at.read(FOLLOW_NAME_SHORT_EXP);
     let expected_stdout = at.read(FOLLOW_NAME_EXP);
-    // `expected_stdout` starts with tail's initial static output (the last 10 lines);
-    // everything after that only appears once the truncate/restore below are observed.
-    let initial_stdout = &expected_stdout[..expected_stdout.find("END(25)\n").unwrap() + 8];
     let expected_stderr = format!("{}: {source}: file truncated\n", ts.util_name);
 
-    let args = ["--follow=name", source];
-    let mut p = ts.ucmd().args(&args).run_no_wait();
-    let delay = 1000;
-    p.make_assertion().is_alive();
+    let mut p = ts.ucmd().args(&["--follow=name", source]).run_no_wait();
+    wait_for_output(&mut p, &initial_stdout, "");
 
-    // Wait for tail's initial read of `source` to finish before mutating it below.
-    // Watch registration happens before this initial output is printed, so once it
-    // appears the truncate/restore below are guaranteed to be observed as events.
-    // A fixed delay isn't enough here: a slow-starting child process (observed on
-    // macOS CI, see #12335) can otherwise race ahead of tail's own startup.
-    wait_for_output(&mut p, initial_stdout, "");
-
-    at.copy(source, backup);
-    p.delay(delay);
-
-    at.touch(source); // trigger truncate
-    p.delay(delay);
+    at.touch(source);
+    wait_for_output(&mut p, &initial_stdout, &expected_stderr);
 
     // Restore in a single write. On Windows, copying sets the final size
     // before writing the data, so tail could read zeros there and then wait
     // for more data after them.
-    at.write(source, &at.read(backup));
-    p.delay(delay);
+    at.write(source, &contents);
+    wait_for_output(&mut p, &expected_stdout, &expected_stderr);
 
     p.make_assertion().is_alive();
     p.kill()
@@ -2608,7 +2625,7 @@ fn test_follow_name_truncate3() {
     p.make_assertion_with_delay(delay).is_alive();
 
     at.truncate(source, "x\n");
-    p.delay(delay);
+    wait_for_output(&mut p, expected_stdout, "");
 
     p.make_assertion().is_alive();
     p.kill()
@@ -3184,19 +3201,26 @@ fn test_follow_replaced_by_fifo_does_not_block_other_files() {
         at.write("b", "b1\n");
 
         let mut p = ts.ucmd().args(&[follow, "a", "b"]).run_no_wait();
-        p.make_assertion_with_delay(500).is_alive();
+        wait_for_output(&mut p, "==> a <==\na1\n\n==> b <==\nb1\n", "");
 
         at.mkfifo("tmp_fifo");
         at.rename("tmp_fifo", "b");
+        // Give tail a chance to process the replacement before the append.
         p.make_assertion_with_delay(500).is_alive();
 
         at.append("a", "a2\n");
-        p.make_assertion_with_delay(1000).is_alive();
+        for _ in 0..500 {
+            if p.stdout_all().lines().any(|line| line == "a2") {
+                break;
+            }
+            p.delay(10);
+        }
+        p.make_assertion().is_alive();
 
         p.kill()
             .make_assertion()
             .with_all_output()
-            .stdout_contains("a2");
+            .stdout_contains_line("a2");
     }
 }
 
@@ -3319,6 +3343,12 @@ fn test_fifo_with_pid_reads_while_writer_stays_open() {
 
 #[cfg(target_os = "linux")]
 fn tail_input_flags(pid: u32, target: &Path) -> std::io::Result<Option<u32>> {
+    // /proc/<pid>/fd/<n> resolves symlinks, so compare against the
+    // canonical path: the target may sit behind one (a symlinked TMPDIR,
+    // or /tmp -> /var/volatile/tmp on volatile-tmp systems).
+    let target = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
     let read_flags = || -> std::io::Result<Option<u32>> {
         for descriptor in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
             let descriptor = descriptor?;
@@ -5242,10 +5272,6 @@ fn test_follow_when_files_are_pointing_to_same_relative_file_and_file_stays_same
         ])
         .run_no_wait();
 
-    child.delay(500);
-    let same_data = "same data"; // equal size to file_data
-    at.write(relative_path_name, same_data);
-
     let expected_stdout = format!(
         "==> {0} <==\n\
         {1}\n\
@@ -5256,11 +5282,17 @@ fn test_follow_when_files_are_pointing_to_same_relative_file_and_file_stays_same
         absolute_path.to_str().unwrap(), // 2
     );
 
+    wait_for_output(&mut child, &expected_stdout, "");
+    let same_data = "same data"; // equal size to file_data
+    // Overwrite in place: at.write() briefly truncates the file to zero bytes.
+    let mut file = File::options().write(true).open(&absolute_path).unwrap();
+    file.write_all(same_data.as_bytes()).unwrap();
+
     child.make_assertion_with_delay(500).is_alive();
     child
         .kill()
         .make_assertion()
-        .with_current_output()
+        .with_all_output()
         .stdout_only(expected_stdout);
 }
 
@@ -6289,6 +6321,26 @@ mod diagnostics {
 }
 
 #[test]
+fn test_count_with_trailing_blank_is_rejected() {
+    // Blanks are skipped before the count, not after it.
+    new_ucmd!()
+        .args(&["-c", " 2"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_is("bc");
+    for count in ["2 ", "2K "] {
+        new_ucmd!()
+            .args(&["-c", count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("tail: invalid number of bytes: '{count}'\n"));
+        new_ucmd!()
+            .args(&["-n", count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("tail: invalid number of lines: '{count}'\n"));
+    }
+}
+
+#[test]
 fn test_invalid_count_keeps_its_leading_zeros() {
     // Leading zeros are stripped only so the count is read as decimal rather
     // than octal. That is internal, so GNU still names the argument as typed.
@@ -6305,6 +6357,18 @@ fn test_invalid_count_keeps_its_leading_zeros() {
         .args(&["-c-0fb", "/dev/null"])
         .fails_with_code(1)
         .stderr_is("tail: invalid number of bytes: '0fb'\n");
+}
+
+#[rstest]
+#[case::empty("", "''")]
+#[case::minus_only("-", "''")]
+#[case::plus_only("+", "'+'")]
+#[case::blank(" ", "' '")]
+fn test_invalid_empty_count_is_quoted(#[case] count: &str, #[case] reported: &str) {
+    new_ucmd!()
+        .args(&["-c", count, "/dev/null"])
+        .fails_with_code(1)
+        .stderr_is(format!("tail: invalid number of bytes: {reported}\n"));
 }
 
 #[test]
@@ -6351,7 +6415,6 @@ fn test_invalid_max_unchanged_stats_is_rejected() {
     for value in ["-1", "abc"] {
         new_ucmd!()
             .arg(format!("--max-unchanged-stats={value}"))
-            .pipe_in("a\n")
             .fails_with_code(1)
             .stderr_contains("invalid maximum number of unchanged stats between opens: '")
             .stderr_contains(value);

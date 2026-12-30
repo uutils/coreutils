@@ -230,6 +230,70 @@ fn test_realpath_growing_loop() {
 }
 
 #[test]
+fn test_realpath_strip_symlink_loop() {
+    // -s does not follow the link, but a link that cannot be followed at all
+    // is still not a path that can be printed.
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.relative_symlink_file("loop/a", "loop");
+    for args in [&["-s"][..], &["--strip"], &["--no-symlinks"]] {
+        scene
+            .ucmd()
+            .args(args)
+            .arg("loop")
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains("Too many levels of symbolic links");
+    }
+
+    // -m asks for no check at all, so the path is printed as it stands.
+    scene
+        .ucmd()
+        .args(&["-ms", "loop"])
+        .succeeds()
+        .stdout_is(path_concat!(scene.fixtures.root_dir_resolved(), "loop") + "\n");
+}
+
+#[test]
+fn test_realpath_strip_dangling_symlink_is_not_a_loop() {
+    // Only a loop is rejected: a link to a name that does not exist is fine.
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.relative_symlink_file("nowhere", "dangling");
+    scene
+        .ucmd()
+        .args(&["-s", "dangling"])
+        .succeeds()
+        .stdout_is(path_concat!(scene.fixtures.root_dir_resolved(), "dangling") + "\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_realpath_strip_existing_requires_the_path_to_exist() {
+    // -s resolves nothing, so -e has to do the existence check itself.
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.relative_symlink_file("loop", "loop");
+    at.relative_symlink_file("nowhere", "dangling");
+    at.touch("target");
+    at.relative_symlink_file("target", "link");
+
+    for (path, error) in [
+        ("missing", "No such file or directory"),
+        ("dangling", "No such file or directory"),
+        ("missing/child", "No such file or directory"),
+        ("loop", "Too many levels of symbolic links"),
+    ] {
+        ts.ucmd()
+            .args(&["-e", "-s", path])
+            .fails_with_code(1)
+            .stderr_is(format!("realpath: {path}: {error}\n"));
+    }
+
+    for path in ["target", "link"] {
+        ts.ucmd().args(&["-e", "-s", path]).succeeds();
+    }
+}
+
+#[test]
 fn test_realpath_symlink_follow_limit() {
     // Like the kernel, give up after following 40 symlinks.
     let scene = TestScenario::new(util_name!());
@@ -261,6 +325,48 @@ fn test_realpath_default_allows_final_non_existent() {
 fn test_realpath_default_forbids_non_final_non_existent() {
     let p = Path::new("").join(GIBBERISH).join(GIBBERISH);
     new_ucmd!().arg(p.to_str().unwrap()).fails();
+}
+
+#[rstest]
+#[case("-s")]
+#[case("--strip")]
+#[case("--no-symlinks")]
+fn test_realpath_strip_missing_parent(#[case] strip: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.relative_symlink_dir("nowhere", "dangling");
+
+    ucmd.args(&[strip, "--relative-to=.", "missing/x", "dangling/x"])
+        .succeeds()
+        .stdout_only(format!(
+            "missing{MAIN_SEPARATOR}x\ndangling{MAIN_SEPARATOR}x\n"
+        ));
+}
+
+#[rstest]
+#[case("file/x")]
+#[case("file/x/y")]
+fn test_realpath_strip_non_directory(#[case] path: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+
+    let result = ucmd.args(&["-s", path]).fails_with_code(1);
+    result.no_stdout();
+    #[cfg(unix)]
+    result.stderr_contains("Not a directory");
+}
+
+#[rstest]
+#[case::logical(&["-L", "missing/x"])]
+#[case::physical(&["-P", "missing/x"])]
+#[case::before_dotdot(&["-s", "missing/dir/../x"])]
+#[case::trailing_dot(&["-s", "missing/dir/.//"])]
+#[case::relative_to(&["-s", "--relative-to=missing/dir/.", "."])]
+fn test_realpath_requires_existing_directory(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("No such file or directory");
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
@@ -373,6 +479,33 @@ fn test_relative_existing_require_directories_2() {
     ucmd.args(&["-e", "--relative-base=.", "--relative-to=dir1", "."])
         .succeeds()
         .stdout_is("..\n");
+}
+
+#[rstest]
+#[case::quiet("-q")]
+#[case::strip("-s")]
+#[case::zero("-z")]
+#[case::logical("-L")]
+#[case::physical("-P")]
+#[case::canonicalize("-E")]
+#[case::canonicalize_existing("-e")]
+#[case::canonicalize_missing("-m")]
+fn test_repeated_flag(#[case] flag: &str) {
+    new_ucmd!().args(&[flag, flag, "."]).succeeds();
+}
+
+#[rstest]
+#[case::relative_to(&["--relative-to=dir1", "--relative-to=dir2"])]
+#[case::relative_base(&["--relative-to=dir2", "--relative-base=dir2", "--relative-base=."])]
+fn test_repeated_relative_option_keeps_last(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir1");
+    at.mkdir("dir2");
+    at.touch("dir1/f");
+    ucmd.args(args)
+        .arg("dir1/f")
+        .succeeds()
+        .stdout_is(path_concat!("..", "dir1", "f") + "\n");
 }
 
 #[test]

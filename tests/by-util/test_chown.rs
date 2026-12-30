@@ -4,6 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (words) agroupthatdoesntexist auserthatdoesntexist groupname notexisting passgrp
+// spell-checker:ignore échec changement propriétaire
 
 #[cfg(all(unix, not(target_os = "openbsd")))]
 use std::os::unix::fs::MetadataExt;
@@ -1399,4 +1400,47 @@ fn test_chown_unreadable_dir_operand() {
             .succeeds()
             .stdout_is(format!("ownership of 'dir' retained as {names}\n"));
     }
+}
+
+#[test]
+fn test_unknown_non_utf8_account_reports_lookup_error() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    for (spec, message) in [
+        (b"unknown_\xff".as_slice(), "invalid user:"),
+        (b":unknown_\xff".as_slice(), "invalid group:"),
+    ] {
+        new_ucmd!()
+            .arg(OsStr::from_bytes(spec))
+            .arg("file")
+            .fails_with_code(1)
+            .stderr_contains(message);
+        new_ucmd!()
+            .arg("--from")
+            .arg(OsStr::from_bytes(spec))
+            .args(&["0", "file"])
+            .fails_with_code(1)
+            .stderr_contains(message);
+    }
+}
+
+#[test]
+fn test_chown_verbose_failures_are_localized() {
+    if !uutests::util::is_locale_available("fr_FR.UTF-8") {
+        println!("Test skipped: locale fr_FR.UTF-8 is not available");
+        return;
+    }
+    if rustix::process::geteuid().is_root() {
+        println!("Test skipped: root may change the owner");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+
+    ucmd.env("LANG", "fr_FR.UTF-8")
+        .args(&["-v", "0", "file", "missing"])
+        .fails_with_code(1)
+        .stdout_contains("échec du changement du propriétaire de 'file' de ")
+        .stdout_contains("échec du changement du propriétaire de 'missing' en 0\n")
+        .stderr_contains("changement du propriétaire de 'file' : ");
 }

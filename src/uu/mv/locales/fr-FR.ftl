@@ -25,14 +25,19 @@ mv-error-directory-to-non-directory = impossible d'écraser le répertoire {$pat
 mv-error-non-directory-to-directory = impossible d'écraser le non-répertoire {$target} avec le répertoire {$source}
 mv-error-not-directory = cible {$path} : N'est pas un répertoire
 mv-error-target-not-directory = répertoire cible {$path} : N'est pas un répertoire
+mv-error-target = cible {$path}
+mv-error-target-directory = répertoire cible {$path}
 mv-error-failed-access-not-directory = impossible d'accéder à {$path} : N'est pas un répertoire
 mv-error-backup-with-no-clobber = impossible de combiner --backup avec -n/--no-clobber ou --update=none-fail
 mv-error-backup-with-exchange = impossible de combiner --backup avec --exchange, -n ou --update=none-fail
 mv-error-extra-operand = opérande supplémentaire {$operand}
+mv-error-multiple-target-directories = plusieurs répertoires cibles spécifiés
 mv-error-backup-might-destroy-source = sauvegarder {$target} pourrait détruire la source ; {$source} non déplacé
 mv-error-will-not-overwrite-just-created = ne va pas écraser le fichier qui vient d'être créé {$target} avec {$source}
 mv-error-not-replacing = ne remplace pas {$target}
 mv-error-cannot-move = impossible de déplacer {$source} vers {$target}
+mv-error-cannot-exchange = impossible d'échanger {$source} et {$target}
+mv-error-cannot-stat = impossible de lire {$path}
 mv-error-cannot-overwrite-non-empty-directory = impossible d'écraser {$target}
 mv-error-directory-not-empty = Répertoire non vide
 mv-error-dangling-symlink = impossible de déterminer le type de lien symbolique, car il est suspendu
@@ -56,6 +61,7 @@ mv-help-progress = Afficher une barre de progression.
   Note : cette fonctionnalité n'est pas prise en charge par GNU coreutils.
 mv-help-debug = expliquer comment un fichier est copié. Implique -v
 mv-help-exchange = échanger la source et la destination (les permuter de façon atomique)
+mv-help-no-copy = ne pas copier si le renommage échoue
 
 # Messages verbeux
 mv-verbose-renamed = renommé {$from} -> {$to}

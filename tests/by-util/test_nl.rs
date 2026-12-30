@@ -207,7 +207,7 @@ fn test_number_width() {
 
 #[test]
 fn test_number_width_zero() {
-    for arg in ["-w0", "--number-width=0"] {
+    for arg in ["-w0", "--number-width=0", "-w 0"] {
         new_ucmd!()
             .arg(arg)
             .fails()
@@ -508,6 +508,16 @@ fn test_default_body_numbering_multiple_files_with_non_existing_file() {
 }
 
 #[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("nl: {name}: No such file or directory\n"));
+}
+
+#[test]
 fn test_body_numbering_all_lines_without_delimiter() {
     for arg in ["-ba", "--body-numbering=a"] {
         new_ucmd!()
@@ -706,6 +716,19 @@ fn test_invalid_regex_numbering() {
     }
 }
 
+#[rstest]
+#[case::body(&["-bx", "-ba"], "invalid numbering style: 'x'")]
+#[case::header(&["-hx", "-hn"], "invalid numbering style: 'x'")]
+#[case::footer(&["-fz", "-fn"], "invalid numbering style: 'z'")]
+#[case::regex(&["-bp[", "-ba"], "invalid regular expression")]
+fn test_invalid_numbering_before_valid_one(#[case] args: &[&str], #[case] err: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(err);
+}
+
 #[test]
 fn test_line_number_overflow() {
     new_ucmd!()
@@ -897,14 +920,14 @@ fn test_multi_byte_one_char_section_delimiter() {
 }
 
 #[rstest]
-#[case::short(&["-d", ""], "     1\ta\n\n       b\n\n       c\n")]
-#[case::long(&["--section-delimiter="], "     1\ta\n\n       b\n\n       c\n")]
-#[case::header_numbered(&["-d", "", "-ha"], "     1\ta\n\n     1\tb\n\n     1\tc\n")]
-#[case::no_renumber(&["-d", "", "-ha", "-p"], "     1\ta\n\n     2\tb\n\n     3\tc\n")]
+#[case::short(&["-d", ""], "     1\ta\n       \n     2\tb\n     3\t\\:\\:\\:\n     4\tc\n")]
+#[case::long(&["--section-delimiter="], "     1\ta\n       \n     2\tb\n     3\t\\:\\:\\:\n     4\tc\n")]
+#[case::all_lines(&["-d", "", "-ba"], "     1\ta\n     2\t\n     3\tb\n     4\t\\:\\:\\:\n     5\tc\n")]
+#[case::header_style_unused(&["-d", "", "-ha", "-bn"], "       a\n       \n       b\n       \\:\\:\\:\n       c\n")]
 fn test_empty_section_delimiter(#[case] args: &[&str], #[case] expected: &str) {
     new_ucmd!()
         .args(args)
-        .pipe_in("a\n\nb\n\nc\n")
+        .pipe_in("a\n\nb\n\\:\\:\\:\nc\n")
         .succeeds()
         .stdout_is(expected);
 }
@@ -1139,6 +1162,8 @@ fn test_join_blank_lines_still_rejects_invalid_numbers() {
         "1K",
         "99999999999999999999x",
         "-99999999999999999999",
+        " -1",
+        "2 ",
     ] {
         new_ucmd!()
             .arg(format!("--join-blank-lines={value}"))
@@ -1177,6 +1202,36 @@ fn test_negative_line_increment_as_a_separate_argument() {
             .succeeds()
             .stdout_is("     1\ta\n     0\tb\n    -1\tc\n");
     }
+}
+
+#[test]
+fn test_number_width_still_rejects_invalid_numbers() {
+    for value in ["3 ", " -3", " "] {
+        new_ucmd!()
+            .arg(format!("--number-width={value}"))
+            .fails_with_code(1)
+            .stderr_contains("invalid value");
+    }
+}
+
+#[rstest]
+#[case::starting_line_number(&["-v", " 2"], "     2\ta\n       \n       \n     3\tb\n")]
+#[case::starting_line_number_tab(&["-v", "\t-2"], "    -2\ta\n       \n       \n    -1\tb\n")]
+#[case::long_starting_line_number(&["--starting-line-number= +2"], "     2\ta\n       \n       \n     3\tb\n")]
+#[case::line_increment(&["-ba", "-i", " 2"], "     1\ta\n     3\t\n     5\t\n     7\tb\n")]
+#[case::line_increment_newline(&["-ba", "-i", "\n3"], "     1\ta\n     4\t\n     7\t\n    10\tb\n")]
+#[case::long_line_increment(&["-ba", "--line-increment=\x0C2"], "     1\ta\n     3\t\n     5\t\n     7\tb\n")]
+#[case::join_blank_lines(&["-ba", "-l", "\x0B2"], "     1\ta\n       \n     2\t\n     3\tb\n")]
+#[case::long_join_blank_lines(&["-ba", "--join-blank-lines= 2"], "     1\ta\n       \n     2\t\n     3\tb\n")]
+#[case::join_blank_lines_saturates(&["-ba", "-l", " 99999999999999999999"], "     1\ta\n       \n       \n     2\tb\n")]
+#[case::number_width(&["-w", " 3"], "  1\ta\n    \n    \n  2\tb\n")]
+#[case::long_number_width(&["--number-width=\t+3"], "  1\ta\n    \n    \n  2\tb\n")]
+fn test_numeric_value_with_leading_whitespace(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in("a\n\n\nb\n")
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[rstest]

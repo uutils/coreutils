@@ -5,6 +5,7 @@ tac-help-regex = interpret the sequence as a regular expression
 tac-help-separator = use STRING as the separator instead of newline
 
 # Error messages
+tac-error-empty-separator = separator cannot be empty
 tac-error-invalid-regex = invalid regular expression: { $error }
 tac-error-open-error = failed to open { $filename } for reading: { $error }
 tac-error-read-error = { $filename }: read error: { $error }

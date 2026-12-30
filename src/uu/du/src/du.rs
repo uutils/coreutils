@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore fstatat openat dirfd
+// spell-checker:ignore fstatat openat dirfd uppercased
 
 use clap::{Arg, ArgAction, ArgMatches, Command, builder::PossibleValue};
 use glob::{Pattern, PatternError};
@@ -24,11 +24,10 @@ use std::thread;
 use std::time::SystemTime;
 use uucore::diagnostics::OptionValue;
 use uucore::display::{Quotable, print_verbatim};
-use uucore::error::{FromIo, UError, UResult, USimpleError, set_exit_code};
+use uucore::error::{FromIo, UError, UIoError, UResult, USimpleError, set_exit_code};
 use uucore::fs::SYMLINK_FOLLOW_LIMIT;
 use uucore::fsext::{MetadataTimeField, metadata_get_time};
-use uucore::i18n::decimal::locale_grouping_separator;
-use uucore::i18n::{UEncoding, get_numeric_locale};
+use uucore::i18n::decimal::{group_digits, locale_grouping_separator_bytes};
 use uucore::line_ending::LineEnding;
 #[cfg(all(unix, not(target_os = "redox")))]
 use uucore::safe_traversal::{DirFd, SymlinkBehavior};
@@ -47,6 +46,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_128, FILE_ID_INFO, FILE_STANDARD_INFO, FileIdInfo,
     FileStandardInfo, GetFileInformationByHandleEx,
 };
+
+#[cfg(feature = "json")]
+mod json;
 
 mod options {
     pub const HELP: &str = "help";
@@ -92,6 +94,8 @@ struct TraversalOptions {
 
 struct StatPrinter {
     total: bool,
+    #[cfg(feature = "json")]
+    json: bool,
     inodes: bool,
     max_depth: Option<usize>,
     threshold: Option<Threshold>,
@@ -108,7 +112,7 @@ struct StatPrinter {
 #[derive(PartialEq, Clone)]
 enum Deref {
     All,
-    Args(Vec<PathBuf>),
+    Args(FxHashSet<PathBuf>),
     None,
 }
 
@@ -117,7 +121,7 @@ impl Deref {
     fn follows(&self, path: &Path) -> bool {
         match self {
             Self::All => true,
-            Self::Args(paths) => paths.contains(&path.to_path_buf()),
+            Self::Args(paths) => paths.contains(path),
             Self::None => false,
         }
     }
@@ -127,7 +131,52 @@ impl Deref {
 enum SizeFormat {
     HumanDecimal,
     HumanBinary,
-    BlockSize(u64, Option<String>),
+    BlockSize(BlockSize),
+}
+
+/// A block size and how the sizes counted in it are printed.
+#[derive(Clone)]
+struct BlockSize {
+    bytes: u64,
+    /// Printed after each size when SIZE has no number, as in `MiB`.
+    unit: Option<String>,
+    /// Set by a leading `'` in SIZE: group the digits with the locale's separator.
+    group_digits: bool,
+}
+
+impl BlockSize {
+    fn bytes(bytes: u64) -> Self {
+        Self {
+            bytes,
+            unit: None,
+            group_digits: false,
+        }
+    }
+
+    /// Parse a SIZE such as `1M`, `'1K` or `MiB`.
+    fn parse(spec: &str) -> Result<Self, ParseSizeError> {
+        let group_digits = spec.starts_with('\'');
+        let size = spec.strip_prefix('\'').unwrap_or(spec);
+        let bytes = parse_size_u64(size)?;
+        if bytes == 0 {
+            return Err(ParseSizeError::ParseFailure(spec.to_string()));
+        }
+        Ok(Self {
+            bytes,
+            unit: unit_label(size),
+            group_digits,
+        })
+    }
+
+    /// The digits of `count`, grouped when SIZE asked for it.
+    fn digits(&self, count: u64) -> Vec<u8> {
+        let digits = count.to_string();
+        if self.group_digits {
+            group_digits(digits.as_bytes(), locale_grouping_separator_bytes())
+        } else {
+            digits.into_bytes()
+        }
+    }
 }
 
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
@@ -219,6 +268,15 @@ impl Stat {
             latest_time,
         })
     }
+
+    /// Count `entry`, a file or a directory's total, in the total of the directory holding it.
+    fn add_entry(&mut self, entry: &Self) {
+        self.size += entry.size;
+        self.blocks += entry.blocks;
+        self.inodes += entry.inodes;
+        // `None` sorts before any time
+        self.latest_time = self.latest_time.max(entry.latest_time);
+    }
 }
 
 #[cfg(not(windows))]
@@ -308,66 +366,49 @@ fn get_file_info(path: &Path, _metadata: &Metadata) -> Option<FileInfo> {
     result
 }
 
-fn read_block_size(
-    s: Option<&str>,
-    diag_args: Option<&[OsString]>,
-) -> UResult<(u64, Option<String>)> {
-    let vars = ["DU_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE"];
+fn read_block_size(s: Option<&str>, diag_args: Option<&[OsString]>) -> UResult<BlockSize> {
     if let Some(s) = s {
-        let parsed = s.strip_prefix('\'').unwrap_or(s);
-        parse_size_u64(parsed)
-            .and_then(|bytes| {
-                // A block size of zero is rejected here rather than by the
-                // caller, so that it goes through the caret path like every
-                // other bad SIZE.
-                if bytes == 0 {
-                    Err(ParseSizeError::ParseFailure(s.to_string()))
-                } else {
-                    Ok((bytes, suffix_from_parsed_block_size(s)))
-                }
-            })
-            .map_err(|e| {
-                let message = format_error_message(&e, s, options::BLOCK_SIZE);
-                e.size_value_error(
-                    diag_args,
-                    &OptionValue::new(s, 'B', options::BLOCK_SIZE),
-                    0,
-                    &message,
-                    USimpleError::new(1, message.clone()),
-                )
-            })
+        // A block size of zero is rejected by `BlockSize::parse` rather than by
+        // the caller, so that it goes through the caret path like every other
+        // bad SIZE.
+        BlockSize::parse(s).map_err(|e| {
+            let message = format_error_message(&e, s, options::BLOCK_SIZE);
+            // The caret points past the `'` that asks for digit grouping.
+            let size_at = usize::from(s.starts_with('\''));
+            e.size_value_error(
+                diag_args,
+                &OptionValue::new(s, 'B', options::BLOCK_SIZE),
+                size_at,
+                &message,
+                USimpleError::new(1, message.clone()),
+            )
+        })
     } else {
-        for var in vars {
-            if let Ok(value) = env::var(var) {
-                let parsed = value.strip_prefix('\'').unwrap_or(&value);
-                return match parse_size_u64(parsed) {
-                    Ok(bytes) if bytes != 0 => Ok((bytes, suffix_from_parsed_block_size(&value))),
-                    _ => Ok((parse_block_size::default_block_size(), None)),
-                };
-            }
-        }
-        Ok((parse_block_size::default_block_size(), None))
+        // The first variable set wins, even when its value is invalid.
+        let from_env = parse_block_size::block_size_spec_from_env(&[
+            "DU_BLOCK_SIZE",
+            "BLOCK_SIZE",
+            "BLOCKSIZE",
+        ])
+        .and_then(|spec| BlockSize::parse(&spec).ok());
+        Ok(from_env.unwrap_or_else(|| BlockSize::bytes(parse_block_size::default_block_size())))
     }
 }
 
-fn suffix_from_parsed_block_size(s: &str) -> Option<String> {
-    let grouping = s.starts_with('\'');
-    let s = s.strip_prefix('\'').unwrap_or(s);
-    let mut chars = s.chars();
-    let unit = chars.next()?.to_ascii_uppercase();
-    if !unit.is_ascii_alphabetic() || unit == 'B' {
-        return grouping.then(|| "'".to_string());
+/// The unit printed after the sizes of a SIZE without a number, or `None`.
+///
+/// The prefix letter is uppercased, `kB` keeps its lowercase `k`, and the
+/// `D` of `KD`, `MD`... is dropped.
+fn unit_label(size: &str) -> Option<String> {
+    let mut chars = size.chars();
+    let prefix = chars.next()?.to_ascii_uppercase();
+    if !prefix.is_ascii_alphabetic() || prefix == 'B' {
+        return None;
     }
-
-    let suffix = match chars.as_str() {
-        "" | "D" => unit.to_string(),
-        "B" if unit == 'K' => "kB".to_string(),
-        suffix => format!("{unit}{suffix}"),
-    };
-    Some(if grouping {
-        format!("'{suffix}")
-    } else {
-        suffix
+    Some(match chars.as_str() {
+        "" | "D" => prefix.to_string(),
+        "B" if prefix == 'K' => "kB".to_string(),
+        rest => format!("{prefix}{rest}"),
     })
 }
 
@@ -576,9 +617,9 @@ fn safe_du(
             }
         }
 
+        // Skip anything mounted from another file system, files included.
         // A mount skipped here can still be a later command-line operand.
         if options.one_file_system
-            && is_dir
             && let (Some(this_inode), Some(my_inode)) = (this_stat.inode, my_stat.inode)
             && this_inode.dev_id != my_inode.dev_id
         {
@@ -609,14 +650,7 @@ fn safe_du(
             )?;
 
             if !options.separate_dirs {
-                my_stat.size += this_stat.size;
-                my_stat.blocks += this_stat.blocks;
-                my_stat.inodes += this_stat.inodes;
-                my_stat.latest_time = match (my_stat.latest_time, this_stat.latest_time) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (a, None) => a,
-                    (None, b) => b,
-                }
+                my_stat.add_entry(&this_stat);
             }
             print_tx.send(Ok(StatPrintInfo {
                 stat: this_stat,
@@ -624,14 +658,7 @@ fn safe_du(
                 is_dir: true,
             }))?;
         } else {
-            my_stat.size += this_stat.size;
-            my_stat.blocks += this_stat.blocks;
-            my_stat.inodes += 1;
-            my_stat.latest_time = match (my_stat.latest_time, this_stat.latest_time) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, None) => a,
-                (None, b) => b,
-            };
+            my_stat.add_entry(&this_stat);
             if options.all {
                 print_tx.send(Ok(StatPrintInfo {
                     stat: this_stat,
@@ -746,7 +773,6 @@ fn du_regular(
                             }
 
                             if options.one_file_system
-                                && this_stat.metadata.is_dir()
                                 && let (Some(this_inode), Some(my_inode)) =
                                     (this_stat.inode, my_stat.inode)
                                 && this_inode.dev_id != my_inode.dev_id
@@ -773,15 +799,7 @@ fn du_regular(
                                 )?;
 
                                 if !options.separate_dirs {
-                                    my_stat.size += this_stat.size;
-                                    my_stat.blocks += this_stat.blocks;
-                                    my_stat.inodes += this_stat.inodes;
-                                    my_stat.latest_time =
-                                        match (my_stat.latest_time, this_stat.latest_time) {
-                                            (Some(a), Some(b)) => Some(a.max(b)),
-                                            (a, None) => a,
-                                            (None, b) => b,
-                                        };
+                                    my_stat.add_entry(&this_stat);
                                 }
                                 print_tx.send(Ok(StatPrintInfo {
                                     stat: this_stat,
@@ -789,15 +807,7 @@ fn du_regular(
                                     is_dir: true,
                                 }))?;
                             } else {
-                                my_stat.size += this_stat.size;
-                                my_stat.blocks += this_stat.blocks;
-                                my_stat.inodes += 1;
-                                my_stat.latest_time =
-                                    match (my_stat.latest_time, this_stat.latest_time) {
-                                        (Some(a), Some(b)) => Some(a.max(b)),
-                                        (a, None) => a,
-                                        (None, b) => b,
-                                    };
+                                my_stat.add_entry(&this_stat);
                                 if options.all {
                                     print_tx.send(Ok(StatPrintInfo {
                                         stat: this_stat,
@@ -835,29 +845,31 @@ enum DuError {
     #[error("{}", translate!("du-error-summarize-depth-conflict", "depth" => _0.maybe_quote()))]
     SummarizeDepthConflict(String),
 
-    #[error("{}", translate!("du-error-invalid-time-style", "style" => _0.quote(), "help" => uucore::execution_phrase()))]
+    #[error("{}", translate!("du-error-invalid-time-style", "style" => _0.quote()))]
     InvalidTimeStyleArg(String),
 
     #[error("{}", translate!("du-error-invalid-glob", "error" => _0))]
     InvalidGlob(PatternError),
+
+    #[error("{0}")]
+    ExcludeFromRead(Box<UIoError>),
 }
 
 impl UError for DuError {
     fn usage(&self) -> bool {
         // GNU points at --help for a bad --max-depth argument.
-        matches!(self, Self::InvalidMaxDepthArg(_))
+        matches!(self, Self::InvalidMaxDepthArg(_) | Self::ExcludeFromRead(_))
     }
 }
 
 /// Read a file and return each line in a vector of String
-fn file_as_vec(filename: impl AsRef<Path>) -> UResult<Vec<String>> {
+fn file_as_vec(filename: impl AsRef<Path>) -> io::Result<Vec<String>> {
     let buf: Box<dyn BufRead> = if filename.as_ref() == Path::new("-") {
         Box::new(io::stdin().lock())
     } else {
         Box::new(BufReader::new(File::open(filename)?))
     };
-    let lines = buf.lines().collect::<Result<Vec<String>, _>>()?;
-    Ok(lines)
+    buf.lines().collect()
 }
 
 /// Given the `--exclude-from` and/or `--exclude` arguments, returns the globset lists
@@ -866,8 +878,12 @@ fn build_exclude_patterns(matches: &ArgMatches) -> UResult<Vec<Pattern>> {
     let exclude_from_iterator = matches
         .get_many::<String>(options::EXCLUDE_FROM)
         .unwrap_or_default()
-        .map(file_as_vec)
-        .collect::<UResult<Vec<Vec<String>>>>()?
+        .map(|f| {
+            file_as_vec(f).map_err(|e| {
+                DuError::ExcludeFromRead(e.map_err_context(|| f.maybe_quote().to_string()))
+            })
+        })
+        .collect::<Result<Vec<Vec<String>>, _>>()?
         .into_iter()
         .flatten();
 
@@ -897,36 +913,6 @@ struct StatPrintInfo {
     is_dir: bool,
 }
 
-/// Add the locale grouping requested by a leading apostrophe in SIZE.
-fn format_block_count(blocks: u64, grouping: bool) -> Vec<u8> {
-    if !grouping {
-        return blocks.to_string().into_bytes();
-    }
-
-    let digits = blocks.to_string();
-    let separator = locale_grouping_separator();
-    if separator.is_empty() || digits.len() < 4 {
-        return digits.into_bytes();
-    }
-
-    let separator = if get_numeric_locale().1 == UEncoding::Ascii && separator == "\u{202f}" {
-        &b"\xa0"[..]
-    } else {
-        separator.as_bytes()
-    };
-    let first_group = match digits.len() % 3 {
-        0 => 3,
-        n => n,
-    };
-    let mut grouped = Vec::with_capacity(digits.len() + separator.len());
-    grouped.extend_from_slice(&digits.as_bytes()[..first_group]);
-    for chunk in digits.as_bytes()[first_group..].chunks(3) {
-        grouped.extend_from_slice(separator);
-        grouped.extend_from_slice(chunk);
-    }
-    grouped
-}
-
 impl StatPrinter {
     fn choose_size(&self, stat: &Stat) -> u64 {
         if self.inodes {
@@ -947,6 +933,9 @@ impl StatPrinter {
         // Total time starts at 1970-01-01 and moves forward only.
         let track_total_time = self.total && self.time.is_some();
         let mut grand_time = SystemTime::UNIX_EPOCH;
+        // Each line as it comes, as the text output.
+        #[cfg(feature = "json")]
+        let mut json_printer = self.json.then(uucore::json::ArrayPrinter::new);
         while let Ok(received) = rx.recv() {
             match received {
                 Ok(stat_info) => {
@@ -967,6 +956,11 @@ impl StatPrinter {
                             .is_none_or(|max_depth| stat_info.depth <= max_depth)
                         && (!self.summarize || stat_info.depth == 0)
                     {
+                        #[cfg(feature = "json")]
+                        if let Some(printer) = &mut json_printer {
+                            printer.push(&json::record(size, &stat_info.stat.path))?;
+                            continue;
+                        }
                         self.print_stat(&stat_info.stat, size)?;
                     }
                 }
@@ -974,6 +968,15 @@ impl StatPrinter {
             }
         }
 
+        #[cfg(feature = "json")]
+        if let Some(mut printer) = json_printer {
+            if self.total {
+                // Not translated: the JSON output does not depend on the locale.
+                printer.push(&json::record(grand_total, Path::new("total")))?;
+            }
+            printer.finish()?;
+            return Ok(());
+        }
         if self.total {
             let time = track_total_time.then_some(grand_time);
             self.write_size_and_time(grand_total, time)?;
@@ -995,20 +998,14 @@ impl StatPrinter {
                 uucore::format::human::SizeFormat::Binary,
             )
             .into_bytes(),
-            SizeFormat::BlockSize(block_size, suffix) => {
+            SizeFormat::BlockSize(block_size) => {
                 if self.inodes {
-                    // we ignore block size (-B) with --inodes
-                    format_block_count(size, suffix.as_deref().is_some_and(|s| s.starts_with('\'')))
+                    // --inodes ignores the block size (-B), but not its digit grouping
+                    block_size.digits(size)
                 } else {
-                    let blocks = size.div_ceil(*block_size);
-                    let mut blocks = format_block_count(
-                        blocks,
-                        suffix.as_deref().is_some_and(|s| s.starts_with('\'')),
-                    );
-                    if let Some(suffix) = suffix {
-                        blocks.extend_from_slice(
-                            suffix.strip_prefix('\'').unwrap_or(suffix).as_bytes(),
-                        );
+                    let mut blocks = block_size.digits(size.div_ceil(block_size.bytes));
+                    if let Some(unit) = &block_size.unit {
+                        blocks.extend_from_slice(unit.as_bytes());
                     }
                     blocks
                 }
@@ -1050,7 +1047,7 @@ impl StatPrinter {
 fn read_files_from(file_name: &OsStr) -> io::Result<Vec<PathBuf>> {
     let reader: Box<dyn BufRead> = if file_name == "-" {
         // Read from standard input
-        Box::new(BufReader::new(io::stdin()))
+        Box::new(io::stdin().lock())
     } else {
         // First, check if the file_name is a directory
         let path = PathBuf::from(file_name);
@@ -1112,24 +1109,23 @@ fn get_size_format_flag_arg_index_if_present(matches: &ArgMatches, arg: &str) ->
 fn parse_size_format(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<SizeFormat> {
     // `read_block_size` falls back to the environment and rejects a zero block
     // size itself, so that the caret can point at the offending value.
-    let (block_size, suffix) = read_block_size(
+    let block_size_value_or_default_fallback = SizeFormat::BlockSize(read_block_size(
         matches
             .get_one::<String>(options::BLOCK_SIZE)
             .map(AsRef::as_ref),
         diag_args,
-    )?;
-    let block_size_value_or_default_fallback = SizeFormat::BlockSize(block_size, suffix);
+    )?);
     let candidates = [
         (
-            SizeFormat::BlockSize(1, None),
+            SizeFormat::BlockSize(BlockSize::bytes(1)),
             get_size_format_flag_arg_index_if_present(matches, options::BYTES),
         ),
         (
-            SizeFormat::BlockSize(1024, None),
+            SizeFormat::BlockSize(BlockSize::bytes(1024)),
             get_size_format_flag_arg_index_if_present(matches, options::BLOCK_SIZE_1K),
         ),
         (
-            SizeFormat::BlockSize(1024 * 1024, None),
+            SizeFormat::BlockSize(BlockSize::bytes(1024 * 1024)),
             get_size_format_flag_arg_index_if_present(matches, options::BLOCK_SIZE_1M),
         ),
         (
@@ -1177,13 +1173,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     )?;
 
     let files = if let Some(file_from) = matches.get_one::<OsString>(options::FILES0_FROM) {
-        if file_from == "-" && matches.get_one::<OsString>(options::FILE).is_some() {
+        if let Some(file) = matches.get_one::<OsString>(options::FILE) {
             return Err(
                 io::Error::other(translate!("du-error-extra-operand-with-files0-from",
-                    "file" => matches
-                        .get_one::<OsString>(options::FILE)
-                        .unwrap()
-                        .quote()
+                    "file" => file.quote()
                 ))
                 .into(),
             );
@@ -1214,8 +1207,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         dereference: if matches.get_flag(options::DEREFERENCE) {
             Deref::All
         } else if matches.get_flag(options::DEREFERENCE_ARGS) {
-            // We don't care about the cost of cloning as it is rarely used
-            Deref::Args(files.clone())
+            Deref::Args(files.iter().cloned().collect())
         } else {
             Deref::None
         },
@@ -1258,6 +1250,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         line_ending: LineEnding::from_zero_flag(matches.get_flag(options::NULL)),
         separate_dirs: matches.get_flag(options::SEPARATE_DIRS),
         total_text: translate!("du-total"),
+        #[cfg(feature = "json")]
+        json: uucore::json::is_json(&matches),
     };
 
     if stat_printer.inodes
@@ -1430,8 +1424,36 @@ fn parse_time_style(s: Option<&String>) -> UResult<String> {
     }
 }
 
+/// Parse `--max-depth` like a C integer with base from the prefix (`0x`, `0b`, `0`),
+/// allowing leading blanks and a sign; the value must fit `0..=i64::MAX`.
+fn parse_depth_value(s: &str) -> Option<usize> {
+    let s = s.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
+    let (negative, s) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let (radix, digits) = if let Some(hex) = s.strip_prefix("0x").or(s.strip_prefix("0X")) {
+        (16, hex)
+    } else if let Some(bin) = s.strip_prefix("0b").or(s.strip_prefix("0B")) {
+        (2, bin)
+    } else if s.len() > 1 && s.starts_with('0') {
+        (8, &s[1..])
+    } else {
+        (10, s)
+    };
+    // `from_str_radix` takes a sign of its own, so check the digits first.
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    let depth = u64::from_str_radix(digits, radix)
+        .ok()
+        .filter(|&depth| i64::try_from(depth).is_ok() && (!negative || depth == 0))?;
+    // A depth beyond what usize holds is as good as no limit.
+    Some(usize::try_from(depth).unwrap_or(usize::MAX))
+}
+
 fn parse_depth(max_depth_str: Option<&str>, summarize: bool) -> UResult<Option<usize>> {
-    let max_depth = max_depth_str.as_ref().and_then(|s| s.parse::<usize>().ok());
+    let max_depth = max_depth_str.and_then(parse_depth_value);
     match (max_depth_str, max_depth) {
         (Some(s), None) => Err(DuError::InvalidMaxDepthArg(s.into()).into()),
         // Like GNU, -s with a depth of 0 only says they are the same thing.
@@ -1445,7 +1467,7 @@ fn parse_depth(max_depth_str: Option<&str>, summarize: bool) -> UResult<Option<u
 }
 
 pub fn uu_app() -> Command {
-    Command::new("du")
+    let cmd = Command::new("du")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template(uucore::util_name()))
         .about(translate!("du-about"))
@@ -1696,7 +1718,12 @@ pub fn uu_app() -> Command {
                 .value_hint(clap::ValueHint::AnyPath)
                 .value_parser(clap::value_parser!(OsString))
                 .action(ArgAction::Append),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "du-help-output-format"
+    )));
+    cmd
 }
 
 #[derive(Clone, Copy)]
@@ -1769,8 +1796,31 @@ mod test_du {
         for it in &test_data {
             assert!(matches!(
                 read_block_size(it.as_deref(), None),
-                Ok((1024, _))
+                Ok(BlockSize { bytes: 1024, .. })
             ));
         }
+    }
+
+    #[test]
+    fn test_deref_follows() {
+        assert!(Deref::All.follows(Path::new("anything")));
+        assert!(!Deref::None.follows(Path::new("anything")));
+
+        let args = Deref::Args(
+            [
+                PathBuf::from("dir_a"),
+                PathBuf::from("dir_b/"),
+                PathBuf::from("dir_a"),
+                PathBuf::from("link"),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert!(args.follows(Path::new("dir_a")));
+        assert!(args.follows(Path::new("dir_a/")));
+        assert!(args.follows(Path::new("dir_b")));
+        assert!(args.follows(Path::new("link")));
+        assert!(!args.follows(Path::new("dir_a/child")));
+        assert!(!args.follows(Path::new("other")));
     }
 }

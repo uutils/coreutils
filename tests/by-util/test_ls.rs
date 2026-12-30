@@ -110,6 +110,17 @@ fn test_invalid_flag() {
         .no_stdout();
 }
 
+#[rstest::rstest]
+#[case::missing_value("-w", 2)]
+#[case::empty_choice("--sort=", 1)]
+fn test_missing_option_value(#[case] arg: &str, #[case] code: i32) {
+    new_ucmd!()
+        .arg(arg)
+        .fails_with_code(code)
+        .no_stdout()
+        .stderr_contains("a value is required for '--");
+}
+
 #[test]
 fn test_invalid_value_returns_1() {
     // Invalid values to flags *sometimes* result in error code 1:
@@ -151,6 +162,11 @@ fn test_localized_possible_values() {
     ];
 
     for (locale, expected_strings) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -212,10 +228,40 @@ fn test_invalid_value_time_style() {
 #[test]
 fn test_time_style_empty_after_posix_prefix() {
     new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-")
         .fails_with_code(2)
         .stderr_contains("ls: invalid --time-style argument ''");
+}
+
+#[rstest::rstest]
+#[case::unset(&[("LC_ALL", "")], "posix-long-iso", "locale")]
+#[case::lc_all_c(&[("LC_ALL", "C")], "posix-full-iso", "locale")]
+#[case::lang_posix(&[("LC_ALL", ""), ("LANG", "POSIX")], "posix-iso", "locale")]
+#[case::lc_time_c(&[("LC_ALL", ""), ("LC_TIME", "C"), ("LANG", "en_US.UTF-8")], "posix-iso", "locale")]
+#[case::invalid_style(&[("LC_ALL", "C")], "posix-bogus", "locale")]
+#[case::lc_all_wins(&[("LC_ALL", "en_US.UTF-8"), ("LC_TIME", "POSIX")], "posix-iso", "iso")]
+#[case::c_utf8(&[("LC_ALL", "C.UTF-8")], "posix-iso", "iso")]
+fn test_time_style_posix_prefix_in_c_locale(
+    #[case] env: &[(&str, &str)],
+    #[case] style: &str,
+    #[case] same_as: &str,
+) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("f");
+    let expected = scene
+        .ucmd()
+        .envs(env.iter().copied())
+        .args(&["-l", "--time-style", same_as, "f"])
+        .succeeds()
+        .stdout_move_str();
+    scene
+        .ucmd()
+        .envs(env.iter().copied())
+        .args(&["-l", "--time-style", style, "f"])
+        .succeeds()
+        .stdout_is(expected);
 }
 
 #[test]
@@ -2417,6 +2463,7 @@ fn test_ls_time_styles() {
     //posix-full-iso
     scene
         .ucmd()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-full-iso")
         .succeeds()
@@ -2425,6 +2472,7 @@ fn test_ls_time_styles() {
     //posix-long-iso
     scene
         .ucmd()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-long-iso")
         .succeeds()
@@ -2433,6 +2481,7 @@ fn test_ls_time_styles() {
     //posix-iso
     scene
         .ucmd()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-iso")
         .succeeds()
@@ -3691,43 +3740,37 @@ fn test_ls_color() {
 #[cfg(not(feature = "selinux"))]
 // Disabled on the SELinux runner for now
 fn test_ls_inode() {
+    use std::os::unix::fs::MetadataExt;
+
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
 
     let file = "test_inode";
     at.touch(file);
+    let inode = at.metadata(file).ino();
 
-    let re_short = Regex::new(r" *(\d+) test_inode").unwrap();
-    let re_long =
-        Regex::new(r" *(\d+) [-bcdlpsDx]([r-][w-][xt-]){3}[.+]? +\d .+ test_inode").unwrap();
+    scene
+        .ucmd()
+        .arg(file)
+        .succeeds()
+        .stdout_only(format!("{file}\n"));
+    scene
+        .ucmd()
+        .args(&["-i", file])
+        .succeeds()
+        .stdout_only(format!("{inode} {file}\n"));
 
-    let result = scene.ucmd().arg("test_inode").arg("-i").succeeds();
-    assert!(re_short.is_match(result.stdout_str()));
-    let inode_short = re_short
-        .captures(result.stdout_str())
-        .unwrap()
-        .get(1)
-        .unwrap()
-        .as_str();
+    // Make the timestamp contain the inode digits even without -i.
+    let time_style = format!("--time-style=+{inode}");
+    let long = scene.ucmd().args(&["-l", &time_style, file]).succeeds();
+    long.stdout_matches(&Regex::new(r"^-([r-][w-][xt-]){3}").unwrap())
+        .stdout_contains(format!(" {inode} {file}\n"));
 
-    let result = scene.ucmd().arg("test_inode").succeeds();
-    assert!(!re_short.is_match(result.stdout_str()));
-    assert!(!result.stdout_str().contains(inode_short));
-
-    let result = scene.ucmd().arg("-li").arg("test_inode").succeeds();
-    assert!(re_long.is_match(result.stdout_str()));
-    let inode_long = re_long
-        .captures(result.stdout_str())
-        .unwrap()
-        .get(1)
-        .unwrap()
-        .as_str();
-
-    let result = scene.ucmd().arg("-l").arg("test_inode").succeeds();
-    assert!(!re_long.is_match(result.stdout_str()));
-    assert!(!result.stdout_str().contains(inode_long));
-
-    assert_eq!(inode_short, inode_long);
+    scene
+        .ucmd()
+        .args(&["-li", &time_style, file])
+        .succeeds()
+        .stdout_only(format!("{inode} {}", long.stdout_str()));
 }
 
 #[uutests::wasi_ignore(NoFifo)]
@@ -5365,6 +5408,24 @@ fn test_ls_dereference_dangling_entry_type(#[case] args: &[&str], #[case] stdout
 }
 
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest::rstest]
+#[case::no_operand(&[], "dangle")]
+#[case::dot(&["."], "dangle")]
+#[case::dot_slash(&["./"], "./dangle")]
+fn test_ls_dereference_dangling_in_dot(#[case] operands: &[&str], #[case] name: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("does_not_exist", "dangle");
+
+    ucmd.arg("-LF")
+        .args(operands)
+        .fails_with_code(1)
+        .stdout_is("dangle@\n")
+        .stderr_is(format!(
+            "ls: cannot access '{name}': No such file or directory\n"
+        ));
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_long_self_referential_dir_lists_contents() {
     // `ls -l` for a directory referenced via `.` (e.g. run from inside a symlinked
@@ -6749,6 +6810,30 @@ fn test_ls_invalid_block_size() {
 
     new_ucmd!()
         .arg("--block-size=0")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("ls: invalid --block-size argument '0'\n");
+
+    // A later -h/--si must not skip validation of an invalid --block-size.
+    new_ucmd!()
+        .arg("--block-size=0")
+        .arg("--si")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("ls: invalid --block-size argument '0'\n");
+
+    new_ucmd!()
+        .arg("--block-size=invalid")
+        .arg("--human-readable")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("ls: invalid --block-size argument 'invalid'\n");
+
+    // --block-size and its value can be two separate arguments.
+    new_ucmd!()
+        .arg("--block-size")
+        .arg("0")
+        .arg("-h")
         .fails_with_code(2)
         .no_stdout()
         .stderr_is("ls: invalid --block-size argument '0'\n");
@@ -8721,6 +8806,17 @@ ls: invalid --block-size argument '1fb'
         assert!(!stderr.contains("not a known unit"), "{stderr}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_snippet_underlines_a_zero_block_size_next_to_human_readable() {
+        let result = new_ucmd!()
+            .terminal_sim_stderr()
+            .args(&["--block-size", "0", "-h"])
+            .fails_with_code(2);
+
+        assert_eq!(result.caret_column(), Some(17));
+    }
+
     #[test]
     fn test_plain_message_when_stderr_is_a_pipe() {
         new_ucmd!()
@@ -8747,11 +8843,13 @@ fn test_time_style_unambiguous_prefixes() {
                 let value = format!("{prefix}{}", &style[..len]);
                 scene
                     .ucmd()
+                    .env("LC_ALL", "C.UTF-8")
                     .args(&["-l", "--time-style", &value, "test"])
                     .succeeds()
                     .stdout_is(&expected);
                 scene
                     .ucmd()
+                    .env("LC_ALL", "C.UTF-8")
                     .env("TIME_STYLE", &value)
                     .args(&["-l", "test"])
                     .succeeds()
@@ -8773,11 +8871,13 @@ fn test_time_style_ambiguous_and_invalid_prefixes() {
         "Locale",
     ] {
         new_ucmd!()
+            .env("LC_ALL", "C.UTF-8")
             .args(&["-l", "--time-style", value])
             .fails()
             .code_is(2)
             .stderr_contains("invalid --time-style argument");
         new_ucmd!()
+            .env("LC_ALL", "C.UTF-8")
             .env("TIME_STYLE", value)
             .arg("-l")
             .fails()
@@ -8835,20 +8935,30 @@ fn test_ls_dereference_sibling_alias_not_already_listed() {
 }
 
 #[rstest::rstest]
-#[case(&["-lL", "."], "./entry")]
-#[case(&["-lLZ", "."], "./entry")]
-#[case(&["-lLd", "entry"], "entry")]
-#[case(&["--dereference-command-line-symlink-to-dir", "-d", "--color=always", "entry"], "entry")]
+#[case(&["-lL", "."], "entry", None)]
+#[case(&["-lLZ", "."], "entry", None)]
+#[case(&["-lLd", "entry"], "entry", None)]
+#[case(&["--dereference-command-line-symlink-to-dir", "-d", "--color=always", "entry"], "entry", None)]
+#[case::missing_color(&["-L", "--color=always", "."], "entry", Some("mi=01;31"))]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[cfg(not(wasi_runner))]
-fn test_dereferenced_metadata_is_cached(#[case] args: &[&str], #[case] path: &str) {
+fn test_dereferenced_metadata_is_cached(
+    #[case] args: &[&str],
+    #[case] path: &str,
+    #[case] ls_colors: Option<&str>,
+) {
     use std::process::Command;
 
     let scene = TestScenario::new(util_name!());
     scene.fixtures.mkdir("target");
     scene.fixtures.symlink_dir("target", "entry");
 
-    let Ok(output) = Command::new("strace")
+    let mut strace = Command::new("strace");
+    match ls_colors {
+        Some(colors) => strace.env("LS_COLORS", colors),
+        None => strace.env_remove("LS_COLORS"),
+    };
+    let Ok(output) = strace
         .args(["-qq", "-e", "trace=stat,statx,lstat,newfstatat"])
         .arg(&scene.bin_path)
         .arg(scene.util_name.as_str())
@@ -8887,4 +8997,112 @@ fn test_dereferenced_context_reports_error_once(
         .args(&[flag, operand])
         .fails_with_code(if command_line { 2 } else { 1 })
         .stderr_is("ls: cannot access 'dir/broken': No such file or directory\n");
+}
+
+#[cfg(feature = "json")]
+#[test]
+// Windows file names cannot hold a tab or a double quote.
+#[cfg(not(windows))]
+fn test_ls_json_names() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("tab\there \"quoted\"");
+    at.touch("plain");
+    ucmd.args(&["--output-format=json", "-m"])
+        .succeeds()
+        .stdout_only("[{\"filename\":\"plain\"},{\"filename\":\"tab\\there \\\"quoted\\\"\"}]\n");
+}
+
+#[cfg(feature = "json")]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+#[cfg(unix)]
+fn test_ls_json_long() {
+    use filetime::{FileTime, set_file_mtime};
+    use std::os::unix::fs::MetadataExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("setuid", "seven b");
+    at.set_mode("setuid", 0o4750);
+    set_file_mtime(
+        at.plus("setuid"),
+        FileTime::from_unix_time(1_234_567_890, 0),
+    )
+    .unwrap();
+    let result = ucmd
+        .env("TZ", "UTC0")
+        .args(&["--output-format=json", "-n", "--time-style=long-iso"])
+        .succeeds();
+    let entries: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    let metadata = at.metadata("setuid");
+    assert_eq!(
+        entries,
+        serde_json::json!([{
+            "filename": "setuid",
+            "flags": "-rwsr-x---",
+            "links": 1,
+            "owner": metadata.uid().to_string(),
+            "group": metadata.gid().to_string(),
+            "size": 7,
+            "date": "2009-02-13 23:31",
+            "epoch": 1_234_567_890
+        }])
+    );
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_ls_json_recursive_parent() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("outer/inner");
+    at.touch("outer/inner/leaf");
+    // The JSON escapes the backslash of a Windows path.
+    let sep = if cfg!(windows) { r"\\" } else { "/" };
+    ucmd.args(&["--output-format=json", "-R", "outer"])
+        .succeeds()
+        .stdout_only(format!(
+            "[{{\"filename\":\"inner\",\"parent\":\"outer\"}},\
+             {{\"filename\":\"leaf\",\"parent\":\"outer{sep}inner\"}}]\n"
+        ));
+}
+
+#[cfg(feature = "json")]
+#[test]
+#[cfg(unix)]
+fn test_ls_json_long_change_time_sorts_by_name() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("first");
+    scene.fixtures.touch("second");
+    // `second` has the newest ctime; -l keeps sorting by name anyway.
+    scene.fixtures.set_mode("second", 0o600);
+    let args = ["-lc", "first", "second"];
+    let text = scene.ucmd().args(&args).succeeds().stdout_move_str();
+    let text_names: Vec<&str> = text
+        .lines()
+        .map(|line| line.rsplit(' ').next().unwrap())
+        .collect();
+    let result = scene
+        .ucmd()
+        .arg("--output-format=json")
+        .args(&args)
+        .succeeds();
+    let entries: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    let json_names: Vec<&str> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["filename"].as_str().unwrap())
+        .collect();
+    assert_eq!(json_names, text_names);
+    assert_eq!(json_names, ["first", "second"]);
+}
+
+#[cfg(feature = "json")]
+#[rstest::rstest]
+#[case::keeps_long(&["-l", "--output-format=text"], "-l")]
+#[case::cancels_json(&["--output-format=json", "--output-format=text"], "-1")]
+fn test_ls_output_format_text(#[case] args: &[&str], #[case] plain: &str) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("lone");
+    let expected = scene.ucmd().arg(plain).succeeds().stdout_move_str();
+    scene.ucmd().args(args).succeeds().stdout_only(expected);
 }

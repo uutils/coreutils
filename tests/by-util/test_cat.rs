@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore NOFILE nonewline cmdline setrlimit ELOOP bcde acde
+// spell-checker:ignore NOFILE nonewline cmdline ELOOP bcde acde
 
 #[cfg(target_os = "linux")]
 use rlimit::Resource;
@@ -1025,6 +1025,32 @@ fn test_closed_stdin() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_fast_copy_reuses_pipe_across_files() {
+    let scene = TestScenario::new(util_name!());
+    let Ok(output) = std::process::Command::new("strace")
+        .args(["-qq", "-o", "trace"])
+        .args(["-e", "trace=?pipe,pipe2,?fcntl,?fcntl64"])
+        .arg(&scene.bin_path)
+        .args(["cat", "/dev/null", "/dev/null"])
+        .current_dir(scene.fixtures.as_string())
+        .output()
+    else {
+        eprintln!("TEST SKIPPED: strace is unavailable");
+        return;
+    };
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let trace = read_to_string(scene.fixtures.plus("trace")).unwrap();
+    let pipes = trace.matches("pipe(").count() + trace.matches("pipe2(").count();
+    assert_eq!(pipes, 1, "{trace}");
+    // One attempt for stdout and one for the cached broker, regardless of operands.
+    assert_eq!(trace.matches("F_SETPIPE_SZ").count(), 2, "{trace}");
+}
+
+#[test]
 #[cfg(unix)]
 #[cfg_attr(wasi_runner, ignore = "WASI: no subprocess spawning")]
 fn test_write_only_stdin() {
@@ -1041,4 +1067,14 @@ fn test_write_only_stdin() {
             .stdout_is(stdout)
             .stderr_is("cat: -: Bad file descriptor\n");
     }
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("cat: {name}: "));
 }

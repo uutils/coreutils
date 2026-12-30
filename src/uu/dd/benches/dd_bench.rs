@@ -215,6 +215,38 @@ fn dd_copy_with_skip(bencher: Bencher) {
         });
 }
 
+/// Benchmark dd skipping 1 GiB and copying 1 MiB from a pipe
+#[cfg(unix)]
+#[divan::bench(sample_size = 1)]
+fn dd_copy_with_stream_skip(bencher: Bencher) {
+    use std::io::{Write, pipe};
+    use std::os::fd::AsRawFd;
+
+    let input_mib = 1024 + 1;
+    let data = &vec![b'x'; 1024 * 1024];
+
+    std::thread::scope(|scope| {
+        bencher
+            .with_inputs(|| {
+                let (reader, mut writer) = pipe().unwrap();
+                scope.spawn(move || {
+                    for _ in 0..input_mib {
+                        writer.write_all(data).unwrap();
+                    }
+                });
+                let if_arg = format!("if=/dev/fd/{}", reader.as_raw_fd());
+                let args =
+                    get_bench_args([&if_arg, "of=/dev/null", "bs=4K", "skip=256K", "status=none"])
+                        .into_iter();
+                (reader, args)
+            })
+            .bench_values(|(reader, args)| {
+                assert_eq!(uumain(args), 0);
+                reader
+            });
+    });
+}
+
 /// Benchmark dd with seek (seeking in output)
 #[divan::bench]
 fn dd_copy_with_seek(bencher: Bencher) {
