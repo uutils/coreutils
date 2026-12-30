@@ -113,15 +113,15 @@ pub enum CpError {
     #[error("{0}")]
     InvalidArgument(String),
 
+    /// Invalid backup type, from the command line or `VERSION_CONTROL`
+    #[error("{0}")]
+    Backup(Box<dyn UError>),
+
     /// All standard options are included as an implementation
     /// path, but those that are not implemented yet should return
     /// a `NotImplemented` error.
     #[error("{}", translate!("cp-error-option-not-implemented", "option" => 0))]
     NotImplemented(String),
-
-    /// Invalid arguments to backup
-    #[error(transparent)]
-    Backup(#[from] BackupError),
 
     #[error("{}", translate!("cp-error-not-a-directory", "path" => locale_aware_shell_escape_always(.0)))]
     NotADirectory(PathBuf),
@@ -144,24 +144,13 @@ impl From<String> for CpError {
     }
 }
 
-#[derive(Debug)]
-pub struct BackupError(String);
-
-impl Display for BackupError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}",
-            translate!("cp-error-backup-format", "error" => self.0, "exec" => uucore::execution_phrase())
-        )
-    }
-}
-
-impl std::error::Error for BackupError {}
-
 impl UError for CpError {
     fn code(&self) -> i32 {
         EXIT_ERR
+    }
+
+    fn usage(&self) -> bool {
+        matches!(self, Self::Backup(e) if e.usage())
     }
 }
 
@@ -1134,8 +1123,7 @@ impl Options {
         let copy_mode = CopyMode::from_matches(matches);
 
         let backup_mode =
-            backup_control::determine_backup_mode(std::env::var("VERSION_CONTROL").ok(), matches)
-                .map_err(|e| CpError::Backup(BackupError(format!("{e}"))))?;
+            backup_control::determine_backup_mode(matches).map_err(CpError::Backup)?;
         let update_mode = update_control::determine_update_mode(matches);
 
         if backup_mode != BackupMode::None
@@ -2043,16 +2031,14 @@ pub(crate) fn copy_attributes(
             let source_perms = {
                 use std::os::unix::fs::PermissionsExt;
                 let mut perms = source_metadata.permissions();
-                perms.set_mode(uucore::safe_copy::preserved_mode(
-                    perms.mode(),
-                    ownership_preserved.get(),
-                ));
-                if apply_umask_to_mode {
+                perms.set_mode(if apply_umask_to_mode {
                     // The umask never covers setuid/setgid, so clear them
                     // explicitly: a non-preserving copy must not carry the
                     // source's set-user/group-ID bits into the new directory.
-                    perms.set_mode(perms.mode() & !0o6000 & !uucore::mode::get_umask());
-                }
+                    perms.mode() & 0o1777 & !uucore::mode::get_umask()
+                } else {
+                    uucore::safe_copy::preserved_mode(perms.mode(), ownership_preserved.get())
+                });
                 perms
             };
             #[cfg(not(unix))]

@@ -385,6 +385,10 @@ fn get_named_filesystems<P>(paths: &[P], opt: &Options) -> UResult<Vec<Filesyste
 where
     P: AsRef<Path>,
 {
+    for path in paths {
+        platform::open_directory(path.as_ref());
+    }
+
     // The list of all mounted filesystems.
     let mounts_result = read_fs_list();
 
