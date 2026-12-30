@@ -5,7 +5,7 @@
 
 // spell-checker:ignore sigwait KTIME timeval itimerval setitimer itimer timerid
 // spell-checker:ignore sigevent sigev sigval itimerspec signo clockid sevp
-// spell-checker:ignore SIGILL SIGTRAP SIGBUS SIGFPE SIGSTKFLT SIGXCPU SIGXFSZ SIGVTALRM SIGPROF SIGPWR SIGSYS SIGTSTP SIGWINCH SIGURG emscripten
+// spell-checker:ignore SIGILL SIGTRAP SIGBUS SIGFPE SIGSTKFLT SIGXCPU SIGXFSZ SIGVTALRM SIGPROF SIGPWR SIGSYS emscripten
 
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
 use libc::pid_t;
@@ -61,6 +61,13 @@ impl ChildExt for Child {
         let old_handler = unsafe { nix_signal::signal(signal, SigHandler::SigIgn) }
             .map_err(|e| io::Error::from_raw_os_error(e as i32))?;
         let result = nix_signal::kill(Pid::from_raw(0), Some(signal));
+        // If `signal` is blocked, `kill` still leaves it pending on us despite
+        // `SIG_IGN`. Re-installing `SIG_IGN` discards the pending signal even
+        // when blocked (POSIX) before restoring `old_handler` (if `old_handler`
+        // is already `SIG_IGN`, the restore call itself does this).
+        if !matches!(old_handler, SigHandler::SigIgn) {
+            let _ = unsafe { nix_signal::signal(signal, SigHandler::SigIgn) };
+        }
         // Restore the old handler
         let _ = unsafe { nix_signal::signal(signal, old_handler) };
         result.map_err(|e| io::Error::from_raw_os_error(e as i32))
