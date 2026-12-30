@@ -401,6 +401,23 @@ fn test_blanks_ext2() {
         .stdout_is("\t\t");
 }
 
+// A number given with a specifier must be the last one, even when it is zero.
+#[rstest]
+#[case::plus_zero("+0,2", "'+' specifier only allowed with the last value")]
+#[case::slash_zero("/0,2", "'/' specifier only allowed with the last value")]
+#[case::plus_zero_after_stop("2,+0,3", "'+' specifier only allowed with the last value")]
+#[case::plus_zero_twice("+0,+0", "'+' specifier only allowed with the last value")]
+#[case::plus("+2,3", "'+' specifier only allowed with the last value")]
+#[case::zeros("+0,/0", "'/' specifier is mutually exclusive with '+'")]
+#[case::zero_after_plus("+2,/0", "'/' specifier is mutually exclusive with '+'")]
+#[case::both("2,+0,/3", "'/' specifier is mutually exclusive with '+'")]
+fn test_tab_specifier_with_a_later_number(#[case] tabs: &str, #[case] message: &str) {
+    new_ucmd!()
+        .args(&["-t", tabs])
+        .fails_with_code(1)
+        .stderr_only(format!("unexpand: {message}\n"));
+}
+
 #[test]
 fn test_tab_specifier_apart_from_its_number() {
     let test_cases = [
@@ -412,12 +429,10 @@ fn test_tab_specifier_apart_from_its_number() {
         ("4,/", "        ", "\t\t"),
         // A specifier applies to the next number, even in a later item
         ("+,4", "        ", "\t\t"),
-        ("+0,4", "        ", "\t\t"),
         ("+/4", "        ", "\t\t"),
         // Tab stops at 2, 6, 10
         ("2,+,4", "          ", "\t\t\t"),
         ("2 + 4", "          ", "\t\t\t"),
-        ("2,+0,4", "          ", "\t\t\t"),
         // Tab stops at 2, 4, 8
         ("2,+,/4", "        ", "\t\t\t"),
     ];
