@@ -22,8 +22,7 @@ join-help-header = treat the first line in each file as field headers, print the
 join-help-z = line delimiter is NUL, not newline
 
 # Join error messages
-join-error-io = io error: { $error }
-join-error-read = read error: { $error }
+join-error-read = { common-read-error }: { $error }
 join-error-non-utf8-tab = non-UTF-8 multi-byte tab
 join-error-unprintable-separators = unprintable field separators are only supported on unix-like platforms
 join-error-multi-character-tab = multi-character tab '{ $value }'

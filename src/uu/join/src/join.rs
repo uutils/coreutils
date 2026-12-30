@@ -27,8 +27,8 @@ use uucore::{format_usage, show_error, translate};
 
 #[derive(Debug, thiserror::Error)]
 enum JoinError {
-    #[error("{}", translate!("join-error-io", "error" => .0))]
-    IOError(#[from] io::Error),
+    #[error("{}", translate!("join-error-read", "error" => uucore::error::strip_errno(.0)))]
+    ReadError(io::Error),
 
     #[error("{0}")]
     UnorderedInput(String),
@@ -559,7 +559,7 @@ impl<'a> State<'a> {
         }
     }
 
-    fn reset_read_line<Sep: Separator>(&mut self, input: &Input<Sep>) -> io::Result<()> {
+    fn reset_read_line<Sep: Separator>(&mut self, input: &Input<Sep>) -> Result<(), JoinError> {
         let line = self.read_line(&input.separator)?;
         self.reset(line);
         Ok(())
@@ -579,7 +579,7 @@ impl<'a> State<'a> {
         &mut self,
         read_sep: &Sep,
         autoformat: bool,
-    ) -> io::Result<usize> {
+    ) -> Result<usize, JoinError> {
         if let Some(line) = self.read_line(read_sep)? {
             self.seq.push(line);
 
@@ -615,16 +615,13 @@ impl<'a> State<'a> {
     }
 
     /// Get the next line without the order check.
-    fn read_line<Sep: Separator>(&mut self, sep: &Sep) -> io::Result<Option<Line>> {
+    fn read_line<Sep: Separator>(&mut self, sep: &Sep) -> Result<Option<Line>, JoinError> {
         let mut line = self.free_lines.pop().unwrap_or_default();
         line.string.clear();
         let read = self
             .reader
             .read_until(self.line_ending, &mut line.string)
-            .map_err(|e| {
-                let error = uucore::error::strip_errno(&e);
-                io::Error::new(e.kind(), translate!("join-error-read", "error" => error))
-            })?;
+            .map_err(JoinError::ReadError)?;
         if read == 0 {
             self.free_lines.push(line);
             return Ok(None);
