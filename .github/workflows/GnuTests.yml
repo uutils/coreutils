@@ -13,9 +13,7 @@ on:
   pull_request:
   push:
     branches:
-      - '*'
-      ## the reference branch carries no code, only published test results
-      - '!gnu-reference'
+      - main
 
 permissions:
   contents: read

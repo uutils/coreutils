@@ -9,7 +9,7 @@ on:
       - '.devcontainer/**'
   push:
     branches:
-      - '*'
+      - main
 
 permissions:
   contents: read # to fetch code (actions/checkout)
