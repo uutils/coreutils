@@ -165,7 +165,10 @@ pub fn format_with_modifiers_if_present(
     format_string: &str,
     config: &Config<PosixCustom>,
 ) -> Option<Result<String, FormatError>> {
-    if !has_gnu_modifiers(format_string) {
+    // jiff writes the seconds of an offset in `%z` and `%:z`, which must be dropped
+    if !has_gnu_modifiers(format_string)
+        && (date.offset().seconds() % 60 == 0 || !format_string.contains('z'))
+    {
         return None;
     }
 
@@ -243,14 +246,14 @@ fn format_with_modifiers(
                 base_format.clear();
                 base_format.push('%');
                 base_format.push_str(parsed.spec);
-                let formatted = broken_down.to_string_with_config(config, &base_format)?;
+                let formatted = format_specifier(&broken_down, config, &base_format)?;
 
                 if !parsed.flags.is_empty() || parsed.width.is_some() {
                     // Composite conversions are already expanded as a whole;
                     // timezone conversions need sign-aware width handling.
                     let modified = if is_composite_specifier(parsed.spec) {
                         apply_composite_modifiers(&formatted, &parsed)?
-                    } else if parsed.spec.ends_with('z') && !parsed.flags.is_empty() {
+                    } else if parsed.spec.ends_with('z') {
                         apply_timezone_modifiers(&formatted, &parsed)?
                     } else {
                         apply_modifiers(&formatted, &parsed)?
@@ -272,6 +275,27 @@ fn format_with_modifiers(
     }
 
     Ok(result)
+}
+
+/// Format a single specifier. `%z` and `%:z` have no seconds field, so
+/// they are cut from `%::z` (`+HH:MM:SS`): the seconds of an offset like
+/// -00:44:30 are dropped (`-0044`), where jiff would write them (`-004430`).
+fn format_specifier(
+    broken_down: &BrokenDownTime,
+    config: &Config<PosixCustom>,
+    format: &str,
+) -> Result<String, FormatError> {
+    Ok(match format {
+        "%z" | "%:z" => {
+            let offset = broken_down.to_string_with_config(config, "%::z")?;
+            if format == "%z" {
+                format!("{}{}", &offset[..3], &offset[4..6])
+            } else {
+                offset[..6].to_string()
+            }
+        }
+        _ => broken_down.to_string_with_config(config, format)?,
+    })
 }
 
 /// Composite strftime conversions are expanded atomically by GNU date. In
@@ -344,55 +368,34 @@ fn strip_timezone_hour_padding(value: &str) -> String {
     }
 
     let (sign, body) = value.split_at(1);
-    if body.chars().all(|c| c == '0') {
-        return format!("{sign}0");
-    }
-
-    // `%z` has a four-digit hour/minute form. `%:::z` may instead contain
-    // only the hour, so both forms are handled here.
-    let (hour, rest) = match body.find(':') {
-        Some(i) => (&body[..i], &body[i..]),
-        None if body.len() >= 4 => (&body[..body.len() - 2], &body[body.len() - 2..]),
-        None => (body, ""),
-    };
+    // Without colons (`%z`, or `%:::z` with only the hour) `-` strips the
+    // digits as one number, so -0030 becomes -30
+    let (hour, rest) = body.split_at(body.find(':').unwrap_or(body.len()));
 
     let hour = hour.trim_start_matches('0');
     let hour = if hour.is_empty() { "0" } else { hour };
     format!("{sign}{hour}{rest}")
 }
 
-/// Return the natural width of each timezone spelling before modifiers apply.
-fn timezone_default_width(specifier: &str) -> usize {
-    match specifier {
-        "z" => 5,
-        ":z" => 6,
-        "::z" => 9,
-        ":::z" => 3,
-        _ => 0,
-    }
-}
-
 /// Apply modifiers to timezone offsets without separating a sign from its
 /// numeric field or losing the variable-width colon forms.
+///
+/// The hour is first stripped of its zero padding. It is then padded
+/// again to the width (by default, the width of the unmodified offset): with
+/// zeros after the sign, or with spaces before it under `_`. `-` disables the
+/// padding, and the other flags (`^`, `#`, `+`) keep the zeros.
 fn apply_timezone_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<String, FormatError> {
     let mode = parsed
         .flags
         .chars()
         .rfind(|&flag| matches!(flag, '-' | '_' | '0' | '+'));
 
-    let result = if matches!(mode, Some('-' | '_')) {
-        strip_timezone_hour_padding(value)
-    } else {
-        value.to_string()
-    };
-
+    let result = strip_timezone_hour_padding(value);
     if mode == Some('-') {
         return Ok(result);
     }
 
-    let width = parsed
-        .width
-        .unwrap_or_else(|| timezone_default_width(parsed.spec));
+    let width = parsed.width.unwrap_or(value.len());
     if width > MAX_FORMAT_WIDTH {
         return Err(field_width_too_large(width, parsed.spec));
     }
@@ -402,7 +405,7 @@ fn apply_timezone_modifiers(value: &str, parsed: &ParsedSpec<'_>) -> Result<Stri
 
     let padding = width - result.len();
     let mut padded = try_alloc_padded(result.len(), padding, width, parsed.spec)?;
-    if mode == Some('0') && result.starts_with(['+', '-']) {
+    if mode != Some('_') && result.starts_with(['+', '-']) {
         padded.push_str(&result[..1]);
         padded.extend(std::iter::repeat_n('0', padding));
         padded.push_str(&result[1..]);

@@ -1621,6 +1621,14 @@ fn test_od_options_after_filename() {
         .stdout_only(" 1c68 fdbb\n");
 }
 
+#[test]
+fn test_short_strings_requires_value() {
+    new_ucmd!()
+        .args(&["-An", "-S"])
+        .fails_with_code(1)
+        .no_stdout();
+}
+
 #[rstest::rstest]
 fn test_strings_without_value(
     #[values("--strings", "--str", "--st")] option: &str,
@@ -2015,6 +2023,17 @@ fn test_width_invalid_numbers() {
             .arg(format!("--width={value}"))
             .fails_with_code(1)
             .stderr_only(format!("od: {message}\n"));
+    }
+}
+
+#[cfg(all(target_pointer_width = "64", not(wasi_runner)))]
+#[test]
+fn test_width_too_large_for_the_line_buffer() {
+    for width in ["9223372036854775807", "18446744073709551615"] {
+        new_ucmd!()
+            .args(&["-b", &format!("--width={width}")])
+            .fails_with_code(1)
+            .stderr_only(format!("od: {width} is too large\n"));
     }
 }
 
