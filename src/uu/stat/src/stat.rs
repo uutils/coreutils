@@ -699,18 +699,13 @@ fn print_timestamp(
         None if flags.space => (" ", num_str.as_str()),
         None => ("", num_str.as_str()),
     };
-    if matches!(padding_char, Padding::Zero) {
-        print!("{prefix}");
-        pad_and_print(
-            magnitude,
-            flags.left,
-            width.saturating_sub(prefix.len()),
-            padding_char,
-        );
+    let (extended, width) = if matches!(padding_char, Padding::Zero) {
+        let magnitude_width = width.saturating_sub(prefix.len());
+        (format!("{prefix}{magnitude:0>magnitude_width$}"), 0)
     } else {
-        let extended = format!("{prefix}{magnitude}");
-        pad_and_print(&extended, flags.left, width, padding_char);
-    }
+        (format!("{prefix}{magnitude}"), width)
+    };
+    pad_and_print(&extended, flags.left, width, padding_char);
 }
 
 /// Prints an unsigned integer value based on the provided flags, width, and precision.
