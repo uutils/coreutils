@@ -1659,7 +1659,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     #[cfg(unix)]
     if settings.outfile.is_none()
         && settings.oflags.directory
-        && !OwnedFileDescriptorOrHandle::from(io::stdout())?
+        && !OwnedFileDescriptorOrHandle::try_from(io::stdout())?
             .into_file()
             .metadata()?
             .is_dir()
