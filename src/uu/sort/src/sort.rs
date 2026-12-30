@@ -2761,6 +2761,22 @@ fn exec(
     output: Output,
     tmp_dir: &mut TmpDirWrapper,
 ) -> UResult<()> {
+    #[cfg(unix)]
+    if !settings.check
+        && let Some(prog) = &settings.compress_prog
+    {
+        // An inherited SIG_IGN would cause the kernel to discard child exit statuses.
+        // SAFETY: Resetting this disposition installs no custom signal handler.
+        let disposition = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+        if disposition == libc::SIG_ERR {
+            return Err(SortError::CompressProgWaitFailed {
+                prog: prog.clone(),
+                error: std::io::Error::last_os_error(),
+            }
+            .into());
+        }
+    }
+
     // GNU: --check takes precedence over --merge when both are given.
     // With one file, check still runs; with multiple files, the earlier
     // "extra operand … not allowed with -c" error already fired.

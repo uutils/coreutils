@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) ints (linux) NOFILE FSIZE sigxfsz dfgi abmon avril naab Xena
+// spell-checker:ignore (words) ints (linux) NOFILE FSIZE sigxfsz sigchld CHLD dfgi abmon avril naab Xena
 
 #![allow(clippy::cast_possible_wrap)]
 
@@ -2038,6 +2038,19 @@ fn test_compress() {
             "-S",
             "10",
         ])
+        .succeeds()
+        .stdout_only_fixture("ext_sort.expected");
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(CompressProgramBypassed)]
+#[test]
+fn test_compress_with_ignored_sigchld() {
+    let ts = TestScenario::new(uutests::util_name!());
+    ts.cmd("bash")
+        .args(&["-c", r#"trap '' CHLD; exec "$0" sort "$@""#])
+        .arg(&ts.bin_path)
+        .args(&["-n", "-S", "10k", "--compress-program=gzip", "ext_sort.txt"])
         .succeeds()
         .stdout_only_fixture("ext_sort.expected");
 }
