@@ -5,19 +5,19 @@
 
 // spell-checker:ignore (ToDOs) corasick memchr Roff trunc oset iset CHARCLASS rescanning
 
+use std::borrow::Cow;
 use std::cmp;
 use std::cmp::PartialEq;
-use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as FmtWrite;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdout};
 use std::num::{NonZeroUsize, ParseIntError};
 use std::ops::Range;
 use std::path::Path;
 
 use clap::{Arg, ArgAction, Command};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use rustc_hash::FxHashSet;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
@@ -97,7 +97,7 @@ fn read_word_filter_file(
         .get_one::<OsString>(option)
         .expect("parsing options failed!");
     let reader: BufReader<Box<dyn Read>> = BufReader::new(if filename == "-" {
-        Box::new(stdin())
+        stdin_reader()
     } else {
         let file = File::open(Path::new(filename))?;
         Box::new(file)
@@ -118,7 +118,7 @@ fn read_char_filter_file(
         .get_one::<OsString>(option)
         .expect("parsing options failed!");
     let mut reader: Box<dyn Read> = if filename == "-" {
-        Box::new(stdin())
+        stdin_reader()
     } else {
         let file = File::open(Path::new(filename))?;
         Box::new(file)
@@ -135,6 +135,8 @@ struct WordFilter {
     only_set: FxHashSet<String>,
     ignore_set: FxHashSet<String>,
     word_regex: String,
+    /// `-f` applies to the `-W` regexp, but not to the characters of `-b`.
+    word_regex_ignore_case: bool,
 }
 
 impl WordFilter {
@@ -176,6 +178,7 @@ impl WordFilter {
             .map(|v| compile_user_regex(v))
             .transpose()?
             .map(|re| re.as_str().to_owned());
+        let word_regex_ignore_case = config.ignore_case && arg_reg.is_some();
         let reg = match arg_reg {
             Some(arg_reg) => arg_reg,
             None => {
@@ -197,13 +200,14 @@ impl WordFilter {
             only_set: oset,
             ignore_set: iset,
             word_regex: reg,
+            word_regex_ignore_case,
         })
     }
 }
 
 #[derive(Debug, PartialOrd, PartialEq, Eq, Ord)]
-struct WordRef {
-    word: String,
+struct WordRef<'a> {
+    word: Cow<'a, str>,
     file_index: usize,
     local_line_nr: usize,
     position: usize,
@@ -300,17 +304,27 @@ struct FileContent {
 
 type FileMap = Vec<(OsString, FileContent)>;
 
+fn stdin_reader() -> Box<dyn Read> {
+    #[cfg(not(windows))]
+    let stdin = uucore::io::StdinRaw::new();
+    #[cfg(windows)]
+    let stdin = std::io::stdin();
+    Box::new(stdin)
+}
+
 fn read_input(input_files: &[OsString], config: &Config) -> UResult<FileMap> {
     let mut file_map: FileMap = FileMap::new();
 
-    let sentence_splitter = config
-        .sentence_regex
-        .as_ref()
-        .and_then(|re_str| Regex::new(re_str).ok());
+    let sentence_splitter = config.sentence_regex.as_ref().and_then(|re_str| {
+        RegexBuilder::new(re_str)
+            .case_insensitive(config.ignore_case)
+            .build()
+            .ok()
+    });
 
     for filename in input_files {
         let mut reader: BufReader<Box<dyn Read>> = BufReader::new(if filename == "-" {
-            Box::new(stdin())
+            stdin_reader()
         } else {
             // Attach the quoted filename to the error context if opening fails
             let file = File::open(Path::new(filename))
@@ -353,15 +367,23 @@ fn read_lines(
 }
 
 /// Go through every lines in the input files and record each match occurrence as a `WordRef`.
-fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> BTreeSet<WordRef> {
-    let Some(reg) = Regex::new(&filter.word_regex).ok() else {
-        return BTreeSet::new();
+fn create_word_refs<'a>(
+    config: &Config,
+    filter: &WordFilter,
+    file_map: &'a FileMap,
+) -> Vec<WordRef<'a>> {
+    let Some(reg) = RegexBuilder::new(&filter.word_regex)
+        .case_insensitive(filter.word_regex_ignore_case)
+        .build()
+        .ok()
+    else {
+        return Vec::new();
     };
     let Some(ref_reg) = Regex::new(&config.context_regex).ok() else {
-        return BTreeSet::new();
+        return Vec::new();
     };
 
-    let mut word_set: BTreeSet<WordRef> = BTreeSet::new();
+    let mut word_refs = Vec::new();
     for (file_index, (_, lines)) in file_map.iter().enumerate() {
         let mut count: usize = 0;
         for line in &lines.lines {
@@ -393,21 +415,21 @@ fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> 
                 if config.input_ref && ((beg, end) == (ref_beg, ref_end)) {
                     continue;
                 }
-                let mut word = line[beg..end].to_owned();
-                if filter.only_specified && !filter.only_set.contains(&word) {
+                let mut word = Cow::Borrowed(&line[beg..end]);
+                if filter.only_specified && !filter.only_set.contains(&*word) {
                     continue;
                 }
-                if filter.ignore_specified && filter.ignore_set.contains(&word) {
+                if filter.ignore_specified && filter.ignore_set.contains(&*word) {
                     continue;
                 }
                 if config.ignore_case {
-                    word = word.to_uppercase();
+                    word = Cow::Owned(word.to_uppercase());
                 }
 
                 // Count from the previous match to avoid rescanning the line prefix.
                 char_start += line[last_counted_byte..beg].chars().count();
                 last_counted_byte = beg;
-                word_set.insert(WordRef {
+                word_refs.push(WordRef {
                     word,
                     file_index,
                     local_line_nr: count,
@@ -419,7 +441,8 @@ fn create_word_set(config: &Config, filter: &WordFilter, file_map: &FileMap) -> 
             count += 1;
         }
     }
-    word_set
+    word_refs.sort_unstable();
+    word_refs
 }
 
 fn get_reference(
@@ -651,17 +674,20 @@ impl Chunks {
         if config.format != OutFormat::Tex {
             // A mark goes on the outermost field that actually lost text, so
             // that it appears at the edge of the line rather than in its middle.
-            if after.end != after_text.len() {
+            // Whitespace at either end of the line is not text.
+            let text = before_text.trim(0..before_text.len()).start
+                ..after_text.trim(0..after_text.len()).end;
+            if after.end != text.end {
                 if tail.is_empty() {
                     chunks.after.push_str(&config.trunc_str);
-                } else if tail.end != after_text.len() {
+                } else if tail.end != text.end {
                     chunks.tail.push_str(&config.trunc_str);
                 }
             }
-            if before.start != 0 {
+            if before.start != text.start {
                 if head.is_empty() {
                     chunks.before.insert_str(0, &config.trunc_str);
-                } else if head.start != 0 {
+                } else if head.start != text.start {
                     chunks.head.insert_str(0, &config.trunc_str);
                 }
             }
@@ -851,7 +877,7 @@ fn prepare_line_chunks(
 fn write_traditional_output(
     config: &mut Config,
     file_map: &FileMap,
-    words: &BTreeSet<WordRef>,
+    words: &[WordRef],
     output_filename: &OsStr,
 ) -> UResult<()> {
     let mut writer: BufWriter<Box<dyn Write>> =
@@ -920,7 +946,7 @@ fn write_traditional_output(
     Ok(())
 }
 
-fn get_auto_max_reference_len(words: &BTreeSet<WordRef>, file_map: &FileMap) -> usize {
+fn get_auto_max_reference_len(words: &[WordRef], file_map: &FileMap) -> usize {
     //Get the maximum length of the reference field
     let line_num = words
         .iter()
@@ -1007,8 +1033,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let word_filter = WordFilter::new(&matches, &config)?;
     let file_map = read_input(&input_files, &config)?;
-    let word_set = create_word_set(&config, &word_filter, &file_map);
-    write_traditional_output(&mut config, &file_map, &word_set, &output_file)
+    let word_refs = create_word_refs(&config, &word_filter, &file_map);
+    write_traditional_output(&mut config, &file_map, &word_refs, &output_file)
 }
 
 pub fn uu_app() -> Command {
@@ -1250,6 +1276,20 @@ mod tests {
         assert_eq!(chunks.keyword, "nut");
         assert_eq!(chunks.after, " cake tart pie");
         // Nothing wrapped around the ends of the line.
+        assert!(chunks.head.is_empty());
+        assert!(chunks.tail.is_empty());
+    }
+
+    #[test]
+    fn whitespace_at_the_ends_of_the_line_is_not_marked() {
+        let chunks = Chunks::new(
+            &Config::default(),
+            &chars("  pear "),
+            "nut".to_owned(),
+            &chars(" cake \t"),
+        );
+        assert_eq!(chunks.before, "pear");
+        assert_eq!(chunks.after, " cake");
         assert!(chunks.head.is_empty());
         assert!(chunks.tail.is_empty());
     }

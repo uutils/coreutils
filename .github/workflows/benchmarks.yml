@@ -97,6 +97,10 @@ jobs:
           echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
           echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
 
+      - name: Avoid network error of unused repository
+        shell: bash
+        run: sudo rm -vf /etc/apt/sources.list.d/*.list
+
       - name: Install locales
         shell: bash
         run: |

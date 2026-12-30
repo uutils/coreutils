@@ -508,6 +508,16 @@ fn test_default_body_numbering_multiple_files_with_non_existing_file() {
 }
 
 #[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("nl: {name}: No such file or directory\n"));
+}
+
+#[test]
 fn test_body_numbering_all_lines_without_delimiter() {
     for arg in ["-ba", "--body-numbering=a"] {
         new_ucmd!()
@@ -910,14 +920,14 @@ fn test_multi_byte_one_char_section_delimiter() {
 }
 
 #[rstest]
-#[case::short(&["-d", ""], "     1\ta\n\n       b\n\n       c\n")]
-#[case::long(&["--section-delimiter="], "     1\ta\n\n       b\n\n       c\n")]
-#[case::header_numbered(&["-d", "", "-ha"], "     1\ta\n\n     1\tb\n\n     1\tc\n")]
-#[case::no_renumber(&["-d", "", "-ha", "-p"], "     1\ta\n\n     2\tb\n\n     3\tc\n")]
+#[case::short(&["-d", ""], "     1\ta\n       \n     2\tb\n     3\t\\:\\:\\:\n     4\tc\n")]
+#[case::long(&["--section-delimiter="], "     1\ta\n       \n     2\tb\n     3\t\\:\\:\\:\n     4\tc\n")]
+#[case::all_lines(&["-d", "", "-ba"], "     1\ta\n     2\t\n     3\tb\n     4\t\\:\\:\\:\n     5\tc\n")]
+#[case::header_style_unused(&["-d", "", "-ha", "-bn"], "       a\n       \n       b\n       \\:\\:\\:\n       c\n")]
 fn test_empty_section_delimiter(#[case] args: &[&str], #[case] expected: &str) {
     new_ucmd!()
         .args(args)
-        .pipe_in("a\n\nb\n\nc\n")
+        .pipe_in("a\n\nb\n\\:\\:\\:\nc\n")
         .succeeds()
         .stdout_is(expected);
 }

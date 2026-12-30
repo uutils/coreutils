@@ -87,6 +87,7 @@ struct OutputOptions {
     form_feed_used: bool,
     col_sep_for_printing: String,
     line_width: Option<usize>,
+    header_width: usize,
     expand_tabs: Option<ExpandTabsOptions>,
 }
 
@@ -124,7 +125,6 @@ impl FileLine {
 }
 
 struct ColumnModeOptions {
-    width: usize,
     columns: usize,
     column_separator: String,
     across_mode: bool,
@@ -777,7 +777,7 @@ fn build_options(
 
     let is_merge_mode = matches.get_flag(options::MERGE);
 
-    if is_merge_mode && matches.contains_id(options::COLUMNS) {
+    if is_merge_mode && (matches.contains_id(options::COLUMNS) || operands.column.is_some()) {
         return Err(PrError::EncounteredErrors {
             msg: translate!("pr-error-column-merge-conflict"),
         });
@@ -1026,15 +1026,17 @@ fn build_options(
     )
     .unwrap_or(Ok(default_column_width))?;
 
+    let given_page_width = parse_positive_option(
+        matches,
+        options::PAGE_WIDTH,
+        &translate!("pr-error-invalid-page-width"),
+    )
+    .transpose()?;
+    // -J leaves the lines alone, so the page width only sizes the header.
     let page_width = if matches.get_flag(options::JOIN_LINES) {
         None
     } else {
-        parse_positive_option(
-            matches,
-            options::PAGE_WIDTH,
-            &translate!("pr-error-invalid-page-width"),
-        )
-        .transpose()?
+        given_page_width
     };
 
     // --columns has more priority than -column
@@ -1052,7 +1054,6 @@ fn build_options(
 
     let column_mode_options = column_option_value.map(|columns| ColumnModeOptions {
         columns,
-        width: column_width,
         column_separator: column_separator.clone(),
         across_mode,
     });
@@ -1101,12 +1102,8 @@ fn build_options(
     let line_width = if join_lines || merge_with_char_separator {
         None
     } else if columns_to_print > 1 {
-        Some(
-            column_mode_options
-                .as_ref()
-                // -W sets the merged line width and takes precedence over -w.
-                .map_or(page_width.unwrap_or(column_width), |i| i.width),
-        )
+        // -W takes precedence over -w for both columns and merged files.
+        Some(page_width.unwrap_or(column_width))
     } else {
         page_width
     };
@@ -1131,6 +1128,7 @@ fn build_options(
         form_feed_used,
         col_sep_for_printing,
         line_width,
+        header_width: given_page_width.unwrap_or(column_width),
         expand_tabs,
     })
 }
@@ -1842,8 +1840,7 @@ fn header_content(options: &OutputOptions, page: usize) -> Option<Vec<u8>> {
     let filename = &options.header;
     let page_part = format!("{} {page}", translate!("pr-page"));
 
-    // Use the line width if available, otherwise use default of 72
-    let total_width = options.line_width.unwrap_or(DEFAULT_COLUMN_WIDTH);
+    let total_width = options.header_width;
 
     let date_len = date_part.chars().count();
     let filename_len = filename.to_string_lossy().chars().count();

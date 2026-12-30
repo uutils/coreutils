@@ -309,6 +309,19 @@ cyBvdmVyIHRoZSBsYXp5IGRvZy4=
         );
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_decode_with_closed_stdin() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" base64 -d <&-"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("base64: read error: Bad file descriptor\n");
+}
+
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(all(target_os = "linux", not(target_env = "musl")))]

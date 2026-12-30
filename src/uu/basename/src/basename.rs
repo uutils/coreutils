@@ -124,13 +124,11 @@ fn basename(fullname: &OsString, suffix: &OsString) -> UResult<Vec<u8>> {
     // Path::components() normalizes a trailing `.` away. Inspect a trimmed view
     // first so `foo/./` yields `.`, while using the original path below keeps
     // platform-specific root paths intact.
-    let mut path_end = fullname_bytes;
-    while path_end
-        .last()
-        .is_some_and(|&byte| is_separator(char::from(byte)))
-    {
-        path_end = &path_end[..path_end.len() - 1];
-    }
+    let path_end = fullname_bytes
+        .iter()
+        .rposition(|&b| !is_separator(char::from(b)))
+        .map_or(fullname_bytes, |i| &fullname_bytes[..=i]);
+
     if path_end.len() > 1
         && path_end.ends_with(b".")
         && is_separator(char::from(path_end[path_end.len() - 2]))

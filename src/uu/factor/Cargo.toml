@@ -17,7 +17,10 @@ fluent = { workspace = true }
 memchr = { workspace = true }
 num-bigint = { workspace = true }
 num-prime = { workspace = true }
-uucore = { workspace = true }
+uucore = { workspace = true, features = ["rustix"] }
+
+[target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
+rustix = { workspace = true, features = ["std", "stdio"] }
 
 [[bin]]
 name = "factor"

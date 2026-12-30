@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore fullwidth refgh tefgh nefgh unflushed
+// spell-checker:ignore fullwidth refgh tefgh nefgh ndnext ncdnext xffaaaaaaaaa
 
 use bytecount::count;
 use rstest::rstest;
@@ -734,6 +734,42 @@ fn test_continue_after_missing_file() {
         .stderr_is("fold: absent.txt: No such file or directory\n");
 }
 
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::columns(&[], "ab c\ndnext\n")]
+#[case::bytes(&["-b"], "ab c\ndnext\n")]
+#[case::characters(&["-c"], "ab c\ndnext\n")]
+#[case::spaces(&["-s"], "ab \ncdnext\n")]
+fn test_partial_line_and_later_operands_after_read_error(
+    #[case] flags: &[&str],
+    #[case] expected: &str,
+) {
+    use std::io::Write;
+    use uutests::util::pty_path;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("input dir");
+    at.write("next", "next\n");
+    let (_, controller, mut replica) = pty_path();
+    replica.write_all(b"ab cd").unwrap();
+    // The controller returns the buffered bytes, followed by EIO.
+    drop(replica);
+
+    let read_error = if cfg!(target_env = "musl") {
+        "I/O error"
+    } else {
+        "Input/output error"
+    };
+    ucmd.args(flags)
+        .args(&["-w4", "-", "input dir", "next"])
+        .set_stdin(controller)
+        .fails_with_code(1)
+        .stdout_is(expected)
+        .stderr_is(format!(
+            "fold: -: {read_error}\nfold: 'input dir': Is a directory\n"
+        ));
+}
+
 #[test]
 fn test_obsolete_syntax() {
     new_ucmd!()
@@ -906,6 +942,25 @@ fn test_width_overflow() {
         .stderr_is(
             "fold: invalid number of columns: '999999999999999999999': Numerical result out of range\n",
         );
+}
+
+#[uutests::wasi_ignore(Usize32BitOverflow)]
+#[test]
+fn test_width_close_to_max() {
+    let largest = usize::MAX - 9;
+    new_ucmd!()
+        .arg(format!("-w{largest}"))
+        .pipe_in("abc\n")
+        .succeeds()
+        .stdout_is("abc\n");
+
+    for width in [largest + 1, usize::MAX] {
+        for arg in [format!("-w{width}"), format!("-{width}")] {
+            new_ucmd!().arg(arg).fails_with_code(1).stderr_is(format!(
+                "fold: invalid number of columns: '{width}': Numerical result out of range\n"
+            ));
+        }
+    }
 }
 
 #[test]

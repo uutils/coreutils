@@ -161,6 +161,20 @@ fn test_base32_file_not_found() {
         .stderr_only("base32: a.txt: No such file or directory\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn test_write_only_stdin() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let error = if cfg!(wasip2_runner) {
+        "I/O error"
+    } else {
+        "Bad file descriptor"
+    };
+    ucmd.set_stdin(std::fs::File::create(at.plus("input")).unwrap())
+        .fails_with_code(1)
+        .stderr_only(format!("base32: read error: {error}\n"));
+}
+
 #[test]
 fn test_encode_large_input_is_buffered() {
     let input = "A".repeat(6000);

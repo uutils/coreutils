@@ -73,11 +73,29 @@ impl TryFrom<&ArgMatches> for ProgramOptions {
     type Error = ProgramOptionsError;
 
     fn try_from(matches: &ArgMatches) -> Result<Self, Self::Error> {
-        Ok(Self {
-            stdin: check_option(matches, options::INPUT, options::INPUT_SHORT)?,
-            stdout: check_option(matches, options::OUTPUT, options::OUTPUT_SHORT)?,
-            stderr: check_option(matches, options::ERROR, options::ERROR_SHORT)?,
-        })
+        // GNU accepts -i, -o and -e more than once: every value is
+        // validated and the last one for each stream wins.
+        let mut options = Self {
+            stdin: BufferType::Default,
+            stdout: BufferType::Default,
+            stderr: BufferType::Default,
+        };
+        for (name, short) in [
+            (options::INPUT, options::INPUT_SHORT),
+            (options::OUTPUT, options::OUTPUT_SHORT),
+            (options::ERROR, options::ERROR_SHORT),
+        ] {
+            for value in matches.get_many::<String>(name).unwrap_or_default() {
+                let buffer_type = check_option(name, short, value)?;
+                match name {
+                    options::INPUT => options.stdin = buffer_type,
+                    options::OUTPUT => options.stdout = buffer_type,
+                    options::ERROR => options.stderr = buffer_type,
+                    _ => unreachable!(),
+                }
+            }
+        }
+        Ok(options)
     }
 }
 
@@ -103,34 +121,31 @@ enum ProgramOptionsError {
 }
 
 fn check_option(
-    matches: &ArgMatches,
     name: &'static str,
     short: char,
+    value: &str,
 ) -> Result<BufferType, ProgramOptionsError> {
-    match matches.get_one::<String>(name) {
-        Some(value) => match value.as_str() {
-            "L" => {
-                if name == options::INPUT {
-                    Err(ProgramOptionsError::LineBufferingStdinMeaningless)
-                } else {
-                    Ok(BufferType::Line)
-                }
+    match value {
+        "L" => {
+            if name == options::INPUT {
+                Err(ProgramOptionsError::LineBufferingStdinMeaningless)
+            } else {
+                Ok(BufferType::Line)
             }
-            x => parse_size_u64(x).map_or_else(
-                |error| {
-                    Err(ProgramOptionsError::InvalidMode(Box::new(ModeError {
-                        option: OptionValue::new(x, short, name),
-                        error,
-                    })))
-                },
-                |m| {
-                    Ok(BufferType::Size(m.try_into().map_err(|_| {
-                        ProgramOptionsError::ValueTooLarge(x.to_string())
-                    })?))
-                },
-            ),
-        },
-        None => Ok(BufferType::Default),
+        }
+        x => parse_size_u64(x).map_or_else(
+            |error| {
+                Err(ProgramOptionsError::InvalidMode(Box::new(ModeError {
+                    option: OptionValue::new(x, short, name),
+                    error,
+                })))
+            },
+            |m| {
+                Ok(BufferType::Size(m.try_into().map_err(|_| {
+                    ProgramOptionsError::ValueTooLarge(x.to_string())
+                })?))
+            },
+        ),
     }
 }
 
@@ -351,7 +366,8 @@ pub fn uu_app() -> Command {
                 .short(options::INPUT_SHORT)
                 .help(translate!("stdbuf-help-input"))
                 .value_name("MODE")
-                .required_unless_present_any([options::OUTPUT, options::ERROR]),
+                .required_unless_present_any([options::OUTPUT, options::ERROR])
+                .action(ArgAction::Append),
         )
         .arg(
             Arg::new(options::OUTPUT)
@@ -359,7 +375,8 @@ pub fn uu_app() -> Command {
                 .short(options::OUTPUT_SHORT)
                 .help(translate!("stdbuf-help-output"))
                 .value_name("MODE")
-                .required_unless_present_any([options::INPUT, options::ERROR]),
+                .required_unless_present_any([options::INPUT, options::ERROR])
+                .action(ArgAction::Append),
         )
         .arg(
             Arg::new(options::ERROR)
@@ -367,7 +384,8 @@ pub fn uu_app() -> Command {
                 .short(options::ERROR_SHORT)
                 .help(translate!("stdbuf-help-error"))
                 .value_name("MODE")
-                .required_unless_present_any([options::INPUT, options::OUTPUT]),
+                .required_unless_present_any([options::INPUT, options::OUTPUT])
+                .action(ArgAction::Append),
         )
         .arg(
             Arg::new(options::COMMAND)

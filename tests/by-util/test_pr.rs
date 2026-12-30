@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) Sdivide ading tfre xfeab xffe
+// spell-checker:ignore (ToDO) Sdivide ading tfre xfeab xffe nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 use jiff::{Timestamp, ToSpan};
 use regex::Regex;
@@ -367,6 +367,20 @@ fn test_with_columns() {
     }
 }
 
+#[rstest]
+#[case::short(&["-2", "-W9"])]
+#[case::long(&["--columns=2", "--page-width=9"])]
+#[case::page_width_first(&["-2", "-W9", "-w15"])]
+#[case::page_width_last(&["-2", "-w15", "-W9"])]
+fn test_page_width_with_columns(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(&["-t", "-S,"])
+        .args(args)
+        .pipe_in("abcdefgh\nx\nABCDEFGH\nY\n")
+        .succeeds()
+        .stdout_only("abcd,ABCD\nx   ,Y\n");
+}
+
 #[test]
 fn test_with_columns_and_across_option() {
     let test_file_path = "column.log";
@@ -446,14 +460,23 @@ fn test_with_mpr() {
         );
 }
 
-#[test]
-fn test_with_mpr_and_columns_options() {
-    let test_file_path = "column.log";
+#[rstest]
+#[case::long(&["--columns=2", "-m"])]
+#[case::short_before_merge(&["-2", "-m"])]
+#[case::short_after_merge(&["-m", "-2"])]
+#[case::single_column(&["-1", "-m"])]
+#[case::short_with_across(&["-a", "-2", "-m"])]
+fn test_merge_rejects_columns(#[case] args: &[&str]) {
     new_ucmd!()
-        .args(&["--columns=2", "-m", "-n", test_file_path])
-        .fails()
+        .args(args)
+        .arg("column.log")
+        .fails_with_code(1)
         .stderr_only("pr: cannot specify number of columns when printing in parallel\n");
+}
 
+#[test]
+fn test_merge_rejects_across() {
+    let test_file_path = "column.log";
     new_ucmd!()
         .args(&["-a", "-m", "-n", test_file_path])
         .fails()
@@ -914,12 +937,26 @@ fn test_b_flag_backwards_compat() {
 
 #[test]
 fn test_page_header_width() {
-    let whitespace = " ".repeat(50);
     let blank_lines = "\n".repeat(61);
     let datetime_pattern = r"\d\d\d\d-\d\d-\d\d \d\d:\d\d";
-    let pattern = format!("\n\n{datetime_pattern}{whitespace}Page 1\n\n\na{blank_lines}");
-    let regex = Regex::new(&pattern).unwrap();
-    new_ucmd!().pipe_in("a").succeeds().stdout_matches(&regex);
+    // The header fills the page width, with or without -J.
+    for (args, padding) in [
+        (&[][..], 50),
+        (&["-W", "40"], 18),
+        (&["-w", "40"], 18),
+        (&["-J", "-W", "40"], 18),
+        (&["-J", "-w", "40"], 18),
+        (&["-J", "-W", "100"], 78),
+    ] {
+        let whitespace = " ".repeat(padding);
+        let pattern = format!("^\n\n{datetime_pattern}{whitespace}Page 1\n\n\na{blank_lines}$");
+        let regex = Regex::new(&pattern).unwrap();
+        new_ucmd!()
+            .args(args)
+            .pipe_in("a")
+            .succeeds()
+            .stdout_matches(&regex);
+    }
 }
 
 #[test]
@@ -1742,6 +1779,10 @@ fn test_numeric_option_diagnostics() {
         ),
         (
             &["-W", "x"],
+            "pr: '-W PAGE_WIDTH' invalid number of characters: 'x'\n",
+        ),
+        (
+            &["-J", "-W", "x"],
             "pr: '-W PAGE_WIDTH' invalid number of characters: 'x'\n",
         ),
         (

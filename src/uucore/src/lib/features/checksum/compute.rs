@@ -17,7 +17,7 @@ use crate::error::{FromIo, UResult, USimpleError};
 use crate::line_ending::LineEnding;
 use crate::quoting_style::locale_aware_shell_escape;
 use crate::sum::DigestOutput;
-use crate::{show, translate_text};
+use crate::{os_str_as_bytes_lossy, show, translate_text};
 
 /// Use the same buffer size as GNU when reading a file to create a checksum
 /// from it: 32 KiB.
@@ -142,29 +142,23 @@ fn write_legacy_checksum(
     debug_assert!(options.algo_kind.is_legacy());
     debug_assert!(matches!(sum, DigestOutput::U16(_) | DigestOutput::Crc(_)));
 
-    let (escaped_filename, prefix) = if options.line_ending == LineEnding::Nul {
-        (filename.to_string_lossy().to_string(), "")
-    } else {
-        escape_filename(filename)
-    };
-
     // Print the sum
     let block_size = u64::try_from(options.algo_kind.bitlen()).unwrap_or(u64::MAX);
     match (options.algo_kind, sum) {
         (SizedAlgoKind::Sysv, DigestOutput::U16(sum)) => {
-            write!(w, "{prefix}{sum} {}", size.div_ceil(block_size))?;
+            write!(w, "{sum} {}", size.div_ceil(block_size))?;
         }
         (SizedAlgoKind::Bsd, DigestOutput::U16(sum)) => {
             // The BSD checksum output is 5 digit integer
             let bsd_width = 5;
             write!(
                 w,
-                "{prefix}{sum:0bsd_width$} {:bsd_width$}",
+                "{sum:0bsd_width$} {:bsd_width$}",
                 size.div_ceil(block_size),
             )?;
         }
         (SizedAlgoKind::Crc | SizedAlgoKind::Crc32b, DigestOutput::Crc(sum)) => {
-            write!(w, "{prefix}{sum} {size}")?;
+            write!(w, "{sum} {size}")?;
         }
         (algo, output) => unreachable!("Bug: Invalid legacy checksum ({algo:?}, {output:?})"),
     }
@@ -173,7 +167,7 @@ fn write_legacy_checksum(
     // (GNU prints "-" for an explicit "-", but omits it for implicit stdin).
     if options.has_file_operands {
         write!(w, " ")?;
-        w.write_all(escaped_filename.as_bytes())?;
+        w.write_all(&os_str_as_bytes_lossy(filename))?;
     }
     Ok(())
 }

@@ -572,17 +572,17 @@ fn test_multibyte_char_split_across_reads() {
 #[test]
 fn test_zero_increment_after_a_tab_list() {
     // As in GNU, `+0` and `/0` after a tab list set no tab size: the list is
-    // used as given, unless a later number supplies the size.
+    // used as given.
     for (list, expected) in [
         ("4,+0", "a   b   c   d   e\n"),
         ("4,/0", "a   b   c   d   e\n"),
         ("2,6,+0", "a b   c d e\n"),
         ("2,6,/0", "a b   c d e\n"),
-        ("4,+0,8", "a   b       c       d       e\n"),
-        ("4,+0,+2", "a   b c d e\n"),
-        ("4,/0,10", "a   b     c         d         e\n"),
         // A trailing `+` without a number sets no tab size either.
         ("2,6,+", "a b   c d e\n"),
+        // Nor does it replace the specifier of the last number.
+        ("1,2,+5,/", "a b    c    d    e\n"),
+        ("1,2,/5,+", "a b  c    d    e\n"),
     ] {
         new_ucmd!()
             .args(&["-t", list])
@@ -595,15 +595,11 @@ fn test_zero_increment_after_a_tab_list() {
 #[test]
 fn test_zero_increment_without_a_tab_list() {
     // A `+0` or `/0` with no tab stop before it sets no tab size either, so
-    // the default applies, or a later number gives the size, as in GNU.
+    // the default applies, as in GNU.
     for (list, expected) in [
         ("+0", "a       b       c       d       e\n"),
         ("/0", "a       b       c       d       e\n"),
         ("/00", "a       b       c       d       e\n"),
-        ("+0,/0", "a       b       c       d       e\n"),
-        ("/0,4", "a   b   c   d   e\n"),
-        ("+0,/4", "a   b   c   d   e\n"),
-        ("/0,+3", "a  b  c  d  e\n"),
     ] {
         new_ucmd!()
             .args(&["-t", list])
@@ -611,8 +607,51 @@ fn test_zero_increment_without_a_tab_list() {
             .succeeds()
             .stdout_only(expected);
     }
+}
+
+#[rstest]
+#[case::slash_zero_then_stops(&["-t", "/0,2,5"], "'/' specifier only allowed with the last value")]
+#[case::slash_zero_then_zero(&["-t", "/0,0"], "'/' specifier only allowed with the last value")]
+#[case::plus_zero_between_stops(&["-t", "4,+0,8"], "'+' specifier only allowed with the last value")]
+#[case::plus_twice(&["-t", "+0,+5"], "'+' specifier only allowed with the last value")]
+#[case::slash_in_two_options(&["-t/0", "-t/5"], "'/' specifier only allowed with the last value")]
+#[case::both(&["-t", "/3,+5"], "'/' specifier is mutually exclusive with '+'")]
+#[case::both_reversed(&["-t", "+3,/5"], "'/' specifier is mutually exclusive with '+'")]
+#[case::both_zero(&["-t", "/0,+0"], "'/' specifier is mutually exclusive with '+'")]
+#[case::both_in_two_options(&["-t/0", "-t+0"], "'/' specifier is mutually exclusive with '+'")]
+fn test_number_after_a_specifier(#[case] args: &[&str], #[case] expected: &str) {
     new_ucmd!()
-        .args(&["-t", "/0,2,5"])
+        .args(args)
         .fails_with_code(1)
-        .stderr_only("expand: '/' specifier only allowed with the last value\n");
+        .stderr_only(format!("expand: {expected}\n"));
+}
+
+#[test]
+fn test_zero_increment_then_stop_in_a_later_option() {
+    new_ucmd!()
+        .args(&["-t/0", "-t5"])
+        .pipe_in("a\tb\n")
+        .succeeds()
+        .stdout_only("a    b\n");
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("expand: {name}: "));
+}
+
+#[test]
+fn test_bidi_directory_name_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "\u{2066}dir";
+    at.mkdir(name);
+    ucmd.arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("expand: {name}: "));
 }

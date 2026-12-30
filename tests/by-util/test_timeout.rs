@@ -9,7 +9,7 @@ use rstest::rstest;
 use std::time::Duration;
 use uucore::display::Quotable;
 use uutests::util::TestScenario;
-use uutests::{new_ucmd, util_name};
+use uutests::{at_and_ucmd, new_ucmd, util_name};
 
 /// A scenario plus the path to the multicall test binary, used to run child
 /// commands (`sleep`, `true`, ...) portably: it exists on every test platform,
@@ -143,6 +143,78 @@ fn test_kill_after_preserves_timeout_exit_without_preserve_status() {
         .args(&["-k", "1", "1", &bin, "sleep", "10"])
         .fails_with_code(124)
         .no_output();
+}
+
+/// When `-k` is set and the first signal ends the child, timeout must not
+/// immediately escalate to KILL; it should exit with 124 without sending KILL.
+#[test]
+fn test_kill_after_with_non_term_signal_does_not_escalate_when_child_exits() {
+    let (ts, bin) = scenario_with_bin();
+    for sig in ["INT", "HUP", "QUIT"] {
+        ts.ucmd()
+            .args(&[
+                "--verbose",
+                "-k",
+                "2",
+                "-s",
+                sig,
+                "0.05",
+                &bin,
+                "sleep",
+                "10",
+            ])
+            .fails_with_code(124)
+            .stderr_does_not_contain("KILL");
+    }
+}
+
+/// During the `-k` grace period after a non-TERM signal, an external TERM
+/// must not escalate to KILL either.
+#[test]
+#[cfg(unix)]
+fn test_kill_after_ignores_external_term_after_non_term_signal() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use std::time::Instant;
+
+    let ts = TestScenario::new(util_name!());
+    let mut cmd = ts
+        .ucmd()
+        .args(&[
+            "-k",
+            "10",
+            "-s",
+            "INT",
+            "0.1",
+            "sh",
+            "-c",
+            "trap ': > interrupted' INT; while [ ! -f finish ]; do sleep .01; done; exit 42",
+        ])
+        .timeout(Duration::from_secs(10))
+        .run_no_wait();
+
+    // The 10s budget is only a hang ceiling for a starved child on loaded CI.
+    let start = Instant::now();
+    while !ts.fixtures.file_exists("interrupted") && start.elapsed() < Duration::from_secs(10) {
+        cmd.delay(10);
+    }
+    assert!(
+        ts.fixtures.file_exists("interrupted"),
+        "child never got INT"
+    );
+    kill(Pid::from_raw(cmd.id() as i32), Signal::SIGTERM).unwrap();
+
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(300) {
+        if !cmd.is_alive() {
+            cmd.wait().unwrap();
+            panic!("external TERM during the grace period escalated to KILL");
+        }
+        cmd.delay(20);
+    }
+
+    ts.fixtures.touch("finish");
+    cmd.wait().unwrap().code_is(124).no_output();
 }
 
 /// A timeout signal of KILL reports 128 + 9 rather than 124, with or
@@ -616,4 +688,61 @@ fn test_windows_command_cannot_invoke() {
     ts.ucmd()
         .args(&["1", ".\\not_executable.txt"])
         .fails_with_code(126);
+}
+
+#[test]
+fn test_quiet_hides_command_failures() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("not-executable");
+    for quiet in ["-q", "--quiet"] {
+        new_ucmd!()
+            .args(&[quiet, "10", "./no-such-command"])
+            .fails_with_code(127)
+            .no_output();
+    }
+    ucmd.args(&["-q", "10", "./not-executable"])
+        .fails_with_code(126)
+        .no_output();
+}
+
+#[test]
+fn test_quiet_still_reports_invalid_arguments() {
+    for args in [
+        &["-q", "invalid", "true"][..],
+        &["-q", "-s", "invalid", "1", "true"],
+    ] {
+        new_ucmd!()
+            .args(args)
+            .fails_with_code(125)
+            .stderr_contains("invalid");
+    }
+}
+
+#[rstest::rstest]
+#[case::quiet(&["-q", "--quiet"])]
+#[case::verbose(&["-v", "--verbose"])]
+#[case::foreground(&["-f", "--foreground"])]
+#[case::kill_after(&["-k", "3", "-k", "4"])]
+fn test_repeated_option(#[case] options: &[&str]) {
+    new_ucmd!()
+        .args(options)
+        .args(&["10", "true"])
+        .succeeds()
+        .no_output();
+}
+
+#[test]
+fn test_last_of_quiet_and_verbose_wins() {
+    let (ts, bin) = scenario_with_bin();
+    ts.ucmd()
+        .args(&["-v", "-q", "0.1", &bin, "sleep", "10"])
+        .fails_with_code(124)
+        .no_output();
+    ts.ucmd()
+        .args(&["-q", "-v", "0.1", &bin, "sleep", "10"])
+        .fails_with_code(124)
+        .stderr_only(format!(
+            "timeout: sending signal TERM to command {}\n",
+            bin.quote()
+        ));
 }

@@ -166,6 +166,16 @@ fn format_quiet_time(quiet_for: i64) -> String {
     }
 }
 
+/// Whether login times take the C locale's "%b %e %H:%M" form rather than
+/// "%Y-%m-%d %H:%M".
+fn uses_c_time_format() -> bool {
+    ["LC_ALL", "LC_TIME", "LANG"]
+        .into_iter()
+        .find_map(std::env::var_os)
+        .as_deref()
+        == Some(std::ffi::OsStr::new("C"))
+}
+
 /// Render an entry's login time.
 fn format_timestamp(ut: &UtmpxRecord) -> String {
     const FORMAT_DESCRIPTION_VERSION: usize = 2;
@@ -175,12 +185,7 @@ fn format_timestamp(ut: &UtmpxRecord) -> String {
         /// the ISO-like one. Neither the environment nor the descriptions change
         /// while we print, so settle on one and parse it once.
         static TIME_FORMAT: Vec<time::format_description::FormatItem<'static>> = {
-            let description = if ["LC_ALL", "LC_TIME", "LANG"]
-                .into_iter()
-                .find_map(std::env::var_os)
-                .as_deref()
-                == Some(std::ffi::OsStr::new("C"))
-            {
+            let description = if uses_c_time_format() {
                 // "%b %e %H:%M"
                 "[month repr:short] [day padding:space] [hour]:[minute]"
             } else {
@@ -281,11 +286,14 @@ impl Pinky {
         if self.layout.real_name {
             column!(row, " {:<19}", translate!("pinky-column-name"));
         }
-        column!(row, " {:<9}", translate!("pinky-column-tty"));
+        // The device name follows the one-character message status.
+        column!(row, "  {:<8}", translate!("pinky-column-tty"));
         if self.layout.idle {
             column!(row, " {:<6}", translate!("pinky-column-idle"));
         }
-        column!(row, " {:<16}", translate!("pinky-column-when"));
+        // Width of "%b %e %H:%M" or "%Y-%m-%d %H:%M".
+        let time_width = if uses_c_time_format() { 12 } else { 16 };
+        column!(row, " {:<time_width$}", translate!("pinky-column-when"));
         if self.layout.origin {
             column!(row, " {}", translate!("pinky-column-where"));
         }
