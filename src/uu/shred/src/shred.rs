@@ -19,6 +19,8 @@ use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::parser::parse_size::parse_size_u64;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
+#[cfg(not(windows))]
+use uucore::quoting_style::locale_aware_shell_escape;
 #[cfg(all(unix, not(target_os = "redox")))]
 use uucore::safe_traversal::{DirFd, SymlinkBehavior};
 use uucore::{format_usage, show_error, show_if_err};
@@ -717,19 +719,19 @@ fn wipe_file(
         Ok(md) if md.is_dir() => {
             return Err(USimpleError::new(
                 1,
-                translate_text!("shred-failed-to-open-for-writing-is-a-directory", "file" => display_path.maybe_quote()),
+                translate_text!("shred-failed-to-open-for-writing-is-a-directory", "file" => shell_quote(display_path)),
             ));
         }
         Ok(md) if is_fifo(&md) => {
             return Err(USimpleError::new(
                 1,
-                translate_text!("shred-invalid-file-type", "file" => display_path.maybe_quote()),
+                translate_text!("shred-invalid-file-type", "file" => shell_quote(display_path)),
             ));
         }
         Ok(md) if is_special_file(&md) => {
             return Err(USimpleError::new(
                 1,
-                translate_text!("shred-not-a-file", "file" => display_path.maybe_quote()),
+                translate_text!("shred-not-a-file", "file" => shell_quote(display_path)),
             ));
         }
         Ok(md) => md,
@@ -739,7 +741,7 @@ fn wipe_file(
         {
             return Err(USimpleError::new(
                 1,
-                translate_text!("shred-failed-to-open-for-writing-not-a-directory", "file" => display_path.maybe_quote()),
+                translate_text!("shred-failed-to-open-for-writing-not-a-directory", "file" => shell_quote(display_path)),
             ));
         }
         Err(err) => {
@@ -752,7 +754,7 @@ fn wipe_file(
             open_options.custom_flags(libc::O_NONBLOCK);
             let err = open_options.open(path).err().unwrap_or(err);
             return Err(err).map_err_context(
-                || translate_text!("shred-failed-to-open-for-writing", "file" => display_path.maybe_quote()),
+                || translate_text!("shred-failed-to-open-for-writing", "file" => shell_quote(display_path)),
             );
         }
     };
@@ -809,7 +811,7 @@ fn wipe_file(
         .truncate(false)
         .open(path)
         .map_err_context(
-            || translate_text!("shred-failed-to-open-for-writing", "file" => display_path.maybe_quote()),
+            || translate_text!("shred-failed-to-open-for-writing", "file" => shell_quote(display_path)),
         )?;
 
     let size = match size {
@@ -820,7 +822,7 @@ fn wipe_file(
     for (i, pass_type) in pass_sequence.into_iter().enumerate() {
         if verbose {
             let pass_name = pass_name(&pass_type);
-            let msg = translate_text!("shred-pass-progress", "file" => display_path.maybe_quote());
+            let msg = translate_text!("shred-pass-progress", "file" => shell_quote(display_path));
             show_error!(
                 "{msg} {}/{total_passes} ({pass_name})...",
                 (i + 1).to_string()
@@ -828,7 +830,7 @@ fn wipe_file(
         }
         // size is an optional argument for exactly how many bytes we want to shred
         do_pass(&mut file, &pass_type, exact, random_source, size).map_err_context(
-            || translate_text!("shred-file-write-pass-failed", "file" => display_path.maybe_quote()),
+            || translate_text!("shred-file-write-pass-failed", "file" => shell_quote(display_path)),
         )?;
     }
 
@@ -837,11 +839,11 @@ fn wipe_file(
         // unlink below fails (e.g. in a read-only directory). For stdout,
         // this is all we do: the descriptor's file is never renamed or unlinked.
         file.set_len(0).map_err_context(
-            || translate_text!("shred-error-truncating", "file" => display_path.maybe_quote()),
+            || translate_text!("shred-error-truncating", "file" => shell_quote(display_path)),
         )?;
         if let Some(parent) = parent {
             parent.and_then(|parent| do_remove(&file, &parent, path, verbose, remove_method)).map_err_context(
-                || translate_text!("shred-failed-to-remove-file", "file" => display_path.maybe_quote()),
+                || translate_text!("shred-failed-to-remove-file", "file" => shell_quote(display_path)),
             )?;
         }
     }
@@ -978,9 +980,9 @@ fn wipe_name(
                     if verbose {
                         show_error!(
                             "{}: {} {}",
-                            last_path.maybe_quote().to_string(),
+                            shell_quote(&last_path),
                             translate!("shred-renamed-to"),
-                            new_path.maybe_quote().to_string()
+                            shell_quote(&new_path)
                         );
                     }
 
@@ -1001,6 +1003,19 @@ fn wipe_name(
     Ok(last_path)
 }
 
+/// Quote a path the way GNU does in messages: unquoted when plain, otherwise
+/// shell-escaped, e.g. `'a'$'\n''b'` for a file name containing a newline.
+fn shell_quote(path: &Path) -> String {
+    #[cfg(not(windows))]
+    {
+        locale_aware_shell_escape(path)
+    }
+    #[cfg(windows)]
+    {
+        path.maybe_quote().to_string()
+    }
+}
+
 fn do_remove(
     file: &File,
     parent: &Parent,
@@ -1011,7 +1026,7 @@ fn do_remove(
     if verbose {
         show_error!(
             "{}",
-            translate_text!("shred-removing", "file" => path.maybe_quote())
+            translate_text!("shred-removing", "file" => shell_quote(path))
         );
     }
 
@@ -1026,7 +1041,7 @@ fn do_remove(
     if verbose {
         show_error!(
             "{}",
-            translate_text!("shred-removed", "file" => path.maybe_quote())
+            translate_text!("shred-removed", "file" => shell_quote(path))
         );
     }
 

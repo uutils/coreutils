@@ -4850,6 +4850,18 @@ fn test_cp_parents_2() {
     assert!(at.file_exists("d/a/b/c"));
 }
 
+#[cfg(unix)]
+#[test]
+fn test_cp_verbose_quote_newline_in_file_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("q");
+    at.touch("a\nb");
+    ucmd.env("LC_ALL", "C")
+        .args(&["-v", "a\nb", "q"])
+        .succeeds()
+        .stdout_only("'a'$'\\n''b' -> 'q/a'$'\\n''b'\n");
+}
+
 #[test]
 fn test_cp_parents_2_link() {
     let (at, mut ucmd) = at_and_ucmd!();

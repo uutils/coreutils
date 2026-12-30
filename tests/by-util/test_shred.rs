@@ -359,6 +359,18 @@ fn test_shred_verbose_no_padding_1() {
         .stderr_only("shred: foo: pass 1/1 (random)...\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn test_shred_verbose_quote_newline_in_file_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a\nb", "non-empty");
+    ucmd.env("LC_ALL", "C")
+        .arg("-vn1")
+        .arg("a\nb")
+        .succeeds()
+        .stderr_only("shred: 'a'$'\\n''b': pass 1/1 (random)...\n");
+}
+
 #[test]
 fn test_shred_verbose_no_padding_10() {
     let (at, mut ucmd) = at_and_ucmd!();
