@@ -967,7 +967,7 @@ impl Chmoder {
             || {
                 dir_fd
                     .metadata_at(entry_name, symlink_behavior)
-                    .map(|meta| meta.mode() & 0o7777)
+                    .map(|meta| meta.mode())
             },
         );
         Ok(())
@@ -1023,7 +1023,7 @@ impl Chmoder {
             (new_mode, naively_expected_new_mode),
             file,
             |mode| fs::set_permissions(file, fs::Permissions::from_mode(mode)),
-            || get_metadata(file, dereference).map(|meta| meta.mode() & 0o7777),
+            || get_metadata(file, dereference).map(|meta| meta.mode()),
         );
         Ok(())
     }
@@ -1038,7 +1038,7 @@ impl Chmoder {
             new_modes,
             file,
             |mode| dir_fd.fchmod(mode),
-            || dir_fd.metadata().map(|meta| meta.mode() & 0o7777),
+            || dir_fd.metadata().map(|meta| meta.mode()),
         );
         Ok(())
     }
@@ -1066,7 +1066,7 @@ impl Chmoder {
         // setgid when the caller lacks permission for the file's group) while
         // returning success; re-stat when reporting so -v/-c show the actual mode.
         let actual_mode = if (self.verbose || self.changes) && ((fperm | mode) & 0o7000) != 0 {
-            stat_mode().unwrap_or(mode)
+            stat_mode().map_or(mode, |m| m & 0o7777)
         } else {
             mode
         };

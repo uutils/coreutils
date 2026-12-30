@@ -2698,60 +2698,6 @@ fn test_chmod_reports_stdout_write_error_after_other_errors() {
     assert_eq!(at.metadata("b").permissions().mode() & 0o777, 0o755);
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-// spell-checker:ignore setpriv fsetid unshare rwSr
-fn test_chmod_reports_actual_mode_when_kernel_drops_setgid() {
-    use rustix::process::{getegid, geteuid, getgroups};
-    use std::{ffi::OsStr, process::Command};
-    let scene = TestScenario::new(util_name!());
-    let at = &scene.fixtures;
-    at.mkdir("d");
-    at.set_mode("d", 0o755);
-    make_file(at.plus("h"), 0o664);
-    make_file(at.plus("s"), 0o2664);
-    make_file(at.plus("d/h"), 0o664);
-    let groups = getgroups().unwrap_or_default();
-    let other = |g: u32| g != getegid().as_raw() && groups.iter().all(|x| x.as_raw() != g);
-    let gid = (1..u32::MAX).find(|&g| other(g)).unwrap();
-    let ok = |s: &str| {
-        let mut c = Command::new("sh");
-        c.current_dir(at.as_string()).args(["-c", s]);
-        c.output().is_ok_and(|o| o.status.success())
-    };
-    let Some(pre) = (if geteuid().is_root() {
-        assert!(ok(&format!("chown :{gid} h s d d/h")));
-        let w = [
-            "setpriv --inh-caps=-fsetid --bounding-set=-fsetid --",
-            "unshare -U --map-user=1000 --map-group=1000 --",
-        ];
-        w.into_iter().find(|w| ok(&format!("{w} true")))
-    } else {
-        ok(&format!("sudo -n chown :{gid} h s d d/h")).then_some("")
-    }) else {
-        return;
-    };
-    let mut base: Vec<_> = pre.split_whitespace().map(OsStr::new).collect();
-    base.extend([scene.bin_path.as_os_str(), OsStr::new(util_name!())]);
-    let check = |args: &[&str], out: &str| {
-        let mut c = scene.cmd(base[0]);
-        c.args(&base[1..]).args(args).succeeds().stdout_only(out);
-    };
-    let (m664, m660) = ("0664 (rw-rw-r--)", "0660 (rw-rw----)");
-    let ret = |f, m| format!("mode of '{f}' retained as {m}\n");
-    let chg = |f, a, b| format!("mode of '{f}' changed from {a} to {b}\n");
-    let rd = ret("h", m664) + &ret("d", "0755 (rwxr-xr-x)") + &ret("d/h", m664);
-    check(&["-v", "--reference=s", "h"], &ret("h", m664));
-    check(&["-c", "--reference=s", "h"], "");
-    check(&["-v", "2660", "h"], &chg("h", m664, m660));
-    check(&["-c", "2664", "h"], &chg("h", m660, m664));
-    check(&["-c", "u+u", "s"], &chg("s", "2664 (rw-rwSr--)", m664));
-    check(&["-R", "-v", "g+s", "h", "d"], &rd);
-    check(&["-R", "-c", "g+s", "h", "d"], "");
-    let got = ["h", "s", "d", "d/h"].map(|p| at.metadata(p).permissions().mode() & 0o7777);
-    assert_eq!(got, [0o664, 0o664, 0o755, 0o664]);
-}
-
 /// A directory reached through a symlink in the tree gets its mode changed
 /// with --dereference, but only -L descends into it. Without --dereference
 /// the link is left alone.
@@ -2822,4 +2768,151 @@ fn test_recursive_dereference_preserve_root_link_in_tree() {
             "chmod: it is dangerous to operate recursively on 'tree/link' (same as '/')\n\
              chmod: use --no-preserve-root to override this failsafe\n",
         );
+}
+
+#[cfg(target_os = "linux")]
+// spell-checker:ignore setpriv fsetid rwSr
+fn prepare_unowned_group(at: &AtPath, paths: &[&str]) -> Option<bool> {
+    use rustix::process::{getegid, geteuid, getgroups};
+    use std::process::Command;
+
+    let current_groups = getgroups().unwrap_or_default();
+    let foreign_gid = (1..u32::MAX)
+        .find(|&gid| {
+            gid != getegid().as_raw() && current_groups.iter().all(|group| group.as_raw() != gid)
+        })
+        .unwrap();
+    let group_spec = format!(":{foreign_gid}");
+
+    if geteuid().is_root() {
+        let chown_succeeded = Command::new("chown")
+            .current_dir(at.as_string())
+            .arg(&group_spec)
+            .args(paths)
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !chown_succeeded {
+            println!("test skipped: chown to unowned group {foreign_gid} failed");
+            return None;
+        }
+
+        let setpriv_works = Command::new("setpriv")
+            .args(["--inh-caps=-fsetid", "--bounding-set=-fsetid", "--", "true"])
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !setpriv_works {
+            println!("test skipped: setpriv cannot drop CAP_FSETID");
+            return None;
+        }
+
+        Some(true)
+    } else {
+        let chown_succeeded = Command::new("sudo")
+            .current_dir(at.as_string())
+            .args(["-n", "chown", &group_spec])
+            .args(paths)
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !chown_succeeded {
+            println!(
+                "test skipped: cannot change group to {foreign_gid} without root or passwordless sudo"
+            );
+            return None;
+        }
+
+        Some(false)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn chmod_without_fsetid(scene: &TestScenario, use_setpriv: bool) -> UCommand {
+    if use_setpriv {
+        let mut cmd = scene.cmd("setpriv");
+        cmd.args(&["--inh-caps=-fsetid", "--bounding-set=-fsetid", "--"])
+            .arg(&scene.bin_path)
+            .arg(util_name!());
+        cmd
+    } else {
+        scene.ucmd()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chmod_reports_actual_mode_when_kernel_drops_setgid() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    make_file(at.plus("file"), 0o664);
+    make_file(at.plus("setgid_file"), 0o2664);
+
+    let Some(use_setpriv) = prepare_unowned_group(at, &["file", "setgid_file"]) else {
+        return;
+    };
+
+    // Kernel ignores setgid when setting it on a file in an unowned group.
+    chmod_without_fsetid(&scene, use_setpriv)
+        .args(&["-v", "--reference=setgid_file", "file"])
+        .succeeds()
+        .stdout_only("mode of 'file' retained as 0664 (rw-rw-r--)\n");
+    chmod_without_fsetid(&scene, use_setpriv)
+        .args(&["-c", "--reference=setgid_file", "file"])
+        .succeeds()
+        .no_output();
+
+    // Non-special permission bits still change and are reported without setgid.
+    chmod_without_fsetid(&scene, use_setpriv)
+        .args(&["-v", "2660", "file"])
+        .succeeds()
+        .stdout_only("mode of 'file' changed from 0664 (rw-rw-r--) to 0660 (rw-rw----)\n");
+    chmod_without_fsetid(&scene, use_setpriv)
+        .args(&["-c", "2664", "file"])
+        .succeeds()
+        .stdout_only("mode of 'file' changed from 0660 (rw-rw----) to 0664 (rw-rw-r--)\n");
+
+    // A no-op chmod on a file that already has setgid causes the kernel to clear setgid.
+    chmod_without_fsetid(&scene, use_setpriv)
+        .args(&["-c", "u+u", "setgid_file"])
+        .succeeds()
+        .stdout_only("mode of 'setgid_file' changed from 2664 (rw-rwSr--) to 0664 (rw-rw-r--)\n");
+
+    assert_eq!(at.metadata("file").permissions().mode() & 0o7777, 0o664);
+    assert_eq!(
+        at.metadata("setgid_file").permissions().mode() & 0o7777,
+        0o664
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chmod_recursive_reports_actual_mode_when_kernel_drops_setgid() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("dir");
+    at.set_mode("dir", 0o755);
+    make_file(at.plus("file"), 0o664);
+    make_file(at.plus("dir/nested"), 0o664);
+
+    let Some(use_setpriv) = prepare_unowned_group(at, &["file", "dir", "dir/nested"]) else {
+        return;
+    };
+
+    chmod_without_fsetid(&scene, use_setpriv)
+        .args(&["-R", "-v", "g+s", "file", "dir"])
+        .succeeds()
+        .stdout_only(
+            "mode of 'file' retained as 0664 (rw-rw-r--)\n\
+             mode of 'dir' retained as 0755 (rwxr-xr-x)\n\
+             mode of 'dir/nested' retained as 0664 (rw-rw-r--)\n",
+        );
+    chmod_without_fsetid(&scene, use_setpriv)
+        .args(&["-R", "-c", "g+s", "file", "dir"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.metadata("file").permissions().mode() & 0o7777, 0o664);
+    assert_eq!(at.metadata("dir").permissions().mode() & 0o7777, 0o755);
+    assert_eq!(
+        at.metadata("dir/nested").permissions().mode() & 0o7777,
+        0o664
+    );
 }
