@@ -2010,8 +2010,7 @@ fn test_match_offset_overflow() {
 
 #[test]
 fn test_refuses_to_overwrite_input() {
-    // Repro for #17777's sibling #17855: the split named after the input used
-    // to truncate it while it was still being read, losing the data.
+    // Repro for #17855
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("xx01", &generate(1, 51));
     ucmd.args(&["xx01", "2"])
@@ -2020,6 +2019,18 @@ fn test_refuses_to_overwrite_input() {
     assert_eq!(at.read("xx01"), generate(1, 51));
     // The split written before the abort is removed, as for any other error.
     assert!(!at.file_exists("xx00"));
+}
+
+#[test]
+fn test_refuses_to_overwrite_input_with_the_first_split() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("xx00", &generate(1, 51));
+    ucmd.args(&["xx00", "2"])
+        .fails_with_code(1)
+        .stderr_only("csplit: 'xx00' would overwrite input; aborting\n");
+    // The cleanup must not remove the input either.
+    assert_eq!(at.read("xx00"), generate(1, 51));
+    assert!(!at.file_exists("xx01"));
 }
 
 #[test]
@@ -2034,7 +2045,7 @@ fn test_refuses_to_overwrite_input_read_from_stdin() {
 }
 
 #[test]
-#[cfg(all(unix, not(target_os = "android")))] // Android denies hard links in the test directory.
+#[cfg(not(target_os = "android"))] // Android denies hard links in the test directory.
 fn test_refuses_to_overwrite_a_link_to_the_input() {
     // The names differ, so only the file identity catches this one.
     let (at, mut ucmd) = at_and_ucmd!();

@@ -11,7 +11,7 @@ use std::borrow::Borrow;
 use std::ffi::OsString;
 use std::io::{self, BufReader};
 use std::{
-    fs::{File, OpenOptions, remove_file},
+    fs::{File, remove_file},
     io::{BufRead, BufWriter, Write},
 };
 
@@ -20,7 +20,7 @@ use regex::bytes::Regex;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult};
 use uucore::format_usage;
-use uucore::fs::FileInformation;
+use uucore::fs::{FileInformation, create_or_truncate_output_file};
 
 mod csplit_error;
 mod diagnostics;
@@ -144,20 +144,16 @@ where
         input_iter.rewind_buffer();
         if let Some((_, line)) = input_iter.next() {
             // There is remaining input: create a final split and copy remainder.
-            // Returning rather than propagating with `?` keeps the cleanup
-            // below reachable, so a failure here still removes the splits
-            // written so far.
-            match split_writer.new_writer() {
-                Ok(()) => copy_remainder(&mut split_writer, line, input_iter),
-                Err(err) => Err(err),
-            }
+            // No `?` here, the cleanup below must run on failure.
+            split_writer
+                .new_writer()
+                .and_then(|()| copy_remainder(&mut split_writer, line, input_iter))
         } else if !repeats_forever {
             // GNU semantics: even if no remaining input, create a final
             // (possibly empty) split
-            match split_writer.new_writer() {
-                Ok(()) => split_writer.finish_split(),
-                Err(err) => Err(err),
-            }
+            split_writer
+                .new_writer()
+                .and_then(|()| split_writer.finish_split())
         } else {
             Ok(())
         }
@@ -303,24 +299,16 @@ impl SplitWriter<'_> {
     /// Returns an error if creating the split file fails.
     fn new_writer(&mut self) -> Result<(), CsplitError> {
         let file_name = self.options.split_name.get(self.counter);
-        // Don't truncate on open: the split may be the input we are still
-        // reading. Checking the open file rather than its name leaves no window
-        // for it to be swapped, and catches links to the input and the input
-        // arriving on stdin.
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&file_name)
-            .map_err_context(|| file_name.clone())?;
-        let info = FileInformation::from_file(&file).map_err_context(|| file_name.clone())?;
-        if self.input_info.as_ref() == Some(&info) {
+        // Comparing the open file rather than its name also catches links to the
+        // input, and the input arriving on stdin.
+        let is_input = |file: &File| {
+            self.input_info.is_some() && self.input_info == FileInformation::from_file(file).ok()
+        };
+        let Some(file) = create_or_truncate_output_file(&file_name, is_input)
+            .map_err_context(|| file_name.clone())?
+        else {
             return Err(CsplitError::WouldOverwriteInput(file_name));
-        }
-        // Devices and FIFOs report no size, and can't be truncated.
-        if info.file_size() != 0 {
-            file.set_len(0).map_err_context(|| file_name.clone())?;
-        }
+        };
         self.current_writer = Some(BufWriter::new(file));
         self.counter += 1;
         self.size = 0;

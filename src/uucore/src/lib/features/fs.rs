@@ -720,6 +720,33 @@ pub fn infos_refer_to_same_file(
     info1.is_ok() && info1.ok() == info2.ok()
 }
 
+/// Open `path` for writing, creating it or truncating what it already holds.
+///
+/// Returns `None` and leaves the file as it is if `is_input` says that the
+/// opened file is the one being read. The file is only truncated after that
+/// check, and through its descriptor, so it cannot be swapped in between.
+pub fn create_or_truncate_output_file(
+    path: impl AsRef<Path>,
+    is_input: impl FnOnce(&fs::File) -> bool,
+) -> IOResult<Option<fs::File>> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    match options.clone().create_new(true).open(&path) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let file = options.create(true).truncate(false).open(&path)?;
+            if is_input(&file) {
+                return Ok(None);
+            }
+            match file.set_len(0) {
+                // allow writing to symlink to nonseekable
+                Err(e) if e.kind() != ErrorKind::InvalidInput => Err(e),
+                _ => Ok(Some(file)),
+            }
+        }
+        result => result.map(Some),
+    }
+}
+
 /// The identity of `/`, stat'd once per process (like GNU's `get_root_dev_ino`).
 #[cfg(unix)]
 fn root_file_information() -> Option<&'static FileInformation> {
@@ -1369,6 +1396,24 @@ mod tests {
                 ErrorKind::NotFound
             );
         }
+    }
+
+    #[test]
+    fn test_create_or_truncate_output_file() {
+        let dir = ScratchDir::new("create_or_truncate_output_file");
+        let path = dir.join("file");
+
+        let created = create_or_truncate_output_file(&path, |_| unreachable!());
+        assert!(created.unwrap().is_some());
+
+        fs::write(&path, "contents").unwrap();
+        let refused = create_or_truncate_output_file(&path, |_| true);
+        assert!(refused.unwrap().is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "contents");
+
+        let truncated = create_or_truncate_output_file(&path, |_| false);
+        assert!(truncated.unwrap().is_some());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
     }
 
     #[test]

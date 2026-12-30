@@ -53,7 +53,7 @@ pub enum CsplitError {
     SuffixFormatTooManyPercents,
     #[error("{}", translate!("csplit-error-not-regular-file", "file" => _0.quote()))]
     NotRegularFile(String),
-    #[error("{}", translate!("csplit-error-would-overwrite-input", "file" => _0.quote()))]
+    #[error("{}", translate!("error-would-overwrite-input", "file" => _0.quote()))]
     WouldOverwriteInput(String),
     #[error("{}", _0)]
     UError(Box<dyn UError>),
