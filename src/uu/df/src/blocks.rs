@@ -162,28 +162,44 @@ impl Default for BlockSize {
     }
 }
 
-pub(crate) fn read_block_size(matches: &ArgMatches) -> Result<BlockSize, ParseSizeError> {
+fn parse_block_size(size: &str) -> Result<(BlockSize, Option<HumanReadable>), ParseSizeError> {
+    let human_readable = match size {
+        "human-readable" => Some(HumanReadable::Binary),
+        "si" => Some(HumanReadable::Decimal),
+        _ => None,
+    };
+    if human_readable.is_some() {
+        return Ok((BlockSize::Bytes(1), human_readable));
+    }
+
+    let bytes = parse_size_u64(size)?;
+    if bytes > 0 {
+        Ok((BlockSize::Bytes(bytes), None))
+    } else {
+        Err(ParseSizeError::ParseFailure(format!("{}", size.quote())))
+    }
+}
+
+pub(crate) fn read_block_size(
+    matches: &ArgMatches,
+) -> Result<(BlockSize, Option<HumanReadable>), ParseSizeError> {
     if matches.contains_id(OPT_BLOCKSIZE) {
         let s = matches.get_one::<String>(OPT_BLOCKSIZE).unwrap();
-        let bytes = parse_size_u64(s)?;
-
-        if bytes > 0 {
-            Ok(BlockSize::Bytes(bytes))
-        } else {
-            Err(ParseSizeError::ParseFailure(format!("{}", s.quote())))
-        }
+        parse_block_size(s)
     } else if matches.get_flag(OPT_KILO) {
-        Ok(BlockSize::Bytes(1024))
+        Ok((BlockSize::Bytes(1024), None))
     } else if matches.get_flag(OPT_MEGA) {
-        Ok(BlockSize::Bytes(1024 * 1024))
+        Ok((BlockSize::Bytes(1024 * 1024), None))
     } else if matches.get_flag(OPT_PORTABILITY) {
-        Ok(BlockSize::default())
-    } else if let Some(bytes) =
-        parse_block_size::block_size_from_env(&["DF_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE"]).found()
-    {
-        Ok(BlockSize::Bytes(bytes))
+        Ok(Default::default())
     } else {
-        Ok(BlockSize::default())
+        Ok(parse_block_size::block_size_spec_from_env(&[
+            "DF_BLOCK_SIZE",
+            "BLOCK_SIZE",
+            "BLOCKSIZE",
+        ])
+        .and_then(|size| parse_block_size(&size).ok())
+        .unwrap_or_default())
     }
 }
 

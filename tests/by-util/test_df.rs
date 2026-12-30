@@ -19,7 +19,6 @@ use rstest::rstest;
 #[cfg(not(any(target_os = "freebsd", windows)))]
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
-#[cfg(target_os = "linux")]
 use uutests::util::TestScenario;
 
 #[test]
@@ -724,6 +723,165 @@ fn test_block_size_1m_option_with_output() {
 
         assert_eq!(header, "1M-blocks");
     }
+}
+
+#[rstest::rstest]
+#[case("human-readable", "-h")]
+#[case("si", "--si")]
+fn test_named_block_size(#[case] size: &str, #[case] flag: &str) {
+    let scene = TestScenario::new("df");
+    let expected = scene
+        .ucmd()
+        .env("LC_ALL", "C")
+        .args(&[flag, "--output=size", "."])
+        .succeeds()
+        .no_stderr()
+        .stdout_str()
+        .to_owned();
+
+    scene
+        .ucmd()
+        .env("LC_ALL", "C")
+        .args(&["--block-size", size, "--output=size", "."])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest::rstest]
+#[case("human-readable", "-h")]
+#[case("si", "--si")]
+fn test_named_block_size_from_env(
+    #[case] size: &str,
+    #[case] flag: &str,
+    #[values("DF_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE")] var: &str,
+) {
+    let scene = TestScenario::new("df");
+    let expected = scene
+        .ucmd()
+        .env("LC_ALL", "C")
+        .args(&[flag, "--output=size", "."])
+        .succeeds()
+        .no_stderr()
+        .stdout_str()
+        .to_owned();
+    let mut command = scene.ucmd();
+    for lower_var in ["DF_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE"]
+        .into_iter()
+        .skip_while(|name| *name != var)
+        .skip(1)
+    {
+        command.env(lower_var, "2K");
+    }
+    command
+        .env("LC_ALL", "C")
+        .env(var, size)
+        .args(&["--output=size", "."])
+        .succeeds()
+        .stdout_only(expected);
+
+    for option in ["-h", "--si", "-k", "-m", "--block-size=2K"] {
+        let expected = scene
+            .ucmd()
+            .env("LC_ALL", "C")
+            .args(&[option, "--output=size", "."])
+            .succeeds()
+            .no_stderr()
+            .stdout_str()
+            .to_owned();
+        scene
+            .ucmd()
+            .env("LC_ALL", "C")
+            .env(var, size)
+            .args(&[option, "--output=size", "."])
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[rstest::rstest]
+#[case("human-readable")]
+#[case("si")]
+fn test_named_block_size_env_precedence(#[case] size: &str) {
+    let scene = TestScenario::new("df");
+    for (higher_value, option) in [("2K", "-B2K"), ("invalid", "-k"), ("", "-k"), ("0", "-k")] {
+        let expected = scene
+            .ucmd()
+            .env("LC_ALL", "C")
+            .args(&[option, "--output=size", "."])
+            .succeeds()
+            .no_stderr()
+            .stdout_str()
+            .to_owned();
+        scene
+            .ucmd()
+            .env("LC_ALL", "C")
+            .env("DF_BLOCK_SIZE", higher_value)
+            .env("BLOCK_SIZE", size)
+            .env("BLOCKSIZE", size)
+            .args(&["--output=size", "."])
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[rstest::rstest]
+#[case("human-readable", "-h")]
+#[case("si", "--si")]
+fn test_named_block_size_with_portability(
+    #[case] size: &str,
+    #[case] flag: &str,
+    #[values(false, true)] posixly_correct: bool,
+) {
+    let scene = TestScenario::new("df");
+    let header_and_size = |args: &[&str], env: &[(&str, &str)]| {
+        let mut command = scene.ucmd();
+        if posixly_correct {
+            command.env("POSIXLY_CORRECT", "1");
+        }
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let output = command
+            .env("LC_ALL", "C")
+            .args(args)
+            .arg(".")
+            .succeeds()
+            .no_stderr()
+            .stdout_str()
+            .to_owned();
+        let mut lines = output.lines();
+        (
+            lines
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            lines
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .to_owned(),
+        )
+    };
+
+    assert_eq!(
+        header_and_size(&["-P", "--block-size", size], &[]),
+        header_and_size(&["-P", flag], &[]),
+    );
+    assert_eq!(
+        header_and_size(
+            &["-P"],
+            &[
+                ("DF_BLOCK_SIZE", size),
+                ("BLOCK_SIZE", size),
+                ("BLOCKSIZE", size)
+            ],
+        ),
+        header_and_size(&["-P"], &[]),
+    );
 }
 
 #[test]
