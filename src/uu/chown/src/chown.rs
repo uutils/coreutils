@@ -8,7 +8,7 @@
 use uucore::display::Quotable;
 pub use uucore::entries::{self, Group, Locate, Passwd};
 use uucore::error::{FromIo, UResult, USimpleError};
-use uucore::perms::{GidUidOwnerFilter, IfFrom, chown_base, options};
+use uucore::perms::{GidUidOwnerFilter, IfFrom, chown_base, display_id, options};
 use uucore::{format_usage, show_warning, translate};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -256,11 +256,7 @@ fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>, Str
 }
 
 fn display_spec(user: &OsStr, group: &OsStr) -> String {
-    let strip_plus = |part: &OsStr| {
-        let part = part.to_string_lossy();
-        part.strip_prefix('+').unwrap_or(&part).to_string()
-    };
-    let (user, group) = (strip_plus(user), strip_plus(group));
+    let (user, group) = (display_id(user), display_id(group));
     if group.is_empty() {
         user
     } else if user.is_empty() {

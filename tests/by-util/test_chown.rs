@@ -1258,7 +1258,9 @@ fn test_repeated_flags_are_accepted() {
 #[case::plus_uid("+{uid}", "ownership of 'ghost' to {uid}")]
 #[case::plus_gid(":+{gid}", "group of 'ghost' to {gid}")]
 #[case::plus_both("+{uid}:+{gid}", "ownership of 'ghost' to {uid}:{gid}")]
-fn test_chown_verbose_broken_symlink_plus_ids(#[case] spec: &str, #[case] expected: &str) {
+#[case::only_separator(":", "ownership of 'ghost'")]
+#[case::empty("", "ownership of 'ghost'")]
+fn test_chown_verbose_broken_symlink(#[case] spec: &str, #[case] expected: &str) {
     let uid = rustix::process::geteuid().as_raw().to_string();
     let gid = rustix::process::getegid().as_raw().to_string();
     let fill = |text: &str| text.replace("{uid}", &uid).replace("{gid}", &gid);

@@ -18,9 +18,7 @@ use clap::{Arg, ArgMatches, Command};
 use options::traverse;
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
-#[cfg(target_os = "linux")]
-use std::ffi::OsStr;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 #[cfg(not(target_os = "linux"))]
 use walkdir::WalkDir;
@@ -107,6 +105,13 @@ fn report_chown(
         Err(_) if verbosity.level == VerbosityLevel::Silent => Err(String::new()),
         Err(e) => Err(describe_error(path, &e, &verbosity)),
     }
+}
+
+/// A user or group as shown in verbose messages: as given, without the `+`
+/// that forces an ID.
+pub fn display_id(id: &OsStr) -> String {
+    let id = id.to_string_lossy();
+    id.strip_prefix('+').unwrap_or(&id).to_string()
 }
 
 /// The name of the user `uid`, or the number itself if it has none.
@@ -279,12 +284,11 @@ impl ChownExecutor {
         let path = root.as_ref();
         let Some(meta) = self.obtain_meta(path, self.dereference) else {
             if self.verbosity.level == VerbosityLevel::Verbose {
-                let key = if self.verbosity.groups_only
-                    || (self.dest_uid.is_none() && self.dest_gid.is_some())
-                {
-                    "perms-group-change-failed-unknown"
-                } else {
-                    "perms-ownership-change-failed-unknown"
+                let key = match (self.dest_uid, self.dest_gid) {
+                    // An empty spec asks for no change, so there is nothing to name.
+                    (None, None) => "perms-ownership-change-failed-no-target",
+                    (None, Some(_)) => "perms-group-change-failed-unknown",
+                    (Some(_), _) => "perms-ownership-change-failed-unknown",
                 };
                 self.write_verbose_line(&translate_text!(
                     key,

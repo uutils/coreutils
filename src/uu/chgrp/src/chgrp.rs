@@ -11,7 +11,7 @@ use uucore::display::Quotable;
 use uucore::entries::{self, Group, Locate};
 use uucore::error::{FromIo, UError, UResult, USimpleError};
 use uucore::format_usage;
-use uucore::perms::{GidUidOwnerFilter, IfFrom, chown_base, options};
+use uucore::perms::{GidUidOwnerFilter, IfFrom, chown_base, display_id, options};
 use uucore::translate;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -69,8 +69,7 @@ fn get_dest_gid(matches: &ArgMatches) -> UResult<(Option<u32>, String)> {
             .get_one::<OsString>(options::ARG_GROUP)
             .map(OsString::as_os_str)
             .unwrap_or_default();
-        let shown = group.to_string_lossy();
-        raw_group = shown.strip_prefix('+').unwrap_or(&shown).to_string();
+        raw_group = display_id(group);
         if group.is_empty() {
             None
         } else {
