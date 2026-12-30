@@ -228,10 +228,40 @@ fn test_invalid_value_time_style() {
 #[test]
 fn test_time_style_empty_after_posix_prefix() {
     new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-")
         .fails_with_code(2)
         .stderr_contains("ls: invalid --time-style argument ''");
+}
+
+#[rstest::rstest]
+#[case::unset(&[("LC_ALL", "")], "posix-long-iso", "locale")]
+#[case::lc_all_c(&[("LC_ALL", "C")], "posix-full-iso", "locale")]
+#[case::lang_posix(&[("LC_ALL", ""), ("LANG", "POSIX")], "posix-iso", "locale")]
+#[case::lc_time_c(&[("LC_ALL", ""), ("LC_TIME", "C"), ("LANG", "en_US.UTF-8")], "posix-iso", "locale")]
+#[case::invalid_style(&[("LC_ALL", "C")], "posix-bogus", "locale")]
+#[case::lc_all_wins(&[("LC_ALL", "en_US.UTF-8"), ("LC_TIME", "POSIX")], "posix-iso", "iso")]
+#[case::c_utf8(&[("LC_ALL", "C.UTF-8")], "posix-iso", "iso")]
+fn test_time_style_posix_prefix_in_c_locale(
+    #[case] env: &[(&str, &str)],
+    #[case] style: &str,
+    #[case] same_as: &str,
+) {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("f");
+    let expected = scene
+        .ucmd()
+        .envs(env.iter().copied())
+        .args(&["-l", "--time-style", same_as, "f"])
+        .succeeds()
+        .stdout_move_str();
+    scene
+        .ucmd()
+        .envs(env.iter().copied())
+        .args(&["-l", "--time-style", style, "f"])
+        .succeeds()
+        .stdout_is(expected);
 }
 
 #[test]
@@ -2433,6 +2463,7 @@ fn test_ls_time_styles() {
     //posix-full-iso
     scene
         .ucmd()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-full-iso")
         .succeeds()
@@ -2441,6 +2472,7 @@ fn test_ls_time_styles() {
     //posix-long-iso
     scene
         .ucmd()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-long-iso")
         .succeeds()
@@ -2449,6 +2481,7 @@ fn test_ls_time_styles() {
     //posix-iso
     scene
         .ucmd()
+        .env("LC_ALL", "C.UTF-8")
         .arg("-l")
         .arg("--time-style=posix-iso")
         .succeeds()
@@ -3707,43 +3740,37 @@ fn test_ls_color() {
 #[cfg(not(feature = "selinux"))]
 // Disabled on the SELinux runner for now
 fn test_ls_inode() {
+    use std::os::unix::fs::MetadataExt;
+
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
 
     let file = "test_inode";
     at.touch(file);
+    let inode = at.metadata(file).ino();
 
-    let re_short = Regex::new(r" *(\d+) test_inode").unwrap();
-    let re_long =
-        Regex::new(r" *(\d+) [-bcdlpsDx]([r-][w-][xt-]){3}[.+]? +\d .+ test_inode").unwrap();
+    scene
+        .ucmd()
+        .arg(file)
+        .succeeds()
+        .stdout_only(format!("{file}\n"));
+    scene
+        .ucmd()
+        .args(&["-i", file])
+        .succeeds()
+        .stdout_only(format!("{inode} {file}\n"));
 
-    let result = scene.ucmd().arg("test_inode").arg("-i").succeeds();
-    assert!(re_short.is_match(result.stdout_str()));
-    let inode_short = re_short
-        .captures(result.stdout_str())
-        .unwrap()
-        .get(1)
-        .unwrap()
-        .as_str();
+    // Make the timestamp contain the inode digits even without -i.
+    let time_style = format!("--time-style=+{inode}");
+    let long = scene.ucmd().args(&["-l", &time_style, file]).succeeds();
+    long.stdout_matches(&Regex::new(r"^-([r-][w-][xt-]){3}").unwrap())
+        .stdout_contains(format!(" {inode} {file}\n"));
 
-    let result = scene.ucmd().arg("test_inode").succeeds();
-    assert!(!re_short.is_match(result.stdout_str()));
-    assert!(!result.stdout_str().contains(inode_short));
-
-    let result = scene.ucmd().arg("-li").arg("test_inode").succeeds();
-    assert!(re_long.is_match(result.stdout_str()));
-    let inode_long = re_long
-        .captures(result.stdout_str())
-        .unwrap()
-        .get(1)
-        .unwrap()
-        .as_str();
-
-    let result = scene.ucmd().arg("-l").arg("test_inode").succeeds();
-    assert!(!re_long.is_match(result.stdout_str()));
-    assert!(!result.stdout_str().contains(inode_long));
-
-    assert_eq!(inode_short, inode_long);
+    scene
+        .ucmd()
+        .args(&["-li", &time_style, file])
+        .succeeds()
+        .stdout_only(format!("{inode} {}", long.stdout_str()));
 }
 
 #[uutests::wasi_ignore(NoFifo)]
@@ -6786,6 +6813,30 @@ fn test_ls_invalid_block_size() {
         .fails_with_code(2)
         .no_stdout()
         .stderr_is("ls: invalid --block-size argument '0'\n");
+
+    // A later -h/--si must not skip validation of an invalid --block-size.
+    new_ucmd!()
+        .arg("--block-size=0")
+        .arg("--si")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("ls: invalid --block-size argument '0'\n");
+
+    new_ucmd!()
+        .arg("--block-size=invalid")
+        .arg("--human-readable")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("ls: invalid --block-size argument 'invalid'\n");
+
+    // --block-size and its value can be two separate arguments.
+    new_ucmd!()
+        .arg("--block-size")
+        .arg("0")
+        .arg("-h")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("ls: invalid --block-size argument '0'\n");
 }
 
 #[test]
@@ -8755,6 +8806,17 @@ ls: invalid --block-size argument '1fb'
         assert!(!stderr.contains("not a known unit"), "{stderr}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_snippet_underlines_a_zero_block_size_next_to_human_readable() {
+        let result = new_ucmd!()
+            .terminal_sim_stderr()
+            .args(&["--block-size", "0", "-h"])
+            .fails_with_code(2);
+
+        assert_eq!(result.caret_column(), Some(17));
+    }
+
     #[test]
     fn test_plain_message_when_stderr_is_a_pipe() {
         new_ucmd!()
@@ -8781,11 +8843,13 @@ fn test_time_style_unambiguous_prefixes() {
                 let value = format!("{prefix}{}", &style[..len]);
                 scene
                     .ucmd()
+                    .env("LC_ALL", "C.UTF-8")
                     .args(&["-l", "--time-style", &value, "test"])
                     .succeeds()
                     .stdout_is(&expected);
                 scene
                     .ucmd()
+                    .env("LC_ALL", "C.UTF-8")
                     .env("TIME_STYLE", &value)
                     .args(&["-l", "test"])
                     .succeeds()
@@ -8807,11 +8871,13 @@ fn test_time_style_ambiguous_and_invalid_prefixes() {
         "Locale",
     ] {
         new_ucmd!()
+            .env("LC_ALL", "C.UTF-8")
             .args(&["-l", "--time-style", value])
             .fails()
             .code_is(2)
             .stderr_contains("invalid --time-style argument");
         new_ucmd!()
+            .env("LC_ALL", "C.UTF-8")
             .env("TIME_STYLE", value)
             .arg("-l")
             .fails()
@@ -8869,20 +8935,30 @@ fn test_ls_dereference_sibling_alias_not_already_listed() {
 }
 
 #[rstest::rstest]
-#[case(&["-lL", "."], "entry")]
-#[case(&["-lLZ", "."], "entry")]
-#[case(&["-lLd", "entry"], "entry")]
-#[case(&["--dereference-command-line-symlink-to-dir", "-d", "--color=always", "entry"], "entry")]
+#[case(&["-lL", "."], "entry", None)]
+#[case(&["-lLZ", "."], "entry", None)]
+#[case(&["-lLd", "entry"], "entry", None)]
+#[case(&["--dereference-command-line-symlink-to-dir", "-d", "--color=always", "entry"], "entry", None)]
+#[case::missing_color(&["-L", "--color=always", "."], "entry", Some("mi=01;31"))]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[cfg(not(wasi_runner))]
-fn test_dereferenced_metadata_is_cached(#[case] args: &[&str], #[case] path: &str) {
+fn test_dereferenced_metadata_is_cached(
+    #[case] args: &[&str],
+    #[case] path: &str,
+    #[case] ls_colors: Option<&str>,
+) {
     use std::process::Command;
 
     let scene = TestScenario::new(util_name!());
     scene.fixtures.mkdir("target");
     scene.fixtures.symlink_dir("target", "entry");
 
-    let Ok(output) = Command::new("strace")
+    let mut strace = Command::new("strace");
+    match ls_colors {
+        Some(colors) => strace.env("LS_COLORS", colors),
+        None => strace.env_remove("LS_COLORS"),
+    };
+    let Ok(output) = strace
         .args(["-qq", "-e", "trace=stat,statx,lstat,newfstatat"])
         .arg(&scene.bin_path)
         .arg(scene.util_name.as_str())

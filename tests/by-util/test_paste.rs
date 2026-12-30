@@ -9,6 +9,8 @@
 use std::os::unix::ffi::OsStringExt;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
+#[cfg(unix)]
+use uutests::{util::TestScenario, util_name};
 
 struct TestData<'b> {
     name: &'b str,
@@ -752,4 +754,45 @@ fn test_partial_field_before_read_error() {
             .stdout_is(expected)
             .stderr_is(format!("paste: -: {error}\n").repeat(inputs.len()));
     }
+}
+
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+#[cfg(unix)]
+fn test_closed_stdin() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("in", "a\n");
+    let bad_descriptor = "paste: -: Bad file descriptor\n";
+    for (command, stdout, stderr) in [
+        ("in - <&-", "", "paste: standard input is closed\n"),
+        ("- in <&-", "", "paste: standard input is closed\n"),
+        (
+            "- missing <&-",
+            "",
+            "paste: missing: No such file or directory\n",
+        ),
+        ("- <&-", "", bad_descriptor),
+        // Each column reports its own error.
+        (
+            "- - <&-",
+            "",
+            "paste: -: Bad file descriptor\npaste: -: Bad file descriptor\n",
+        ),
+        ("-s in - <&-", "a\n\n", bad_descriptor),
+        // A write-only stdin cannot be read either.
+        ("- 0>out", "", bad_descriptor),
+    ] {
+        scene
+            .cmd_shell(format!("\"$BIN\" paste {command}"))
+            .env("BIN", &scene.bin_path)
+            .fails_with_code(1)
+            .stdout_is(stdout)
+            .stderr_is(stderr);
+    }
+    // It does not matter when stdin is not read.
+    scene
+        .cmd_shell("\"$BIN\" paste in <&-")
+        .env("BIN", &scene.bin_path)
+        .succeeds()
+        .stdout_only("a\n");
 }

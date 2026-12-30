@@ -7,7 +7,7 @@ use clap::{Arg, ArgAction, Command};
 use std::cell::{OnceCell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Stdin, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdout};
 use std::iter::Cycle;
 use std::path::Path;
 use std::rc::Rc;
@@ -18,6 +18,12 @@ use uucore::format_usage;
 use uucore::i18n::charmap::mb_char_len;
 use uucore::line_ending::LineEnding;
 use uucore::{show, show_if_err, translate};
+
+// Unlike `std::io::Stdin`, this does not read EBADF as end of file.
+#[cfg(not(windows))]
+type StdinReader = BufReader<uucore::io::StdinRaw>;
+#[cfg(windows)]
+type StdinReader = std::io::StdinLock<'static>;
 
 mod options {
     pub const DELIMITER: &str = "delimiters";
@@ -95,15 +101,21 @@ fn paste(
 ) -> UResult<()> {
     let unescaped_and_encoded_delimiters = parse_delimiters(delimiters)?;
 
-    let stdin_once_cell = OnceCell::<Rc<RefCell<Stdin>>>::new();
+    let stdin_once_cell = OnceCell::<Rc<RefCell<StdinReader>>>::new();
 
     let mut input_source_vec = Vec::with_capacity(filenames.len());
+    // GNU checks this only when it merges stdin with files, once these are open.
+    #[cfg(all(unix, not(target_os = "fuchsia")))]
+    let is_merged_stdin_closed = !serial
+        && filenames.iter().any(|filename| filename == "-")
+        && filenames.iter().any(|filename| filename != "-")
+        && uucore::signals::stdin_was_closed();
 
     for filename in filenames {
         let input_source = if filename == "-" {
             InputSource::StandardInput(
                 stdin_once_cell
-                    .get_or_init(|| Rc::new(RefCell::new(stdin())))
+                    .get_or_init(|| Rc::new(RefCell::new(new_stdin_reader())))
                     .clone(),
             )
         } else {
@@ -113,6 +125,11 @@ fn paste(
         };
 
         input_source_vec.push(input_source);
+    }
+
+    #[cfg(all(unix, not(target_os = "fuchsia")))]
+    if is_merged_stdin_closed {
+        return Err(USimpleError::new(1, translate!("paste-error-stdin-closed")));
     }
 
     let line_ending_byte = u8::from(line_ending);
@@ -424,10 +441,17 @@ impl<'a> DelimiterState<'a> {
     }
 }
 
+fn new_stdin_reader() -> StdinReader {
+    #[cfg(not(windows))]
+    return BufReader::new(uucore::io::StdinRaw::new());
+    #[cfg(windows)]
+    return std::io::stdin().lock();
+}
+
 enum InputSource<R> {
     /// An opened file and the name it was given as, for error messages.
     File(BufReader<R>, OsString),
-    StandardInput(Rc<RefCell<Stdin>>),
+    StandardInput(Rc<RefCell<StdinReader>>),
 }
 
 impl<R: Read> InputSource<R> {
@@ -437,11 +461,10 @@ impl<R: Read> InputSource<R> {
                 .read(buf)
                 .map_err_context(|| name.maybe_quote().to_string())?,
             Self::StandardInput(rc) => rc
-                .try_borrow()
+                .try_borrow_mut()
                 .map_err(|bo| {
                     USimpleError::new(1, translate!("paste-error-stdin-borrow", "error" => bo))
                 })?
-                .lock()
                 .read(buf)
                 .map_err_context(|| "-".to_string())?,
         };
@@ -457,11 +480,10 @@ impl<R: Read> InputSource<R> {
                 .read_until(ending, output)
                 .map_err_context(|| name.maybe_quote().to_string())?,
             Self::StandardInput(rc) => rc
-                .try_borrow()
+                .try_borrow_mut()
                 .map_err(|bo| {
                     USimpleError::new(1, translate!("paste-error-stdin-borrow", "error" => bo))
                 })?
-                .lock()
                 .read_until(ending, output)
                 .map_err_context(|| "-".to_string())?,
         };
