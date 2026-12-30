@@ -11,8 +11,6 @@ mod mode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use rustix::process::{getegid, geteuid};
-#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-use selinux::SecurityContext;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt::Debug;
@@ -27,15 +25,12 @@ use uucore::buf_copy::copy_fast;
 use uucore::display::Quotable;
 use uucore::entries::{grp2gid, usr2uid};
 use uucore::error::{FromIo, UError, UResult, UUsageError, strip_errno};
-use uucore::fs::{are_files_identical, dir_strip_dot_for_creation};
+use uucore::fs::{are_files_identical, dir_strip_dot_for_creation, paths_refer_to_same_file};
 use uucore::perms::{Verbosity, VerbosityLevel, wrap_chown};
 #[cfg(not(target_os = "redox"))]
 use uucore::safe_traversal::{DirFd, FileInfo, SymlinkBehavior, create_dir_all_safe};
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-use uucore::selinux::{
-    SeLinuxError, contexts_differ, get_selinux_security_context, is_selinux_enabled,
-    selinux_error_description, set_selinux_security_context,
-};
+use uucore::selinux::{contexts_differ, is_selinux_enabled, set_selinux_security_context};
 use uucore::translate;
 use uucore::{format_usage, show, show_error, show_if_err, show_warning};
 
@@ -347,7 +342,8 @@ pub fn uu_app() -> Command {
                 .help(translate!("install-help-context"))
                 .value_name("CONTEXT")
                 .value_parser(clap::value_parser!(String))
-                .num_args(0..=1),
+                .num_args(0..=1)
+                .require_equals(true),
         )
         .arg(
             Arg::new(ARG_FILES)
@@ -483,11 +479,14 @@ fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Beh
     let selinux_enabled = false;
 
     let mut context = matches.get_one::<String>(OPT_CONTEXT).cloned();
+    // A bare `--context`, like `-Z`, requests the default context.
+    let bare_context = matches.contains_id(OPT_CONTEXT) && context.is_none();
     if context.is_some() && !selinux_enabled {
         show_warning!("{}", translate!("install-warning-context-ignored"));
         context = None;
     }
-    let default_context = matches.get_flag(OPT_DEFAULT_CONTEXT) && selinux_enabled;
+    let default_context =
+        (matches.get_flag(OPT_DEFAULT_CONTEXT) || bare_context) && selinux_enabled;
     let privileged = !matches.get_flag(OPT_UNPRIVILEGED);
 
     Ok(Behavior {
@@ -854,20 +853,18 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                     return Err(InstallError::SameFile(source.clone(), target.clone()).into());
                 }
 
-                let backup_path = perform_backup(source, &target, b)?;
-
-                if let Err(e) = parent_fd.unlink_at(filename.as_os_str(), false)
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    show_error!(
-                        "{}",
-                        translate!("install-error-failed-to-remove", "path" => target.quote(), "error" => strip_errno(&e))
-                    );
-                }
-
-                copy_file_safe(source, parent_fd, filename.as_os_str())?;
-
-                finalize_installed_file(source, &target, b, backup_path)
+                copy_with_backup(
+                    source,
+                    &target,
+                    b,
+                    |old, new| {
+                        // Both names are siblings in the directory opened for -D.
+                        let old = old.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+                        let new = new.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+                        rustix::fs::renameat(parent_fd, old, parent_fd, new).map_err(Into::into)
+                    },
+                    || copy_file_safe(source, &target, parent_fd, filename.as_os_str()),
+                )
             } else {
                 copy(source, &target, b)
             }
@@ -1009,7 +1006,12 @@ fn chown_optional_user_group(path: &Path, b: &Behavior) -> UResult<()> {
 ///
 /// Returns an Option containing the backup path, or None if backup is not needed.
 ///
-fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBuf>> {
+fn perform_backup(
+    from: &Path,
+    to: &Path,
+    b: &Behavior,
+    rename: &impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> UResult<Option<PathBuf>> {
     // Renaming the destination over the source would leave nothing to install
     // from, so refuse instead.
     if backup_would_destroy_source(from, to, &b.suffix, b.backup_mode, true) {
@@ -1030,6 +1032,16 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
 
     // A dangling symlink is still a destination entry to back up.
     if to.symlink_metadata().is_ok() {
+        // Renaming the source's own directory entry would remove it before
+        // the copy. Distinct hard links can safely be backed up.
+        if b.backup_mode != BackupMode::None
+            && from.file_name() == to.file_name()
+            && let (Some(src_dir), Some(dst_dir)) = (from.parent(), to.parent())
+            // A bare filename has an empty parent, which denotes ".".
+            && paths_refer_to_same_file(src_dir.join("."), dst_dir.join("."), true)
+        {
+            return Err(InstallError::SameFile(from.to_path_buf(), to.to_path_buf()).into());
+        }
         // A backed up destination is renamed, not removed.
         if b.verbose && b.backup_mode == BackupMode::None {
             writeln!(
@@ -1040,7 +1052,7 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
         }
         let backup_path = backup_control::get_backup_path(b.backup_mode, to, &b.suffix);
         if let Some(ref backup_path) = backup_path {
-            fs::rename(to, backup_path)
+            rename(to, backup_path)
                 .map_err(|err| InstallError::BackupFailed(to.to_path_buf(), err))?;
         }
         Ok(backup_path)
@@ -1060,7 +1072,20 @@ fn perform_backup(from: &Path, to: &Path, b: &Behavior) -> UResult<Option<PathBu
 /// - `copy_file_safe` uses fd-based `DirFd::open_file_at()` (openat syscall)
 /// - `copy_file` uses path-based `OpenOptions::new().create_new().open()`
 #[cfg(not(target_os = "redox"))]
-fn copy_file_safe(from: &Path, to_parent_fd: &DirFd, to_filename: &std::ffi::OsStr) -> UResult<()> {
+fn copy_file_safe(
+    from: &Path,
+    to: &Path,
+    to_parent_fd: &DirFd,
+    to_filename: &std::ffi::OsStr,
+) -> UResult<()> {
+    if let Err(e) = to_parent_fd.unlink_at(to_filename, false)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        show_error!(
+            "{}",
+            translate!("install-error-failed-to-remove", "path" => to.quote(), "error" => strip_errno(&e))
+        );
+    }
     let mut src = File::open(from)?;
     let mut dst = to_parent_fd.open_file_at(to_filename)?;
     copy_fast(&mut src, &mut dst)?;
@@ -1259,7 +1284,9 @@ fn finalize_installed_file(
             uucore::selinux::preserve_security_context(from, to)
                 .map_err(|e| InstallError::SelinuxContextFailed(e.to_string()))?;
         } else if b.default_context {
-            set_selinux_default_context(to)
+            // Relabelled after the copy and strip, so the file briefly has its inherited
+            // label; creating it under `FsCreateContext` (and relabelling after strip) would not.
+            set_selinux_security_context(to, None)
                 .map_err(|e| InstallError::SelinuxContextFailed(e.to_string()))?;
         } else if b.context.is_some() {
             let context = get_context_for_selinux(b);
@@ -1300,10 +1327,34 @@ fn copy(from: &Path, to: &Path, b: &Behavior) -> UResult<()> {
     if b.compare && !need_copy(from, to, b) {
         return Ok(());
     }
-    // Declare the path here as we may need it for the verbose output below.
-    let backup_path = perform_backup(from, to, b)?;
+    copy_with_backup(
+        from,
+        to,
+        b,
+        |old, new| fs::rename(old, new),
+        || copy_file(from, to),
+    )
+}
 
-    copy_file(from, to)?;
+fn copy_with_backup(
+    from: &Path,
+    to: &Path,
+    b: &Behavior,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    copy_contents: impl FnOnce() -> UResult<()>,
+) -> UResult<()> {
+    let backup_path = perform_backup(from, to, b, &rename)?;
+    if let Err(copy_error) = copy_contents() {
+        if let Some(backup) = &backup_path
+            && let Err(e) = rename(backup, to)
+        {
+            show_error!(
+                "{}",
+                translate!("install-error-restore-backup", "backup" => backup.quote(), "dest" => to.quote(), "error" => strip_errno(&e))
+            );
+        }
+        return Err(copy_error);
+    }
 
     finalize_installed_file(from, to, b, backup_path)
 }
@@ -1445,116 +1496,6 @@ fn need_copy(from: &Path, to: &Path, b: &Behavior) -> bool {
     !are_files_identical(from, to).unwrap_or(false)
 }
 
-/// Sets the `SELinux` security context for install's -Z flag behavior.
-///
-/// This function implements the specific behavior needed for install's -Z flag,
-/// which attempts to derive an appropriate context based on policy rules.
-/// If derivation fails, it falls back to the system default.
-///
-/// # Arguments
-///
-/// * `path` - Filesystem path for which to set the `SELinux` context.
-///
-/// # Returns
-///
-/// Returns `Ok(())` if the context was successfully set, or a `SeLinuxError` if the operation failed.
-#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-pub fn set_selinux_default_context(path: &Path) -> Result<(), SeLinuxError> {
-    if !is_selinux_enabled() {
-        return Err(SeLinuxError::SELinuxNotEnabled);
-    }
-
-    // Try to get the correct context based on file type and policy, then set it
-    match get_default_context_for_path(path) {
-        Ok(Some(default_ctx)) => {
-            // Set the context we determined from policy
-            set_selinux_security_context(path, Some(&default_ctx))
-        }
-        Ok(None) | Err(_) => {
-            // Fall back to set_default_for_path if we can't determine the correct context
-            SecurityContext::set_default_for_path(path).map_err(|e| {
-                SeLinuxError::ContextSetFailure(String::new(), selinux_error_description(&e))
-            })
-        }
-    }
-}
-
-/// Gets the default `SELinux` context for a path based on the system's security policy.
-///
-/// This function attempts to determine what the "correct" `SELinux` context should be
-/// for a given path by consulting the `SELinux` policy database. This is similar to
-/// what `matchpathcon` or `restorecon` would determine.
-///
-/// The function traverses up the directory tree to find the first existing parent
-/// directory, gets its `SELinux` context, and then derives the appropriate context
-/// for the target path based on `SELinux` policy rules.
-///
-/// # Arguments
-///
-/// * `path` - The filesystem path to get the default context for
-///
-/// # Returns
-///
-/// * `Ok(Some(String))` - The default context string if successfully determined
-/// * `Ok(None)` - No default context could be determined
-/// * `Err(SeLinuxError)` - An error occurred while determining the context
-#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-fn get_default_context_for_path(path: &Path) -> Result<Option<String>, SeLinuxError> {
-    if !is_selinux_enabled() {
-        return Err(SeLinuxError::SELinuxNotEnabled);
-    }
-
-    // Take the context of `path` or of its nearest ancestor that has one, stopping
-    // before `/` or the empty parent of a relative path. With none, return None to
-    // fall back to the default behavior.
-    let parents = path
-        .ancestors()
-        .skip(1)
-        .take_while(|parent| *parent != Path::new("/") && !parent.as_os_str().is_empty());
-    let context = std::iter::once(path)
-        .chain(parents)
-        .filter(|candidate| candidate.exists())
-        .find_map(|candidate| {
-            get_selinux_security_context(candidate, false)
-                .ok()
-                .filter(|context| !context.is_empty())
-        });
-    Ok(context.map(|context| derive_context_from_parent(&context)))
-}
-
-/// Derives an appropriate `SELinux` context based on a parent directory context.
-///
-/// This is a heuristic function that attempts to generate an appropriate
-/// context for a file based on its parent directory's context and file type.
-/// The goal is to mimic what `restorecon` would do based on `SELinux` policy.
-#[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-fn derive_context_from_parent(parent_context: &str) -> String {
-    // Parse the parent context (format: user:role:type:level)
-    let parts: Vec<&str> = parent_context.split(':').collect();
-    if let [user, role, parent_type, ..] = parts.as_slice() {
-        // Based on the GNU test expectations, when creating files in tmp-related directories,
-        // `install -Z` should create files with user_home_t context (like restorecon would).
-        // This is a specific policy behavior that the test expects.
-        let derived_type = if parent_type.contains("tmp") {
-            // tmp-related types should resolve to user_home_t
-            // This matches the behavior expected by the GNU test and restorecon
-            "user_home_t"
-        } else {
-            // For other parent types, preserve the type
-            parent_type
-        };
-
-        if let Some(level) = parts.get(3) {
-            format!("{user}:{role}:{derived_type}:{level}")
-        } else {
-            format!("{user}:{role}:{derived_type}")
-        }
-    } else {
-        // Fallback if we can't parse the parent context
-        parent_context.to_string()
-    }
-}
-
 /// With --context, label the directories created while the returned guard lives.
 /// -Z looks up each one instead, in `label_new_directories`.
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
@@ -1632,8 +1573,6 @@ fn create_dir_with<G>(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-    use super::derive_context_from_parent;
     use super::resolve_id;
 
     #[test]
@@ -1653,156 +1592,5 @@ mod tests {
     fn test_resolve_id_prefers_a_name() {
         // A name that resolves wins over parsing, as before.
         assert_eq!(resolve_id("anything", |_| Ok(42)), Some(42));
-    }
-
-    #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
-    #[test]
-    fn test_derive_context_from_parent() {
-        // Test cases: (input_context, file_type, expected_output, description)
-        let test_cases = [
-            // Core tmp_t transformation (matches GNU behavior)
-            (
-                "unconfined_u:object_r:tmp_t:s0",
-                "regular_file",
-                "unconfined_u:object_r:user_home_t:s0",
-                "tmp_t transformation",
-            ),
-            (
-                "unconfined_u:object_r:tmp_t:s0",
-                "directory",
-                "unconfined_u:object_r:user_home_t:s0",
-                "tmp_t directory transformation",
-            ),
-            (
-                "unconfined_u:object_r:tmp_t:s0",
-                "other",
-                "unconfined_u:object_r:user_home_t:s0",
-                "tmp_t other file type transformation",
-            ),
-            // Tmp variants transformation
-            (
-                "unconfined_u:object_r:user_tmp_t:s0",
-                "regular_file",
-                "unconfined_u:object_r:user_home_t:s0",
-                "user_tmp_t transformation",
-            ),
-            (
-                "root:object_r:admin_tmp_t:s0",
-                "directory",
-                "root:object_r:user_home_t:s0",
-                "admin_tmp_t transformation",
-            ),
-            // Non-tmp contexts (should be preserved)
-            (
-                "unconfined_u:object_r:user_home_t:s0",
-                "regular_file",
-                "unconfined_u:object_r:user_home_t:s0",
-                "user_home_t preservation",
-            ),
-            (
-                "system_u:object_r:bin_t:s0",
-                "directory",
-                "system_u:object_r:bin_t:s0",
-                "bin_t preservation",
-            ),
-            (
-                "system_u:object_r:lib_t:s0",
-                "regular_file",
-                "system_u:object_r:lib_t:s0",
-                "lib_t preservation",
-            ),
-            // Contexts without MLS level
-            (
-                "unconfined_u:object_r:tmp_t",
-                "regular_file",
-                "unconfined_u:object_r:user_home_t",
-                "tmp_t no level transformation",
-            ),
-            (
-                "unconfined_u:object_r:user_home_t",
-                "directory",
-                "unconfined_u:object_r:user_home_t",
-                "user_home_t no level preservation",
-            ),
-            // Different users and roles
-            (
-                "root:system_r:tmp_t:s0",
-                "regular_file",
-                "root:system_r:user_home_t:s0",
-                "root user tmp transformation",
-            ),
-            (
-                "staff_u:staff_r:tmp_t:s0-s0:c0.c1023",
-                "directory",
-                "staff_u:staff_r:user_home_t:s0-s0",
-                "complex MLS level truncation with tmp transformation",
-            ),
-            // Real-world examples
-            (
-                "unconfined_u:unconfined_r:tmp_t:s0-s0:c0.c1023",
-                "regular_file",
-                "unconfined_u:unconfined_r:user_home_t:s0-s0",
-                "user session tmp context transformation",
-            ),
-            (
-                "system_u:system_r:tmp_t:s0",
-                "directory",
-                "system_u:system_r:user_home_t:s0",
-                "system tmp context transformation",
-            ),
-            (
-                "unconfined_u:unconfined_r:user_home_t:s0",
-                "regular_file",
-                "unconfined_u:unconfined_r:user_home_t:s0",
-                "already correct home context",
-            ),
-            // Edge cases and malformed contexts
-            (
-                "invalid",
-                "regular_file",
-                "invalid",
-                "invalid context passthrough",
-            ),
-            ("", "regular_file", "", "empty context passthrough"),
-            (
-                "user:role",
-                "regular_file",
-                "user:role",
-                "insufficient parts passthrough",
-            ),
-            (
-                "user:role:type:level:extra:parts",
-                "regular_file",
-                "user:role:type:level",
-                "extra parts truncation",
-            ),
-            (
-                "user:role:tmp_t:s0:extra",
-                "regular_file",
-                "user:role:user_home_t:s0",
-                "tmp transformation with extra parts",
-            ),
-        ];
-
-        for (input_context, file_type, expected_output, description) in test_cases {
-            let result = derive_context_from_parent(input_context);
-            assert_eq!(
-                result, expected_output,
-                "Failed test case: {description} - Input: '{input_context}', File type: '{file_type}', Expected: '{expected_output}', Got: '{result}'"
-            );
-        }
-
-        // Test file type independence (since current implementation ignores file_type)
-        let tmp_context = "unconfined_u:object_r:tmp_t:s0";
-        let expected = "unconfined_u:object_r:user_home_t:s0";
-        let file_types = ["regular_file", "directory", "other", "custom_type"];
-
-        for file_type in file_types {
-            let result = derive_context_from_parent(tmp_context);
-            assert_eq!(
-                result, expected,
-                "File type independence test failed - file_type: '{file_type}', Expected: '{expected}', Got: '{result}'"
-            );
-        }
     }
 }
