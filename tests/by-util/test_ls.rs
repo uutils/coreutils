@@ -5425,6 +5425,34 @@ fn test_ls_dereference_dangling_in_dot(#[case] operands: &[&str], #[case] name: 
         ));
 }
 
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(2)
+        .stderr_only(format!(
+            "ls: cannot access '{name}': No such file or directory\n"
+        ));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_bidi_filename_already_listed() {
+    let name = "\u{2066}";
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir(name);
+    at.relative_symlink_dir(".", format!("{name}/loop"));
+
+    ucmd.args(&["-LR", name])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(2)
+        .stderr_is(format!(
+            "ls: {name}/loop: not listing already-listed directory\n"
+        ));
+}
+
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_ls_long_self_referential_dir_lists_contents() {

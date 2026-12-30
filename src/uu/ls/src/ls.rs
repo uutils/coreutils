@@ -38,7 +38,8 @@ use uucore::{
     fsext::metadata_get_time,
     os_str_as_bytes_lossy,
     parser::shortcut_value_parser::ShortcutValueParser,
-    quoting_style, show, translate,
+    quoting_style::{self, locale_aware_shell_escape, locale_aware_shell_escape_always},
+    show, translate,
     version_cmp::version_cmp,
 };
 
@@ -72,20 +73,20 @@ enum LsError {
     WriteError(std::io::Error),
 
     #[error("{}", match .1.kind() {
-		ErrorKind::NotADirectory => translate!("ls-error-not-directory", "path" => .0.quote()),
-        ErrorKind::NotFound => translate!("ls-error-cannot-access-no-such-file", "path" => .0.quote()),
+		ErrorKind::NotADirectory => translate!("ls-error-not-directory", "path" => locale_aware_shell_escape_always(.0)),
+        ErrorKind::NotFound => translate!("ls-error-cannot-access-no-such-file", "path" => locale_aware_shell_escape_always(.0)),
         ErrorKind::PermissionDenied => match .1.raw_os_error().unwrap_or(1) {
-            1 => translate!("ls-error-cannot-access-operation-not-permitted", "path" => .0.quote()),
+            1 => translate!("ls-error-cannot-access-operation-not-permitted", "path" => locale_aware_shell_escape_always(.0)),
             _ => if .0.is_dir() {
-                translate!("ls-error-cannot-open-directory-permission-denied", "path" => .0.quote())
+                translate!("ls-error-cannot-open-directory-permission-denied", "path" => locale_aware_shell_escape_always(.0))
             } else {
-                translate!("ls-error-cannot-access-permission-denied", "path" => .0.quote())
+                translate!("ls-error-cannot-access-permission-denied", "path" => locale_aware_shell_escape_always(.0))
             },
         },
         _ => if 9 == .1.raw_os_error().unwrap_or(1) {
-            translate!("ls-error-cannot-open-directory-bad-descriptor", "path" => .0.quote())
+            translate!("ls-error-cannot-open-directory-bad-descriptor", "path" => locale_aware_shell_escape_always(.0))
         } else {
-            translate!("ls-error-cannot-access", "path" => .0.quote(), "error" => strip_errno(.1))
+            translate!("ls-error-cannot-access", "path" => locale_aware_shell_escape_always(.0), "error" => strip_errno(.1))
         },
     })]
     IOErrorContext(PathBuf, std::io::Error, bool),
@@ -99,7 +100,7 @@ enum LsError {
     #[error("{}", translate!("ls-error-dired-and-zero-incompatible"))]
     DiredAndZeroAreIncompatible,
 
-    #[error("{}", translate!("ls-error-not-listing-already-listed", "path" => .0.maybe_quote()))]
+    #[error("{}", translate!("ls-error-not-listing-already-listed", "path" => locale_aware_shell_escape(.0)))]
     AlreadyListedError(PathBuf),
 
     #[error("{}", translate!("ls-error-invalid-time-style", "style" => .0.quote()))]
@@ -1731,7 +1732,7 @@ fn get_security_context<'a>(
                     "{}",
                     translate!(
                         "ls-warning-failed-to-get-security-context",
-                        "path" => path.quote()
+                        "path" => locale_aware_shell_escape_always(path)
                     )
                 );
                 return Cow::Borrowed(SUBSTITUTE_STRING);
@@ -1749,7 +1750,7 @@ fn get_security_context<'a>(
                             "{}",
                             translate!(
                                 "ls-warning-getting-security-context",
-                                "path" => path.quote(),
+                                "path" => locale_aware_shell_escape_always(path),
                                 "error" => e
                             )
                         );
