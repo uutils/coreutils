@@ -292,7 +292,8 @@ impl<'a> Input<'a> {
     fn path_display(&self) -> String {
         match self {
             Self::Path(path) => locale_aware_shell_escape(path.as_os_str()),
-            Self::Stdin(_) => translate!("wc-standard-input"),
+            Self::Stdin(StdinKind::Explicit) => STDIN_REPR.into(),
+            Self::Stdin(StdinKind::Implicit) => translate!("wc-standard-input"),
         }
     }
 
@@ -798,7 +799,13 @@ enum CountResult {
 /// return an error: ([`WordCount`], `Option<io::Error>`).
 fn word_count_from_input(input: &Input<'_>, settings: &Settings) -> CountResult {
     let (total, maybe_err) = match input {
-        Input::Stdin(_) => word_count_from_reader(io::stdin().lock(), settings),
+        Input::Stdin(_) => {
+            #[cfg(any(unix, target_os = "wasi"))]
+            let stdin = uucore::io::StdinRaw::new();
+            #[cfg(not(any(unix, target_os = "wasi")))]
+            let stdin = io::stdin().lock();
+            word_count_from_reader(stdin, settings)
+        }
         Input::Path(path) => match File::open(path) {
             Ok(f) => word_count_from_reader(f, settings),
             Err(err) => return CountResult::Failure(err),
@@ -1013,7 +1020,13 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
         _ => (compute_number_width(inputs, settings), true),
     };
 
-    if settings.debug {
+    // The line-count acceleration diagnostic applies when only newlines and bytes are counted.
+    if settings.debug
+        && settings.show_lines
+        && !settings.show_words
+        && !settings.show_max_line_length
+        && (!settings.show_chars || settings.count_chars_as_bytes)
+    {
         let policy = SimdPolicy::detect();
         let features = wc_simd_features(policy);
 

@@ -605,15 +605,22 @@ pub fn is_integer_literal(s: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Function to detect system locale from environment variables
+/// Detect the message locale from the environment: the first non-empty of
+/// `LC_ALL`, `LC_MESSAGES` and `LANG`. `C` and `POSIX` give English.
 fn detect_system_locale() -> Result<LanguageIdentifier, LocalizationError> {
-    let locale_str = std::env::var("LANG")
-        .unwrap_or_else(|_| DEFAULT_LOCALE.to_string())
-        .split('.')
+    let locale_var = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| DEFAULT_LOCALE.to_string());
+    let locale_str = locale_var
+        .split(['.', '@'])
         .next()
-        .unwrap_or(DEFAULT_LOCALE)
-        .to_string();
-    LanguageIdentifier::from_str(&locale_str).map_err(|_| {
+        .unwrap_or(DEFAULT_LOCALE);
+    if locale_str == "C" || locale_str == "POSIX" {
+        return Ok(LanguageIdentifier::from_str(DEFAULT_LOCALE)
+            .expect("Default locale should always be valid"));
+    }
+    LanguageIdentifier::from_str(locale_str).map_err(|_| {
         LocalizationError::ParseLocale(format!("Failed to parse locale: {locale_str}"))
     })
 }
@@ -943,6 +950,7 @@ mod tests {
             "locale table uses a raw string; content containing `\"#` becomes code"
         );
     }
+    use rstest::rstest;
     use std::fs;
     use std::path::PathBuf;
     use tempfile::TempDir;
@@ -1853,11 +1861,33 @@ invalid-syntax = This is { $missing
 
     #[test]
     fn test_detect_system_locale_no_lang_env() {
-        temp_env::with_var_unset("LANG", || {
+        temp_env::with_vars_unset(["LC_ALL", "LC_MESSAGES", "LANG"], || {
             let result = detect_system_locale();
             assert!(result.is_ok());
             assert_eq!(result.unwrap().to_string(), "en-US");
         });
+    }
+
+    #[rstest]
+    #[case::lc_all_wins(Some("C"), Some("es_ES.UTF-8"), Some("de_DE.UTF-8"), "en-US")]
+    #[case::lc_all_posix(Some("POSIX"), None, Some("de_DE.UTF-8"), "en-US")]
+    #[case::lc_messages_over_lang(None, Some("es_ES.UTF-8"), Some("de_DE.UTF-8"), "es-ES")]
+    #[case::empty_lc_all_ignored(Some(""), None, Some("de_DE@euro"), "de-DE")]
+    #[case::lang_only(None, None, Some("de_DE.UTF-8"), "de-DE")]
+    fn test_detect_system_locale_precedence(
+        #[case] lc_all: Option<&str>,
+        #[case] lc_messages: Option<&str>,
+        #[case] lang: Option<&str>,
+        #[case] expected: &str,
+    ) {
+        temp_env::with_vars(
+            [
+                ("LC_ALL", lc_all),
+                ("LC_MESSAGES", lc_messages),
+                ("LANG", lang),
+            ],
+            || assert_eq!(detect_system_locale().unwrap().to_string(), expected),
+        );
     }
 
     #[test]

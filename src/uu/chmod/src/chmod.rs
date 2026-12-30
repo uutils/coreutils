@@ -35,6 +35,9 @@ enum ChmodError {
     ReferenceStat(PathBuf, std::io::Error),
     #[error("{}", translate!("chmod-error-dangling-symlink", "file" => _0.quote()))]
     DanglingSymlink(PathBuf),
+    #[cfg(not(target_os = "redox"))]
+    #[error("{}", translate!("chmod-error-cannot-dereference", "file" => _0.quote(), "error" => strip_errno(_1)))]
+    CannotDereference(PathBuf, std::io::Error),
     #[error("{}", translate!("chmod-error-no-such-file", "file" => _0.quote()))]
     NoSuchFile(PathBuf),
     #[error("{}", translate!("chmod-error-preserve-root", "file" => _0.quote()))]
@@ -210,6 +213,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         option_like_mode,
         traverse_symlinks,
         dereference,
+        #[cfg(not(target_os = "redox"))]
+        dereference_in_tree: matches.get_flag(uucore::perms::options::dereference::DEREFERENCE),
         args: mode_args,
         mode_indices,
         write_error: OnceCell::new(),
@@ -319,6 +324,11 @@ struct Chmoder {
     option_like_mode: bool,
     traverse_symlinks: TraverseSymlinks,
     dereference: bool,
+    /// Set when `--dereference` is given: a symlink met while recursing then
+    /// has its referent changed too. Dereferencing is otherwise the default
+    /// for the operands only.
+    #[cfg(not(target_os = "redox"))]
+    dereference_in_tree: bool,
     /// The arguments as typed, kept only when a diagnostic may be rendered.
     args: Option<Vec<OsString>>,
     /// Where each extracted negative mode sat in `args`, in the order they
@@ -514,6 +524,17 @@ impl Chmoder {
 
         for filename in files {
             let file = Path::new(filename);
+            // A symlink that is not dereferenced is left alone with its referent,
+            // even when it dangles; -H or -L still lead -R into its directory.
+            if !self.dereference
+                && file.is_symlink()
+                && (self.traverse_symlinks == TraverseSymlinks::None || !file.is_dir())
+            {
+                if self.verbose {
+                    self.print_neither_changed(file);
+                }
+                continue;
+            }
             // `Path::exists()` returns `false` when the path's metadata cannot be
             // read at all (for example a parent directory without search
             // permission), which made chmod misreport an existing but
@@ -523,15 +544,6 @@ impl Chmoder {
             match file.try_exists() {
                 Ok(false) => {
                     if file.is_symlink() {
-                        if !self.dereference && !self.recursive {
-                            // The file is a symlink and we should not follow it
-                            // Don't try to change the mode of the symlink itself
-                            continue;
-                        }
-                        if self.recursive && self.traverse_symlinks == TraverseSymlinks::None {
-                            continue;
-                        }
-
                         if !self.quiet {
                             show!(ChmodError::DanglingSymlink(filename.into()));
                             set_exit_code(1);
@@ -555,14 +567,7 @@ impl Chmoder {
                 }
                 // Present, or an unexpected error that the chmod attempt below
                 // will surface with a precise message.
-                Ok(true) | Err(_) => {
-                    if !self.dereference && file.is_symlink() {
-                        // The file is a symlink and we should not follow it
-                        // chmod 755 --no-dereference a/link
-                        // should not change the permissions in this case
-                        continue;
-                    }
-                }
+                Ok(true) | Err(_) => {}
             }
             if self.recursive && self.preserve_root && Self::is_root(file) {
                 // Name the operand the user gave: with a bind mount of "/" it is
@@ -901,12 +906,47 @@ impl Chmoder {
                     }
                 }
             }
+            // `-R -P --dereference` is refused, so only -H gets here with it.
+            TraverseSymlinks::First if self.dereference_in_tree => {
+                self.chmod_referent(path, dir_fd, entry_name)
+            }
             TraverseSymlinks::First | TraverseSymlinks::None => {
                 // Don't follow symlinks encountered during recursion
                 // For these symlinks, don't dereference them even if dereference is normally true
                 self.chmod_file_internal(path, false)
             }
         }
+    }
+
+    /// Change the mode of the referent of a symlink met under `-R --dereference`.
+    /// Unlike with `-L`, a directory it points to is not descended into.
+    #[cfg(not(target_os = "redox"))]
+    fn chmod_referent(
+        &self,
+        path: &Path,
+        dir_fd: &DirFd,
+        entry_name: &std::ffi::OsStr,
+    ) -> UResult<()> {
+        let meta = match dir_fd.metadata_at(entry_name, SymlinkBehavior::Follow) {
+            Ok(meta) => meta,
+            Err(err) => {
+                self.report_failure(ChmodError::CannotDereference(path.into(), err).into());
+                self.report_not_accessed(path);
+                return Ok(());
+            }
+        };
+        // The referent is what changes, so a link to "/" is "/" here.
+        if self.preserve_root && uucore::fs::metadata_is_root_dir(&meta) {
+            show!(ChmodError::PreserveRootSameAs(path.into()));
+            return Ok(());
+        }
+        self.safe_chmod_file(
+            path,
+            dir_fd,
+            entry_name,
+            meta.mode() & 0o7777,
+            SymlinkBehavior::Follow,
+        )
     }
 
     #[cfg(not(target_os = "redox"))]

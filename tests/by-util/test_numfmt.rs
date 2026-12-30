@@ -88,6 +88,7 @@ fn test_numfmt_args(#[case] args: &[&str], #[case] expected: &str) {
 #[case::padding(&["--from=si", "--padding=8"], "1K\n1.1M\n0.1G", "    1000\n 1100000\n100000000")]
 #[case::negative_padding(&["--from=si", "--padding=-8"], "1K\n1.1M\n0.1G", "1000    \n1100000 \n100000000")]
 #[case::unit_separator_hyphen_leading_as_separate_arg(&["--to=si", "--unit-separator", "-"], "1000\n", "1.0-k\n")]
+#[case::optional_unit_separator_on_input(&["--from=auto", "--to=si", "--unit-separator=::"], "7K\n7::K\n", "7.0::k\n7.0::k\n")]
 #[case::header(&["--from=si", "--header=2"], "header\nheader2\n1K\n1.1M\n0.1G", "header\nheader2\n1000\n1100000\n100000000")]
 #[case::header_default(&["--from=si", "--header"], "header\n1K\n1.1M\n0.1G", "header\n1000\n1100000\n100000000")]
 #[case::normalize(&["--from=si", "--to=si"], "10000000K\n0.001K", "10G\n1")]
@@ -1439,6 +1440,17 @@ fn test_whitespace_mode_parses_custom_unit_separator_inputs() {
         .pipe_in("4\u{a0}K\n")
         .succeeds()
         .stdout_only("4096\n");
+}
+
+#[rstest]
+#[case::partial("4:K")]
+#[case::repeated("4::::K")]
+fn test_invalid_unit_separator_on_input(#[case] input: &str) {
+    new_ucmd!()
+        .args(&["--from=auto", "--unit-separator=::", input])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("invalid suffix in input");
 }
 
 #[test]
