@@ -677,16 +677,19 @@ fn process_chunk<
 ) {
     for ch in text.chars() {
         if SHOW_WORDS {
-            // U+0085 is Unicode whitespace but not in the C library's space class,
-            // and no-break spaces only separate words outside POSIX mode.
+            // No-break spaces only separate words outside POSIX mode. U+0085 is
+            // Unicode whitespace but not in the C library's space class.
             let is_space = if ch.is_ascii() {
                 matches!(ch, '\t'..='\r' | ' ')
-            } else if is_posixly_correct {
-                is_utf8
-                    && ch.is_whitespace()
-                    && !matches!(ch, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}')
+            } else if is_utf8 {
+                match ch {
+                    '\u{85}' => false,
+                    '\u{a0}' | '\u{2007}' | '\u{202f}' | '\u{2060}' => !is_posixly_correct,
+                    _ => ch.is_whitespace(),
+                }
             } else {
-                (ch.is_whitespace() && ch != '\u{85}') || (is_utf8 && ch == '\u{2060}')
+                // Outside UTF-8, only the 0xA0 byte counts as a no-break space.
+                ch == '\u{a0}' && !is_posixly_correct
             };
 
             if is_space {
