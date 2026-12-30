@@ -275,6 +275,8 @@ sed -i \
 
 # Do not FAIL, just do a regular ERROR
 sed -i -e "s|framework_failure_ 'no inotify_add_watch';|fail=1;|" tests/tail/inotify-rotate-resources.sh
+# The inotify calls are made by a thread, which strace only follows with -f
+sed -i -e "s|strace -e inotify_add_watch|strace -f -e inotify_add_watch|" tests/tail/inotify-rotate-resources.sh
 
 # pr-tests.pl: Override the comparison function to suppress diff output
 # This prevents the test from overwhelming logs while still reporting failures
