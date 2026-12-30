@@ -1002,18 +1002,9 @@ fn mb_input() {
         ("%04x\n", "\"á=", "00e1\n", "'='"),
         ("%04x\n", "'á-", "00e1\n", "'-'"),
         ("%04x\n", "'á=-==", "00e1\n", "'=-=='"),
-        ("%04x\n", "'á'", "00e1\n", "\"'\""),
+        ("%04x\n", "'á'", "00e1\n", "'\\''"),
         ("%04x\n", "'\u{e1}++", "00e1\n", "'++'"),
-        (
-            "%04x\n",
-            "''á'",
-            "0027\n",
-            if cfg!(windows) {
-                "\"\\303\\241'\""
-            } else {
-                "'\\303\\241'\\'"
-            },
-        ),
+        ("%04x\n", "''á'", "0027\n", "'\\303\\241\\''"),
         ("%i\n", "\"á=", "225\n", "'='"),
     ];
     for (format, arg, stdout, stderr) in cases {
@@ -1058,7 +1049,7 @@ fn mb_invalid_unicode() {
         (b"\"\xe1=".as_slice(), "'='"),
         (b"'\xe1-".as_slice(), "'-'"),
         (b"'\xe1=-==".as_slice(), "'=-=='"),
-        (b"'\xe1'".as_slice(), "\"'\""),
+        (b"'\xe1'".as_slice(), "'\\''"),
         // unclear if original or replacement character is better in stderr
         //(b"''\xe1'".as_slice(), "'�'"),
     ];
@@ -1547,4 +1538,9 @@ fn test_ignored_chars_warning_is_quoted() {
         .succeeds()
         .stdout_is("90\n")
         .stderr_is(format!("printf: warning: '\\tW': {warning}\n"));
+    new_ucmd!()
+        .args(&["%d\n", "'a b"])
+        .succeeds()
+        .stdout_is("97\n")
+        .stderr_is(format!("printf: warning: ' b': {warning}\n"));
 }
