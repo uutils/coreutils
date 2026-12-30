@@ -300,6 +300,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             &mut out,
         )
     } else {
+        let buffer_len = od_options.line_bytes.checked_add(PEEK_BUFFER_SIZE);
+        if buffer_len.is_none_or(|len| Vec::<u8>::new().try_reserve_exact(len).is_err()) {
+            return Err(USimpleError::new(
+                1,
+                translate!("od-error-width-too-large", "width" => od_options.line_bytes.to_string()),
+            ));
+        }
         let mut input_offset =
             InputOffset::new(od_options.radix, od_options.skip_bytes, od_options.label);
 
