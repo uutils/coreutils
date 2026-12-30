@@ -2018,6 +2018,7 @@ fn test_width_invalid_numbers() {
             "99999999999999999999",
             "--width argument '99999999999999999999' too large",
         ),
+        ("a\t", r"invalid --width argument 'a\t'"),
     ] {
         new_ucmd!()
             .arg(format!("--width={value}"))
@@ -2029,12 +2030,36 @@ fn test_width_invalid_numbers() {
 #[cfg(all(target_pointer_width = "64", not(wasi_runner)))]
 #[test]
 fn test_width_too_large_for_the_line_buffer() {
-    for width in ["9223372036854775807", "18446744073709551615"] {
-        new_ucmd!()
-            .args(&["-b", &format!("--width={width}")])
-            .fails_with_code(1)
-            .stderr_only(format!("od: {width} is too large\n"));
-    }
+    let width = "9223372036854775807";
+    new_ucmd!()
+        .args(&["-b", &format!("--width={width}")])
+        .fails_with_code(1)
+        .stderr_only(format!("od: {width} is too large\n"));
+}
+
+// A width past isize::MAX is refused as an argument, before any allocation.
+#[cfg(target_pointer_width = "64")]
+#[rstest::rstest]
+#[case("9223372036854775808")]
+#[case("18446744073709551615")]
+fn test_width_too_large_argument(#[case] width: &str) {
+    new_ucmd!()
+        .arg(format!("-w{width}"))
+        .fails_with_code(1)
+        .stderr_only(format!("od: -w argument '{width}' too large\n"));
+}
+
+// The value is quoted like a C string, not for the shell.
+#[rstest::rstest]
+#[case("-j", "a\t", r"invalid -j argument 'a\t'")]
+#[case("-j", "1\t", r"invalid suffix in -j argument '1\t'")]
+#[case("-N", "a'b", r"invalid -N argument 'a\'b'")]
+#[case("-N", r"a\t", r"invalid -N argument 'a\\t'")]
+fn test_invalid_number_quoting(#[case] flag: &str, #[case] value: &str, #[case] message: &str) {
+    new_ucmd!()
+        .args(&[flag, value])
+        .fails_with_code(1)
+        .stderr_only(format!("od: {message}\n"));
 }
 
 #[test]
