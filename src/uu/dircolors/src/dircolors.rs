@@ -369,15 +369,6 @@ where
             continue;
         }
 
-        let (raw_key, _) = line.split_two();
-
-        // --print-ls-colors only displays the entries, so nothing is quoted there.
-        let line = if fmt == OutputFmt::Display {
-            line.to_string()
-        } else {
-            escape(line, fmt)
-        };
-
         let (key, val) = line.split_two();
         if val.is_empty() {
             return Err(
@@ -416,11 +407,11 @@ where
                 }
                 // unknown keywords are only an error inside a matched TERM block
                 if state != ParseState::Pass
-                    && append_entry(&mut result, fmt, key, &lower, val).is_err()
+                    && append_escaped_entry(&mut result, fmt, key, &lower, val).is_err()
                     && state != ParseState::Global
                 {
                     return Err(
-                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => raw_key.quote()),
+                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key.quote()),
                     );
                 }
             }
@@ -434,6 +425,22 @@ where
     result.push_str(&suffix);
 
     Ok(result)
+}
+
+/// Appends an entry whose key and value are escaped for the shell.
+fn append_escaped_entry(
+    result: &mut String,
+    fmt: OutputFmt,
+    key: &str,
+    lower: &str,
+    val: &str,
+) -> Result<(), ()> {
+    // --print-ls-colors only displays the entries, so nothing is quoted there.
+    if fmt == OutputFmt::Display {
+        append_entry(result, fmt, key, lower, val)
+    } else {
+        append_entry(result, fmt, &escape(key, fmt), lower, &escape(val, fmt))
+    }
 }
 
 fn append_entry(
@@ -476,30 +483,38 @@ fn append_entry(
     }
 }
 
-/// Escapes a config line for the shell code that `parse()` returns.
+/// Escapes a key or a value for the shell code that `parse()` returns.
 ///
 /// Single quotes are escaped because the value is enclosed in single quotes. `ls` reads a `:` or
 /// `=` in an `LS_COLORS` entry as the end of a field, unless a `\` or a `^` right before it makes
 /// it part of an escape sequence (see `parse_funky_string` in `ls`). So a backslash goes before
-/// every `:` and `=` that is not already taken by such a sequence.
+/// every `:` and `=` that is not already taken by such a sequence, and before every `\` and `^`
+/// that does not start one.
 ///
 /// For csh, "!" is escaped as well, because csh performs history substitution
 /// even inside single quotes.
 fn escape(s: &str, fmt: OutputFmt) -> String {
     let mut result = String::new();
     let mut in_escape = false;
+    let mut chars = s.chars().peekable();
 
-    for c in s.chars() {
+    while let Some(c) = chars.next() {
+        let starts_escape = !in_escape
+            && match c {
+                '\\' => chars.peek().is_some(),
+                '^' => matches!(chars.peek(), Some('@'..='~' | '?')),
+                _ => false,
+            };
         match c {
             '\'' => result.push_str("'\\''"),
-            ':' | '=' if !in_escape => {
+            ':' | '=' | '\\' | '^' if !in_escape && !starts_escape => {
                 result.push('\\');
                 result.push(c);
             }
             '!' if fmt == OutputFmt::CShell => result.push_str("'\\!'"),
             _ => result.push(c),
         }
-        in_escape = !in_escape && matches!(c, '\\' | '^');
+        in_escape = starts_escape;
     }
 
     result
@@ -572,7 +587,14 @@ mod tests {
         assert_eq!("\\:", escape(":", sh));
         assert_eq!("\\:", escape("\\:", sh));
         assert_eq!("x\\=y", escape("x=y", sh));
-        assert_eq!("^:x", escape("^:x", sh));
+        assert_eq!("\\^\\:x", escape("^:x", sh));
+        assert_eq!("^[", escape("^[", sh));
+        assert_eq!("^?", escape("^?", sh));
+        assert_eq!("\\^1", escape("^1", sh));
+        assert_eq!("^^\\^", escape("^^^", sh));
+        assert_eq!("^\\\\:", escape("^\\:", sh));
+        assert_eq!("x\\\\", escape("x\\", sh));
+        assert_eq!("\\^'\\''", escape("^'", sh));
         assert_eq!("x\\\\\\:y", escape("x\\\\:y", sh));
         assert_eq!("^^\\:", escape("^^:", sh));
         assert_eq!("!", escape("!", sh));
