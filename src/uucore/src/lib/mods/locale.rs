@@ -194,6 +194,9 @@ static CHECKSUM_FLUENT: OnceLock<FluentResource> = OnceLock::new();
 // each source is parsed and leaked once instead of on every switch
 static RESOURCES: Mutex<BTreeMap<String, &'static FluentResource>> = Mutex::new(BTreeMap::new());
 thread_local! {
+    // A selected utility without a localizer means its embedded English
+    // resources are waiting for the first translation request.
+    static LOCALIZED_UTIL: RefCell<Option<String>> = const { RefCell::new(None) };
     static LOCALIZER: RefCell<Option<Localizer>> = const { RefCell::new(None) };
     /// Built on the first lookup that misses every ordinary bundle; `None`
     /// when there are no error strings to be found at all.
@@ -495,6 +498,17 @@ fn get_message_internal(id: &str, args: Option<FluentArgs>) -> String {
     {
         return message;
     }
+    if let Some(message) = LOCALIZED_UTIL.with_borrow(|util| {
+        let util = util.as_deref()?;
+        let locale = LanguageIdentifier::from_str(DEFAULT_LOCALE).ok()?;
+        let bundle = create_english_bundle_from_embedded(&locale, util).ok()?;
+        let localizer = Localizer::new(bundle);
+        let message = localizer.format(id, args.as_ref());
+        set_localizer(localizer);
+        Some(message)
+    }) {
+        return message;
+    }
     // A utility may request its own strings before setting up localization.
     // Those ids cannot use the uucore fallback, so leave its resources unparsed.
     if !embedded_uucore_message_exists(id) {
@@ -664,9 +678,6 @@ fn detect_system_locale() -> Result<LanguageIdentifier, LocalizationError> {
 /// ```
 pub fn setup_localization(p: &str) -> Result<(), LocalizationError> {
     // Avoid duplicated and high-cost localizer setup
-    thread_local! {
-        static LOCALIZED_UTIL: RefCell<Option<String>> = const { RefCell::new(None) };
-    }
     if LOCALIZED_UTIL.with_borrow(|util| util.as_deref() == Some(p)) {
         return Ok(());
     }
@@ -679,9 +690,14 @@ pub fn setup_localization(p: &str) -> Result<(), LocalizationError> {
     // the locales directory (a readlink and several stats) or read files
     let has_embedded_strings = get_embedded_locale(&format!("{p}/{DEFAULT_LOCALE}.ftl")).is_some();
     if locale == DEFAULT_LOCALE && has_embedded_strings {
-        set_localizer(Localizer::new(create_english_bundle_from_embedded(
-            &locale, p,
-        )?));
+        // On a fresh thread, defer parsing build-validated English resources
+        // until a translation is actually used. Switching an active localizer
+        // still goes through set_localizer to invalidate its error caches.
+        if LOCALIZER.with_borrow(Option::is_some) {
+            set_localizer(Localizer::new(create_english_bundle_from_embedded(
+                &locale, p,
+            )?));
+        }
         LOCALIZED_UTIL.with_borrow_mut(|util| *util = Some(p.to_string()));
         return Ok(());
     }
@@ -1939,6 +1955,24 @@ invalid-syntax = This is { $missing
             // Verify we can get messages (using embedded English)
             let message = get_message("test-about");
             assert_eq!(message, "Check file types and compare values."); // Should use embedded English
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn embedded_english_waits_for_first_lookup() {
+        std::thread::spawn(|| {
+            temp_env::with_var("LANG", Some("en-US"), || {
+                setup_localization("test").unwrap();
+                setup_localization("whoami").unwrap();
+                LOCALIZER.with_borrow(|slot| assert!(slot.is_none()));
+            });
+            // Use the last selected utility even after LANG changes.
+            assert_eq!(get_message("whoami-about"), "Print the current username.");
+            LOCALIZER.with_borrow(|slot| assert!(slot.is_some()));
+            assert_eq!(get_message("test-about"), "test-about");
+            assert_eq!(get_message("common-error"), "error");
         })
         .join()
         .unwrap();

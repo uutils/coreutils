@@ -455,6 +455,19 @@ fn embed_locale_file(
 
     if locale_path.exists() || locale_path.is_file() {
         let content = fs::read_to_string(locale_path)?;
+        // Embedded English bundles can be built on first use. Catch malformed
+        // resources here, even for invocations which never request a message.
+        if locale == "en-US" {
+            fluent_syntax::parser::parse_runtime(content.as_str()).map_err(|(_, errors)| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "Invalid Fluent resource '{}': {errors:?}",
+                        locale_path.display()
+                    ),
+                )
+            })?;
+        }
         writeln!(
             embedded_file,
             "        // Locale for {component} ({locale})"
