@@ -12,8 +12,6 @@ use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write, stderr, stdin};
 
-use os_display::Quotable;
-
 use crate::checksum::{
     AlgoKind, BlakeLength, ChecksumError, HashLength, ReadingMode, ShaLength, SizedAlgoKind,
     Xxh3Length, digest_reader, parse_blake_length, unescape_filename,
@@ -700,16 +698,20 @@ fn get_input_file(filename: &OsStr) -> UResult<Box<dyn Read>> {
         #[cfg(any(target_os = "wasi", windows))]
         io::ErrorKind::NotFound => io::Error::other(format!(
             "{}: {}",
-            filename.maybe_quote(),
+            locale_aware_shell_escape(filename),
             translate!("error-file-not-found")
         )),
-        _ => io::Error::other(format!("{}: {}", filename.maybe_quote(), strip_errno(&e))),
+        _ => io::Error::other(format!(
+            "{}: {}",
+            locale_aware_shell_escape(filename),
+            strip_errno(&e)
+        )),
     })?;
     // some platforms shows different read error
     #[cfg(any(target_os = "wasi", windows))]
     if file.metadata().is_ok_and(|m| m.is_dir()) {
         return Err(io::Error::other(
-            translate_text!("error-is-a-directory", "file" => filename.maybe_quote()),
+            translate_text!("error-is-a-directory", "file" => locale_aware_shell_escape(filename)),
         )
         .into());
     }
@@ -1011,11 +1013,11 @@ fn process_checksum_file(
     let reader = BufReader::new(file);
 
     let filename_display = || {
-        if input_is_stdin {
-            "standard input".maybe_quote()
+        locale_aware_shell_escape(if input_is_stdin {
+            OsStr::new("standard input")
         } else {
-            filename_input.maybe_quote()
-        }
+            filename_input
+        })
     };
 
     // cached_line_format is used to ensure that several non algo-based checksum line

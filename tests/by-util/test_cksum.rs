@@ -4323,6 +4323,60 @@ fn test_locale_aware_error_filename_escaping() {
     }
 }
 
+// Windows forbids newlines in file names.
+#[rstest]
+#[case::missing_c(
+    "list_Ã",
+    "C",
+    false,
+    "cksum: 'list_'$'\\303\\203': No such file or directory\n"
+)]
+#[case::malformed_c(
+    "list_Ã",
+    "C",
+    true,
+    "cksum: 'list_'$'\\303\\203': 1: improperly formatted CRC checksum line\ncksum: 'list_'$'\\303\\203': no properly formatted checksum lines found\n"
+)]
+#[cfg_attr(
+    not(windows),
+    case::newline_utf8(
+        "list_Ã\nnl",
+        "en_US.UTF-8",
+        true,
+        "cksum: 'list_Ã'$'\\n''nl': 1: improperly formatted CRC checksum line\ncksum: 'list_Ã'$'\\n''nl': no properly formatted checksum lines found\n"
+    )
+)]
+fn test_check_manifest_locale_aware_filename_escaping(
+    #[case] name: &str,
+    #[case] locale: &str,
+    #[case] create_bad: bool,
+    #[case] expected_stderr: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    if create_bad {
+        at.write(name, "bad\n");
+    }
+    ucmd.env("LC_ALL", locale)
+        .args(&["--check", "--warn", name])
+        .fails_with_code(1)
+        .stderr_only(expected_stderr);
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_check_manifest_non_utf8_filename_escaping() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    let name = OsString::from_vec(b"list_\xff".to_vec());
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("--check")
+        .arg(&name)
+        .fails_with_code(1)
+        .stderr_only("cksum: 'list_'$'\\377': No such file or directory\n");
+}
+
 #[test]
 #[cfg(not(windows))]
 fn test_numeric_looking_directory_names_are_kept_verbatim() {
