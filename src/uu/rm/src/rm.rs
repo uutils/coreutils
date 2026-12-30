@@ -36,23 +36,39 @@ use platform::{safe_remove_dir_recursive, safe_remove_empty_dir, safe_remove_fil
 enum RmError {
     #[error("{}", translate!("rm-error-missing-operand", "util_name" => uucore::execution_phrase()))]
     MissingOperand,
-    #[error("{}", translate!("rm-error-cannot-remove-no-such-file", "file" => _0.quote()))]
+    #[error("{}", translate!("rm-error-cannot-remove-no-such-file", "file" => QuotedPath(_0)))]
     CannotRemoveNoSuchFile(OsString),
-    #[error("{}", translate!("rm-error-cannot-remove-permission-denied", "file" => _0.quote()))]
+    #[error("{}", translate!("rm-error-cannot-remove-permission-denied", "file" => QuotedPath(_0)))]
     CannotRemovePermissionDenied(OsString),
-    #[error("{}", translate!("rm-error-cannot-remove-is-directory", "file" => _0.quote()))]
+    #[error("{}", translate!("rm-error-cannot-remove-is-directory", "file" => QuotedPath(_0)))]
     CannotRemoveIsDirectory(OsString),
     #[error("{}", translate!("rm-error-dangerous-recursive-operation"))]
     DangerousRecursiveOperation,
     #[error("{}", translate!("rm-error-use-no-preserve-root"))]
     UseNoPreserveRoot,
-    #[error("{}", translate!("rm-error-refusing-to-remove-directory", "path" => _0.quote()))]
+    #[error("{}", translate!("rm-error-refusing-to-remove-directory", "path" => QuotedPath(_0)))]
     RefusingToRemoveDirectory(OsString),
     #[error("{}", translate!("rm-error-may-not-abbreviate-no-preserve-root"))]
     MayNotAbbreviateNoPreserveRoot,
 }
 
 impl UError for RmError {}
+
+// Keep undecodable names unambiguous in prompts, errors and verbose output.
+// Use octal shell escapes in the C locale, never raw terminal control bytes.
+struct QuotedPath<'a>(&'a OsStr);
+
+impl std::fmt::Display for QuotedPath<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.to_str().is_none() {
+            f.write_str(&uucore::quoting_style::locale_aware_shell_escape_always(
+                self.0,
+            ))
+        } else {
+            self.0.quote().fmt(f)
+        }
+    }
+}
 
 /// Write one verbose line to standard output, turning a write failure
 /// (e.g. a full device or a closed pipe) into an error instead of
@@ -72,7 +88,7 @@ fn verbose_removed_file(path: &Path, options: &Options) -> UResult<()> {
     if options.verbose {
         write_verbose_line(&translate!(
             "rm-verbose-removed",
-            "file" => uucore::fs::normalize_path(path).quote()
+            "file" => QuotedPath(uucore::fs::normalize_path(path).as_os_str())
         ))?;
     }
     Ok(())
@@ -83,7 +99,7 @@ fn verbose_removed_directory(path: &Path, options: &Options) -> UResult<()> {
     if options.verbose {
         write_verbose_line(&translate!(
             "rm-verbose-removed-directory",
-            "file" => uucore::fs::normalize_path(path).quote()
+            "file" => QuotedPath(uucore::fs::normalize_path(path).as_os_str())
         ))?;
     }
     Ok(())
@@ -105,7 +121,9 @@ fn report_verbose_write_error(result: UResult<()>) {
 
 /// Helper function to show error with context and return error status
 fn show_removal_error(error: io::Error, path: &Path) -> bool {
-    let e = error.map_err_context(|| translate!("rm-error-cannot-remove", "file" => path.quote()));
+    let e = error.map_err_context(
+        || translate!("rm-error-cannot-remove", "file" => QuotedPath(path.as_os_str())),
+    );
     show_error!("{e}");
     true
 }
@@ -114,7 +132,7 @@ fn show_removal_error(error: io::Error, path: &Path) -> bool {
 fn show_permission_denied_error(path: &Path) -> bool {
     show_error!(
         "{}",
-        translate!("rm-error-cannot-remove-permission-denied", "file" =>  path.quote())
+        translate!("rm-error-cannot-remove-permission-denied", "file" =>  QuotedPath(path.as_os_str()))
     );
 
     true
@@ -732,7 +750,7 @@ fn remove_dir_recursive(
                 Ok(_) => return false,
                 Err(e) => {
                     let e = e.map_err_context(
-                        || translate!("rm-error-cannot-remove", "file" => path.quote()),
+                        || translate!("rm-error-cannot-remove", "file" => QuotedPath(path.as_os_str())),
                     );
                     show_error!("{e}");
                     return true;
@@ -777,7 +795,7 @@ fn remove_dir_recursive(
             }
             Err(e) if !error => {
                 let e = e.map_err_context(
-                    || translate!("rm-error-cannot-remove", "file" => path.quote()),
+                    || translate!("rm-error-cannot-remove", "file" => QuotedPath(path.as_os_str())),
                 );
                 show_error!("{e}");
                 error = true;
@@ -830,7 +848,7 @@ fn show_preserve_root_error(path: &Path) {
         show_error!(
             "{}",
             translate!("rm-error-dangerous-recursive-operation-same-as-root",
-            "path" => path.quote())
+            "path" => QuotedPath(path.as_os_str()))
         );
     }
     show_error!("{}", RmError::UseNoPreserveRoot);
@@ -960,30 +978,57 @@ fn prompt_file(path: &Path, options: &Options) -> bool {
 
     if metadata.is_symlink() {
         return options.interactive != InteractiveMode::Always
-            || prompt_yes!("remove symbolic link {}?", path.quote());
+            || prompt_yes!("remove symbolic link {}?", QuotedPath(path.as_os_str()));
     }
 
-    if options.interactive == InteractiveMode::Always && is_writable_metadata(&metadata) {
-        return if metadata.len() == 0 {
-            prompt_yes!("remove regular empty file {}?", path.quote())
-        } else {
-            prompt_yes!("remove file {}?", path.quote())
-        };
-    }
-
-    prompt_file_permission_readonly(path, options, &metadata)
+    #[cfg(unix)]
+    let description = file_description(
+        metadata.permissions().mode() as libc::mode_t & libc::S_IFMT,
+        metadata.len() == 0,
+    );
+    #[cfg(not(unix))]
+    let description = if metadata.is_file() {
+        regular_file_description(metadata.len() == 0)
+    } else {
+        "file"
+    };
+    prompt_remove_file(path, options, is_writable_metadata(&metadata), description)
 }
 
-fn prompt_file_permission_readonly(path: &Path, options: &Options, metadata: &Metadata) -> bool {
-    let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
-    match (stdin_ok, options.interactive) {
-        (false, InteractiveMode::PromptProtected) => true,
-        _ if is_writable_metadata(metadata) => true,
-        _ if metadata.len() == 0 => prompt_yes!(
-            "remove write-protected regular empty file {}?",
-            path.quote()
-        ),
-        _ => prompt_yes!("remove write-protected regular file {}?", path.quote()),
+fn regular_file_description(empty: bool) -> &'static str {
+    if empty {
+        "regular empty file"
+    } else {
+        "regular file"
+    }
+}
+
+#[cfg(unix)]
+fn file_description(kind: libc::mode_t, empty: bool) -> &'static str {
+    match kind {
+        libc::S_IFREG => regular_file_description(empty),
+        libc::S_IFIFO => "fifo",
+        libc::S_IFSOCK => "socket",
+        libc::S_IFCHR => "character special file",
+        libc::S_IFBLK => "block special file",
+        _ => "file",
+    }
+}
+
+fn prompt_remove_file(path: &Path, options: &Options, writable: bool, description: &str) -> bool {
+    if options.interactive != InteractiveMode::Always
+        && (writable
+            || (options.interactive == InteractiveMode::PromptProtected
+                && !options.__presume_input_tty.unwrap_or(false)
+                && !stdin().is_terminal()))
+    {
+        return true;
+    }
+    let path = QuotedPath(path.as_os_str());
+    if writable {
+        prompt_yes!("remove {description} {path}?")
+    } else {
+        prompt_yes!("remove write-protected {description} {path}?")
     }
 }
 
@@ -1070,14 +1115,19 @@ fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata
         (false, false, false, InteractiveMode::Never) => true, // Don't prompt when interactive is never
         (_, false, false, _) => prompt_yes!(
             "attempt removal of inaccessible directory {}?",
-            path.quote()
+            QuotedPath(path.as_os_str())
         ),
         (_, false, true, InteractiveMode::Always) => prompt_yes!(
             "attempt removal of inaccessible directory {}?",
-            path.quote()
+            QuotedPath(path.as_os_str())
         ),
-        (_, true, false, _) => prompt_yes!("remove write-protected directory {}?", path.quote()),
-        (_, _, _, InteractiveMode::Always) => prompt_yes!("remove directory {}?", path.quote()),
+        (_, true, false, _) => prompt_yes!(
+            "remove write-protected directory {}?",
+            QuotedPath(path.as_os_str())
+        ),
+        (_, _, _, InteractiveMode::Always) => {
+            prompt_yes!("remove directory {}?", QuotedPath(path.as_os_str()))
+        }
         (_, _, _, _) => true,
     }
 }
@@ -1089,8 +1139,13 @@ fn handle_writable_directory(path: &Path, options: &Options, metadata: &Metadata
     let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
     match (stdin_ok, not_user_writable, options.interactive) {
         (false, _, InteractiveMode::PromptProtected) => true,
-        (_, true, _) => prompt_yes!("remove write-protected directory {}?", path.quote()),
-        (_, _, InteractiveMode::Always) => prompt_yes!("remove directory {}?", path.quote()),
+        (_, true, _) => prompt_yes!(
+            "remove write-protected directory {}?",
+            QuotedPath(path.as_os_str())
+        ),
+        (_, _, InteractiveMode::Always) => {
+            prompt_yes!("remove directory {}?", QuotedPath(path.as_os_str()))
+        }
         (_, _, _) => true,
     }
 }
@@ -1108,9 +1163,11 @@ fn handle_writable_directory(path: &Path, options: &Options, _metadata: &Metadat
         }
         (_, false, _) => prompt_yes!(
             "attempt removal of inaccessible directory {}?",
-            path.quote()
+            QuotedPath(path.as_os_str())
         ),
-        (_, _, InteractiveMode::Always) => prompt_yes!("remove directory {}?", path.quote()),
+        (_, _, InteractiveMode::Always) => {
+            prompt_yes!("remove directory {}?", QuotedPath(path.as_os_str()))
+        }
         (_, _, _) => true,
     }
 }
@@ -1119,7 +1176,7 @@ fn handle_writable_directory(path: &Path, options: &Options, _metadata: &Metadat
 #[cfg(not(any(windows, unix, target_os = "wasi")))]
 fn handle_writable_directory(path: &Path, options: &Options, _metadata: &Metadata) -> bool {
     if options.interactive == InteractiveMode::Always {
-        prompt_yes!("remove directory {}?", path.quote())
+        prompt_yes!("remove directory {}?", QuotedPath(path.as_os_str()))
     } else {
         true
     }
@@ -1160,7 +1217,7 @@ fn clean_trailing_slashes(path: &Path) -> &Path {
 }
 
 fn prompt_descend(path: &Path) -> bool {
-    prompt_yes!("descend into directory {}?", path.quote())
+    prompt_yes!("descend into directory {}?", QuotedPath(path.as_os_str()))
 }
 
 #[cfg(not(windows))]
