@@ -5,7 +5,7 @@
 
 // spell-checker:ignore (ToDO) ints paren prec multibytes aaaabc metacharacter zabc
 
-use std::{cell::Cell, collections::BTreeMap};
+use std::{cell::Cell, collections::BTreeMap, iter::Peekable, str::Chars};
 
 use fancy_regex::{Regex, RegexBuilder};
 use num_bigint::BigInt;
@@ -264,53 +264,39 @@ fn check_posix_regex_errors(pattern: &str) -> ExprResult<()> {
     }
 }
 
-/// Reject unknown names in bracket expressions such as `[[:foo:]]`
-fn check_character_classes(pattern: &str) -> ExprResult<()> {
+/// Copy a `[:class:]`, `[.x.]` or `[=x=]` element of a bracket expression,
+/// whose opening `[` has already been read, and check its name.
+fn push_bracket_element(
+    pattern_chars: &mut Peekable<Chars>,
+    re_string: &mut String,
+) -> ExprResult<()> {
     const CLASSES: [&str; 12] = [
         "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
         "upper", "xdigit",
     ];
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut i = 0;
-    let mut in_bracket = false;
-    while i < chars.len() {
-        let c = chars[i];
-        if !in_bracket {
-            match c {
-                '\\' => i += 1,
-                '[' => {
-                    in_bracket = true;
-                    // A leading '^' and a leading ']' belong to the set
-                    if chars.get(i + 1) == Some(&'^') {
-                        i += 1;
-                    }
-                    if chars.get(i + 1) == Some(&']') {
-                        i += 1;
-                    }
+    let mut rest = pattern_chars.clone();
+    let Some(delim) = rest.next_if(|c| matches!(c, ':' | '.' | '=')) else {
+        return Ok(());
+    };
+    let mut name = String::new();
+    while let Some(c) = rest.next() {
+        if c == delim && rest.next_if_eq(&']').is_some() {
+            if delim == ':' {
+                if !CLASSES.contains(&name.as_str()) {
+                    return Err(ExprError::InvalidCharacterClass);
                 }
-                _ => {}
+            } else if name.chars().count() != 1 {
+                // [.x.] and [=x=] only take a single character
+                return Err(ExprError::InvalidCollationCharacter);
             }
-        } else if c == ']' {
-            in_bracket = false;
-        } else if c == '[' && matches!(chars.get(i + 1), Some(':' | '.' | '=')) {
-            let delim = chars[i + 1];
-            let start = i + 2;
-            let end = (start..chars.len().saturating_sub(1))
-                .find(|&j| chars[j] == delim && chars[j + 1] == ']');
-            if let Some(end) = end {
-                if delim == ':' {
-                    let name: String = chars[start..end].iter().collect();
-                    if !CLASSES.contains(&name.as_str()) {
-                        return Err(ExprError::InvalidCharacterClass);
-                    }
-                } else if end - start > 1 {
-                    // [.x.] and [=x=] only take a single character
-                    return Err(ExprError::InvalidCollationCharacter);
-                }
-                i = end + 1;
-            }
+            re_string.push(delim);
+            re_string.push_str(&name);
+            re_string.push(delim);
+            re_string.push(']');
+            *pattern_chars = rest;
+            break;
         }
-        i += 1;
+        name.push(c);
     }
     Ok(())
 }
@@ -338,6 +324,9 @@ fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
                 in_bracket = false;
             }
             re_string.push(curr);
+            if curr == '[' {
+                push_bracket_element(&mut pattern_chars, &mut re_string)?;
+            }
         } else {
             match curr {
                 '[' if !curr_is_escaped => {
@@ -468,7 +457,6 @@ fn build_regex(pattern_bytes: Vec<u8>) -> ExprResult<Regex> {
         UEncoding::Ascii => pattern_bytes.iter().map(|&b| b as char).collect(),
     };
     check_posix_regex_errors(&pattern_str)?;
-    check_character_classes(&pattern_str)?;
 
     let re_string = transpile_bre_to_ere(&pattern_str)?;
 
