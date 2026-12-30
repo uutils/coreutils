@@ -939,28 +939,25 @@ fn rename(
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
 ) -> io::Result<()> {
-    let mut backup_path = None;
-
     // `to` can appear after any check, so with -n the rename itself has to
     // refuse to replace it. Where that isn't supported, go on as usual.
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-    let renamed = if opts.overwrite == OverwriteMode::NoClobber
+    if opts.overwrite == OverwriteMode::NoClobber
         || matches!(opts.update, UpdateMode::None | UpdateMode::NoneFail)
     {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
         match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+            Ok(()) => return finish_rename(from, to, opts, None, display_manager),
             Err(rustix::io::Errno::EXIST) => return should_replace(from, to, opts).map(|_| ()),
-            result => result.is_ok(),
+            Err(_) => {}
         }
-    } else {
-        false
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-    let renamed = false;
+    }
+
+    let mut backup_path = None;
 
     // The destination entry itself is replaced, so look at it without
     // following symlinks: a dangling symlink is still there to protect.
-    if !renamed && to.symlink_metadata().is_ok() {
+    if to.symlink_metadata().is_ok() {
         if !should_replace(from, to, opts)? {
             return Ok(());
         }
@@ -984,10 +981,9 @@ fn rename(
     // `symlink_metadata` does not follow symlinks, so a symlink to a directory
     // is not reported as a directory, as with the previous
     // `to.exists() && to.is_dir() && !to.is_symlink()` check
-    if !renamed
-        && to
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_dir())
+    if to
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
     {
         // normalize behavior between *nix and windows
         // A symlink to a directory is not a directory: like any other
@@ -1011,30 +1007,44 @@ fn rename(
     }
 
     #[cfg(unix)]
-    if !renamed {
-        rename_with_fallback(
-            from,
-            to,
-            display_manager,
-            opts.verbose,
-            opts.no_copy,
-            hardlink_tracker,
-            hardlink_scanner,
-        )?;
-    }
+    rename_with_fallback(
+        from,
+        to,
+        display_manager,
+        opts.verbose,
+        opts.no_copy,
+        hardlink_tracker,
+        hardlink_scanner,
+    )?;
     #[cfg(not(unix))]
-    if !renamed {
-        rename_with_fallback(
-            from,
-            to,
-            display_manager,
-            opts.verbose,
-            opts.no_copy,
-            None,
-            None,
-        )?;
-    }
+    rename_with_fallback(
+        from,
+        to,
+        display_manager,
+        opts.verbose,
+        opts.no_copy,
+        None,
+        None,
+    )?;
 
+    finish_rename(from, to, opts, backup_path, display_manager)
+}
+
+/// Sets the security context and prints the message of -v after a rename.
+#[cfg_attr(
+    not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "only setting the security context can fail"
+    )
+)]
+fn finish_rename(
+    from: &Path,
+    to: &Path,
+    opts: &Options,
+    backup_path: Option<PathBuf>,
+    display_manager: Option<&MultiProgress>,
+) -> io::Result<()> {
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     if let Some(ref context) = opts.context {
         // -Z gives an empty context, which means the default context for `to`

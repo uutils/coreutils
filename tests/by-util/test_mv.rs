@@ -407,32 +407,34 @@ fn test_mv_no_clobber() {
 #[test]
 #[cfg(not(wasi_runner))]
 fn test_mv_no_clobber_concurrent() {
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
-    at.mkdir("target");
-    // Four directories with files of the same names
-    let sources = ["a", "b", "c", "d"].map(|dir| {
-        at.mkdir(dir);
-        let files: Vec<_> = (0..500).map(|i| format!("{dir}/{i}")).collect();
-        for file in &files {
-            at.touch(file);
+    for option in ["-n", "--update=none"] {
+        let ts = TestScenario::new(util_name!());
+        let at = &ts.fixtures;
+        at.mkdir("target");
+        // Four directories with files of the same names
+        let sources = ["a", "b", "c", "d"].map(|dir| {
+            at.mkdir(dir);
+            let files: Vec<_> = (0..500).map(|i| format!("{dir}/{i}")).collect();
+            for file in &files {
+                at.touch(file);
+            }
+            files
+        });
+
+        let children = sources.each_ref().map(|files| {
+            ts.ucmd()
+                .args(&[option, "-t", "target"])
+                .args(files)
+                .run_no_wait()
+        });
+        for child in children {
+            child.wait().unwrap().success();
         }
-        files
-    });
 
-    let children = sources.each_ref().map(|files| {
-        ts.ucmd()
-            .args(&["-n", "-t", "target"])
-            .args(files)
-            .run_no_wait()
-    });
-    for child in children {
-        child.wait().unwrap();
+        // One file of each name was moved, the others are still there
+        let left = sources.iter().flatten().filter(|f| at.file_exists(f));
+        assert_eq!(left.count(), 3 * 500, "{option}");
     }
-
-    // One file of each name was moved, the others are still there
-    let left = sources.iter().flatten().filter(|f| at.file_exists(f));
-    assert_eq!(left.count(), 3 * 500);
 }
 
 #[test]
