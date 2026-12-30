@@ -112,7 +112,7 @@ struct StatPrinter {
 #[derive(PartialEq, Clone)]
 enum Deref {
     All,
-    Args(Vec<PathBuf>),
+    Args(FxHashSet<PathBuf>),
     None,
 }
 
@@ -121,7 +121,7 @@ impl Deref {
     fn follows(&self, path: &Path) -> bool {
         match self {
             Self::All => true,
-            Self::Args(paths) => paths.contains(&path.to_path_buf()),
+            Self::Args(paths) => paths.contains(path),
             Self::None => false,
         }
     }
@@ -845,7 +845,7 @@ enum DuError {
     #[error("{}", translate!("du-error-summarize-depth-conflict", "depth" => _0.maybe_quote()))]
     SummarizeDepthConflict(String),
 
-    #[error("{}", translate!("du-error-invalid-time-style", "style" => _0.quote(), "help" => uucore::execution_phrase()))]
+    #[error("{}", translate!("du-error-invalid-time-style", "style" => _0.quote()))]
     InvalidTimeStyleArg(String),
 
     #[error("{}", translate!("du-error-invalid-glob", "error" => _0))]
@@ -1207,8 +1207,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         dereference: if matches.get_flag(options::DEREFERENCE) {
             Deref::All
         } else if matches.get_flag(options::DEREFERENCE_ARGS) {
-            // We don't care about the cost of cloning as it is rarely used
-            Deref::Args(files.clone())
+            Deref::Args(files.iter().cloned().collect())
         } else {
             Deref::None
         },
@@ -1800,5 +1799,28 @@ mod test_du {
                 Ok(BlockSize { bytes: 1024, .. })
             ));
         }
+    }
+
+    #[test]
+    fn test_deref_follows() {
+        assert!(Deref::All.follows(Path::new("anything")));
+        assert!(!Deref::None.follows(Path::new("anything")));
+
+        let args = Deref::Args(
+            [
+                PathBuf::from("dir_a"),
+                PathBuf::from("dir_b/"),
+                PathBuf::from("dir_a"),
+                PathBuf::from("link"),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert!(args.follows(Path::new("dir_a")));
+        assert!(args.follows(Path::new("dir_a/")));
+        assert!(args.follows(Path::new("dir_b")));
+        assert!(args.follows(Path::new("link")));
+        assert!(!args.follows(Path::new("dir_a/child")));
+        assert!(!args.follows(Path::new("other")));
     }
 }

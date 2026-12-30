@@ -3522,7 +3522,6 @@ dependencies = [
  "clap",
  "fluent",
  "rustix",
- "selinux",
  "thiserror 2.0.21",
  "uucore",
 ]
@@ -4122,6 +4121,7 @@ dependencies = [
  "rstest",
  "rustc-hash",
  "rustix",
+ "tempfile",
  "uucore",
  "windows-sys",
 ]
@@ -4212,6 +4212,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
+ "nix",
  "uucore",
 ]
 
@@ -4402,6 +4403,7 @@ dependencies = [
  "openssl",
  "os_display",
  "procfs",
+ "rstest",
  "rustc-hash",
  "rustix",
  "selinux",

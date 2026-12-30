@@ -6,7 +6,7 @@
 // spell-checker:ignore mangen tldr mandoc uppercasing uppercased manpages DESTDIR
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsString,
     fs::{self, File},
     io::{self, Read, Seek, Write},
@@ -345,7 +345,7 @@ fn main() -> io::Result<()> {
 
     // Keys of every utility, so that keys shared across crates (e.g. sha224sum
     // using ck-common-help-* from checksum_common) resolve too.
-    let shared_fluent = load_all_ftl(utils.iter().map(|(name, _)| **name));
+    let fluent = load_all_ftl(utils.iter().map(|(name, _)| **name));
 
     println!("Writing to utils");
     for (&name, (_, command)) in utils {
@@ -357,10 +357,6 @@ fn main() -> io::Result<()> {
         };
         let p = format!("docs/src/utils/{usage_name}.md");
 
-        let fluent = get_embedded_locale(&format!("{utils_name}/en-US.ftl"))
-            .map(parse_fluent)
-            .unwrap_or_default();
-
         if let Ok(f) = File::create(&p) {
             MDWriter {
                 w: Box::new(f),
@@ -368,8 +364,7 @@ fn main() -> io::Result<()> {
                 name: usage_name,
                 tldr_zip: &mut tldr_zip,
                 utils_per_platform: &utils_per_platform,
-                fluent,
-                shared_fluent: &shared_fluent,
+                fluent: &fluent,
                 fluent_key: utils_name.to_string(),
             }
             .markdown()?;
@@ -418,22 +413,18 @@ fn parse_fluent(content: &str) -> FluentMap {
     map
 }
 
-/// Parse the embedded `en-US.ftl` files of `utils` and of `checksum_common`, in
-/// sorted order so that a key defined in several files always resolves to the
-/// same text.
-fn load_all_ftl<'a>(utils: impl Iterator<Item = &'a str>) -> FluentMap {
-    // Not a utility, but holds the keys shared by the checksum utilities
-    let mut names: Vec<_> = utils.chain(["checksum_common"]).collect();
-    names.sort_unstable();
-    let mut map = FluentMap::new();
-    for name in names {
-        if let Some(content) = get_embedded_locale(&format!("{name}/en-US.ftl")) {
-            for (key, value) in parse_fluent(content) {
-                map.entry(key).or_insert(value);
-            }
-        }
-    }
-    map
+/// Parse the embedded `en-US.ftl` files of `utils` and of `checksum_common`, by
+/// name. The map is sorted so that a key defined in several files always
+/// resolves to the same text.
+fn load_all_ftl<'a>(utils: impl Iterator<Item = &'a str>) -> BTreeMap<&'a str, FluentMap> {
+    utils
+        // Not a utility, but holds the keys shared by the checksum utilities
+        .chain(["checksum_common"])
+        .filter_map(|name| {
+            let content = get_embedded_locale(&format!("{name}/en-US.ftl"))?;
+            Some((name, parse_fluent(content)))
+        })
+        .collect()
 }
 
 fn fix_usage(name: &str, usage: String) -> String {
@@ -463,10 +454,8 @@ struct MDWriter<'a, 'b> {
     name: &'a str,
     tldr_zip: &'b mut Option<ZipArchive<File>>,
     utils_per_platform: &'b HashMap<&'b str, &'b [&'b str]>,
-    /// Keys of this utility's own `.ftl` file.
-    fluent: FluentMap,
-    /// Keys of every utility, used when the key is not in `fluent`.
-    shared_fluent: &'b FluentMap,
+    /// Fluent keys of every utility, by utility name.
+    fluent: &'b BTreeMap<&'b str, FluentMap>,
     fluent_key: String,
 }
 
@@ -485,9 +474,10 @@ impl MDWriter<'_, '_> {
 
     /// Look up a Fluent key, in the utility's own file first.
     fn extract_fluent_value(&self, key: &str) -> Option<String> {
-        self.fluent
-            .get(key)
-            .or_else(|| self.shared_fluent.get(key))
+        let own = self.fluent.get(self.fluent_key.as_str());
+        own.into_iter()
+            .chain(self.fluent.values())
+            .find_map(|map| map.get(key))
             .cloned()
     }
 
@@ -924,21 +914,26 @@ mod tests {
     fn make_test_writer(
         own_ftl: &str,
         shared_ftl: &str,
-        fluent_key: &str,
+        fluent_key: &'static str,
     ) -> MDWriter<'static, 'static> {
         // Leak the borrowed fields to get 'static references (fine in tests)
         let platforms: &'static HashMap<&'static str, &'static [&'static str]> =
             Box::leak(Box::new(HashMap::new()));
         let tldr_zip: &'static mut Option<ZipArchive<File>> = Box::leak(Box::new(None));
-        let shared_fluent: &'static FluentMap = Box::leak(Box::new(parse_fluent(shared_ftl)));
+        // "another_crate" sorts before the utilities used in the tests, so it
+        // would win if the utility's own keys were not looked up first
+        let fluent: &'static BTreeMap<&'static str, FluentMap> =
+            Box::leak(Box::new(BTreeMap::from([
+                ("another_crate", parse_fluent(shared_ftl)),
+                (fluent_key, parse_fluent(own_ftl)),
+            ])));
         MDWriter {
             w: Box::new(Vec::new()),
             command: Command::new("test"),
             name: "test",
             tldr_zip,
             utils_per_platform: platforms,
-            fluent: parse_fluent(own_ftl),
-            shared_fluent,
+            fluent,
             fluent_key: fluent_key.to_string(),
         }
     }
@@ -1090,10 +1085,10 @@ ck-common-help-status = don't output anything, status code shows success
 
     #[test]
     fn test_load_all_ftl_uses_embedded_files() {
-        let map = load_all_ftl(["ls", "not-a-utility"].into_iter());
+        let fluent = load_all_ftl(["ls", "cat", "not-a-utility"].into_iter());
 
-        assert!(map.contains_key("ls-about"));
-        assert!(map.contains_key("ck-common-help-check"));
-        assert!(!map.contains_key("cat-about"));
+        assert!(fluent.keys().eq(&["cat", "checksum_common", "ls"]));
+        assert!(fluent["ls"].contains_key("ls-about"));
+        assert!(fluent["checksum_common"].contains_key("ck-common-help-check"));
     }
 }
