@@ -25,7 +25,7 @@ use uucore::{
     fsext::MetadataTimeField,
     line_ending::LineEnding,
     parser::{
-        parse_block_size, parse_glob,
+        parse_glob,
         parse_size::{ParseSizeError, parse_size_non_zero_u64},
     },
     quoting_style::{QuotingStyle, quoting_style_from_env},
@@ -135,46 +135,62 @@ const POSIXLY_CORRECT_BLOCK_SIZE: u64 = 512;
 const DEFAULT_BLOCK_SIZE: u64 = 1024;
 const DEFAULT_FILE_SIZE_BLOCK_SIZE: u64 = 1;
 
-/// Resolve `(file_size_block_size, block_size)` from environment variables.
-///
-/// `LS_BLOCK_SIZE` and `BLOCK_SIZE` affect both values.
-/// `BLOCKSIZE` only affects `block_size` (allocation display with `-s`).
-/// `POSIXLY_CORRECT` sets `block_size` to 512 as a last resort.
-/// `-k` (`opt_kb`) forces `block_size` to `DEFAULT_BLOCK_SIZE`.
-fn resolve_block_sizes_from_env(opt_kb: bool) -> (u64, u64) {
-    match parse_block_size::block_size_from_env(&["LS_BLOCK_SIZE", "BLOCK_SIZE"]) {
-        parse_block_size::BlockSizeEnv::Found(size) => {
-            if opt_kb {
-                (size, DEFAULT_BLOCK_SIZE)
-            } else {
-                (size, size)
-            }
+/// File lengths and allocated space can use different units, e.g. with
+/// `BLOCKSIZE=human-readable` or `LS_BLOCK_SIZE=si` and `-k`.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct SizeUnit {
+    pub(crate) format: SizeFormat,
+    pub(crate) divisor: u64,
+}
+
+impl SizeUnit {
+    const DECIMAL: Self = Self {
+        format: SizeFormat::Decimal,
+        divisor: 1,
+    };
+    const BINARY: Self = Self {
+        format: SizeFormat::Binary,
+        divisor: 1,
+    };
+    const fn blocks(divisor: u64) -> Self {
+        Self {
+            format: SizeFormat::Bytes,
+            divisor,
         }
-        parse_block_size::BlockSizeEnv::SetButInvalid => (DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE),
-        parse_block_size::BlockSizeEnv::NotSet => {
-            // Neither LS_BLOCK_SIZE nor BLOCK_SIZE was set; check BLOCKSIZE
-            // which only affects allocation display, not file size.
-            match parse_block_size::block_size_from_env(&["BLOCKSIZE"]) {
-                parse_block_size::BlockSizeEnv::Found(size) => {
-                    if opt_kb {
-                        (DEFAULT_FILE_SIZE_BLOCK_SIZE, DEFAULT_BLOCK_SIZE)
-                    } else {
-                        (DEFAULT_FILE_SIZE_BLOCK_SIZE, size)
-                    }
-                }
-                parse_block_size::BlockSizeEnv::SetButInvalid => {
-                    // BLOCKSIZE was set but invalid: stop lookup, use defaults.
-                    (DEFAULT_FILE_SIZE_BLOCK_SIZE, DEFAULT_BLOCK_SIZE)
-                }
-                parse_block_size::BlockSizeEnv::NotSet => {
-                    if std::env::var_os("POSIXLY_CORRECT").is_some() && !opt_kb {
-                        (DEFAULT_FILE_SIZE_BLOCK_SIZE, POSIXLY_CORRECT_BLOCK_SIZE)
-                    } else {
-                        (DEFAULT_FILE_SIZE_BLOCK_SIZE, DEFAULT_BLOCK_SIZE)
-                    }
-                }
-            }
+    }
+
+    fn automatic(text: &str) -> Option<Self> {
+        if text.is_empty() {
+            return None;
         }
+        if "human-readable".starts_with(text) {
+            Some(Self::BINARY)
+        } else if "si".starts_with(text) {
+            Some(Self::DECIMAL)
+        } else {
+            None
+        }
+    }
+}
+
+/// The first set variable wins, even when invalid. BLOCKSIZE only controls
+/// allocations. -k overrides the allocation unit without changing lengths.
+fn resolve_block_sizes_from_env(opt_kb: bool) -> (SizeUnit, SizeUnit) {
+    let bytes = SizeUnit::blocks(DEFAULT_FILE_SIZE_BLOCK_SIZE);
+    let kib = SizeUnit::blocks(DEFAULT_BLOCK_SIZE);
+    for var in ["LS_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE"] {
+        if let Ok(value) = std::env::var(var) {
+            let unit = SizeUnit::automatic(&value)
+                .or_else(|| parse_size_non_zero_u64(&value).ok().map(SizeUnit::blocks))
+                .unwrap_or(kib);
+            let file = if var == "BLOCKSIZE" { bytes } else { unit };
+            return (file, if opt_kb { kib } else { unit });
+        }
+    }
+    if !opt_kb && std::env::var_os("POSIXLY_CORRECT").is_some() {
+        (bytes, SizeUnit::blocks(POSIXLY_CORRECT_BLOCK_SIZE))
+    } else {
+        (bytes, kib)
     }
 }
 
@@ -223,7 +239,7 @@ pub struct Config {
     pub(crate) reverse: bool,
     pub(crate) dereference: Dereference,
     pub(crate) ignore_patterns: Vec<Pattern>,
-    pub(crate) size_format: SizeFormat,
+    pub(crate) allocation_unit: SizeUnit,
     pub(crate) directory: bool,
     pub(crate) time: MetadataTimeField,
     #[cfg(unix)]
@@ -231,10 +247,8 @@ pub struct Config {
     pub(crate) color: Option<LsColors>,
     pub(crate) long: LongFormat,
     pub(crate) alloc_size: bool,
-    pub(crate) file_size_block_size: u64,
+    pub(crate) file_unit: SizeUnit,
     pub(crate) digit_grouping: bool,
-    #[allow(dead_code)]
-    pub(crate) block_size: u64, // is never read on Windows
     pub(crate) width: u16,
     // Dir and vdir needs access to this field
     pub quoting_style: QuotingStyle,
@@ -423,9 +437,11 @@ fn extract_time(options: &clap::ArgMatches) -> MetadataTimeField {
     }
 }
 
-/// Some env variables can be passed
-/// For now, we are only verifying if empty or not and known for `TERM`
 fn is_color_compatible_term() -> bool {
+    // Explicit color rules take precedence over terminal defaults.
+    if std::env::var_os("LS_COLORS").is_some_and(|s| !s.is_empty()) {
+        return true;
+    }
     let term = std::env::var_os("TERM");
     let colorterm = std::env::var_os("COLORTERM");
 
@@ -806,17 +822,10 @@ impl Config {
             .max_by_key(|(index, _)| *index)
             .map(|(_, mode)| mode);
 
-        let size_format = match size_mode {
-            Some(SizeMode::Si) => SizeFormat::Decimal,
-            Some(SizeMode::HumanReadable) => SizeFormat::Binary,
-            _ => SizeFormat::Bytes,
-        };
-
-        let (file_size_block_size, block_size) = match size_mode {
-            Some(SizeMode::Si) => (DEFAULT_FILE_SIZE_BLOCK_SIZE, 1000),
-            Some(SizeMode::HumanReadable) => (DEFAULT_FILE_SIZE_BLOCK_SIZE, DEFAULT_BLOCK_SIZE),
-            // --block-size also overrides -k.
-            Some(SizeMode::Block { size, .. }) => (size, size),
+        let (file_unit, allocation_unit) = match size_mode {
+            Some(SizeMode::Si) => (SizeUnit::DECIMAL, SizeUnit::DECIMAL),
+            Some(SizeMode::HumanReadable) => (SizeUnit::BINARY, SizeUnit::BINARY),
+            Some(SizeMode::Block { size, .. }) => (SizeUnit::blocks(size), SizeUnit::blocks(size)),
             None => resolve_block_sizes_from_env(options.get_flag(options::size::KIBIBYTES)),
         };
 
@@ -1019,7 +1028,7 @@ impl Config {
             reverse: options.get_flag(options::REVERSE),
             dereference,
             ignore_patterns,
-            size_format,
+            allocation_unit,
             directory: options.get_flag(options::DIRECTORY),
             time,
             color,
@@ -1027,7 +1036,7 @@ impl Config {
             inode: options.get_flag(options::INODE),
             long,
             alloc_size: options.get_flag(options::size::ALLOCATION_SIZE),
-            file_size_block_size,
+            file_unit,
             // Digit grouping applies only when a numeric --block-size wins and asks for it.
             digit_grouping: matches!(
                 size_mode,
@@ -1036,7 +1045,6 @@ impl Config {
                     ..
                 })
             ),
-            block_size,
             width,
             quoting_style,
             show_control_chars: options.get_flag(options::SHOW_CONTROL_CHARS),

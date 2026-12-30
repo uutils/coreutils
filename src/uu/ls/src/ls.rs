@@ -800,7 +800,8 @@ pub struct PathData<'a> {
     // can be used to avoid reading the filetype. Can be also called d_type:
     // https://www.gnu.org/software/libc/manual/html_node/Directory-Entries.html
     de: RefCell<Option<DirEntry>>,
-    security_context: OnceCell<Box<str>>,
+    security_context: OnceCell<Cow<'static, str>>,
+    acl: OnceCell<bool>,
     // Name of the file - will be empty for . or ..
     display_name: PathDataDisplayName<'a>,
     // PathBuf that all above data corresponds to
@@ -836,16 +837,10 @@ impl<'a> PathData<'a> {
         // For '..', the filename is None
         let display_name = if let Some(name) = file_name {
             PathDataDisplayName::Custom(name)
-        } else if command_line {
+        } else if command_line || dir_entry.is_some() {
             PathDataDisplayName::SelfReferential
         } else {
-            PathDataDisplayName::Custom(
-                dir_entry
-                    .as_ref()
-                    .map(DirEntry::file_name)
-                    .unwrap_or_default()
-                    .into(),
-            )
+            PathDataDisplayName::Custom(OsStr::new("").into())
         };
 
         let md: OnceCell<Option<Metadata>> = OnceCell::new();
@@ -873,7 +868,6 @@ impl<'a> PathData<'a> {
         // Why prefer to check the DirEntry file_type()?  B/c the call is
         // nearly free compared to a metadata() call on a Path
         let ft: OnceCell<Option<FileType>> = OnceCell::new();
-        let security_context: OnceCell<Box<str>> = OnceCell::new();
 
         let de: RefCell<Option<DirEntry>> = if let Some(de) = dir_entry {
             if must_dereference && let Ok(md_pb) = p_buf.metadata() {
@@ -894,7 +888,8 @@ impl<'a> PathData<'a> {
             md,
             ft,
             de,
-            security_context,
+            security_context: OnceCell::new(),
+            acl: OnceCell::new(),
             display_name,
             p_buf,
             must_dereference,
@@ -974,7 +969,7 @@ impl<'a> PathData<'a> {
             if self.must_dereference && self.metadata().is_none() {
                 return "?".into();
             }
-            get_security_context(&self.p_buf, self.must_dereference, config).into()
+            get_security_context(&self.p_buf, self.must_dereference, config)
         })
     }
 
@@ -1183,7 +1178,7 @@ pub fn list_with_output<O: LsOutput>(
     output: &mut O,
 ) -> UResult<()> {
     let mut files = Vec::with_capacity(locs.len());
-    let mut dirs = Vec::with_capacity(locs.len());
+    let mut dirs = Vec::with_capacity(if config.directory { 0 } else { locs.len() });
     let initial_locs_len = locs.len();
 
     for loc in locs {
@@ -1227,7 +1222,7 @@ pub fn list_with_output<O: LsOutput>(
         output.write_entries(&files, config)?;
     }
 
-    let mut entries = Vec::<PathData>::with_capacity(2);
+    let mut entries = Vec::<PathData>::new();
 
     for (pos, path_data) in dirs.iter().enumerate() {
         // Do read_dir call here to match GNU semantics by printing
@@ -1305,30 +1300,31 @@ fn collect_directory_entries<O: LsOutput>(
 ) -> UResult<()> {
     entries.clear();
 
+    let dir = path_data.path();
     if config.files == Files::All {
-        entries.push(PathData::new(
-            path_data.path().to_path_buf().into(),
-            None,
-            Some(OsStr::new(".").into()),
-            config,
-            false,
-            true,
-        ));
-        entries.push(PathData::new(
-            dotdot_path(path_data.path()).into(),
-            None,
-            Some(OsStr::new("..").into()),
-            config,
-            false,
-            true,
-        ));
+        for name in [".", ".."] {
+            if display::is_ignored(OsStr::new(name), config) {
+                continue;
+            }
+            // For a symlink operand, "link/." denotes the directory itself.
+            let path = if name == "." {
+                dir.join(".")
+            } else {
+                dotdot_path(dir)
+            };
+            entries.push(PathData::new(
+                path.into(),
+                None,
+                Some(OsStr::new(name).into()),
+                config,
+                false,
+                true,
+            ));
+        }
     }
 
-    let dir = path_data.path();
-    // Entries of "." get no "./" prefix, so error messages name them as given by `read_dir`.
     let dir_is_dot = dir.as_os_str() == ".";
-
-    for raw_entry in read_dir.by_ref() {
+    for raw_entry in read_dir {
         let dir_entry = match raw_entry {
             Ok(path) => path,
             Err(err) => {
@@ -1340,17 +1336,20 @@ fn collect_directory_entries<O: LsOutput>(
 
         let file_name = dir_entry.file_name();
         if should_display(&dir_entry, &file_name, config) {
-            // What `dir_entry.path()` returns, as `read_dir` was opened on `path_data.path()`,
-            // but allocated at its final size instead of grown to it.
-            let mut path = PathBuf::with_capacity(dir.as_os_str().len() + 1 + file_name.len());
-            if !dir_is_dot {
+            // For "." the path and the displayed name are identical. Move the
+            // existing name into the path instead of allocating a second copy.
+            let (path, name) = if dir_is_dot {
+                (PathBuf::from(file_name), None)
+            } else {
+                let mut path = PathBuf::with_capacity(dir.as_os_str().len() + 1 + file_name.len());
                 path.push(dir);
-            }
-            path.push(&file_name);
+                path.push(&file_name);
+                (path, Some(file_name.into()))
+            };
             entries.push(PathData::new(
                 path.into(),
                 Some(dir_entry),
-                Some(file_name.into()),
+                name,
                 config,
                 false,
                 false,
@@ -1358,10 +1357,8 @@ fn collect_directory_entries<O: LsOutput>(
         }
     }
 
-    sort_entries(entries, config);
-    // Shrinking an empty listing would free the buffer the next directory then regrows.
-    if !entries.is_empty() {
-        entries.shrink_to_fit();
+    if config.sort != Sort::None {
+        sort_entries(entries, config);
     }
 
     Ok(())
@@ -1558,6 +1555,9 @@ pub fn list(locs: Vec<&Path>, config: &Config) -> UResult<()> {
 }
 
 fn sort_entries(entries: &mut [PathData], config: &Config) {
+    if entries.len() < 2 {
+        return;
+    }
     // The order the name sort uses. Sorting by time falls back on it so that
     // entries sharing a timestamp come out in a fixed order rather than in
     // whatever order the directory was read in, which is what GNU ls does and
@@ -1588,17 +1588,34 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
                 b.metadata()
                     .map_or(0, Metadata::len)
                     .cmp(&a.metadata().map_or(0, Metadata::len))
-                    .then(a.file_name().cmp(b.file_name()))
+                    .then_with(|| a.file_name().cmp(b.file_name()))
             });
         }
-        // The default sort in GNU ls is case insensitive
+        Sort::Name if !use_locale && entries.len() >= 128 => {
+            // PathData includes an inline Metadata cache. Sort indices instead
+            // of moving those large records on every comparison.
+            let mut order: Vec<_> = (0..entries.len()).collect();
+            order.sort_unstable_by_key(|&i| entries[i].display_name());
+            // Follow each permutation cycle once, marking visited positions
+            // by restoring their identity mapping.
+            for start in 0..order.len() {
+                let mut i = start;
+                while order[i] != start {
+                    let next = order[i];
+                    entries.swap(i, next);
+                    order[i] = i;
+                    i = next;
+                }
+                order[i] = i;
+            }
+        }
         Sort::Name => entries.sort_unstable_by(name_cmp),
         Sort::Version => entries.sort_unstable_by(|a, b| {
             version_cmp(
                 os_str_as_bytes_lossy(a.display_name()).as_ref(),
                 os_str_as_bytes_lossy(b.display_name()).as_ref(),
             )
-            .then(a.path().cmp(b.path()))
+            .then_with(|| a.path().cmp(b.path()))
         }),
         Sort::Extension => entries.sort_unstable_by(|a, b| {
             // The extension runs from the last dot, so ".", ".." and dotfiles have one too.
@@ -1608,12 +1625,31 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             });
             ext_a.cmp(ext_b).then_with(|| name_cmp(a, b))
         }),
-        Sort::Width => entries.sort_unstable_by(|a, b| {
-            a.display_name()
-                .len()
-                .cmp(&b.display_name().len())
-                .then(a.display_name().cmp(b.display_name()))
-        }),
+        Sort::Width
+            if matches!(
+                config.quoting_style,
+                quoting_style::QuotingStyle::Literal { .. }
+            ) && entries.iter().all(|e| {
+                e.display_name()
+                    .as_encoded_bytes()
+                    .iter()
+                    .all(|b| matches!(b, b' '..=b'~'))
+            }) =>
+        {
+            // Printable ASCII needs neither quoting nor width conversion.
+            entries.sort_unstable_by(|a, b| {
+                a.display_name()
+                    .len()
+                    .cmp(&b.display_name().len())
+                    .then_with(|| name_cmp(a, b))
+            });
+        }
+        Sort::Width => {
+            // Measure each escaped name once. Stable sorting preserves the
+            // name order for ties, including names with different byte lengths.
+            entries.sort_unstable_by(name_cmp);
+            entries.sort_by_cached_key(|entry| display::name_width(entry.display_name(), config));
+        }
         Sort::None => {}
     }
 
@@ -1622,24 +1658,22 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
     }
 
     if config.group_directories_first && config.sort != Sort::None {
-        entries.sort_by_key(|p| {
-            let ft = {
-                // We will always try to deref symlinks to group directories, so PathData.md
-                // is not always useful.
-                if p.must_dereference {
-                    p.file_type()
-                } else {
-                    None
-                }
+        // A symlink target lookup can be expensive and may change during
+        // sorting. Compute it just once and preserve the order within groups.
+        entries.sort_by_cached_key(|p| {
+            // read_dir already supplied the type for most entries. Only
+            // symlinks and unknown types require a target lookup here.
+            let known = if p.must_dereference {
+                p.file_type()
+            } else {
+                p.ft.get()
+                    .and_then(Option::as_ref)
+                    .filter(|ft| !ft.is_symlink())
             };
-
-            !match ft {
-                None => {
-                    // If it metadata cannot be determined, treat as a file.
-                    get_metadata(&p.p_buf, true).is_ok_and(|m| m.is_dir())
-                }
-                Some(ft) => ft.is_dir(),
-            }
+            !known.map_or_else(
+                || get_metadata(&p.p_buf, true).is_ok_and(|m| m.is_dir()),
+                FileType::is_dir,
+            )
         });
     }
 }
@@ -1664,7 +1698,7 @@ fn get_block_bytes(md: &Metadata) -> u64 {
     }
 }
 
-/// Scale an allocated size in bytes to `config.block_size`.
+/// Scale an allocated size in bytes to the configured allocation unit.
 ///
 /// A partly used block still occupies a whole block, so the division rounds
 /// up: with `--block-size=1000`, 4096 allocated bytes are five blocks, not
@@ -1674,12 +1708,7 @@ fn get_block_bytes(md: &Metadata) -> u64 {
 fn scale_block_bytes(bytes: u64, config: &Config) -> u64 {
     #[cfg(unix)]
     {
-        use uucore::format::human::SizeFormat;
-
-        match config.size_format {
-            SizeFormat::Binary | SizeFormat::Decimal => bytes,
-            SizeFormat::Bytes => bytes.div_ceil(config.block_size),
-        }
+        bytes.div_ceil(config.allocation_unit.divisor)
     }
     // On non-unix `get_block_bytes` falls back to the file size rather than an
     // allocation figure, which was never scaled here. Left as it was.
@@ -1713,11 +1742,7 @@ fn file_is_executable(md: &Metadata) -> bool {
     )),
     allow(unused_variables)
 )]
-fn get_security_context<'a>(
-    path: &'a Path,
-    must_dereference: bool,
-    config: &'a Config,
-) -> Cow<'a, str> {
+fn get_security_context(path: &Path, must_dereference: bool, config: &Config) -> Cow<'static, str> {
     static SUBSTITUTE_STRING: &str = "?";
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]

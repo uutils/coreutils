@@ -2368,20 +2368,21 @@ fn test_ls_long_ctime() {
 }
 
 #[test]
-#[ignore = ""]
+#[ignore = "requires filesystem support for distinct file creation times"]
 fn test_ls_order_birthtime() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
 
-    /*
-        Here we make 2 files with a timeout in between.
-        After creating the first file try to sync it.
-        This ensures the file gets created immediately instead of being saved
-        inside the OS's IO operation buffer.
-        Without this, both files might accidentally be created at the same time.
-    */
-    at.make_file("test-birthtime-1").sync_all().unwrap();
-    at.make_file("test-birthtime-2").sync_all().unwrap();
+    // sync_all does not advance the filesystem clock. A tie would exercise
+    // the name tiebreaker instead of ordering by birth time.
+    let first = at.make_file("test-birthtime-1");
+    sleep(Duration::from_millis(100));
+    let second = at.make_file("test-birthtime-2");
+    let earlier = first.metadata().unwrap().created().unwrap();
+    let later = second.metadata().unwrap().created().unwrap();
+    assert!(later > earlier, "fixture needs distinct birth times");
+    // Make modification time disagree with birth time.
+    first.set_modified(later + Duration::from_secs(60)).unwrap();
     at.open("test-birthtime-1");
 
     let result = scene.ucmd().arg("--time=birth").arg("-t").succeeds();
@@ -3304,7 +3305,7 @@ mod quoting {
                 ("c", "\"dir\\nname\"", "\"./dir\\nname\""),
                 ("escape", "dir\\nname", "./dir\\nname"),
             ],
-            &[],
+            &["--show-control-chars"],
         );
 
         check_quoting_dirname(
@@ -4352,6 +4353,7 @@ fn test_ls_quoting_style() {
             ("--quoting-style=literal", "one\\two"),
             ("-N", "one\\two"),
             ("--quoting-style=c", "\"one\\\\two\""),
+            ("--quoting-style=c-maybe", "one\\two"),
             ("-Q", "\"one\\\\two\""),
             ("--quote-name", "\"one\\\\two\""),
             ("--quoting-style=escape", "one\\\\two"),
@@ -5839,6 +5841,42 @@ fn test_tabsize_option() {
     scene.ucmd().arg("-T").fails();
 }
 
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_grid_preserves_native_names_and_literal_replacement_characters() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let scene = TestScenario::new(util_name!());
+    for name in [b"a\xff".as_slice(), b"bx", b"c\xef\xbf\xbd", b"dx"] {
+        scene.fixtures.touch(OsStr::from_bytes(name));
+    }
+    for (direction, tabs, expected) in [
+        ("-C", "-T0", b"a\xff  c\xef\xbf\xbd\nbx  dx\n".as_slice()),
+        ("-x", "-T0", b"a\xff  bx\nc\xef\xbf\xbd  dx\n"),
+        ("-C", "-T4", b"a\xff\tc\xef\xbf\xbd\nbx\tdx\n"),
+        ("-x", "-T4", b"a\xff\tbx\nc\xef\xbf\xbd\tdx\n"),
+    ] {
+        scene
+            .ucmd()
+            .env("LC_ALL", "C.UTF-8")
+            .args(&[direction, "-N", "-w6", tabs])
+            .succeeds()
+            .stdout_only_bytes(expected);
+    }
+    // An invalid byte must not force a new row at the C locale width limit.
+    for locale in ["C", "POSIX"] {
+        scene
+            .ucmd()
+            .env("LC_ALL", locale)
+            .args(&["-CN", "-w5", "-T0"])
+            .arg(OsStr::from_bytes(b"a\xff"))
+            .arg("bx")
+            .succeeds()
+            .stdout_only_bytes(b"a\xff  bx\n");
+    }
+}
+
 #[test]
 fn test_tabsize_formatting() {
     let scene = TestScenario::new(util_name!());
@@ -7230,6 +7268,9 @@ fn test_ls_hyperlink_symlink_target_handling() {
         .unwrap();
     assert!(file_link_line.contains(" -> "));
     let target_part = file_link_line.split(" -> ").nth(1).unwrap();
+    assert!(target_part.starts_with("\x1b]8;;file://"));
+    assert!(target_part.contains("target_file.txt\x1b\\"));
+    assert!(target_part.ends_with("target_file.txt\x1b]8;;\x1b\\"));
     assert!(!target_part.contains("\x1b["));
     assert!(!target_part.ends_with("\x1b[K"));
 
@@ -7248,6 +7289,8 @@ fn test_ls_hyperlink_symlink_target_handling() {
     assert!(missing_link_line.contains(" -> "));
     let missing_target_part = missing_link_line.split(" -> ").nth(1).unwrap();
     assert!(missing_target_part.contains("\x1b["));
+    #[cfg(unix)]
+    assert!(missing_target_part.contains("/nonexistent\x1b\\"));
 }
 
 #[test]
@@ -8371,10 +8414,13 @@ fn test_f_overrides_sort_flags() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
 
-    // Create files with different sizes for predictable sort order
-    at.write("small.txt", "a"); // 1 byte
-    at.write("medium.txt", "bb"); // 2 bytes
-    at.write("large.txt", "ccc"); // 3 bytes
+    // Both '.' and '..' are sorted by size with -a. Keep the parent
+    // private so parallel tests creating temporary directories cannot
+    // change its size between the baseline and the -f invocation.
+    at.mkdir("files");
+    at.write("files/small.txt", "a"); // 1 byte
+    at.write("files/medium.txt", "bb"); // 2 bytes
+    at.write("files/large.txt", "ccc"); // 3 bytes
 
     // Get baseline outputs (include -a to match -f behavior which shows all files)
     let out_s = scene
@@ -8382,6 +8428,7 @@ fn test_f_overrides_sort_flags() {
         .arg("-S")
         .arg("-a")
         .arg("-1")
+        .arg("files")
         .succeeds()
         .stdout_move_str();
     let out_u = scene
@@ -8389,6 +8436,7 @@ fn test_f_overrides_sort_flags() {
         .arg("-U")
         .arg("-a")
         .arg("-1")
+        .arg("files")
         .succeeds()
         .stdout_move_str();
 
@@ -8398,6 +8446,7 @@ fn test_f_overrides_sort_flags() {
         .arg("-f")
         .arg("-S")
         .arg("-1")
+        .arg("files")
         .succeeds()
         .stdout_move_str();
     assert_eq!(
@@ -8411,6 +8460,7 @@ fn test_f_overrides_sort_flags() {
         .arg("-S")
         .arg("-f")
         .arg("-1")
+        .arg("files")
         .succeeds()
         .stdout_move_str();
     assert_eq!(
@@ -9105,4 +9155,329 @@ fn test_ls_output_format_text(#[case] args: &[&str], #[case] plain: &str) {
     scene.fixtures.touch("lone");
     let expected = scene.ucmd().arg(plain).succeeds().stdout_move_str();
     scene.ucmd().args(args).succeeds().stdout_only(expected);
+}
+
+#[test]
+fn test_grid_skips_a_single_column_tab() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["abc", "def"] {
+        scene.fixtures.touch(name);
+    }
+    for direction in ["-C", "-x"] {
+        for (tabs, expected) in [("-T4", "abc  def\n"), ("-T1", "abc\t def\n")] {
+            scene
+                .ucmd()
+                .args(&[direction, "-w20", tabs])
+                .succeeds()
+                .stdout_only(expected);
+        }
+    }
+}
+
+#[test]
+fn test_literal_names_and_rendered_names_keep_their_separators() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["a,b", "two words"] {
+        scene.fixtures.touch(name);
+    }
+    for (args, expected) in [
+        (vec!["--zero"], "a,b\0two words\0"),
+        (vec!["-1N"], "a,b\ntwo words\n"),
+        (vec!["-1Q"], "\"a,b\"\n\"two words\"\n"),
+        (vec!["-CN", "-w0"], "a,b  two words\n"),
+        (vec!["-mb", "-w0"], "a\\,b, two\\ words\n"),
+    ] {
+        scene
+            .ucmd()
+            .args(&args)
+            .succeeds()
+            .stdout_only_bytes(expected.as_bytes());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_comma_wrapping_reserves_only_nonfinal_separators() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["a\nb", "c,d", "end"] {
+        scene.fixtures.touch(name);
+    }
+    // Width 8 fits the final pair without a trailing comma, but the
+    // first pair needs a ninth column for its comma.
+    for (args, expected) in [
+        (vec!["-mN", "-w8"], "a?b,\nc,d, end\n"),
+        (vec!["-mN", "-w9"], "a?b, c,d,\nend\n"),
+        (vec!["-mN", "-w0"], "a\nb, c,d, end\n"),
+        (vec!["--zero", "-mN", "-w9"], "a\nb, c,d,\0end\0"),
+    ] {
+        scene
+            .ucmd()
+            .env("LC_ALL", "C")
+            .args(&args)
+            .succeeds()
+            .stdout_only_bytes(expected.as_bytes());
+    }
+}
+
+#[test]
+fn test_zero_terminates_every_wrapped_row() {
+    let scene = TestScenario::new(util_name!());
+    for name in ["abc", "def"] {
+        scene.fixtures.touch(name);
+    }
+    for (format, width, expected) in [
+        ("-x", "-w4", "abc\0def\0"),
+        ("-C", "-w4", "abc\0def\0"),
+        ("-C", "-w0", "abc  def\0"),
+        ("-m", "-w4", "abc,\0def\0"),
+    ] {
+        scene
+            .ucmd()
+            .args(&["--zero", format, width])
+            .succeeds()
+            .stdout_only_bytes(expected.as_bytes());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn test_group_directories_first_marks_only_directory_link_targets() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("target");
+    at.touch("file");
+    std::os::unix::fs::symlink("target", at.plus("link")).unwrap();
+    std::os::unix::fs::symlink("file", at.plus("regular")).unwrap();
+    std::os::unix::fs::symlink("missing", at.plus("broken")).unwrap();
+    // Group by target type, preserving reverse order within each group.
+    scene
+        .ucmd()
+        .env("LC_ALL", "C")
+        .args(&["-1r", "--group-directories-first"])
+        .succeeds()
+        .stdout_only("target\nlink\nregular\nfile\nbroken\n");
+    scene
+        .ucmd()
+        .args(&["-lp", "--group-directories-first"])
+        .succeeds()
+        .stdout_contains("link -> target/\n")
+        .stdout_contains("regular -> file\n")
+        .stdout_contains("broken -> missing\n")
+        .no_stderr();
+    scene
+        .ucmd()
+        .arg("-lp")
+        .succeeds()
+        .stdout_contains("link -> target\n");
+}
+
+#[test]
+fn test_explicit_color_rules_override_dumb_terminal() {
+    let (at, mut command) = at_and_ucmd!();
+    at.mkdir("directory");
+    command
+        .env("TERM", "dumb")
+        .env("LS_COLORS", "di=01;34")
+        .args(&["--color=always", "-1"])
+        .succeeds()
+        .stdout_contains("\x1b[01;34mdirectory\x1b[0m");
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_sort_width_measures_rendered_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch(OsStr::from_bytes(b"z\xff"));
+    scene.fixtures.touch("aa");
+    for (style, expected) in [
+        ("-N", b"z\xff\naa\n".as_slice()),
+        ("-Q", b"\"aa\"\n\"z\\377\"\n"),
+    ] {
+        scene
+            .ucmd()
+            .env("LC_ALL", "C")
+            .args(&["--sort=width", style])
+            .succeeds()
+            .stdout_only_bytes(expected);
+    }
+}
+
+#[test]
+fn test_unsorted_all_respects_ignore_patterns_for_dot_entries() {
+    let (at, mut command) = at_and_ucmd!();
+    at.touch("alpha");
+    at.touch("beta");
+    command
+        .args(&["-1f", "-Ialpha", "-I."])
+        .succeeds()
+        .stdout_only("..\nbeta\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+fn test_dot_in_symlink_directory_is_a_directory() {
+    let (at, mut command) = at_and_ucmd!();
+    at.mkdir("target");
+    at.symlink_dir("target", "link");
+    let result = command.args(&["-1fp", "link"]).succeeds();
+    let mut names: Vec<_> = result.stdout_str().lines().collect();
+    names.sort_unstable();
+    assert_eq!(names, ["../", "./"]);
+}
+
+#[test]
+fn test_vertical_grid_resets_first_color_in_output_order() {
+    let (at, mut command) = at_and_ucmd!();
+    at.touch("a");
+    at.mkdir("b");
+    at.mkdir("c");
+    at.touch("d");
+    command
+        .env("TERM", "dumb")
+        .env("LS_COLORS", "di=01;34")
+        .args(&["--color=always", "-C", "-w6"])
+        .succeeds()
+        .stdout_only("a  \x1b[0m\x1b[01;34mc\x1b[0m\n\x1b[01;34mb\x1b[0m  d\n");
+}
+
+#[test]
+fn test_grid_quote_padding_precedes_color_reset() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("a space");
+    scene.fixtures.touch("z.tint");
+    for direction in ["-C", "-x"] {
+        for (width, separator) in [("-w40", "  "), ("-w15", "\n")] {
+            scene
+                .ucmd()
+                .env("LC_ALL", "C")
+                .env("TERM", "xterm")
+                .env("LS_COLORS", "*.tint=35")
+                .args(&[
+                    direction,
+                    width,
+                    "-T0",
+                    "--color=always",
+                    "--quoting-style=shell",
+                ])
+                .succeeds()
+                .stdout_only(format!(
+                    "'a space'{separator} \x1b[0m\x1b[35mz.tint\x1b[0m\n"
+                ));
+        }
+    }
+}
+
+#[test]
+fn test_block_size_env_formats_lengths_and_allocations_independently() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write_bytes("file", &[0; 2048]);
+    for (var, value, flags, length) in [
+        ("BLOCK_SIZE", "human-readable", "-ls", "2.0K"),
+        ("LS_BLOCK_SIZE", "si", "-ls", "2.1k"),
+        ("BLOCKSIZE", "human-readable", "-ls", "2048"),
+        ("BLOCK_SIZE", "human-readable", "-lsk", "2.0K"),
+        ("BLOCK_SIZE", "si", "-lsh", "2.0K"),
+    ] {
+        let result = scene
+            .ucmd()
+            .env(var, value)
+            .args(&[flags, "file"])
+            .succeeds();
+        result.stdout_contains(format!(" {length} "));
+        // WASI exposes the length but no host filesystem block count.
+        #[cfg(all(unix, not(wasi_runner), not(target_os = "openbsd")))]
+        {
+            let bytes = scene.fixtures.metadata("file").blocks() * 512;
+            let blocks = if flags.ends_with('k') {
+                bytes.div_ceil(1024).to_string()
+            } else if value == "si" && !flags.ends_with('h') {
+                human_readable(bytes, SizeFormat::Decimal)
+            } else {
+                human_readable(bytes, SizeFormat::Binary)
+            };
+            assert!(result.stdout_str().starts_with(&format!("{blocks} ")));
+        }
+    }
+}
+
+#[test]
+fn test_conditional_quote_alignment() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("'first");
+    scene.fixtures.touch("plain");
+    scene.fixtures.touch("with'quote");
+    for (style, expected) in [
+        ("literal", "'first  plain  with'quote\n"),
+        ("escape", "'first  plain  with'quote\n"),
+        ("shell", "\"'first\"   plain  \"with'quote\"\n"),
+        ("c-maybe", "'first  plain  with'quote\n"),
+    ] {
+        scene
+            .ucmd()
+            .args(&["-C", "-T0", "-w80", "--quoting-style", style])
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_c_maybe_aligns_only_inserted_quotes() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.touch("'first");
+    scene.fixtures.touch("line\nbreak");
+    scene.fixtures.touch("plain");
+    scene
+        .ucmd()
+        .args(&["-C", "-T0", "-w80", "--quoting-style=c-maybe"])
+        .succeeds()
+        .stdout_only(" 'first  \"line\\nbreak\"   plain\n");
+    let result = scene
+        .ucmd()
+        .args(&["-l", "--quoting-style=c-maybe", "--time-style=+TIME"])
+        .succeeds();
+    result
+        .stdout_contains("TIME  'first\n")
+        .stdout_contains("TIME \"line\\nbreak\"\n")
+        .stdout_contains("TIME  plain\n");
+}
+
+#[test]
+fn test_large_name_sort_preserves_all_entries() {
+    let scene = TestScenario::new(util_name!());
+    let mut names: Vec<_> = (0..257).map(|i| format!("item{i:03}")).collect();
+    for i in 0..names.len() {
+        scene.fixtures.touch(&names[i * 71 % names.len()]);
+    }
+    for flag in ["-1", "-1r"] {
+        scene
+            .ucmd()
+            .arg(flag)
+            .succeeds()
+            .stdout_only(format!("{}\n", names.join("\n")));
+        names.reverse();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_embedded_line_breaks_in_names_and_headers() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.mkdir("line\nbreak");
+    for (args, expected) in [
+        (&["-R"][..], ".:\nline?break\n\n./line?break:\n"),
+        (&["-1"], "line?break\n"),
+        (&["-1", "--show-control-chars"], "line\nbreak\n"),
+        (&["-1", "-w0"], "line?break\n"),
+        (&["-C", "-w0"], "line\nbreak\n"),
+        (&["-C", "-w80"], "line?break\n"),
+        (&["--zero"], "line\nbreak\0"),
+        (&["--quoting-style=shell"], "'line?break'\n"),
+    ] {
+        scene.ucmd().args(args).succeeds().stdout_only(expected);
+    }
 }
