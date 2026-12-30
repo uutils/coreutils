@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthChar;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
+use uucore::i18n::charmap::{Encoding, locale_encoding};
 use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::show;
 use uucore::translate;
@@ -293,6 +294,7 @@ fn fold_file_bytewise<T: Read, W: Write>(
     let mut line = Vec::new();
     // Kept across iterations so that a read error is reported only once.
     let mut at_eof = false;
+    let encoding = locale_encoding();
 
     loop {
         // Pull bytes from the reader until we have strictly more than `width`
@@ -301,7 +303,7 @@ fn fold_file_bytewise<T: Read, W: Write>(
         // bounded even on endless streams like /dev/zero, where the old
         // read_until(NL, ..) would buffer forever waiting for a newline.
         // A few extra bytes let us see the end of a character straddling `width`.
-        while !at_eof && line.len() < width + UTF8_MAX_LEN {
+        while !at_eof && line.len() < width.saturating_add(MAX_CHAR_LEN) {
             let buf = fill_buf_or_eof(&mut file, filename);
             if buf.is_empty() {
                 at_eof = true;
@@ -341,9 +343,9 @@ fn fold_file_bytewise<T: Read, W: Write>(
             chunk
                 .iter()
                 .rposition(|c| c.is_ascii_whitespace() && *c != CR)
-                .map_or_else(|| utf8_safe_end(&line, width), |i| i + 1)
+                .map_or_else(|| char_safe_end(&line, width, encoding), |i| i + 1)
         } else {
-            utf8_safe_end(&line, width)
+            char_safe_end(&line, width, encoding)
         };
 
         // A character wider than `width` ends past it: a newline right after
@@ -368,36 +370,24 @@ fn fold_file_bytewise<T: Read, W: Write>(
     Ok(())
 }
 
-const UTF8_MAX_LEN: usize = 4;
+/// Longest character in any supported encoding (UTF-8 and GB18030).
+const MAX_CHAR_LEN: usize = 4;
 
 /// Return where to cut `line` for at most `width` bytes without splitting a
-/// valid UTF-8 character. A character longer than `width` is kept whole.
-fn utf8_safe_end(line: &[u8], width: usize) -> usize {
-    let is_continuation = |b: u8| b & 0xC0 == 0x80;
-    if line.get(width).is_none_or(|b| !is_continuation(*b)) {
+/// character of the locale. A character longer than `width` is kept whole.
+fn char_safe_end(line: &[u8], width: usize, encoding: Encoding) -> usize {
+    if encoding == Encoding::SingleByte {
         return width;
     }
-    for start in (width.saturating_sub(UTF8_MAX_LEN - 1)..width).rev() {
-        if is_continuation(line[start]) {
-            continue;
+    let mut end = 0;
+    while end < width {
+        let len = encoding.char_len(&line[end..]);
+        if end + len > width {
+            return if end == 0 { len } else { end };
         }
-        let tail = &line[start..line.len().min(start + UTF8_MAX_LEN)];
-        let valid = match std::str::from_utf8(tail) {
-            Ok(s) => s,
-            Err(e) => std::str::from_utf8(&tail[..e.valid_up_to()]).unwrap_or(""),
-        };
-        return match valid.chars().next() {
-            Some(c) if start + c.len_utf8() > width => {
-                if start == 0 {
-                    c.len_utf8()
-                } else {
-                    start
-                }
-            }
-            _ => width,
-        };
+        end += len;
     }
-    width
+    end
 }
 
 fn next_tab_stop(col_count: usize) -> usize {

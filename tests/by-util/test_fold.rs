@@ -1064,19 +1064,62 @@ fn test_bytewise_does_not_split_multibyte_characters() {
         ("2", "日\n日", "日\n日"),
     ] {
         new_ucmd!()
+            .env("LC_ALL", "en_US.UTF-8")
             .args(&["-b", "-w", width])
             .pipe_in(input)
             .succeeds()
             .stdout_is(expected);
     }
     new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
         .args(&["-b", "-s", "-w", "5"])
         .pipe_in("éé é\n")
         .succeeds()
         .stdout_is("éé \né\n");
     new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
         .args(&["-b", "-s", "-w", "3"])
         .pipe_in("ééé\n")
         .succeeds()
         .stdout_is("é\né\né\n");
+}
+
+#[test]
+fn test_bytewise_invalid_utf8_around_the_cut() {
+    for (width, input, expected) in [
+        // lone continuation bytes
+        ("1", &b"a\x80\x80b"[..], &b"a\n\x80\n\x80\nb"[..]),
+        ("2", b"a\x80\xc3\xa9", b"a\x80\n\xc3\xa9"),
+        ("2", b"a\xc3\xa9\x80", b"a\n\xc3\xa9\n\x80"),
+        // truncated characters, before more input and at EOF
+        ("2", b"a\xe2\x82x", b"a\xe2\n\x82x"),
+        ("2", b"ab\xc3", b"ab\n\xc3"),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "en_US.UTF-8")
+            .args(&["-b", "-w", width])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is_bytes(expected);
+    }
+}
+
+#[test]
+fn test_bytewise_cuts_at_bytes_in_c_locale() {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&["-b", "-w", "1"])
+        .pipe_in("a\u{e9}b\n")
+        .succeeds()
+        .stdout_is_bytes(b"a\n\xc3\n\xa9\nb\n");
+}
+
+#[test]
+fn test_bytewise_huge_width_with_input_over_8k() {
+    let input = format!("{}\n", "a".repeat(99)).repeat(200);
+    new_ucmd!()
+        .args(&["-b", "-w", &usize::MAX.to_string()])
+        .pipe_in(input.clone())
+        .succeeds()
+        .stdout_is(input);
 }
