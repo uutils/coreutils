@@ -46,6 +46,36 @@ fn test_format_precision_too_large() {
 }
 
 #[test]
+fn test_format_prints_number_past_last_that_prints_as_last() {
+    // With fewer digits than the numbers, the first number past LAST is also
+    // printed when it prints as LAST and differs from the number before it.
+    for (args, out) in [
+        (&["-f", "%.0f", "0.4", "1", "1"][..], "0\n1\n"),
+        (&["-f", "x%03.0fy", "0.1", "1", "1"], "x000y\nx001y\n"),
+        (
+            &["-f", "%.1f", "0.04", "0.1", "0.3"],
+            "0.0\n0.1\n0.2\n0.3\n",
+        ),
+        (&["-f", "%.0e", "0.4", "1", "1"], "4e-01\n1e+00\n"),
+        (&["-f", "%.0f", "0.6", "-1", "0"], "1\n-0\n"),
+        (&["-s", ",", "-f", "%.0f", "0.4", "1", "1"], "0,1\n"),
+    ] {
+        new_ucmd!().args(args).succeeds().stdout_only(out);
+    }
+    // Not when it prints as another number, prints like the number before it,
+    // or doesn't read back as a number, or when nothing was printed.
+    for (args, out) in [
+        (&["-f", "%.0f", "0.6", "1", "1"][..], "1\n"),
+        (&["-f", "%.0f", "0.3", "1", "1.2"], "0\n"),
+        (&["-f", "%.0f", "0.7", "0.2", "1"], "1\n1\n"),
+        (&["-f", "%-3.0f|", "0.4", "1", "1"], "0  |\n"),
+        (&["-f", "%.0f", "1.4", "1", "1"], ""),
+    ] {
+        new_ucmd!().args(args).succeeds().stdout_only(out);
+    }
+}
+
+#[test]
 fn test_format_extreme_exponent_does_not_overflow() {
     // A value with an exponent that does not fit in an i32 used to overflow the
     // hex-float exponent math. GNU seq rejects such astronomically large
