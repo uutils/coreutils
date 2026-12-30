@@ -33,7 +33,6 @@ ln-error-could-not-update = Could not update {$target}: {$error}
 ln-error-will-not-overwrite = will not overwrite just-created {$target} with {$source}
 ln-error-cannot-overwrite-directory = {$dest}: cannot overwrite directory
 ln-prompt-replace = replace {$file}?
-ln-cannot-backup = cannot backup {$file}
 ln-failed-to-access = failed to access {$file}
 ln-failed-to-create-hard-link = failed to create hard link {$dest} => {$source}
 ln-failed-to-create-symbolic-link = failed to create symbolic link {$dest}

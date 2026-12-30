@@ -35,7 +35,6 @@ mv-error-multiple-target-directories = multiple target directories specified
 mv-error-backup-might-destroy-source = backing up {$target} might destroy source;  {$source} not moved
 mv-error-will-not-overwrite-just-created = will not overwrite just-created {$target} with {$source}
 mv-error-not-replacing = not replacing {$target}
-mv-error-cannot-backup = cannot backup {$target}
 mv-error-cannot-move = cannot move {$source} to {$target}
 mv-error-cannot-exchange = cannot exchange {$source} and {$target}
 mv-error-cannot-stat = cannot stat {$path}

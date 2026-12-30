@@ -2207,7 +2207,7 @@ fn backup_dest(
     .map_err(|err| {
         CpError::IoErrContext(
             err,
-            translate!("cp-error-cannot-backup", "dest" => dest.quote()),
+            translate!("backup-error-cannot-backup", "file" => dest.quote()),
         )
     })
 }
@@ -2681,11 +2681,6 @@ fn handle_copy_mode(
             if dest.exists() {
                 if backup_made {
                     fs::remove_file(dest)?;
-                } else if options.backup != BackupMode::None {
-                    let is_symlink = dest.is_symlink();
-                    if backup_dest(dest, options, is_symlink)?.is_some() && !is_symlink {
-                        fs::remove_file(dest)?;
-                    }
                 }
                 force = options.overwrite == OverwriteMode::Clobber(ClobberMode::Force);
             }

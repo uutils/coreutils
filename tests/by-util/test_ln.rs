@@ -622,6 +622,38 @@ fn test_symlink_existing_backup() {
     assert_eq!(at.resolve_link(resulting_backup), file);
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[cfg(all(unix, not(target_os = "android")))]
+#[test]
+fn test_ln_backup_unreadable_dir() {
+    for (extra, src1, src2) in [(&[][..], "a", "b"), (&["-s"], "../a", "../b")] {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.mkdir("d");
+        for (p, s) in [("a", "a"), ("b", "b"), ("d/f", "o")] {
+            at.write(p, s);
+        }
+        at.set_mode("d", 0o300);
+        if std::fs::read_dir(at.plus("d")).is_ok() {
+            at.set_mode("d", 0o755);
+            return;
+        }
+        let run = |a: &[&str]| scene.ucmd().args(extra).args(a).run();
+        let r1 = run(&["--backup=numbered", src1, "d/f"]);
+        let r2 = run(&["--backup=numbered", src2, "d/f"]);
+        let r3 = run(&["--backup=existing", src2, "d/f"]);
+        at.set_mode("d", 0o755);
+        r1.success().no_stderr();
+        r2.code_is(1)
+            .stderr_only("ln: cannot backup 'd/f': File exists\n");
+        r3.success().no_stderr();
+        for (p, want) in [("d/f", "b"), ("d/f~", "a"), ("d/f.~1~", "o")] {
+            assert_eq!(at.read(p), want);
+        }
+        assert!(!at.file_exists("d/f.~2~"));
+    }
+}
+
 #[test]
 fn test_symlink_target_dir() {
     let (at, mut ucmd) = at_and_ucmd!();

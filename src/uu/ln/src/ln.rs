@@ -514,7 +514,7 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             .map_err(|e| {
                 LnError::IoContext(
                     UIoError::from(e),
-                    translate!("ln-cannot-backup", "file" => dst.quote()),
+                    translate!("backup-error-cannot-backup", "file" => dst.quote()),
                 )
             })?;
     }
@@ -561,7 +561,7 @@ pub fn link(src: &Path, dst: &Path, settings: &Settings) -> LnResult<()> {
             fs::rename(p, dst).map_err(|e| {
                 LnError::IoContext(
                     UIoError::from(e),
-                    translate!("ln-cannot-backup", "file" => dst.quote()),
+                    translate!("backup-error-cannot-backup", "file" => dst.quote()),
                 )
             })?;
         }
