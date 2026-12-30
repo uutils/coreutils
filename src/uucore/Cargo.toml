@@ -166,6 +166,7 @@ fast-inc = []
 fs = [
   "dunce",
   "libc",
+  "nix",
   "rustix/fs",
   "rustix/std",
   "windows-sys/Win32_Storage_FileSystem",

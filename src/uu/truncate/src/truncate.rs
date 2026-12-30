@@ -7,7 +7,7 @@
 
 use clap::{Arg, ArgAction, Command};
 use std::ffi::OsString;
-use std::fs::{File, Metadata, OpenOptions, metadata};
+use std::fs::{Metadata, OpenOptions, metadata};
 use std::io::{self, ErrorKind, Seek, SeekFrom};
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
@@ -16,6 +16,7 @@ use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::format_usage;
+use uucore::fs::close_file;
 use uucore::translate;
 use uucore::{show, show_if_err};
 
@@ -262,26 +263,6 @@ fn do_file_truncate(filename: &Path, create: bool, size: u64) -> UResult<()> {
         }
         (truncated, closed) => truncated.and(closed),
     }
-}
-
-/// Close `file`, reporting the error that dropping a [`File`] ignores. A file
-/// system can report a failure to write the data only when the file is closed,
-/// as network and FUSE file systems do.
-#[cfg(unix)]
-fn close_file(file: File) -> io::Result<()> {
-    // This takes ownership of the descriptor, which is released even if
-    // `close` fails, so it is never closed twice.
-    nix::unistd::close(file).map_err(io::Error::from)
-}
-
-#[cfg(not(unix))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "matches the Unix version, which can fail"
-)]
-fn close_file(file: File) -> io::Result<()> {
-    drop(file);
-    Ok(())
 }
 
 /// Block size for file in question, or if file does not yet exist, for the
