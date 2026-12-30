@@ -34,6 +34,7 @@ install-error-cannot-open-for-reading = impossible d'ouvrir { $path } en lecture
 install-error-backup-failed = impossible de sauvegarder { $from } : { $error }
 install-error-read-failed = erreur de lecture de { $path } : { $error }
 install-error-copy-failed = erreur de copie de { $from } vers { $to } : { $error }
+install-error-restore-backup = impossible de restaurer { $dest } depuis { $backup } : { $error }
 install-error-strip-failed = échec du programme strip : { $error }
 install-error-strip-abnormal = le processus strip s'est terminé anormalement - code de sortie : { $code }
 install-error-strip-terminated = le processus strip s'est terminé anormalement

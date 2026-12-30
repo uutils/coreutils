@@ -1087,6 +1087,19 @@ fn cannot_move_error(e: io::Error, source: &Path, target: &Path) -> Box<dyn UErr
     e.map_err_context(|| message)
 }
 
+/// Drop the trailing slashes of `to` when a directory is moved there.
+///
+/// Windows sometimes rejects them with `ERROR_INVALID_PARAMETER`. They are kept
+/// for other sources, which must not be moved to a name ending with a slash.
+#[cfg(windows)]
+fn strip_dir_target_slashes<'a>(from: &Path, to: &'a Path) -> &'a Path {
+    if path_ends_with_terminator(to) && from.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        to.components().as_path()
+    } else {
+        to
+    }
+}
+
 fn rename_with_fallback(
     from: &Path,
     to: &Path,
@@ -1098,6 +1111,9 @@ fn rename_with_fallback(
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
 ) -> io::Result<()> {
+    #[cfg(windows)]
+    let to = strip_dir_target_slashes(from, to);
+
     fs::rename(from, to).or_else(|err| {
         // We will only copy if:
         // 1. Files are on different devices (CrossesDevices / EXDEV error)
@@ -1924,4 +1940,26 @@ fn can_delete_file(_: &Path) -> bool {
     // rename() failing with errors other than EXDEV means the operation cannot
     // succeed even with a copy+delete approach (e.g. permission errors).
     false
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_dir_target_slashes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("dir");
+        let file = tmp.path().join("file");
+        fs::create_dir(&dir).unwrap();
+        fs::write(&file, "").unwrap();
+
+        // `Path` ignores trailing slashes when comparing, `OsStr` does not
+        let strip = |from: &Path, to| strip_dir_target_slashes(from, Path::new(to)).as_os_str();
+        assert_eq!(strip(&dir, "new/"), "new");
+        assert_eq!(strip(&dir, "a\\new\\\\"), "a\\new");
+        assert_eq!(strip(&dir, "new"), "new");
+        assert_eq!(strip(&dir, "C:\\"), "C:\\");
+        assert_eq!(strip(&file, "new/"), "new/");
+    }
 }

@@ -34,6 +34,7 @@ install-error-cannot-open-for-reading = cannot open { $path } for reading: { $er
 install-error-backup-failed = cannot backup { $from }: { $error }
 install-error-read-failed = error reading { $path }: { $error }
 install-error-copy-failed = error copying { $from } to { $to }: { $error }
+install-error-restore-backup = cannot restore { $dest } from { $backup }: { $error }
 install-error-strip-failed = strip program failed: { $error }
 install-error-strip-abnormal = strip process terminated abnormally - exit code: { $code }
 install-error-strip-terminated = strip process terminated abnormally

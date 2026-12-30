@@ -200,6 +200,24 @@ fn test_du_time_style_empty() {
         .stderr_contains("du: invalid argument '' for 'time style'");
 }
 
+#[rstest]
+#[case::arg(&["--time", "--time-style=bogus", "a"], None)]
+#[case::env(&["--time", "a"], Some("bogus"))]
+fn test_du_invalid_time_style_has_no_help_hint(#[case] args: &[&str], #[case] env: Option<&str>) {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("a");
+    let mut cmd = ts.ucmd();
+    if let Some(style) = env {
+        cmd.env("TIME_STYLE", style);
+    }
+    cmd.args(args)
+        .fails_with_code(1)
+        .stderr_contains("du: invalid argument 'bogus' for 'time style'\n")
+        // The message lists the valid styles itself, so the redundant
+        // "Try ... for more information" hint was removed.
+        .stderr_does_not_contain("for more information");
+}
+
 #[test]
 fn test_du_zero_env_block_size() {
     let ts = TestScenario::new(util_name!());
@@ -1972,6 +1990,30 @@ fn test_du_one_file_system_skips_file_on_other_device() {
         .args(&["-Lx", "--inodes", "tree"])
         .succeeds()
         .stdout_only("2\ttree\n");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_du_one_file_system_skips_dereferenced_file() {
+    use std::os::unix::fs::MetadataExt;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("local");
+    let other = unwrap_or_return!(tempfile::tempdir_in("/dev/shm"));
+    if at.plus("local").metadata().unwrap().dev() == other.path().metadata().unwrap().dev() {
+        return; // The test needs two filesystems.
+    }
+    let file = other.path().join("file");
+    std::fs::write(&file, "other").unwrap();
+    at.write("local/file", "local");
+    at.symlink_file(file, "local/link");
+
+    ts.ucmd()
+        .args(&["-Laxb", "local", "local/link"])
+        .succeeds()
+        .stdout_only("5\tlocal/file\n5\tlocal\n5\tlocal/link\n");
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]

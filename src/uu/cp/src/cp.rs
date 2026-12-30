@@ -2013,16 +2013,14 @@ pub(crate) fn copy_attributes(
             let source_perms = {
                 use std::os::unix::fs::PermissionsExt;
                 let mut perms = source_metadata.permissions();
-                perms.set_mode(uucore::safe_copy::preserved_mode(
-                    perms.mode(),
-                    ownership_preserved.get(),
-                ));
-                if apply_umask_to_mode {
+                perms.set_mode(if apply_umask_to_mode {
                     // The umask never covers setuid/setgid, so clear them
                     // explicitly: a non-preserving copy must not carry the
                     // source's set-user/group-ID bits into the new directory.
-                    perms.set_mode(perms.mode() & !0o6000 & !uucore::mode::get_umask());
-                }
+                    perms.mode() & 0o1777 & !uucore::mode::get_umask()
+                } else {
+                    uucore::safe_copy::preserved_mode(perms.mode(), ownership_preserved.get())
+                });
                 perms
             };
             #[cfg(not(unix))]
