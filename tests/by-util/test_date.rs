@@ -2379,94 +2379,67 @@ fn test_date_posix_format_specifiers() {
 #[test]
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn test_date_format_b_french_locale() {
-    // Test both %B and %b formats with French locale using a loop
-    // This test expects localized month names when i18n support is available
+    if !is_locale_available("fr_FR.UTF-8") {
+        return;
+    }
+
+    // The date formatter strips trailing periods from month abbreviations.
     let test_cases = [
-        ("2025-01-15", "janvier", "janv."), // Wednesday = mercredi, mer.
-        ("2025-02-15", "février", "févr."), // Saturday = samedi, sam.
+        ("2025-01-15", "janvier", "janv"),
+        ("2025-02-15", "février", "févr"),
     ];
 
-    for (date, expected_full, expected_abbrev) in &test_cases {
-        let result = new_ucmd!()
-            .env("LC_TIME", "fr_FR.UTF-8")
+    for (date, expected_full, expected_abbrev) in test_cases {
+        new_ucmd!()
+            .env("LC_ALL", "fr_FR.UTF-8")
             .env("TZ", "UTC")
             .arg("-d")
             .arg(date)
             .arg("+%B %b")
-            .succeeds();
-
-        let output = result.stdout_str().trim();
-        let expected = format!("{expected_full} {expected_abbrev}");
-
-        if output == expected {
-            // i18n feature is working - test passed
-            assert_eq!(output, expected);
-        } else {
-            // i18n feature not available, skip test
-            println!(
-                "Skipping French locale test for {date} - i18n feature not available, got: {output}"
-            );
-            return; // Exit early if i18n not available
-        }
+            .succeeds()
+            .stdout_is(format!("{expected_full} {expected_abbrev}\n"));
     }
 }
 
 #[test]
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn test_date_format_a_french_locale() {
-    // Test both %A and %a formats with French locale using a loop
-    // This test expects localized day names when i18n support is available
+    if !is_locale_available("fr_FR.UTF-8") {
+        return;
+    }
+
     let test_cases = [
-        ("2025-01-15", "mercredi", "mer."), // Wednesday
-        ("2025-02-15", "samedi", "sam."),   // Saturday
+        ("2025-01-15", "mercredi", "mer."),
+        ("2025-02-15", "samedi", "sam."),
     ];
 
-    for (date, expected_full, expected_abbrev) in &test_cases {
-        let result = new_ucmd!()
-            .env("LC_TIME", "fr_FR.UTF-8")
+    for (date, expected_full, expected_abbrev) in test_cases {
+        new_ucmd!()
+            .env("LC_ALL", "fr_FR.UTF-8")
             .env("TZ", "UTC")
             .arg("-d")
             .arg(date)
             .arg("+%A %a")
-            .succeeds();
-
-        let output = result.stdout_str().trim();
-        let expected = format!("{expected_full} {expected_abbrev}");
-
-        if output == expected {
-            // i18n feature is working - test passed
-            assert_eq!(output, expected);
-        } else {
-            // i18n feature not available, skip test
-            println!(
-                "Skipping French day locale test for {date} - i18n feature not available, got: {output}"
-            );
-            return; // Exit early if i18n not available
-        }
+            .succeeds()
+            .stdout_is(format!("{expected_full} {expected_abbrev}\n"));
     }
 }
 
 #[test]
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn test_date_french_full_sentence() {
-    let result = new_ucmd!()
-        .env("LANG", "fr_FR.UTF-8")
+    if !is_locale_available("fr_FR.UTF-8") {
+        return;
+    }
+
+    new_ucmd!()
+        .env("LC_ALL", "fr_FR.UTF-8")
         .env("TZ", "UTC")
         .arg("-d")
         .arg("2026-01-21")
         .arg("+Nous sommes le %A %d %B %Y")
-        .succeeds();
-
-    let output = result.stdout_str().trim();
-    let expected = "Nous sommes le mercredi 21 janvier 2026";
-
-    if output == expected {
-        // i18n feature is working - test passed
-        assert_eq!(output, expected);
-    } else {
-        // i18n feature not available, skip test
-        println!("Skipping French full sentence test - i18n feature not available, got: {output}");
-    }
+        .succeeds()
+        .stdout_is("Nous sommes le mercredi 21 janvier 2026\n");
 }
 
 /// `%x`, `%X`, `%r` and `%c` use the locale's `D_FMT`, `T_FMT`, `T_FMT_AMPM` and `D_T_FMT`.
