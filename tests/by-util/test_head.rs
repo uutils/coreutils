@@ -1046,21 +1046,23 @@ fn test_all_but_last_lines() {
 #[case::all_but_last_lines("-n", "-1")]
 #[case::all_but_last_bytes("-c", "-1")]
 fn test_input_read_error(#[case] option: &str, #[case] count: &str) {
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
     new_ucmd!()
         .args(&[option, count, "/proc/self/mem"])
         .fails_with_code(1)
-        .stderr_only("head: error reading '/proc/self/mem': Input/output error\n");
+        .stderr_only(format!("head: error reading '/proc/self/mem': {error}\n"));
 }
 
 #[cfg(target_os = "linux")]
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 fn test_stdin_read_error() {
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
     new_ucmd!()
         .args(&["-n", "1"])
         .set_stdin(std::fs::File::open("/proc/self/mem").unwrap())
         .fails_with_code(1)
-        .stderr_only("head: error reading 'standard input': Input/output error\n");
+        .stderr_only(format!("head: error reading 'standard input': {error}\n"));
 }
 
 #[cfg(target_os = "linux")]

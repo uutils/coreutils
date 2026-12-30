@@ -18,7 +18,7 @@ use std::path::Path;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError, strip_errno};
-use uucore::io::{ReadWriteError, copy_with_errors};
+use uucore::io::{ReadWriteError, copy};
 use uucore::line_ending::LineEnding;
 use uucore::parser::parse_signed_num::number_offset;
 use uucore::parser::parse_size::ParseSizeError;
@@ -266,7 +266,7 @@ fn print_n_bytes(input: impl AsFd, n: u64, out: &mut impl Write) -> CopyResult {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn print_n_bytes(input: impl Read, n: u64, out: &mut impl Write) -> CopyResult {
     // Read the first `n` bytes from the `input` reader.
-    copy_with_errors(&mut input.take(n), out)
+    copy(&mut input.take(n), out)
 }
 
 fn print_n_lines(
@@ -276,7 +276,7 @@ fn print_n_lines(
     out: &mut impl Write,
 ) -> CopyResult {
     // Read the first `n` lines from the `input` reader.
-    copy_with_errors(&mut take_lines(input, n, separator), out)
+    copy(&mut take_lines(input, n, separator), out)
 }
 
 fn print_but_last_n_bytes(mut input: impl Read, n: u64, out: &mut impl Write) -> CopyResult {
@@ -296,7 +296,7 @@ fn print_but_last_n_lines(
     out: &mut impl Write,
 ) -> CopyResult {
     if n == 0 {
-        return copy_with_errors(&mut input, out);
+        return copy(&mut input, out);
     }
     let mut bytes_written: u64 = 0;
     if let Ok(n) = usize::try_from(n) {

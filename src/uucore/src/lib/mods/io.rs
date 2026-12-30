@@ -67,8 +67,8 @@ impl<R: io::Read> io::Read for TrackReadError<R> {
     }
 }
 
-/// Copy from a reader to a writer, preserving which operation failed.
-pub fn copy_with_errors(
+/// Copy from a reader to a writer, returning the byte count or which operation failed.
+pub fn copy(
     reader: &mut impl io::Read,
     writer: &mut impl io::Write,
 ) -> Result<u64, ReadWriteError> {
