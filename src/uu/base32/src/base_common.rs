@@ -75,7 +75,7 @@ impl Config {
             .map(|num| {
                 match num
                     // Like strtoimax, skip leading whitespace
-                    .trim_start_matches(|c: char| c == ' ' || ('\t'..='\r').contains(&c))
+                    .trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r'])
                     .parse::<usize>()
                 {
                     // A size too large to represent turns wrapping off.
