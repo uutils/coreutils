@@ -471,6 +471,31 @@ fn test_regex_or_operator() {
 }
 
 #[test]
+fn test_regex_backslash_in_bracket_list() {
+    new_ucmd!()
+        .args(&["-r", "-s", r"[\]"])
+        .pipe_in(r"cedar\maple\")
+        .succeeds()
+        .stdout_only(r"maple\cedar\");
+
+    // `\d` inside a list is a backslash or a `d`, not a digit
+    new_ucmd!()
+        .args(&["-r", "-s", r"[\d]"])
+        .pipe_in(r"1a\2bd3")
+        .succeeds()
+        .stdout_only(r"32bd1a\");
+}
+
+#[test]
+fn test_regex_escaped_brackets() {
+    new_ucmd!()
+        .args(&["-r", "-s", r"\[\.\]"])
+        .pipe_in("a[.]b[.]")
+        .succeeds()
+        .stdout_only("b[.]a[.]");
+}
+
+#[test]
 fn test_unescaped_middle_anchor() {
     new_ucmd!()
         .args(&["-r", "-s", r"1^2"])

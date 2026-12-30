@@ -233,17 +233,32 @@ fn buffer_tac(data: &[u8], before: bool, separator: &OsStr) -> std::io::Result<(
     Ok(())
 }
 
+/// Returns the index just past the bracket list that starts at `start`, or the
+/// end of `bytes` if the list is not closed.
+fn bracket_list_end(bytes: &[u8], start: usize) -> usize {
+    let mut first = start + 1;
+    if bytes.get(first) == Some(&b'^') {
+        first += 1;
+    }
+    // A `]` in first position is a member of the list
+    bytes
+        .iter()
+        .skip(first + 1)
+        .position(|b| *b == b']')
+        .map_or(bytes.len(), |len| first + 1 + len + 1)
+}
+
 /// Make the regex flavor compatible with `regex` crate
 ///
 /// Concretely:
 /// - Toggle escaping of (), |, {}
 /// - Escape ^ and $ when not at edges
 /// - Leave only ASCII bytes inside []
+/// - Escape backslashes inside []
 /// - Escape non-ASCII bytes as `(?-u:\xFF)` outside []
 fn translate_regex_flavor(bytes: &[u8]) -> String {
     let mut result = Vec::new();
     let mut i = 0;
-    let mut inside_brackets = false;
     let mut prev_was_backslash = false;
     let mut last_byte: Option<u8> = None;
 
@@ -252,12 +267,8 @@ fn translate_regex_flavor(bytes: &[u8]) -> String {
         prev_was_backslash = false;
 
         match b {
-            _ if inside_brackets && !b.is_ascii() => {
-                i += 1;
-                continue;
-            }
-            // Unescape escaped (), |, {} when not inside brackets
-            b'\\' if !inside_brackets && !is_escaped => {
+            // Unescape escaped (), |, {}
+            b'\\' if !is_escaped => {
                 if let Some(next) = bytes.get(i + 1).filter(|c| b"()|{}".contains(c)) {
                     result.push(*next);
                     last_byte = Some(*next);
@@ -269,24 +280,29 @@ fn translate_regex_flavor(bytes: &[u8]) -> String {
                 last_byte = Some(b'\\');
                 prev_was_backslash = true;
             }
-            // Bracket tracking
-            b'[' => {
-                inside_brackets = true;
-                result.push(*b);
-                last_byte = Some(*b);
-            }
-            b']' => {
-                inside_brackets = false;
-                result.push(*b);
-                last_byte = Some(*b);
+            // Copy a whole bracket list, where a backslash is an ordinary character
+            b'[' if !is_escaped => {
+                let end = bracket_list_end(bytes, i);
+                let mut after_backslash = false;
+                for b in bytes[i..end].iter().filter(|b| b.is_ascii()) {
+                    // `regex` would read an unescaped `[` as a nested list
+                    if *b == b'\\' || (after_backslash && *b == b'[') {
+                        result.push(b'\\');
+                    }
+                    result.push(*b);
+                    after_backslash = *b == b'\\';
+                }
+                last_byte = Some(b']');
+                i = end;
+                continue;
             }
             // Escape (), |, {} when not escaped and outside brackets
-            b'(' | b')' | b'|' | b'{' | b'}' if !inside_brackets && !is_escaped => {
+            b'(' | b')' | b'|' | b'{' | b'}' if !is_escaped => {
                 result.push(b'\\');
                 result.push(*b);
                 last_byte = Some(*b);
             }
-            b'^' if !inside_brackets && !is_escaped => {
+            b'^' if !is_escaped => {
                 let is_anchor_position =
                     result.is_empty() || matches!(last_byte, Some(b'(' | b'|'));
                 if !is_anchor_position {
@@ -295,7 +311,7 @@ fn translate_regex_flavor(bytes: &[u8]) -> String {
                 result.push(*b);
                 last_byte = Some(*b);
             }
-            b'$' if !inside_brackets && !is_escaped => {
+            b'$' if !is_escaped => {
                 let next_is_anchor_position = match bytes.get(i + 1) {
                     None | Some(b')' | b'|') => true,
                     Some(b'\\') => {
@@ -509,6 +525,19 @@ mod tests_hybrid_flavor {
         assert_eq!(translate_regex_flavor(br"[]abc]"), r"[]abc]");
 
         assert_eq!(translate_regex_flavor(br"[^]abc]"), r"[^]abc]");
+    }
+
+    #[test]
+    fn test_backslash_in_character_classes() {
+        assert_eq!(translate_regex_flavor(br"[\]"), r"[\\]");
+        assert_eq!(translate_regex_flavor(br"[\d]"), r"[\\d]");
+        assert_eq!(translate_regex_flavor(br"[]\]"), r"[]\\]");
+        assert_eq!(translate_regex_flavor(br"[^]\]"), r"[^]\\]");
+        assert_eq!(translate_regex_flavor(br"[\[]"), r"[\\\[]");
+
+        // An escaped bracket does not start a list
+        assert_eq!(translate_regex_flavor(br"\[\.\]"), r"\[\.\]");
+        assert_eq!(translate_regex_flavor(br"\[a\|b"), r"\[a|b");
     }
 
     #[test]
