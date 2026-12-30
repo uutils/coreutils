@@ -888,6 +888,7 @@ fn test_interactive_prompt_regular_file() {
     assert!(at.file_exists("f"));
 }
 
+#[uutests::wasi_ignore(NoFifo)]
 #[test]
 #[cfg(unix)]
 fn test_interactive_prompt_fifo() {
@@ -916,6 +917,7 @@ fn test_interactive_prompt_fifo() {
     assert!(!at.dir_exists("d"));
 }
 
+#[uutests::wasi_ignore(NoFifo)]
 #[test]
 #[cfg(unix)]
 fn test_interactive_prompt_write_protected_fifo() {
