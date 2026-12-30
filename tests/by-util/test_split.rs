@@ -439,6 +439,28 @@ fn test_filter_broken_pipe() {
         .succeeds();
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_round_robin_filter_exiting_early_keeps_other_records() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    // The first record exceeds the pipe capacity, so split observes the filter closing.
+    let mut input = "x".repeat(2 * 1024 * 1024);
+    input.push_str("\n2\n3\n4\n5\n6\n");
+    at.write("input", &input);
+
+    ucmd.args(&[
+        "-n",
+        "r/2",
+        r#"--filter=if [ "$FILE" = xab ]; then cat > "$FILE"; fi"#,
+        "input",
+    ])
+    .succeeds()
+    .no_output();
+
+    assert_eq!(at.read("xab"), "2\n4\n6\n");
+}
+
 #[test]
 #[cfg(unix)]
 fn test_filter_with_kth_chunk() {
@@ -511,6 +533,46 @@ fn test_split_lines_number() {
         .args(&["--lines", "file"])
         .fails_with_code(1)
         .stderr_only("split: invalid number of lines: 'file'\n");
+}
+
+/// The line count is a plain decimal number, not a SIZE like `-b` takes.
+#[test]
+fn test_split_lines_number_is_decimal() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let name = "lines-decimal";
+    RandomFile::new(at, name).add_lines(20);
+    let glob = Glob::new(at, ".", r"x[[:alpha:]][[:alpha:]]$");
+
+    // A leading zero does not make the count octal, in `-l` or the
+    // obsolete `-NUMBER` form, and a leading `+` is allowed.
+    for (args, chunks) in [
+        (&["-l", "010"][..], 2),
+        (&["-010"][..], 2),
+        (&["-l", "+5"][..], 4),
+        (&["-l", " 5"][..], 4),
+    ] {
+        scene.ucmd().args(args).arg(name).succeeds().no_output();
+        assert_eq!(glob.count(), chunks);
+        assert_eq!(glob.collate(), at.read_bytes(name));
+        for file in glob.collect() {
+            at.remove(&file);
+        }
+    }
+
+    scene
+        .ucmd()
+        .args(&["-l", "0", name])
+        .fails_with_code(1)
+        .stderr_only("split: invalid number of lines: '0'\n");
+
+    for count in ["1k", "1K", "0x10", "1e2", "5b"] {
+        scene
+            .ucmd()
+            .args(&["-l", count, name])
+            .fails_with_code(1)
+            .stderr_only(format!("split: invalid number of lines: '{count}'\n"));
+    }
 }
 
 /// Test interference between split line size and IO buffer capacity.
@@ -2818,6 +2880,27 @@ split: invalid number of bytes: '7zq'
         // message says the rest.
         assert!(stderr.contains("invalid number of lines"), "{stderr}");
         assert!(!stderr.contains("not a known unit"), "{stderr}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_snippet_line_count_has_no_size_help() {
+        let result = new_ucmd!()
+            .terminal_sim_stderr()
+            .args(&["-l", "3k", "/dev/null"])
+            .fails_with_code(1);
+
+        // `-l` takes no unit, so the SIZE help must not suggest one.
+        assert_eq!(
+            result.stderr_as_displayed(),
+            "\
+split: invalid number of lines: '3k'
+   ╭─[ split:1:10 ]
+   │
+ 1 │ split -l 3k /dev/null
+   │          ──
+───╯"
+        );
     }
 
     #[test]

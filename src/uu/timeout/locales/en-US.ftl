@@ -5,6 +5,7 @@ timeout-usage = timeout [OPTION] DURATION COMMAND...
 timeout-help-foreground = when not running timeout directly from a shell prompt, allow COMMAND to read from the TTY and get TTY signals; in this mode, children of COMMAND will not be timed out
 timeout-help-kill-after = also send a KILL signal if COMMAND is still running this long after the initial signal was sent
 timeout-help-preserve-status = exit with the same status as COMMAND, even when the command times out
+timeout-help-quiet = suppress diagnostics, except for invalid arguments
 timeout-help-signal = specify the signal to be sent on timeout; SIGNAL may be a name like 'HUP' or a number; see 'kill -l' for a list of signals
 timeout-help-verbose = diagnose to stderr any signal sent upon timeout
 timeout-help-duration = a floating point number with an optional suffix: 's' for seconds (the default), 'm' for minutes, 'h' for hours or 'd' for days ; a duration of 0 disables the associated timeout

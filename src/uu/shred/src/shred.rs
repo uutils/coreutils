@@ -19,6 +19,8 @@ use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError};
 use uucore::parser::parse_size::parse_size_u64;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
+#[cfg(all(unix, not(target_os = "redox")))]
+use uucore::safe_traversal::{DirFd, SymlinkBehavior};
 use uucore::{format_usage, show_error, show_if_err};
 use uucore::{translate, translate_text};
 
@@ -801,6 +803,7 @@ fn wipe_file(
     }
 
     let total_passes = pass_sequence.len();
+    let parent = (remove_method != RemoveMethod::None && !is_stdout).then(|| Parent::open(path));
     let mut file = OpenOptions::new()
         .write(true)
         .truncate(false)
@@ -836,8 +839,8 @@ fn wipe_file(
         file.set_len(0).map_err_context(
             || translate_text!("shred-error-truncating", "file" => display_path.maybe_quote()),
         )?;
-        if !is_stdout {
-            do_remove(path, verbose, remove_method).map_err_context(
+        if let Some(parent) = parent {
+            parent.and_then(|parent| do_remove(&file, &parent, path, verbose, remove_method)).map_err_context(
                 || translate_text!("shred-failed-to-remove-file", "file" => display_path.maybe_quote()),
             )?;
         }
@@ -890,10 +893,72 @@ fn do_pass(
     Ok(())
 }
 
+/// The directory of a file to remove, whose entries are given by their path.
+///
+/// It is opened before the file is overwritten, because the path may lead to
+/// another directory by the time that the file is removed.
+#[cfg(all(unix, not(target_os = "redox")))]
+struct Parent(DirFd);
+
+#[cfg(all(unix, not(target_os = "redox")))]
+impl Parent {
+    fn open(path: &Path) -> io::Result<Self> {
+        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        DirFd::open_anchor(parent.unwrap_or(Path::new("."))).map(Self)
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        let name = path.file_name().unwrap_or_default();
+        self.0.stat_at(name, SymlinkBehavior::NoFollow).is_ok()
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let [from, to] = [from, to].map(|path| path.file_name().unwrap_or_default());
+        self.0.rename_at(from, to)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        self.0
+            .unlink_at(path.file_name().unwrap_or_default(), false)
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "redox"))))]
+struct Parent;
+
+#[cfg(not(all(unix, not(target_os = "redox"))))]
+impl Parent {
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "fn sig must match on all platforms"
+    )]
+    fn open(_path: &Path) -> io::Result<Self> {
+        Ok(Self)
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+}
+
 /// Repeatedly renames the file with strings of decreasing length (most likely all 0s)
 /// Return the path of the file after its last successful renaming.
 /// Stops at the first failed rename.
-fn wipe_name(orig_path: &Path, verbose: bool, remove_method: RemoveMethod) -> io::Result<PathBuf> {
+fn wipe_name(
+    file: &File,
+    parent: &Parent,
+    orig_path: &Path,
+    verbose: bool,
+    remove_method: RemoveMethod,
+) -> io::Result<PathBuf> {
     let file_name_len = orig_path.file_name().unwrap().len();
 
     let mut last_path = PathBuf::from(orig_path);
@@ -905,10 +970,10 @@ fn wipe_name(orig_path: &Path, verbose: bool, remove_method: RemoveMethod) -> io
             let new_path = orig_path.with_file_name(name);
             // We don't want the filename to already exist (don't overwrite)
             // If it does, find another name that doesn't
-            if new_path.exists() {
+            if parent.contains(&new_path) {
                 continue;
             }
-            match fs::rename(&last_path, &new_path) {
+            match parent.rename(&last_path, &new_path) {
                 Ok(()) => {
                     if verbose {
                         show_error!(
@@ -921,8 +986,7 @@ fn wipe_name(orig_path: &Path, verbose: bool, remove_method: RemoveMethod) -> io
 
                     if remove_method == RemoveMethod::WipeSync {
                         // Sync every file rename
-                        let new_file = OpenOptions::new().write(true).open(new_path.clone())?;
-                        new_file.sync_all()?;
+                        file.sync_all()?;
                     }
 
                     last_path = new_path;
@@ -937,7 +1001,13 @@ fn wipe_name(orig_path: &Path, verbose: bool, remove_method: RemoveMethod) -> io
     Ok(last_path)
 }
 
-fn do_remove(path: &Path, verbose: bool, remove_method: RemoveMethod) -> Result<(), io::Error> {
+fn do_remove(
+    file: &File,
+    parent: &Parent,
+    path: &Path,
+    verbose: bool,
+    remove_method: RemoveMethod,
+) -> Result<(), io::Error> {
     if verbose {
         show_error!(
             "{}",
@@ -948,10 +1018,10 @@ fn do_remove(path: &Path, verbose: bool, remove_method: RemoveMethod) -> Result<
     let remove_path = if remove_method == RemoveMethod::Unlink {
         path.to_path_buf()
     } else {
-        wipe_name(path, verbose, remove_method)?
+        wipe_name(file, parent, path, verbose, remove_method)?
     };
 
-    fs::remove_file(remove_path)?;
+    parent.remove(&remove_path)?;
 
     if verbose {
         show_error!(
