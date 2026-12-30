@@ -2648,7 +2648,10 @@ fn handle_copy_mode(
             UpdateMode::All => {}
             UpdateMode::None => {
                 if options.debug {
-                    println!("skipped {}", locale_aware_shell_escape_always(dest));
+                    println!(
+                        "{}",
+                        translate!("cp-debug-skipped", "path" => locale_aware_shell_escape_always(dest))
+                    );
                 }
                 return Ok(PerformedAction::Skipped);
             }
