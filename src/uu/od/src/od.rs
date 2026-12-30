@@ -44,6 +44,7 @@ use std::ffi::OsString;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{UResult, USimpleError};
+use uucore::quoting_style::locale_aware_c_single_escape;
 use uucore::translate;
 
 use uucore::parser::parse_size::ParseSizeError;
@@ -179,16 +180,19 @@ impl OdOptions {
                     ),
                 ));
             }
-            usize::try_from(parsed).map_err(|_| {
-                USimpleError::new(
-                    1,
-                    translate!(
-                        "od-error-argument-too-large",
-                        "option" => width_display.clone(),
-                        "value" => s.quote()
-                    ),
-                )
-            })?
+            // The width is signed too, so anything above isize::MAX is too large.
+            isize::try_from(parsed)
+                .map_err(|_| {
+                    USimpleError::new(
+                        1,
+                        translate!(
+                            "od-error-argument-too-large",
+                            "option" => width_display.clone(),
+                            "value" => s.quote()
+                        ),
+                    )
+                })?
+                .unsigned_abs()
         } else {
             16
         };
@@ -947,13 +951,13 @@ fn format_error_message(error: &ParseSizeError, s: &str, option: &str) -> String
     // GNU's od echos affected flag, -N or --read-bytes (-j or --skip-bytes, etc.), depending user's selection
     match error {
         ParseSizeError::InvalidSuffix(_) => {
-            translate!("od-error-invalid-suffix", "option" => option, "value" => s.quote())
+            translate!("od-error-invalid-suffix", "option" => option, "value" => locale_aware_c_single_escape(s))
         }
         ParseSizeError::ParseFailure(_) | ParseSizeError::PhysicalMem(_) => {
-            translate!("od-error-invalid-argument", "option" => option, "value" => s.quote())
+            translate!("od-error-invalid-argument", "option" => option, "value" => locale_aware_c_single_escape(s))
         }
         ParseSizeError::SizeTooBig(_) => {
-            translate!("od-error-argument-too-large", "option" => option, "value" => s.quote())
+            translate!("od-error-argument-too-large", "option" => option, "value" => locale_aware_c_single_escape(s))
         }
     }
 }
