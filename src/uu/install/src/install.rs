@@ -3,15 +3,13 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) rwxr sourcepath targetpath Isnt uioerror matchpathcon statat renameat noreplace
+// spell-checker:ignore (ToDO) rwxr sourcepath targetpath Isnt uioerror matchpathcon renameat noreplace
 
 #![cfg(unix)]
 
 mod mode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
-#[cfg(not(target_os = "redox"))]
-use rustix::fs::AtFlags;
 use rustix::process::{getegid, geteuid};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -856,10 +854,8 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                         // Both names are siblings in the directory opened for -D.
                         let old = old.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
                         let new = new.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
-                        if no_clobber
-                            && rustix::fs::statat(parent_fd, new, AtFlags::SYMLINK_NOFOLLOW).is_ok()
-                        {
-                            return Err(rustix::io::Errno::EXIST.into());
+                        if no_clobber {
+                            return backup_control::rename_noreplace_at(parent_fd, old, new);
                         }
                         rustix::fs::renameat(parent_fd, old, parent_fd, new).map_err(Into::into)
                     },

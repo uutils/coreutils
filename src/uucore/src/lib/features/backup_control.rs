@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore backupopt noreplace renameat EXCL INVAL NOSYS OPNOTSUPP ndst nver
+// spell-checker:ignore backupopt noreplace renameat EXCL INVAL NOSYS OPNOTSUPP ndst nver statat
 
 //! Implement GNU-style backup functionality.
 //!
@@ -459,17 +459,33 @@ pub fn rename_to_backup<S: AsRef<OsStr>>(
 
 /// Rename `from` to `to` without overwriting an existing entry at `to`.
 pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(any(
-        target_vendor = "apple",
-        target_os = "linux",
-        target_os = "android",
-        target_os = "redox"
-    ))]
+    #[cfg(all(unix, not(target_os = "redox")))]
+    return rename_noreplace_at(rustix::fs::CWD, from, to);
+    #[cfg(not(all(unix, not(target_os = "redox"))))]
     {
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(already_exists_error());
+        }
+        fs::rename(from, to)
+    }
+}
+
+/// Like [`rename_noreplace`], but both names are relative to the directory `dir`.
+#[cfg(all(unix, not(target_os = "redox")))]
+pub fn rename_noreplace_at(
+    dir: impl std::os::fd::AsFd,
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+) -> io::Result<()> {
+    use rustix::fs::{AtFlags, renameat, statat};
+
+    let (dir, from, to) = (dir.as_fd(), from.as_ref(), to.as_ref());
+    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    {
+        use rustix::fs::{RenameFlags, renameat_with};
         use rustix::io::Errno;
 
-        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        match renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE) {
             Ok(()) => return Ok(()),
             Err(e)
                 if matches!(e, Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP)
@@ -477,10 +493,10 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
             Err(e) => return Err(e.into()),
         }
     }
-    if fs::symlink_metadata(to).is_ok() {
+    if statat(dir, to, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
         return Err(already_exists_error());
     }
-    fs::rename(from, to)
+    Ok(renameat(dir, from, dir, to)?)
 }
 
 fn already_exists_error() -> io::Error {
@@ -1113,5 +1129,23 @@ mod tests {
         assert_eq!(fs::read_to_string(sub.join("f.~1~")).unwrap(), "o");
         assert_eq!(fs::read_to_string(sub.join("f~")).unwrap(), "a");
         assert!(!sub.join("f.~2~").exists());
+    }
+
+    #[cfg(all(unix, not(target_os = "redox")))]
+    #[test]
+    fn test_rename_noreplace_at_keeps_an_existing_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = fs::File::open(tmp.path()).unwrap();
+        fs::write(tmp.path().join("a"), "a").unwrap();
+        std::os::unix::fs::symlink("missing", tmp.path().join("b")).unwrap();
+
+        let err = rename_noreplace_at(&dir, "a", "b").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(tmp.path().join("a").exists());
+        assert!(tmp.path().join("b").is_symlink());
+
+        rename_noreplace_at(&dir, "a", "c").unwrap();
+        assert_eq!(fs::read(tmp.path().join("c")).unwrap(), b"a");
+        assert!(!tmp.path().join("a").exists());
     }
 }
