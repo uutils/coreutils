@@ -418,7 +418,6 @@ fn done_printing<T: Zero + PartialOrd>(next: &T, increment: &T, last: &T) -> boo
     }
 }
 
-/// Arbitrary precision decimal number code path ("slow" path)
 /// Whether `value`, as printed by `format`, reads back as exactly `last`, and
 /// prints differently from `previous`. Only the conversion itself is considered,
 /// not the text around it.
@@ -447,6 +446,7 @@ fn prints_as_last(
     Ok(printed != printed_previous)
 }
 
+/// Arbitrary precision decimal number code path ("slow" path)
 fn print_seq(
     range: RangeFloat,
     separator: &OsStr,
