@@ -1034,7 +1034,7 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
         && settings.show_lines
         && !settings.show_words
         && !settings.show_max_line_length
-        && (!settings.show_chars || settings.count_chars_as_bytes)
+        && (!settings.show_chars || settings.count_chars_as_bytes())
     {
         let policy = SimdPolicy::detect();
         let features = wc_simd_features(policy);
