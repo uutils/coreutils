@@ -35,6 +35,7 @@ uucore = { workspace = true, features = [
   "numeric-str-cmp",
   "i18n-collator",
   "i18n-datetime",
+  "quoting-style",
 ] }
 
 [target.'cfg(all(unix, not(any(target_os = "redox", target_os = "fuchsia", target_os = "haiku", target_os = "solaris", target_os = "illumos"))))'.dependencies]

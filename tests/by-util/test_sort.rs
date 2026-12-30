@@ -4893,3 +4893,27 @@ fn test_c_locale_byte_order(
         .succeeds()
         .stdout_only_bytes(expected);
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(2)
+        .stderr_only(format!(
+            "sort: cannot read: {name}: No such file or directory\n"
+        ));
+}
+
+#[test]
+fn test_bidi_filename_disorder() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "\u{2066}";
+    at.write(name, "b\na\n");
+    ucmd.arg("-c")
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("sort: {name}:2: disorder: a\n"));
+}

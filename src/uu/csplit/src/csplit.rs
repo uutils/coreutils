@@ -17,7 +17,6 @@ use std::{
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use regex::bytes::Regex;
-use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult};
 use uucore::format_usage;
 
@@ -29,6 +28,7 @@ mod split_name;
 use crate::csplit_error::CsplitError;
 use crate::split_name::SplitName;
 
+use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::translate;
 
 mod options {
@@ -673,8 +673,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         let stdin = io::stdin();
         csplit(&options, &patterns, stdin.lock()).map_err(report)?;
     } else {
-        let file = File::open(file_name)
-            .map_err_context(|| format!("cannot open {} for reading", file_name.quote()))?;
+        let file = File::open(file_name).map_err_context(|| {
+            format!(
+                "cannot open {} for reading",
+                locale_aware_shell_escape_always(file_name)
+            )
+        })?;
         csplit(&options, &patterns, BufReader::new(file)).map_err(report)?;
     }
     Ok(())

@@ -59,6 +59,7 @@ use uucore::parser::num_parser::{ExtendedParser, ExtendedParserError};
 use uucore::parser::parse_size::{ParseSizeError, Parser};
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
 use uucore::posix::allows_traditional_usage;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::show_error;
 use uucore::translate;
 use uucore::translate_text;
@@ -134,19 +135,19 @@ pub enum SortError {
         silent: bool,
     },
 
-    #[error("{}", translate_text!("sort-open-failed", "path" => format!("{}", .path.maybe_quote()), "error" => strip_errno(.error)))]
+    #[error("{}", translate_text!("sort-open-failed", "path" => locale_aware_shell_escape(.path), "error" => strip_errno(.error)))]
     OpenFailed {
         path: PathBuf,
         error: std::io::Error,
     },
 
-    #[error("{}", translate_text!("sort-truncate-failed", "path" => format!("{}", .path.maybe_quote()), "error" => strip_errno(.error)))]
+    #[error("{}", translate_text!("sort-truncate-failed", "path" => locale_aware_shell_escape(.path), "error" => strip_errno(.error)))]
     TruncateFailed {
         path: PathBuf,
         error: std::io::Error,
     },
 
-    #[error("{}", translate_text!("sort-cannot-read", "path" => format!("{}", .path.maybe_quote()), "error" => strip_errno(.error)))]
+    #[error("{}", translate_text!("sort-cannot-read", "path" => locale_aware_shell_escape(.path), "error" => strip_errno(.error)))]
     ReadFailed {
         path: PathBuf,
         error: std::io::Error,
@@ -197,7 +198,7 @@ pub enum SortError {
     #[error("{}", translate_text!("sort-random-source-end-of-file", "path" => format!("{}", .path.quote())))]
     RandomSourceEndOfFile { path: PathBuf },
 
-    #[error("{}", translate_text!("sort-invalid-zero-length-filename", "file" => .file.maybe_quote(), "line_num" => .line_num))]
+    #[error("{}", translate_text!("sort-invalid-zero-length-filename", "file" => locale_aware_shell_escape(.file), "line_num" => .line_num))]
     ZeroLengthFileName { file: PathBuf, line_num: usize },
 }
 
@@ -220,7 +221,7 @@ fn format_disorder(file: &OsString, line_number: &usize, line: &String, silent: 
         // same): it must not be reinterpreted as a number by `translate!`, which would
         // reformat it via Fluent's numeric formatting (e.g. "1.10" -> "1.1", "1e5" ->
         // "100000", "nan" -> "NaN").
-        translate_text!("sort-error-disorder", "file" => file.maybe_quote(), "line_number" => line_number, "line" => line.to_owned())
+        translate_text!("sort-error-disorder", "file" => locale_aware_shell_escape(file), "line_number" => line_number, "line" => line.to_owned())
     }
 }
 
