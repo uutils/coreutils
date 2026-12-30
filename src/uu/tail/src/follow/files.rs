@@ -75,10 +75,6 @@ impl FileHandling {
         path.to_owned()
     }
 
-    pub fn get_mut_metadata(&mut self, path: &Path) -> Option<&Metadata> {
-        self.get_mut(path).metadata.as_ref()
-    }
-
     pub fn keys(&self) -> Keys<'_, PathBuf, PathData> {
         self.map.keys()
     }
