@@ -454,6 +454,7 @@ fn test_timestamp_format_before_epoch_truncation() {
 #[case::left_alignment("%-010.2Y", "-0.25     ", "3.25      ")]
 #[case::signed_left_alignment("%+-010.2Y", "-0.25     ", "+3.25     ")]
 #[case::narrow_width("%+04.2Y", "-0.25", "+3.25")]
+#[case::integer_seconds("%+010Y", "-000000001", "+000000003")]
 fn test_timestamp_format_sign_and_padding(
     #[case] format: &str,
     #[case] negative: &str,
