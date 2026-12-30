@@ -515,6 +515,20 @@ fn test_mkdir_trailing_dot() {
     println!("ls dest {}", result.stdout_str());
 }
 
+// Windows drops the trailing dot itself.
+#[cfg(not(windows))]
+#[rstest]
+#[case::dot("missing/.")]
+#[case::dot_and_slash("missing/./")]
+#[case::two_dots("missing/./.")]
+fn test_mkdir_trailing_dot_without_parents(#[case] dir: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.arg(dir).fails_with_code(1).stderr_only(format!(
+        "mkdir: cannot create directory '{dir}': No such file or directory\n"
+    ));
+    assert!(!at.dir_exists("missing"));
+}
+
 #[test]
 fn test_mkdir_trailing_dot_and_slash() {
     new_ucmd!().arg("-p").arg("-v").arg("test_dir").succeeds();
