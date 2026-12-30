@@ -7,7 +7,7 @@ use divan::{Bencher, black_box};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use uu_du::uumain;
 use uucore::benchmark::{fs_tree, get_bench_args};
@@ -64,7 +64,7 @@ fn du_human_balanced_tree(
 */
 
 /// Run a throwaway traversal to warm the OS page/inode cache before timing.
-fn warm_cache(path: &std::path::Path) {
+fn warm_cache(path: &Path) {
     let _ = black_box(uumain(get_bench_args([path]).into_iter()));
 }
 
@@ -143,6 +143,13 @@ fn du_dereference_args_files(bencher: Bencher, num_files: usize) {
         .bench_values(|args| black_box(uumain(args)));
 }
 
+fn create_dir_with_file(parent: &Path, index: usize) -> PathBuf {
+    let dir_path = parent.join(format!("d{index}"));
+    fs::create_dir(&dir_path).unwrap();
+    File::create(dir_path.join("f0")).unwrap();
+    dir_path
+}
+
 /// Benchmark du -H --files0-from with many directory operands
 #[divan::bench(args = [1500])]
 fn du_dereference_args_files0_from(bencher: Bencher, num_dirs: usize) {
@@ -153,9 +160,7 @@ fn du_dereference_args_files0_from(bencher: Bencher, num_dirs: usize) {
 
     let mut list_writer = BufWriter::new(File::create(&list_path).unwrap());
     for i in 0..num_dirs {
-        let dir_path = data_path.join(format!("d{i}"));
-        fs::create_dir(&dir_path).unwrap();
-        File::create(dir_path.join("f0")).unwrap();
+        let dir_path = create_dir_with_file(data_path, i);
         list_writer
             .write_all(dir_path.as_os_str().as_encoded_bytes())
             .unwrap();
@@ -190,9 +195,7 @@ fn du_dereference_args_symlinks(bencher: Bencher, num_links: usize) {
 
     let mut link_paths = Vec::with_capacity(num_links);
     for i in 0..num_links {
-        let target = targets_dir.join(format!("d{i}"));
-        fs::create_dir(&target).unwrap();
-        File::create(target.join("f0")).unwrap();
+        let target = create_dir_with_file(&targets_dir, i);
         let link = links_dir.join(format!("l{i}"));
         symlink(&target, &link).unwrap();
         link_paths.push(link);
