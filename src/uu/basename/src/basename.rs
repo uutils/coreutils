@@ -129,10 +129,7 @@ fn basename(fullname: &OsString, suffix: &OsString) -> UResult<Vec<u8>> {
         .rposition(|&b| !is_separator(char::from(b)))
         .map_or(fullname_bytes, |i| &fullname_bytes[..=i]);
 
-    if path_end.len() > 1
-        && path_end.ends_with(b".")
-        && is_separator(char::from(path_end[path_end.len() - 2]))
-    {
+    if matches!(path_end, [.., sep, b'.'] if is_separator(char::from(*sep))) {
         return Ok(b".".into());
     }
 
