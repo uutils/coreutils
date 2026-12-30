@@ -20,6 +20,8 @@ use uucore::show;
 use uucore::translate;
 
 const TAB_WIDTH: usize = 8;
+/// Smallest rejected width: leaves room for a tab stop past the width.
+const TOO_WIDE: usize = usize::MAX - TAB_WIDTH;
 const NL: u8 = b'\n';
 const CR: u8 = b'\r';
 const TAB: u8 = b'\t';
@@ -82,7 +84,7 @@ fn parse_width(inp_width: &str) -> UResult<usize> {
         .trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C'])
         .parse::<usize>()
     {
-        Ok(0) => Err(USimpleError::new(
+        Ok(0 | TOO_WIDE..) => Err(USimpleError::new(
             1,
             translate!("fold-error-width-out-of-range", "width" => inp_width.quote()),
         )),

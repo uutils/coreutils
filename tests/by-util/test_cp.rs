@@ -1955,6 +1955,72 @@ fn test_cp_backup_numbered_allows_source_named_like_backup() {
     assert_eq!(at.read(TEST_HELLO_WORLD_SOURCE), "source content");
 }
 
+// The VERSION_CONTROL branches are unit tested in uucore's backup_control;
+// these check that cp passes the variable through.
+#[test]
+fn test_cp_backup_short_reads_env() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    ucmd.env("VERSION_CONTROL", "numbered")
+        .arg("-b")
+        .arg(TEST_HELLO_WORLD_SOURCE)
+        .arg(TEST_HOW_ARE_YOU_SOURCE)
+        .succeeds()
+        .no_stderr();
+
+    assert_eq!(
+        at.read(format!("{TEST_HOW_ARE_YOU_SOURCE}.~1~")),
+        "How are you?\n"
+    );
+}
+
+const VALID_BACKUP_TYPES: &str = "Valid arguments are:
+  - 'none', 'off'
+  - 'simple', 'never'
+  - 'existing', 'nil'
+  - 'numbered', 't'";
+
+// A rejected backup type is reported once (not "cp: cp: ..."), followed by the
+// --help hint, like GNU, mv and ln.
+#[test]
+fn test_cp_backup_invalid_env() {
+    new_ucmd!()
+        .env("VERSION_CONTROL", "bogus")
+        .arg("-b")
+        .arg(TEST_HELLO_WORLD_SOURCE)
+        .arg(TEST_HOW_ARE_YOU_SOURCE)
+        .fails_with_code(1)
+        .usage_error(format!(
+            "invalid argument 'bogus' for '$VERSION_CONTROL'\n{VALID_BACKUP_TYPES}"
+        ));
+}
+
+#[test]
+fn test_cp_backup_invalid_option() {
+    new_ucmd!()
+        .arg("--backup=bogus")
+        .arg(TEST_HELLO_WORLD_SOURCE)
+        .arg(TEST_HOW_ARE_YOU_SOURCE)
+        .fails_with_code(1)
+        .usage_error(format!(
+            "invalid argument 'bogus' for 'backup type'\n{VALID_BACKUP_TYPES}"
+        ));
+}
+
+// "n" could be "none" or "numbered", so it must be rejected
+#[test]
+fn test_cp_backup_env_ambiguous() {
+    new_ucmd!()
+        .env("VERSION_CONTROL", "n")
+        .arg("--backup")
+        .arg(TEST_HELLO_WORLD_SOURCE)
+        .arg(TEST_HOW_ARE_YOU_SOURCE)
+        .fails_with_code(1)
+        .usage_error(format!(
+            "ambiguous argument 'n' for '$VERSION_CONTROL'\n{VALID_BACKUP_TYPES}"
+        ));
+}
+
 #[test]
 fn test_cp_backup_no_clobber_conflicting_options() {
     new_ucmd!()
@@ -9886,6 +9952,35 @@ fn test_cp_preserve_root_owned_file_as_non_root_is_silent() {
     assert!(at.file_exists("dst"));
 }
 
+// A copy that cannot keep the owner keeps none of the special mode bits either.
+// A new directory that only gets its mode by default does keep the sticky bit.
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest]
+#[case::preserved("-p", 0o777)]
+#[case::by_default("--preserve=ownership", 0o1755)]
+#[cfg(target_os = "linux")]
+fn test_cp_sticky_directory_without_ownership(#[case] option: &str, #[case] expected: u32) {
+    // `/tmp` is a sticky directory of another user that anyone can copy from
+    let tmp = Path::new("/tmp").metadata();
+    if rustix::process::geteuid().is_root()
+        || !tmp.is_ok_and(|m| m.uid() == 0 && m.mode() & 0o7777 == 0o1777)
+    {
+        println!("Skipping test as root or without a sticky /tmp owned by root");
+        return;
+    }
+    let source = tempfile::NamedTempFile::new_in("/tmp").unwrap();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dst");
+
+    ucmd.args(&[option, "--parents"])
+        .arg(source.path())
+        .arg("dst")
+        .umask(0o022)
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.metadata("dst/tmp").mode() & 0o7777, expected);
+}
+
 // The setuid/setgid bits are only applied once the ownership has been set
 // (like GNU), so a mode-preserving copy must still end up with them, while a
 // plain copy drops them.
@@ -10055,6 +10150,52 @@ fn test_cp_p_preserves_posix_acls() {
         String::from_utf8_lossy(&src_acl.stdout),
         String::from_utf8_lossy(&dst_acl.stdout),
         "cp -p must preserve POSIX ACLs (GNU tests/cp/acl regression)",
+    );
+}
+
+// ACLs are part of the mode, so `cp -p` from a file without an ACL must not
+// leave one on the copy.
+#[uutests::wasi_ignore(AclXattrPreservationFails)]
+#[rstest]
+#[case::existing_file("user:bin:rw-", "dir/dest")]
+#[case::default_acl_of_the_directory("default:user:bin:rwx", "dir")]
+#[cfg(target_os = "linux")]
+fn test_cp_p_removes_posix_acls_missing_from_source(#[case] acl: &str, #[case] target: &str) {
+    use std::process::Command;
+
+    if Command::new("getfacl").arg("--version").output().is_err() {
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("src");
+    at.set_mode("src", 0o640);
+    at.mkdir("dir");
+    if target == "dir/dest" {
+        at.touch(target);
+    }
+
+    let setfacl = Command::new("setfacl")
+        .arg("-m")
+        .arg(acl)
+        .arg(at.plus(target))
+        .status();
+    let Ok(status) = setfacl else { return };
+    if !status.success() {
+        // Filesystem doesn't support ACLs; skip.
+        return;
+    }
+
+    ucmd.arg("-p").arg("src").arg("dir/dest").succeeds();
+
+    let dest_acl = Command::new("getfacl")
+        .arg("--omit-header")
+        .arg(at.plus("dir/dest"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&dest_acl.stdout).trim(),
+        "user::rw-\ngroup::r--\nother::---",
     );
 }
 

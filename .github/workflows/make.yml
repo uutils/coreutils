@@ -396,9 +396,10 @@ jobs:
         cd tmp/busybox-*/testsuite
         output=$(bindir=$bindir ./runtest 2>&1 || true)
         printf "%s\n" "${output}"
-        FAIL=$(echo "$output" | grep "^FAIL:\s" | wc --lines)
-        PASS=$(echo "$output" | grep "^PASS:\s" | wc --lines)
-        SKIP=$(echo "$output" | grep "^SKIPPED:\s" | wc --lines)
+        # grep -c exits 1 when it counts 0 lines, which would end the step (bash -e -o pipefail)
+        FAIL=$(echo "$output" | grep -c "^FAIL:\s" || true)
+        PASS=$(echo "$output" | grep -c "^PASS:\s" || true)
+        SKIP=$(echo "$output" | grep -c "^SKIPPED:\s" || true)
         TOTAL=`expr $FAIL + $PASS + $SKIP`
         echo "FAIL $FAIL"
         echo "SKIP $SKIP"
@@ -489,9 +490,10 @@ jobs:
         make defconfig
         make tests &> tmp.log || true
         cat tmp.log
-        FAIL=$(grep "FAIL" tmp.log | wc --lines)
-        PASS=$(grep "PASS:"  tmp.log| wc --lines)
-        SKIP=$(grep " disabled$"  tmp.log| wc --lines)
+        # grep -c exits 1 when it counts 0 lines, which would end the step (bash -e -o pipefail)
+        FAIL=$(grep -c "FAIL" tmp.log || true)
+        PASS=$(grep -c "PASS:" tmp.log || true)
+        SKIP=$(grep -c " disabled$" tmp.log || true)
         TOTAL=`expr $FAIL + $PASS + $SKIP`
         echo "FAIL $FAIL"
         echo "SKIP $SKIP"

@@ -115,6 +115,49 @@ fn test_shred_remove_wipesync() {
     }
 }
 
+// While the file gets overwritten, its directory can be replaced, e.g. by a
+// symlink to another one that has a file with the same name.
+#[uutests::wasi_ignore(NoFifo)]
+#[rstest::rstest]
+#[case::unlink("--remove=unlink")]
+#[case::wipe("--remove=wipe")]
+#[case::wipesync("--remove=wipesync")]
+#[cfg(target_os = "linux")]
+fn test_remove_after_the_parent_was_replaced(#[case] remove: &str) {
+    use std::io::Write;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("ours");
+    at.write("ours/file", "removed");
+    at.mkdir("theirs");
+    at.write("theirs/file", "kept");
+    at.mkfifo("random");
+
+    // Without any random bytes to read, shred is held back in its only pass
+    let mut child = ucmd
+        .args(&["-v", "-x", "-n1", remove, "--random-source=random"])
+        .arg("ours/file")
+        .run_no_wait();
+    let mut random = std::fs::OpenOptions::new()
+        .write(true)
+        .open(at.plus("random"))
+        .unwrap();
+    for _ in 0..500 {
+        if child.stderr_all().contains("pass 1/1 (random)") {
+            break;
+        }
+        child.delay(10);
+    }
+
+    at.rename("ours", "moved");
+    at.symlink_dir("theirs", "ours");
+    random.write_all(b"removed").unwrap();
+
+    child.wait().unwrap().success();
+    assert_eq!(at.read("theirs/file"), "kept");
+    assert_eq!(std::fs::read_dir(at.plus("moved")).unwrap().count(), 0);
+}
+
 #[rstest::rstest]
 #[case::unlink_last(&["-u", "--remove=unlink"], "shred: f: removing\nshred: f: removed\n")]
 #[case::u_last(

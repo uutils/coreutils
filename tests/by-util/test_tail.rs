@@ -7,6 +7,7 @@
 // spell-checker:ignore (libs) kqueue ELOOP EISDIR FSIZE SIGXFSZ
 // spell-checker:ignore (jargon) tailable untailable datasame runneradmin tmpi
 // spell-checker:ignore (cmd) taskkill
+// spell-checker:ignore (proc) fdinfo
 
 #![allow(
     clippy::unicode_not_nfc,
@@ -2516,6 +2517,7 @@ fn wait_for_output(
         child.delay(10);
     }
     child
+        .kill()
         .make_assertion()
         .with_all_output()
         .stdout_is(expected_stdout)
@@ -3199,19 +3201,26 @@ fn test_follow_replaced_by_fifo_does_not_block_other_files() {
         at.write("b", "b1\n");
 
         let mut p = ts.ucmd().args(&[follow, "a", "b"]).run_no_wait();
-        p.make_assertion_with_delay(500).is_alive();
+        wait_for_output(&mut p, "==> a <==\na1\n\n==> b <==\nb1\n", "");
 
         at.mkfifo("tmp_fifo");
         at.rename("tmp_fifo", "b");
+        // Give tail a chance to process the replacement before the append.
         p.make_assertion_with_delay(500).is_alive();
 
         at.append("a", "a2\n");
-        p.make_assertion_with_delay(1000).is_alive();
+        for _ in 0..500 {
+            if p.stdout_all().lines().any(|line| line == "a2") {
+                break;
+            }
+            p.delay(10);
+        }
+        p.make_assertion().is_alive();
 
         p.kill()
             .make_assertion()
             .with_all_output()
-            .stdout_contains("a2");
+            .stdout_contains_line("a2");
     }
 }
 
@@ -6312,6 +6321,26 @@ mod diagnostics {
 }
 
 #[test]
+fn test_count_with_trailing_blank_is_rejected() {
+    // Blanks are skipped before the count, not after it.
+    new_ucmd!()
+        .args(&["-c", " 2"])
+        .pipe_in("abc")
+        .succeeds()
+        .stdout_is("bc");
+    for count in ["2 ", "2K "] {
+        new_ucmd!()
+            .args(&["-c", count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("tail: invalid number of bytes: '{count}'\n"));
+        new_ucmd!()
+            .args(&["-n", count, "/dev/null"])
+            .fails_with_code(1)
+            .stderr_is(format!("tail: invalid number of lines: '{count}'\n"));
+    }
+}
+
+#[test]
 fn test_invalid_count_keeps_its_leading_zeros() {
     // Leading zeros are stripped only so the count is read as decimal rather
     // than octal. That is internal, so GNU still names the argument as typed.
@@ -6437,4 +6466,137 @@ fn test_stdin_redirect_large_offset(
     } else {
         ucmd.succeeds().stdout_only(expected);
     }
+}
+
+/// Inodes that the inotify instance of process `pid` currently watches.
+#[cfg(target_os = "linux")]
+fn inotify_watched_inodes(pid: u32) -> Vec<u64> {
+    let mut inodes = vec![];
+    let mut found = false;
+    for entry in std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
+        let entry = entry.unwrap();
+        let Ok(target) = std::fs::read_link(entry.path()) else {
+            continue;
+        };
+
+        if target.as_os_str() != "anon_inode:inotify" {
+            continue;
+        }
+        found = true;
+
+        let fdinfo = std::fs::read_to_string(format!(
+            "/proc/{pid}/fdinfo/{}",
+            entry.file_name().to_string_lossy()
+        ))
+        .unwrap();
+        for line in fdinfo.lines().filter(|l| l.starts_with("inotify")) {
+            let ino = line
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("ino:"))
+                .unwrap();
+            inodes.push(u64::from_str_radix(ino, 16).unwrap());
+        }
+    }
+
+    assert!(found, "tail has no inotify instance");
+
+    inodes
+}
+
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
+#[cfg(target_os = "linux")] // inotify and `/proc` only exist on Linux.
+fn test_follow_name_watches_file_across_rotation() {
+    use std::os::unix::fs::MetadataExt;
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let delay = 500; // milliseconds
+
+    at.touch("app.log");
+    let mut old_ino = at.metadata("app.log").ino();
+
+    let mut p = ts.ucmd().args(&["-F", "-s.1", "app.log"]).run_no_wait();
+    p.make_assertion_with_delay(delay).is_alive();
+
+    assert!(
+        inotify_watched_inodes(p.id()).contains(&old_ino),
+        "the followed file itself is not watched"
+    );
+
+    for i in 1..=3 {
+        at.rename("app.log", format!("app.log.{i}"));
+        p.delay(delay);
+
+        assert!(
+            !inotify_watched_inodes(p.id()).contains(&old_ino),
+            "the watch on the rotated file was not removed"
+        );
+
+        at.write("app.log", &format!("line{i}\n"));
+        p.delay(delay);
+        let new_ino = at.metadata("app.log").ino();
+
+        assert!(
+            inotify_watched_inodes(p.id()).contains(&new_ino),
+            "the new file is not watched"
+        );
+        old_ino = new_ino;
+    }
+
+    p.make_assertion().is_alive();
+    p.kill();
+}
+
+// Watching the file itself needs read permission; failing to do so must not abort tail.
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_follow_name_unreadable_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.make_file("unreadable")
+        .set_permissions(PermissionsExt::from_mode(0o000))
+        .unwrap();
+
+    let mut p = ts.ucmd().args(&["-F", "unreadable"]).run_no_wait();
+
+    p.make_assertion_with_delay(500).is_alive();
+    p.kill()
+        .make_assertion()
+        .with_all_output()
+        .stderr_only("tail: cannot open 'unreadable' for reading: Permission denied\n");
+}
+
+// A symlink and its target are the same inode; appends must still be reported under both names.
+#[uutests::wasi_ignore(TailFollowDisabled)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_follow_symlink_and_its_target() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.touch("data.txt");
+    at.symlink_file("data.txt", "alias");
+
+    let mut p = ts
+        .ucmd()
+        .args(&["-f", "-s.1", "alias", "data.txt"])
+        .run_no_wait();
+    p.make_assertion_with_delay(500).is_alive();
+
+    at.append("data.txt", "appended\n");
+    p.make_assertion_with_delay(500).is_alive();
+    p.kill()
+        .make_assertion()
+        .with_all_output()
+        .stdout_contains("==> alias <==\nappended\n")
+        .stdout_contains("==> data.txt <==\nappended\n");
 }
