@@ -736,3 +736,23 @@ fn test_specifier_in_repeated_tabs_applies_after_all_stops() {
             .stdout_is(expected);
     }
 }
+
+#[test]
+fn test_zero_specifier_after_tab_list_sets_no_size() {
+    // As in GNU, `+0` and `/0` after a tab list set no tab size: the list is
+    // used as given.
+    let input = " \t \tx\t y  \tz\n      a   b\n";
+    let plain = "\t\t \tx\t y  \tz\n\t\t    a   b\n";
+    for args in [
+        vec!["-t1,2,/0"],
+        vec!["-t1,2,+0"],
+        vec!["-t/0", "-t1,2"],
+        vec!["-t+0", "-t1,2"],
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(plain);
+    }
+}

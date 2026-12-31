@@ -95,6 +95,11 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
             }
             continue;
         }
+        // +0 or /0 after a tab list sets no tab size, so the list is used
+        // as given. A later nonzero specifier still applies.
+        if value == 0 {
+            continue;
+        }
         // +N: N positions after the last tab stop, repeated.
         // /N: multiples of N after the last tab stop.
         (increment_size, extend_size) = if c == '+' {
@@ -871,15 +876,14 @@ mod tests {
         assert_eq!(config.tabstops, vec![3]);
         assert_eq!(config.extend_size, Some(4));
 
-        // +0 with previous tab stop should be allowed
+        // +0 or /0 with previous tab stop is allowed and sets no tab size
         let config = parse_tabstops("3,+0").unwrap();
         assert_eq!(config.tabstops, vec![3]);
-        assert_eq!(config.increment_size, Some(0));
+        assert_eq!(config.increment_size, None);
 
-        // /0 with previous tab stop should be allowed
         let config = parse_tabstops("3,/0").unwrap();
         assert_eq!(config.tabstops, vec![3]);
-        assert_eq!(config.extend_size, Some(0));
+        assert_eq!(config.extend_size, None);
     }
 
     #[test]
