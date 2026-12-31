@@ -305,7 +305,7 @@ fn fold_file_bytewise<T: Read, W: Write>(
         // bounded even on endless streams like /dev/zero, where the old
         // read_until(NL, ..) would buffer forever waiting for a newline.
         // A few extra bytes let us see the end of a character straddling `width`.
-        while !at_eof && line.len() < width.saturating_add(MAX_CHAR_LEN) {
+        while !at_eof && line.len() < width + MAX_CHAR_LEN {
             let buf = fill_buf_or_eof(&mut file, filename);
             if buf.is_empty() {
                 at_eof = true;

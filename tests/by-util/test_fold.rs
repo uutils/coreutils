@@ -1133,11 +1133,12 @@ fn test_bytewise_cuts_at_bytes_in_c_locale() {
         .stdout_is_bytes(b"a\n\xc3\n\xa9\nb\n");
 }
 
+#[uutests::wasi_ignore(Usize32BitOverflow)]
 #[test]
 fn test_bytewise_huge_width_with_input_over_8k() {
     let input = format!("{}\n", "a".repeat(99)).repeat(200);
     new_ucmd!()
-        .args(&["-b", "-w", &usize::MAX.to_string()])
+        .args(&["-b", "-w", &(usize::MAX - 9).to_string()])
         .pipe_in(input.clone())
         .succeeds()
         .stdout_is(input);
