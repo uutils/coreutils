@@ -4359,6 +4359,25 @@ fn test_cp_attributes_only_fifo_keeps_type_and_returns() {
     }
 }
 
+// The FIFO is moved to the backup, since reading it would block.
+#[uutests::wasi_ignore(NoFifo)]
+#[rstest]
+#[case::simple("simple", "fifo~")]
+#[case::numbered("numbered", "fifo.~1~")]
+#[cfg(unix)]
+fn test_cp_backup_fifo(#[case] mode: &str, #[case] backup: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.mkfifo("fifo");
+    ucmd.args(&[&format!("--backup={mode}"), "file", "fifo"])
+        .timeout(Duration::from_secs(10))
+        .succeeds()
+        .no_output();
+    assert!(at.is_fifo(backup));
+    assert!(!at.is_fifo("fifo"));
+    assert_eq!(at.read("fifo"), "content");
+}
+
 #[uutests::wasi_ignore(NoFifo)]
 #[test]
 #[cfg(unix)]

@@ -2179,18 +2179,14 @@ fn context_for(src: &Path, dest: &Path) -> String {
 }
 
 /// Implements a simple backup copy for the destination file .
-/// if `is_dest_symlink` flag is set to true dest will be renamed to `backup_path`
+/// if `rename_dest` is set to true dest will be renamed to `backup_path`
 /// TODO: for the backup, should this function be replaced by `copy_file(...)`?
-fn backup_dest(
-    dest: &Path,
-    options: &Options,
-    is_dest_symlink: bool,
-) -> CopyResult<Option<PathBuf>> {
+fn backup_dest(dest: &Path, options: &Options, rename_dest: bool) -> CopyResult<Option<PathBuf>> {
     backup_control::backup_with(
         options.backup,
         dest,
         &options.backup_suffix,
-        |dst, nc| match (is_dest_symlink, nc) {
+        |dst, nc| match (rename_dest, nc) {
             (true, true) => backup_control::rename_noreplace(dest, dst),
             (true, false) => fs::rename(dest, dst),
             (false, true) => copy_file_noreplace(dest, dst),
@@ -2363,7 +2359,11 @@ fn handle_existing_dest(
             return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote())
             .into());
         }
-        is_dest_removed = dest.is_symlink();
+        // A symlink or a special file is moved away: reading a device or a FIFO
+        // to copy it could never end.
+        is_dest_removed = dest
+            .symlink_metadata()
+            .is_ok_and(|metadata| !metadata.is_file() && !metadata.is_dir());
         backup_dest(dest, options, is_dest_removed)?
     };
     if !is_dest_removed {
