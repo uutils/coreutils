@@ -23,7 +23,7 @@ mod prn_float;
 mod prn_int;
 
 use std::cmp;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, BufWriter, IsTerminal, Read, Write};
 
 use crate::byteorder_io::ByteOrder;
 use crate::formatter_item_info::FormatWriter;
@@ -52,6 +52,7 @@ use uucore::parser::shortcut_value_parser::ShortcutValueParser;
 use uucore::{format_usage, show_error, show_warning};
 
 const PEEK_BUFFER_SIZE: usize = 4; // utf-8 can be 4 bytes
+const OUTPUT_BUFFER_SIZE: usize = 32 * 1024;
 const DEFAULT_MISSING_WIDTH: &str = "32";
 const DEFAULT_MISSING_STRING_LENGTH: &str = "3";
 
@@ -291,10 +292,17 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     attach_optional_values(&mut raw_args, &clap_opts);
     let clap_matches = uucore::clap_localization::handle_clap_result(clap_opts, raw_args)?;
     let od_options = OdOptions::new(&clap_matches, &args, diag_args.as_deref())?;
-    let mut out = std::io::stdout().lock();
+    let stdout = std::io::stdout().lock();
+    // Without a buffer of our own, stdout stays line buffered on a terminal.
+    let buffer_size = if stdout.is_terminal() {
+        0
+    } else {
+        OUTPUT_BUFFER_SIZE
+    };
+    let mut out = BufWriter::with_capacity(buffer_size, stdout);
 
     // Check if we're in strings mode
-    if let Some(min_length) = od_options.string_min_length {
+    let result = if let Some(min_length) = od_options.string_min_length {
         extract_strings_from_input(
             &od_options.input_strings,
             od_options.skip_bytes,
@@ -338,7 +346,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             &output_info,
             &mut out,
         )
-    }
+    };
+    out.flush()?;
+    result
 }
 
 /// Resolve a bare long option or the value-taking flag at the end of a short cluster.
@@ -625,7 +635,7 @@ fn odfunc<I, W>(
 ) -> UResult<()>
 where
     I: PeekRead + HasError,
-    W: std::io::Write,
+    W: Write,
 {
     let mut duplicate_line = false;
     let mut previous_bytes: Vec<u8> = Vec::new();
@@ -703,7 +713,7 @@ fn extract_strings_from_input(
     read_bytes: Option<u64>,
     min_length: usize,
     radix: Radix,
-    writer: &mut impl std::io::Write,
+    writer: &mut impl Write,
 ) -> UResult<()> {
     let inputs = map_input_strings(input_strings);
     let mut mf = MultifileReader::new(inputs);
@@ -796,7 +806,7 @@ fn extract_strings_from_input(
 ///
 /// The padding in front of an ascii dump grows with `-w`, which accepts huge
 /// values, so it has to be written in chunks rather than materialized.
-fn write_spaces(writer: &mut impl std::io::Write, n: usize) -> std::io::Result<()> {
+fn write_spaces(writer: &mut impl Write, n: usize) -> std::io::Result<()> {
     const SPACES: [u8; 512] = [b' '; 512];
 
     let mut remaining = n;
@@ -809,11 +819,7 @@ fn write_spaces(writer: &mut impl std::io::Write, n: usize) -> std::io::Result<(
 }
 
 /// Writes `s` to `writer`, adding its width in characters to `line_width`.
-fn write_field(
-    writer: &mut impl std::io::Write,
-    s: &str,
-    line_width: &mut usize,
-) -> std::io::Result<()> {
+fn write_field(writer: &mut impl Write, s: &str, line_width: &mut usize) -> std::io::Result<()> {
     writer.write_all(s.as_bytes())?;
     *line_width += s.chars().count();
     Ok(())
@@ -821,7 +827,7 @@ fn write_field(
 
 /// Outputs a single line of input, into one or more lines human readable output.
 fn write_bytes(
-    writer: &mut impl std::io::Write,
+    writer: &mut impl Write,
     prefix: &str,
     input_decoder: &MemoryDecoder,
     output_info: &OutputInfo,
