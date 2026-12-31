@@ -1807,9 +1807,8 @@ fn test_write_error_dev_full(#[case] arg: &str) {
         .arg(arg)
         .pipe_in("abcd\0")
         .set_stdout(dev_full)
-        .fails()
-        .code_is(1)
-        .stderr_contains("No space left on device");
+        .fails_with_code(1)
+        .stderr_is("od: No space left on device\n");
 }
 
 #[test]
