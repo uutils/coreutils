@@ -293,8 +293,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let clap_matches = uucore::clap_localization::handle_clap_result(clap_opts, raw_args)?;
     let od_options = OdOptions::new(&clap_matches, &args, diag_args.as_deref())?;
     let stdout = std::io::stdout().lock();
-    // Without a buffer of our own, stdout stays line buffered on a terminal.
-    let buffer_size = if stdout.is_terminal() {
+    // Without a buffer of our own, stdout stays line buffered: wanted on a terminal,
+    // and with -S to keep the strings and the input errors in order.
+    let buffer_size = if stdout.is_terminal() || od_options.string_min_length.is_some() {
         0
     } else {
         OUTPUT_BUFFER_SIZE

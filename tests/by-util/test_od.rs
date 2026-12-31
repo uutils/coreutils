@@ -1844,6 +1844,18 @@ fn test_is_a_directory() {
         .stderr_is("od: a: Is a directory\n");
 }
 
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+fn test_strings_and_input_errors_stay_in_order() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("first", "apple\0");
+    at.write("last", "cherry\0");
+    ucmd.args(&["-An", "-S4", "first", "absent", "last"])
+        .stderr_to_stdout()
+        .fails_with_code(1)
+        .stdout_only("apple\nod: absent: No such file or directory\ncherry\n");
+}
+
 // Regression: offset must be 4, not 3, and -N must be respected
 #[test]
 fn test_od_strings_with_n_flag() {
