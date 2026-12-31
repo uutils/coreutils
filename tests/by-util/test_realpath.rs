@@ -356,6 +356,37 @@ fn test_realpath_strip_non_directory(#[case] path: &str) {
 }
 
 #[rstest]
+#[case::default(&["file/.."])]
+#[case::not_last(&["file/../other"])]
+#[case::symlink_to_file(&["link/.."])]
+#[case::symlink_target(&["bad_link"])]
+#[case::existing(&["-e", "file/.."])]
+#[case::strip_existing(&["-s", "-e", "file/.."])]
+#[case::relative_to(&["--relative-to=file/..", "other"])]
+fn test_realpath_parent_of_non_directory(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    at.touch("other");
+    at.relative_symlink_file("file", "link");
+    at.relative_symlink_file("file/../other", "bad_link");
+
+    let result = ucmd.args(args).fails_with_code(1);
+    result.no_stdout();
+    #[cfg(unix)]
+    result.stderr_contains("Not a directory");
+}
+
+#[test]
+fn test_realpath_missing_allows_parent_of_non_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+
+    ucmd.args(&["-m", "--relative-to=.", "file/../other"])
+        .succeeds()
+        .stdout_only("other\n");
+}
+
+#[rstest]
 #[case::logical(&["-L", "missing/x"])]
 #[case::physical(&["-P", "missing/x"])]
 #[case::before_dotdot(&["-s", "missing/dir/../x"])]

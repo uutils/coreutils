@@ -434,6 +434,25 @@ fn test_canonicalize_trailing_slash_regfile() {
     }
 }
 
+#[rstest]
+#[case("-f")]
+#[case("-e")]
+fn test_canonicalize_parent_of_regfile(#[case] mode: &str) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.touch("regfile");
+    at.relative_symlink_file("regfile", "link1");
+    for path in ["regfile/..", "link1/..", "regfile/../link1"] {
+        scene
+            .ucmd()
+            .args(&[mode, "-v", path])
+            .fails_with_code(1)
+            .stderr_contains(NOT_A_DIRECTORY)
+            .no_stdout();
+        scene.ucmd().args(&["-m", path]).succeeds();
+    }
+}
+
 #[test]
 fn test_canonicalize_trailing_slash_subdir() {
     let scene = TestScenario::new(util_name!());
