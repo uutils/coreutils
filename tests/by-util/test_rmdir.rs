@@ -32,6 +32,20 @@ fn test_invalid_arg() {
 }
 
 #[test]
+fn test_repeated_options() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir1");
+    at.mkdir("dir2");
+
+    ucmd.args(&["-p", "-v", "dir1", "--parents", "--verbose", "dir2"])
+        .args(&["--ignore-fail-on-non-empty", "--ignore-fail-on-non-empty"])
+        .succeeds()
+        .stdout_only("rmdir: removing directory, 'dir1'\nrmdir: removing directory, 'dir2'\n");
+    assert!(!at.dir_exists("dir1"));
+    assert!(!at.dir_exists("dir2"));
+}
+
+#[test]
 fn test_no_arg() {
     new_ucmd!()
         .fails_with_code(1)

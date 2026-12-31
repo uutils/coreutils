@@ -240,6 +240,7 @@ pub fn uu_app() -> Command {
         .after_help(translate!("mknod-after-help"))
         .about(translate!("mknod-about"))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::MODE)
                 .short('m')

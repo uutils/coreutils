@@ -26,6 +26,16 @@ fn test_get_var() {
 }
 
 #[test]
+fn test_repeated_options() {
+    new_ucmd!()
+        .env("KEY", "VALUE")
+        .env("FOO", "BAR")
+        .args(&["-0", "KEY", "--null", "FOO"])
+        .succeeds()
+        .stdout_only("VALUE\0BAR\0");
+}
+
+#[test]
 fn test_ignore_equal_var() {
     // Basic printenv functionality
     new_ucmd!().env("a=b", "c").arg("a=b").fails().no_stdout();

@@ -97,6 +97,7 @@ pub fn uu_app() -> Command {
         .about(translate!("pathchk-about"))
         .override_usage(format_usage(&translate!("pathchk-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::POSIX)
                 .short('p')

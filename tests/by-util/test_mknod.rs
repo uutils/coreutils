@@ -29,6 +29,24 @@ fn test_mknod_overflow_major_minor() {
 }
 
 #[test]
+fn test_repeated_options() {
+    let ts = TestScenario::new(util_name!());
+
+    // The last mode wins and an earlier invalid one is not parsed.
+    ts.ucmd()
+        .args(&["-m", "bogus", "-m", "644", "-m", "600", "test_file", "p"])
+        .succeeds()
+        .no_output();
+    let mode = ts.fixtures.metadata("test_file").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    ts.ucmd()
+        .args(&["-m", "600", "-m", "bogus", "other_file", "p"])
+        .fails_with_code(1)
+        .stderr_contains("invalid mode");
+}
+
+#[test]
 fn test_mknod_invalid_arg() {
     new_ucmd!()
         .arg("--foo")

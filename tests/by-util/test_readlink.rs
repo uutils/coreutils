@@ -30,6 +30,17 @@ fn test_invalid_arg() {
 }
 
 #[test]
+fn test_repeated_options() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.relative_symlink_file("target1", "link1");
+    at.relative_symlink_file("target2", "link2");
+
+    ucmd.args(&["-n", "-z", "link1", "-n", "--zero", "link2"])
+        .succeeds()
+        .stdout_is("target1\0target2\0");
+}
+
+#[test]
 fn test_resolve() {
     let (at, mut ucmd) = at_and_ucmd!();
 

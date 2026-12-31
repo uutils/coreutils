@@ -25,6 +25,16 @@ fn test_invalid_arg() {
 
 #[test]
 #[cfg(unix)]
+fn test_repeated_options() {
+    new_ucmd!()
+        .args(&["-p", "-P", "-p", "-P", "--portability", "--portability"])
+        .args(&["dir", "file"])
+        .succeeds()
+        .no_output();
+}
+
+#[test]
+#[cfg(unix)]
 fn test_default_mode() {
     // accept some reasonable default
     new_ucmd!().args(&["dir/file"]).succeeds().no_stdout();
