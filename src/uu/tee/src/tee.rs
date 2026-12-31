@@ -9,8 +9,8 @@ use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, Error, ErrorKind, Write};
 use std::path::PathBuf;
-use uucore::display::Quotable;
 use uucore::error::{UResult, strip_errno};
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::{show_error, translate};
 
 mod cli;
@@ -124,7 +124,7 @@ fn open(
             name: name.clone(),
         })),
         Err(f) => {
-            show_error!("{}: {}", name.maybe_quote(), strip_errno(&f));
+            show_error!("{}: {}", locale_aware_shell_escape(name), strip_errno(&f));
             match output_error {
                 Some(OutputErrorMode::Exit | OutputErrorMode::ExitNoPipe) => Some(Err(f)),
                 _ => None,
@@ -279,7 +279,11 @@ fn process_error(
     if ignore_pipe && e.kind() == ErrorKind::BrokenPipe {
         return Ok(());
     }
-    show_error!("{}: {}", writer.name.maybe_quote(), strip_errno(&e));
+    show_error!(
+        "{}: {}",
+        locale_aware_shell_escape(&writer.name),
+        strip_errno(&e)
+    );
     if let Some(OutputErrorMode::Exit | OutputErrorMode::ExitNoPipe) = mode {
         Err(())
     } else {

@@ -162,6 +162,19 @@ fn test_readonly() {
     assert_eq!(at.read(writable_file), content_tee);
 }
 
+#[test]
+fn test_bidi_filename_error() {
+    // The parent directory does not exist, otherwise tee would create the file.
+    let name = "\u{2066}/x";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .pipe_in("ok\n")
+        .fails_with_code(1)
+        .stdout_is("ok\n")
+        .stderr_contains(format!("tee: {name}: "));
+}
+
 #[uutests::wasi_ignore(NoPipeSignalSupport)]
 #[test]
 fn test_tee_output_not_buffered() {
@@ -712,6 +725,20 @@ mod linux_only {
 
         assert_eq!(at.read(file_out_a), content);
         assert_eq!(at.read(file_out_b), content);
+    }
+
+    #[test]
+    fn test_bidi_filename_write_error() {
+        let (at, mut ucmd) = at_and_ucmd!();
+        let name = "\u{2066}full";
+        at.symlink_file("/dev/full", name);
+
+        ucmd.arg(name)
+            .env("LC_ALL", "C.UTF-8")
+            .pipe_in("ok\n")
+            .fails_with_code(1)
+            .stdout_is("ok\n")
+            .stderr_is(format!("tee: {name}: No space left on device\n"));
     }
 
     /// Runs tee with 2 outputs that fail part-way, and checks that the bytes they did
