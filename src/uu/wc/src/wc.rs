@@ -57,6 +57,9 @@ struct Settings<'a> {
     debug: bool,
     files0_from: Option<Input<'a>>,
     total_when: TotalWhen,
+    /// Whether to print the counts as a JSON array instead of text.
+    #[cfg(feature = "json")]
+    json: bool,
 }
 
 impl Default for Settings<'_> {
@@ -73,6 +76,8 @@ impl Default for Settings<'_> {
             debug: false,
             files0_from: None,
             total_when: TotalWhen::default(),
+            #[cfg(feature = "json")]
+            json: false,
         }
     }
 }
@@ -101,6 +106,8 @@ impl<'a> Settings<'a> {
             debug: matches.get_flag(options::DEBUG),
             files0_from,
             total_when,
+            #[cfg(feature = "json")]
+            json: uucore::json::is_json(matches),
         };
 
         if settings.number_enabled() > 0 {
@@ -110,6 +117,8 @@ impl<'a> Settings<'a> {
                 files0_from: settings.files0_from,
                 total_when,
                 debug: settings.debug,
+                #[cfg(feature = "json")]
+                json: settings.json,
                 ..Default::default()
             }
         }
@@ -128,6 +137,9 @@ impl<'a> Settings<'a> {
         .sum()
     }
 }
+
+#[cfg(feature = "json")]
+mod json;
 
 mod options {
     pub static BYTES: &str = "bytes";
@@ -280,7 +292,8 @@ impl<'a> Input<'a> {
     fn path_display(&self) -> String {
         match self {
             Self::Path(path) => locale_aware_shell_escape(path.as_os_str()),
-            Self::Stdin(_) => translate!("wc-standard-input"),
+            Self::Stdin(StdinKind::Explicit) => STDIN_REPR.into(),
+            Self::Stdin(StdinKind::Implicit) => translate!("wc-standard-input"),
         }
     }
 
@@ -399,7 +412,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 }
 
 pub fn uu_app() -> Command {
-    Command::new("wc")
+    let cmd = Command::new("wc")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template(uucore::util_name()))
         .about(translate!("wc-about"))
@@ -470,7 +483,12 @@ pub fn uu_app() -> Command {
                 .action(ArgAction::Append)
                 .value_parser(ValueParser::os_string())
                 .value_hint(clap::ValueHint::FilePath),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(uucore::json::output_format_arg(translate!(
+        "wc-help-output-format"
+    )));
+    cmd
 }
 
 fn word_count_from_reader<T: WordCountable>(
@@ -781,7 +799,13 @@ enum CountResult {
 /// return an error: ([`WordCount`], `Option<io::Error>`).
 fn word_count_from_input(input: &Input<'_>, settings: &Settings) -> CountResult {
     let (total, maybe_err) = match input {
-        Input::Stdin(_) => word_count_from_reader(io::stdin().lock(), settings),
+        Input::Stdin(_) => {
+            #[cfg(any(unix, target_os = "wasi"))]
+            let stdin = uucore::io::StdinRaw::new();
+            #[cfg(not(any(unix, target_os = "wasi")))]
+            let stdin = io::stdin().lock();
+            word_count_from_reader(stdin, settings)
+        }
         Input::Path(path) => match File::open(path) {
             Ok(f) => word_count_from_reader(f, settings),
             Err(err) => return CountResult::Failure(err),
@@ -987,6 +1011,8 @@ pub(crate) fn wc_simd_allowed(policy: &SimdPolicy) -> bool {
 
 fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
     let mut total_word_count = WordCount::default();
+    #[cfg(feature = "json")]
+    let mut json_records = Vec::new();
     let mut num_inputs: usize = 0;
 
     let (number_width, are_stats_visible) = match settings.total_when {
@@ -994,7 +1020,13 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
         _ => (compute_number_width(inputs, settings), true),
     };
 
-    if settings.debug {
+    // The line-count acceleration diagnostic applies when only newlines and bytes are counted.
+    if settings.debug
+        && settings.show_lines
+        && !settings.show_words
+        && !settings.show_max_line_length
+        && (!settings.show_chars || settings.count_chars_as_bytes)
+    {
         let policy = SimdPolicy::detect();
         let features = wc_simd_features(policy);
 
@@ -1066,6 +1098,17 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
             }
         };
         total_word_count += word_count;
+        #[cfg(feature = "json")]
+        if settings.json {
+            if are_stats_visible {
+                let title = input.to_title();
+                json_records.push(json::record(settings, &word_count, title.as_deref()));
+            }
+            if let Some(err) = deferred_error {
+                show!(err);
+            }
+            continue;
+        }
         if are_stats_visible {
             let maybe_title = input.to_title();
             let maybe_title_str = maybe_title.as_deref();
@@ -1080,6 +1123,17 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
             let _ = io::stdout().flush();
             show!(err);
         }
+    }
+
+    #[cfg(feature = "json")]
+    if settings.json {
+        if settings.total_when.is_total_row_visible(num_inputs) {
+            // Not translated: the JSON output does not depend on the locale.
+            let name = are_stats_visible.then_some(OsStr::new("total"));
+            json_records.push(json::record(settings, &total_word_count, name));
+        }
+        uucore::json::print_json(&uucore::json::Value::Array(json_records))?;
+        return Ok(());
     }
 
     if settings.total_when.is_total_row_visible(num_inputs) {

@@ -17,12 +17,14 @@ chmod-help-reference = utiliser le mode de RFICHIER au lieu des valeurs de MODE
 
 # Messages d'erreur
 chmod-error-dangling-symlink = impossible d'opérer sur le lien symbolique pendouillant {$file}
+chmod-error-cannot-dereference = impossible de déréférencer {$file} : {$error}
 chmod-error-no-such-file = impossible d'accéder à {$file} : Aucun fichier ou répertoire de ce type
 chmod-error-preserve-root = il est dangereux d'opérer récursivement sur {$file}
   chmod: utiliser --no-preserve-root pour outrepasser cette protection
 chmod-error-preserve-root-same-as = il est dangereux d'opérer récursivement sur {$file} (identique à '/')
   chmod: utiliser --no-preserve-root pour outrepasser cette protection
 chmod-error-permission-denied = impossible d'accéder à {$file} : Permission refusée
+chmod-error-invalid-mode-operand = mode invalide : {$operand}
 chmod-error-cannot-read-directory = impossible de lire le répertoire {$file} : {$err}
 chmod-error-new-permissions = {$file} : les nouvelles permissions sont {$actual}, pas {$expected}
 chmod-error-changing-permissions = changement des permissions de {$file} : {$err}

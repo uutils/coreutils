@@ -193,7 +193,7 @@ impl FileLines<'_> {
             return (true, 0);
         };
 
-        FileLines::match_prefix_generic(prefix.as_bytes(), line, self.opts.xprefix)
+        FileLines::match_prefix_generic(prefix, line, self.opts.xprefix)
     }
 
     /// returns true if this line should be formatted
@@ -299,7 +299,7 @@ impl Iterator for FileLines<'_> {
         }
 
         // Lines containing only a prefix and whitespace.
-        if n[poffset + self.opts.prefix.as_ref().map_or(0, String::len)..]
+        if n[poffset + self.opts.prefix.as_ref().map_or(0, Vec::len)..]
             .iter()
             .all(|&b| is_fmt_whitespace_byte(b))
         {
@@ -319,7 +319,7 @@ impl Iterator for FileLines<'_> {
             })));
         }
 
-        let prefix_end = poffset + self.opts.prefix.as_ref().map_or(0, String::len);
+        let prefix_end = poffset + self.opts.prefix.as_ref().map_or(0, Vec::len);
 
         let (indent_end, prefix_len, indent_len) = self.compute_indent(&n[..], prefix_end);
 

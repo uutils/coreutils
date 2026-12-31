@@ -3,6 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore filestat
+
 //! A collection of procedural macros for the uutests integration test harness.
 
 #![deny(missing_docs)]
@@ -84,7 +86,7 @@ fn wasi_reason(key: &str) -> Option<&'static str> {
             "WASI: sort -m spawns real OS threads for multi-file merge, unsupported under wasmtime's default config"
         }
         "NoTzdb" => {
-            "WASI: no tzdb; TZ env var is not honoured, so timezone-dependent behaviour (DST validation, timestamps) differs from the host"
+            "WASI: no tzdb; TZ env var is not honored, so timezone-dependent behavior (DST validation, timestamps) differs from the host"
         }
         "NoUidGid" => "WASI: no uid/gid",
         "NoUnixDomainSockets" => "WASI: no Unix domain socket support",

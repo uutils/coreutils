@@ -7,8 +7,8 @@
 
 use clap::ArgMatches;
 use memchr::memrchr_iter;
-use std::ffi::OsString;
-use std::fs::File;
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, Metadata};
 use std::io::{self, BufWriter, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::num::TryFromIntError;
 #[cfg(unix)]
@@ -107,6 +107,10 @@ impl SizeError {
 }
 
 impl Mode {
+    fn skips_input(&self) -> bool {
+        matches!(self, Self::FirstBytes(0) | Self::FirstLines(0))
+    }
+
     fn from(matches: &ArgMatches) -> Result<Self, SizeError> {
         fn failed(
             value: &str,
@@ -122,25 +126,51 @@ impl Mode {
             }
         }
 
-        if let Some(v) = matches.get_one::<String>(options::BYTES) {
-            let (n, all_but_last) =
-                parse::parse_num(v).map_err(failed(v, 'c', "bytes", "head-error-invalid-bytes"))?;
-            if all_but_last {
-                Ok(Self::AllButLastBytes(n))
-            } else {
-                Ok(Self::FirstBytes(n))
+        // Every -c/-n occurrence is validated, even when a later one
+        // overrides it; the last occurrence decides the mode, matching GNU.
+        let mut counts = Vec::new();
+        for (id, is_bytes) in [(options::BYTES, true), (options::LINES, false)] {
+            if let (Some(indices), Some(values)) =
+                (matches.indices_of(id), matches.get_many::<String>(id))
+            {
+                counts.extend(
+                    indices
+                        .zip(values)
+                        .map(|(index, value)| (index, is_bytes, value)),
+                );
             }
-        } else if let Some(v) = matches.get_one::<String>(options::LINES) {
-            let (n, all_but_last) =
-                parse::parse_num(v).map_err(failed(v, 'n', "lines", "head-error-invalid-lines"))?;
-            if all_but_last {
-                Ok(Self::AllButLastLines(n))
-            } else {
-                Ok(Self::FirstLines(n))
-            }
-        } else {
-            Ok(Self::default())
         }
+        counts.sort_by_key(|(index, ..)| *index);
+
+        let mut mode = Self::default();
+        for (_, is_bytes, value) in counts {
+            if is_bytes {
+                let (n, all_but_last) = parse::parse_num(value).map_err(failed(
+                    value,
+                    'c',
+                    "bytes",
+                    "head-error-invalid-bytes",
+                ))?;
+                mode = if all_but_last {
+                    Self::AllButLastBytes(n)
+                } else {
+                    Self::FirstBytes(n)
+                };
+            } else {
+                let (n, all_but_last) = parse::parse_num(value).map_err(failed(
+                    value,
+                    'n',
+                    "lines",
+                    "head-error-invalid-lines",
+                ))?;
+                mode = if all_but_last {
+                    Self::AllButLastLines(n)
+                } else {
+                    Self::FirstLines(n)
+                };
+            }
+        }
+        Ok(mode)
     }
 }
 
@@ -371,16 +401,15 @@ fn is_seekable(input: &mut File) -> bool {
 
 fn head_backwards_file(
     input: &mut File,
+    st: &Metadata,
     options: &HeadOptions,
     out: &mut impl Write,
 ) -> io::Result<u64> {
-    let st = input.metadata()?;
-    let seekable = is_seekable(input);
-    let blksize_limit = uucore::fs::sane_blksize::sane_blksize_from_metadata(&st);
-    if !seekable || st.len() <= blksize_limit || options.presume_input_pipe {
+    let blksize_limit = uucore::fs::sane_blksize::sane_blksize_from_metadata(st);
+    if options.presume_input_pipe || st.len() <= blksize_limit || !is_seekable(input) {
         head_backwards_without_seek_file(input, options, out)
     } else {
-        head_backwards_on_seekable_file(input, options, out)
+        head_backwards_on_seekable_file(input, st.len(), options, out)
     }
 }
 
@@ -400,15 +429,13 @@ fn head_backwards_without_seek_file(
 
 fn head_backwards_on_seekable_file(
     input: &mut File,
+    size: u64,
     options: &HeadOptions,
     out: &mut impl Write,
 ) -> io::Result<u64> {
     match options.mode {
         Mode::AllButLastBytes(n) => {
-            let remaining = input
-                .metadata()?
-                .len()
-                .saturating_sub(input.stream_position()?);
+            let remaining = size.saturating_sub(input.stream_position()?);
             if n >= remaining {
                 Ok(0)
             } else {
@@ -434,7 +461,47 @@ fn flush_and_show(out: &mut impl Write, err: Box<dyn UError>) -> io::Result<()> 
     Ok(())
 }
 
-fn head_file(input: &mut File, options: &HeadOptions, out: &mut impl Write) -> io::Result<u64> {
+/// Read from an opened directory so the filesystem can report the actual error.
+fn directory_read_error(input: &mut impl Read) -> String {
+    match input.read(&mut [0]) {
+        // Some filesystems allow reading raw directory entries.
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::IsADirectory => {}
+        // WASI Preview 1 can report EBADF when reading a directory descriptor.
+        #[cfg(all(target_os = "wasi", target_env = "p1"))]
+        Err(e) if e.raw_os_error() == Some(uucore::libc::EBADF) => {}
+        Err(e) => return strip_errno(&e),
+    }
+    translate!("error-is-a-directory-text")
+}
+
+fn head_file(
+    input: &mut File,
+    operand: &OsStr,
+    options: &HeadOptions,
+    out: &mut impl Write,
+) -> io::Result<u64> {
+    if options.mode.skips_input() {
+        return Ok(0);
+    }
+
+    let mut report_error = |key: &str, err: String| {
+        let name = if operand == "-" {
+            translate!("head-name-stdin").quote().to_string()
+        } else {
+            operand.quote().to_string()
+        };
+        let message = translate!(key, "name" => name, "err" => err);
+        flush_and_show(out, USimpleError::new(1, message))?;
+        Ok(0)
+    };
+
+    let metadata = input.metadata();
+    if metadata.as_ref().is_ok_and(Metadata::is_dir) {
+        return report_error("head-error-reading-file", directory_read_error(input));
+    }
+
+    // Forward counts only need the stream, even if fstat failed.
     match options.mode {
         Mode::FirstBytes(n) => print_n_bytes(input, n, out),
         Mode::FirstLines(n) => print_n_lines(
@@ -443,9 +510,10 @@ fn head_file(input: &mut File, options: &HeadOptions, out: &mut impl Write) -> i
             options.line_ending.into(),
             out,
         ),
-        Mode::AllButLastBytes(_) | Mode::AllButLastLines(_) => {
-            head_backwards_file(input, options, out)
-        }
+        Mode::AllButLastBytes(_) | Mode::AllButLastLines(_) => match metadata {
+            Ok(st) => head_backwards_file(input, &st, options, out),
+            Err(err) => report_error("head-error-cannot-fstat", strip_errno(&err)),
+        },
     }
 }
 
@@ -481,10 +549,10 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                     // last byte read so that any tools that parse the remainder of
                     // the stdin stream read from the correct place.
 
-                    let bytes_read = head_file(&mut stdin_file, options, &mut out)?;
+                    let bytes_read = head_file(&mut stdin_file, file, options, &mut out)?;
                     stdin_file.seek(SeekFrom::Start(current_pos + bytes_read))?;
                 } else {
-                    let _bytes_read = head_file(&mut stdin_file, options, &mut out)?;
+                    let _bytes_read = head_file(&mut stdin_file, file, options, &mut out)?;
                 }
             }
 
@@ -506,11 +574,6 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
 
             Ok(())
         } else {
-            // When 0 bytes or 0 lines are requested, there is nothing to
-            // read, so we should succeed on directories just like GNU head
-            // does. Skip opening the file entirely in that case.
-            let zero_output = matches!(options.mode, Mode::FirstBytes(0) | Mode::FirstLines(0));
-
             // GNU head prints "==> name <==" for existing files and
             // directories, but NOT for nonexistent ones — those produce
             // only an error message.
@@ -539,12 +602,12 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                     {
                         // We need to print the header, as we have an existing directory
                         print_header(&mut out)?;
-                        if !zero_output {
+                        if !options.mode.skips_input() {
                             flush_and_show(
                                 &mut out,
                                 USimpleError::new(
                                     1,
-                                    translate!("head-error-reading-file", "name" => file.quote(), "err" => "Is a directory"),
+                                    translate!("head-error-reading-file", "name" => file.quote(), "err" => translate!("error-is-a-directory-text")),
                                 ),
                             )?;
                         }
@@ -561,33 +624,8 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                 }
             };
 
-            let metadata = match file_handle.metadata() {
-                Ok(m) => m,
-                Err(err) => {
-                    flush_and_show(
-                        &mut out,
-                        err.map_err_context(
-                            || translate!("head-error-cannot-open", "name" => file.quote()),
-                        ),
-                    )?;
-                    continue;
-                }
-            };
-
             print_header(&mut out)?;
-            if metadata.is_dir() {
-                if !zero_output {
-                    flush_and_show(
-                        &mut out,
-                        USimpleError::new(
-                            1,
-                            translate!("head-error-reading-file", "name" => file.quote(), "err" => "Is a directory"),
-                        ),
-                    )?;
-                }
-                continue;
-            }
-            head_file(&mut file_handle, options, &mut out)?;
+            head_file(&mut file_handle, file, options, &mut out)?;
             Ok(())
         };
         if let Err(err) = res {
@@ -630,6 +668,27 @@ mod tests {
     use std::ffi::OsString;
 
     use super::*;
+
+    #[test]
+    fn directory_read_preserves_the_filesystem_error() {
+        struct FailingReader;
+
+        impl Read for FailingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert!(!buf.is_empty());
+                Err(io::Error::other("input unavailable"))
+            }
+        }
+
+        assert_eq!(
+            directory_read_error(&mut FailingReader),
+            "input unavailable"
+        );
+        assert_eq!(
+            directory_read_error(&mut b"directory entry".as_slice()),
+            translate!("error-is-a-directory-text")
+        );
+    }
 
     fn options(args: &str) -> Result<HeadOptions, String> {
         // The unit tests compare messages, not the rest of the failure.

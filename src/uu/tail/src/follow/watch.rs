@@ -24,14 +24,48 @@ use uucore::show_error;
 pub struct WatcherRx {
     watcher: Box<dyn Watcher>,
     receiver: Receiver<Result<notify::Event, notify::Error>>,
+    /// Watches followed regular files themselves, as GNU does. Its events are
+    /// dropped: the directory watch reports them already, and a separate inotify
+    /// instance cannot steal the watch of a symlink to the same file, nor report a
+    /// file that is no longer followed. `None` with polling.
+    #[cfg(target_os = "linux")]
+    file_watcher: Option<Box<dyn Watcher>>,
 }
 
 impl WatcherRx {
-    fn new(
-        watcher: Box<dyn Watcher>,
-        receiver: Receiver<Result<notify::Event, notify::Error>>,
-    ) -> Self {
-        Self { watcher, receiver }
+    /// Whether a followed file is watched itself, not only through its directory.
+    /// With inotify every file is watched. With polling only symlinks are (see
+    /// `watch_file`), since the polling backend reorders events when it watches both
+    /// a file and its directory.
+    #[cfg(target_os = "linux")]
+    fn watches_file(&self, path: &Path) -> bool {
+        path.is_symlink() || self.file_watcher.is_some()
+    }
+
+    /// Watch a followed file itself, next to its directory.
+    /// For a regular file this is best effort: the directory watch already reports
+    /// everything needed to keep following it, so a failure, such as EACCES on an
+    /// unreadable file or the watch limit being reached after a rotation, is ignored.
+    /// A symlink is the exception: only its own watch reports writes to its target
+    /// under the link's name, so failing to watch it is an error.
+    #[cfg(target_os = "linux")]
+    fn watch_file(&mut self, path: &Path) -> UResult<()> {
+        if path.is_symlink() {
+            return self.watch(path, RecursiveMode::NonRecursive);
+        }
+        if let Some(file_watcher) = &mut self.file_watcher {
+            let _ = file_watcher.watch(path, RecursiveMode::NonRecursive);
+        }
+        Ok(())
+    }
+
+    /// Drop the watch of a regular file in `file_watcher`. Unlike `watcher`, it has
+    /// no directory watch that drops it by itself once the name goes away.
+    #[cfg(target_os = "linux")]
+    fn unwatch_file(&mut self, path: &Path) {
+        if let Some(file_watcher) = &mut self.file_watcher {
+            let _ = file_watcher.unwatch(path);
+        }
     }
 
     /// Wrapper for `notify::Watcher::watch` to also add the parent directory of `path` if necessary.
@@ -39,20 +73,16 @@ impl WatcherRx {
         let mut path = path.to_owned();
         #[cfg(target_os = "linux")]
         if path.is_file() {
-            // The directory watch reports a write to a symlink's target under
-            // the target's name, not the link's, so also watch the link: it is
-            // another inode than the directory and nothing is reported twice.
-            if path.is_symlink() {
-                self.watch(&path, RecursiveMode::NonRecursive)?;
+            // Watch the file itself as well as its directory, as GNU does.
+            if self.watches_file(&path) {
+                self.watch_file(&path)?;
             }
             /*
-            NOTE: Using the parent directory instead of the file is a workaround.
-            This workaround follows the recommendation of the notify crate authors:
+            NOTE: The parent directory is watched as well, following the recommendation of
+            the notify crate authors:
             > On some platforms, if the `path` is renamed or removed while being watched, behavior may
             > be unexpected. See discussions in [#165] and [#166]. If less surprising behavior is wanted
             > one may non-recursively watch the _parent_ directory as well and manage related events.
-            NOTE: Adding both: file and parent results in duplicate/wrong events.
-            Tested for notify::InotifyWatcher and for notify::PollWatcher.
             */
             if let Some(parent) = path.parent() {
                 if parent.is_dir() {
@@ -71,7 +101,6 @@ impl WatcherRx {
             path = path.canonicalize()?;
         }
 
-        // for syscalls: 2x "inotify_add_watch" ("filename" and ".") and 1x "inotify_rm_watch"
         self.watch(&path, RecursiveMode::NonRecursive)?;
         Ok(())
     }
@@ -243,7 +272,21 @@ impl Observer {
             }
         }
 
-        self.watcher_rx = Some(WatcherRx::new(watcher, rx));
+        self.watcher_rx = Some(WatcherRx {
+            watcher,
+            receiver: rx,
+            #[cfg(target_os = "linux")]
+            file_watcher: if self.use_polling {
+                None
+            } else {
+                RecommendedWatcher::new(
+                    |_: notify::Result<notify::Event>| (),
+                    notify::Config::default(),
+                )
+                .ok()
+                .map(|w| Box::new(w) as Box<dyn Watcher>)
+            },
+        });
         self.init_files(&settings.inputs)?;
 
         Ok(())
@@ -302,16 +345,18 @@ impl Observer {
     }
 
     /// Open `path` again and, on Linux, watch the file it names now: a
-    /// watch on a symlink follows the link when it is added, so one added
-    /// before the link was changed still reports the old target.
+    /// watch is bound to the inode it was added for, so one added before
+    /// the file was replaced (or a symlink changed) still reports the old
+    /// file.
     fn reopen(&mut self, path: &Path) -> UResult<()> {
         self.files.update_reader(path)?;
         #[cfg(target_os = "linux")]
-        if path.is_symlink()
-            && let Some(watcher_rx) = &mut self.watcher_rx
-        {
+        if let Some(watcher_rx) = &mut self.watcher_rx {
             let _ = watcher_rx.unwatch(path);
-            watcher_rx.watch(path, RecursiveMode::NonRecursive)?;
+            watcher_rx.unwatch_file(path);
+            if path.is_file() && watcher_rx.watches_file(path) {
+                watcher_rx.watch_file(path)?;
+            }
         }
         Ok(())
     }
@@ -480,6 +525,10 @@ impl Observer {
             }
             EventKind::Remove(RemoveKind::File | RemoveKind::Any)
                 | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+                #[cfg(target_os = "linux")]
+                if let Some(watcher_rx) = &mut self.watcher_rx {
+                    watcher_rx.unwatch_file(event_path);
+                }
                 if self.follow_name() {
                     if settings.retry {
                         if self.files.get_mut_metadata(event_path).is_some_and(MetadataExtTail::is_tailable)
@@ -778,4 +827,61 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
     }
 
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::WatcherRx;
+    use notify::{Config, EventHandler, RecursiveMode, Watcher, WatcherKind};
+    use std::path::Path;
+    use std::sync::mpsc::channel;
+
+    /// A watcher that cannot add any watch, as when the watch limit is reached.
+    struct ExhaustedWatcher;
+
+    impl Watcher for ExhaustedWatcher {
+        fn new<F: EventHandler>(_: F, _: Config) -> notify::Result<Self> {
+            Ok(Self)
+        }
+
+        fn watch(&mut self, _: &Path, _: RecursiveMode) -> notify::Result<()> {
+            Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch))
+        }
+
+        fn unwatch(&mut self, _: &Path) -> notify::Result<()> {
+            Ok(())
+        }
+
+        fn kind() -> WatcherKind {
+            WatcherKind::NullWatcher
+        }
+    }
+
+    fn exhausted_watcher_rx() -> WatcherRx {
+        WatcherRx {
+            watcher: Box::new(ExhaustedWatcher),
+            receiver: channel().1,
+            file_watcher: Some(Box::new(ExhaustedWatcher)),
+        }
+    }
+
+    #[test]
+    fn watch_file_ignores_failure_on_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+
+        assert!(exhausted_watcher_rx().watch_file(&file).is_ok());
+    }
+
+    #[test]
+    fn watch_file_reports_failure_on_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        let link = dir.path().join("link");
+        std::fs::write(&file, "").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+
+        assert!(exhausted_watcher_rx().watch_file(&link).is_err());
+    }
 }

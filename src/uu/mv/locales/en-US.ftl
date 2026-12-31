@@ -36,6 +36,8 @@ mv-error-backup-might-destroy-source = backing up {$target} might destroy source
 mv-error-will-not-overwrite-just-created = will not overwrite just-created {$target} with {$source}
 mv-error-not-replacing = not replacing {$target}
 mv-error-cannot-move = cannot move {$source} to {$target}
+mv-error-cannot-exchange = cannot exchange {$source} and {$target}
+mv-error-cannot-stat = cannot stat {$path}
 mv-error-cannot-overwrite-non-empty-directory = cannot overwrite {$target}
 mv-error-directory-not-empty = Directory not empty
 mv-error-dangling-symlink = can't determine symlink type, since it is dangling
@@ -59,6 +61,7 @@ mv-help-progress = Display a progress bar.
   Note: this feature is not supported by GNU coreutils.
 mv-help-debug = explain how a file is copied. Implies -v
 mv-help-exchange = exchange source and destination (atomically swap them)
+mv-help-no-copy = do not copy if renaming fails
 mv-help-selinux = set SELinux security context of destination file to default type
 mv-help-context = like -Z, or if CTX is specified then set the SELinux security context to CTX
 

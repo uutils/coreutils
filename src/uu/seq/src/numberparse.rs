@@ -12,6 +12,8 @@
 
 use std::str::FromStr;
 
+use bigdecimal::BigDecimal;
+use num_traits::Zero;
 use uucore::parser::num_parser::{ExtendedParser, ExtendedParserError};
 
 use crate::number::PreciseNumber;
@@ -24,11 +26,22 @@ pub enum ParseNumberError {
     Nan,
 }
 
+/// Decimal exponent below which a number is treated as 0, like GNU `seq` does.
+const MIN_EXPONENT: i128 = -4950;
+
+/// Whether a number is so close to 0 (closer than `1e-4950`) that it is treated as 0.
+fn is_underflow(number: &BigDecimal) -> bool {
+    let exponent = i128::from(number.digits()) - 1 - i128::from(number.fractional_digit_count());
+    !number.is_zero() && exponent < MIN_EXPONENT
+}
+
 /// Compute the number of integral and fractional digits in input string,
 /// and wrap the result in a [`PreciseNumber`].
 /// We know that the string has already been parsed correctly, so we don't
 /// need to be too careful.
-fn compute_num_digits(input: &str, ebd: ExtendedBigDecimal) -> PreciseNumber {
+/// `underflow` tells that the number was so small that `ebd` is 0. Its exponent
+/// is ignored then, as it would ask for thousands of zeros or more.
+fn compute_num_digits(input: &str, ebd: ExtendedBigDecimal, underflow: bool) -> PreciseNumber {
     let input = input.to_lowercase();
     let input = input.trim_start();
 
@@ -73,7 +86,7 @@ fn compute_num_digits(input: &str, ebd: ExtendedBigDecimal) -> PreciseNumber {
 
     // If there is an exponent, reparse that (yes this is not optimal,
     // but we can't necessarily exactly recover that from the parsed number).
-    if parts.len() == 2 {
+    if parts.len() == 2 && !underflow {
         let exp = parts[1].parse::<i64>().unwrap_or(0);
         // For positive exponents, effectively expand the number. Ignore negative exponents.
         // Also ignore overflowed exponents (unwrap_or(0)).
@@ -100,14 +113,18 @@ fn compute_num_digits(input: &str, ebd: ExtendedBigDecimal) -> PreciseNumber {
 impl FromStr for PreciseNumber {
     type Err = ParseNumberError;
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let ebd = match ExtendedBigDecimal::extended_parse(input) {
+        let (ebd, underflow) = match ExtendedBigDecimal::extended_parse(input) {
             Ok(ebd) => match ebd {
-                // Handle special values
-                ExtendedBigDecimal::BigDecimal(_) | ExtendedBigDecimal::MinusZero => {
-                    // TODO: GNU `seq` treats small numbers < 1e-4950 as 0, we could do the same
-                    // to avoid printing senselessly small numbers.
-                    ebd
+                ExtendedBigDecimal::BigDecimal(bd) if is_underflow(&bd) => {
+                    let zero = if bd < BigDecimal::zero() {
+                        ExtendedBigDecimal::MinusZero
+                    } else {
+                        ExtendedBigDecimal::zero()
+                    };
+                    (zero, true)
                 }
+                // Handle special values
+                ExtendedBigDecimal::BigDecimal(_) | ExtendedBigDecimal::MinusZero => (ebd, false),
                 ExtendedBigDecimal::Infinity | ExtendedBigDecimal::MinusInfinity => {
                     return Ok(Self {
                         number: ebd,
@@ -119,11 +136,11 @@ impl FromStr for PreciseNumber {
                     return Err(ParseNumberError::Nan);
                 }
             },
-            Err(ExtendedParserError::Underflow(ebd)) => ebd, // Treat underflow as 0
+            Err(ExtendedParserError::Underflow(ebd)) => (ebd, true), // Treat underflow as 0
             Err(_) => return Err(ParseNumberError::Float),
         };
 
-        Ok(compute_num_digits(input, ebd))
+        Ok(compute_num_digits(input, ebd, underflow))
     }
 }
 
@@ -372,6 +389,22 @@ mod tests {
         assert!("1e-9223372036854775807".parse::<PreciseNumber>().is_ok());
         assert!("1e-9223372036854775808".parse::<PreciseNumber>().is_ok());
         assert!("1e-92233720368547758080".parse::<PreciseNumber>().is_ok());
+    }
+
+    #[test]
+    fn test_parse_underflow() {
+        for input in ["1e-4951", "9.9e-4951", "1e-2147483648", "0x1p-20000"] {
+            assert_eq!(parse(input), ExtendedBigDecimal::zero(), "{input}");
+        }
+        assert_eq!(parse("-1e-4951"), ExtendedBigDecimal::MinusZero);
+        assert_ne!(parse("1e-4950"), ExtendedBigDecimal::zero());
+        assert_ne!(parse("0.1e-4949"), ExtendedBigDecimal::zero());
+
+        assert_eq!(num_integral_digits("1e-2147483648"), 1);
+        assert_eq!(num_integral_digits("-1e-2147483648"), 2);
+        assert_eq!(num_fractional_digits("1e-2147483648"), 0);
+        assert_eq!(num_fractional_digits("1e-9223372036854775807"), 0);
+        assert_eq!(num_fractional_digits("1e-4950"), 4950);
     }
 
     #[test]

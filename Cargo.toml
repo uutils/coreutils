@@ -15,6 +15,10 @@ license.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+# serde_json is only used by the tests of the `json` feature.
+[package.metadata.cargo-udeps.ignore]
+development = ["serde_json"]
+
 [package.metadata.docs.rs]
 all-features = true
 
@@ -79,7 +83,7 @@ icu_decimal = { version = "2.0.0", default-features = false }
 icu_locale = { version = "2.0.0", default-features = false }
 icu_provider = { version = "2.0.0", default-features = false }
 indicatif = "0.18.0"
-itertools = "0.15.0"
+itertools = "0.16.0"
 itoa = "1.0.15"
 jiff = "1.0"
 jiff-icu = "1.0"
@@ -97,7 +101,7 @@ num-bigint = "0.4.4"
 num-integer = "0.1.47"
 num-prime = "0.7.0"
 num-traits = "0.2.19"
-fancy-regex = { version = "0.21.0", default-features = false, features = [
+fancy-regex = { version = "0.22.0", default-features = false, features = [
   "std",
   "unicode",
   "leftmost_longest",
@@ -129,6 +133,7 @@ textwrap = { version = "0.16.1", default-features = false, features = [
   "terminal_size",
 ] }
 thiserror = "2.0.3"
+serde_json = { version = "1", features = ["preserve_order"] }
 time = { version = "0.3.36" }
 quote = "1.0.36"
 unicode-width = "0.2.0"
@@ -364,6 +369,7 @@ pretty_assertions.workspace = true
 rand.workspace = true
 regex.workspace = true
 rustc-hash.workspace = true
+serde_json.workspace = true
 sha1 = { workspace = true }
 tempfile.workspace = true
 time = { workspace = true, features = ["local-offset"] }
@@ -385,7 +391,7 @@ rstest_reuse.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # raw-backend's linux_execfn is not supported on linux < 6.4 if /proc is not mounted. So use-libc-auxv is needed
-rustix = { workspace = true, features = ["param", "use-libc-auxv"] }
+rustix = { workspace = true, features = ["param", "thread", "use-libc-auxv"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 selinux = { workspace = true, optional = true }
@@ -407,12 +413,32 @@ rustix = { workspace = true, features = ["net", "process"] }
 phf_codegen.workspace = true
 
 [features]
-default = ["feat_common_core", "feat_diagnostics"]
+default = ["feat_common_core", "feat_diagnostics", "json"]
 ## OS feature shortcodes
 unix = ["feat_os_unix"]
 windows = ["feat_os_windows"]
 ## project-specific feature shortcodes
 expensive_tests = []
+# `--output-format=json` for the utilities jc can parse (ls, df, du, uname,
+# wc, stat, id, date, ...). On by default; to leave it out, build with
+# `--no-default-features --features feat_common_core,feat_diagnostics`.
+json = [
+  "cksum?/json",
+  "date?/json",
+  "df?/json",
+  "dir?/json",
+  "du?/json",
+  "env?/json",
+  "id?/json",
+  "ls?/json",
+  "printenv?/json",
+  "stat?/json",
+  "uname?/json",
+  "uptime?/json",
+  "vdir?/json",
+  "wc?/json",
+  "who?/json",
+]
 # Opt-in: use OpenSSL (libcrypto) for md5/sha1/sha2-family digests in the
 # checksum utilities instead of the pure-Rust crates. Provides large speedups
 # on CPUs without SHA-NI.

@@ -3,6 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+// spell-checker:ignore VCHR
+
 use std::fs;
 use tempfile::tempdir;
 use uutests::new_ucmd;
@@ -350,4 +352,24 @@ fn test_sync_data_fifo_fails_immediately() {
         .stderr_contains("error syncing")
         .stderr_contains("test-fifo")
         .stderr_contains("Invalid input");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn test_sync_data_write_only_file() {
+    use uutests::at_and_ucmd;
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    at.set_mode("file", 0o200);
+    ucmd.arg("--data").arg("file").succeeds().no_stderr();
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_sync_fs_write_only_file() {
+    use uutests::at_and_ucmd;
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    at.set_mode("file", 0o200);
+    ucmd.arg("--file-system").arg("file").succeeds().no_stderr();
 }

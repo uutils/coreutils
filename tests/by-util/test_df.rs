@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore udev pcent iuse itotal iused ipcent binfmt Utilisé Monté
+// spell-checker:ignore udev pcent iuse itotal iused ipcent ifree outpu binfmt Utilisé Monté
 
 #![allow(
     clippy::similar_names,
@@ -296,6 +296,16 @@ fn test_output_option() {
     new_ucmd!().arg("--output").succeeds();
     new_ucmd!().arg("--output=source,target").succeeds();
     new_ucmd!().arg("--output=invalid_option").fails();
+}
+
+// `--output-format` also starts with these, so they must stay unambiguous.
+#[rstest::rstest]
+#[case::o("--o=source")]
+#[case::out("--out=source")]
+#[case::outpu("--outpu=source")]
+fn test_output_option_prefix(#[case] arg: &str) {
+    let output = new_ucmd!().arg(arg).succeeds().stdout_str_lossy();
+    assert_eq!(output.lines().next().map(str::trim_end), Some("Filesystem"));
 }
 
 #[test]
@@ -1103,6 +1113,17 @@ fn test_output_file_specific_files() {
 }
 
 #[test]
+#[cfg(not(any(target_os = "freebsd", windows)))]
+fn test_output_file_replaces_control_chars() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "a\nb\tc\rd\x1b]0;owned\x07\x7f";
+    at.touch(name);
+    ucmd.args(&["--output=file", "--", name])
+        .succeeds()
+        .stdout_only("File\na?b?c?d?]0;owned??\n");
+}
+
+#[test]
 #[cfg(not(any(target_os = "freebsd", windows)))] // FIXME: fix test for FreeBSD & Win
 fn test_file_column_width_if_filename_contains_unicode_chars() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1122,7 +1143,7 @@ fn test_column_width_if_header_contains_unicode_chars() {
     // the French "Used" header "Utilisé" is 7 columns wide but 8 bytes long
     uutests::skip_if_locale_unavailable!("fr_FR.UTF-8");
     let output = new_ucmd!()
-        .env("LANG", "fr_FR.UTF-8")
+        .env("LC_ALL", "fr_FR.UTF-8")
         .args(&["-h", "--output=used,target", "."])
         .succeeds()
         .stdout_str_lossy();
@@ -1340,4 +1361,122 @@ df: invalid suffix in --block-size argument '1fb'
 fn test_v_flag_ignored() {
     // -v flag is ignored and should succeed
     new_ucmd!().arg("-v").succeeds();
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json() {
+    let result = new_ucmd!()
+        .args(&["--output-format=json", "--total", "."])
+        .succeeds();
+    let rows: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    // Sizes are exact byte counts, whatever the block size of the text.
+    let table = new_ucmd!().args(&["-B1", "."]).succeeds().stdout_move_str();
+    let cells: Vec<&str> = table.lines().nth(1).unwrap().split_whitespace().collect();
+    let keys: Vec<&String> = rows[0].as_object().unwrap().keys().collect();
+    assert_eq!(
+        keys,
+        [
+            "filesystem",
+            "size",
+            "used",
+            "available",
+            "use_percent",
+            "mounted_on"
+        ]
+    );
+    // `used` and `available` may change between the two runs.
+    assert_eq!(rows[0]["filesystem"], cells[0]);
+    assert_eq!(rows[0]["size"], cells[1].parse::<u64>().unwrap());
+    assert_eq!(rows[0]["mounted_on"], *cells.last().unwrap());
+    assert_eq!(rows[1]["filesystem"], "total");
+}
+
+#[cfg(feature = "json")]
+#[rstest::rstest]
+#[case::output(&["--output=file,fstype"], &["file", "type"])]
+fn test_json_follows_columns(#[case] args: &[&str], #[case] keys: &[&str]) {
+    let result = new_ucmd!()
+        .args(&["--output-format=json", "."])
+        .args(args)
+        .succeeds();
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    let found: Vec<&String> = value[0].as_object().unwrap().keys().collect();
+    assert_eq!(found, keys);
+}
+
+#[cfg(feature = "json")]
+#[test]
+// Windows has no inodes: `-i` only prints a notice.
+#[cfg(not(windows))]
+fn test_json_inodes() {
+    let result = new_ucmd!()
+        .args(&["--output-format=json", ".", "-i"])
+        .succeeds();
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    let found: Vec<&String> = value[0].as_object().unwrap().keys().collect();
+    assert_eq!(
+        found,
+        [
+            "filesystem",
+            "inodes",
+            "iused",
+            "ifree",
+            "iused_percent",
+            "mounted_on"
+        ]
+    );
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json_total_under_target() {
+    let result = new_ucmd!()
+        .args(&["--output-format=json", "--output=target", "--total", "."])
+        .succeeds();
+    let rows: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(rows[1], serde_json::json!({"mounted_on": "total"}));
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json_no_total_when_all_paths_rejected() {
+    new_ucmd!()
+        .args(&["--output-format=json", "--total", "missing-path"])
+        .fails()
+        .stdout_is("[]\n");
+}
+
+#[rstest::rstest]
+#[case::o("--o=target")]
+#[case::outpu("--outpu=target")]
+fn test_output_prefix_is_not_ambiguous_with_output_format(#[case] arg: &str) {
+    new_ucmd!()
+        .args(&[arg, "."])
+        .succeeds()
+        .stdout_str_check(|out| out.starts_with("Mounted on\n"));
+}
+
+// `at_and_ucmd` is not imported on FreeBSD or Windows.
+#[cfg(all(unix, not(target_os = "freebsd")))]
+#[test]
+fn test_df_unreadable_directory_and_fifo() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("unreadable");
+    at.set_mode("unreadable", 0o111);
+    at.mkfifo("fifo");
+
+    ucmd.arg("unreadable").succeeds();
+
+    let res = new_ucmd!().current_dir(at.plus("")).arg("fifo").succeeds();
+    assert!(!res.stdout_str().is_empty());
+
+    // Restore permissions so the temp directory can be cleaned up cleanly.
+    std::fs::set_permissions(
+        at.plus("unreadable"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
 }

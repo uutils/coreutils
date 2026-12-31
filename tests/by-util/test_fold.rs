@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore fullwidth refgh tefgh nefgh unflushed
+// spell-checker:ignore fullwidth refgh tefgh nefgh ndnext ncdnext xffaaaaaaaaa
 
 use bytecount::count;
 use rstest::rstest;
@@ -942,6 +942,25 @@ fn test_width_overflow() {
         .stderr_is(
             "fold: invalid number of columns: '999999999999999999999': Numerical result out of range\n",
         );
+}
+
+#[uutests::wasi_ignore(Usize32BitOverflow)]
+#[test]
+fn test_width_close_to_max() {
+    let largest = usize::MAX - 9;
+    new_ucmd!()
+        .arg(format!("-w{largest}"))
+        .pipe_in("abc\n")
+        .succeeds()
+        .stdout_is("abc\n");
+
+    for width in [largest + 1, usize::MAX] {
+        for arg in [format!("-w{width}"), format!("-{width}")] {
+            new_ucmd!().arg(arg).fails_with_code(1).stderr_is(format!(
+                "fold: invalid number of columns: '{width}': Numerical result out of range\n"
+            ));
+        }
+    }
 }
 
 #[test]

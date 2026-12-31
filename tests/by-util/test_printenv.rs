@@ -134,6 +134,29 @@ fn test_non_utf8_env_vars() {
         .stdout_contains_bytes(b"NON_UTF8_VAR=hello\x80world");
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+#[cfg(unix)]
+fn test_non_utf8_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = OsStr::from_bytes(b"A\xff");
+    new_ucmd!()
+        .env(name, "1")
+        .arg(name)
+        .succeeds()
+        .stdout_is("1\n");
+
+    // a name with an equal sign is still ignored, and a missing one still fails
+    for name in [b"A\xff=B".as_slice(), b"B\xff"] {
+        new_ucmd!()
+            .arg(OsStr::from_bytes(name))
+            .fails_with_code(1)
+            .no_output();
+    }
+}
+
 mod quoting_style {
     use uutests::new_ucmd;
 
@@ -281,5 +304,57 @@ mod quoting_style {
             .stderr_is(
                 "printenv: ignoring invalid value of environment variable QUOTING_STYLE: 'invalid'\r\n",
             );
+    }
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_json_named_variables() {
+    // In the order given; a missing variable is left out and fails the run.
+    let result = new_ucmd!()
+        .env("ZETA", "last letter")
+        .env("ALPHA", "a=1")
+        .args(&["--output-format=json", "ZETA", "UU_NOT_SET", "ALPHA"])
+        .fails_with_code(1);
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!([
+            {"name": "ZETA", "value": "last letter"},
+            {"name": "ALPHA", "value": "a=1"},
+        ])
+    );
+}
+
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[cfg(all(unix, feature = "json"))]
+#[test]
+fn test_json_non_utf8_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    // JSON is UTF-8, so the invalid byte is printed as U+FFFD
+    let name = OsStr::from_bytes(b"A\xff");
+    new_ucmd!()
+        .env(name, "1")
+        .arg("--output-format=json")
+        .arg(name)
+        .succeeds()
+        .stdout_only("[{\"name\":\"A\u{fffd}\",\"value\":\"1\"}]\n");
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn test_write_error_exit_code() {
+    for args in [&["KEY"][..], &["-0", "KEY"], &[]] {
+        let dev_full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        new_ucmd!()
+            .env("KEY", "VALUE")
+            .args(args)
+            .set_stdout(dev_full)
+            .fails_with_code(2)
+            .stderr_is("printenv: write error: No space left on device\n");
     }
 }

@@ -175,15 +175,12 @@ impl FileHandling {
 
     /// Decide if printing `path` needs a header based on when it was last printed
     pub fn needs_header(&self, path: &Path, verbose: bool) -> bool {
-        if verbose {
-            if let Some(ref last) = self.last {
+        verbose
+            && if let Some(ref last) = self.last {
                 !last.eq(&path)
             } else {
                 true
             }
-        } else {
-            false
-        }
     }
 }
 

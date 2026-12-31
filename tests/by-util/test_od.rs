@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore abcdefghijklmnopqrstuvwxyz Anone fdbb littl bfloat doxn
+// spell-checker:ignore abcdefghijklmnopqrstuvwxyz Anone fdbb littl bfloat doxn draftfinal wxyz
 
 #[cfg(unix)]
 use std::io::Read;
@@ -341,6 +341,33 @@ fn test_tf_explicit_float_still_uses_4_bytes() {
 }
 
 #[test]
+#[cfg(all(target_arch = "x86_64", not(target_env = "msvc"), not(wasi_runner)))]
+fn test_long_double_x86_extended() {
+    // 1.0 and -2.5 as x87 80-bit values, each padded to 16 bytes
+    let little: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    let big: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0xa0, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    for (endian, input) in [("--endian=little", little), ("--endian=big", big)] {
+        new_ucmd!()
+            .arg(endian)
+            .arg("-An")
+            .arg("-tfL")
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(
+                "               1.000000000000000000000e0\n              -2.500000000000000000000e0\n",
+            );
+    }
+}
+
+#[test]
 fn test_f16() {
     let input: [u8; 14] = [
         0x00, 0x3c, // 0x3C00 1.0
@@ -348,13 +375,13 @@ fn test_f16() {
         0x00, 0x80, // 0x8000 -0.0
         0x00, 0x7c, // 0x7C00 Inf
         0x00, 0xfc, // 0xFC00 -Inf
-        0x00, 0xfe, // 0xFE00 NaN
+        0x00, 0xfe, // 0xFE00 -NaN
         0x00, 0x84,
     ]; // 0x8400 -6.104e-5
     let expected_output = unindent(
         "
             0000000               1               0              -0             inf
-            0000010            -inf             NaN   -6.1035156e-5
+            0000010            -inf            -nan  -6.1035156e-05
             0000016
             ",
     );
@@ -375,13 +402,13 @@ fn test_fh() {
         0x00, 0x80, // 0x8000 -0.0
         0x00, 0x7c, // 0x7C00 Inf
         0x00, 0xfc, // 0xFC00 -Inf
-        0x00, 0xfe, // 0xFE00 NaN
+        0x00, 0xfe, // 0xFE00 -NaN
         0x00, 0x84,
     ]; // 0x8400 -6.1035156e-5
     let expected_output = unindent(
         "
             0000000               1               0              -0             inf
-            0000010            -inf             NaN   -6.1035156e-5
+            0000010            -inf            -nan  -6.1035156e-05
             0000016
         ",
     );
@@ -408,7 +435,7 @@ fn test_fb() {
     let expected_output = unindent(
         "
             0000000               1               0              -0             inf
-            0000010            -inf             NaN   -6.1035156e-5
+            0000010            -inf             nan  -6.1035156e-05
             0000016
         ",
     );
@@ -435,7 +462,7 @@ fn test_f32() {
     let expected_output = unindent(
         "
             0000000      -1.2345679        12345678   -9.876543e+37              -0
-            0000020             NaN           1e-40  -1.1663108e-38
+            0000020             nan           1e-40  -1.1663108e-38
             0000034
             ",
     );
@@ -445,6 +472,44 @@ fn test_f32() {
         .run_piped_stdin(&input[..])
         .success()
         .stdout_only(expected_output);
+}
+
+#[test]
+fn test_float_shortest_round_trip() {
+    // Values from issue #13608, printed like GNU od.
+    let f4: [u8; 16] = [
+        0x00, 0x00, 0x80, 0x3f, // 1.0
+        0x0a, 0xd7, 0x23, 0x3c, // 0.01
+        0xac, 0xc5, 0x27, 0x37, // 1e-05
+        0x00, 0x00, 0x20, 0x41, // 10.0
+    ];
+    new_ucmd!()
+        .arg("--endian=little")
+        .arg("-tf4")
+        .run_piped_stdin(&f4[..])
+        .success()
+        .stdout_only(unindent(
+            "
+            0000000               1            0.01           1e-05              10
+            0000020
+            ",
+        ));
+
+    let f8: [u8; 16] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f, // 1.0
+        0x9a, 0x99, 0x99, 0x99, 0x99, 0x99, 0xb9, 0x3f, // 0.1
+    ];
+    new_ucmd!()
+        .arg("--endian=little")
+        .arg("-tf8")
+        .run_piped_stdin(&f8[..])
+        .success()
+        .stdout_only(unindent(
+            "
+            0000000                        1                      0.1
+            0000020
+            ",
+        ));
 }
 
 #[test]
@@ -1556,6 +1621,14 @@ fn test_od_options_after_filename() {
         .stdout_only(" 1c68 fdbb\n");
 }
 
+#[test]
+fn test_short_strings_requires_value() {
+    new_ucmd!()
+        .args(&["-An", "-S"])
+        .fails_with_code(1)
+        .no_stdout();
+}
+
 #[rstest::rstest]
 fn test_strings_without_value(
     #[values("--strings", "--str", "--st")] option: &str,
@@ -1788,6 +1861,20 @@ fn test_od_strings_with_n_flag() {
         .stdout_only("0000000 foo\n0000004 bar\n");
 }
 
+#[rstest::rstest]
+#[case::limit_after_nul(&["-N6", "-S0"], "0000000 ab\n0000003 cd\n")]
+#[case::limit_inside_string(&["-N5", "-S0"], "0000000 ab\n0000003 cd\n")]
+#[case::empty_string_before_limit(&["-N1", "-S0", "-j2"], "0000002 \n")]
+#[case::zero_limit(&["-N0", "-S0"], "")]
+fn test_od_strings_zero_length_with_limit(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .ignore_stdin_write_error() // -N0 exits without reading stdin
+        .run_piped_stdin(&b"ab\0cd\0ef"[..])
+        .success()
+        .stdout_only(expected);
+}
+
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
 mod diagnostics {
     use super::*;
@@ -1939,6 +2026,17 @@ fn test_width_invalid_numbers() {
     }
 }
 
+#[cfg(all(target_pointer_width = "64", not(wasi_runner)))]
+#[test]
+fn test_width_too_large_for_the_line_buffer() {
+    for width in ["9223372036854775807", "18446744073709551615"] {
+        new_ucmd!()
+            .args(&["-b", &format!("--width={width}")])
+            .fails_with_code(1)
+            .stderr_only(format!("od: {width} is too large\n"));
+    }
+}
+
 #[test]
 fn test_od_zero_byte_type_size() {
     for spec in ["x0", "d0", "o00", "u0", "f0"] {
@@ -1978,8 +2076,8 @@ fn test_strings_with_type_option_is_error() {
 }
 
 #[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
-#[ignore = "an offset overflow must be diagnosed"]
 fn test_skip_near_max_offset_reports_overflow() {
     let skip = (i64::MAX - 3).to_string();
     new_ucmd!()

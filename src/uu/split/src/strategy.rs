@@ -10,9 +10,9 @@ use crate::cli::options;
 use clap::{ArgMatches, parser::ValueSource};
 use std::ffi::OsString;
 use uucore::{
-    diagnostics::OptionValue,
+    diagnostics::{OptionValue, Snapshot},
     display::Quotable,
-    parser::parse_size::{ParseSizeError, parse_size_u64, parse_size_u64_max},
+    parser::parse_size::{ParseSizeError, parse_size_u64_max},
     translate,
 };
 
@@ -117,23 +117,29 @@ impl NumberType {
     /// or if `K` is greater than `N`
     /// then this function returns [`NumberTypeError`].
     fn from(s: &str) -> Result<Self, NumberTypeError> {
-        /// GNU accepts a leading '+' on every number, so strip it first.
-        fn parse_number(value: &str) -> Result<u64, ParseSizeError> {
-            parse_size_u64(value.strip_prefix('+').unwrap_or(value))
+        /// Parse `K` or `N` as plain decimal, as GNU does: unlike a SIZE, no suffix,
+        /// no `0x` and no octal (`-n 010` is ten chunks). Leading blanks and `+` are allowed.
+        fn parse_number(value: &str) -> Option<u64> {
+            let digits = value.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
+            let digits = digits.strip_prefix('+').unwrap_or(digits);
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse().ok()
         }
         /// Parse `N`, which must be positive.
         fn parse_num_chunks(n_str: &str) -> Result<u64, NumberTypeError> {
             match parse_number(n_str) {
-                Ok(num_chunks) if num_chunks > 0 => Ok(num_chunks),
+                Some(num_chunks) if num_chunks > 0 => Ok(num_chunks),
                 _ => Err(NumberTypeError::NumberOfChunks(n_str.to_string())),
             }
         }
         /// Parse `K/N`, where `K` must be in `1..=N`.
         fn parse_kth_chunk(k_str: &str, n_str: &str) -> Result<(u64, u64), NumberTypeError> {
             let num_chunks = parse_number(n_str)
-                .map_err(|_| NumberTypeError::NumberOfChunks(n_str.to_string()))?;
+                .ok_or_else(|| NumberTypeError::NumberOfChunks(n_str.to_string()))?;
             match parse_number(k_str) {
-                Ok(chunk_number) if (1..=num_chunks).contains(&chunk_number) => {
+                Some(chunk_number) if (1..=num_chunks).contains(&chunk_number) => {
                     Ok((chunk_number, num_chunks))
                 }
                 _ => Err(NumberTypeError::ChunkNumber(k_str.to_string())),
@@ -217,11 +223,35 @@ impl StrategyError {
     /// nothing could be drawn; the caller then falls back to the plain
     /// one-line message.
     pub fn render(&self, diag_args: &[OsString], message: &str) -> bool {
-        let (Self::Lines(error, Some(option)) | Self::Bytes(error, Some(option))) = self else {
-            return false;
-        };
-        error.render_size_value(diag_args, option, 0, message)
+        match self {
+            // A line count is not a SIZE: underline it without the SIZE help.
+            Self::Lines(_, Some(option)) => Snapshot::with_program(diag_args).render_option(
+                option,
+                0..option.value.len(),
+                message,
+                None,
+                None,
+            ),
+            Self::Bytes(error, Some(option)) => {
+                error.render_size_value(diag_args, option, 0, message)
+            }
+            _ => false,
+        }
     }
+}
+
+/// Parse the number of lines given to `-l` or the obsolete `-NUMBER` form.
+///
+/// Unlike the SIZE of `-b` and `-C`, this is a plain decimal number, like in
+/// GNU split: no multiplier suffixes, no hex, and a leading `0` does not make
+/// it octal. A count too large for `u64` is clamped to `u64::MAX`.
+fn parse_lines(s: &str) -> Result<u64, ParseSizeError> {
+    let trimmed = s.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let digits = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ParseSizeError::ParseFailure(s.quote().to_string()));
+    }
+    Ok(digits.parse().unwrap_or(u64::MAX))
 }
 
 impl Strategy {
@@ -231,6 +261,7 @@ impl Strategy {
             matches: &ArgMatches,
             option: &'static str,
             short: char,
+            parse: fn(&str) -> Result<u64, ParseSizeError>,
             strategy: fn(u64) -> Strategy,
             error: fn(ParseSizeError, Option<OptionValue>) -> StrategyError,
         ) -> Result<Strategy, StrategyError> {
@@ -238,7 +269,7 @@ impl Strategy {
             // `None` for a size that did not come from an option, such as the
             // obsolete `split -22` spelling: there is nothing to point at.
             let origin = || Some(OptionValue::new(s, short, option));
-            let n = parse_size_u64_max(s).map_err(|e| error(e, origin()))?;
+            let n = parse(s).map_err(|e| error(e, origin()))?;
             if n > 0 {
                 Ok(strategy(n))
             } else {
@@ -260,7 +291,7 @@ impl Strategy {
             matches.value_source(options::NUMBER) == Some(ValueSource::CommandLine),
         ) {
             (Some(v), false, false, false, false) => {
-                let v = parse_size_u64_max(v).map_err(|_| {
+                let v = parse_lines(v).map_err(|_| {
                     StrategyError::Lines(ParseSizeError::ParseFailure(v.to_string()), None)
                 })?;
                 if v > 0 {
@@ -277,6 +308,7 @@ impl Strategy {
                 matches,
                 options::LINES,
                 'l',
+                parse_lines,
                 Self::Lines,
                 StrategyError::Lines,
             ),
@@ -284,6 +316,7 @@ impl Strategy {
                 matches,
                 options::BYTES,
                 'b',
+                parse_size_u64_max,
                 Self::Bytes,
                 StrategyError::Bytes,
             ),
@@ -291,6 +324,7 @@ impl Strategy {
                 matches,
                 options::LINE_BYTES,
                 'C',
+                parse_size_u64_max,
                 Self::LineBytes,
                 StrategyError::Bytes,
             ),

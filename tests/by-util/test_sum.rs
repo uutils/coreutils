@@ -164,3 +164,27 @@ fn test_last_of_r_s_wins() {
         .succeeds()
         .stdout_only("1126 1\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("sum: {name}: "));
+}
+
+#[test]
+fn test_stdin_operand_prints_name() {
+    new_ucmd!()
+        .arg("-")
+        .pipe_in("hello world\n")
+        .succeeds()
+        .stdout_only("03762     1 -\n");
+    new_ucmd!()
+        .args(&["-s", "-"])
+        .pipe_in("hello world\n")
+        .succeeds()
+        .stdout_only("1126 1 -\n");
+}

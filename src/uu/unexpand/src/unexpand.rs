@@ -14,6 +14,7 @@ use uucore::char_width::char_info_at;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, set_exit_code};
 use uucore::io::InputReader;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 use uucore::{format_usage, show};
 
@@ -54,54 +55,54 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
     let mut increment_size: Option<usize> = None;
     let mut extend_size: Option<usize> = None;
 
+    // The last `+` or `/` seen; it applies to the next number, which may be
+    // in a later item.
+    let mut specifier = None;
+    // The specifier of the `+N` or `/N` given; no other number may follow it.
+    let mut final_specifier = None;
+
     for word in words {
-        if word.is_empty() {
+        let digits = word.trim_start_matches(['+', '/']);
+        let prefix = &word[..word.len() - digits.len()];
+        let last_prefix = prefix.chars().last();
+        if last_prefix.is_some() {
+            specifier = last_prefix;
+        }
+        if digits.is_empty() {
             continue;
         }
+        if final_specifier.is_some() {
+            // Only a zero under the other specifier may follow.
+            if specifier != final_specifier && parse_tab_num(digits, true)? == 0 {
+                continue;
+            }
+            let invalid = last_prefix.map_or(word.to_string(), String::from);
+            return Err(ParseError::InvalidCharacter(invalid));
+        }
+        let Some(c) = specifier else {
+            nums.push(parse_tab_num(digits, false)?);
+            continue;
+        };
 
-        // Handle extended syntax: +N (increment) and /N (repeat)
-        if let Some(word) = word.strip_prefix('+') {
-            // +N means N positions after the last tab stop (only allowed at end)
-            if increment_size.is_some() || extend_size.is_some() {
-                return Err(ParseError::InvalidCharacter("+".to_string()));
+        let value = parse_tab_num(digits, true)?;
+        if nums.is_empty() {
+            // Standalone +N or /N: tab stops at multiples of N. A zero sets
+            // no tab size yet.
+            if value > 0 {
+                nums.push(value);
+                final_specifier = specifier;
             }
-            let value = parse_tab_num(word, true)?;
-            if nums.is_empty() {
-                // Standalone +N: treat as tab stops at multiples of N
-                if value == 0 {
-                    return Err(ParseError::TabSizeCannotBeZero);
-                }
-                return Ok(TabConfig {
-                    tabstops: vec![value],
-                    increment_size: None,
-                    extend_size: None,
-                });
-            }
-            increment_size = Some(value);
-        } else if let Some(word) = word.strip_prefix('/') {
-            // /N means repeat every N positions after the last tab stop
-            if increment_size.is_some() || extend_size.is_some() {
-                return Err(ParseError::InvalidCharacter("/".to_string()));
-            }
-            let value = parse_tab_num(word, true)?;
-            if nums.is_empty() {
-                // Standalone /N: treat as tab stops at multiples of N
-                if value == 0 {
-                    return Err(ParseError::TabSizeCannotBeZero);
-                }
-                return Ok(TabConfig {
-                    tabstops: vec![value],
-                    increment_size: None,
-                    extend_size: None,
-                });
-            }
-            extend_size = Some(value);
+            continue;
+        }
+        // +N: N positions after the last tab stop, repeated.
+        // /N: multiples of N after the last tab stop.
+        (increment_size, extend_size) = if c == '+' {
+            (Some(value), None)
         } else {
-            // Regular number
-            if increment_size.is_some() || extend_size.is_some() {
-                return Err(ParseError::InvalidCharacter(word.to_string()));
-            }
-            nums.push(parse_tab_num(word, false)?);
+            (None, Some(value))
+        };
+        if value > 0 {
+            final_specifier = specifier;
         }
     }
 
@@ -293,14 +294,14 @@ fn open(path: &OsString) -> UResult<BufReader<InputReader<File, Stdin>>> {
         if filename.is_dir() {
             return Err(uucore::error::USimpleError::new(
                 1,
-                translate!("unexpand-error-is-directory", "path" => filename.maybe_quote()),
+                translate!("unexpand-error-is-directory", "path" => locale_aware_shell_escape(filename)),
             ));
         }
     }
     if path == "-" {
         return Ok(BufReader::new(InputReader::Stdin(stdin())));
     }
-    let f = File::open(path).map_err_context(|| path.maybe_quote().to_string())?;
+    let f = File::open(path).map_err_context(|| locale_aware_shell_escape(path))?;
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     let _ = rustix::fs::fadvise(&f, 0, None, rustix::fs::Advice::Sequential);
     Ok(BufReader::new(InputReader::File(f)))
@@ -363,7 +364,15 @@ fn write_tabs(
     // We never turn a single space before a non-blank into
     // a tab, unless it's at the start of the line.
     let ai = print_state.leading || amode;
-    if (ai && print_state.pctype != CharType::Tab && print_state.col > print_state.scol + 1)
+    // A blank wider than one column is still a single blank.
+    let single_wide_blank = matches!(
+        print_state.pending_wide[..],
+        [(start, width, _)] if start == print_state.scol && start + width == print_state.col
+    );
+    if (ai
+        && print_state.pctype != CharType::Tab
+        && print_state.col > print_state.scol + 1
+        && !single_wide_blank)
         || (print_state.col > print_state.scol
             && (print_state.leading || ai && print_state.pctype == CharType::Tab))
     {
@@ -722,7 +731,7 @@ fn unexpand_input(
 ) -> UResult<()> {
     while let buf @ [_, ..] = input
         .fill_buf()
-        .map_err(|e| e.map_err_context(|| file.maybe_quote().to_string()) as Box<dyn UError>)?
+        .map_err(|e| e.map_err_context(|| locale_aware_shell_escape(file)) as Box<dyn UError>)?
     {
         for line in buf.split_inclusive(|b| *b == b'\n') {
             unexpand_buf(line, output, options, lastcol, tab_config, print_state)?;
@@ -828,15 +837,28 @@ mod tests {
         assert_eq!(config.increment_size, None);
         assert_eq!(config.extend_size, None);
 
-        // +0 and /0 are not allowed as standalone
-        assert!(matches!(
-            parse_tabstops("+0"),
-            Err(ParseError::TabSizeCannotBeZero)
-        ));
-        assert!(matches!(
-            parse_tabstops("/0"),
-            Err(ParseError::TabSizeCannotBeZero)
-        ));
+        // A standalone +0 or /0, or a specifier without a number, sets no
+        // tab size
+        for list in ["+0", "/0", "+", "/", "++", "+/"] {
+            let config = parse_tabstops(list).unwrap();
+            assert_eq!(config.tabstops, vec![8], "{list}");
+        }
+
+        // A specifier applies to the next number, even in a later item
+        for list in ["+,4", "/ 4", "+0,4", "+/4", "//4"] {
+            let config = parse_tabstops(list).unwrap();
+            assert_eq!(config.tabstops, vec![4], "{list}");
+        }
+        for list in ["2,+,4", "2,+0,4", "2,/,+4"] {
+            let config = parse_tabstops(list).unwrap();
+            assert_eq!(config.tabstops, vec![2, 6], "{list}");
+            assert_eq!(config.increment_size, Some(4), "{list}");
+        }
+        let config = parse_tabstops("2,+,/4").unwrap();
+        assert_eq!(config.tabstops, vec![2]);
+        assert_eq!(config.extend_size, Some(4));
+        let config = parse_tabstops("4,+").unwrap();
+        assert_eq!(config.tabstops, vec![4]);
 
         // Valid +N with previous tab stop
         let config = parse_tabstops("3,+6").unwrap();

@@ -128,15 +128,24 @@ const POSIX_ACL_XATTRS: [&str; 2] = ["system.posix_acl_access", "system.posix_ac
 /// xattrs above; copying them here without copying the rest gives the
 /// GNU-compatible "preserve mode (incl. ACLs) but not user xattrs" behavior.
 ///
+/// An ACL that `source` does not have is removed from `dest`, which may have
+/// had one before or inherited it from the default ACL of its directory.
+///
 /// Errors from the underlying xattr calls are silently ignored: filesystems
 /// without ACL/xattr support are common, and GNU cp itself does not surface
 /// failures here when `mode` is the only thing being preserved.
 #[cfg(unix)]
 pub fn copy_acls<P: AsRef<Path>>(source: P, dest: P) {
     for name in POSIX_ACL_XATTRS {
-        if let Ok(Some(value)) = xattr::get(&source, name) {
-            // Best-effort: silently skip if dest doesn't support ACL xattrs.
-            let _ = xattr::set(&dest, name, &value);
+        // Best-effort: silently skip if dest doesn't support ACL xattrs.
+        match xattr::get(&source, name) {
+            Ok(Some(value)) => {
+                let _ = xattr::set(&dest, name, &value);
+            }
+            Ok(None) => {
+                let _ = xattr::remove(&dest, name);
+            }
+            Err(_) => {}
         }
     }
 }

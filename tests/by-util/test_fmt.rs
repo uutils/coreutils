@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore plass samp FFFD
+// spell-checker:ignore plass samp FFFD pignored nmixedhello nddd
 
 use rstest::rstest;
 #[cfg(target_os = "linux")]
@@ -133,6 +133,32 @@ fn test_fmt_width_too_big() {
         .args(&["one-word-per-line.txt", "-w2501", "--width", "10"])
         .succeeds()
         .stdout_is("this is a\nfile with\none word\nper line\n");
+}
+
+#[test]
+fn test_fmt_tab_width_too_big() {
+    // The width is validated before stdin is read, so no input is piped in:
+    // writing to the stdin of a process that has already exited with this
+    // error races and can fail the test with a broken pipe.
+    for param in ["-T", "--tab-width"] {
+        new_ucmd!()
+            .args(&[param, "2501"])
+            .fails_with_code(1)
+            .stderr_is("fmt: invalid width: '2501': Numerical result out of range\n");
+    }
+    // Use a fixed value instead of usize::MAX: the test binary may run on a
+    // 64-bit host while the fmt binary under test is 32-bit (e.g. WASI),
+    // where a 64-bit maximum fails to parse before reaching the range check.
+    new_ucmd!()
+        .args(&["-T", "4294967295"])
+        .fails_with_code(1)
+        .stderr_is("fmt: invalid width: '4294967295': Numerical result out of range\n");
+    // The maximum itself is accepted:
+    new_ucmd!()
+        .args(&["-T", "2500"])
+        .pipe_in("\thello world\n")
+        .succeeds()
+        .stdout_is("\thello\n\tworld\n");
 }
 
 #[test]
@@ -752,6 +778,22 @@ fn test_fmt_prefix_copies_unprefixed_last_line_without_adding_newline() {
 }
 
 #[test]
+fn test_fmt_prefix_starting_with_hyphen() {
+    for (prefix, input, expected) in [
+        ("--", "-- a\n-- b\n", "-- a b\n"),
+        ("-x", "-x a\n-x b\n", "-x a b\n"),
+        ("---", "--- a\n--- b\n", "--- a b\n"),
+        ("-x", "-- a\n-- b\n", "-- a\n-- b\n"),
+    ] {
+        new_ucmd!()
+            .args(&["-p", prefix])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
+#[test]
 fn test_fmt_prefix_unprefixed_last_line_runs_into_next_file() {
     use uutests::at_and_ucmd;
 
@@ -974,4 +1016,18 @@ fn test_fmt_paragraph_indentation_columns(
         .pipe_in(input)
         .succeeds()
         .stdout_only(expected);
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_fmt_prefix_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    new_ucmd!()
+        .arg("-p")
+        .arg(OsStr::from_bytes(b"\xff"))
+        .pipe_in(b"\xff a\n\xff b\n".as_slice())
+        .succeeds()
+        .stdout_only_bytes(b"\xff a b\n");
 }

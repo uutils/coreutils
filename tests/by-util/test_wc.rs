@@ -7,7 +7,7 @@
 // spell-checker:ignore (linux) NOFILE
 
 use rstest::rstest;
-#[cfg(unix)]
+#[cfg(any(unix, feature = "json"))]
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::util::vec_of_size;
@@ -409,6 +409,25 @@ fn test_files0_from_with_stdin_in_file() {
         ));
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::bytes("-c")]
+#[case::words("-w")]
+fn test_files0_from_with_closed_stdin(#[case] count_option: &str) {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("list", "-\0");
+
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" wc "$1" --files0-from=list <&-"#])
+        .arg(&scene.bin_path)
+        .arg(count_option)
+        .fails_with_code(1)
+        .stdout_is("0 -\n")
+        .stderr_is("wc: -: Bad file descriptor\n");
+}
+
 #[test]
 fn test_files0_from_with_stdin_try_read_from_stdin() {
     const MSG: &str = "when reading file names from standard input, no file name of '-' allowed";
@@ -723,16 +742,37 @@ fn test_invalid_byte_sequence_word_count() {
         .stdout_is("      1       3       6\n");
 }
 
-#[test]
+#[rstest]
+#[case::default(&[])]
+#[case::bytes(&["-c"])]
+#[case::words(&["-w"])]
+#[case::lines_and_words(&["-lw"])]
+#[case::lines_and_chars(&["-lm"])]
+#[case::lines_and_max_length(&["-lL"])]
+fn test_debug_silent_outside_line_counting(#[case] flags: &[&str]) {
+    new_ucmd!()
+        .arg("--debug")
+        .args(flags)
+        .env("LC_ALL", "C.UTF-8")
+        .pipe_in("é\n")
+        .succeeds()
+        .no_stderr();
+}
+
 #[cfg(all(target_arch = "x86_64", not(wasi_runner)))]
-fn test_debug_reports_sse2_on_x86_64() {
+#[rstest]
+#[case::lines("-l", "1\n")]
+#[case::lines_and_bytes("-lc", "      1       3\n")]
+#[case::lines_and_single_byte_chars("-lm", "      1       3\n")]
+fn test_debug_reports_sse2_on_x86_64(#[case] flags: &str, #[case] expected: &str) {
     // SSE2 is part of the x86_64 baseline
     new_ucmd!()
-        .args(&["-l", "--debug"])
+        .args(&[flags, "--debug"])
+        .env("LC_ALL", "C")
         .env("GLIBC_TUNABLES", "")
-        .pipe_in("line\n")
+        .pipe_in("é\n")
         .succeeds()
-        .stdout_is("1\n")
+        .stdout_is(expected)
         .stderr_contains("using hardware support")
         .stderr_contains("SSE2");
 }
@@ -886,4 +926,40 @@ fn test_count_bytes_from_repeated_redirected_stdin() {
         .succeeds()
         .stdout_only("      6 -\n      0 -\n      6 total\n");
     assert_eq!(input.stream_position().unwrap(), 6);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn test_wc_json_default_counts_and_total() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("pair", "uno dos\ntres\n");
+    at.write("odd", "x");
+    let result = ucmd
+        .args(&["--output-format=json", "pair", "odd"])
+        .succeeds();
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!([
+            {"filename": "pair", "lines": 2, "words": 3, "bytes": 13},
+            {"filename": "odd", "lines": 0, "words": 1, "bytes": 1},
+            {"filename": "total", "lines": 2, "words": 4, "bytes": 14},
+        ])
+    );
+}
+
+#[cfg(feature = "json")]
+#[rstest]
+#[case::chars(&["-m", "-"], serde_json::json!([{"filename": "-", "characters": 8}]))]
+#[case::bytes_and_longest(&["-cL", "-"], serde_json::json!([{"filename": "-", "bytes": 8, "max_line_length": 7}]))]
+#[case::implicit_stdin(&[], serde_json::json!([{"lines": 1, "words": 2, "bytes": 8}]))]
+#[case::total_only(&["-w", "--total=only", "-", "-"], serde_json::json!([{"words": 2}]))]
+fn test_wc_json_selected_counts(#[case] args: &[&str], #[case] expected: serde_json::Value) {
+    let result = new_ucmd!()
+        .arg("--output-format=json")
+        .args(args)
+        .pipe_in("ab cdef\n")
+        .succeeds();
+    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
+    assert_eq!(value, expected);
 }
