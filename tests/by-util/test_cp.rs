@@ -4369,7 +4369,8 @@ fn test_cp_backup_fifo(#[case] mode: &str, #[case] backup: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("file", "content");
     at.mkfifo("fifo");
-    ucmd.args(&[&format!("--backup={mode}"), "file", "fifo"])
+    ucmd.arg(format!("--backup={mode}"))
+        .args(&["file", "fifo"])
         .timeout(Duration::from_secs(10))
         .succeeds()
         .no_output();
