@@ -5406,8 +5406,7 @@ fn test_cp_interactive_link_update_never_replaces_unprompted() {
     at.write("src", "new");
     at.write("dest", "old");
     ucmd.args(&["-il", "--update=older", "src", "dest"])
-        .pipe_in("n\n")
-        .run();
+        .fails_with_code(1);
     assert_eq!(at.read("dest"), "old");
 }
 
