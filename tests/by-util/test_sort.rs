@@ -4907,3 +4907,16 @@ fn test_files0_from_hyphen_leading_name() {
         .succeeds()
         .stdout_only("kiwi\nmango\n");
 }
+
+#[test]
+// `--` is taken as the option's value, not as the end-of-options separator.
+fn test_files0_from_double_dash_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.write("words", "mango\nkiwi");
+    at.write("--", "words\0");
+
+    ucmd.args(&["--files0-from", "--"])
+        .succeeds()
+        .stdout_only("kiwi\nmango\n");
+}
