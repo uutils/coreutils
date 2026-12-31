@@ -195,6 +195,22 @@ fn test_utf8_sequences_across_read_buffer_boundaries() {
 }
 
 #[test]
+fn test_utf8_character_split_over_several_reads() {
+    let mut child = new_ucmd!()
+        .env("LC_ALL", "C.UTF-8")
+        .arg("-m")
+        .set_stdin(std::process::Stdio::piped())
+        .run_no_wait();
+    for part in [&b"a\xf0"[..], b"\x9f", b"\xa6", b"\x80b"] {
+        child.write_in(part);
+        // let wc read each part on its own
+        child.delay(50);
+    }
+    child.close_stdin();
+    child.wait().unwrap().success().stdout_only("3\n");
+}
+
+#[test]
 fn test_chars_in_c_locale_count_bytes() {
     new_ucmd!()
         .arg("-m")
