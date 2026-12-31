@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use uucore::display::Quotable;
+use uucore::error::{UResult, USimpleError};
 use uucore::i18n::decimal::{group_digits, locale_decimal_separator, locale_grouping_separator};
 use uucore::{show, translate, translate_text};
 
@@ -652,10 +653,31 @@ fn is_too_large_to_format(scaled: i128, precision: usize) -> bool {
 }
 
 /// Reusable buffers for formatting one field at a time.
-#[derive(Default)]
 pub struct FormatScratch {
     buf: String,
     pad_buf: String,
+}
+
+impl FormatScratch {
+    /// Reserves room for the padding up front, so that a width too large to
+    /// allocate is reported before any output instead of aborting.
+    pub fn new(options: &NumfmtOptions) -> UResult<Self> {
+        let padding = options.padding.unsigned_abs();
+        let width = match options.format.padding {
+            // `--padding` still applies on top of a zero-padded number.
+            Some(p) if p > 0 && options.format.zero_padding => padding.max(p.unsigned_abs()),
+            Some(p) => p.unsigned_abs(),
+            None => padding,
+        };
+        let mut pad_buf = String::new();
+        pad_buf
+            .try_reserve_exact(width)
+            .map_err(|_| USimpleError::new(1, translate!("numfmt-error-memory-exhausted")))?;
+        Ok(Self {
+            buf: String::new(),
+            pad_buf,
+        })
+    }
 }
 
 fn try_format_exact_int_without_suffix_scaling(

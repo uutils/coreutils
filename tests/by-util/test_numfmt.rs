@@ -890,6 +890,39 @@ fn test_invalid_padding_value() {
     }
 }
 
+#[rstest]
+#[case::right(&["--padding=9000000000000000000"])]
+#[case::left(&["--padding=-9000000000000000000"])]
+#[case::isize_min(&["--padding=-9223372036854775808"])]
+#[case::format(&["--format=%9000000000000000000f"])]
+#[case::zero_format(&["--format=%09000000000000000000f"])]
+#[case::with_zero_format(&["--padding=9000000000000000000", "--format=%05f"])]
+#[case::invalid_ignored(&["--padding=9000000000000000000", "--invalid=ignore"])]
+#[cfg(target_pointer_width = "64")]
+fn test_padding_too_large_to_allocate(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .arg("1")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("numfmt: memory exhausted\n");
+
+    new_ucmd!()
+        .args(args)
+        .pipe_in("")
+        .fails_with_code(1)
+        .stderr_is("numfmt: memory exhausted\n");
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn test_format_padding_overrides_padding_too_large_to_allocate() {
+    new_ucmd!()
+        .args(&["--padding=9000000000000000000", "--format=%5f", "1"])
+        .succeeds()
+        .stdout_is("    1\n");
+}
+
 #[test]
 fn test_invalid_unit_size() {
     let commands = vec!["from", "to"];
