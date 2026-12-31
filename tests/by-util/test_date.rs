@@ -2379,10 +2379,6 @@ fn test_date_posix_format_specifiers() {
 #[test]
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn test_date_format_b_french_locale() {
-    if !is_locale_available("fr_FR.UTF-8") {
-        return;
-    }
-
     // The date formatter strips trailing periods from month abbreviations.
     let test_cases = [
         ("2025-01-15", "janvier", "janv"),
@@ -2404,10 +2400,6 @@ fn test_date_format_b_french_locale() {
 #[test]
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn test_date_format_a_french_locale() {
-    if !is_locale_available("fr_FR.UTF-8") {
-        return;
-    }
-
     let test_cases = [
         ("2025-01-15", "mercredi", "mer."),
         ("2025-02-15", "samedi", "sam."),
@@ -2428,10 +2420,6 @@ fn test_date_format_a_french_locale() {
 #[test]
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn test_date_french_full_sentence() {
-    if !is_locale_available("fr_FR.UTF-8") {
-        return;
-    }
-
     new_ucmd!()
         .env("LC_ALL", "fr_FR.UTF-8")
         .env("TZ", "UTC")
