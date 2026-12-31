@@ -279,6 +279,7 @@ fn test_mkdir_whitespace_in_mode_is_rejected() {
     }
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
 #[test]
 #[cfg(not(windows))]
 fn test_mkdir_bare_octal_clause_in_mode_list_is_rejected() {
