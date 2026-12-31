@@ -1739,6 +1739,30 @@ fn test_cp_verbose_backup(#[case] args: &[&str], #[case] backup: &str) {
         .stdout_only(format!("'a' -> 'b'{backup}\n"));
 }
 
+#[test]
+#[cfg(not(windows))]
+fn test_cp_verbose_quotes_newline_like_gnu() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("q");
+    at.touch("a\nb");
+
+    ucmd.args(&["-v", "a\nb", "q"])
+        .succeeds()
+        .stdout_only("'a'$'\\n''b' -> 'q/a'$'\\n''b'\n");
+    assert!(at.file_exists("q/a\nb"));
+}
+
+#[test]
+#[cfg(not(windows))]
+fn test_cp_missing_newline_name_quoted_like_gnu() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    ucmd.args(&["a\nb", "out"])
+        .fails()
+        .stderr_only("cp: cannot stat 'a'$'\\n''b': No such file or directory\n");
+    assert!(!at.file_exists("out"));
+}
+
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
 #[test]
 fn test_cp_arg_backup_with_dest_a_symlink() {

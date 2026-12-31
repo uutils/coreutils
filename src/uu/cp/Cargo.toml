@@ -29,6 +29,7 @@ uucore = { workspace = true, features = [
   "fs",
   "parser",
   "perms",
+  "quoting-style",
   "mode",
   "safe-copy",
   "update-control",

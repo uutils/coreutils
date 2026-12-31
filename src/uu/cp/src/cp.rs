@@ -42,6 +42,7 @@ use uucore::fs::{
     get_metadata, is_symlink_loop, normalize_path, path_ends_with_terminator,
     paths_refer_to_same_file, replace_link,
 };
+use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::{backup_control, update_control};
 // These are exposed for projects (e.g. nushell) that want to create an `Options` value, which
 // requires these enum.
@@ -59,7 +60,7 @@ mod platform;
 #[derive(Debug, thiserror::Error)]
 pub enum CpError {
     /// Permission denied.
-    #[error("{}", translate!("cp-error-cannot-open-for-reading", "source" => .0.quote()))]
+    #[error("{}", translate!("cp-error-cannot-open-for-reading", "source" => locale_aware_shell_escape_always(&.0)))]
     CannotOpenForReading(PathBuf),
 
     /// Simple [`io::Error`] wrapper
@@ -122,11 +123,11 @@ pub enum CpError {
     #[error("{}", translate!("cp-error-option-not-implemented", "option" => 0))]
     NotImplemented(String),
 
-    #[error("{}", translate!("cp-error-not-a-directory", "path" => .0.quote()))]
+    #[error("{}", translate!("cp-error-not-a-directory", "path" => locale_aware_shell_escape_always(&.0)))]
     NotADirectory(PathBuf),
 
     /// A directory would have to replace something that is not one.
-    #[error("{}", translate!("cp-error-cannot-overwrite-non-directory-with-directory", "dest" => .0.quote(), "source" => .1.quote()))]
+    #[error("{}", translate!("cp-error-cannot-overwrite-non-directory-with-directory", "dest" => locale_aware_shell_escape_always(&.0), "source" => locale_aware_shell_escape_always(&.1)))]
     CannotOverwriteNonDirectory(PathBuf, PathBuf),
 }
 
@@ -1396,7 +1397,7 @@ fn parse_path_args(
     } else if paths.len() == 1 && options.target_dir.is_none() {
         // Only one file specified
         return Err(translate!("cp-error-missing-destination-operand",
-                       "source" => paths[0].quote())
+                       "source" => locale_aware_shell_escape_always(&paths[0]))
         .into());
     }
 
@@ -1404,7 +1405,7 @@ fn parse_path_args(
     // file source to a file target
     if options.no_target_dir && options.target_dir.is_none() && paths.len() > 2 {
         return Err(translate!("cp-error-extra-operand",
-                              "operand" => paths[2].quote())
+                              "operand" => locale_aware_shell_escape_always(&paths[2]))
         .into());
     }
 
@@ -1539,7 +1540,7 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
             } else {
                 "file"
             };
-            let msg = translate!("cp-warning-source-specified-more-than-once", "file_type" => file_type, "source" => source.quote());
+            let msg = translate!("cp-warning-source-specified-more-than-once", "file_type" => file_type, "source" => locale_aware_shell_escape_always(source));
             show_warning!("{msg}");
         } else {
             let dest = construct_dest_path(source, target, target_type, options)
@@ -1564,7 +1565,7 @@ pub fn copy(sources: &[PathBuf], target: &Path, options: &Options) -> CopyResult
                     if !dest_is_dir || !source_is_dir {
                         // If the target file was already created in this cp call, do not overwrite
                         return Err(CpError::Error(
-                            translate!("cp-error-will-not-overwrite-just-created", "dest" => dest.quote(), "source" => source.quote()),
+                            translate!("cp-error-will-not-overwrite-just-created", "dest" => locale_aware_shell_escape_always(dest), "source" => locale_aware_shell_escape_always(source)),
                         ));
                     }
                 }
@@ -1619,7 +1620,7 @@ fn construct_dest_path(
     if options.no_target_dir && target.is_dir() {
         return Err(
             translate!("cp-error-cannot-overwrite-directory-with-non-directory",
-                              "dir" => target.quote(), "source" => source_path.quote())
+                              "dir" => locale_aware_shell_escape_always(target), "source" => locale_aware_shell_escape_always(source_path))
             .into(),
         );
     }
@@ -1654,7 +1655,7 @@ fn copy_source(
     // failing with ENOENT, so report the failed stat here.
     #[cfg(target_os = "wasi")]
     if source_path.as_os_str().is_empty() {
-        return Err(translate!("cp-error-cannot-stat", "source" => source.quote()).into());
+        return Err(translate!("cp-error-cannot-stat", "source" => locale_aware_shell_escape_always(source)).into());
     }
     if source_path.is_dir() && (options.dereference(true) || !source_path.is_symlink()) {
         // Copy as directory
@@ -1747,7 +1748,10 @@ impl OverwriteMode {
         match self {
             Self::NoClobber => {
                 if debug {
-                    println!("{}", translate!("cp-debug-skipped", "path" => path.quote()));
+                    println!(
+                        "{}",
+                        translate!("cp-debug-skipped", "path" => locale_aware_shell_escape_always(path))
+                    );
                 }
                 Err(CpError::Skipped)
             }
@@ -1755,11 +1759,10 @@ impl OverwriteMode {
                 let prompt_yes_result = if let Some((octal, human_readable)) =
                     file_mode_for_interactive_overwrite(path)
                 {
-                    let prompt_msg =
-                        translate!("cp-prompt-overwrite-with-mode", "path" => path.quote());
+                    let prompt_msg = translate!("cp-prompt-overwrite-with-mode", "path" => locale_aware_shell_escape_always(path));
                     prompt_yes!("{prompt_msg} {octal} ({human_readable})?")
                 } else {
-                    let prompt_msg = translate!("cp-prompt-overwrite", "path" => path.quote());
+                    let prompt_msg = translate!("cp-prompt-overwrite", "path" => locale_aware_shell_escape_always(path));
                     prompt_yes!("{prompt_msg}")
                 };
 
@@ -1767,7 +1770,10 @@ impl OverwriteMode {
                     Ok(())
                 } else {
                     if debug {
-                        println!("{}", translate!("cp-debug-skipped", "path" => path.quote()));
+                        println!(
+                            "{}",
+                            translate!("cp-debug-skipped", "path" => locale_aware_shell_escape_always(path))
+                        );
                     }
                     Err(CpError::Skipped)
                 }
@@ -1913,7 +1919,7 @@ fn copy_extended_attrs(source: &Path, dest: &Path, skip_selinux: bool) -> CopyRe
     copy_xattrs_result.map_err(|e| {
         CpError::IoErrContext(
             e,
-            translate!("cp-error-setting-attributes", "path" => dest.quote()),
+            translate!("cp-error-setting-attributes", "path" => locale_aware_shell_escape_always(dest)),
         )
     })?;
 
@@ -1949,7 +1955,11 @@ pub(crate) fn copy_attributes(
     dest_is_freshly_created_dir: bool,
     skip_selinux_xattr: bool,
 ) -> CopyResult<()> {
-    let context = &*format!("{} -> {}", source.quote(), dest.quote());
+    let context = &*format!(
+        "{} -> {}",
+        locale_aware_shell_escape_always(source),
+        locale_aware_shell_escape_always(dest)
+    );
     let source_metadata =
         fs::symlink_metadata(source).map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
 
@@ -1991,7 +2001,7 @@ pub(crate) fn copy_attributes(
         ownership_preserved.set(false);
         let error = CpError::IoErrContext(
             e,
-            translate!("cp-error-failed-to-preserve-ownership", "path" => dest.quote()),
+            translate!("cp-error-failed-to-preserve-ownership", "path" => locale_aware_shell_escape_always(dest)),
         );
         // gnu compatibility: other errors (e.g. EIO) are reported, but a
         // permission-style failure is not, and cp then tries to preserve only
@@ -2087,7 +2097,7 @@ pub(crate) fn copy_attributes(
         // Get the source context and apply it to the destination
         let context = selinux::SecurityContext::of_path(source, false, false).map_err(|_| {
             CpError::SelinuxContext(
-                translate!("cp-error-selinux-get-context", "path" => source.quote()),
+                translate!("cp-error-selinux-get-context", "path" => locale_aware_shell_escape_always(source)),
             )
         })?;
         if let Some(context) = context {
@@ -2103,7 +2113,7 @@ pub(crate) fn copy_attributes(
                 };
                 CpError::SelinuxContextIoErr(
                     source,
-                    translate!("cp-error-selinux-set-context", "path" => dest.quote()),
+                    translate!("cp-error-selinux-set-context", "path" => locale_aware_shell_escape_always(dest)),
                 )
             })?;
         }
@@ -2165,8 +2175,8 @@ fn symlink_file(
         CpError::IoErrContext(
             e,
             translate!("cp-error-cannot-create-symlink",
-                           "dest" => dest.quote(),
-                           "source" => source.quote()),
+                           "dest" => locale_aware_shell_escape_always(dest),
+                           "source" => locale_aware_shell_escape_always(source)),
         )
     })?;
     if let Ok(file_info) = FileInformation::from_path(dest, false) {
@@ -2176,7 +2186,11 @@ fn symlink_file(
 }
 
 fn context_for(src: &Path, dest: &Path) -> String {
-    format!("{} -> {}", src.quote(), dest.quote())
+    format!(
+        "{} -> {}",
+        locale_aware_shell_escape_always(src),
+        locale_aware_shell_escape_always(dest)
+    )
 }
 
 /// Implements a simple backup copy for the destination file .
@@ -2291,7 +2305,7 @@ fn verify_relative_symlink_in_cwd(source: &Path, dest: &Path, options: &Options)
     } else {
         Err(CpError::Error(translate!(
             "cp-error-relative-symlink-not-in-cwd",
-            "dest" => dest.maybe_quote()
+            "dest" => locale_aware_shell_escape_always(dest)
         )))
     }
 }
@@ -2308,7 +2322,10 @@ fn handle_existing_dest(
     // -n and --update=none never replace `dest`, so it may also be `source`.
     if options.update == UpdateMode::None || options.overwrite == OverwriteMode::NoClobber {
         if options.debug {
-            println!("{}", translate!("cp-debug-skipped", "path" => dest.quote()));
+            println!(
+                "{}",
+                translate!("cp-debug-skipped", "path" => locale_aware_shell_escape_always(dest))
+            );
         }
         return Err(CpError::Skipped);
     }
@@ -2317,8 +2334,8 @@ fn handle_existing_dest(
     // `--backup` are both specified.
     if is_forbidden_to_copy_to_same_file(source, dest, options, source_in_command_line) {
         return Err(translate!("cp-error-same-file",
-                       "source" => source.quote(),
-                       "dest" => dest.quote())
+                       "source" => locale_aware_shell_escape_always(source),
+                       "dest" => locale_aware_shell_escape_always(dest))
         .into());
     }
 
@@ -2330,7 +2347,7 @@ fn handle_existing_dest(
     let backup_path = backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
     if let Some(backup_path) = &backup_path {
         if backup_would_destroy_source(source, dest, &options.backup_suffix, options.backup, true) {
-            return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote())
+            return Err(translate!("cp-error-backing-up-destroy-source", "dest" => locale_aware_shell_escape_always(dest), "source" => locale_aware_shell_escape_always(source))
             .into());
         }
         is_dest_removed = dest.is_symlink();
@@ -2396,7 +2413,7 @@ fn delete_dest_if_needed_and_allowed(
                                 &FileInformation::from_path(
                                     source,
                                     options.dereference(source_in_command_line)
-                                ).map_err(|e| CpError::IoErrContext(e, translate!("cp-error-cannot-stat-context", "source" => source.quote())))?
+                                ).map_err(|e| CpError::IoErrContext(e, translate!("cp-error-cannot-stat-context", "source" => locale_aware_shell_escape_always(source))))?
                             )
                 }
             }
@@ -2427,7 +2444,7 @@ fn delete_path(path: &Path, options: &Options) -> CopyResult<()> {
             if options.verbose {
                 println!(
                     "{}",
-                    translate!("cp-verbose-removed", "path" => path.quote())
+                    translate!("cp-verbose-removed", "path" => locale_aware_shell_escape_always(path))
                 );
             }
         }
@@ -2582,7 +2599,7 @@ fn print_paths(parents: bool, source: &Path, dest: &Path, backup: Option<&Path>)
         write!(
             out,
             " {}",
-            translate!("cp-verbose-backup", "backup" => backup.quote())
+            translate!("cp-verbose-backup", "backup" => locale_aware_shell_escape_always(backup))
         )
         .map_err(write_err)?;
     }
@@ -2618,20 +2635,23 @@ fn handle_copy_mode(
             UpdateMode::All => {}
             UpdateMode::None => {
                 if options.debug {
-                    println!("skipped {}", dest.quote());
+                    println!("skipped {}", locale_aware_shell_escape_always(dest));
                 }
                 return Ok(PerformedAction::Skipped);
             }
             UpdateMode::NoneFail => {
                 return Err(CpError::Error(
-                    translate!("cp-error-not-replacing", "file" => dest.quote()),
+                    translate!("cp-error-not-replacing", "file" => locale_aware_shell_escape_always(dest)),
                 ));
             }
             UpdateMode::IfOlder => {
                 let dest_metadata = fs::symlink_metadata(dest)?;
                 if source_metadata.modified()? <= dest_metadata.modified()? {
                     if options.debug {
-                        println!("{}", translate!("cp-debug-skipped", "path" => dest.quote()));
+                        println!(
+                            "{}",
+                            translate!("cp-debug-skipped", "path" => locale_aware_shell_escape_always(dest))
+                        );
                     }
                     return Ok(PerformedAction::Skipped);
                 }
@@ -2671,7 +2691,7 @@ fn handle_copy_mode(
             .map_err(|e| {
                 CpError::IoErrContext(
                     e,
-                    translate!("cp-error-cannot-create-hard-link", "dest" => dest.quote(), "source" => source.quote())
+                    translate!("cp-error-cannot-create-hard-link", "dest" => locale_aware_shell_escape_always(dest), "source" => locale_aware_shell_escape_always(source))
                 )
             })?;
         }
@@ -2778,7 +2798,7 @@ fn copy_file(
         if FileInformation::from_path(dest, false).is_ok_and(|info| symlinked_files.contains(&info))
         {
             return Err(CpError::Error(
-                translate!("cp-error-will-not-copy-through-symlink", "source" => source.quote(), "dest" => dest.quote()),
+                translate!("cp-error-will-not-copy-through-symlink", "source" => locale_aware_shell_escape_always(source), "dest" => locale_aware_shell_escape_always(dest)),
             ));
         }
         // Fail if cp tries to copy two sources of the same name into a single symlink
@@ -2786,7 +2806,7 @@ fn copy_file(
         // foo will contain the contents of "file1" and "dir1/file1" will not be copied over to "tmp/file1"
         if copied_destinations.contains(dest) {
             return Err(CpError::Error(
-                translate!("cp-error-will-not-copy-through-symlink", "source" => source.quote(), "dest" => dest.quote()),
+                translate!("cp-error-will-not-copy-through-symlink", "source" => locale_aware_shell_escape_always(source), "dest" => locale_aware_shell_escape_always(dest)),
             ));
         }
 
@@ -2801,7 +2821,7 @@ fn copy_file(
             && std::env::var_os("POSIXLY_CORRECT").is_none()
         {
             return Err(CpError::Error(
-                translate!("cp-error-not-writing-dangling-symlink", "dest" => dest.quote()),
+                translate!("cp-error-not-writing-dangling-symlink", "dest" => locale_aware_shell_escape_always(dest)),
             ));
         }
         if paths_refer_to_same_file(source, dest, true)
@@ -2870,8 +2890,8 @@ fn copy_file(
         && is_forbidden_to_copy_to_same_file(source, dest, options, source_in_command_line)
     {
         return Err(translate!("cp-error-same-file",
-                       "source" => source.quote(),
-                       "dest" => dest.quote())
+                       "source" => locale_aware_shell_escape_always(source),
+                       "dest" => locale_aware_shell_escape_always(dest))
         .into());
     }
 
@@ -2883,7 +2903,7 @@ fn copy_file(
             OverwriteMode::Clobber(ClobberMode::RemoveDestination)
         )
     {
-        return Err(translate!("cp-error-cannot-change-attribute", "dest" => dest.quote()).into());
+        return Err(translate!("cp-error-cannot-change-attribute", "dest" => locale_aware_shell_escape_always(dest)).into());
     }
 
     // When using --link mode, hard link structure is automatically preserved
@@ -2897,7 +2917,7 @@ fn copy_file(
                 .map_err(|e| {
                     CpError::IoErrContext(
                         e,
-                        translate!("cp-error-cannot-stat-context", "source" => source.quote()),
+                        translate!("cp-error-cannot-stat-context", "source" => locale_aware_shell_escape_always(source)),
                     )
                 })?,
         ) {
@@ -2926,7 +2946,7 @@ fn copy_file(
         result.map_err(|err| {
             CpError::IoErrContext(
                 err,
-                translate!("cp-error-cannot-stat-context", "source" => source.quote()),
+                translate!("cp-error-cannot-stat-context", "source" => locale_aware_shell_escape_always(source)),
             )
         })?
     };
@@ -3176,7 +3196,7 @@ fn copy_helper(
                     e,
                     translate!(
                         "cp-error-cannot-create-regular-file",
-                        "path" => dest.quote()
+                        "path" => locale_aware_shell_escape_always(dest)
                     ),
                 )
             })?;
@@ -3220,7 +3240,7 @@ fn copy_fifo(dest: &Path, overwrite: OverwriteMode, debug: bool) -> CopyResult<(
     }
     // rustix::fs::mkfifoat is linux only
     nix::unistd::mkfifo(dest, Mode::from_bits_truncate(0o666))
-        .map_err(|_| translate!("cp-error-cannot-create-fifo", "path" => dest.quote()).into())
+        .map_err(|_| translate!("cp-error-cannot-create-fifo", "path" => locale_aware_shell_escape_always(dest)).into())
 }
 
 #[cfg(unix)]
@@ -3252,7 +3272,7 @@ fn copy_node(
     };
     let mode = Mode::from_bits_truncate(source_metadata.mode() as mode_t);
     nix_mknod(dest, sflag, mode, source_metadata.rdev() as dev_t)
-        .map_err(|e| translate!("cp-error-cannot-create-special-file", "path" => dest.quote(), "error" => e.desc()).into())
+        .map_err(|e| translate!("cp-error-cannot-create-special-file", "path" => locale_aware_shell_escape_always(dest), "error" => e.desc()).into())
 }
 
 fn copy_link(
@@ -3281,9 +3301,9 @@ fn copy_link(
 /// Generate an error message if `target` is not the correct `target_type`
 pub fn verify_target_type(target: &Path, target_type: TargetType) -> CopyResult<()> {
     match (target_type, target.is_dir()) {
-        (TargetType::Directory, false) => Err(translate!("cp-error-target-not-directory", "target" => target.quote())
+        (TargetType::Directory, false) => Err(translate!("cp-error-target-not-directory", "target" => locale_aware_shell_escape_always(target))
         .into()),
-        (TargetType::File, true) => Err(translate!("cp-error-cannot-overwrite-directory-with-non-directory", "dir" => target.quote())
+        (TargetType::File, true) => Err(translate!("cp-error-cannot-overwrite-directory-with-non-directory", "dir" => locale_aware_shell_escape_always(target))
         .into()),
         _ => Ok(()),
     }
