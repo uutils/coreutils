@@ -1794,16 +1794,18 @@ fn test_od_eintr_handling() {
 }
 
 // Regression test: od should handle write errors to /dev/full without aborting.
-#[test]
 #[cfg(target_os = "linux")]
-fn test_write_error_dev_full() {
+#[rstest::rstest]
+#[case::dump("-An")]
+#[case::strings("-S2")]
+fn test_write_error_dev_full(#[case] arg: &str) {
     use std::fs::File;
 
     let dev_full = File::create("/dev/full").expect("Failed to open /dev/full");
 
     new_ucmd!()
-        .arg("-An")
-        .pipe_in("abcd")
+        .arg(arg)
+        .pipe_in("abcd\0")
         .set_stdout(dev_full)
         .fails()
         .code_is(1)
