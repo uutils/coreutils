@@ -9,7 +9,7 @@ mod platform;
 
 use crate::platform::is_safe_overwrite;
 use clap::{Arg, ArgAction, Command};
-use memchr::{memchr, memchr2};
+use memchr::memchr2;
 use std::ffi::OsString;
 use std::fs::{File, metadata};
 use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
@@ -536,6 +536,13 @@ fn print_lines<R: FdReadable>(
     let stdout = stdout.lock();
     // Add a 32K buffer for stdout - this greatly improves performance.
     let mut writer = BufWriter::with_capacity(32 * 1024, stdout);
+    // Without numbering or squeezing, nothing depends on where lines start, so a newline can be
+    // converted like any other byte.
+    let whole_buffer_table =
+        (options.show_nonprint && options.number == NumberingMode::None && !options.squeeze_blank)
+            .then(|| nonprint_table(options))
+            .transpose()
+            .map_err(CatError::Write)?;
 
     loop {
         let n = match handle.reader.read(&mut in_buf) {
@@ -545,6 +552,11 @@ fn print_lines<R: FdReadable>(
             Err(e) => return Err(e.into()),
         };
         let in_buf = &in_buf[..n];
+        if let Some(table) = &whole_buffer_table {
+            write_nonprint_buffer(in_buf, &mut writer, table).map_err(CatError::Write)?;
+            writer.flush().map_err(CatError::Write)?;
+            continue;
+        }
         let mut pos = 0;
         while let Some(in_buf_pos) = in_buf.get(pos) {
             // skip empty line_number enumerating them if needed
@@ -689,51 +701,68 @@ fn write_tab_to_end<W: Write>(mut in_buf: &[u8], writer: &mut W) -> io::Result<u
     Ok(in_buf.len() + count)
 }
 
+fn write_nonprint_to_end<W: Write>(in_buf: &[u8], writer: &mut W, tab: &[u8]) -> io::Result<usize> {
+    let mut count = 0;
+
+    for byte in in_buf.iter().copied() {
+        if byte == b'\n' {
+            break;
+        }
+        match byte {
+            9 => writer.write_all(tab),
+            0..=8 | 10..=31 => writer.write_all(&[b'^', byte + 64]),
+            32..=126 => writer.write_all(&[byte]),
+            127 => writer.write_all(b"^?"),
+            128..=159 => writer.write_all(&[b'M', b'-', b'^', byte - 64]),
+            160..=254 => writer.write_all(&[b'M', b'-', byte - 128]),
+            _ => writer.write_all(b"M-^?"),
+        }?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// Longest notation of a byte, as in `M-^?`
 const MAX_NOTATION_LEN: usize = 4;
 
-/// How each byte is shown by `-v`, and the length of that notation.
-const NONPRINT_NOTATION: [([u8; MAX_NOTATION_LEN], u8); 256] = {
+/// How a byte is shown, and the length of that notation.
+type Notation = ([u8; MAX_NOTATION_LEN], usize);
+
+/// The notation of every byte, newline included.
+fn nonprint_table(options: &OutputOptions) -> io::Result<[Notation; 256]> {
     let mut table = [([0; MAX_NOTATION_LEN], 0); 256];
-    let mut byte = 0u8;
-    let mut remaining: &mut [_] = &mut table;
-    while let Some((entry, rest)) = remaining.split_first_mut() {
-        *entry = match byte {
-            0..=31 => ([b'^', byte + 64, 0, 0], 2),
-            32..=126 => ([byte, 0, 0, 0], 1),
-            127 => (*b"^?\0\0", 2),
-            128..=159 => ([b'M', b'-', b'^', byte - 64], 4),
-            160..=254 => ([b'M', b'-', byte - 128, 0], 3),
-            255 => (*b"M-^?", 4),
-        };
-        byte = byte.wrapping_add(1);
-        remaining = rest;
+    for (byte, (notation, len)) in (0..=u8::MAX).zip(&mut table) {
+        let mut unused = notation.as_mut_slice();
+        if byte == b'\n' {
+            unused.write_all(options.end_of_line().as_bytes())?;
+        } else {
+            write_nonprint_to_end(&[byte], &mut unused, options.tab().as_bytes())?;
+        }
+        *len = MAX_NOTATION_LEN - unused.len();
     }
-    table
-};
+    Ok(table)
+}
 
-fn write_nonprint_to_end<W: Write>(in_buf: &[u8], writer: &mut W, tab: &[u8]) -> io::Result<usize> {
-    const CHUNK_LEN: usize = 128;
+/// Convert a whole buffer, which may contain any number of lines.
+fn write_nonprint_buffer<W: Write>(
+    in_buf: &[u8],
+    writer: &mut W,
+    table: &[Notation; 256],
+) -> io::Result<()> {
+    const CHUNK_LEN: usize = 1024;
 
-    let line = memchr(b'\n', in_buf).map_or(in_buf, |end| &in_buf[..end]);
     let mut out = [0; CHUNK_LEN * MAX_NOTATION_LEN];
-
-    for chunk in line.chunks(CHUNK_LEN) {
+    for chunk in in_buf.chunks(CHUNK_LEN) {
         let mut out_len = 0;
         for &byte in chunk {
-            if byte == b'\t' {
-                out[out_len..out_len + tab.len()].copy_from_slice(tab);
-                out_len += tab.len();
-            } else {
-                // Copying the whole array is faster than just the part in use.
-                let (notation, len) = NONPRINT_NOTATION[usize::from(byte)];
-                out[out_len..out_len + MAX_NOTATION_LEN].copy_from_slice(&notation);
-                out_len += usize::from(len);
-            }
+            // Copying the whole array is faster than just the part in use.
+            let (notation, len) = table[usize::from(byte)];
+            out[out_len..out_len + MAX_NOTATION_LEN].copy_from_slice(&notation);
+            out_len += len;
         }
         writer.write_all(&out[..out_len])?;
     }
-    Ok(line.len())
+    Ok(())
 }
 
 fn write_end_of_line<W: Write>(

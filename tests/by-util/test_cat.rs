@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "linux")]
 use rlimit::Resource;
+use rstest::rstest;
 #[cfg(unix)]
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -364,6 +365,20 @@ fn test_show_nonprinting_long_line_without_newline() {
         .pipe_in(input)
         .succeeds()
         .stdout_only("a^I^A^?M-^@M-iM-^?".repeat(1000));
+}
+
+#[rstest]
+#[case::show_all("-A", "x^I^M$\n$\n$\nM-CM-)$\n")]
+#[case::nonprinting("-v", "x\t^M\n\n\nM-CM-)\n")]
+#[case::ends("-e", "x\t^M$\n$\n$\nM-CM-)$\n")]
+#[case::tabs("-t", "x^I^M\n\n\nM-CM-)\n")]
+#[case::squeezed("-As", "x^I^M$\n$\nM-CM-)$\n")]
+fn test_show_nonprinting_many_short_lines(#[case] flags: &str, #[case] expected: &str) {
+    new_ucmd!()
+        .arg(flags)
+        .pipe_in("x\t\r\n\n\n\u{e9}\n".repeat(5000))
+        .succeeds()
+        .stdout_only(expected.repeat(5000));
 }
 
 #[test]
