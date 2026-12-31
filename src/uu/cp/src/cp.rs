@@ -60,7 +60,7 @@ mod platform;
 #[derive(Debug, thiserror::Error)]
 pub enum CpError {
     /// Permission denied.
-    #[error("{}", translate!("cp-error-cannot-open-for-reading", "source" => locale_aware_shell_escape_always(&.0)))]
+    #[error("{}", translate!("cp-error-cannot-open-for-reading", "source" => locale_aware_shell_escape_always(.0)))]
     CannotOpenForReading(PathBuf),
 
     /// Simple [`io::Error`] wrapper
@@ -123,11 +123,11 @@ pub enum CpError {
     #[error("{}", translate!("cp-error-option-not-implemented", "option" => 0))]
     NotImplemented(String),
 
-    #[error("{}", translate!("cp-error-not-a-directory", "path" => locale_aware_shell_escape_always(&.0)))]
+    #[error("{}", translate!("cp-error-not-a-directory", "path" => locale_aware_shell_escape_always(.0)))]
     NotADirectory(PathBuf),
 
     /// A directory would have to replace something that is not one.
-    #[error("{}", translate!("cp-error-cannot-overwrite-non-directory-with-directory", "dest" => locale_aware_shell_escape_always(&.0), "source" => locale_aware_shell_escape_always(&.1)))]
+    #[error("{}", translate!("cp-error-cannot-overwrite-non-directory-with-directory", "dest" => locale_aware_shell_escape_always(.0), "source" => locale_aware_shell_escape_always(.1)))]
     CannotOverwriteNonDirectory(PathBuf, PathBuf),
 }
 
