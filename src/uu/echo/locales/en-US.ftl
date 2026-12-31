@@ -20,5 +20,3 @@ echo-after-help = Echo the STRING(s) to standard output.
 echo-help-no-newline = do not output the trailing newline
 echo-help-enable-escapes = enable interpretation of backslash escapes
 echo-help-disable-escapes = disable interpretation of backslash escapes (default)
-
-echo-error-non-utf8 = Non-UTF-8 arguments provided, but this platform does not support them
