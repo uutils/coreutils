@@ -5,7 +5,7 @@
 
 use crate::{utf8::Incomplete, wc_simd_allowed, word_count::WordCount};
 use uucore::hardware::SimdPolicy;
-use uucore::i18n::{UEncoding, get_ctype_encoding};
+use uucore::i18n::charmap::{Encoding, locale_encoding};
 
 use super::WordCountable;
 
@@ -260,7 +260,7 @@ pub(crate) fn count_bytes_chars_and_lines_fast<
     let buf: &mut [u8] = &mut AlignedBuffer::default().data;
     let policy = SimdPolicy::detect();
     let simd_allowed = wc_simd_allowed(policy);
-    let validate_utf8 = COUNT_CHARS && get_ctype_encoding() == UEncoding::Utf8;
+    let validate_utf8 = COUNT_CHARS && locale_encoding() == Encoding::Utf8;
     let mut incomplete = Incomplete::empty();
     loop {
         match handle.read(buf) {

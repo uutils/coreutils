@@ -9,6 +9,7 @@
 //! the locale is cached on first access via `OnceLock` and cannot be changed afterwards.
 
 use divan::{Bencher, black_box};
+use std::ffi::OsStr;
 use tempfile::NamedTempFile;
 use uu_sort::uumain;
 use uucore::benchmark::{get_bench_args, setup_test_file, text_data};
@@ -22,7 +23,14 @@ fn sort_ascii_c_locale(bencher: Bencher) {
     let output_path = output_file.path();
 
     bencher
-        .with_inputs(|| get_bench_args(&[&"-o", &output_path, &file_path]).into_iter())
+        .with_inputs(|| {
+            get_bench_args([
+                OsStr::new("-o"),
+                output_path.as_os_str(),
+                file_path.as_os_str(),
+            ])
+            .into_iter()
+        })
         .bench_values(|args| black_box(uumain(args)));
 }
 
@@ -35,7 +43,14 @@ fn sort_mixed_c_locale(bencher: Bencher) {
     let output_path = output_file.path();
 
     bencher
-        .with_inputs(|| get_bench_args(&[&"-o", &output_path, &file_path]).into_iter())
+        .with_inputs(|| {
+            get_bench_args([
+                OsStr::new("-o"),
+                output_path.as_os_str(),
+                file_path.as_os_str(),
+            ])
+            .into_iter()
+        })
         .bench_values(|args| black_box(uumain(args)));
 }
 
@@ -48,7 +63,46 @@ fn sort_german_c_locale(bencher: Bencher) {
     let output_path = output_file.path();
 
     bencher
-        .with_inputs(|| get_bench_args(&[&"-o", &output_path, &file_path]).into_iter())
+        .with_inputs(|| {
+            get_bench_args([
+                OsStr::new("-o"),
+                output_path.as_os_str(),
+                file_path.as_os_str(),
+            ])
+            .into_iter()
+        })
+        .bench_values(|args| black_box(uumain(args)));
+}
+
+/// Build lines from their index and a deterministic pseudo-random number.
+fn generate_lines(line: impl Fn(usize, u32) -> String) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut state: u32 = 0x9e37_79b9;
+    for index in 0..500_000 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        data.extend_from_slice(line(index, state).as_bytes());
+        data.push(b'\n');
+    }
+    data
+}
+
+fn bench_single_thread(bencher: Bencher, data: &[u8]) {
+    let file_path = setup_test_file(data);
+    let output_file = NamedTempFile::new().unwrap();
+    let output_path = output_file.path();
+
+    bencher
+        .with_inputs(|| {
+            get_bench_args([
+                OsStr::new("--parallel=1"),
+                OsStr::new("-o"),
+                output_path.as_os_str(),
+                file_path.as_os_str(),
+            ])
+            .into_iter()
+        })
         .bench_values(|args| black_box(uumain(args)));
 }
 
@@ -57,26 +111,34 @@ fn sort_german_c_locale(bencher: Bencher) {
 /// and skip that prefix before it can key each line on the bytes that differ.
 #[divan::bench]
 fn sort_shared_prefix_c_locale(bencher: Bencher) {
-    const PREFIX: &[u8] = b"/srv/data/2026/09/03/node-07/service/events/request-";
-    let mut data = Vec::new();
-    let mut state: u32 = 0x9e37_79b9;
-    for _ in 0..500_000 {
-        // Cheap deterministic pseudo-random suffix.
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        data.extend_from_slice(PREFIX);
-        data.extend_from_slice(format!("{state:08x}.json\n").as_bytes());
-    }
-    let file_path = setup_test_file(&data);
-    let output_file = NamedTempFile::new().unwrap();
-    let output_path = output_file.path();
+    let data = generate_lines(|_, random| {
+        format!("/srv/data/2026/09/03/node-07/service/events/request-{random:08x}.json")
+    });
+    bench_single_thread(bencher, &data);
+}
 
-    bencher
-        .with_inputs(|| {
-            get_bench_args(&[&"--parallel=1", &"-o", &output_path, &file_path]).into_iter()
-        })
-        .bench_values(|args| black_box(uumain(args)));
+/// Benchmark lines that differ in their first bytes
+#[divan::bench]
+fn sort_random_c_locale(bencher: Bencher) {
+    let data = generate_lines(|index, random| format!("{random:08x} line {index}"));
+    bench_single_thread(bencher, &data);
+}
+
+/// Benchmark lines where many share the same first bytes
+#[divan::bench]
+fn sort_few_directories_c_locale(bencher: Bencher) {
+    const DIRECTORIES: [&str; 4] = ["home/alice/mail", "opt/tools/bin", "srv/www", "var/cache"];
+    let data = generate_lines(|index, random| {
+        format!("/{}/{random:08x}", DIRECTORIES[index % DIRECTORIES.len()])
+    });
+    bench_single_thread(bencher, &data);
+}
+
+/// Benchmark already sorted input
+#[divan::bench]
+fn sort_sorted_c_locale(bencher: Bencher) {
+    let data = generate_lines(|index, random| format!("{index:08} {random:08x}"));
+    bench_single_thread(bencher, &data);
 }
 
 fn main() {

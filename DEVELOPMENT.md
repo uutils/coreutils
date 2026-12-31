@@ -1,4 +1,4 @@
-<!-- spell-checker:ignore (flags) Ccodegen Coverflow Cpanic Cinstrument Zpanic reimplementing toybox RUNTEST CARGOFLAGS nextest prereq autopoint gettext texinfo automake findutils shellenv libexec gnubin toolchains gsed -->
+<!-- spell-checker:ignore (flags) Ccodegen Coverflow Cpanic Cinstrument Zpanic reimplementing toybox RUNTEST CARGOFLAGS nextest prereq autopoint gettext texinfo automake findutils shellenv taplo libexec gnubin toolchains gsed -->
 
 # Setting up your local development environment
 
@@ -70,6 +70,20 @@ the suggested changes, and run `git commit ...` again.
 
 ```shell
 cargo clippy --workspace --all-targets --all-features
+```
+
+### taplo
+
+We use [taplo](https://crates.io/crates/taplo-cli) to format TOML files. To install the binary, run the following command:
+
+```shell
+cargo install taplo-cli
+```
+
+To format all TOML files in the repository, run:
+
+```shell
+taplo format
 ```
 
 ### rustfmt

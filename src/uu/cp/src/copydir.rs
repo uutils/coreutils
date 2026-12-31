@@ -16,9 +16,9 @@ use std::convert::identity;
 use std::env;
 use std::fs::{self, exists};
 use std::io;
-use std::path::{Path, PathBuf, StripPrefixError};
+use std::path::{Component, Path, PathBuf, StripPrefixError};
 
-use indicatif::ProgressBar;
+use crate::CopyProgress;
 use uucore::display::Quotable;
 use uucore::error::set_exit_code;
 use uucore::fs::{
@@ -31,8 +31,9 @@ use walkdir::{DirEntry, WalkDir};
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 use crate::set_selinux_context;
 use crate::{
-    CopyMode, CopyResult, CpError, Options, aligned_ancestors, copy_attributes, copy_file,
-    create_parent_dirs, print_verbose_output, set_parent_dirs_attributes,
+    CopyMode, CopyResult, CpError, Options, aligned_ancestors, context_for, copy_attributes,
+    copy_file, create_parent_dirs, parents_destination, print_verbose_output,
+    set_parent_dirs_attributes,
 };
 
 /// Represents a directory that needs permission fixup after copying its contents.
@@ -70,8 +71,10 @@ fn adjust_canonicalization(p: &Path) -> Cow<'_, Path> {
 
 /// Get a descendant path relative to the given parent directory.
 ///
-/// If `root_parent` is `None`, then this just returns the `path`
-/// itself. Otherwise, this function strips the parent prefix from the
+/// If `root_parent` is `None` (the source is a filesystem root), then
+/// this returns the `path` without its drive prefix and root directory,
+/// so that joining it to the target does not discard the target.
+/// Otherwise, this function strips the parent prefix from the
 /// given `path`, leaving only the portion of the path relative to the
 /// parent.
 fn get_local_to_root_parent(
@@ -91,7 +94,10 @@ fn get_local_to_root_parent(
             let path = path.strip_prefix(parent)?;
             Ok(path.to_path_buf())
         }
-        None => Ok(path.to_path_buf()),
+        None => Ok(path
+            .components()
+            .filter(|c| !matches!(c, Component::Prefix(_) | Component::RootDir))
+            .collect()),
     }
 }
 
@@ -243,10 +249,10 @@ impl Entry {
 /// be preserved during attribute copying.
 #[allow(clippy::too_many_arguments)]
 fn copy_direntry(
-    progress_bar: Option<&ProgressBar>,
+    progress_bar: Option<&CopyProgress>,
     entry: &Entry,
-    entry_is_symlink: bool,
-    entry_is_dir_no_follow: bool,
+    source_is_symlink: bool,
+    source_is_dir: bool,
     options: &Options,
     symlinked_files: &mut HashSet<FileInformation>,
     preserve_hard_links: bool,
@@ -254,15 +260,6 @@ fn copy_direntry(
     copied_files: &mut HashMap<FileInformation, PathBuf>,
     created_parent_dirs: &mut HashSet<PathBuf>,
 ) -> CopyResult<bool> {
-    let source_is_symlink = entry_is_symlink;
-    let source_is_dir = if source_is_symlink && !options.dereference {
-        false
-    } else if source_is_symlink {
-        entry.source_absolute.is_dir()
-    } else {
-        entry_is_dir_no_follow
-    };
-
     if source_is_dir {
         // `exists()` resolves symlinks, so a destination entry that is itself
         // a symlink to a directory would look like an already-existing
@@ -280,7 +277,7 @@ fn copy_direntry(
         if !dest.exists() {
             build_dir(dest, false, options, Some(&entry.source_absolute))?;
             if options.verbose {
-                print_verbose_output(false, progress_bar, &entry.source_relative, dest)?;
+                print_verbose_output(false, progress_bar, &entry.source_relative, dest, None)?;
             }
             return Ok(true);
         }
@@ -301,11 +298,8 @@ fn copy_direntry(
         )
     {
         // A file left alone by --no-clobber, --update=none or a declined prompt
-        // does not stop the traversal; only a declined prompt is a failure.
-        if let CpError::Skipped(exit_with_error) = err {
-            if exit_with_error {
-                set_exit_code(crate::EXIT_ERR);
-            }
+        // does not stop the traversal, and is not a failure.
+        if matches!(err, CpError::Skipped) {
             return Ok(false);
         }
         if preserve_hard_links {
@@ -323,8 +317,12 @@ fn copy_direntry(
             // TODO What other kinds of errors, if any, should
             // cause us to continue walking the directory?
             match err {
-                CpError::IoErrContext(e, _) if e.kind() == io::ErrorKind::PermissionDenied => {
+                CpError::SourceOpenError(e, _) if e.kind() == io::ErrorKind::PermissionDenied => {
                     show!(CpError::CannotOpenForReading(entry.source_relative.clone()));
+                }
+                CpError::IoErrContext(ref e, _) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    crate::show_error_if_needed(&err);
+                    set_exit_code(crate::EXIT_ERR);
                 }
                 e => return Err(e),
             }
@@ -343,7 +341,7 @@ fn copy_direntry(
 /// will not cause a short-circuit.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_directory(
-    progress_bar: Option<&ProgressBar>,
+    progress_bar: Option<&CopyProgress>,
     root: &Path,
     target: &Path,
     options: &Options,
@@ -397,41 +395,44 @@ pub(crate) fn copy_directory(
     // a -> d/a
     // a/b -> d/a/b
     //
-    let parents_dest = options.parents.then(|| target.join(root));
+    let parents_dest = options
+        .parents
+        .then(|| parents_destination(root, target))
+        .transpose()?;
     let mut parent_dirs = Vec::new();
     let mut copy_tree = || -> CopyResult<()> {
-        let tmp =
-            match (parents_dest.as_ref(), root.parent()) {
-                (Some(parents_dest), Some(parent)) => {
-                    create_parent_dirs(root, parents_dest, options, &mut parent_dirs)?;
-                    if root.components().next_back().is_some_and(|component| {
-                        matches!(component, std::path::Component::ParentDir)
-                    }) {
-                        build_dir(parents_dest, false, options, Some(root)).map_err(
-                            |err| match err {
-                                CpError::IoErr(io_err) => CpError::IoErrContext(
-                                    io_err,
-                                    format!("cannot create directory {}", parents_dest.quote()),
-                                ),
-                                err => err,
-                            },
-                        )?;
-                    }
-                    if options.verbose {
-                        // For example, if copying file `a/b/c` and its parents
-                        // to directory `d/`, then print
-                        //
-                        //     a -> d/a
-                        //     a/b -> d/a/b
-                        //
-                        for (x, y) in aligned_ancestors(root, parents_dest) {
-                            println!("{} -> {}", x.display(), y.display());
-                        }
-                    }
-                    target.join(parent)
+        let tmp = match (parents_dest.as_ref(), root.parent()) {
+            (Some(parents_dest), Some(_)) => {
+                create_parent_dirs(root, parents_dest, options, &mut parent_dirs)?;
+                if root
+                    .components()
+                    .next_back()
+                    .is_some_and(|component| matches!(component, Component::ParentDir))
+                {
+                    build_dir(parents_dest, false, options, Some(root))?;
                 }
-                _ => target.to_path_buf(),
-            };
+                if options.verbose {
+                    // For example, if copying file `a/b/c` and its parents
+                    // to directory `d/`, then print
+                    //
+                    //     'a' -> 'd/a'
+                    //     'a/b' -> 'd/a/b'
+                    //
+                    for (x, y) in aligned_ancestors(root, parents_dest) {
+                        println!("{}", context_for(x, y));
+                    }
+                }
+                if ends_with_dot_component(root) {
+                    // For `src/.`, copy its contents under `dest/src/.`. The final
+                    // `.` requires `dest/src` to resolve to a directory and keeps
+                    // `/.` in the destination paths printed by `--verbose`.
+                    parents_dest.join(".")
+                } else {
+                    parents_dest.parent().unwrap_or(target).to_path_buf()
+                }
+            }
+            _ => target.to_path_buf(),
+        };
         let target = tmp.as_path();
 
         let preserve_hard_links = options.preserve_hard_links();
@@ -470,13 +471,24 @@ pub(crate) fn copy_directory(
                             }
                             Err(_) => (direntry_type.is_symlink(), direntry_type.is_dir()),
                         };
-                    let entry = Entry::new(&context, direntry_path, options.no_target_dir)?;
+                    let follow =
+                        options.dereference(source_in_command_line && direntry.depth() == 0);
+                    let followed_dir_symlink = entry_is_symlink && follow && direntry_path.is_dir();
+                    let source_is_dir = entry_is_dir_no_follow || followed_dir_symlink;
+                    let mut entry = Entry::new(&context, direntry_path, options.no_target_dir)?;
+                    if followed_dir_symlink {
+                        entry.source_absolute = canonicalize(
+                            direntry_path,
+                            MissingHandling::Normal,
+                            ResolveMode::Physical,
+                        )?;
+                    }
 
                     let created = match copy_direntry(
                         progress_bar,
                         &entry,
                         entry_is_symlink,
-                        entry_is_dir_no_follow,
+                        source_is_dir,
                         options,
                         symlinked_files,
                         preserve_hard_links,
@@ -506,9 +518,7 @@ pub(crate) fn copy_directory(
                     // (Note that there can be more than one! We might step out of
                     // `./a/b/c` into `./a/`, in which case we'll need to fix the
                     // permissions of both `./a/b/c` and `./a/b`, in that order.)
-                    let is_dir_for_permissions =
-                        entry_is_dir_no_follow || (options.dereference && direntry_path.is_dir());
-                    if is_dir_for_permissions {
+                    if source_is_dir {
                         // For --link mode, copy attributes immediately to avoid O(n) memory
                         if options.copy_mode == CopyMode::Link {
                             copy_attributes(
@@ -626,7 +636,8 @@ pub(crate) fn copy_directory(
 /// assert!(!path_has_prefix(Path::new("/usr/bin"), Path::new("/var/log")))
 /// ```
 pub fn path_has_prefix(p1: &Path, p2: &Path) -> io::Result<bool> {
-    let pathbuf1 = canonicalize(p1, MissingHandling::Normal, ResolveMode::Logical)?;
+    // The target is often not created yet, and its parents may be missing too.
+    let pathbuf1 = canonicalize(p1, MissingHandling::Missing, ResolveMode::Logical)?;
     let pathbuf2 = canonicalize(p2, MissingHandling::Normal, ResolveMode::Logical)?;
 
     Ok(pathbuf1.starts_with(pathbuf2))
@@ -687,6 +698,33 @@ fn build_dir(
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, mode);
     }
 
-    builder.create(path)?;
+    builder.create(path).map_err(|e| {
+        CpError::IoErrContext(
+            e,
+            translate!("cp-error-cannot-create-directory", "path" => path.quote()),
+        )
+    })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_local_to_root_parent_without_parent_is_relative() {
+        // Copying a filesystem root (`cp -r / dst`, or `cp -r W:/ dst` on
+        // Windows) has no parent; the result must not be absolute, or
+        // `target.join(..)` would discard the target.
+        let local = get_local_to_root_parent(Path::new("/a/b"), None).unwrap();
+        assert_eq!(local, Path::new("a").join("b"));
+        assert!(local.is_relative());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_local_to_root_parent_without_parent_drops_drive() {
+        let local = get_local_to_root_parent(Path::new("W:/id.dat"), None).unwrap();
+        assert_eq!(local, Path::new("id.dat"));
+    }
 }

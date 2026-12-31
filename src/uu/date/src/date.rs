@@ -4,16 +4,20 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore strtime ; (format) DATEFILE MMDDhhmm ; (vars) datetime datetimes getres AWST ACST AEST foobarbaz unparseable
-// spell-checker:ignore ohos OHOS tzdata tzdb tzif zoneinfo euctw nonrelative wednes Ihours
+// spell-checker:ignore tzdata tzif zoneinfo euctw nonrelative wednes Ihours
 
 mod date_names;
+mod debug;
 mod format_modifiers;
+#[cfg(feature = "json")]
+mod json;
 mod locale;
 
 use clap::{Arg, ArgAction, Command};
+use format_modifiers::FormatError;
 use jiff::fmt::strtime::{self, BrokenDownTime, Config, PosixCustom};
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase};
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 use parse_datetime::{ExtendedDateTime, ParsedDateTime};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -89,6 +93,9 @@ const OPT_REFERENCE: &str = "reference";
 const OPT_UNIVERSAL: &str = "universal";
 const OPT_UNIVERSAL_2: &str = "utc";
 
+// The last of these output format options wins.
+const OUTPUT_FORMAT_OPTIONS: [&str; 3] = [OPT_ISO_8601, OPT_RFC_EMAIL, OPT_RFC_3339];
+
 // GNU treats `-I` followed by a space as a flag and the next word as a format operand. Clap would
 // consume that word as the optional value, so translate attached `-I<fmt>` forms, including short
 // option groups such as `-uIhours`, to `--iso-8601=<fmt>` and let Clap handle bare `-I`. A preceding
@@ -159,6 +166,9 @@ enum DateError {
     FormatMissingPlus { arg: String },
     #[error("{}", translate!("date-error-multiple-output-formats"))]
     MultipleOutputFormats,
+    #[cfg(feature = "json")]
+    #[error("{}", translate!("date-error-json-out-of-range"))]
+    JsonOutOfRange,
     #[error("{}", translate!("date-error-expected-file-got-directory", "path" => .path))]
     ExpectedFileGotDirectory { path: String },
     #[error("{}", translate!("date-error-cannot-set-date", "path" => .path, "error" => .error))]
@@ -181,24 +191,6 @@ struct Settings {
     format: Format,
     date_source: DateSource,
     debug: bool,
-}
-
-/// Options for parsing dates
-#[derive(Clone, Copy)]
-struct DebugOptions {
-    /// Enable debug output
-    debug: bool,
-    /// Warn when midnight is used without explicit time specification
-    warn_midnight: bool,
-}
-
-impl DebugOptions {
-    fn new(debug: bool, warn_midnight: bool) -> Self {
-        Self {
-            debug,
-            warn_midnight,
-        }
-    }
 }
 
 /// Various ways of displaying the date
@@ -327,9 +319,19 @@ fn strip_parenthesized_comments(input: &str) -> Cow<'_, str> {
     Cow::Owned(result)
 }
 
+fn military_offset_hours(letter: char) -> Option<i32> {
+    Some(match letter {
+        'a'..='i' => (letter as i32 - 'a' as i32) + 1, // A=+1, B=+2, ..., I=+9
+        'k'..='m' => (letter as i32 - 'k' as i32) + 10, // K=+10, L=+11, M=+12
+        'n'..='y' => -((letter as i32 - 'n' as i32) + 1), // N=-1, O=-2, ..., Y=-12
+        'z' => 0,                                      // Z=+0
+        _ => return None,
+    })
+}
+
 /// Parse military timezone with optional hour offset.
 /// Pattern: single letter (a-z except j) optionally followed by 1-2 digits.
-/// Returns `Some(total_hours_in_utc)` or None if pattern doesn't match.
+/// Returns the UTC hour, day change, and the original zone offset in hours.
 ///
 /// Military timezone mappings:
 /// - A-I: UTC+1 to UTC+9 (J is skipped for local time)
@@ -337,9 +339,9 @@ fn strip_parenthesized_comments(input: &str) -> Cow<'_, str> {
 /// - N-Y: UTC-1 to UTC-12
 /// - Z: UTC+0
 ///
-/// The hour offset from digits is added to the base military timezone offset.
-/// Examples: "m" -> 12 (noon UTC), "m9" -> 21 (9pm UTC), "a5" -> 4 (4am UTC next day)
-fn parse_military_timezone_with_offset(s: &str) -> Option<(i32, DayDelta)> {
+/// The digits give the local hour. For example, "m9" means 09:00 in
+/// UTC+12, or 21:00 UTC on the previous day.
+fn parse_military_timezone_with_offset(s: &str) -> Option<(i32, DayDelta, i32)> {
     let mut chars = s.chars();
     let letter = chars.next()?.to_ascii_lowercase();
 
@@ -360,27 +362,20 @@ fn parse_military_timezone_with_offset(s: &str) -> Option<(i32, DayDelta)> {
     } else {
         0
     };
+    if additional_hours > 23 {
+        return None;
+    }
 
-    // Map military timezone letter to UTC offset
-    let tz_offset = match letter {
-        'a'..='i' => (letter as i32 - 'a' as i32) + 1, // A=+1, B=+2, ..., I=+9
-        'k'..='m' => (letter as i32 - 'k' as i32) + 10, // K=+10, L=+11, M=+12
-        'n'..='y' => -((letter as i32 - 'n' as i32) + 1), // N=-1, O=-2, ..., Y=-12
-        'z' => 0,                                      // Z=+0
-        _ => return None,
-    };
-
+    let tz_offset = military_offset_hours(letter)?;
     let day_delta = match additional_hours - tz_offset {
         h if h < 0 => DayDelta::Previous,
         h if h >= 24 => DayDelta::Next,
         _ => DayDelta::Same,
     };
 
-    // Calculate total hours: midnight (0) + tz_offset + additional_hours
-    // Midnight in timezone X converted to UTC
-    let hours_from_midnight = (0 - tz_offset + additional_hours).rem_euclid(24);
+    let hours_from_midnight = (additional_hours - tz_offset).rem_euclid(24);
 
-    Some((hours_from_midnight, day_delta))
+    Some((hours_from_midnight, day_delta, tz_offset))
 }
 
 #[uucore::main]
@@ -389,10 +384,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches =
         uucore::clap_localization::handle_clap_result(uu_app(), normalize_iso_8601_args(args))?;
 
-    let date_source = if let Some(date_os) = matches
-        .get_many::<OsString>(OPT_DATE)
-        .and_then(|mut dates| dates.next_back())
-    {
+    let debug_mode = matches.get_flag(OPT_DEBUG);
+    let dates = matches.get_many::<OsString>(OPT_DATE);
+    if debug_mode && dates.as_ref().is_some_and(|dates| dates.len() > 1) {
+        let _ = writeln!(stderr(), "date: only using last of multiple -d options");
+    }
+    let date_source = if let Some(date_os) = dates.and_then(|mut dates| dates.next_back()) {
         // Convert OsString to String, handling invalid UTF-8 with GNU-compatible error
         let date = date_os.to_str().ok_or_else(|| DateError::InvalidDate {
             date: operand_for_error(date_os),
@@ -464,19 +461,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     let utc = matches.get_flag(OPT_UNIVERSAL);
-    let debug_mode = matches.get_flag(OPT_DEBUG);
 
     // Get the current time, either in the local time zone or UTC.
     let now = if utc {
-        Timestamp::now().to_zoned(TimeZone::UTC)
+        Timestamp::now().to_zoned_datetime(TimeZone::UTC)
     } else {
         #[cfg(target_env = "ohos")]
         {
-            Timestamp::now().to_zoned(ohos_system_zone())
+            Timestamp::now().to_zoned_datetime(ohos_system_zone())
         }
         #[cfg(not(target_env = "ohos"))]
         {
-            Zoned::now()
+            ZonedDateTime::now()
         }
     };
 
@@ -491,6 +487,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         return set_and_echo(input, &now, &settings);
     }
 
+    let mut trace = settings.debug.then(|| debug::Trace::new(&settings));
     let output_time_zone = now.time_zone().clone();
 
     // Iterate over all dates - whether it's a single date or a file.
@@ -500,13 +497,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             let input = strip_parenthesized_comments(input);
             let input = input.as_ref();
             let trimmed = input.trim();
-            let parse = |input: &str, warn_midnight| {
-                parse_date(
-                    input,
-                    &now,
-                    DebugOptions::new(settings.debug, warn_midnight),
-                )
-            };
 
             // GNU compatibility (Empty string):
             // An empty string (or whitespace-only) should be treated as midnight today.
@@ -520,9 +510,15 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             // GNU compatibility (Military timezone with optional hour offset):
             // Single letter (a-z except j) optionally followed by 1-2 digits.
             // Letter represents midnight in that military timezone (UTC offset).
-            // Digits represent additional hours to add.
-            // Examples: "m" -> noon UTC (12:00); "m9" -> 21:00 UTC; "a5" -> 04:00 UTC
             let military_tz_with_offset = parse_military_timezone_with_offset(trimmed);
+            let mut operand_trace = trace.take();
+            if let Some((_, _, hours)) = military_tz_with_offset
+                && let Some(t) = &mut operand_trace
+            {
+                t.set_military_offset(hours);
+            }
+            let mut parse =
+                |s: &str| parse_date(s, &now, operand_trace.as_mut().map(|t| (input, t)));
 
             // GNU compatibility (Pure numbers in date strings):
             // - Manual: https://www.gnu.org/software/coreutils/manual/html_node/Pure-numbers-in-date-strings.html
@@ -553,33 +549,25 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     } else {
                         format!("{date_part} 00:00 {offset}")
                     };
-                    if settings.debug {
-                        let _ = writeln!(
-                            stderr(),
-                            "date: warning: using midnight as starting time: 00:00:00"
-                        );
-                    }
-                    parse(&composed, false)
-                } else if let Some((total_hours, day_delta)) = military_tz_with_offset {
-                    // Military timezone with optional hour offset
-                    // Convert to UTC time: midnight + military_tz_offset + additional_hours
-
+                    parse(&composed)
+                } else if let Some((total_hours, day_delta, _)) = military_tz_with_offset {
                     // When calculating a military timezone with an optional hour offset, midnight may
                     // be crossed in either direction. `day_delta` indicates whether the date remains
                     // the same, moves to the previous day, or advances to the next day.
                     // Changing day can result in error, this closure will help handle these errors
                     // gracefully.
-                    let format_date_with_epoch_fallback = |date: Result<Zoned, _>| -> String {
-                        date.and_then(|d| strtime::format("%F", &d))
-                            .unwrap_or_else(|_| String::from("1970-01-01"))
-                    };
+                    let format_date_with_epoch_fallback =
+                        |date: Result<ZonedDateTime, _>| -> String {
+                            date.and_then(|d| strtime::format("%F", &d))
+                                .unwrap_or_else(|_| String::from("1970-01-01"))
+                        };
                     let date_part = match day_delta {
                         DayDelta::Same => format_date_with_epoch_fallback(Ok(now.clone())),
                         DayDelta::Next => format_date_with_epoch_fallback(now.tomorrow()),
                         DayDelta::Previous => format_date_with_epoch_fallback(now.yesterday()),
                     };
                     let composed = format!("{date_part} {total_hours:02}:00:00 +00:00");
-                    parse(&composed, false)
+                    parse(&composed)
                 } else if is_pure_digits {
                     // Derive HH and MM from the digits
                     let (hh_opt, mm_opt) = if time_digits.len() <= 2 {
@@ -605,23 +593,19 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                         } else {
                             format!("{date_part} {hh:02}:{mm:02} {offset}")
                         };
-                        parse(&composed, false)
+                        parse(&composed)
                     } else {
                         // Fallback on parse failure of digits
-                        parse(input, true)
+                        parse(input)
                     }
                 } else {
-                    parse(input, true)
+                    parse(input)
                 };
 
             let iter = std::iter::once(date);
             Box::new(iter)
         }
-        DateSource::Stdin => parse_dates_from_reader(
-            std::io::stdin(),
-            &now,
-            DebugOptions::new(settings.debug, true),
-        ),
+        DateSource::Stdin => parse_dates_from_reader(std::io::stdin(), &now, trace.take()),
         DateSource::File(ref path) => {
             if path.is_dir() {
                 return Err(Box::new(DateError::ExpectedFileGotDirectory {
@@ -630,7 +614,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             }
             let file =
                 File::open(path).map_err_context(|| path.as_os_str().maybe_quote().to_string())?;
-            parse_dates_from_reader(file, &now, DebugOptions::new(settings.debug, true))
+            parse_dates_from_reader(file, &now, trace.take())
         }
         DateSource::FileMtime(ref path) => {
             let metadata = std::fs::metadata(path)
@@ -641,18 +625,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 error: e.to_string(),
             })?;
             #[cfg(target_env = "ohos")]
-            let date = ts.to_zoned(ohos_system_zone());
+            let date = ts.to_zoned_datetime(ohos_system_zone());
             #[cfg(not(target_env = "ohos"))]
-            let date = ts.to_zoned(TimeZone::try_system().unwrap_or(TimeZone::UTC));
+            let date = ts.to_zoned_datetime(TimeZone::try_system().unwrap_or(TimeZone::UTC));
             let iter = std::iter::once(Ok(ParsedDateTime::InRange(date)));
             Box::new(iter)
         }
         DateSource::Resolution => {
             let resolution = get_clock_resolution();
             #[cfg(target_env = "ohos")]
-            let date = resolution.to_zoned(ohos_system_zone());
+            let date = resolution.to_zoned_datetime(ohos_system_zone());
             #[cfg(not(target_env = "ohos"))]
-            let date = resolution.to_zoned(TimeZone::system());
+            let date = resolution.to_zoned_datetime(TimeZone::system());
             let iter = std::iter::once(Ok(ParsedDateTime::InRange(date)));
             Box::new(iter)
         }
@@ -662,8 +646,22 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
     };
 
+    #[cfg(feature = "json")]
+    if uucore::json::is_json(&matches) {
+        let several = matches!(
+            settings.date_source,
+            DateSource::File(_) | DateSource::Stdin
+        );
+        return print_json_dates(dates, several, &settings);
+    }
+
     let output = OutputContext::new(&settings);
-    let mut stdout = BufWriter::new(std::io::stdout().lock());
+    let mut stdout = BufWriter::new(uucore::io::stdout_line());
+
+    // Sources without an input string have only the format to report.
+    if let Some(trace) = trace {
+        let _ = trace.show_format();
+    }
 
     // Format all the dates
     for date in dates {
@@ -696,7 +694,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 }
 
 pub fn uu_app() -> Command {
-    Command::new("date")
+    let cmd = Command::new("date")
         .version(uucore::crate_version!())
         .help_template(uucore::localized_help_template(uucore::util_name()))
         .about(translate!("date-about"))
@@ -734,7 +732,7 @@ pub fn uu_app() -> Command {
                 .num_args(0..=1)
                 .require_equals(true)
                 .default_missing_value(OPT_DATE)
-                .overrides_with(OPT_ISO_8601)
+                .overrides_with_all(OUTPUT_FORMAT_OPTIONS)
                 .help(translate!("date-help-iso-8601")),
         )
         .arg(
@@ -751,7 +749,7 @@ pub fn uu_app() -> Command {
                 .long(OPT_RFC_EMAIL)
                 .alias(OPT_RFC_2822)
                 .alias(OPT_RFC_822)
-                .overrides_with(OPT_RFC_EMAIL)
+                .overrides_with_all(OUTPUT_FORMAT_OPTIONS)
                 .help(translate!("date-help-rfc-email"))
                 .action(ArgAction::SetTrue),
         )
@@ -760,6 +758,7 @@ pub fn uu_app() -> Command {
                 .long(OPT_RFC_3339)
                 .value_name("FMT")
                 .value_parser(ShortcutValueParser::new([DATE, SECONDS, NS]))
+                .overrides_with_all(OUTPUT_FORMAT_OPTIONS)
                 .help(translate!("date-help-rfc-3339")),
         )
         .arg(
@@ -811,140 +810,64 @@ pub fn uu_app() -> Command {
             Arg::new(OPT_FORMAT)
                 .num_args(0..)
                 .value_parser(clap::value_parser!(OsString)),
-        )
+        );
+    #[cfg(feature = "json")]
+    let cmd = cmd.arg(
+        uucore::json::output_format_arg(translate!("date-help-output-format"))
+            .conflicts_with_all([OPT_FORMAT, OPT_SET]),
+    );
+    cmd
 }
 
-/// Replace bare `%s` conversion specifiers in `fmt` with the Unix epoch second
-/// using floor semantics.
-///
-/// GNU `date` rounds `%s` toward negative infinity for negative fractional
-/// timestamps, whereas jiff's `%s` truncates toward zero. `%%` escapes are
-/// preserved and every other specifier is left untouched for jiff to render.
-fn substitute_epoch_seconds(fmt: &str, date: &Zoned) -> String {
+/// Render `%s` with floor semantics before jiff can truncate it toward zero.
+fn substitute_epoch_seconds<'a>(
+    fmt: &'a str,
+    date: &ZonedDateTime,
+) -> Result<Cow<'a, str>, String> {
     if !fmt.contains('%') || !fmt.contains('s') {
-        return fmt.to_string();
+        return Ok(Cow::Borrowed(fmt));
     }
 
     let seconds = timestamp_seconds_floor(date.timestamp());
-    substitute_epoch_seconds_value(fmt, seconds)
+    rewrite_specifiers(fmt, |parsed| {
+        (parsed.spec == "s").then(|| format_modifiers::format_number(parsed, seconds))
+    })
+    .map(Cow::Owned)
 }
 
 fn timestamp_seconds_floor(timestamp: Timestamp) -> i64 {
     timestamp.as_second() - i64::from(timestamp.subsec_nanosecond() < 0)
 }
 
-struct FormatSpec<'a> {
-    flags: &'a str,
-    width: Option<usize>,
-    index: usize,
-}
-
-fn scan_format_spec(format_string: &str, start: usize) -> FormatSpec<'_> {
-    let bytes = format_string.as_bytes();
-    let mut index = start + 1;
-    let flags_start = index;
-    while bytes
-        .get(index)
-        .is_some_and(|byte| b"_0^#+-".contains(byte))
-    {
-        index += 1;
-    }
-    let width_start = index;
-    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-        index += 1;
-    }
-
-    let width_text = &format_string[width_start..index];
-    let width = if width_text.is_empty() {
-        None
-    } else {
-        Some(width_text.parse::<usize>().unwrap_or(usize::MAX))
-    };
-
-    FormatSpec {
-        flags: &format_string[flags_start..width_start],
-        width,
-        index,
-    }
-}
-
-/// Rewrite selected format specifiers while preserving escaped percent signs.
-/// Returning `None` leaves an unrecognized specifier for the normal formatter.
-fn rewrite_format_specifiers(
-    format_string: &str,
-    mut rewrite: impl FnMut(usize, u8, &FormatSpec<'_>) -> Option<String>,
-) -> String {
-    let mut output = String::with_capacity(format_string.len());
-    let bytes = format_string.as_bytes();
-    let mut index = 0;
-
-    while index < bytes.len() {
-        if bytes[index] != b'%' {
-            let ch = format_string[index..].chars().next().unwrap_or_default();
-            output.push(ch);
-            index += ch.len_utf8();
+/// Substitute fields that jiff cannot render from the supplied date.
+/// Leave escaped percent signs and all other conversions for the formatter.
+fn rewrite_specifiers(
+    fmt: &str,
+    value: impl Fn(format_modifiers::ParsedSpec) -> Option<Result<String, FormatError>>,
+) -> Result<String, String> {
+    let mut output = String::with_capacity(fmt.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while let Some(offset) = fmt[i..].find('%') {
+        i += offset;
+        if fmt[i..].starts_with("%%") {
+            i += 2;
             continue;
         }
-
-        let start = index;
-        index += 1;
-        if bytes.get(index) == Some(&b'%') {
-            output.push_str("%%");
-            index += 1;
+        let Some(parsed) = format_modifiers::parse_format_spec(&fmt[i..]) else {
+            i += 1;
             continue;
-        }
-
-        let spec = scan_format_spec(format_string, start);
-        let Some(&specifier) = bytes.get(spec.index) else {
-            output.push('%');
-            break;
         };
-
-        if let Some(replacement) = rewrite(start, specifier, &spec) {
-            output.push_str(&replacement);
-            index = spec.index + 1;
-        } else {
-            output.push('%');
-            index = start + 1;
+        let start = i;
+        i += parsed.len;
+        if let Some(formatted) = value(parsed) {
+            output.push_str(&fmt[copied..start]);
+            output.push_str(&formatted.map_err(|e| e.to_string())?);
+            copied = i;
         }
     }
-
-    output
-}
-
-/// Expand `%s` conversions that carry GNU flags or a width before the regular
-/// formatter sees them. Other conversions are left intact for jiff.
-fn substitute_epoch_seconds_value(fmt: &str, seconds: i64) -> String {
-    if !fmt.contains('%') || !fmt.contains('s') {
-        return fmt.to_string();
-    }
-
-    rewrite_format_specifiers(fmt, |start, specifier, spec| {
-        if specifier != b's' {
-            return None;
-        }
-        if spec.width.is_some_and(|width| width > u16::MAX as usize) {
-            // Leave oversized fields for the normal modifier path, which
-            // reports the bounded-allocation error instead of allocating.
-            Some(fmt[start..=spec.index].to_string())
-        } else {
-            Some(format_epoch_seconds(seconds, spec.flags, spec.width))
-        }
-    })
-}
-
-/// Format epoch seconds while keeping the sign ahead of zero padding and
-/// applying GNU's special no-padding and space-padding modes.
-fn format_epoch_seconds(seconds: i64, flags: &str, width: Option<usize>) -> String {
-    let Some(width) = width.filter(|_| !flags.ends_with('-')) else {
-        return seconds.to_string();
-    };
-
-    if flags.ends_with('_') {
-        format!("{seconds:width$}")
-    } else {
-        format!("{seconds:0width$}")
-    }
+    output.push_str(&fmt[copied..]);
+    Ok(output)
 }
 
 /// Remove the `O` strftime modifier from `fmt`.
@@ -958,9 +881,9 @@ fn format_epoch_seconds(seconds: i64, flags: &str, width: Option<usize>) -> Stri
 /// when a specifier letter follows it. A dangling `%O` (at the end of the
 /// string, or followed by a non-letter) stays literal, as does any `O`
 /// that merely follows the `%%` escape.
-fn strip_o_modifier(fmt: &str) -> String {
+fn strip_o_modifier(fmt: &str) -> Cow<'_, str> {
     if !fmt.contains("%O") {
-        return fmt.to_string();
+        return Cow::Borrowed(fmt);
     }
 
     let mut out = String::with_capacity(fmt.len());
@@ -987,7 +910,7 @@ fn strip_o_modifier(fmt: &str) -> String {
             _ => out.push('%'),
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 /// A piece of a format string.
@@ -1048,6 +971,9 @@ fn format_chunks(
     chunks: &[FormatChunk],
     mut format_chunk: impl FnMut(&str) -> Result<String, String>,
 ) -> Result<Vec<u8>, String> {
+    if let [FormatChunk::Specifiers(fmt)] = chunks {
+        return format_chunk(fmt).map(String::into_bytes);
+    }
     let mut output = Vec::new();
     for chunk in chunks {
         match chunk {
@@ -1081,24 +1007,61 @@ impl<'a> OutputContext<'a> {
 /// formatting.
 fn write_formatted_date<W: Write>(
     writer: &mut W,
-    date: Zoned,
+    date: ZonedDateTime,
     output: &OutputContext,
     settings: &Settings,
 ) -> UResult<()> {
     let skip_localization = matches!(settings.format, Format::Rfc5322 | Format::Rfc3339(_));
-    let date = if settings.utc {
-        date.with_time_zone(TimeZone::UTC)
-    } else {
-        date
-    };
+    let date = date_for_display(date, settings);
     write_formatted_bytes(
         writer,
         format_chunks(&output.chunks, |fmt| {
-            let fmt = expand_locale_formats(&date, fmt, &output.config, skip_localization, 0)?;
+            let fmt =
+                expand_locale_formats(&date, fmt, &output.config, skip_localization, None, 0)?;
             format_date_with_locale_aware_months(&date, &fmt, &output.config, skip_localization)
         }),
         output,
     )
+}
+
+/// Returns `date` in the time zone it is displayed in: UTC with `-u`.
+fn date_for_display(date: ZonedDateTime, settings: &Settings) -> ZonedDateTime {
+    if settings.utc {
+        date.with_time_zone(TimeZone::UTC)
+    } else {
+        date
+    }
+}
+
+/// Prints `dates` as JSON: an array with one record per date read from a
+/// file (`several`), a single record otherwise. Invalid dates are reported
+/// and left out.
+#[cfg(feature = "json")]
+fn print_json_dates(
+    dates: impl Iterator<Item = Result<ParsedDateTime, (String, parse_datetime::ParseDateTimeError)>>,
+    several: bool,
+    settings: &Settings,
+) -> UResult<()> {
+    let mut records = Vec::new();
+    for date in dates {
+        match date {
+            Ok(ParsedDateTime::InRange(date)) => {
+                records.push(json::to_json(&date_for_display(date, settings)));
+            }
+            Ok(ParsedDateTime::Extended(_)) => show!(DateError::JsonOutOfRange),
+            Err((input, _err)) => show!(DateError::InvalidDate { date: input }),
+        }
+    }
+    let value = if several {
+        uucore::json::Value::Array(records)
+    } else if let Some(record) = records.pop() {
+        record
+    } else {
+        // The only date was invalid and has been reported.
+        return Ok(());
+    };
+    uucore::json::print_json(&value).map_err(DateError::Write)?;
+    Ok(())
 }
 
 /// Write formatted bytes, newline-terminated, mapping a formatting failure to
@@ -1126,8 +1089,9 @@ fn write_formatted_bytes<W: Write>(
 
 /// Set the clock, then echo the resulting date like GNU does (issue #14677).
 /// Report a set failure first, so it isn't lost when the echo write fails.
-fn set_and_echo(input: &str, now: &Zoned, settings: &Settings) -> UResult<()> {
-    match parse_date(input, now, DebugOptions::new(settings.debug, true)) {
+fn set_and_echo(input: &str, now: &ZonedDateTime, settings: &Settings) -> UResult<()> {
+    let mut trace = settings.debug.then(|| debug::Trace::new(settings));
+    match parse_date(input, now, trace.as_mut().map(|t| (input, t))) {
         Ok(ParsedDateTime::InRange(date)) => {
             show_if_err!(set_system_datetime(convert_for_set(
                 date.clone(),
@@ -1135,7 +1099,7 @@ fn set_and_echo(input: &str, now: &Zoned, settings: &Settings) -> UResult<()> {
             )));
 
             let output = OutputContext::new(settings);
-            let mut stdout = BufWriter::new(std::io::stdout().lock());
+            let mut stdout = BufWriter::new(uucore::io::stdout_line());
             write_formatted_date(&mut stdout, date, &output, settings)?;
             stdout.flush().map_err(DateError::Write)?;
             Ok(())
@@ -1168,7 +1132,7 @@ fn format_extended_default(
         utc.nanosecond as i32,
     )
     .map_err(|e| e.to_string())?
-    .to_zoned(TimeZone::UTC)
+    .to_zoned_datetime(TimeZone::UTC)
     .map_err(|e| e.to_string())?
     .with_time_zone(output_time_zone.clone());
     let output = ExtendedDateTime::from_unix_seconds(
@@ -1180,48 +1144,45 @@ fn format_extended_default(
     let iso_year = extended_iso_week_year(&output);
     // Keep the real timestamp for `%s`; only calendar fields use the surrogate
     // year that makes the timezone formatter accept an extended date.
+    let substitute_extended_fields = |fmt: &str| {
+        rewrite_specifiers(fmt, |parsed| {
+            let number = match parsed.spec {
+                "Y" => i64::from(output.year),
+                "C" => i64::from(output.year / 100),
+                "G" => i64::from(iso_year),
+                "g" => i64::from(iso_year % 100),
+                "s" => date.unix_seconds(),
+                "F" => {
+                    let value = format!("{:04}-{:02}-{:02}", output.year, output.month, output.day);
+                    // Changing the case does not count as a modifier here.
+                    let is_plain =
+                        parsed.width.is_none() && parsed.flags.chars().all(|c| "^#".contains(c));
+                    return Some(if is_plain && plus_extended_year && output.year > 9999 {
+                        Ok(format!("+{value}"))
+                    } else {
+                        format_modifiers::apply_modifiers(&value, &parsed)
+                    });
+                }
+                _ => return None,
+            };
+            Some(format_modifiers::format_number(parsed, number))
+        })
+    };
     let formatted = format_chunks(chunks, |fmt| {
-        // Expand %x, %X and %r first, so that a %Y they hold is replaced too.
-        let fmt = expand_locale_formats(&surrogate, fmt, config, false, 0)?;
-        let fmt = expand_extended_composites(fmt.as_ref(), output.year, plus_extended_year);
-        let fmt = substitute_extended_year(&fmt, output.year, iso_year);
-        let fmt = substitute_epoch_seconds_value(&fmt, date.unix_seconds());
+        // Expand %c, %x, %X and %r first, so that a %Y they hold is replaced too.
+        let fmt = expand_locale_formats(
+            &surrogate,
+            fmt,
+            config,
+            false,
+            Some(&substitute_extended_fields),
+            0,
+        )?;
+        let fmt = substitute_extended_fields(&fmt)?;
         format_date_with_locale_aware_months(&surrogate, &fmt, config, false)
     })?;
 
     Ok(formatted)
-}
-
-/// Expand composites that embed year fields before extended-year substitution.
-/// This lets `%F` and `%c` use the same out-of-range year as their components.
-fn expand_extended_composites(format_string: &str, year: u32, plus_extended_year: bool) -> String {
-    let mut output = String::with_capacity(format_string.len());
-    let mut chars = format_string.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            output.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('%') => output.push_str("%%"),
-            Some('F') => {
-                if year > 9999 && plus_extended_year {
-                    output.push_str("+%Y-%m-%d");
-                } else {
-                    output.push_str("%Y-%m-%d");
-                }
-            }
-            Some('c') => output.push_str("%a %b %e %T %Y"),
-            Some(specifier) => {
-                output.push('%');
-                output.push(specifier);
-            }
-            None => output.push('%'),
-        }
-    }
-
-    output
 }
 
 /// Calculate the ISO week-year separately because the formatter only receives
@@ -1276,41 +1237,22 @@ fn is_leap_year(year: u32) -> bool {
     (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
-/// Expand year conversions to an out-of-range year.
-fn substitute_extended_year(format_string: &str, year: u32, iso_year: u32) -> String {
-    rewrite_format_specifiers(format_string, |start, specifier, spec| {
-        let (value, default_width) = (match specifier {
-            b'Y' => Some((year, 4)),
-            b'C' => Some((year / 100, 2)),
-            b'G' => Some((iso_year, 4)),
-            b'g' => Some((iso_year % 100, 2)),
-            _ => None,
-        })?;
-
-        if spec.width.is_some_and(|width| width > u16::MAX as usize) {
-            return Some(format_string[start..=spec.index].to_string());
-        }
-
-        Some(format_extended_year_value(
-            value,
-            default_width,
-            spec.flags,
-            spec.width,
-        ))
-    })
-}
+/// Puts the fields that the formatter cannot render into a format.
+type SubstituteFields<'a> = &'a dyn Fn(&str) -> Result<String, String>;
 
 /// Expand `%x`, `%X` and `%r` to the locale's formats, which jiff hardcodes to
 /// the C ones, and `%p` and `%P` to the locale's AM/PM markers. GNU pads and
 /// cases a modified `%x`, `%X` or `%r` (`%10X`, `%^r`) as a whole, so that one
-/// is formatted here and kept as literal text. `depth` counts the expansions
+/// is formatted here and kept as literal text, after `substitute_fields`, if any,
+/// has put in the fields that `date` lacks. `depth` counts the expansions
 /// around `format`: a locale format may use one of them in turn (glibc's
 /// `en_US` `%X` is `%r`).
 fn expand_locale_formats<'a>(
-    date: &Zoned,
+    date: &ZonedDateTime,
     format: &'a str,
     config: &Config<PosixCustom>,
     skip_localization: bool,
+    substitute_fields: Option<SubstituteFields>,
     depth: u8,
 ) -> Result<Cow<'a, str>, String> {
     let mut output = String::new();
@@ -1352,13 +1294,23 @@ fn expand_locale_formats<'a>(
                 continue;
             }
         };
-        let locale_format =
-            expand_locale_formats(date, locale_format, config, skip_localization, depth + 1)?;
+        let locale_format = expand_locale_formats(
+            date,
+            locale_format,
+            config,
+            skip_localization,
+            substitute_fields,
+            depth + 1,
+        )?;
 
         output.push_str(&format[copied..i]);
         if parsed.flags.is_empty() && parsed.width.is_none() {
             output.push_str(&locale_format);
         } else {
+            let locale_format = match substitute_fields {
+                Some(substitute) => Cow::Owned(substitute(&locale_format)?),
+                None => locale_format,
+            };
             let formatted = format_date_with_locale_aware_months(
                 date,
                 &locale_format,
@@ -1380,52 +1332,8 @@ fn expand_locale_formats<'a>(
     Ok(Cow::Owned(output))
 }
 
-fn format_extended_year_value(
-    value: u32,
-    default_width: usize,
-    flags: &str,
-    width: Option<usize>,
-) -> String {
-    let mut digits = value.to_string();
-    let mut pad = format_modifiers::Pad::Zero;
-    // `+` only adds a sign when no other padding flag follows it.
-    let mut force_sign = false;
-    for flag in flags.chars() {
-        match flag {
-            '-' => pad = format_modifiers::Pad::None,
-            '_' => pad = format_modifiers::Pad::Space,
-            '0' | '+' => pad = format_modifiers::Pad::Zero,
-            _ => continue,
-        }
-        force_sign = flag == '+';
-    }
-    let add_sign = force_sign
-        && (width.is_some_and(|width| width > default_width) || digits.len() > default_width);
-    if add_sign {
-        digits.insert(0, '+');
-    }
-    let Some(width) = width else {
-        return digits;
-    };
-    if matches!(pad, format_modifiers::Pad::None) || width <= digits.len() {
-        return digits;
-    }
-
-    let padding = width - digits.len();
-    if matches!(pad, format_modifiers::Pad::Zero) && digits.starts_with('+') {
-        format!("+{}{}", "0".repeat(padding), &digits[1..])
-    } else {
-        let pad_char = match pad {
-            format_modifiers::Pad::Space => ' ',
-            format_modifiers::Pad::Zero => '0',
-            format_modifiers::Pad::None => unreachable!(),
-        };
-        format!("{}{digits}", pad_char.to_string().repeat(padding))
-    }
-}
-
 fn format_date_with_locale_aware_months(
-    date: &Zoned,
+    date: &ZonedDateTime,
     format_string: &str,
     config: &Config<PosixCustom>,
     #[cfg(feature = "i18n-datetime")] skip_localization: bool,
@@ -1447,8 +1355,8 @@ fn format_date_with_locale_aware_months(
     // negative infinity (e.g. `@-1.5` → `-2`, not `-1`). Every other field jiff
     // produces already agrees with GNU, so only `%s` needs correcting; rewrite it
     // to the floored epoch second before jiff sees the format string.
-    let fmt_owned = strip_o_modifier(&substitute_epoch_seconds(fmt, date));
-    let fmt = fmt_owned.as_str();
+    let fmt = &*substitute_epoch_seconds(fmt, date)?;
+    let fmt = &*strip_o_modifier(fmt);
 
     // Check if format string has GNU modifiers (width/flags) and format if present
     if let Some(result) = format_modifiers::format_with_modifiers_if_present(date, fmt, config) {
@@ -1490,12 +1398,19 @@ fn make_format_string(settings: &Settings) -> &[u8] {
 /// Checked first because the abbreviation encodes the exact offset
 /// (e.g., EDT always means UTC-4, even in winter when New York observes EST).
 /// Offset is in seconds to support half-hour zones like IST (UTC+5:30).
-/// All other timezones (JST, CET, etc.) are dynamically resolved from IANA database.
+/// All other timezones (JST, etc.) are dynamically resolved from IANA database.
 // spell-checker:disable
 static FIXED_OFFSET_ABBREVIATIONS: &[(&str, i32)] = &[
     ("UTC", 0),
     ("GMT", 0),
     ("MEST", 7200), // UTC+2 Middle European Summer Time
+    // European timezones: the IANA zones of the same name observe DST,
+    // but the abbreviation names one offset all year.
+    ("WET", 0),     // UTC+0 Western European Time
+    ("WEST", 3600), // UTC+1 Western European Summer Time
+    ("CET", 3600),  // UTC+1 Central European Time
+    ("MET", 3600),  // UTC+1 Middle European Time
+    ("EET", 7200),  // UTC+2 Eastern European Time
     // US timezones (GNU compatible)
     ("PST", -28800), // UTC-8
     ("PDT", -25200), // UTC-7
@@ -1577,17 +1492,27 @@ fn resolve_tz_abbreviation(word: &str) -> Option<TimeZone> {
     }
 }
 
+/// How the normal parser resolved a trailing timezone abbreviation.
+#[derive(Clone, Copy)]
+enum Abbreviation {
+    Local { dst: bool },
+    Explicit,
+}
+
 /// Attempts to parse a date string that ends with a timezone abbreviation
 /// (e.g. "10:30 EST").
 ///
 /// If a trailing abbreviation is found and the rest of the string is a parsable
-/// date that could still legally take a timezone, returns `Some(Zoned)`.
+/// date that could still legally take a timezone, return the time and the source of the offset.
 ///
 /// Returns `None` when no abbreviation is detected, when parsing fails, or when
 /// the remainder already carries zone information or cannot take a zone at all
 /// (GNU `date` rejects those). In every `None` case the caller should fall back
 /// to standard parsing, which reports the error.
-fn try_parse_with_abbreviation<S: AsRef<str>>(date_str: S, now: &Zoned) -> Option<Zoned> {
+fn try_parse_with_abbreviation<S: AsRef<str>>(
+    date_str: S,
+    now: &ZonedDateTime,
+) -> Option<(ZonedDateTime, Abbreviation)> {
     let s = date_str.as_ref();
 
     // Look for a timezone abbreviation at the end of the string.
@@ -1621,13 +1546,26 @@ fn try_parse_with_abbreviation<S: AsRef<str>>(date_str: S, now: &Zoned) -> Optio
         parse_datetime::parse_datetime_at_date(now.clone(), format!("{date_part} EST")).ok()?;
     }
 
-    let zoned = zoned.datetime().to_zoned(tz).ok()?;
-
-    // The trailing abbreviation only describes the *input* timezone. For display,
-    // re-zone to the system timezone (i.e. `now`'s zone, which is UTC under `-u`).
-    // This matches GNU `date` and keeps this path consistent with the generic
-    // `parse_datetime` fallback, which already re-zones via `to_zoned(now.time_zone())`.
-    Some(zoned.with_time_zone(now.time_zone().clone()))
+    // An abbreviation can name several zones: "CST" is US Central, China and
+    // Cuba; "IST" is India, Israel and Ireland. GNU resolves it against the
+    // current zone before consulting its own table, so "CST" is +0800 under
+    // `TZ=Asia/Shanghai` and "IST" is +0100 under `TZ=Europe/Dublin`. Only when
+    // the current zone does not go by that abbreviation at this instant does
+    // the table decide. `zoned` is `date_part` read in `now`'s zone, so its
+    // timestamp is the instant to ask about.
+    let local = now.time_zone();
+    let info = local.to_offset_info(zoned.timestamp());
+    let is_local = info.abbreviation() == last_word;
+    let tz = if is_local { local.clone() } else { tz };
+    let date = zoned.datetime().to_zoned_datetime(tz).ok()?;
+    let source = if is_local && !matches!(last_word, "UTC" | "GMT") {
+        Abbreviation::Local {
+            dst: info.dst().is_dst(),
+        }
+    } else {
+        Abbreviation::Explicit
+    };
+    Some((date, source))
 }
 
 /// Helper function to parse dates from a line-based reader (stdin or file)
@@ -1636,30 +1574,35 @@ fn try_parse_with_abbreviation<S: AsRef<str>>(date_str: S, now: &Zoned) -> Optio
 /// Returns a boxed iterator over the parse results.
 fn parse_dates_from_reader<R: Read + 'static>(
     reader: R,
-    now: &Zoned,
-    dbg_opts: DebugOptions,
+    now: &ZonedDateTime,
+    mut trace: Option<debug::Trace>,
 ) -> Box<
     dyn Iterator<Item = Result<ParsedDateTime, (String, parse_datetime::ParseDateTimeError)>> + '_,
 > {
-    let lines = BufReader::new(reader).split(b'\n');
-    Box::new(lines.map_while(Result::ok).map(move |mut bytes| {
-        // GNU handles each line as a C string, so a NUL byte ends it
-        if let Some(nul) = bytes.iter().position(|&b| b == 0) {
-            bytes.truncate(nul);
+    let mut reader = BufReader::new(reader);
+    let mut bytes = Vec::new();
+    Box::new(std::iter::from_fn(move || {
+        bytes.clear();
+        if reader.read_until(b'\n', &mut bytes).ok()? == 0 {
+            return None;
+        }
+        // GNU handles each line as a C string, so a NUL byte (or trailing LF) ends it
+        if let Some(end) = bytes.iter().position(|&b| b == 0 || b == b'\n') {
+            bytes.truncate(end);
         }
         // Strip a trailing '\r' (CRLF input; GNU's lexer ignores it too)
         if bytes.last() == Some(&b'\r') {
             bytes.pop();
         }
-        match String::from_utf8(bytes) {
-            Ok(s) => parse_date(s, now, dbg_opts),
+        Some(match std::str::from_utf8(&bytes) {
+            Ok(s) => parse_date(s, now, trace.as_mut().map(|t| (s, t))),
             // Report lines with invalid UTF-8 (with non-printable bytes
             // octal-escaped like GNU) instead of silently stopping the input
-            Err(e) => Err((
-                escape_for_error(e.as_bytes()),
+            Err(_) => Err((
+                escape_for_error(&bytes),
                 parse_datetime::ParseDateTimeError::InvalidInput,
             )),
-        }
+        })
     }))
 }
 
@@ -1669,8 +1612,7 @@ fn rewrite_whitespace_tokens(
     input: &str,
     mut rewrite: impl FnMut(&str) -> Option<String>,
 ) -> Option<String> {
-    let mut output = String::with_capacity(input.len());
-    let mut changed = false;
+    let mut output: Option<String> = None;
     let bytes = input.as_bytes();
     let mut start = 0;
 
@@ -1682,23 +1624,25 @@ fn rewrite_whitespace_tokens(
         }
 
         let part = &input[start..end];
-        if whitespace {
-            output.push_str(part);
-        } else if let Some(replacement) = rewrite(part) {
-            output.push_str(&replacement);
-            changed = true;
-        } else {
-            output.push_str(part);
+        if !whitespace && let Some(replacement) = rewrite(part) {
+            output
+                .get_or_insert_with(|| input[..start].to_owned())
+                .push_str(&replacement);
+        } else if let Some(out) = &mut output {
+            out.push_str(part);
         }
         start = end;
     }
 
-    changed.then_some(output)
+    output
 }
 
 /// Convert the European `DD.MM[.][YYYY]` spelling to the slash-separated form
 /// understood by the underlying parser, preserving a missing year.
 fn rewrite_european_date_token(token: &str) -> Option<String> {
+    if !token.contains('.') {
+        return None;
+    }
     let trailing_dot = token.ends_with('.');
     let core = token.strip_suffix('.').unwrap_or(token);
     let parts: Vec<&str> = core.split('.').collect();
@@ -1836,6 +1780,9 @@ fn named_date_end(tokens: &[&str], date_index: usize) -> Option<usize> {
 /// Drop weekday items when an explicit calendar date is present.
 /// Relative-only inputs must remain untouched because the weekday can matter.
 fn strip_weekday_for_explicit_date(input: &str) -> Option<String> {
+    if !input.contains(|c: char| c.is_ascii_alphabetic() || !c.is_ascii()) {
+        return None;
+    }
     let mut spans = Vec::new();
     let mut token_start = None;
     for (index, character) in input.char_indices() {
@@ -1952,7 +1899,10 @@ fn is_clock_with_seconds(token: &str) -> bool {
 /// Parse the ambiguous `+N unit` form after an absolute time using the same
 /// parser for its timezone offset and relative item, rather than rewriting the
 /// input into unrelated syntax.
-fn parse_relative_plus(input: &str, now: &Zoned) -> Option<ParsedDateTime> {
+fn parse_relative_plus(input: &str, now: &ZonedDateTime) -> Option<ParsedDateTime> {
+    if !input.contains('+') {
+        return None;
+    }
     let words: Vec<&str> = input.split_whitespace().collect();
     if !words.iter().any(|word| is_clock_with_seconds(word))
         || words.iter().any(|word| {
@@ -1976,6 +1926,11 @@ fn parse_relative_plus(input: &str, now: &Zoned) -> Option<ParsedDateTime> {
         let Some(number) = number.strip_prefix('+') else {
             continue;
         };
+        // Only a number right after the clock is its timezone offset; after a
+        // zone such as `EST`, `+7 days` is just a relative item.
+        if index == 0 || !is_clock_with_seconds(words[index - 1]) {
+            continue;
+        }
         if number.is_empty()
             || !number.chars().all(|c| c.is_ascii_digit())
             || !unit.chars().all(|c| c.is_ascii_alphabetic())
@@ -2030,18 +1985,13 @@ fn normalize_parse_input(input: &str) -> Cow<'_, str> {
 /// Extract a local wall-clock value for the DST-gap check and its diagnostics.
 /// This is intentionally narrower than the full date parser.
 fn parse_local_datetime(input: &str) -> Option<jiff::civil::DateTime> {
-    let normalized = input.replace(['T', 't'], " ");
-    let (year, month, day) = normalized.split_whitespace().find_map(|token| {
-        let parts: Vec<&str> = if token.contains('-') {
-            token.split('-').collect()
-        } else if token.contains('/') {
-            token.split('/').collect()
-        } else {
-            return None;
-        };
-        let (year, month, day) = match parts.as_slice() {
-            [year, month, day] if token.contains('-') => (*year, *month, *day),
-            [month, day, year] if token.contains('/') => (*year, *month, *day),
+    let tokens = || input.split(|c: char| c.is_whitespace() || matches!(c, 'T' | 't'));
+    let (year, month, day) = tokens().find_map(|token| {
+        let sep = if token.contains('-') { '-' } else { '/' };
+        let mut parts = token.split(sep);
+        let (year, month, day) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(y), Some(m), Some(d), None) if sep == '-' => (y, m, d),
+            (Some(m), Some(d), Some(y), None) if sep == '/' => (y, m, d),
             _ => return None,
         };
         if !year.chars().all(|c| c.is_ascii_digit())
@@ -2056,16 +2006,11 @@ fn parse_local_datetime(input: &str) -> Option<jiff::civil::DateTime> {
             day.parse::<i8>().ok()?,
         ))
     })?;
-    let (hour, minute, second, nanosecond) = normalized.split_whitespace().find_map(|token| {
-        let token = token
-            .char_indices()
-            .skip(1)
-            .find(|&(index, ch)| {
-                (ch == '+' || ch == '-')
-                    && token[..index].contains(':')
-                    && is_numeric_timezone(&token[index..])
-            })
-            .map_or(token, |(index, _)| &token[..index]);
+    let (hour, minute, second, nanosecond) = tokens().find_map(|token| {
+        if !token.contains(':') {
+            return None;
+        }
+        let token = strip_attached_offset(token).unwrap_or(token);
         let mut parts = token.split(':');
         let (Some(hour), Some(minute)) = (parts.next(), parts.next()) else {
             return None;
@@ -2095,12 +2040,12 @@ fn parse_local_datetime(input: &str) -> Option<jiff::civil::DateTime> {
     jiff::civil::DateTime::new(year, month, day, hour, minute, second, nanosecond).ok()
 }
 
-fn input_timezone(input: &str, now: &Zoned) -> TimeZone {
-    let trimmed = input.trim_start();
-    if let Some(rest) = trimmed.strip_prefix("TZ=\"")
-        && let Some(end) = rest.find('"')
-    {
-        let name = &rest[..end];
+fn timezone_prefix(input: &str) -> Option<(&str, &str)> {
+    input.trim_start().strip_prefix("TZ=\"")?.split_once('"')
+}
+
+fn input_timezone(input: &str, now: &ZonedDateTime) -> TimeZone {
+    if let Some((name, _)) = timezone_prefix(input) {
         TimeZone::get(name)
             .or_else(|_| TimeZone::posix(name))
             .unwrap_or_else(|_| now.time_zone().clone())
@@ -2109,18 +2054,17 @@ fn input_timezone(input: &str, now: &Zoned) -> TimeZone {
     }
 }
 
-fn has_explicit_numeric_timezone(input: &str) -> bool {
-    input.split_whitespace().any(|token| {
-        if is_numeric_timezone(token) {
-            return true;
-        }
+/// A numeric offset attached to a clock starts at the last sign, since
+/// the offset itself can contain only digits and colons.
+fn strip_attached_offset(token: &str) -> Option<&str> {
+    let (clock, offset) = token.split_at(token.rfind(['+', '-'])?);
+    (clock.contains(':') && is_numeric_timezone(offset)).then_some(clock)
+}
 
-        token.char_indices().skip(1).any(|(index, ch)| {
-            (ch == '+' || ch == '-')
-                && token[..index].contains(':')
-                && is_numeric_timezone(&token[index..])
-        })
-    })
+fn has_explicit_numeric_timezone(input: &str) -> bool {
+    input
+        .split_whitespace()
+        .any(|token| is_numeric_timezone(token) || strip_attached_offset(token).is_some())
 }
 
 fn is_numeric_timezone(offset: &str) -> bool {
@@ -2132,110 +2076,66 @@ fn is_numeric_timezone(offset: &str) -> bool {
 
 /// Detect a local wall-clock time that falls inside a timezone transition gap.
 /// Explicit numeric offsets are absolute instants and therefore cannot be gaps.
-fn is_nonexistent_local_time(input: &str, now: &Zoned) -> bool {
+fn nonexistent_local_time(
+    input: &str,
+    normalized: &str,
+    now: &ZonedDateTime,
+) -> Option<jiff::civil::DateTime> {
     if has_explicit_numeric_timezone(input) {
-        return false;
+        return None;
     }
-    let normalized = normalize_parse_input(input);
-    let Some(local) = parse_local_datetime(normalized.as_ref()) else {
-        return false;
-    };
+    let local = parse_local_datetime(normalized)?;
     matches!(
         input_timezone(input, now)
-            .to_ambiguous_zoned(local)
+            .to_ambiguous_zoned_datetime(local)
             .offset(),
         AmbiguousOffset::Gap { .. }
     )
+    .then_some(local)
 }
 
-/// Parse a string into either an in-range [`Zoned`] value or an extended date.
-fn parse_date<S: AsRef<str>>(
-    s: S,
-    now: &Zoned,
-    dbg_opts: DebugOptions,
-) -> Result<ParsedDateTime, (String, parse_datetime::ParseDateTimeError)> {
-    let input_str = s.as_ref();
-    if dbg_opts.debug {
-        let _ = writeln!(stderr(), "date: input string: {input_str}");
+/// Keep the input zone until after the optional parse diagnostics.
+fn parse_in_input_zone(
+    input: &str,
+    now: &ZonedDateTime,
+) -> Result<(ParsedDateTime, Option<Abbreviation>), parse_datetime::ParseDateTimeError> {
+    let normalized = normalize_parse_input(input);
+    if let Some((zoned, source)) = try_parse_with_abbreviation(&normalized, now) {
+        return Ok((ParsedDateTime::InRange(zoned), Some(source)));
     }
 
-    // Normalize parser-specific compatibility forms before parsing.
-    let normalized = normalize_parse_input(input_str);
-    let parse_input = normalized.as_ref();
-
-    // First, try to parse any timezone abbreviations
-    if let Some(zoned) = try_parse_with_abbreviation(parse_input, now) {
-        if dbg_opts.debug {
-            let mut err = stderr().lock();
-            let _ = writeln!(
-                err,
-                "date: parsed date part: (Y-M-D) {}",
-                strtime::format("%Y-%m-%d", &zoned).unwrap_or_default()
-            );
-            let _ = writeln!(
-                err,
-                "date: parsed time part: {}",
-                strtime::format("%H:%M:%S", &zoned).unwrap_or_default()
-            );
-            let tz_display = zoned.time_zone().iana_name().unwrap_or("system default");
-            let _ = writeln!(err, "date: input timezone: {tz_display}");
-        }
-        return Ok(ParsedDateTime::InRange(zoned));
-    }
-
-    let parsed = parse_relative_plus(parse_input, now).map_or_else(
-        || parse_datetime::parse_datetime_at_date(now.clone(), parse_input),
+    let parsed = parse_relative_plus(&normalized, now).map_or_else(
+        || parse_datetime::parse_datetime_at_date(now.clone(), normalized.as_ref()),
         Ok,
-    );
+    )?;
+    // Reject wall times normalized across a DST gap by parse_datetime.
+    if matches!(parsed, ParsedDateTime::InRange(_))
+        && nonexistent_local_time(input, &normalized, now).is_some()
+    {
+        return Err(parse_datetime::ParseDateTimeError::InvalidInput);
+    }
+    Ok((parsed, None))
+}
 
+/// Debug diagnostics describe the original operand, even when it was expanded
+/// into a full date and time before parsing.
+fn parse_date(
+    input: &str,
+    now: &ZonedDateTime,
+    debug: Option<(&str, &mut debug::Trace)>,
+) -> Result<ParsedDateTime, (String, parse_datetime::ParseDateTimeError)> {
+    let parsed = parse_in_input_zone(input, now);
+    if let Some((original, trace)) = debug {
+        let _ = trace.report(original, now, parsed.as_ref().ok());
+    }
     match parsed {
-        // Convert to system timezone for display
-        // (parse_datetime returns a value in the input's timezone)
-        Ok(ParsedDateTime::InRange(date)) => {
-            // parse_datetime may normalize a nonexistent wall-clock time;
-            // reject that result so DST gaps are not silently accepted.
-            if is_nonexistent_local_time(input_str, now) {
-                return Err((
-                    escape_for_error(input_str.as_bytes()),
-                    parse_datetime::ParseDateTimeError::InvalidInput,
-                ));
-            }
-            let result = date.timestamp().to_zoned(now.time_zone().clone());
-            if dbg_opts.debug {
-                // Show final parsed date and time
-                let mut err = stderr().lock();
-                let _ = writeln!(
-                    err,
-                    "date: parsed date part: (Y-M-D) {}",
-                    strtime::format("%Y-%m-%d", &result).unwrap_or_default()
-                );
-                let _ = writeln!(
-                    err,
-                    "date: parsed time part: {}",
-                    strtime::format("%H:%M:%S", &result).unwrap_or_default()
-                );
-
-                // Show timezone information
-                let _ = writeln!(err, "date: input timezone: system default");
-
-                // Check if time component was specified, if not warn about midnight usage
-                // Only warn for date-only inputs (no time specified), but not for epoch formats (@N)
-                // or inputs that explicitly specify a time (containing ':')
-                if dbg_opts.warn_midnight && !input_str.contains(':') && !input_str.contains('@') {
-                    // Input likely didn't specify a time, so midnight was assumed
-                    let time_str = strtime::format("%H:%M:%S", &result).unwrap_or_default();
-                    if time_str == "00:00:00" {
-                        let _ = writeln!(
-                            err,
-                            "date: warning: using midnight as starting time: 00:00:00"
-                        );
-                    }
-                }
-            }
-            Ok(ParsedDateTime::InRange(result))
-        }
-        Ok(ParsedDateTime::Extended(date)) => Ok(ParsedDateTime::Extended(date)),
-        Err(e) => Err((escape_for_error(input_str.as_bytes()), e)),
+        // Diagnostics use the input zone. Display the same instant in the
+        // output zone, which is UTC under `-u`.
+        Ok((ParsedDateTime::InRange(date), _)) => Ok(ParsedDateTime::InRange(
+            date.with_time_zone(now.time_zone().clone()),
+        )),
+        Ok((date, _)) => Ok(date),
+        Err(e) => Err((escape_for_error(input.as_bytes()), e)),
     }
 }
 
@@ -2305,14 +2205,14 @@ fn get_clock_resolution() -> Timestamp {
 }
 
 #[cfg(not(any(unix, windows, target_os = "wasi")))]
-fn set_system_datetime(_date: Zoned) -> UResult<()> {
+fn set_system_datetime(_date: ZonedDateTime) -> UResult<()> {
     unimplemented!("setting date not implemented (unsupported target)");
 }
 
 /// Convert a parsed date for the system clock.
-fn convert_for_set(date: Zoned, utc: bool) -> Zoned {
+fn convert_for_set(date: ZonedDateTime, utc: bool) -> ZonedDateTime {
     if utc {
-        date.timestamp().to_zoned(TimeZone::UTC)
+        date.timestamp().to_zoned_datetime(TimeZone::UTC)
     } else {
         date
     }
@@ -2320,12 +2220,12 @@ fn convert_for_set(date: Zoned, utc: bool) -> Zoned {
 
 #[cfg(target_os = "wasi")]
 /// The WASI sandbox has no syscall for setting the wall clock.
-fn set_system_datetime(_date: Zoned) -> UResult<()> {
+fn set_system_datetime(_date: ZonedDateTime) -> UResult<()> {
     Err(Box::new(DateError::SettingDateNotSupportedWasi))
 }
 
 #[cfg(target_os = "redox")]
-fn set_system_datetime(_date: Zoned) -> UResult<()> {
+fn set_system_datetime(_date: ZonedDateTime) -> UResult<()> {
     Err(Box::new(DateError::SettingDateNotSupportedRedox))
 }
 
@@ -2335,7 +2235,7 @@ fn set_system_datetime(_date: Zoned) -> UResult<()> {
 /// `<https://linux.die.net/man/3/clock_settime>`
 /// `<https://www.gnu.org/software/libc/manual/html_node/Time-Types.html>`
 #[cfg(all(unix, not(target_os = "redox")))]
-fn set_system_datetime(date: Zoned) -> UResult<()> {
+fn set_system_datetime(date: ZonedDateTime) -> UResult<()> {
     use rustix::time::{ClockId, Timespec, clock_settime};
 
     let ts = date.timestamp();
@@ -2354,7 +2254,7 @@ fn set_system_datetime(date: Zoned) -> UResult<()> {
 /// * <https://docs.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-setsystemtime>
 /// * <https://docs.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-systemtime>
 #[cfg(windows)]
-fn set_system_datetime(date: Zoned) -> UResult<()> {
+fn set_system_datetime(date: ZonedDateTime) -> UResult<()> {
     let system_time = SYSTEMTIME {
         wYear: date.year() as u16,
         wMonth: date.month() as u16,
@@ -2387,52 +2287,53 @@ mod tests {
         // Valid cases: letter only, letter + digit, uppercase
         assert_eq!(
             parse_military_timezone_with_offset("m"),
-            Some((12, DayDelta::Previous))
+            Some((12, DayDelta::Previous, 12))
         ); // UTC+12 -> 12:00 UTC
         assert_eq!(
             parse_military_timezone_with_offset("m9"),
-            Some((21, DayDelta::Previous))
-        ); // 12 + 9 = 21
+            Some((21, DayDelta::Previous, 12))
+        ); // 09:00 UTC+12 is 21:00 UTC the previous day
         assert_eq!(
             parse_military_timezone_with_offset("a5"),
-            Some((4, DayDelta::Same))
-        ); // 23 + 5 = 28 % 24 = 4
+            Some((4, DayDelta::Same, 1))
+        ); // 05:00 UTC+1 is 04:00 UTC
         assert_eq!(
             parse_military_timezone_with_offset("z"),
-            Some((0, DayDelta::Same))
+            Some((0, DayDelta::Same, 0))
         ); // UTC+0 -> 00:00 UTC
         assert_eq!(
             parse_military_timezone_with_offset("M9"),
-            Some((21, DayDelta::Previous))
+            Some((21, DayDelta::Previous, 12))
         ); // Uppercase works
 
         // Invalid cases: 'j' reserved, empty, too long, starts with digit
         assert_eq!(parse_military_timezone_with_offset("j"), None); // Reserved for local time
         assert_eq!(parse_military_timezone_with_offset(""), None); // Empty
         assert_eq!(parse_military_timezone_with_offset("m999"), None); // Too long
+        assert_eq!(parse_military_timezone_with_offset("z24"), None); // Not an hour
         assert_eq!(parse_military_timezone_with_offset("9m"), None); // Starts with digit
     }
 
     #[test]
     fn test_abbreviation_resolves_relative_date_against_now() {
-        let now = "2025-03-15T20:00:00+00:00[UTC]".parse::<Zoned>().unwrap();
-        let result = parse_date("yesterday 10:00 GMT", &now, DebugOptions::new(false, false))
+        let now = "2025-03-15T20:00:00+00:00[UTC]"
+            .parse::<ZonedDateTime>()
+            .unwrap();
+        let result = parse_date("yesterday 10:00 GMT", &now, None)
             .unwrap()
-            .expect_in_range();
+            .into_zoned()
+            .unwrap();
         assert_eq!(result.date(), jiff::civil::date(2025, 3, 14));
     }
 
     #[test]
     fn test_utc_conversion_preserves_offset() {
-        let now = Zoned::now();
+        let now = ZonedDateTime::now();
 
-        let date = parse_date(
-            "Sat 20 Mar 2021 14:53:01 AWST",
-            &now,
-            DebugOptions::new(false, false),
-        )
-        .unwrap()
-        .expect_in_range();
+        let date = parse_date("Sat 20 Mar 2021 14:53:01 AWST", &now, None)
+            .unwrap()
+            .into_zoned()
+            .unwrap();
         let utc = convert_for_set(date, true);
         assert_eq!((utc.hour(), utc.minute(), utc.second()), (6, 53, 1)); // AWST(+08:00) -> -8h
     }
@@ -2489,11 +2390,24 @@ mod tests {
                 Some("17 August 2026")
             );
         }
+        assert_eq!(strip_weekday_for_explicit_date("2026-08-17"), None);
+    }
+
+    #[test]
+    fn test_rewrite_whitespace_tokens() {
+        assert_eq!(
+            rewrite_whitespace_tokens("a  10.03.2024\tb", rewrite_european_date_token).as_deref(),
+            Some("a  03/10/2024\tb")
+        );
+        assert_eq!(
+            rewrite_whitespace_tokens("a b", rewrite_european_date_token),
+            None
+        );
     }
 
     /// Run one date through the shared writer used by the display loop and
     /// the `-s` echo, returning what it produced.
-    fn write_date_with_settings(date: Zoned, settings: Settings) -> String {
+    fn write_date_with_settings(date: ZonedDateTime, settings: Settings) -> String {
         let output = OutputContext::new(&settings);
         let mut out = Vec::new();
         write_formatted_date(&mut out, date, &output, &settings).unwrap();
@@ -2503,7 +2417,7 @@ mod tests {
     #[test]
     fn test_write_formatted_date_custom_format() {
         // Specifiers that no locale rewrites, so the test is locale-independent.
-        let date: Zoned = "2020-03-12T05:30:00+00:00[UTC]".parse().unwrap();
+        let date: ZonedDateTime = "2020-03-12T05:30:00+00:00[UTC]".parse().unwrap();
         let settings = Settings {
             utc: false,
             format: Format::Custom(b"%F %T %Z".to_vec()),
@@ -2518,7 +2432,7 @@ mod tests {
 
     #[test]
     fn test_write_formatted_date_rfc5322_not_localized() {
-        let date: Zoned = "2020-03-12T05:30:00+00:00[UTC]".parse().unwrap();
+        let date: ZonedDateTime = "2020-03-12T05:30:00+00:00[UTC]".parse().unwrap();
         let settings = Settings {
             utc: false,
             format: Format::Rfc5322,
@@ -2534,7 +2448,7 @@ mod tests {
     #[test]
     fn test_write_formatted_date_utc_rezones_for_display() {
         // Parsed at +08:00; `-u` echoes the same instant in UTC.
-        let date: Zoned = "2020-03-12T13:30:00+08:00[+08:00]".parse().unwrap();
+        let date: ZonedDateTime = "2020-03-12T13:30:00+08:00[+08:00]".parse().unwrap();
         let settings = Settings {
             utc: true,
             format: Format::Custom(b"%F %T %:z".to_vec()),

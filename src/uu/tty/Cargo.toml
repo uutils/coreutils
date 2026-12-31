@@ -25,10 +25,7 @@ uucore = { workspace = true, features = ["fs"] }
 rustix = { workspace = true, features = ["fs", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = [
-  "Win32_Storage_FileSystem",
-  "Win32_Foundation",
-] }
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [lints]
 workspace = true

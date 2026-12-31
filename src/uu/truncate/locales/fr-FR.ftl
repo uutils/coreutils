@@ -26,9 +26,11 @@ truncate-help-size = définir ou ajuster la taille de chaque fichier selon TAILL
 # Messages d'erreur
 truncate-error-cannot-open-no-device = impossible d'ouvrir { $filename } en écriture : Aucun périphérique ou adresse de ce type
 truncate-error-cannot-open-for-writing = impossible d'ouvrir { $filename } en écriture
+truncate-error-failed-to-close = échec de la fermeture de { $filename }
 truncate-error-invalid-number = Nombre invalide : { $error }
 truncate-error-must-specify-relative-size = vous devez spécifier une '--size' relative avec '--reference'
 truncate-error-division-by-zero = division par zéro
+truncate-error-cannot-get-size = impossible d'obtenir la taille de { $filename }
 truncate-error-cannot-stat-no-such-file = impossible d'obtenir les informations de { $filename } : Aucun fichier ou répertoire de ce type
 truncate-error-value-too-large = Valeur trop grande pour le type de données défini
 truncate-error-value-too-large-arg = { $arg } Valeur trop grande pour le type de données défini

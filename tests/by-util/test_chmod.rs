@@ -3,8 +3,9 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) dirfd subdirs openat FDCWD rwxr
+// spell-checker:ignore (words) dirfd subdirs openat FDCWD rwxr Nofile
 
+use rstest::rstest;
 use std::fs::{OpenOptions, Permissions, metadata, set_permissions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use uutests::at_and_ucmd;
@@ -71,6 +72,31 @@ fn run_tests(tests: Vec<TestCase>) {
         let (at, ucmd) = at_and_ucmd!();
         run_single_test(&test, &at, ucmd);
     }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn test_chmod_fakeroot() {
+    if !uutests::util::has_fakeroot_support() {
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let dir = "dir";
+    let file = "dir/file";
+    at.mkdir(dir);
+    at.touch(file);
+    let coreutils = uutests::util::get_tests_binary();
+    scene
+        .cmd("fakeroot")
+        .current_dir(at.plus(dir))
+        .args(&[
+            "sh",
+            "-c",
+            &format!("chown -R 7:11 . && {coreutils} chmod -R 2751 . && stat -c %a ."),
+        ])
+        .succeeds()
+        .stdout_only("2751\n");
 }
 
 #[test]
@@ -354,19 +380,13 @@ fn test_chmod_permissions_too_large() {
         .ucmd()
         .args(&["10777", "file"])
         .fails_with_code(1)
-        .stderr_is(
-            // spell-checker:disable-next-line
-            "chmod: mode is too large (10777 > 7777)\n",
-        );
+        .usage_error("invalid mode: '10777'");
     // test around the boundary of the acceptable octal mode
     scenario
         .ucmd()
         .args(&["10000", "file"])
         .fails_with_code(1)
-        .stderr_is(
-            // spell-checker:disable-next-line
-            "chmod: mode is too large (10000 > 7777)\n",
-        );
+        .usage_error("invalid mode: '10000'");
     at.mkdir("dir");
     scenario.ucmd().args(&["7777", "dir"]).succeeds();
 }
@@ -597,6 +617,36 @@ fn test_chmod_readonly_filesystem() {
 }
 
 #[test]
+fn test_chmod_recursive_reports_real_error_below_operand() {
+    use rustix::process::geteuid;
+
+    // '-L' makes chmod follow the link to a root-owned file: EPERM
+    let target = "/etc/passwd";
+    let Ok(meta) = metadata(target) else { return };
+    if geteuid().is_root() || meta.uid() != 0 {
+        return;
+    }
+    let mode = meta.mode() & 0o7777;
+
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("tree");
+    ts.fixtures.symlink_file(target, "tree/link");
+
+    ts.ucmd()
+        .args(&["-R", "-L", "u+r", "tree"])
+        .fails_with_code(1)
+        .stderr_is("chmod: changing permissions of 'tree/link': Operation not permitted\n");
+
+    ts.ucmd()
+        .args(&["-v", "-R", "-L", "u+r", "tree"])
+        .fails_with_code(1)
+        .stdout_contains(format!(
+            "failed to change mode of 'tree/link' from {mode:04o} ("
+        ))
+        .stdout_contains(format!(") to {:04o} (", mode | 0o400));
+}
+
+#[test]
 #[allow(clippy::unreadable_literal)]
 fn test_chmod_recursive_correct_exit_code() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -821,6 +871,225 @@ fn test_chmod_preserve_root_symlink_during_recursion() {
         .stderr_contains(
             "chmod: it is dangerous to operate recursively on 'tree/link' (same as '/')",
         );
+}
+
+#[test]
+fn test_chmod_preserve_root_symlink_operand() {
+    // A symlink to '/' is '/' whenever followed: by default, with -H/-L, and with -P
+    // plus a trailing slash. `u+u` changes nothing, should the check ever let it by.
+    let cases: [(&[&str], &str); 4] = [
+        (&["-R"], "root"),
+        (&["-R", "-H"], "root"),
+        (&["-R", "-L"], "root"),
+        (&["-R", "-P"], "root/"),
+    ];
+    for (flags, operand) in cases {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.symlink_dir("/", "root");
+        ucmd.args(flags)
+            .args(&["--preserve-root", "u+u", operand])
+            .fails_with_code(1)
+            .stderr_is(format!(
+                "chmod: it is dangerous to operate recursively on '{operand}' (same as '/')\n\
+                 chmod: use --no-preserve-root to override this failsafe\n"
+            ));
+    }
+}
+
+#[test]
+fn test_chmod_recursive_operand_that_does_not_open() {
+    // An operand that cannot be opened yet still has its mode changed, and is then
+    // descended into, also through a symlink operand, which -P leaves alone.
+    for flags in [&["-R"][..], &["-R", "-H"], &["-R", "-L"], &["-R", "-P"]] {
+        for operand in ["d", "link"] {
+            let (at, mut ucmd) = at_and_ucmd!();
+            at.mkdir("d");
+            at.touch("d/f");
+            at.set_mode("d/f", 0o644);
+            at.set_mode("d", 0o000);
+            at.relative_symlink_dir("d", "link");
+
+            ucmd.args(flags)
+                .args(&["u+rwx", operand])
+                .succeeds()
+                .no_output();
+
+            let mode = |file| at.metadata(file).permissions().mode() & 0o7777;
+            if operand == "link" && flags.contains(&"-P") {
+                assert_eq!(mode("d"), 0o000, "{flags:?} {operand}");
+                at.set_mode("d", 0o755);
+                continue;
+            }
+            assert_eq!(mode("d"), 0o700, "{flags:?} {operand}");
+            assert_eq!(mode("d/f"), 0o744, "{flags:?} {operand}");
+        }
+    }
+}
+
+#[test]
+fn test_chmod_recursive_operand_made_unreadable() {
+    // An operand that the mode change leaves unreadable keeps its new mode, and
+    // the failed descent names it. Root reads it regardless.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    for flags in [&["-R"][..], &["-R", "-H"], &["-R", "-L"], &["-R", "-P"]] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkdir("d");
+        at.touch("d/f");
+        at.set_mode("d/f", 0o644);
+        at.set_mode("d", 0o755);
+
+        ucmd.args(flags)
+            .args(&["a-r", "d"])
+            .fails_with_code(1)
+            .stderr_is("chmod: cannot read directory 'd': Permission denied\n");
+
+        assert_eq!(
+            at.metadata("d").permissions().mode() & 0o7777,
+            0o311,
+            "{flags:?}"
+        );
+        at.set_mode("d", 0o755);
+        assert_eq!(
+            at.metadata("d/f").permissions().mode() & 0o7777,
+            0o644,
+            "{flags:?}"
+        );
+    }
+}
+
+#[test]
+fn test_chmod_recursive_no_dereference_operand() {
+    // With -h, a directory operand followed by -H or -L has its mode changed by
+    // path rather than through a descriptor; it is still changed and descended.
+    for flags in [
+        &["-R", "-h"][..],
+        &["-R", "-H", "-h"],
+        &["-R", "-L", "-h"],
+        &["-R", "-P", "-h"],
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkdir("d");
+        at.touch("d/f");
+        at.set_mode("d", 0o755);
+        at.set_mode("d/f", 0o644);
+
+        ucmd.args(flags).args(&["700", "d"]).succeeds().no_output();
+
+        assert_eq!(at.metadata("d").permissions().mode() & 0o7777, 0o700);
+        assert_eq!(at.metadata("d/f").permissions().mode() & 0o7777, 0o700);
+    }
+}
+
+/// `chmod -R` must only descend into the directory whose mode it changed. A racer
+/// re-points the operand between two fixture directories and a file meanwhile.
+#[test]
+#[cfg(not(target_os = "redox"))]
+fn test_chmod_recursive_descends_only_into_the_directory_it_changed() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    for dir in ["a", "b"] {
+        at.mkdir(dir);
+        at.touch(format!("{dir}/f"));
+    }
+    at.touch("x");
+    at.relative_symlink_dir("a", "op");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let (op, tmp) = (at.plus("op"), at.plus("op.tmp"));
+    let racer_stop = stop.clone();
+    let racer = std::thread::spawn(move || {
+        for target in ["b", "x", "a", "x"].iter().cycle() {
+            if racer_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            std::os::unix::fs::symlink(target, &tmp).unwrap();
+            std::fs::rename(&tmp, &op).unwrap();
+        }
+    });
+
+    for _ in 0..200 {
+        for dir in ["a", "b"] {
+            at.set_mode(dir, 0o755);
+            at.set_mode(format!("{dir}/f"), 0o644);
+        }
+
+        let result = scene.ucmd().args(&["-R", "700", "op"]).run();
+
+        for dir in ["a", "b"] {
+            let mode = |file: &str| at.metadata(file).permissions().mode() & 0o7777;
+            assert!(
+                mode(&format!("{dir}/f")) == 0o644 || mode(dir) == 0o700,
+                "descended into {dir} without changing its mode"
+            );
+        }
+        if !result.succeeded() {
+            // One error about the operand. Its cause varies with the timing:
+            // macOS can also fail a lookup through a symlink being replaced.
+            let stderr = result.code_is(1).stderr_str();
+            assert!(
+                stderr.starts_with("chmod: ")
+                    && stderr.contains("'op'")
+                    && stderr.lines().count() == 1,
+                "{stderr}"
+            );
+        }
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    racer.join().unwrap();
+}
+
+/// A directory operand the system refuses to open, as TCC or a sandbox does, gets
+/// its mode by path, then cannot be read, as with GNU.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn test_chmod_recursive_operand_refused_by_sandbox() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("dir");
+    at.set_mode("dir", 0o755);
+    let dir = at.plus("dir").canonicalize().unwrap();
+    let profile = format!("(version 1)(allow default)(deny file-read-data (literal {dir:?}))");
+
+    scene
+        .cmd("sandbox-exec")
+        .args(&["-p", &profile])
+        .arg(&scene.bin_path)
+        .args(&["chmod", "-R", "700", "dir"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("chmod: cannot read directory 'dir': Operation not permitted\n");
+    assert_eq!(at.metadata("dir").permissions().mode() & 0o7777, 0o700);
+}
+
+/// Each directory reached through a symlink under -L takes one descriptor
+/// while the walk is below it, not more.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_chmod_recursive_dereference_one_descriptor_per_level() {
+    use rlimit::Resource;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    for i in 0..=10 {
+        at.mkdir(format!("d{i}"));
+    }
+    for i in 0..10 {
+        at.relative_symlink_dir(format!("../d{}", i + 1), format!("d{i}/next"));
+    }
+    at.touch("d10/f");
+    at.set_mode("d10/f", 0o644);
+
+    ucmd.args(&["-R", "-L", "700", "d0"])
+        .limit(Resource::NOFILE, 20, 20)
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.metadata("d10/f").permissions().mode() & 0o7777, 0o700);
 }
 
 #[test]
@@ -1156,7 +1425,31 @@ fn test_chmod_invalid_mode_checked_before_any_file() {
     // The mode is checked once, up front: one message, and no walk.
     ucmd.args(&["-R", "g+rw?x", "d"])
         .fails_with_code(1)
-        .stderr_only("chmod: invalid operator (expected +, -, or =, but found ?)\n");
+        .usage_error("invalid mode: 'g+rw?x'");
+}
+
+#[rstest::rstest]
+#[case::not_octal(&["08", "file"], "08")]
+#[case::not_octal_with_op(&["u=0x", "file"], "u=0x")]
+#[case::overflow(&["0777777777777", "file"], "0777777777777")]
+#[case::too_large(&["1777777", "file"], "1777777")]
+#[case::bad_operator(&["1,x", "file"], "1,x")]
+#[case::no_operator(&["a", "file"], "a")]
+#[case::second_clause(&["u+rwx,z+r", "file"], "u+rwx,z+r")]
+#[case::empty(&["", "file"], "")]
+#[case::after_dashes(&["--", "-8", "file"], "-8")]
+#[case::option_like(&["-0x", "file"], "-0x")]
+#[case::option_like_joined(&["-w,8", "file"], "-w,8")]
+#[case::recursive(&["-R", "08", "file"], "08")]
+fn test_chmod_invalid_mode_is_named(#[case] args: &[&str], #[case] mode: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    set_permissions(at.plus("file"), Permissions::from_mode(0o600)).unwrap();
+
+    ucmd.args(args)
+        .fails_with_code(1)
+        .usage_error(format!("invalid mode: '{mode}'"));
+    assert_eq!(at.metadata("file").permissions().mode() & 0o7777, 0o600);
 }
 
 #[test]
@@ -1407,6 +1700,34 @@ fn test_chmod_no_dereference_symlink() {
     );
 }
 
+// `--dereference` and `-h`/`--no-dereference` are opposites, so the one given
+// last decides whether the target or the link is affected, as GNU does.
+#[rstest::rstest]
+#[case::no_dereference_last(&["--dereference", "--no-dereference"], 0o100_664)]
+#[case::short_no_dereference_last(&["--dereference", "-h"], 0o100_664)]
+#[case::dereference_last(&["-h", "--dereference"], 0o100_764)]
+#[case::repeated_no_dereference_last(&["-h", "--dereference", "-h"], 0o100_664)]
+fn test_chmod_last_dereference_flag_wins(#[case] flags: &[&str], #[case] target_mode: u32) {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    let target = "file";
+    let symlink = "symlink";
+
+    at.touch(target);
+    set_permissions(at.plus(target), Permissions::from_mode(0o664)).unwrap();
+    at.symlink_file(target, symlink);
+
+    scene
+        .ucmd()
+        .args(flags)
+        .arg("u+x")
+        .arg(symlink)
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.metadata(target).permissions().mode(), target_mode);
+}
+
 #[test]
 fn test_chmod_symlink_to_dangling_target_dereference() {
     let scene = TestScenario::new(util_name!());
@@ -1540,6 +1861,42 @@ fn test_chmod_dangling_symlink_recursive_combos() {
             at.symlink_metadata(symlink).permissions().mode()
         );
     }
+}
+
+/// A symlink operand that is not dereferenced is reported and left alone, even
+/// when it dangles, and -R still descends into the directory it points to.
+#[rstest::rstest]
+#[case::no_dereference(&["-h"], false)]
+#[case::recursive_physical(&["-R", "-P"], false)]
+#[case::recursive(&["-R", "-h"], true)]
+#[case::recursive_follow_operands(&["-R", "-H", "-h"], true)]
+#[case::recursive_follow_all(&["-R", "-L", "-h"], true)]
+fn test_chmod_verbose_no_dereference_symlink_operands(
+    #[case] flags: &[&str],
+    #[case] descends: bool,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("s");
+    at.touch("s/f");
+    at.set_mode("s/f", 0o644);
+    at.symlink_file("missing", "dang");
+    at.symlink_dir("s", "ls");
+
+    let mut expected = String::from(
+        "neither symbolic link 'dang' nor referent has been changed\n\
+         neither symbolic link 'ls' nor referent has been changed\n",
+    );
+    if descends {
+        expected.push_str("mode of 'ls/f' changed from 0644 (rw-r--r--) to 0664 (rw-rw-r--)\n");
+    }
+    ucmd.args(flags)
+        .args(&["-v", "g+w", "dang", "ls"])
+        .succeeds()
+        .stdout_only(expected);
+    assert_eq!(
+        at.metadata("s/f").permissions().mode() & 0o7777,
+        if descends { 0o664 } else { 0o644 }
+    );
 }
 
 #[test]
@@ -1955,7 +2312,7 @@ fn test_chmod_reports_every_failing_operand() {
         .args(&["-v", "-f", "0", "/", "/"])
         .fails_with_code(1)
         .no_stderr()
-        .stdout_contains("failed to change mode of file '/' from");
+        .stdout_contains("failed to change mode of '/' from");
 }
 
 #[test]
@@ -1979,15 +2336,20 @@ fn test_chmod_colored_output() {
         .stderr_contains("\x1b[31merror\x1b[0m") // Red "error"
         .stderr_contains("\x1b[33m--invalid-option\x1b[0m"); // Yellow invalid option
 
-    // Test French localized colored error message
-    new_ucmd!()
-        .arg("--invalid-option")
-        .env("CLICOLOR_FORCE", "1")
-        .env("LANG", "fr_FR.UTF-8")
-        .fails()
-        .code_is(1)
-        .stderr_contains("\x1b[31merreur\x1b[0m") // Red "erreur" in French
-        .stderr_contains("\x1b[33m--invalid-option\x1b[0m"); // Yellow invalid option
+    // Test French localized colored error message (needs the locale installed
+    // on the system)
+    if uutests::util::is_locale_available("fr_FR.UTF-8") {
+        new_ucmd!()
+            .arg("--invalid-option")
+            .env("CLICOLOR_FORCE", "1")
+            .env("LC_ALL", "fr_FR.UTF-8")
+            .fails()
+            .code_is(1)
+            .stderr_contains("\x1b[31merreur\x1b[0m") // Red "erreur" in French
+            .stderr_contains("\x1b[33m--invalid-option\x1b[0m"); // Yellow invalid option
+    } else {
+        println!("Skipping French case: locale fr_FR.UTF-8 is not available");
+    }
 }
 
 #[test]
@@ -2179,7 +2541,7 @@ mod diagnostics {
         // The test harness pipes stderr, so the report must not appear.
         ucmd.args(&["g+rw?x", "probe"])
             .fails_with_code(1)
-            .stderr_only("chmod: invalid operator (expected +, -, or =, but found ?)\n");
+            .usage_error("invalid mode: 'g+rw?x'");
     }
 
     #[cfg(unix)]
@@ -2262,4 +2624,148 @@ fn test_chmod_changes_does_not_report_inaccessible_operand() {
         .fails_with_code(1)
         .no_stdout()
         .stderr_is("chmod: cannot access 'missing': No such file or directory\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_recursive_dereference_changes_link_targets() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("tree");
+    at.touch("target");
+    set_permissions(at.plus("target"), Permissions::from_mode(0o600)).unwrap();
+    // Relative, as `ln -s ../target tree/link` makes it: `symlink_file` would
+    // prefix the fixture path and leave the link dangling.
+    at.relative_symlink_file("../target", "tree/link");
+    scene
+        .ucmd()
+        .args(&["-R", "--dereference", "g+r", "tree"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.metadata("target").permissions().mode() & 0o777, 0o640);
+}
+
+#[cfg(target_os = "linux")]
+#[rstest::rstest]
+#[case::verbose(&["-v"], &["first", "dir/second"])]
+#[case::changes(&["-c"], &["first", "dir/second"])]
+#[case::recursive_verbose(&["-R", "-v"], &["first", "dir"])]
+#[case::recursive_changes(&["-R", "-c"], &["first", "dir"])]
+fn test_chmod_reports_stdout_write_error_once(#[case] flags: &[&str], #[case] operands: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("first");
+    at.touch("dir/second");
+    for path in ["first", "dir/second"] {
+        set_permissions(at.plus(path), Permissions::from_mode(0o600)).unwrap();
+    }
+    let dev_full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+
+    ucmd.args(flags)
+        .arg("755")
+        .args(operands)
+        .set_stdout(dev_full)
+        .fails_with_code(1)
+        .stderr_is("chmod: write error: No space left on device\n");
+
+    // Modes are still changed after the first failed write.
+    assert_eq!(at.metadata("first").permissions().mode() & 0o777, 0o755);
+    assert_eq!(
+        at.metadata("dir/second").permissions().mode() & 0o777,
+        0o755
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chmod_reports_stdout_write_error_after_other_errors() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a");
+    at.touch("b");
+    set_permissions(at.plus("a"), Permissions::from_mode(0o600)).unwrap();
+    set_permissions(at.plus("b"), Permissions::from_mode(0o600)).unwrap();
+    let dev_full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+
+    ucmd.args(&["-v", "755", "a", "missing", "b"])
+        .set_stdout(dev_full)
+        .fails_with_code(1)
+        .stderr_is(
+            "chmod: cannot access 'missing': No such file or directory\n\
+             chmod: write error: No space left on device\n",
+        );
+
+    assert_eq!(at.metadata("a").permissions().mode() & 0o777, 0o755);
+    assert_eq!(at.metadata("b").permissions().mode() & 0o777, 0o755);
+}
+
+/// A directory reached through a symlink in the tree gets its mode changed
+/// with --dereference, but only -L descends into it. Without --dereference
+/// the link is left alone.
+#[rstest]
+#[case::default(&["-R"], 0o700)]
+#[case::traverse_operands(&["-R", "-H"], 0o700)]
+#[case::dereference(&["-R", "--dereference"], 0o740)]
+#[case::dereference_traverse_operands(&["-R", "-H", "--dereference"], 0o740)]
+fn test_recursive_dereference_directory_link_in_tree(
+    #[case] flags: &[&str],
+    #[case] dir_mode: u32,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("tree");
+    at.mkdir("dir");
+    at.touch("dir/f");
+    at.set_mode("dir", 0o700);
+    at.set_mode("dir/f", 0o600);
+    at.relative_symlink_dir("../dir", "tree/link");
+
+    ucmd.args(flags)
+        .args(&["g+r", "tree"])
+        .succeeds()
+        .no_output();
+
+    let mode = |file| at.metadata(file).permissions().mode() & 0o7777;
+    assert_eq!(mode("dir"), dir_mode);
+    assert_eq!(mode("dir/f"), 0o600);
+}
+
+#[test]
+fn test_recursive_dereference_dangling_link_in_tree() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("tree");
+    at.relative_symlink_file("missing", "tree/link");
+
+    scene
+        .ucmd()
+        .args(&["-v", "-R", "--dereference", "u+r", "tree"])
+        .fails_with_code(1)
+        .stdout_contains("'tree/link' could not be accessed\n")
+        .stderr_is("chmod: cannot dereference 'tree/link': No such file or directory\n");
+    // -f hides the message, not the failure.
+    scene
+        .ucmd()
+        .args(&["-f", "-R", "--dereference", "u+r", "tree"])
+        .fails_with_code(1)
+        .no_output();
+}
+
+#[test]
+fn test_recursive_dereference_preserve_root_link_in_tree() {
+    // With --dereference, a symlink to '/' met in the tree would change '/'
+    // itself, so --preserve-root refuses it and the walk goes on. `u+u`
+    // changes nothing, should the check ever let it by.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("tree");
+    at.touch("tree/f");
+    at.symlink_dir("/", "tree/link");
+
+    ucmd.args(&["-v", "-R", "--dereference", "--preserve-root"])
+        .args(&["u+u", "tree"])
+        .fails_with_code(1)
+        .stdout_contains("mode of 'tree/f' retained as")
+        .stdout_does_not_contain("'tree/link'")
+        .stderr_is(
+            "chmod: it is dangerous to operate recursively on 'tree/link' (same as '/')\n\
+             chmod: use --no-preserve-root to override this failsafe\n",
+        );
 }

@@ -3,12 +3,13 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (formats) cymdhm cymdhms datetime filestat mdhm mdhms mktime preopen strtime tzdb ymdhm ymdhms
+// spell-checker:ignore (formats) cymdhm cymdhms datetime filestat mdhm mdhms mktime preopen strtime ymdhm ymdhms
 
 use filetime::FileTime;
 #[cfg(not(target_os = "freebsd"))]
 use filetime::set_symlink_file_times;
 use jiff::{fmt::strtime, tz::TimeZone};
+use rstest::rstest;
 use std::fs::remove_file;
 use std::path::PathBuf;
 use uutests::at_and_ucmd;
@@ -40,7 +41,7 @@ fn set_file_times(at: &AtPath, path: &str, atime: FileTime, mtime: FileTime) {
 fn str_to_filetime(format: &str, s: &str) -> FileTime {
     let tm = strtime::parse(format, s).unwrap();
     let dt = tm.to_datetime().unwrap();
-    let ts = dt.to_zoned(TimeZone::UTC).unwrap().timestamp();
+    let ts = dt.to_zoned_datetime(TimeZone::UTC).unwrap().timestamp();
     FileTime::from_unix_time(ts.as_second(), ts.subsec_nanosecond() as u32)
 }
 
@@ -427,6 +428,39 @@ fn test_touch_set_both() {
     assert_eq!(mtime.unix_seconds() - start_of_year.unix_seconds(), 45240);
 }
 
+#[rstest]
+#[case::date(&["-d", "@6", "-d", "@7"], (7, 7))]
+#[case::date_after_invalid(&["-d", "bogus", "--date=@7"], (7, 7))]
+#[case::timestamp(&["-t", "197001010000.06", "-t", "197001010000.07"], (7, 7))]
+#[case::reference(&["-r", "missing", "-r", "ref"], (7, 7))]
+#[case::access(&["-a", "-a", "-d", "@7"], (7, 5))]
+#[case::modification(&["-m", "-m", "-d", "@7"], (5, 7))]
+#[case::time_same(&["--time=atime", "--time=access", "-d", "@7"], (7, 5))]
+#[case::time_both(&["--time=atime", "--time=mtime", "-d", "@7"], (7, 7))]
+#[case::no_create(&["-c", "-c", "-d", "@7"], (7, 7))]
+fn test_touch_repeated_options(#[case] args: &[&str], #[case] times: (i64, i64)) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("ref");
+    set_file_times(
+        &at,
+        "ref",
+        FileTime::from_unix_time(7, 0),
+        FileTime::from_unix_time(7, 0),
+    );
+    at.touch("f");
+    set_file_times(
+        &at,
+        "f",
+        FileTime::from_unix_time(5, 0),
+        FileTime::from_unix_time(5, 0),
+    );
+
+    ucmd.args(args).arg("f").succeeds().no_output();
+
+    let (atime, mtime) = get_file_times(&at, "f");
+    assert_eq!((atime.unix_seconds(), mtime.unix_seconds()), times);
+}
+
 #[test]
 // FixME: Fails on freebsd because of a different nanos
 #[cfg(not(target_os = "freebsd"))]
@@ -777,14 +811,31 @@ fn test_touch_set_date_relative_smoke() {
     }
 }
 
-#[test]
-fn test_touch_set_date_wrong_format() {
-    let file = "test_touch_set_date_wrong_format";
-
+#[rstest]
+#[case::date(&["-d", "2005-43-21", "file"], "2005-43-21")]
+#[case::date_without_operand(&["-d", "zz"], "zz")]
+#[case::timestamp_without_operand(&["-t", "zz"], "zz")]
+fn test_touch_set_date_wrong_format(#[case] args: &[&str], #[case] date: &str) {
     new_ucmd!()
-        .args(&["-d", "2005-43-21", file])
-        .fails()
-        .stderr_contains("Unable to parse date: 2005-43-21");
+        .args(args)
+        .fails_with_code(1)
+        .stderr_only(format!("touch: invalid date format '{date}'\n"));
+}
+
+#[test]
+fn test_touch_missing_reference_without_operand() {
+    new_ucmd!()
+        .args(&["-r", "nope"])
+        .fails_with_code(1)
+        .stderr_only("touch: failed to get attributes of 'nope': No such file or directory\n");
+}
+
+#[test]
+fn test_touch_valid_date_without_operand() {
+    new_ucmd!()
+        .args(&["-d", "@5"])
+        .fails_with_code(1)
+        .stderr_contains("missing file operand");
 }
 
 #[test]
@@ -873,6 +924,57 @@ fn test_touch_fifo() {
         .succeeds()
         .no_output();
     assert!(at.is_fifo("fifo"));
+}
+
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+#[cfg(unix)]
+fn test_touch_fifo_does_not_open_it() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkfifo("fifo");
+    let fifo = at.plus("fifo");
+
+    // A blocking read-only open returns as soon as a writer shows up, so a
+    // reader still waiting afterwards proves the FIFO was not opened.
+    let reader = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || std::fs::File::open(fifo))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    ucmd.args(&["-d", "2020-01-01 00:00:00", "fifo"])
+        .succeeds()
+        .no_output();
+
+    let opened = reader.is_finished();
+
+    // Release the reader so the thread can be joined either way.
+    drop(std::fs::OpenOptions::new().write(true).open(&fifo));
+    reader.join().unwrap().unwrap();
+
+    assert!(!opened, "touch opened the FIFO");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_touch_device_without_write_permission() {
+    use nix::unistd::{AccessFlags, access};
+
+    let device = "/dev/console";
+    if rustix::process::geteuid().is_root()
+        || access(device, AccessFlags::W_OK) != Err(nix::errno::Errno::EACCES)
+    {
+        println!("Skipping test without a protected device");
+        return;
+    }
+
+    new_ucmd!()
+        .arg(device)
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "touch: setting times of '{device}': Permission denied\n"
+        ));
 }
 
 #[uutests::wasi_ignore(NoStdoutFileRedirection)]

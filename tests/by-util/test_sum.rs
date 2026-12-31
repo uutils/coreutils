@@ -121,11 +121,10 @@ fn test_filename_ends_with_slash() {
         .stderr_is("sum: a/: Not a directory\n");
 }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "openbsd")))]
+#[cfg(target_os = "linux")] // use EIO
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
-fn test_filename_proc_self_mem() {
-    // https://github.com/uutils/coreutils/issues/12949
+fn test_read_error() {
     let result = new_ucmd!().arg("/proc/self/mem").fails_with_code(1);
 
     let stderr = result.stderr_str();
@@ -164,4 +163,28 @@ fn test_last_of_r_s_wins() {
         .pipe_in("hello world\n")
         .succeeds()
         .stdout_only("1126 1\n");
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("sum: {name}: "));
+}
+
+#[test]
+fn test_stdin_operand_prints_name() {
+    new_ucmd!()
+        .arg("-")
+        .pipe_in("hello world\n")
+        .succeeds()
+        .stdout_only("03762     1 -\n");
+    new_ucmd!()
+        .args(&["-s", "-"])
+        .pipe_in("hello world\n")
+        .succeeds()
+        .stdout_only("1126 1 -\n");
 }

@@ -7,7 +7,7 @@
 
 use crate::args::{FollowMode, Settings};
 use crate::follow::files::{FileHandling, PathData};
-use crate::paths::{Input, InputKind, MetadataExtTail, PathExtTail};
+use crate::paths::{Input, InputKind, MetadataExtTail, PathExtTail, stdin_is_regular};
 use crate::{platform, text};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher, WatcherKind};
 use std::io::BufRead;
@@ -24,14 +24,48 @@ use uucore::show_error;
 pub struct WatcherRx {
     watcher: Box<dyn Watcher>,
     receiver: Receiver<Result<notify::Event, notify::Error>>,
+    /// Watches followed regular files themselves, as GNU does. Its events are
+    /// dropped: the directory watch reports them already, and a separate inotify
+    /// instance cannot steal the watch of a symlink to the same file, nor report a
+    /// file that is no longer followed. `None` with polling.
+    #[cfg(target_os = "linux")]
+    file_watcher: Option<Box<dyn Watcher>>,
 }
 
 impl WatcherRx {
-    fn new(
-        watcher: Box<dyn Watcher>,
-        receiver: Receiver<Result<notify::Event, notify::Error>>,
-    ) -> Self {
-        Self { watcher, receiver }
+    /// Whether a followed file is watched itself, not only through its directory.
+    /// With inotify every file is watched. With polling only symlinks are (see
+    /// `watch_file`), since the polling backend reorders events when it watches both
+    /// a file and its directory.
+    #[cfg(target_os = "linux")]
+    fn watches_file(&self, path: &Path) -> bool {
+        path.is_symlink() || self.file_watcher.is_some()
+    }
+
+    /// Watch a followed file itself, next to its directory.
+    /// For a regular file this is best effort: the directory watch already reports
+    /// everything needed to keep following it, so a failure, such as EACCES on an
+    /// unreadable file or the watch limit being reached after a rotation, is ignored.
+    /// A symlink is the exception: only its own watch reports writes to its target
+    /// under the link's name, so failing to watch it is an error.
+    #[cfg(target_os = "linux")]
+    fn watch_file(&mut self, path: &Path) -> UResult<()> {
+        if path.is_symlink() {
+            return self.watch(path, RecursiveMode::NonRecursive);
+        }
+        if let Some(file_watcher) = &mut self.file_watcher {
+            let _ = file_watcher.watch(path, RecursiveMode::NonRecursive);
+        }
+        Ok(())
+    }
+
+    /// Drop the watch of a regular file in `file_watcher`. Unlike `watcher`, it has
+    /// no directory watch that drops it by itself once the name goes away.
+    #[cfg(target_os = "linux")]
+    fn unwatch_file(&mut self, path: &Path) {
+        if let Some(file_watcher) = &mut self.file_watcher {
+            let _ = file_watcher.unwatch(path);
+        }
     }
 
     /// Wrapper for `notify::Watcher::watch` to also add the parent directory of `path` if necessary.
@@ -39,20 +73,16 @@ impl WatcherRx {
         let mut path = path.to_owned();
         #[cfg(target_os = "linux")]
         if path.is_file() {
-            // The directory watch reports a write to a symlink's target under
-            // the target's name, not the link's, so also watch the link: it is
-            // another inode than the directory and nothing is reported twice.
-            if path.is_symlink() {
-                self.watch(&path, RecursiveMode::NonRecursive)?;
+            // Watch the file itself as well as its directory, as GNU does.
+            if self.watches_file(&path) {
+                self.watch_file(&path)?;
             }
             /*
-            NOTE: Using the parent directory instead of the file is a workaround.
-            This workaround follows the recommendation of the notify crate authors:
+            NOTE: The parent directory is watched as well, following the recommendation of
+            the notify crate authors:
             > On some platforms, if the `path` is renamed or removed while being watched, behavior may
             > be unexpected. See discussions in [#165] and [#166]. If less surprising behavior is wanted
             > one may non-recursively watch the _parent_ directory as well and manage related events.
-            NOTE: Adding both: file and parent results in duplicate/wrong events.
-            Tested for notify::InotifyWatcher and for notify::PollWatcher.
             */
             if let Some(parent) = path.parent() {
                 if parent.is_dir() {
@@ -71,7 +101,6 @@ impl WatcherRx {
             path = path.canonicalize()?;
         }
 
-        // for syscalls: 2x "inotify_add_watch" ("filename" and ".") and 1x "inotify_rm_watch"
         self.watch(&path, RecursiveMode::NonRecursive)?;
         Ok(())
     }
@@ -106,6 +135,9 @@ pub struct Observer {
     pub files: FileHandling,
 
     pub pid: platform::Pid,
+
+    /// Whether --debug already reported the switch to polling mode.
+    reported_polling: bool,
 }
 
 impl Observer {
@@ -130,6 +162,7 @@ impl Observer {
             orphans: Vec::new(),
             files,
             pid,
+            reported_polling: false,
         }
     }
 
@@ -239,7 +272,21 @@ impl Observer {
             }
         }
 
-        self.watcher_rx = Some(WatcherRx::new(watcher, rx));
+        self.watcher_rx = Some(WatcherRx {
+            watcher,
+            receiver: rx,
+            #[cfg(target_os = "linux")]
+            file_watcher: if self.use_polling {
+                None
+            } else {
+                RecommendedWatcher::new(
+                    |_: notify::Result<notify::Event>| (),
+                    notify::Config::default(),
+                )
+                .ok()
+                .map(|w| Box::new(w) as Box<dyn Watcher>)
+            },
+        });
         self.init_files(&settings.inputs)?;
 
         Ok(())
@@ -298,18 +345,55 @@ impl Observer {
     }
 
     /// Open `path` again and, on Linux, watch the file it names now: a
-    /// watch on a symlink follows the link when it is added, so one added
-    /// before the link was changed still reports the old target.
+    /// watch is bound to the inode it was added for, so one added before
+    /// the file was replaced (or a symlink changed) still reports the old
+    /// file.
     fn reopen(&mut self, path: &Path) -> UResult<()> {
         self.files.update_reader(path)?;
         #[cfg(target_os = "linux")]
-        if path.is_symlink()
-            && let Some(watcher_rx) = &mut self.watcher_rx
-        {
+        if let Some(watcher_rx) = &mut self.watcher_rx {
             let _ = watcher_rx.unwatch(path);
-            watcher_rx.watch(path, RecursiveMode::NonRecursive)?;
+            watcher_rx.unwatch_file(path);
+            if path.is_file() && watcher_rx.watches_file(path) {
+                watcher_rx.watch_file(path)?;
+            }
         }
         Ok(())
+    }
+
+    /// The directory holding `path` is gone, so no event will report the
+    /// file coming back: poll for it instead.
+    fn orphan_after_parent_removed(&mut self, path: &Path, settings: &Settings) {
+        show_error!(
+            "{}",
+            translate!("tail-status-directory-containing-watched-file-removed")
+        );
+        show_error!(
+            "{}",
+            translate!("tail-status-backend-cannot-be-used-reverting-to-polling", "backend" => text::BACKEND)
+        );
+        if settings.debug && !self.reported_polling {
+            self.reported_polling = true;
+            show_error!("{}", translate!("tail-debug-using-polling-mode"));
+        }
+        self.orphans.push(path.to_owned());
+        let _ = self.watcher_rx.as_mut().unwrap().unwatch(path);
+    }
+
+    /// A watched directory was removed. The removal of a followed file in it
+    /// may have been handled while the directory still existed, so poll for
+    /// the files it held that are not polled for yet.
+    fn handle_parent_removed(&mut self, dir: &Path, settings: &Settings) {
+        let lost: Vec<PathBuf> = self
+            .files
+            .keys()
+            .filter(|p| p.parent() == Some(dir) && !self.orphans.contains(p))
+            .cloned()
+            .collect();
+        for path in lost {
+            self.files.reset_reader(&path);
+            self.orphan_after_parent_removed(&path, settings);
+        }
     }
 
     #[allow(clippy::cognitive_complexity)]
@@ -441,6 +525,10 @@ impl Observer {
             }
             EventKind::Remove(RemoveKind::File | RemoveKind::Any)
                 | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+                #[cfg(target_os = "linux")]
+                if let Some(watcher_rx) = &mut self.watcher_rx {
+                    watcher_rx.unwatch_file(event_path);
+                }
                 if self.follow_name() {
                     if settings.retry {
                         if self.files.get_mut_metadata(event_path).is_some_and(MetadataExtTail::is_tailable)
@@ -448,13 +536,7 @@ impl Observer {
                                 report_inaccessible(&display_name);
                         }
                         if !event_path.has_active_parent() && !self.orphans.contains(event_path) {
-                            show_error!("{}", translate!("tail-status-directory-containing-watched-file-removed"));
-                            show_error!(
-                                "{}",
-                                translate!("tail-status-backend-cannot-be-used-reverting-to-polling", "backend" => text::BACKEND)
-                            );
-                            self.orphans.push(event_path.clone());
-                            let _ = self.watcher_rx.as_mut().unwrap().unwatch(event_path);
+                            self.orphan_after_parent_removed(event_path, settings);
                         } else if event_path.is_symlink() && !self.orphans.contains(event_path) {
                             // The target of the link is gone, and nothing
                             // reports the name it will come back under: poll
@@ -467,8 +549,9 @@ impl Observer {
                             display_name,
                             translate!("tail-no-such-file-or-directory")
                         );
-                        if !self.files.files_remaining() && self.use_polling {
-                            // NOTE: GNU's tail exits here for `---disable-inotify`
+                        if !self.files.files_remaining() {
+                            // GNU's tail exits here for both inotify and polling when
+                            // --follow=name is used without --retry and no files remain.
                             return Err(USimpleError::new(1, translate!("tail-no-files-remaining")));
                         }
                     }
@@ -512,7 +595,9 @@ impl Observer {
                     let new_path = event.paths.last().unwrap();
                     paths.push(new_path.clone());
 
-                    let new_data = PathData::from_other_with_path(self.files.remove(event_path), new_path);
+                    let new_data = PathData::from_other_with_path(
+                        self.files.remove(event_path), new_path, self.files.nonblocking
+                    );
                     self.files.insert(
                         new_path,
                         new_data,
@@ -539,10 +624,33 @@ fn report_inaccessible(display_name: &str) {
     );
 }
 
+/// Report the follow implementation in use, for --debug.
+fn print_follow_mode(observer: &Observer, settings: &Settings) {
+    // Without a regular file (e.g. only devices or FIFOs) there is nothing to
+    // be notified about: following by name polls, by descriptor blocks.
+    // Stdin is classified by what fd 0 refers to.
+    let no_regular_file = settings.inputs.iter().all(|input| match input.kind() {
+        InputKind::File(path) => path.metadata().is_ok_and(|md| !md.is_file()),
+        InputKind::Stdin => !stdin_is_regular(),
+    });
+    let mode = if observer.use_polling || (no_regular_file && observer.follow_name()) {
+        translate!("tail-debug-using-polling-mode")
+    } else if no_regular_file {
+        translate!("tail-debug-using-blocking-mode")
+    } else {
+        translate!("tail-debug-using-notification-mode")
+    };
+    show_error!("{mode}");
+}
+
 #[allow(clippy::cognitive_complexity)]
 pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
     if observer.files.no_files_remaining(settings) && !observer.files.only_stdin_remaining() {
         return Err(USimpleError::new(1, translate!("tail-no-files-remaining")));
+    }
+
+    if settings.debug {
+        print_follow_mode(&observer, settings);
     }
 
     let process = platform::ProcessChecker::new(observer.pid);
@@ -621,6 +729,11 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
                         paths.push(p);
                     }
                 }
+            } else if observer.follow_name_retry()
+                && event.kind == notify::EventKind::Remove(notify::event::RemoveKind::Folder)
+                && let Some(dir) = event.paths.first()
+            {
+                observer.handle_parent_removed(dir, settings);
             }
             Ok(())
         };
@@ -714,4 +827,61 @@ pub fn follow(mut observer: Observer, settings: &Settings) -> UResult<()> {
     }
 
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::WatcherRx;
+    use notify::{Config, EventHandler, RecursiveMode, Watcher, WatcherKind};
+    use std::path::Path;
+    use std::sync::mpsc::channel;
+
+    /// A watcher that cannot add any watch, as when the watch limit is reached.
+    struct ExhaustedWatcher;
+
+    impl Watcher for ExhaustedWatcher {
+        fn new<F: EventHandler>(_: F, _: Config) -> notify::Result<Self> {
+            Ok(Self)
+        }
+
+        fn watch(&mut self, _: &Path, _: RecursiveMode) -> notify::Result<()> {
+            Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch))
+        }
+
+        fn unwatch(&mut self, _: &Path) -> notify::Result<()> {
+            Ok(())
+        }
+
+        fn kind() -> WatcherKind {
+            WatcherKind::NullWatcher
+        }
+    }
+
+    fn exhausted_watcher_rx() -> WatcherRx {
+        WatcherRx {
+            watcher: Box::new(ExhaustedWatcher),
+            receiver: channel().1,
+            file_watcher: Some(Box::new(ExhaustedWatcher)),
+        }
+    }
+
+    #[test]
+    fn watch_file_ignores_failure_on_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+
+        assert!(exhausted_watcher_rx().watch_file(&file).is_ok());
+    }
+
+    #[test]
+    fn watch_file_reports_failure_on_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        let link = dir.path().join("link");
+        std::fs::write(&file, "").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+
+        assert!(exhausted_watcher_rx().watch_file(&link).is_err());
+    }
 }

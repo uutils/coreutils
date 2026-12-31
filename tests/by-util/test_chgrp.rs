@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) nosuchgroup groupname
+// spell-checker:ignore (words) nosuchgroup groupname conservé
 
 use rustix::process::getegid;
 #[cfg(not(target_vendor = "apple"))]
@@ -59,6 +59,18 @@ fn test_invalid_group() {
         .arg("/")
         .fails()
         .stderr_is("chgrp: invalid group: '__nosuchgroup__'\n");
+}
+
+#[test]
+fn test_invalid_group_with_colon_prefix() {
+    // The `:gid` format is only accepted by --from, not for the group operand
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    let gid = getegid().as_raw();
+    ucmd.arg(format!(":{gid}"))
+        .arg("file")
+        .fails_with_code(1)
+        .stderr_is(format!("chgrp: invalid group: ':{gid}'\n"));
 }
 
 #[test]
@@ -201,14 +213,15 @@ fn test_reference() {
     // skip for root or MS-WSL
     // * MS-WSL is bugged (as of 2019-12-25), allowing non-root accounts su-level privileges for `chgrp`
     // * for MS-WSL, succeeds and stdout == 'group of /etc retained as root'
-    if !(getegid().is_root() || uucore::os::is_wsl_1()) {
+    if !(getegid().is_root() || uutests::util::is_wsl_1()) {
         new_ucmd!()
             .arg("-v")
             .arg("--reference=/etc/passwd")
             .arg("/etc")
             .fails()
             // group name can differ, so just check the first part of the message
-            .stderr_contains("chgrp: changing group of '/etc': Operation not permitted\nfailed to change group of '/etc' from ");
+            .stderr_contains("chgrp: changing group of '/etc': Operation not permitted\n")
+            .stdout_contains("failed to change group of '/etc' from ");
     }
 }
 
@@ -221,7 +234,8 @@ fn test_reference() {
         .arg("/etc")
         .fails()
         // group name can differ, so just check the first part of the message
-        .stderr_contains("chgrp: changing group of '/etc': Operation not permitted\nfailed to change group of '/etc' from ");
+        .stderr_contains("chgrp: changing group of '/etc': Operation not permitted\n")
+        .stdout_contains("failed to change group of '/etc' from ");
 }
 
 #[test]
@@ -324,7 +338,7 @@ fn test_no_change() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_permission_denied() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     if let Some(group) = getgroups().unwrap().first() {
         let (at, mut ucmd) = at_and_ucmd!();
@@ -342,7 +356,7 @@ fn test_permission_denied() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_subdir_permission_denied() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     if let Some(group) = getgroups().unwrap().first() {
         let (at, mut ucmd) = at_and_ucmd!();
@@ -361,7 +375,7 @@ fn test_subdir_permission_denied() {
 #[test]
 #[cfg(not(target_vendor = "apple"))]
 fn test_traverse_symlinks() {
-    use std::os::unix::prelude::MetadataExt;
+    use std::os::unix::fs::MetadataExt;
     let groups = getgroups().unwrap();
     if groups.len() < 2 {
         return;
@@ -603,11 +617,11 @@ fn test_numeric_group_formats() {
     let new_gid = at.plus("test_file").metadata().unwrap().gid();
     assert_eq!(new_gid, second_group.as_raw());
 
-    // Test :gid format in target group
+    // Test numeric gid in target group (the :gid format is only valid for --from)
     scene
         .ucmd()
         .arg(format!("--from={}", second_group.as_raw()))
-        .arg(format!(":{}", first_group.as_raw()))
+        .arg(first_group.as_raw().to_string())
         .arg("test_file")
         .succeeds()
         .no_stderr();
@@ -657,7 +671,7 @@ fn test_chgrp_recursive_on_file() {
 
 #[test]
 fn test_chgrp_exit_code_not_being_overwritten_by_last_file() {
-    use std::os::unix::prelude::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
     let current_gid = getegid().as_raw();
     let (at, mut ucmd) = at_and_ucmd!();
@@ -736,4 +750,101 @@ fn test_chgrp_cannot_access_vs_cannot_dereference() {
         .arg("dangling")
         .fails_with_code(1)
         .stderr_is("chgrp: cannot dereference 'dangling': No such file or directory\n");
+}
+
+/// With -R -v, a failed change below the operand is reported as for the operand.
+#[cfg(not(target_os = "openbsd"))]
+#[test]
+fn test_chgrp_recursive_verbose_reports_failed_entry() {
+    use std::os::unix::fs::MetadataExt;
+    use uucore::entries::gid2grp;
+
+    // Root can give the files to any group, so nothing fails.
+    if rustix::process::geteuid().is_root() {
+        println!("Test skipped: running as root");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/file");
+    let group = gid2grp(at.plus("dir").metadata().unwrap().gid()).unwrap();
+
+    ucmd.args(&["-R", "-v", "bin", "dir"])
+        .fails_with_code(1)
+        .stdout_is(format!(
+            "failed to change group of 'dir' from {group} to bin\n\
+             failed to change group of 'dir/file' from {group} to bin\n"
+        ))
+        .stderr_is(
+            "chgrp: changing group of 'dir': Operation not permitted\n\
+             chgrp: changing group of 'dir/file': Operation not permitted\n",
+        );
+}
+
+/// A group without a name is shown by its number, also when it is unchanged.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chgrp_verbose_retained_unnamed_group() {
+    const GID: &str = "1987654";
+    let map_group = format!("--map-group={GID}");
+
+    let unshare_works = std::process::Command::new("unshare")
+        .args([&map_group, "true"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !unshare_works {
+        println!("Test skipped: cannot map a group with unshare");
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("tree");
+    ts.fixtures.touch("tree/leaf");
+
+    ts.cmd("unshare")
+        .arg(&map_group)
+        .arg(&ts.bin_path)
+        .args(&["chgrp", "-R", "-v", GID, "tree"])
+        .succeeds()
+        .stdout_is(format!(
+            "group of 'tree' retained as {GID}\n\
+             group of 'tree/leaf' retained as {GID}\n"
+        ))
+        .no_stderr();
+}
+
+#[test]
+fn test_chgrp_verbose_is_localized() {
+    if !uutests::util::is_locale_available("fr_FR.UTF-8") {
+        println!("Test skipped: locale fr_FR.UTF-8 is not available");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+
+    ucmd.env("LC_ALL", "fr_FR.UTF-8")
+        .args(&["-v", "--reference=file", "file"])
+        .succeeds()
+        .stdout_contains("groupe de 'file' conservé : ")
+        .no_stderr();
+}
+
+#[test]
+fn test_unknown_non_utf8_group_reports_lookup_error() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    new_ucmd!()
+        .args(&[OsStr::from_bytes(b"unknown_\xff"), OsStr::new("file")])
+        .fails_with_code(1)
+        .stderr_contains("invalid group:");
+    new_ucmd!()
+        .args(&[
+            OsStr::new("--from"),
+            OsStr::from_bytes(b"unknown_\xff"),
+            OsStr::new(&getegid().to_string()),
+            OsStr::new("file"),
+        ])
+        .fails_with_code(1)
+        .stderr_contains("invalid user:");
 }

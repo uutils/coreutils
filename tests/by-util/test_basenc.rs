@@ -51,6 +51,35 @@ fn test_invalid_input() {
     }
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" basenc --base64 - <&-"#)]
+#[case::write_only(r#"exec "$0" basenc --base58 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("basenc: read error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("input", "abc");
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" basenc --base16 input <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_only("616263\n");
+}
+
 #[rstest]
 #[case::base64(&["--base64"], "to>be?", "dG8+YmU/\n")]
 #[case::base64_decode(&["--base64", "-d"], "dG8+YmU/", "to>be?")]
@@ -217,6 +246,25 @@ fn test_base58_decode_large_input_round_trip() {
         .pipe_in(encoded)
         .succeeds()
         .stdout_is(input);
+}
+
+#[test]
+fn test_base58_round_trip_large_binary_with_leading_zeros() {
+    let mut input = vec![0u8; 3];
+    input.extend((0..40_000u32).map(|i| (i * 89 + 41) as u8));
+    let encoded = new_ucmd!()
+        .args(&["--base58", "-w0"])
+        .pipe_in(input.clone())
+        .succeeds()
+        .stdout_move_str();
+    // One '1' per leading zero byte, and no more.
+    assert!(encoded.starts_with("111") && !encoded.starts_with("1111"));
+
+    new_ucmd!()
+        .args(&["--base58", "-d"])
+        .pipe_in(encoded)
+        .succeeds()
+        .stdout_is_bytes(input);
 }
 
 #[test]

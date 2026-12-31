@@ -1,5 +1,24 @@
 {
 	"extends": [
 		"config:recommended"
+	],
+	"customManagers": [
+		{
+			"customType": "regex",
+			"managerFilePatterns": ["/^\\.github\\/workflows\\/CheckScripts\\.yml$/"],
+			"matchStrings": [
+				"# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\s+version: (?<currentValue>v\\S+)"
+			],
+			"packageNameTemplate": "{{{depName}}}",
+			"versioningTemplate": "semver"
+		}
+	],
+	"packageRules": [
+		{
+			"description": "Do not update dependencies pinned to an exact version with `=`",
+			"matchManagers": ["cargo"],
+			"matchCurrentValue": "/^=/",
+			"enabled": false
+		}
 	]
 }

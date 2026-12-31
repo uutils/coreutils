@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) ints (linux) NOFILE dfgi abmon avril naab
+// spell-checker:ignore (words) ints (linux) NOFILE dfgi abmon avril naab Xena
 
 #![allow(clippy::cast_possible_wrap)]
 
@@ -20,8 +20,9 @@ use rlimit::Resource;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::util::TestScenario;
-#[cfg(unix)]
-use uutests::util::is_locale_available;
+
+// Locale used by the French translation/color tests
+const FR_LOCALE: &str = "fr_FR.UTF-8";
 
 fn test_helper(file_name: &str, possible_args: &[&str]) {
     for args in possible_args {
@@ -57,7 +58,8 @@ fn test_buffer_sizes() {
             .stdout_is_fixture("ext_sort.expected");
     }
 
-    #[cfg(not(target_pointer_width = "32"))]
+    // The WASI guest is always 32-bit, so these values overflow there.
+    #[cfg(not(any(target_pointer_width = "32", wasi_runner)))]
     {
         let buffer_sizes = ["1000G", "10T"];
         for buffer_size in &buffer_sizes {
@@ -100,12 +102,56 @@ fn test_buffer_size_limits_both_chunks() {
 }
 
 #[test]
+fn test_buffer_size_trailing_whitespace_is_rejected() {
+    for size in [" 1 ", "1 ", "1M ", "50% "] {
+        new_ucmd!()
+            .arg(format!("--buffer-size={size}"))
+            .fails_with_code(2)
+            .stderr_only(format!(
+                "sort: invalid suffix in --buffer-size argument '{size}'\n"
+            ));
+    }
+
+    // Leading whitespace is still skipped.
+    for size in [" 1M", "\t1M"] {
+        new_ucmd!()
+            .arg(format!("--buffer-size={size}"))
+            .pipe_in("b\na\n")
+            .succeeds()
+            .stdout_only("a\nb\n");
+    }
+}
+
+#[rstest]
+#[case::plain("--buffer-size=+5")]
+#[case::unit("-S+1M")]
+#[case::abbreviated("--buf=+5b")]
+#[case::leading_blank("--buffer-size= +5K")]
+fn test_buffer_size_leading_plus(#[case] arg: &str) {
+    new_ucmd!()
+        .arg(arg)
+        .pipe_in("b\na\n")
+        .succeeds()
+        .stdout_only("a\nb\n");
+}
+
+#[test]
 fn test_invalid_buffer_size() {
     new_ucmd!()
         .arg("-S")
         .arg("asd")
         .fails_with_code(2)
         .stderr_only("sort: invalid --buffer-size argument 'asd'\n");
+
+    new_ucmd!()
+        .arg("--buffer-size=+K")
+        .fails_with_code(2)
+        .stderr_only("sort: invalid --buffer-size argument '+K'\n");
+
+    new_ucmd!()
+        .arg("--buffer-size=++5")
+        .fails_with_code(2)
+        .stderr_only("sort: invalid --buffer-size argument '++5'\n");
 
     new_ucmd!()
         .arg("-S")
@@ -303,6 +349,15 @@ fn test_version_sort_unstable() {
 }
 
 #[test]
+fn test_version_sort_unique_keeps_different_endings() {
+    new_ucmd!()
+        .args(&["-V", "-u"])
+        .pipe_in("tool-1.00.txt\ntool-1.0.exe\n")
+        .succeeds()
+        .stdout_is("tool-1.0.exe\ntool-1.00.txt\n");
+}
+
+#[test]
 fn test_version_sort_stable() {
     new_ucmd!()
         .arg("--stable")
@@ -310,6 +365,31 @@ fn test_version_sort_stable() {
         .pipe_in("0.1\n0.02\n0.2\n0.002\n0.3\n")
         .succeeds()
         .stdout_is("0.1\n0.02\n0.2\n0.002\n0.3\n");
+}
+
+#[test]
+fn test_version_sort_ignore_case() {
+    new_ucmd!()
+        .arg("-Vf")
+        .pipe_in("Bb\nba\nAb\naa\n")
+        .succeeds()
+        .stdout_is("aa\nAb\nba\nBb\n");
+    new_ucmd!()
+        .args(&["--sort=version", "--ignore-case"])
+        .pipe_in("a10\nA9\nb1\nB01\na2\n")
+        .succeeds()
+        .stdout_is("a2\nA9\na10\nB01\nb1\n");
+    new_ucmd!()
+        .arg("-k2,2Vf")
+        .pipe_in("x Bb\ny ba\nz Ab\nw aa\n")
+        .succeeds()
+        .stdout_is("w aa\nz Ab\ny ba\nx Bb\n");
+    // A key with its own ordering option does not inherit the global -f.
+    new_ucmd!()
+        .args(&["-f", "-k2,2V"])
+        .pipe_in("x Bb\ny ba\nz Ab\nw aa\n")
+        .succeeds()
+        .stdout_is("z Ab\nx Bb\nw aa\ny ba\n");
 }
 
 #[test]
@@ -536,6 +616,74 @@ fn test_random_source_of_exactly_the_salt_length() {
 }
 
 #[test]
+fn test_random_source_reads_only_the_salt_length() {
+    use uutests::util_name;
+
+    let ts = TestScenario::new(util_name!());
+    // GNU sort consumes exactly 16 bytes (the salt length) from the random source.
+    // Extra bytes must be ignored, meaning a 16-byte source and a longer source starting
+    // with the same 16 bytes must produce the exact same sort order.
+    let seed16 = [b'x'; 16];
+    let mut seed_longer = Vec::from(seed16);
+    seed_longer.extend_from_slice(&[b'y'; 1024]);
+
+    ts.fixtures.write_bytes("source_16", &seed16);
+    ts.fixtures.write_bytes("source_longer", &seed_longer);
+    ts.fixtures.write(
+        "input",
+        "apple\nbanana\ncherry\ndate\nelderberry\nfig\ngrape\nhoneydew\n",
+    );
+
+    let from_16 = ts
+        .ucmd()
+        .args(&["-R", "--random-source=source_16", "input"])
+        .succeeds()
+        .stdout_move_str();
+
+    let from_longer = ts
+        .ucmd()
+        .args(&["-R", "--random-source=source_longer", "input"])
+        .succeeds()
+        .stdout_move_str();
+
+    assert_eq!(from_16, from_longer);
+}
+
+#[test]
+#[uutests::wasi_ignore(NoFifo)]
+#[cfg(unix)]
+fn test_random_source_pipe_only_needs_16_bytes() {
+    use std::io::Write;
+    use uutests::util_name;
+
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkfifo("fifo");
+    ts.fixtures.write("input", "apple\nbanana\ncherry\n");
+
+    let fifo_path = ts.fixtures.plus("fifo");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&fifo_path)
+            .unwrap();
+        // Write exactly 16 bytes and flush, keeping the write end open.
+        file.write_all(&[b'z'; 16]).unwrap();
+        file.flush().unwrap();
+        // Wait until sort has completed before closing the pipe
+        let _ = rx.recv_timeout(Duration::from_secs(3));
+    });
+
+    ts.ucmd()
+        .timeout(Duration::from_secs(2))
+        .args(&["-R", "--random-source=fifo", "input"])
+        .succeeds();
+
+    let _ = tx.send(());
+    handle.join().unwrap();
+}
+
+#[test]
 fn test_random_source_is_not_read_without_random_sort() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write_bytes("source", b"");
@@ -548,12 +696,56 @@ fn test_random_source_is_not_read_without_random_sort() {
 
 #[test]
 fn test_random_ignore_case() {
+    use uutests::util_name;
+
     let input = "ABC\nABc\nAbC\nAbc\naBC\naBc\nabC\nabc\n";
     new_ucmd!()
         .args(&["-fR"])
         .pipe_in(input)
         .succeeds()
         .stdout_is(input);
+
+    // Keys equal under -f must also hash equal, or a second key can split
+    // them and -u keeps both.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write_bytes("source", &[0; 16]);
+    ts.ucmd()
+        .args(&["-Rfu", "-k1,1", "--random-source=source"])
+        .pipe_in("Alice ticket-1\nalice ticket-2\nXena ticket-3\n")
+        .succeeds()
+        .stdout_str_check(|out| out.lines().count() == 2);
+}
+
+#[test]
+fn test_random_dictionary_order_unique() {
+    use uutests::util_name;
+
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write_bytes("source", &[0; 16]);
+    ts.ucmd()
+        .args(&["-Rdu", "--random-source=source"])
+        .pipe_in("Alice\nalice\nXena\n a\na\nb.\nb\n")
+        .succeeds()
+        .stdout_str_check(|out| out.lines().count() == 6);
+}
+
+#[test]
+fn test_random_unique_keys_of_different_lengths() {
+    use uutests::util_name;
+
+    // Keys that only differ in length must not hash equal, or -u drops one.
+    // The noise byte is one each option ignores.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write_bytes("source", &[0; 16]);
+    let keys = ["a", "aa", "aaa", "aaaa", "ab", "abb", "XZ", "XZZ"];
+    for (option, noise) in [("-Rfu", ""), ("-Rdu", "."), ("-Riu", "\x01")] {
+        let input = keys.join(&format!("{noise}\n")) + noise + "\n";
+        ts.ucmd()
+            .args(&[option, "--random-source=source"])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_str_check(|out| out.lines().count() == keys.len());
+    }
 }
 
 #[test]
@@ -774,11 +966,10 @@ fn month_sort_input_expected(months: &[String]) -> (String, String) {
 
 #[test]
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_french_locale() {
-    let locale = "fr_FR.UTF-8";
-    if !is_locale_available(locale) {
-        return;
-    }
+    let locale = FR_LOCALE;
+    uutests::skip_if_locale_unavailable!(locale);
     // spell-checker:disable
     // On BSD-like, abbreviated month names vary across OS versions (different CLDR data),
     // so we query the system dynamically. On other platforms, glibc values are stable.
@@ -817,11 +1008,10 @@ fn test_month_sort_french_locale() {
 
 #[test]
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_hungarian_locale() {
     let locale = "hu_HU.UTF-8";
-    if !is_locale_available(locale) {
-        return;
-    }
+    uutests::skip_if_locale_unavailable!(locale);
     // spell-checker:disable
     #[cfg(any(
         target_vendor = "apple",
@@ -860,11 +1050,10 @@ fn test_month_sort_hungarian_locale() {
 /// E.g. "av   ril" should NOT match "avril" — GNU treats it as unknown.
 #[test]
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_french_embedded_blanks() {
-    let locale = "fr_FR.UTF-8";
-    if !is_locale_available(locale) {
-        return;
-    }
+    let locale = FR_LOCALE;
+    uutests::skip_if_locale_unavailable!(locale);
     // spell-checker:disable
     // Pick three locale months (indices 2=March, 3=April, 5=June) and verify
     // that inserting blanks into April's name causes a non-match.
@@ -924,11 +1113,10 @@ fn test_month_sort_french_embedded_blanks() {
 
 #[test]
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoLocaleData)]
 fn test_month_sort_japanese_locale() {
     let locale = "ja_JP.UTF-8";
-    if !is_locale_available(locale) {
-        return;
-    }
+    uutests::skip_if_locale_unavailable!(locale);
     // On BSD-like, abbreviated month names may differ, so query dynamically.
     #[cfg(any(
         target_vendor = "apple",
@@ -1066,6 +1254,40 @@ fn test_keys_invalid_number_formats() {
         .stderr_only("sort: invalid number after ',': invalid count at start of '-k0'\n");
 }
 
+#[rstest]
+#[case::field_plus("-k+2")]
+#[case::long_option("--key=+2")]
+#[case::end_and_char_plus("-k2.+1,+2.+2")]
+#[case::leading_blanks("-k\t2, 2")]
+fn test_keys_number_leading_plus_or_blank(#[case] key: &str) {
+    new_ucmd!()
+        .arg(key)
+        .pipe_in("b 2 z\na 3 y\nc 1 x\n")
+        .succeeds()
+        .stdout_only("c 1 x\nb 2 z\na 3 y\n");
+}
+
+#[rstest]
+#[case::plus_zero(
+    "-k+0",
+    "sort: field number is zero: invalid field specification '+0'\n"
+)]
+#[case::plus_blank(
+    "-k+ 2",
+    "sort: invalid number at field start: invalid count at start of '+ 2'\n"
+)]
+#[case::double_plus(
+    "-k++2",
+    "sort: invalid number at field start: invalid count at start of '++2'\n"
+)]
+#[case::plus_only(
+    "-k2.+",
+    "sort: invalid number after '.': invalid count at start of '+'\n"
+)]
+fn test_keys_number_bad_plus(#[case] key: &str, #[case] error: &str) {
+    new_ucmd!().arg(key).fails_with_code(2).stderr_only(error);
+}
+
 #[test]
 fn test_incompatible_options() {
     new_ucmd!()
@@ -1135,6 +1357,35 @@ fn test_incompatible_options() {
         .args(&["-c", "-C"])
         .fails_with_code(2)
         .stderr_only("sort: options '-cC' are incompatible\n");
+}
+
+#[test]
+fn test_key_syntax_error_precedes_inherited_ordering_conflict() {
+    new_ucmd!()
+        .args(&["-hg", "-k1", "-k0"])
+        .fails_with_code(2)
+        .stderr_only("sort: field number is zero: invalid field specification '0'\n");
+}
+
+#[rstest]
+#[case::modern(&["-k2,2"])]
+#[case::legacy(&["+1", "-2"])]
+#[case::one_key_inherits(&["-k1,1n", "-k2,2"])]
+fn test_inherited_ordering_conflict(#[case] keys: &[&str]) {
+    new_ucmd!()
+        .arg("-hg")
+        .args(keys)
+        .fails_with_code(2)
+        .stderr_only("sort: options '-gh' are incompatible\n");
+}
+
+#[test]
+fn test_all_keys_override_conflicting_global_modes() {
+    new_ucmd!()
+        .args(&["-hg", "-k1,1n", "-k2,2r"])
+        .pipe_in("10 a\n2 b\n2 c\n")
+        .succeeds()
+        .stdout_only("2 c\n2 b\n10 a\n");
 }
 
 #[test]
@@ -1309,6 +1560,7 @@ fn test_unterminated_file_not_fused_across_chunk_boundary() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_interleaved() {
     new_ucmd!()
         .arg("-m")
@@ -1320,6 +1572,7 @@ fn test_merge_interleaved() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_preserves_long_lines() {
     use std::fmt::Write;
 
@@ -1379,6 +1632,7 @@ fn test_ext_sort_preserves_long_lines() {
 // receivers while the reader was still sending, and `chunks::read` unwraps that send.
 #[test]
 #[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_write_error_does_not_panic() {
     use std::fs::File;
 
@@ -1403,7 +1657,7 @@ fn test_merge_write_error_does_not_panic() {
             .args(&["-m", "a.txt", "b.txt"])
             .set_stdout(dev_full)
             .fails()
-            .code_is(1)
+            .code_is(2)
             .stderr_contains("No space left on device")
             .stderr_does_not_contain("panicked");
     }
@@ -1479,6 +1733,7 @@ fn test_merge_flush_error_is_reported() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_unique() {
     new_ucmd!()
         .arg("-m")
@@ -1494,6 +1749,7 @@ fn test_merge_unique() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_stable() {
     new_ucmd!()
         .arg("-m")
@@ -1506,6 +1762,7 @@ fn test_merge_stable() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_reversed() {
     new_ucmd!()
         .arg("-m")
@@ -1787,6 +2044,7 @@ fn test_compress() {
 
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_compress_merge() {
     new_ucmd!()
         .args(&[
@@ -1810,6 +2068,7 @@ fn test_compress_merge() {
 
 #[test]
 #[cfg(not(target_os = "android"))]
+#[uutests::wasi_ignore(CompressProgramBypassed)]
 fn test_compress_fail() {
     let result = new_ucmd!()
         .args(&[
@@ -1872,7 +2131,7 @@ fn test_batch_size_too_large() {
             "--batch-size argument '{large_batch_size}' too large"
         ));
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(wasi_runner)))]
     new_ucmd!()
         .arg(format!("--batch-size={large_batch_size}"))
         .fails_with_code(2)
@@ -1880,6 +2139,7 @@ fn test_batch_size_too_large() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_batch_size() {
     new_ucmd!()
         .arg("--batch-size=2")
@@ -1899,6 +2159,7 @@ fn test_merge_batch_size() {
 // TODO(#7542): Re-enable on Android once we figure out why setting limit is broken.
 // #[cfg(any(target_os = "linux", target_os = "android"))]
 #[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_batch_size_with_limit() {
     // Currently need...
     // 3 descriptors for stdin, stdout, stderr
@@ -2138,6 +2399,7 @@ fn test_verifies_files_after_keys() {
 
 #[test]
 #[cfg(unix)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 fn test_verifies_input_files() {
     new_ucmd!()
         .args(&["/dev/random", "nonexistent_file"])
@@ -2175,6 +2437,15 @@ fn test_separator_attached_equals() {
         .pipe_in("a=b=c\nb=a=d\n")
         .succeeds()
         .stdout_only("b=a=d\na=b=c\n");
+}
+
+#[test]
+fn test_separator_like_file_operand_after_double_dash() {
+    // After `--`, a file named `-t=` is an operand and must not be rewritten
+    // to `--field-separator==`.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("-t=", "b\na\n");
+    ucmd.args(&["--", "-t="]).succeeds().stdout_only("a\nb\n");
 }
 
 #[test]
@@ -2230,6 +2501,96 @@ fn test_output_is_input() {
     assert_eq!(at.read("file"), input);
 }
 
+#[rstest]
+#[case::newline('\n', &[])]
+#[case::newline_unique('\n', &["-u"])]
+#[case::nul('\0', &["-z"])]
+#[case::nul_unique('\0', &["-z", "-u"])]
+// Android's app-private filesystem refuses hard links.
+#[cfg(not(target_os = "android"))]
+fn test_merge_output_is_hard_link_to_input(#[case] separator: char, #[case] args: &[&str]) {
+    // Exceed the merge reader's read-ahead so truncation cannot be hidden
+    // by input that has already been buffered.
+    let mut input = String::new();
+    for i in 0..10_000 {
+        write!(input, "{i:06}{separator}").unwrap();
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input", &input);
+    at.hard_link("input", "output");
+
+    ucmd.args(&["-m", "-o", "output", "input"])
+        .args(args)
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("input"), input);
+    assert_eq!(at.read("output"), input);
+}
+
+#[rstest]
+#[case::single_batch(&[])]
+#[case::multiple_batches(&["--batch-size=2"])]
+// Android's app-private filesystem refuses hard links.
+#[cfg(not(target_os = "android"))]
+fn test_merge_output_is_hard_link_to_multiple_inputs(#[case] args: &[&str]) {
+    let mut input = String::new();
+    let mut other = String::new();
+    let mut expected = String::new();
+    for i in 0..10_000 {
+        let even = 2 * i;
+        let odd = even + 1;
+        writeln!(input, "{even:06}").unwrap();
+        writeln!(other, "{odd:06}").unwrap();
+        write!(expected, "{even:06}\n{even:06}\n{odd:06}\n").unwrap();
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input", &input);
+    at.write("other", &other);
+    at.hard_link("input", "alias");
+    at.hard_link("input", "output");
+
+    ucmd.args(&["-m", "-o", "output", "input", "alias", "other"])
+        .args(args)
+        .succeeds()
+        .no_output();
+
+    for file in ["input", "alias", "output"] {
+        assert_eq!(at.read(file), expected);
+    }
+    assert_eq!(at.read("other"), other);
+}
+
+#[rstest]
+#[case::stdin_only(&["-", "updates"], 1)]
+#[case::stdin_and_path(&["-", "ledger", "updates"], 2)]
+fn test_merge_output_is_stdin(#[case] inputs: &[&str], #[case] copies: usize) {
+    // `sort -m -o ledger - updates < ledger`: standard input is the output
+    // file, so it must be read before the output truncates it. With
+    // `- ledger`, both the stdin copy and the path copy are merged.
+    let mut ledger = String::new();
+    let mut expected = String::new();
+    for i in 1..=10_000 {
+        writeln!(ledger, "{i:05}").unwrap();
+        for _ in 0..copies {
+            writeln!(expected, "{i:05}").unwrap();
+        }
+    }
+    expected.push_str("10001\n");
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("ledger", &ledger);
+    at.write("updates", "10001\n");
+
+    ucmd.args(&["-m", "-o", "ledger"])
+        .args(inputs)
+        .set_stdin(std::fs::File::open(at.plus("ledger")).unwrap())
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("ledger"), expected);
+}
+
 #[test]
 fn test_output_file_is_truncated() {
     // The output file is opened without O_TRUNC (so it can also be an input),
@@ -2266,6 +2627,7 @@ fn test_merge_output_file_is_truncated() {
 
 #[test]
 #[cfg(unix)]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 fn test_output_device() {
     new_ucmd!()
         .args(&["-o", "/dev/null"])
@@ -2274,6 +2636,7 @@ fn test_output_device() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoThreadSpawning)]
 fn test_merge_empty_input() {
     new_ucmd!()
         .args(&["-m", "empty.txt"])
@@ -2299,6 +2662,7 @@ fn test_wrong_args_exit_code() {
 
 #[test]
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoPipeSignalSupport)]
 fn test_tmp_files_deleted_on_sigint() {
     use rand::{RngExt as _, SeedableRng, rngs::SmallRng};
     use rustix::process::{Pid, Signal, kill_process};
@@ -2493,11 +2857,12 @@ fn test_args_check_conflict() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 fn test_failed_write_is_reported() {
     new_ucmd!()
         .pipe_in("hello")
         .set_stdout(std::fs::File::create("/dev/full").unwrap())
-        .fails()
+        .fails_with_code(2)
         .stderr_is("sort: write failed: 'standard output': No space left on device\n");
 }
 
@@ -2613,6 +2978,7 @@ fn test_files0_from_empty_input_file() {
 
 #[test]
 #[cfg(unix)]
+#[uutests::wasip2_ignore(OsStringRequiresUtf8)]
 fn test_files0_from_non_utf8_filename() {
     new_ucmd!()
         .args(&["--files0-from", "-"])
@@ -2639,6 +3005,7 @@ fn test_read_error_on_reader_thread(#[case] args: &[&str]) {
 
 #[test]
 #[cfg(unix)]
+#[uutests::wasip2_ignore(OsErrorMessageDiffers)]
 fn test_files0_from_unreadable_source() {
     new_ucmd!()
         .args(&["--files0-from", "."])
@@ -2649,6 +3016,7 @@ fn test_files0_from_unreadable_source() {
 #[cfg(unix)]
 #[test]
 // Test files0-from with non-regular empty file
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 fn test_files0_from_dev_null_is_empty() {
     new_ucmd!()
         .args(&["--files0-from", "/dev/null"])
@@ -2735,6 +3103,7 @@ fn test_files0_from_two_entries_trailing_nul() {
 #[test]
 // Test files0-from with non-UTF-8 filenames
 #[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 fn test_files0_from_non_utf8_content() {
     use std::os::unix::ffi::OsStringExt;
     let (at, mut ucmd) = at_and_ucmd!();
@@ -2873,6 +3242,20 @@ fn test_g_misc() {
 }
 
 #[test]
+fn test_g_signed_inf_and_nan() {
+    new_ucmd!()
+        .arg("-g")
+        .pipe_in("+inf\n1\n-inf\n+INFx\n2\n")
+        .succeeds()
+        .stdout_is("-inf\n1\n2\n+INFx\n+inf\n");
+    new_ucmd!()
+        .arg("-g")
+        .pipe_in("+nan\n1\nnan\n-nan\nx\n-inf\n")
+        .succeeds()
+        .stdout_is("x\n-nan\n+nan\nnan\n-inf\n1\n");
+}
+
+#[test]
 // Test numbers with a large number of digits, where only the last digit is different.
 // We use scientific notation to make sure string sorting does not correctly order them.
 fn test_g_arbitrary() {
@@ -2927,6 +3310,8 @@ fn test_g_float_hex() {
 // spell-checker:disable
 #[test]
 fn test_french_translations() {
+    uutests::skip_if_locale_unavailable!(FR_LOCALE);
+
     // Test that French translations work for clap error messages
     // Set LANG to French and test with an invalid argument
     let result = new_ucmd!()
@@ -2949,6 +3334,11 @@ fn test_argument_suggestion() {
     ];
 
     for (locale, expected_strings) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -2984,6 +3374,11 @@ fn test_clap_localization_unknown_argument() {
     ];
 
     for (locale, expected_strings) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3011,22 +3406,29 @@ fn test_clap_localization_help_message() {
     assert!(stdout_en.contains("Usage:"));
     assert!(stdout_en.contains("Options:"));
 
-    // Test help message in French
-    let result_fr = new_ucmd!()
-        .env("LANG", "fr_FR.UTF-8")
-        .env("LC_ALL", "fr_FR.UTF-8")
-        .arg("--help")
-        .succeeds();
+    // Test help message in French (needs the locale installed on the system)
+    if uutests::util::is_locale_available(FR_LOCALE) {
+        let result_fr = new_ucmd!()
+            .env("LANG", FR_LOCALE)
+            .env("LC_ALL", FR_LOCALE)
+            .arg("--help")
+            .succeeds();
 
-    let stdout_fr = result_fr.stdout_str();
-    assert!(stdout_fr.contains("Utilisation:"));
-    assert!(stdout_fr.contains("Options:"));
+        let stdout_fr = result_fr.stdout_str();
+        assert!(stdout_fr.contains("Utilisation:"));
+        assert!(stdout_fr.contains("Options:"));
+    } else {
+        println!("Skipping French case: locale {FR_LOCALE} is not available");
+    }
 }
 
 #[test]
 fn test_clap_localization_missing_required_argument() {
     // Test missing required argument
-    let result_en = new_ucmd!().env("LC_ALL", "en_US.UTF-8").arg("-k").fails();
+    let result_en = new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("-k")
+        .fails_with_code(2);
 
     let stderr_en = result_en.stderr_str();
     assert!(stderr_en.contains(" a value is required for '--key <key>' but none was supplied"));
@@ -3047,6 +3449,11 @@ fn test_clap_localization_invalid_value() {
     ];
 
     for (locale, expected_message) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3065,6 +3472,11 @@ fn test_help_colors_enabled() {
     let test_cases = vec![("en_US.UTF-8", "Usage"), ("fr_FR.UTF-8", "Utilisation")];
 
     for (locale, usage_word) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3090,6 +3502,11 @@ fn test_help_colors_disabled() {
     let test_cases = vec![("en_US.UTF-8", "Usage"), ("fr_FR.UTF-8", "Utilisation")];
 
     for (locale, usage_word) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3117,6 +3534,11 @@ fn test_error_colors_enabled() {
     ];
 
     for (locale, error_word, tip_word) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3153,6 +3575,11 @@ fn test_error_colors_disabled() {
     ];
 
     for (locale, error_word, tip_word) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3181,6 +3608,11 @@ fn test_argument_suggestion_colors_enabled() {
     ];
 
     for (locale, _tip_word, suggestion) in test_cases {
+        // English strings are embedded; other locales must be installed on the system
+        if locale != "en_US.UTF-8" && !uutests::util::is_locale_available(locale) {
+            println!("Skipping {locale} case: locale not available on this system");
+            continue;
+        }
         let result = new_ucmd!()
             .env("LANG", locale)
             .env("LC_ALL", locale)
@@ -3214,6 +3646,35 @@ fn test_debug_key_annotations() {
     let output = debug_key_annotation_output(&ts);
 
     assert_eq!(output, EXPECTED_DEBUG_KEY_ANNOTATION);
+}
+
+#[test]
+fn test_debug_annotations_edge_cases() {
+    for (args, input, expected) in [
+        // -r alone, unlike a key or -R, brings in no last resort comparison
+        (&["-r"][..], "2\n1\n", "2\n_\n1\n_\n"),
+        (&["-k1"], "x\n", "x\n_\n_\n"),
+        (&["-R"], "x\n", "x\n_\n_\n"),
+        // a number is looked for after the blanks of the key
+        (&["-n"], "  x\n", "  x\n  ^ no match for key\n___\n"),
+        (&["-k2n"], "1  \n", "1  \n   ^ no match for key\n___\n"),
+        (&["-n"], " \r5\n", " \r5\n ^ no match for key\n__\n"),
+        // control characters take no column
+        (&[], "a\u{1}b\n", "a\u{1}b\n__\n"),
+        (
+            &["-n"],
+            "\u{1}\n",
+            "\u{1}\n^ no match for key\n^ no match for key\n",
+        ),
+    ] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .arg("--debug")
+            .args(args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
 }
 
 #[test]
@@ -3647,8 +4108,10 @@ fn test_color_environment_variables() {
 
 #[test]
 fn test_start_buffer() {
+    use uucore::io::DEFAULT_BUF_SIZE;
+
     // Test that a file with the exact same size as the start buffer is handled correctly
-    const FILE_B: &[u8] = &[b'b'; 8_000];
+    const FILE_B: &[u8] = &[b'b'; DEFAULT_BUF_SIZE];
     const FILE_A: &[u8] = b"aaa";
 
     let mut expected = FILE_A.to_vec();
@@ -3721,6 +4184,7 @@ fn test_locale_collation_utf8() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoLocaleData)]
 fn test_locale_interleaved_en_us_utf8() {
     // Test case for issue: locale-based collation support
     // In en_US.UTF-8, lowercase and uppercase letters should interleave
@@ -3756,11 +4220,7 @@ fn test_locale_posix_byte_order() {
 
 #[test]
 fn test_locale_with_ignore_case_flag() {
-    // When -f (ignore case) is used, the comparison uses custom_str_cmp
-    // which converts to uppercase for comparison. With -f flag, all letters
-    // are treated as equivalent regardless of case, so original order is preserved
-    // for equal keys (stable sort behavior within equal elements).
-    // Note: This may differ slightly from GNU in tie-breaking behavior.
+    // Case folding groups both spellings of each letter together.
     let result = new_ucmd!()
         .env("LC_ALL", "en_US.UTF-8")
         .arg("-f")
@@ -3793,6 +4253,7 @@ fn test_locale_with_ignore_case_flag() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoLocaleData)]
 fn test_locale_complex_utf8_sorting() {
     // More complex test with mixed case and special characters
     // In en_US.UTF-8, should respect locale collation rules
@@ -3817,6 +4278,7 @@ fn test_locale_posix_sort_debug_message() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoLocaleData)]
 fn test_locale_utf8_sort_debug_message() {
     new_ucmd!()
         .env("LC_ALL", "en_US.UTF-8")
@@ -3837,7 +4299,7 @@ fn test_failed_to_set_locale_debug_message() {
 
     result.stderr_contains("text ordering performed using simple byte comparison");
 
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(all(target_os = "linux", target_env = "gnu", not(wasi_runner)))]
     result.stderr_contains("failed to set locale");
 }
 
@@ -3871,6 +4333,7 @@ fn test_empty_input_empty_output() {
 }
 
 #[test]
+#[uutests::wasi_ignore(NoLocaleData)]
 fn test_consistent_sorting_with_i18n_collate() {
     // Regression test for issue #11980
     // Lexicographic fallback sorting for equal sorting keys for 01 and 0_1
@@ -3889,6 +4352,84 @@ fn test_consistent_sorting_with_i18n_collate() {
         .arg("fix_i18n_collate_inconsistency_2.txt")
         .succeeds()
         .stdout_is(expected_output);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_unique_key_keeps_keys_the_collator_cannot_tell_apart() {
+    // The collator gives U+200B no weight, so these keys compare `Equal`
+    // there, but they are different strings and `-u` must keep both.
+    let locale = "en_US.UTF-8";
+    let out = new_ucmd!()
+        .env("LC_ALL", locale)
+        .args(&["-u", "-k1,1"])
+        .pipe_in("ab x\na\u{200b}b y\n")
+        .succeeds()
+        .stdout_move_str();
+    // GNU orders the tie like a full sort does: by reversed bytes.
+    assert_eq!(out, "a\u{200b}b y\nab x\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_merge_breaks_collator_ties_like_a_full_sort() {
+    // The collator gives U+200B and `_` no weight, so these pairs tie there. A
+    // full sort orders such a tie by reversed bytes, and `-m` must do the same
+    // rather than fall back to the file order or to forward bytes.
+    let locale = "en_US.UTF-8";
+    for (first, second, expected) in [
+        ("ab", "a\u{200b}b", "a\u{200b}b\nab\n"),
+        ("01", "0_1", "0_1\n01\n"),
+    ] {
+        let ts = TestScenario::new("sort");
+        ts.fixtures.write("a.txt", &format!("{first}\n"));
+        ts.fixtures.write("b.txt", &format!("{second}\n"));
+
+        ts.ucmd()
+            .env("LC_ALL", locale)
+            .args(&["a.txt", "b.txt"])
+            .succeeds()
+            .stdout_is(expected);
+        ts.ucmd()
+            .env("LC_ALL", locale)
+            .args(&["-m", "a.txt", "b.txt"])
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_merge_unique() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("catalog", "SKU1\nSKU-2\n");
+    at.write("updates", "sku-2\n");
+    ucmd.env("LC_ALL", "en_US.UTF-8")
+        .args(&["-mfu", "catalog", "updates"])
+        .succeeds()
+        .stdout_only("SKU1\nSKU-2\n");
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_field_keys() {
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["-t|", "-k1,1f", "-k2,2n", "-k3,3f", "-u"])
+        .pipe_in("sku-2|10|WH-2\nSKU1|10|X\nSKU-2|10|WH1\nSKU2|2|A\nsKu-2|10|wh1\nSKU-2|2|X\n")
+        .succeeds()
+        .stdout_only("SKU1|10|X\nSKU-2|2|X\nSKU-2|10|WH1\nsku-2|10|WH-2\nSKU2|2|A\n");
+}
+
+#[test]
+#[uutests::wasi_ignore(NoLocaleData)]
+fn test_ignore_case_locale_unique_control_bytes() {
+    new_ucmd!()
+        .env("LC_ALL", "en_US.UTF-8")
+        .arg("-fu")
+        .pipe_in("ITEM\x01\nitem\x02\nItem\x01\n")
+        .succeeds()
+        .stdout_only("ITEM\x01\nitem\x02\n");
 }
 
 #[test]
@@ -3936,6 +4477,38 @@ fn test_merge_locale_collation() {
             .succeeds()
             .stdout_is(expected);
     }
+}
+
+#[test]
+fn test_sort_locale_symbols() {
+    // glibc ignores symbols like `+` and `|` at the first level, as it does punctuation
+    for (input, expected) in [("+5\n10\n", "10\n+5\n"), ("|b|\na\n", "a\n|b|\n")] {
+        new_ucmd!()
+            .env("LC_ALL", "en_US.UTF-8")
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
+#[cfg(feature = "comm")]
+fn test_sort_locale_symbols_comm_check_order() {
+    // comm must accept as sorted what sort wrote in the same locale
+    let scene = TestScenario::new("sort");
+    let sorted = scene
+        .ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .pipe_in("+5\n10\n")
+        .succeeds()
+        .stdout_move_str();
+    scene.fixtures.write("sorted", &sorted);
+    scene
+        .ccmd("comm")
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["--check-order", "-12", "sorted", "sorted"])
+        .succeeds()
+        .stdout_only(sorted);
 }
 
 #[test]
@@ -4266,8 +4839,57 @@ fn test_numeric_looking_file_names_are_kept_verbatim(
 fn test_debug_incompatible_with_output() {
     let (at, mut ucmd) = at_and_ucmd!();
     ucmd.args(&["-o", "out", "--debug"])
-        .pipe_in("b\na\n")
         .fails_with_code(2)
         .stderr_only("sort: options '-o --debug' are incompatible\n");
     assert!(!at.file_exists("out"));
+}
+
+#[test]
+fn test_debug_incompatible_with_check() {
+    for (args, opt) in [
+        (&["-c", "--debug"][..], "c"),
+        (&["--debug", "--check=diagnose-first"], "c"),
+        (&["-C", "--debug"], "C"),
+        (&["--check=quiet", "--debug"], "C"),
+        // reported before the other problems with -c
+        (&["-c", "--debug", "-o", "out"], "c"),
+        (&["-c", "--debug", "a", "b"], "c"),
+    ] {
+        new_ucmd!()
+            .args(args)
+            .fails_with_code(2)
+            .stderr_only(format!("sort: options '-{opt} --debug' are incompatible\n"));
+    }
+}
+
+#[rstest]
+#[case::shared_prefix(|i| format!("/opt/spool/queue/{:05}", i * 7919 % 6007).into_bytes())]
+#[case::few_directories(|i| format!("/{}/{:05}", ["etc/init", "home/eve", "mnt"][i % 3], i * 7919 % 6007).into_bytes())]
+#[case::trailing_nuls(|i| [b"key".as_slice(), &vec![0; i * 31 % 40]].concat())]
+#[case::nested_prefixes(|i| vec![b'z'; i * 7919 % 607])]
+#[case::high_bytes(|i| vec![(i * 89 % 251) as u8 | 0x80, (i % 7) as u8 + b'0'])]
+#[case::descending(|i| format!("{:05}", 9000 - i).into_bytes())]
+fn test_c_locale_byte_order(
+    #[case] line: fn(usize) -> Vec<u8>,
+    // sequential and parallel
+    #[values(500, 6000)] count: usize,
+    #[values(false, true)] reverse: bool,
+) {
+    let mut lines: Vec<_> = (0..count).map(line).collect();
+    let mut input = lines.join(&b'\n');
+    input.push(b'\n');
+
+    lines.sort();
+    if reverse {
+        lines.reverse();
+    }
+    let mut expected = lines.join(&b'\n');
+    expected.push(b'\n');
+
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(if reverse { &["-r"] } else { &[] })
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only_bytes(expected);
 }

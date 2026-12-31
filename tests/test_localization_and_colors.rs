@@ -7,6 +7,9 @@ use std::collections::HashSet;
 use std::process::Command;
 use std::str;
 
+// Locale used by the French translation/color tests
+const FR_LOCALE: &str = "fr_FR.UTF-8";
+
 // Use the same binary as other tests
 #[ctor::ctor(unsafe)]
 fn init() {
@@ -172,6 +175,8 @@ fn test_error_messages_have_colors() {
 /// Test that help messages are translated to French
 #[test]
 fn test_help_messages_french_translation() {
+    uutests::skip_if_locale_unavailable!(FR_LOCALE);
+
     let utilities = get_all_enabled_utilities();
     let skip_utilities = get_utilities_to_skip();
 
@@ -214,6 +219,8 @@ fn test_help_messages_french_translation() {
 /// Test that error messages are translated to French
 #[test]
 fn test_error_messages_french_translation() {
+    uutests::skip_if_locale_unavailable!(FR_LOCALE);
+
     let utilities = get_all_enabled_utilities();
     let skip_utilities = get_utilities_to_skip();
 
@@ -258,6 +265,8 @@ fn test_error_messages_french_translation() {
 /// Test that colors work with French translations
 #[test]
 fn test_french_colored_error_messages() {
+    uutests::skip_if_locale_unavailable!(FR_LOCALE);
+
     let utilities = get_all_enabled_utilities();
     let skip_utilities = get_utilities_to_skip();
 
@@ -304,4 +313,30 @@ fn test_french_colored_error_messages() {
             }
         }
     }
+}
+
+/// English strings are embedded, so an English run must not look for or read
+/// locale files
+#[cfg(all(target_os = "linux", not(wasi_runner), feature = "true"))]
+#[test]
+fn test_english_does_not_touch_locales_dir() {
+    let Ok(output) = Command::new("strace")
+        .args(["-qq", "-f", "-e", "trace=file"])
+        .arg(uutests::util::get_tests_binary())
+        .args(["true", "--help"])
+        .env("LANG", "en_US.UTF-8")
+        .output()
+    else {
+        return;
+    };
+    let trace = String::from_utf8_lossy(&output.stderr);
+    if !trace.contains('(') {
+        return; // strace unavailable, e.g. restricted ptrace in a container
+    }
+    let lookups: Vec<_> = trace.lines().filter(|l| l.contains("locales")).collect();
+    assert!(
+        lookups.is_empty(),
+        "true accessed locale files:\n{}",
+        lookups.join("\n")
+    );
 }

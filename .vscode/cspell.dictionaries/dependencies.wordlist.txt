@@ -6,6 +6,7 @@ bstr
 bytecount
 byteorder
 clap_mangen
+flate
 foldhash
 hashbrown
 icu_datetime
@@ -16,6 +17,8 @@ memmap2
 parse_datetime
 rand_chacha
 rustix
+serde
+simdutf
 tempfile
 textwrap
 thiserror

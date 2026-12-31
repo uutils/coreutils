@@ -15,10 +15,13 @@ use unicode_width::UnicodeWidthChar;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::show;
 use uucore::translate;
 
 const TAB_WIDTH: usize = 8;
+/// Smallest rejected width: leaves room for a tab stop past the width.
+const TOO_WIDE: usize = usize::MAX - TAB_WIDTH;
 const NL: u8 = b'\n';
 const CR: u8 = b'\r';
 const TAB: u8 = b'\t';
@@ -61,9 +64,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let spaces = matches.get_flag(options::SPACES);
     let poss_width = matches.get_one::<String>(options::WIDTH).cloned();
 
+    // leading blanks are skipped, trailing ones are not.
     let width = match poss_width {
-        Some(inp_width) => match inp_width.parse::<usize>() {
-            Ok(0) => {
+        Some(inp_width) => match inp_width
+            .trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C'])
+            .parse::<usize>()
+        {
+            Ok(0 | TOO_WIDE..) => {
                 return Err(USimpleError::new(
                     1,
                     translate!("fold-error-width-out-of-range", "width" => inp_width.quote()),
@@ -115,7 +122,7 @@ pub fn uu_app() -> Command {
                 .long(options::CHARACTERS)
                 .short('c')
                 .help(translate!("fold-characters-help"))
-                .conflicts_with(options::BYTES)
+                .overrides_with(options::BYTES)
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -237,9 +244,7 @@ fn fold(
             match File::open(Path::new(filename)) {
                 Ok(f) => file_buf = f,
                 Err(e) => {
-                    show!(e.map_err_context(|| {
-                        uucore::quoting_style::locale_aware_shell_escape(filename)
-                    }));
+                    show!(e.map_err_context(|| locale_aware_shell_escape(filename)));
                     continue;
                 }
             }
@@ -247,14 +252,14 @@ fn fold(
         });
 
         if bytes {
-            fold_file_bytewise(buffer, spaces, width, &mut output)?;
+            fold_file_bytewise(buffer, filename, spaces, width, &mut output)?;
         } else {
             let mode = if characters {
                 WidthMode::Characters
             } else {
                 WidthMode::Columns
             };
-            fold_file(buffer, spaces, width, mode, &mut output)?;
+            fold_file(buffer, filename, spaces, width, mode, &mut output)?;
         }
     }
 
@@ -262,6 +267,14 @@ fn fold(
         .flush()
         .map_err_context(|| translate!("fold-error-failed-to-write"))?;
     Ok(())
+}
+
+/// End this input on a read error so the caller can finish folding buffered text.
+fn fill_buf_or_eof<'a>(input: &'a mut impl BufRead, filename: &OsStr) -> &'a [u8] {
+    input.fill_buf().unwrap_or_else(|err| {
+        show!(err.map_err_context(|| locale_aware_shell_escape(filename)));
+        &[]
+    })
 }
 
 /// Fold `file` to fit `width` (number of columns), counting all characters as
@@ -274,6 +287,7 @@ fn fold(
 ///  If `spaces` is `true`, attempt to break lines at whitespace boundaries.
 fn fold_file_bytewise<T: Read, W: Write>(
     mut file: BufReader<T>,
+    filename: &OsStr,
     spaces: bool,
     width: usize,
     output: &mut W,
@@ -287,9 +301,7 @@ fn fold_file_bytewise<T: Read, W: Write>(
         // bounded even on endless streams like /dev/zero, where the old
         // read_until(NL, ..) would buffer forever waiting for a newline.
         while line.len() <= width {
-            let buf = file
-                .fill_buf()
-                .map_err_context(|| translate!("fold-error-readline"))?;
+            let buf = fill_buf_or_eof(&mut file, filename);
             if buf.is_empty() {
                 break;
             }
@@ -692,38 +704,39 @@ fn process_non_utf8_line<W: Write>(line: &[u8], ctx: &mut FoldContext<'_, W>) ->
 /// Process buffered bytes, emitting output for valid UTF-8 prefixes and
 /// deferring incomplete sequences until more input arrives.
 ///
-/// If the buffer contains invalid UTF-8, it is handled in non-UTF-8 mode and
-/// the buffer is fully consumed.
+/// Invalid bytes are handled in non-UTF-8 mode one sequence at a time, so the
+/// valid UTF-8 around them is still folded by character.
 fn process_pending_chunk<W: Write>(
     pending: &mut Vec<u8>,
     ctx: &mut FoldContext<'_, W>,
 ) -> UResult<()> {
-    while !pending.is_empty() {
-        match std::str::from_utf8(pending) {
+    let mut start = 0;
+    while start < pending.len() {
+        match std::str::from_utf8(&pending[start..]) {
             Ok(valid) => {
                 process_utf8_line(valid, ctx)?;
-                pending.clear();
-                break;
+                start = pending.len();
             }
             Err(err) => {
-                if err.error_len().is_some() {
-                    let res = process_non_utf8_line(pending, ctx);
-                    pending.clear();
-                    res?;
-                    break;
+                let valid_up_to = start + err.valid_up_to();
+                if valid_up_to > start {
+                    let valid =
+                        std::str::from_utf8(&pending[start..valid_up_to]).expect("valid prefix");
+                    process_utf8_line(valid, ctx)?;
+                    start = valid_up_to;
                 }
 
-                let valid_up_to = err.valid_up_to();
-                if valid_up_to == 0 {
+                // An incomplete sequence at the end waits for more input.
+                let Some(error_len) = err.error_len() else {
                     break;
-                }
+                };
 
-                let valid = std::str::from_utf8(&pending[..valid_up_to]).expect("valid prefix");
-                process_utf8_line(valid, ctx)?;
-                pending.drain(..valid_up_to);
+                process_non_utf8_line(&pending[start..start + error_len], ctx)?;
+                start += error_len;
             }
         }
     }
+    pending.drain(..start);
 
     Ok(())
 }
@@ -739,6 +752,7 @@ fn process_pending_chunk<W: Write>(
 #[allow(clippy::cognitive_complexity)]
 fn fold_file<T: Read, W: Write>(
     mut file: BufReader<T>,
+    filename: &OsStr,
     spaces: bool,
     width: usize,
     mode: WidthMode,
@@ -761,9 +775,7 @@ fn fold_file<T: Read, W: Write>(
         };
 
         loop {
-            let buffer = file
-                .fill_buf()
-                .map_err_context(|| translate!("fold-error-readline"))?;
+            let buffer = fill_buf_or_eof(&mut file, filename);
             if buffer.is_empty() {
                 break;
             }

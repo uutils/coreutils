@@ -8,13 +8,15 @@
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Write, stdin, stdout};
 use std::num::IntErrorKind;
 use std::path::Path;
 use std::str::from_utf8;
 use uucore::char_width::char_width_at;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, set_exit_code};
+use uucore::io::InputReader;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::{format_usage, show, translate};
 
 pub mod options {
@@ -26,9 +28,12 @@ pub mod options {
 
 static DEFAULT_TABSTOP: usize = 8;
 
+/// Characters that separate the values of a tab stop list.
+const TAB_STOP_SEPARATORS: [char; 3] = [' ', '\t', ','];
+
 /// The mode to use when replacing tabs beyond the last one specified in
 /// the `--tabs` argument.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum RemainingMode {
     None,
     Slash,
@@ -51,6 +56,8 @@ enum ParseError {
     SpecifierOnlyAllowedWithLastValue(String),
     #[error("{}", translate!("expand-error-tab-size-cannot-be-zero"))]
     TabSizeCannotBeZero,
+    #[error("{}", translate!("expand-error-specifiers-mutually-exclusive"))]
+    SpecifiersMutuallyExclusive,
     #[error("{}", translate!("expand-error-tab-size-too-large", "size" => .0.quote()))]
     TabSizeTooLarge(String),
     #[error("{}", translate!("expand-error-tab-sizes-must-be-ascending"))]
@@ -69,7 +76,7 @@ impl UError for ParseError {}
 /// list specified here.
 fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
     // Leading spaces, tabs, and commas are ignored.
-    let s = s.trim_start_matches([' ', '\t', ',']);
+    let s = s.trim_start_matches(TAB_STOP_SEPARATORS);
 
     // If there were only spaces, tabs, and commas in the string, just use the
     // default tabstops.
@@ -79,8 +86,10 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
 
     let mut nums = vec![];
     let mut remaining_mode = RemainingMode::None;
-    let mut is_specifier_already_used = false;
-    for word in s.split([' ', '\t', ',']) {
+    // The specifier that already got a number, even if that number was zero.
+    let mut used_specifier = RemainingMode::None;
+    let mut is_size_zero = false;
+    for word in s.split(TAB_STOP_SEPARATORS) {
         let bytes = word.as_bytes();
         for i in 0..bytes.len() {
             match bytes[i] {
@@ -90,6 +99,27 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
                     // Parse a number from the byte sequence.
                     let s = from_utf8(&bytes[i..]).unwrap();
                     match s.parse::<usize>() {
+                        // Only the last value can have a specifier.
+                        Ok(_) if used_specifier != RemainingMode::None => {
+                            if remaining_mode != used_specifier {
+                                return Err(ParseError::SpecifiersMutuallyExclusive);
+                            }
+                            let specifier = if used_specifier == RemainingMode::Slash {
+                                "/"
+                            } else {
+                                "+"
+                            };
+                            return Err(ParseError::SpecifierOnlyAllowedWithLastValue(
+                                specifier.to_string(),
+                            ));
+                        }
+                        // `+0` or `/0` sets no tab size: the list (or the
+                        // default, if there is no list) is used as given.
+                        Ok(0) if remaining_mode != RemainingMode::None => {
+                            used_specifier = remaining_mode;
+                            is_size_zero = true;
+                            break;
+                        }
                         // Tab size must be positive.
                         Ok(0) => return Err(ParseError::TabSizeCannotBeZero),
                         // Tab stops must be ascending. A number after `/` or `+` is a
@@ -101,18 +131,7 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
                             return Err(ParseError::TabSizesMustBeAscending);
                         }
                         Ok(num) => {
-                            if is_specifier_already_used {
-                                let specifier = if remaining_mode == RemainingMode::Slash {
-                                    "/".to_string()
-                                } else {
-                                    "+".to_string()
-                                };
-                                return Err(ParseError::SpecifierOnlyAllowedWithLastValue(
-                                    specifier,
-                                ));
-                            } else if remaining_mode != RemainingMode::None {
-                                is_specifier_already_used = true;
-                            }
+                            used_specifier = remaining_mode;
 
                             // Append this tab stop to the list of all tabstops.
                             nums.push(num);
@@ -138,6 +157,13 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
             }
         }
     }
+
+    // A specifier without a number, or with a zero, leaves the list as given.
+    remaining_mode = if is_size_zero {
+        RemainingMode::None
+    } else {
+        used_specifier
+    };
     // If no numbers could be parsed (for example, if `s` were "+,+,+"),
     // then just use the default tabstops.
     if nums.is_empty() {
@@ -148,6 +174,25 @@ fn tabstops_parse(s: &str) -> Result<(RemainingMode, Vec<usize>), ParseError> {
         remaining_mode = RemainingMode::None;
     }
     Ok((remaining_mode, nums))
+}
+
+/// Join the values of a repeated `--tabs` into one list. A `+N` or `/N` ending
+/// one of them applies after all the tab stops, so it is moved to the end.
+fn join_tabs_values<'a>(values: impl Iterator<Item = &'a str>) -> String {
+    let mut stops = vec![];
+    let mut specifiers = vec![];
+    for value in values {
+        let value = value.trim_end_matches(TAB_STOP_SEPARATORS);
+        let start = value.rfind(TAB_STOP_SEPARATORS).map_or(0, |i| i + 1);
+        if value[start..].starts_with(['+', '/']) {
+            specifiers.push(&value[start..]);
+            stops.push(value[..start].trim_end_matches(TAB_STOP_SEPARATORS));
+        } else {
+            stops.push(value);
+        }
+    }
+    stops.extend(specifiers);
+    stops.join(",")
 }
 
 struct Options {
@@ -164,7 +209,7 @@ struct Options {
 impl Options {
     fn new(matches: &ArgMatches) -> Result<Self, ParseError> {
         let (remaining_mode, tabstops) = match matches.get_many::<String>(options::TABS) {
-            Some(s) => tabstops_parse(&s.map(String::as_str).collect::<Vec<_>>().join(","))?,
+            Some(s) => tabstops_parse(&join_tabs_values(s.map(String::as_str)))?,
             None => (RemainingMode::None, vec![DEFAULT_TABSTOP]),
         };
 
@@ -259,9 +304,9 @@ pub fn uu_app() -> Command {
     )
 }
 
-fn open(path: &OsString) -> UResult<BufReader<Box<dyn Read>>> {
+fn open(path: &OsString) -> UResult<InputReader> {
     if path == "-" {
-        return Ok(BufReader::new(Box::new(stdin()) as Box<dyn Read>));
+        return Ok(InputReader::Stdin(stdin().lock()));
     }
     let path_ref = Path::new(path);
     // some platforms cannot catch this as read error. accept additional overhead.
@@ -269,13 +314,13 @@ fn open(path: &OsString) -> UResult<BufReader<Box<dyn Read>>> {
     if path_ref.is_dir() {
         return Err(uucore::error::USimpleError::new(
             1,
-            translate!("expand-error-is-directory", "file" => path.maybe_quote()),
+            translate!("expand-error-is-directory", "file" => locale_aware_shell_escape(path)),
         ));
     }
-    let file = File::open(path_ref).map_err_context(|| path.maybe_quote().to_string())?;
+    let file = File::open(path_ref).map_err_context(|| locale_aware_shell_escape(path))?;
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     let _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::Sequential);
-    Ok(BufReader::new(Box::new(file) as Box<dyn Read>))
+    Ok(InputReader::File(BufReader::new(file)))
 }
 
 /// Compute the number of spaces to the next tabstop.
@@ -288,7 +333,7 @@ fn open(path: &OsString) -> UResult<BufReader<Box<dyn Read>>> {
 /// in the `tabstops` slice is interpreted as a relative number of
 /// spaces, which this function will return for every input value of
 /// `col` beyond the end of the second-to-last element of `tabstops`.
-fn next_tabstop(tabstops: &[usize], col: usize, remaining_mode: &RemainingMode) -> usize {
+fn next_tabstop(tabstops: &[usize], col: usize, remaining_mode: RemainingMode) -> usize {
     let num_tabstops = tabstops.len();
     match remaining_mode {
         RemainingMode::Plus => {
@@ -320,6 +365,14 @@ fn next_tabstop(tabstops: &[usize], col: usize, remaining_mode: &RemainingMode) 
             }
         }
     }
+}
+
+/// Where the output is in the current line.
+struct LineState {
+    /// The column of the cursor.
+    col: usize,
+    /// Whether only blanks have been seen so far, for `--initial`.
+    init: bool,
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -380,26 +433,30 @@ fn expand_buf(
     output: &mut BufWriter<std::io::Stdout>,
     tabstops: &[usize],
     options: &Options,
-    col: &mut usize,
+    line: &mut LineState,
 ) -> std::io::Result<()> {
     use self::CharType::{Backspace, Other, Tab};
 
+    // The state carries over to the next buffer and the next file, as they
+    // continue the same line. Copied into locals so that the loop does not
+    // reload it through the reference after every write.
+    let LineState { mut col, mut init } = *line;
+    let mut byte = 0;
+
     // Fast path: if there are no tabs, backspaces, and (in UTF-8 mode or no carriage returns),
-    // we can write the buffer directly without character-by-character processing.
+    // the lines can be written directly without character-by-character processing.
     // Single pass with early exit instead of up to 3 separate .contains() scans.
+    // Only the complete lines are written this way, the rest of the buffer goes
+    // through the loop below so that the column is known when the line goes on.
     let needs_processing = buf
         .iter()
         .any(|&b| b == b'\t' || b == b'\x08' || (!options.utf8 && b == b'\r'));
-    if !needs_processing {
-        output.write_all(buf)?;
-        if let Some(n) = buf.iter().rposition(|&b| b == b'\n') {
-            *col = buf.len() - n - 1;
-        }
-        return Ok(());
+    if !needs_processing && let Some(n) = buf.iter().rposition(|&b| b == b'\n') {
+        output.write_all(&buf[..=n])?;
+        col = 0;
+        init = true;
+        byte = n + 1;
     }
-
-    let mut byte = 0;
-    let mut init = true;
 
     while byte < buf.len() {
         // Write a run of plain one-column ASCII bytes at once.
@@ -412,7 +469,7 @@ fn expand_buf(
             if init {
                 init = plain.iter().all(|&b| b == b' ');
             }
-            *col += plain.len();
+            col += plain.len();
             output.write_all(plain)?;
             byte = end;
             continue;
@@ -424,8 +481,8 @@ fn expand_buf(
         match ctype {
             Tab => {
                 // figure out how many spaces to the next tabstop
-                let nts = next_tabstop(tabstops, *col, &options.remaining_mode);
-                *col += nts;
+                let nts = next_tabstop(tabstops, col, options.remaining_mode);
+                col += nts;
 
                 // now dump out either spaces if we're expanding, or a literal tab if we're not
                 if init || !options.iflag {
@@ -435,7 +492,7 @@ fn expand_buf(
                 }
             }
             Backspace => {
-                *col = col.saturating_sub(1);
+                col = col.saturating_sub(1);
 
                 // if we're writing anything other than a space, then we're
                 // done with the line's leading spaces
@@ -446,7 +503,7 @@ fn expand_buf(
                 output.write_all(&buf[byte..byte + nbytes])?;
             }
             Other => {
-                *col += cwidth;
+                col += cwidth;
 
                 // if we're writing anything other than a space, then we're
                 // done with the line's leading spaces
@@ -455,7 +512,7 @@ fn expand_buf(
                 }
 
                 if buf[byte] == b'\n' {
-                    *col = 0;
+                    col = 0;
                     init = true;
                 }
 
@@ -466,6 +523,7 @@ fn expand_buf(
         byte += nbytes; // advance the pointer
     }
 
+    *line = LineState { col, init };
     Ok(())
 }
 
@@ -473,20 +531,20 @@ fn expand_file(
     file: &OsString,
     output: &mut BufWriter<std::io::Stdout>,
     options: &Options,
+    line: &mut LineState,
 ) -> UResult<()> {
     let mut input = open(file)?;
     let ts = options.tabstops.as_ref();
-    let mut col = 0;
     loop {
         match input.fill_buf() {
             Ok([]) => break,
             Ok(buf) => {
-                expand_buf(buf, output, ts, options, &mut col)
+                expand_buf(buf, output, ts, options, line)
                     .map_err_context(|| translate!("expand-error-failed-to-write-output"))?;
                 let len = buf.len();
                 input.consume(len);
             }
-            Err(e) => return Err(e.map_err_context(|| file.maybe_quote().to_string())),
+            Err(e) => return Err(e.map_err_context(|| locale_aware_shell_escape(file))),
         }
     }
     Ok(())
@@ -494,9 +552,12 @@ fn expand_file(
 
 fn expand(options: &Options) -> UResult<()> {
     let mut output = BufWriter::new(stdout());
+    // The files are one stream: a line without a newline at the end of a file
+    // goes on in the next one.
+    let mut line = LineState { col: 0, init: true };
 
     for file in &options.files {
-        if let Err(e) = expand_file(file, &mut output, options) {
+        if let Err(e) = expand_file(file, &mut output, options, &mut line) {
             show!(e);
             set_exit_code(1);
         }
@@ -517,31 +578,31 @@ mod tests {
 
     #[test]
     fn test_next_tabstop_remaining_mode_none() {
-        assert_eq!(next_tabstop(&[1, 5], 0, &RemainingMode::None), 1);
-        assert_eq!(next_tabstop(&[1, 5], 3, &RemainingMode::None), 2);
-        assert_eq!(next_tabstop(&[1, 5], 6, &RemainingMode::None), 1);
+        assert_eq!(next_tabstop(&[1, 5], 0, RemainingMode::None), 1);
+        assert_eq!(next_tabstop(&[1, 5], 3, RemainingMode::None), 2);
+        assert_eq!(next_tabstop(&[1, 5], 6, RemainingMode::None), 1);
     }
 
     #[test]
     fn test_next_tabstop_remaining_mode_plus() {
-        assert_eq!(next_tabstop(&[1, 5], 0, &RemainingMode::Plus), 1);
-        assert_eq!(next_tabstop(&[1, 5], 3, &RemainingMode::Plus), 3);
-        assert_eq!(next_tabstop(&[1, 5], 6, &RemainingMode::Plus), 5);
+        assert_eq!(next_tabstop(&[1, 5], 0, RemainingMode::Plus), 1);
+        assert_eq!(next_tabstop(&[1, 5], 3, RemainingMode::Plus), 3);
+        assert_eq!(next_tabstop(&[1, 5], 6, RemainingMode::Plus), 5);
     }
 
     #[test]
     fn test_next_tabstop_remaining_mode_plus_does_not_overflow() {
         assert_eq!(
-            next_tabstop(&[1, usize::MAX - 2], usize::MAX, &RemainingMode::Plus),
+            next_tabstop(&[1, usize::MAX - 2], usize::MAX, RemainingMode::Plus),
             usize::MAX - 3
         );
     }
 
     #[test]
     fn test_next_tabstop_remaining_mode_slash() {
-        assert_eq!(next_tabstop(&[1, 5], 0, &RemainingMode::Slash), 1);
-        assert_eq!(next_tabstop(&[1, 5], 3, &RemainingMode::Slash), 2);
-        assert_eq!(next_tabstop(&[1, 5], 6, &RemainingMode::Slash), 4);
+        assert_eq!(next_tabstop(&[1, 5], 0, RemainingMode::Slash), 1);
+        assert_eq!(next_tabstop(&[1, 5], 3, RemainingMode::Slash), 2);
+        assert_eq!(next_tabstop(&[1, 5], 6, RemainingMode::Slash), 4);
     }
 
     #[test]

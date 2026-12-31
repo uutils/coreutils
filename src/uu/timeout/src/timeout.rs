@@ -17,7 +17,7 @@ use std::io::{ErrorKind, Write};
 use std::process::{self, Child, Stdio};
 use std::time::Duration;
 use uucore::display::Quotable;
-use uucore::error::{UResult, USimpleError, UUsageError};
+use uucore::error::{UResult, USimpleError, UUsageError, strip_errno};
 use uucore::parser::parse_time;
 use uucore::process::{ChildExt, TimeoutRet};
 use uucore::translate;
@@ -32,6 +32,7 @@ pub mod options {
     pub static KILL_AFTER: &str = "kill-after";
     pub static SIGNAL: &str = "signal";
     pub static PRESERVE_STATUS: &str = "preserve-status";
+    pub static QUIET: &str = "quiet";
     pub static VERBOSE: &str = "verbose";
 
     // Positional args.
@@ -45,6 +46,7 @@ struct Config {
     signal: usize,
     duration: Duration,
     preserve_status: bool,
+    quiet: bool,
     verbose: bool,
 
     command: Vec<OsString>,
@@ -82,6 +84,7 @@ impl Config {
 
         let preserve_status: bool = options.get_flag(options::PRESERVE_STATUS);
         let foreground = options.get_flag(options::FOREGROUND);
+        let quiet = options.get_flag(options::QUIET);
         let verbose = options.get_flag(options::VERBOSE);
 
         let command = options
@@ -96,6 +99,7 @@ impl Config {
             signal,
             duration,
             preserve_status,
+            quiet,
             verbose,
             command,
         })
@@ -108,15 +112,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         uucore::clap_localization::handle_clap_result_with_exit_code(uu_app(), args, 125)?;
 
     let config = Config::from(&matches)?;
-    timeout(
-        &config.command,
-        config.duration,
-        config.signal,
-        config.kill_after,
-        config.foreground,
-        config.preserve_status,
-        config.verbose,
-    )
+    timeout(&config)
 }
 
 pub fn uu_app() -> Command {
@@ -125,6 +121,7 @@ pub fn uu_app() -> Command {
         .help_template(uucore::localized_help_template("timeout"))
         .about(translate!("timeout-about"))
         .override_usage(format_usage(&translate!("timeout-usage")))
+        .args_override_self(true)
         .arg(
             Arg::new(options::FOREGROUND)
                 .long(options::FOREGROUND)
@@ -146,6 +143,14 @@ pub fn uu_app() -> Command {
                 .action(ArgAction::SetTrue),
         )
         .arg(
+            Arg::new(options::QUIET)
+                .short('q')
+                .long(options::QUIET)
+                .help(translate!("timeout-help-quiet"))
+                .overrides_with(options::VERBOSE)
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
             Arg::new(options::SIGNAL)
                 .short('s')
                 .long(options::SIGNAL)
@@ -157,6 +162,7 @@ pub fn uu_app() -> Command {
                 .short('v')
                 .long(options::VERBOSE)
                 .help(translate!("timeout-help-verbose"))
+                .overrides_with(options::QUIET)
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -195,10 +201,16 @@ fn report_if_verbose(signal: usize, cmd: &OsStr, verbose: bool) {
     }
 }
 
+/// The `--kill-after` grace period, and the signal that started it.
+struct KillAfter {
+    delay: Duration,
+    sent_signal: usize,
+}
+
 /// Wait for a child process and send a kill signal if it does not terminate.
 ///
 /// This function waits for the child `process` for the time period
-/// given by `duration`. If the child process does not terminate
+/// given by `kill_after.delay`. If the child process does not terminate
 /// within that time, we send the `SIGKILL` signal to it. If `verbose`
 /// is `true`, then a message is printed to `stderr` when that
 /// happens.
@@ -218,17 +230,20 @@ fn report_if_verbose(signal: usize, cmd: &OsStr, verbose: bool) {
 fn wait_or_kill_process(
     process: &mut Child,
     cmd: &OsStr,
-    duration: Duration,
+    kill_after: &KillAfter,
     preserve_status: bool,
     foreground: bool,
     verbose: bool,
     spawn_state: &platform::SpawnState,
 ) -> std::io::Result<i32> {
     // A zero kill-after delay disables escalation, even on further signals.
-    let result = if duration.is_zero() {
+    let result = if kill_after.delay.is_zero() {
         process.wait().map(TimeoutRet::Exited)
     } else {
-        process.wait_or_timeout(duration, true)
+        // The signal we sent also reaches us through the process group, and
+        // an external TERM is not a reason to escalate either.
+        let term = signal_by_name_or_value("TERM").unwrap();
+        process.wait_or_timeout(kill_after.delay, &[term, kill_after.sent_signal])
     };
     match result {
         Ok(TimeoutRet::Exited(status)) => {
@@ -257,15 +272,18 @@ fn wait_or_kill_process(
     }
 }
 
-fn timeout(
-    cmd: &[OsString],
-    duration: Duration,
-    signal: usize,
-    kill_after: Option<Duration>,
-    foreground: bool,
-    preserve_status: bool,
-    verbose: bool,
-) -> UResult<()> {
+fn timeout(config: &Config) -> UResult<()> {
+    let Config {
+        foreground,
+        kill_after,
+        signal,
+        duration,
+        preserve_status,
+        quiet,
+        verbose,
+        command: ref cmd,
+    } = *config;
+
     let mut cmd_builder = process::Command::new(&cmd[0]);
     cmd_builder
         .args(&cmd[1..])
@@ -277,13 +295,20 @@ fn timeout(
         .map_err(|err| USimpleError::new(ExitStatus::TimeoutFailed.into(), err.to_string()))?;
 
     let process = &mut cmd_builder.spawn().map_err(|err| {
-        let status_code = match err.kind() {
+        let status_code: i32 = match err.kind() {
             ErrorKind::NotFound => ExitStatus::CommandNotFound.into(),
             _ => ExitStatus::CannotInvoke.into(),
         };
+        if quiet {
+            return status_code.into();
+        }
         USimpleError::new(
             status_code,
-            translate!("timeout-error-failed-to-execute-process", "error" => err),
+            translate!(
+                "timeout-error-failed-to-run-command",
+                "command" => cmd[0].quote(),
+                "error" => strip_errno(&err)
+            ),
         )
     })?;
 
@@ -303,7 +328,7 @@ fn timeout(
     // TODO The structure of this block is extremely similar to the
     // structure of `wait_or_kill_process()`. They can probably be
     // refactored into some common function.
-    match process.wait_or_timeout(duration, false) {
+    match process.wait_or_timeout(duration, &[]) {
         Ok(TimeoutRet::Exited(status)) => {
             let exit_code = status.code().unwrap_or_else(|| {
                 platform::status_signal(status).map_or_else(
@@ -326,7 +351,10 @@ fn timeout(
                 return match wait_or_kill_process(
                     process,
                     &cmd[0],
-                    kill_after,
+                    &KillAfter {
+                        delay: kill_after,
+                        sent_signal: signal,
+                    },
                     preserve_status,
                     foreground,
                     verbose,
@@ -370,7 +398,10 @@ fn timeout(
                 return match wait_or_kill_process(
                     process,
                     &cmd[0],
-                    kill_after,
+                    &KillAfter {
+                        delay: kill_after,
+                        sent_signal: signal_to_send,
+                    },
                     preserve_status,
                     foreground,
                     verbose,

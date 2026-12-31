@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore abcdefghijklmnopqrstuvwxyz Anone fdbb littl bfloat doxn
+// spell-checker:ignore abcdefghijklmnopqrstuvwxyz Anone fdbb littl bfloat doxn draftfinal wxyz
 
 #[cfg(unix)]
 use std::io::Read;
@@ -105,7 +105,17 @@ fn test_non_utf8_filename_errors(
         .args(&files)
         .fails_with_code(1)
         .stdout_is(" 61 62\n")
-        .stderr_is(format!("od: $'invalid-\\xFF': {error}\n"));
+        .stderr_is(format!("od: 'invalid-'$'\\377': {error}\n"));
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("od: {name}: No such file or directory\n"));
 }
 
 // Test that od can read one file and dump with default format
@@ -331,6 +341,33 @@ fn test_tf_explicit_float_still_uses_4_bytes() {
 }
 
 #[test]
+#[cfg(all(target_arch = "x86_64", not(target_env = "msvc"), not(wasi_runner)))]
+fn test_long_double_x86_extended() {
+    // 1.0 and -2.5 as x87 80-bit values, each padded to 16 bytes
+    let little: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    let big: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0xa0, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    for (endian, input) in [("--endian=little", little), ("--endian=big", big)] {
+        new_ucmd!()
+            .arg(endian)
+            .arg("-An")
+            .arg("-tfL")
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(
+                "               1.000000000000000000000e0\n              -2.500000000000000000000e0\n",
+            );
+    }
+}
+
+#[test]
 fn test_f16() {
     let input: [u8; 14] = [
         0x00, 0x3c, // 0x3C00 1.0
@@ -338,13 +375,13 @@ fn test_f16() {
         0x00, 0x80, // 0x8000 -0.0
         0x00, 0x7c, // 0x7C00 Inf
         0x00, 0xfc, // 0xFC00 -Inf
-        0x00, 0xfe, // 0xFE00 NaN
+        0x00, 0xfe, // 0xFE00 -NaN
         0x00, 0x84,
     ]; // 0x8400 -6.104e-5
     let expected_output = unindent(
         "
             0000000               1               0              -0             inf
-            0000010            -inf             NaN   -6.1035156e-5
+            0000010            -inf            -nan  -6.1035156e-05
             0000016
             ",
     );
@@ -365,13 +402,13 @@ fn test_fh() {
         0x00, 0x80, // 0x8000 -0.0
         0x00, 0x7c, // 0x7C00 Inf
         0x00, 0xfc, // 0xFC00 -Inf
-        0x00, 0xfe, // 0xFE00 NaN
+        0x00, 0xfe, // 0xFE00 -NaN
         0x00, 0x84,
     ]; // 0x8400 -6.1035156e-5
     let expected_output = unindent(
         "
             0000000               1               0              -0             inf
-            0000010            -inf             NaN   -6.1035156e-5
+            0000010            -inf            -nan  -6.1035156e-05
             0000016
         ",
     );
@@ -398,7 +435,7 @@ fn test_fb() {
     let expected_output = unindent(
         "
             0000000               1               0              -0             inf
-            0000010            -inf             NaN   -6.1035156e-5
+            0000010            -inf             nan  -6.1035156e-05
             0000016
         ",
     );
@@ -425,7 +462,7 @@ fn test_f32() {
     let expected_output = unindent(
         "
             0000000      -1.2345679        12345678   -9.876543e+37              -0
-            0000020             NaN           1e-40  -1.1663108e-38
+            0000020             nan           1e-40  -1.1663108e-38
             0000034
             ",
     );
@@ -435,6 +472,44 @@ fn test_f32() {
         .run_piped_stdin(&input[..])
         .success()
         .stdout_only(expected_output);
+}
+
+#[test]
+fn test_float_shortest_round_trip() {
+    // Values from issue #13608, printed like GNU od.
+    let f4: [u8; 16] = [
+        0x00, 0x00, 0x80, 0x3f, // 1.0
+        0x0a, 0xd7, 0x23, 0x3c, // 0.01
+        0xac, 0xc5, 0x27, 0x37, // 1e-05
+        0x00, 0x00, 0x20, 0x41, // 10.0
+    ];
+    new_ucmd!()
+        .arg("--endian=little")
+        .arg("-tf4")
+        .run_piped_stdin(&f4[..])
+        .success()
+        .stdout_only(unindent(
+            "
+            0000000               1            0.01           1e-05              10
+            0000020
+            ",
+        ));
+
+    let f8: [u8; 16] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f, // 1.0
+        0x9a, 0x99, 0x99, 0x99, 0x99, 0x99, 0xb9, 0x3f, // 0.1
+    ];
+    new_ucmd!()
+        .arg("--endian=little")
+        .arg("-tf8")
+        .run_piped_stdin(&f8[..])
+        .success()
+        .stdout_only(unindent(
+            "
+            0000000                        1                      0.1
+            0000020
+            ",
+        ));
 }
 
 #[test]
@@ -483,8 +558,8 @@ fn test_multibyte() {
         ));
 }
 
-#[test]
-fn test_width() {
+#[rstest::rstest]
+fn test_width(#[values("-w4", "--width=4", "-vw4")] width: &str) {
     let input: [u8; 8] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
     let expected_output = unindent(
         "
@@ -495,7 +570,7 @@ fn test_width() {
     );
 
     new_ucmd!()
-        .arg("-w4")
+        .arg(width)
         .arg("-v")
         .run_piped_stdin(&input[..])
         .success()
@@ -609,8 +684,11 @@ fn test_non_numeric_width_argument() {
         .stderr_only("od: invalid -w argument 'w'\n");
 }
 
-#[test]
-fn test_width_without_value() {
+#[rstest::rstest]
+fn test_width_without_value(
+    #[values("-w", "-vw", "-Bw", "--width", "--wid")] width: &str,
+    #[values("-", "input", "4")] file: &str,
+) {
     let input: [u8; 40] = [0; 40];
     let expected_output = unindent("
             0000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000 000000
@@ -618,11 +696,27 @@ fn test_width_without_value() {
             0000050
             ");
 
-    new_ucmd!()
-        .arg("-w")
-        .run_piped_stdin(&input[..])
-        .success()
+    let (at, mut ucmd) = at_and_ucmd!();
+    if file == "-" {
+        ucmd.pipe_in(&input[..]);
+    } else {
+        at.write_bytes(file, &input);
+    }
+    ucmd.arg(width)
+        .arg(file)
+        .succeeds()
         .stdout_only(expected_output);
+}
+
+#[rstest::rstest]
+fn test_optional_value_operand_after_terminator(
+    #[values("-w", "-vw", "--width", "--wid", "--strings", "--str")] file: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write(file, "abc");
+    ucmd.args(&["-An", "-tc", "--", file])
+        .succeeds()
+        .stdout_only("   a   b   c\n");
 }
 
 #[test]
@@ -1061,6 +1155,22 @@ fn test_skip_bytes_proc_file_without_seeking() {
         .stdout_only("   e\n");
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_skip_past_u32_max_across_inputs() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("header", "HEAD:");
+    let mut payload = at.make_file("payload");
+    payload.seek(SeekFrom::Start(4_294_967_291)).unwrap();
+    payload.write_all(b"DRAFTFINAL").unwrap();
+
+    ucmd.args(&["-Ad", "-tc", "-j4G", "-N5", "header", "payload"])
+        .succeeds()
+        .stdout_only("4294967296   D   R   A   F   T\n4294967301\n");
+}
+
 #[test]
 fn test_skip_bytes_error() {
     let input = "12345";
@@ -1112,6 +1222,27 @@ fn test_strings_skip_bytes_within_input() {
         .pipe_in("xxx\0abcd\0")
         .succeeds()
         .stdout_only("abcd\n");
+}
+
+// Like -j or -N, -S turns off the old `od FILE OFFSET` form, so `+4` is a file.
+#[test]
+fn test_strings_operand_is_not_an_offset() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("f", "hello\n");
+    at.write("+4", "wxyz\0");
+    scene
+        .ucmd()
+        .args(&["-S", "4", "f", "+4"])
+        .succeeds()
+        .stdout_only("0000006 wxyz\n");
+
+    at.remove("+4");
+    scene
+        .ucmd()
+        .args(&["-S", "4", "f", "+4"])
+        .fails_with_code(1)
+        .stderr_only("od: +4: No such file or directory\n");
 }
 
 // A seekable special file such as /dev/null can be skipped past its (empty)
@@ -1172,6 +1303,46 @@ fn test_read_bytes() {
             expected_bytes_remaining_in_stdin.len()
         );
         assert_eq!(expected_bytes_remaining_in_stdin, bytes_remaining_in_stdin);
+    }
+}
+
+#[test]
+fn test_read_bytes_large_suffix_with_radix_prefix() {
+    new_ucmd!()
+        .args(&["-An", "-tx1", "-N", "01T"])
+        .pipe_in("ab")
+        .succeeds()
+        .stdout_only(" 61 62\n");
+}
+
+// GNU's -j/-N number parser accepts a leading '+' and leading blanks; a blank
+// between the sign and the number, a doubled sign, or a '-' stays an error.
+#[test]
+fn test_skip_and_read_bytes_leading_plus() {
+    let input = "abcdefghijklmnopq";
+
+    for skip in ["+5", " +5", "  5"] {
+        new_ucmd!()
+            .args(&["-An", "-c", "-j", skip])
+            .run_piped_stdin(input.as_bytes())
+            .success()
+            .stdout_only("   f   g   h   i   j   k   l   m   n   o   p   q\n");
+    }
+
+    new_ucmd!()
+        .args(&["-An", "-tx1", "-N", "+4"])
+        .run_piped_stdin(input.as_bytes())
+        .success()
+        .stdout_only(" 61 62 63 64\n");
+}
+
+#[test]
+fn test_skip_bytes_sign_errors() {
+    for skip in ["+ 5", "++5", "+-5"] {
+        new_ucmd!()
+            .args(&["-c", "-j", skip])
+            .fails_with_code(1)
+            .stderr_only(format!("od: invalid -j argument '{skip}'\n"));
     }
 }
 
@@ -1370,6 +1541,7 @@ fn test_od_invalid_bytes() {
     const INVALID_SIZE: &str = "x";
     const INVALID_SUFFIX: &str = "1fb4t";
     const BIG_SIZE: &str = "1Y";
+    const TOO_LARGE: &str = "9223372036854775808";
 
     let options = [
         "--read-bytes",
@@ -1396,7 +1568,40 @@ fn test_od_invalid_bytes() {
             .arg("file")
             .fails_with_code(1)
             .stderr_only(format!("od: {option} argument '{BIG_SIZE}' too large\n"));
+
+        new_ucmd!()
+            .arg(format!("{option}={TOO_LARGE}"))
+            .arg("file")
+            .fails_with_code(1)
+            .stderr_only(format!("od: {option} argument '{TOO_LARGE}' too large\n"));
     }
+}
+
+// The flag actually given is echoed, short or long.
+#[rstest::rstest]
+#[case("-j")]
+#[case("-N")]
+#[case("-S")]
+fn test_od_too_large_short_flag(#[case] flag: &str) {
+    const TOO_LARGE: &str = "9223372036854775808";
+    new_ucmd!()
+        .args(&[flag, TOO_LARGE])
+        .arg("file")
+        .fails_with_code(1)
+        .stderr_only(format!("od: {flag} argument '{TOO_LARGE}' too large\n"));
+}
+
+// A hex, decimal or octal number past u64::MAX is too large, not invalid.
+#[rstest::rstest]
+#[case("0x10000000000000000")]
+#[case("18446744073709551616")]
+#[case("02000000000000000000000")]
+fn test_od_too_large_past_u64(#[case] value: &str) {
+    new_ucmd!()
+        .arg(format!("--skip-bytes={value}"))
+        .arg("file")
+        .fails_with_code(1)
+        .stderr_only(format!("od: --skip-bytes argument '{value}' too large\n"));
 }
 
 #[test]
@@ -1414,6 +1619,46 @@ fn test_od_options_after_filename() {
         .arg("--endian=little")
         .succeeds()
         .stdout_only(" 1c68 fdbb\n");
+}
+
+#[test]
+fn test_short_strings_requires_value() {
+    new_ucmd!()
+        .args(&["-An", "-S"])
+        .fails_with_code(1)
+        .no_stdout();
+}
+
+#[rstest::rstest]
+fn test_strings_without_value(
+    #[values("--strings", "--str", "--st")] option: &str,
+    #[values("-", "input", "4")] file: &str,
+) {
+    let input = b"ab\0abc\0abcd\0";
+    let (at, mut ucmd) = at_and_ucmd!();
+    if file == "-" {
+        ucmd.pipe_in(&input[..]);
+    } else {
+        at.write_bytes(file, input);
+    }
+    ucmd.arg(option)
+        .arg(file)
+        .succeeds()
+        .stdout_only("0000003 abc\n0000007 abcd\n");
+}
+
+#[rstest::rstest]
+#[case(&["-S4"])]
+#[case(&["-S", "4"])]
+#[case(&["--strings=4"])]
+#[case(&["--str=4"])]
+fn test_strings_with_value(#[case] options: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write_bytes("input", b"ab\0abc\0abcd\0");
+    ucmd.args(options)
+        .arg("input")
+        .succeeds()
+        .stdout_only("0000007 abcd\n");
 }
 
 #[test]
@@ -1616,6 +1861,20 @@ fn test_od_strings_with_n_flag() {
         .stdout_only("0000000 foo\n0000004 bar\n");
 }
 
+#[rstest::rstest]
+#[case::limit_after_nul(&["-N6", "-S0"], "0000000 ab\n0000003 cd\n")]
+#[case::limit_inside_string(&["-N5", "-S0"], "0000000 ab\n0000003 cd\n")]
+#[case::empty_string_before_limit(&["-N1", "-S0", "-j2"], "0000002 \n")]
+#[case::zero_limit(&["-N0", "-S0"], "")]
+fn test_od_strings_zero_length_with_limit(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .ignore_stdin_write_error() // -N0 exits without reading stdin
+        .run_piped_stdin(&b"ab\0cd\0ef"[..])
+        .success()
+        .stdout_only(expected);
+}
+
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
 mod diagnostics {
     use super::*;
@@ -1704,6 +1963,7 @@ fn test_octal_alias() {
     for arg in ["-o", "-B"] {
         scene
             .ucmd()
+            .arg("--endian=little")
             .arg(arg)
             .arg("test")
             .succeeds()
@@ -1758,12 +2018,48 @@ fn test_width_invalid_numbers() {
             "99999999999999999999",
             "--width argument '99999999999999999999' too large",
         ),
+        ("a\t", r"invalid --width argument 'a\t'"),
     ] {
         new_ucmd!()
             .arg(format!("--width={value}"))
             .fails_with_code(1)
             .stderr_only(format!("od: {message}\n"));
     }
+}
+
+#[cfg(all(target_pointer_width = "64", not(wasi_runner)))]
+#[test]
+fn test_width_too_large_for_the_line_buffer() {
+    let width = "9223372036854775807";
+    new_ucmd!()
+        .args(&["-b", &format!("--width={width}")])
+        .fails_with_code(1)
+        .stderr_only(format!("od: {width} is too large\n"));
+}
+
+// A width past isize::MAX is refused as an argument, before any allocation.
+#[cfg(target_pointer_width = "64")]
+#[rstest::rstest]
+#[case("9223372036854775808")]
+#[case("18446744073709551615")]
+fn test_width_too_large_argument(#[case] width: &str) {
+    new_ucmd!()
+        .arg(format!("-w{width}"))
+        .fails_with_code(1)
+        .stderr_only(format!("od: -w argument '{width}' too large\n"));
+}
+
+// The value is quoted like a C string, not for the shell.
+#[rstest::rstest]
+#[case("-j", "a\t", r"invalid -j argument 'a\t'")]
+#[case("-j", "1\t", r"invalid suffix in -j argument '1\t'")]
+#[case("-N", "a'b", r"invalid -N argument 'a\'b'")]
+#[case("-N", r"a\t", r"invalid -N argument 'a\\t'")]
+fn test_invalid_number_quoting(#[case] flag: &str, #[case] value: &str, #[case] message: &str) {
+    new_ucmd!()
+        .args(&[flag, value])
+        .fails_with_code(1)
+        .stderr_only(format!("od: {message}\n"));
 }
 
 #[test]
@@ -1781,6 +2077,7 @@ fn test_od_zero_byte_type_size() {
             .no_stdout();
     }
     new_ucmd!()
+        .arg("--endian=little")
         .arg("-tx4")
         .pipe_in("abcd")
         .succeeds()
@@ -1801,4 +2098,23 @@ fn test_strings_with_type_option_is_error() {
             .code_is(1)
             .stderr_contains("no type may be specified when dumping strings");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_skip_near_max_offset_reports_overflow() {
+    let skip = (i64::MAX - 3).to_string();
+    new_ucmd!()
+        .args(&["-A", "d", "-t", "u2", "-j", &skip, "/dev/zero"])
+        .timeout(std::time::Duration::from_secs(5))
+        .fails_with_code(1)
+        .stdout_is(format!("{}{}\n", i64::MAX - 3, "     0".repeat(8)))
+        .stderr_is("od: offset overflow\n");
+    new_ucmd!()
+        .args(&["-A", "d", "-S", "4", "-j", &skip, "/dev/zero"])
+        .timeout(std::time::Duration::from_secs(5))
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("od: offset overflow\n");
 }

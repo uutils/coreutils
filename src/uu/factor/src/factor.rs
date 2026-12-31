@@ -8,7 +8,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io::BufRead;
-use std::io::{self, Write, stdin, stdout};
+use std::io::{self, IsTerminal, Write};
+#[cfg(windows)]
+use std::io::{stdin, stdout};
 use std::iter::once;
 use std::num::IntErrorKind;
 
@@ -16,6 +18,8 @@ use clap::{Arg, ArgAction, Command};
 use memchr::memchr3_iter;
 use num_bigint::BigUint;
 use num_prime::nt_funcs::{factorize64, factorize128, factors};
+#[cfg(not(windows))]
+use rustix::stdio::{stdin, stdout};
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, set_exit_code, strip_errno};
 use uucore::translate;
@@ -43,21 +47,26 @@ enum Number {
 fn write_factors_str(
     num_str: &[u8],
     w: &mut io::BufWriter<impl Write>,
+    out: &mut Vec<u8>,
     print_exponents: bool,
+    flush_each: bool,
 ) -> UResult<()> {
     let parsed = parse_num(num_str);
-    show_if_err!(&parsed);
     let Ok(x) = parsed else {
+        // Keep the factors printed so far ahead of the error message.
+        flush_stdout(w)?;
+        show_if_err!(&parsed);
         // return Ok(). it's non-fatal and we should try the next number.
         return Ok(());
     };
 
+    out.clear();
     match x {
         // use num_prime's factorize64 algorithm for u64 integers
-        Number::U64(x) if x > 1 => write_result(w, &x, factorize64(x), print_exponents),
-        Number::U64(x) => write_result(w, &x, BTreeMap::<u64, usize>::new(), print_exponents),
+        Number::U64(x) if x > 1 => write_result(out, &x, factorize64(x), print_exponents),
+        Number::U64(x) => write_result(out, &x, BTreeMap::<u64, usize>::new(), print_exponents),
         // use num_prime's factorize128 algorithm for u128 integers
-        Number::U128(x) => write_result(w, &x, factorize128(x), print_exponents),
+        Number::U128(x) => write_result(out, &x, factorize128(x), print_exponents),
         // use num_prime's fallible factorization for anything greater than u128::MAX
         Number::BigUint(x) => {
             let (prime_factors, remaining) = factors(x.clone(), None);
@@ -67,10 +76,19 @@ fn write_factors_str(
                     translate!("factor-error-factorization-incomplete"),
                 ));
             }
-            write_result(w, &x, prime_factors, print_exponents)
+            write_result(out, &x, prime_factors, print_exponents)
         }
     }
+    // Handing BufWriter whole lines means it only ever writes out complete lines,
+    // so parallel runs appending to one file never interleave mid-line.
+    .and_then(|()| w.write_all(out))
+    .and_then(|()| if flush_each { w.flush() } else { Ok(()) })
     .map_err_context(|| translate!("factor-error-write-error"))
+}
+
+fn flush_stdout(w: &mut impl Write) -> UResult<()> {
+    w.flush()
+        .map_err_context(|| translate!("factor-error-write-error"))
 }
 
 fn parse_num(slice: &[u8]) -> UResult<Number> {
@@ -128,7 +146,7 @@ impl Display for NumError<'_> {
 
 /// Writing out the prime factors for integers
 fn write_result(
-    w: &mut io::BufWriter<impl Write>,
+    w: &mut Vec<u8>,
     x: &impl Display,
     factorization: BTreeMap<impl Display, usize>,
     print_exponents: bool,
@@ -142,11 +160,17 @@ fn write_result(
                 write!(w, " {factor}")?;
             }
         } else {
-            w.write_all(format!(" {factor}").repeat(n).as_bytes())?;
+            // Format a repeated factor once and copy its text: formatting a big
+            // factor costs far more than copying it.
+            let start = w.len();
+            write!(w, " {factor}")?;
+            let end = w.len();
+            for _ in 1..n {
+                w.extend_from_within(start..end);
+            }
         }
     }
-    writeln!(w)?;
-    w.flush()
+    writeln!(w)
 }
 
 #[uucore::main]
@@ -157,17 +181,32 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let print_exponents = matches.get_flag(options::EXPONENTS);
 
     let stdout = stdout();
-    // use a smaller buffer here to pass a GNU test.
-    let mut w = io::BufWriter::with_capacity(4 * 1024, stdout.lock());
+    let values = matches.get_many::<String>(options::NUMBER);
+    // Show each result while typing, including when output is piped elsewhere.
+    let flush_each = stdout.is_terminal() || (values.is_none() && stdin().is_terminal());
+    #[cfg(not(windows))]
+    let stdout = uucore::io::RawWriter(stdout);
+    #[cfg(windows)]
+    let stdout = stdout.lock();
+    let mut w = io::BufWriter::with_capacity(4 * 1024, stdout);
+    let mut out = Vec::new();
 
-    if let Some(values) = matches.get_many::<String>(options::NUMBER) {
+    if let Some(values) = values {
         for number in values {
-            write_factors_str(number.as_bytes(), &mut w, print_exponents)?;
+            write_factors_str(
+                number.as_bytes(),
+                &mut w,
+                &mut out,
+                print_exponents,
+                flush_each,
+            )?;
         }
     } else {
-        let stdin = stdin();
-        let lines = stdin.lock().split(LF);
-        for line in lines {
+        #[cfg(not(windows))]
+        let input = io::BufReader::new(uucore::io::RawReader(stdin()));
+        #[cfg(windows)]
+        let input = stdin().lock();
+        for line in input.split(LF) {
             match line {
                 Ok(line) => {
                     // Ignore CR on Windows if present; disabled everywhere else for GNU compatibility.
@@ -185,12 +224,19 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     {
                         let has_null = line.get(i) == Some(&DELIM_NULL);
                         if display && (prev != i || has_null) {
-                            write_factors_str(&line[prev..i], &mut w, print_exponents)?;
+                            write_factors_str(
+                                &line[prev..i],
+                                &mut w,
+                                &mut out,
+                                print_exponents,
+                                flush_each,
+                            )?;
                         }
                         (display, prev) = (!has_null, i + 1);
                     }
                 }
                 Err(e) => {
+                    flush_stdout(&mut w)?;
                     set_exit_code(1);
                     show_error!(
                         "{}",
@@ -202,11 +248,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
     }
 
-    if let Err(e) = w.flush() {
-        show_error!("{e}");
-    }
-
-    Ok(())
+    flush_stdout(&mut w)
 }
 
 pub fn uu_app() -> Command {
@@ -236,8 +278,7 @@ pub fn uu_app() -> Command {
 
 #[cfg(test)]
 mod tests {
-    use crate::Number;
-    use crate::parse_num;
+    use super::*;
 
     #[test]
     fn test_correct_parsing() {
@@ -264,5 +305,35 @@ mod tests {
     fn test_incorrect_parsing() {
         parse_num(b"abcd").unwrap();
         parse_num(b"12\x00\xFF\x1D").unwrap();
+    }
+
+    #[derive(Default)]
+    struct RecordWriter(Vec<Vec<u8>>);
+
+    impl Write for RecordWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.push(buf.to_vec());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn batch_output_without_splitting_records() {
+        let mut writer = io::BufWriter::with_capacity(32, RecordWriter::default());
+        let mut record = Vec::new();
+        for _ in 0..50 {
+            write_factors_str(b"2", &mut writer, &mut record, false, false).unwrap();
+        }
+        // A record larger than the buffer is still one write.
+        write_factors_str(b"1048576", &mut writer, &mut record, false, false).unwrap();
+        writer.flush().unwrap();
+        let writes = &writer.get_ref().0;
+        assert!(writes.len() < 50);
+        assert!(writes.iter().all(|write| write.ends_with(b"\n")));
+        let expected = format!("{}1048576:{}\n", "2: 2\n".repeat(50), " 2".repeat(20));
+        assert_eq!(writes.concat(), expected.as_bytes());
     }
 }

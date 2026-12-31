@@ -42,6 +42,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .get_one::<OsString>(options::SEPARATOR)
         .map_or(OsStr::new("\n"), |s| s.as_os_str());
 
+    if regex && raw_separator.is_empty() {
+        return Err(TacError::EmptySeparator.into());
+    }
+
     let separator = if raw_separator.is_empty() {
         OsStr::new("\0")
     } else {
@@ -232,7 +236,8 @@ fn buffer_tac(data: &[u8], before: bool, separator: &OsStr) -> std::io::Result<(
 /// Make the regex flavor compatible with `regex` crate
 ///
 /// Concretely:
-/// - Toggle escaping of (), |, {}
+/// - Toggle escaping of (), |
+/// - Escape unescaped {} (both escaped and unescaped braces are literal)
 /// - Escape ^ and $ when not at edges
 /// - Leave only ASCII bytes inside []
 /// - Escape non-ASCII bytes as `(?-u:\xFF)` outside []
@@ -252,9 +257,9 @@ fn translate_regex_flavor(bytes: &[u8]) -> String {
                 i += 1;
                 continue;
             }
-            // Unescape escaped (), |, {} when not inside brackets
+            // Unescape escaped (), | when not inside brackets
             b'\\' if !inside_brackets && !is_escaped => {
-                if let Some(next) = bytes.get(i + 1).filter(|c| b"()|{}".contains(c)) {
+                if let Some(next) = bytes.get(i + 1).filter(|c| b"()|".contains(c)) {
                     result.push(*next);
                     last_byte = Some(*next);
                     i += 2;
@@ -470,10 +475,12 @@ mod tests_hybrid_flavor {
     }
 
     #[test]
-    fn test_intervals() {
-        assert_eq!(translate_regex_flavor(br"a\{1,3\}"), r"a{1,3}");
+    fn test_braces() {
+        assert_eq!(translate_regex_flavor(br"a\{1,3\}"), r"a\{1,3\}");
 
         assert_eq!(translate_regex_flavor(br"a{1,3}"), r"a\{1,3\}");
+
+        assert_eq!(translate_regex_flavor(br"a\\{2\\}"), r"a\\\{2\\\}");
     }
 
     #[test]
@@ -511,7 +518,7 @@ mod tests_hybrid_flavor {
     fn test_complex_strings() {
         assert_eq!(translate_regex_flavor(br"(\d+)[+*]"), r"\(\d+\)[+*]");
 
-        assert_eq!(translate_regex_flavor(br"\(\d+\)\{2\}"), r"(\d+){2}");
+        assert_eq!(translate_regex_flavor(br"\(\d+\)\{2\}"), r"(\d+)\{2\}");
     }
 
     #[test]

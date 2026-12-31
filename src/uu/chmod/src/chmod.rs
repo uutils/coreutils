@@ -3,20 +3,20 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) Chmoder cmode fmode fperm fref ugoa RFILE RFILE's
+// spell-checker:ignore (ToDO) Chmoder cmode fmode fperm fref ugoa RFILE RFILE's fchmod
 
 #![cfg(unix)]
 
 use clap::{Arg, ArgAction, Command};
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use uucore::display::Quotable;
-use uucore::error::{
-    ExitCode, UError, UResult, USimpleError, UUsageError, set_exit_code, strip_errno,
-};
+use uucore::error::{ExitCode, FromIo, UError, UResult, UUsageError, set_exit_code, strip_errno};
 use uucore::fs::{FileInformation, display_permissions_unix, path_is_root_dir};
 use uucore::mode;
 use uucore::perms::{TraverseSymlinks, configure_symlink_and_recursion};
@@ -25,7 +25,7 @@ use uucore::perms::{TraverseSymlinks, configure_symlink_and_recursion};
 use uucore::safe_traversal::{DirFd, SymlinkBehavior};
 use uucore::{format_usage, show, show_error};
 
-use uucore::translate;
+use uucore::{translate, translate_text};
 
 #[derive(Debug, thiserror::Error)]
 enum ChmodError {
@@ -35,6 +35,9 @@ enum ChmodError {
     ReferenceStat(PathBuf, std::io::Error),
     #[error("{}", translate!("chmod-error-dangling-symlink", "file" => _0.quote()))]
     DanglingSymlink(PathBuf),
+    #[cfg(not(target_os = "redox"))]
+    #[error("{}", translate!("chmod-error-cannot-dereference", "file" => _0.quote(), "error" => strip_errno(_1)))]
+    CannotDereference(PathBuf, std::io::Error),
     #[error("{}", translate!("chmod-error-no-such-file", "file" => _0.quote()))]
     NoSuchFile(PathBuf),
     #[error("{}", translate!("chmod-error-preserve-root", "file" => _0.quote()))]
@@ -49,6 +52,9 @@ enum ChmodError {
     NewPermissions(PathBuf, String, String),
     #[error("{}", translate!("chmod-error-changing-permissions", "file" => _0.quote(), "err" => strip_errno(_1)))]
     ChangingPermissions(PathBuf, std::io::Error),
+    #[cfg(not(target_os = "redox"))]
+    #[error("{}", translate!("perms-cannot-access-replaced", "file" => _0.quote()))]
+    Replaced(PathBuf),
 }
 
 impl UError for ChmodError {}
@@ -207,11 +213,18 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         option_like_mode,
         traverse_symlinks,
         dereference,
+        #[cfg(not(target_os = "redox"))]
+        dereference_in_tree: matches.get_flag(uucore::perms::options::dereference::DEREFERENCE),
         args: mode_args,
         mode_indices,
+        write_error: OnceCell::new(),
     };
 
-    chmoder.chmod(&files)
+    let result = chmoder.chmod(&files);
+    if let Some(err) = chmoder.write_error.into_inner() {
+        show!(err.map_err_context(|| translate!("common-write-error")));
+    }
+    result
 }
 
 pub fn uu_app() -> Command {
@@ -311,11 +324,18 @@ struct Chmoder {
     option_like_mode: bool,
     traverse_symlinks: TraverseSymlinks,
     dereference: bool,
+    /// Set when `--dereference` is given: a symlink met while recursing then
+    /// has its referent changed too. Dereferencing is otherwise the default
+    /// for the operands only.
+    #[cfg(not(target_os = "redox"))]
+    dereference_in_tree: bool,
     /// The arguments as typed, kept only when a diagnostic may be rendered.
     args: Option<Vec<OsString>>,
     /// Where each extracted negative mode sat in `args`, in the order they
     /// were joined into `cmode`. Empty unless `option_like_mode` is set.
     mode_indices: Vec<usize>,
+    /// The first failure to write `-v`/`-c` output, reported once at the end.
+    write_error: OnceCell<std::io::Error>,
 }
 
 impl Chmoder {
@@ -365,7 +385,11 @@ impl Chmoder {
                             // The diagnostic is already on stderr; exit quietly.
                             return Err(ExitCode::new(1));
                         }
-                        return Err(USimpleError::new(1, error.to_string()));
+                        // As GNU: name the whole mode, whichever clause failed.
+                        return Err(UUsageError::new(
+                            1,
+                            translate!("chmod-error-invalid-mode-operand", "operand" => cmode_unwrapped.quote()),
+                        ));
                     }
                 }
             }
@@ -410,15 +434,15 @@ impl Chmoder {
             let new_permissions = display_permissions_unix(new_mode, false);
 
             if new_mode != old_mode {
-                println!(
+                self.print(format_args!(
                     "mode of {} changed from {old_mode:04o} ({current_permissions}) to {new_mode:04o} ({new_permissions})",
                     file_path.quote(),
-                );
+                ));
             } else if self.verbose {
-                println!(
+                self.print(format_args!(
                     "mode of {} retained as {old_mode:04o} ({current_permissions})",
                     file_path.quote(),
-                );
+                ));
             }
         }
     }
@@ -469,20 +493,27 @@ impl Chmoder {
     /// "'FILE' could not be accessed" on stdout, even with --quiet.
     fn report_not_accessed(&self, path: &Path) {
         if self.verbose {
-            println!(
-                "{}",
-                translate!("chmod-verbose-could-not-be-accessed", "file" => path.quote())
-            );
+            self.print(translate!("chmod-verbose-could-not-be-accessed", "file" => path.quote()));
         }
     }
 
-    fn print_neither_changed(file: OsString) -> std::io::Result<()> {
-        use std::io::{Write as _, stdout};
-        writeln!(
-            stdout(),
-            "{}",
-            translate!("chmod-verbose-neither-changed", "file" => file.quote())
-        )
+    fn print_neither_changed(&self, file: &Path) {
+        self.print(translate!("chmod-verbose-neither-changed", "file" => file.quote()));
+    }
+
+    /// Print one line of `-v`/`-c` output.
+    ///
+    /// A failed write does not stop the run: the modes are still changed, as
+    /// in GNU. The first error is kept and reported once at the end, and
+    /// nothing more is printed after it.
+    fn print(&self, message: impl std::fmt::Display) {
+        if self.write_error.get().is_none() {
+            // One write per line, so a failure leaves nothing buffered for
+            // the flush at exit to fail on again.
+            if let Err(err) = std::io::stdout().write_all(format!("{message}\n").as_bytes()) {
+                let _ = self.write_error.set(err);
+            }
+        }
     }
 
     fn chmod(&self, files: &[OsString]) -> UResult<()> {
@@ -493,6 +524,17 @@ impl Chmoder {
 
         for filename in files {
             let file = Path::new(filename);
+            // A symlink that is not dereferenced is left alone with its referent,
+            // even when it dangles; -H or -L still lead -R into its directory.
+            if !self.dereference
+                && file.is_symlink()
+                && (self.traverse_symlinks == TraverseSymlinks::None || !file.is_dir())
+            {
+                if self.verbose {
+                    self.print_neither_changed(file);
+                }
+                continue;
+            }
             // `Path::exists()` returns `false` when the path's metadata cannot be
             // read at all (for example a parent directory without search
             // permission), which made chmod misreport an existing but
@@ -502,15 +544,6 @@ impl Chmoder {
             match file.try_exists() {
                 Ok(false) => {
                     if file.is_symlink() {
-                        if !self.dereference && !self.recursive {
-                            // The file is a symlink and we should not follow it
-                            // Don't try to change the mode of the symlink itself
-                            continue;
-                        }
-                        if self.recursive && self.traverse_symlinks == TraverseSymlinks::None {
-                            continue;
-                        }
-
                         if !self.quiet {
                             show!(ChmodError::DanglingSymlink(filename.into()));
                             set_exit_code(1);
@@ -534,14 +567,7 @@ impl Chmoder {
                 }
                 // Present, or an unexpected error that the chmod attempt below
                 // will surface with a precise message.
-                Ok(true) | Err(_) => {
-                    if !self.dereference && file.is_symlink() {
-                        // The file is a symlink and we should not follow it
-                        // chmod 755 --no-dereference a/link
-                        // should not change the permissions in this case
-                        continue;
-                    }
-                }
+                Ok(true) | Err(_) => {}
             }
             if self.recursive && self.preserve_root && Self::is_root(file) {
                 // Name the operand the user gave: with a bind mount of "/" it is
@@ -658,10 +684,6 @@ impl Chmoder {
             return;
         }
 
-        if let Err(err) = self.chmod_file(file_path) {
-            self.report_failure(err);
-        }
-
         // Determine whether to traverse symlinks based on context and traversal mode
         let should_follow_symlink = match self.traverse_symlinks {
             TraverseSymlinks::All => true,
@@ -669,16 +691,82 @@ impl Chmoder {
             TraverseSymlinks::None => false,
         };
 
-        // Recurse via safe traversal, opening under the same symlink policy the checks
-        // above used: the pathname is resolved again here, so under `-P` (the `-R`
-        // default) O_NOFOLLOW fails the open rather than redirecting the descent into a
-        // swapped-in symlink. `-H`/`-L` still follow, which is what they ask for.
-        if (!file_path.is_symlink() || should_follow_symlink) && file_path.is_dir() {
-            match DirFd::open(file_path, should_follow_symlink.into()) {
-                Ok(dir_fd) => self.safe_traverse_dir(&dir_fd, file_path, ancestors),
-                // A directory that does not open cannot be read.
-                Err(err) => self.report_unreadable_dir(file_path, err),
+        let descend = (!file_path.is_symlink() || should_follow_symlink) && file_path.is_dir();
+        if !descend {
+            if let Err(err) = self.chmod_file(file_path) {
+                self.report_failure(err);
             }
+            return;
+        }
+
+        // Change the mode through a descriptor checked not to be "/". Under -h with -H/-L,
+        // or if it does not open yet, go by path as GNU does; the descent checks for "/".
+        let pinned = if should_follow_symlink == self.dereference {
+            match DirFd::open(file_path, should_follow_symlink.into())
+                .and_then(|dir_fd| Ok((dir_fd.metadata()?, dir_fd)))
+            {
+                Ok(pinned) => Some(pinned),
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(uucore::libc::EACCES | uucore::libc::EPERM | uucore::libc::EMFILE)
+                    ) =>
+                {
+                    None
+                }
+                // Other errors, such as the name now leading to a file or a symlink,
+                // leave it alone rather than change whatever is there by path.
+                Err(e) => {
+                    self.report_failure(ChmodError::CannotStat(file_path.into(), e).into());
+                    self.report_not_accessed(file_path);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        // The descriptor is closed once the mode is changed, keeping only the
+        // directory's identity, so the walk holds no more descriptors than without it.
+        let (changed, result) = match pinned {
+            Some((meta, dir_fd)) => {
+                if self.preserve_root && uucore::fs::metadata_is_root_dir(&meta) {
+                    show!(ChmodError::PreserveRootSameAs(file_path.into()));
+                    return;
+                }
+                let result = self.chmod_dir_fd(&dir_fd, meta.mode() & 0o7777, file_path);
+                (Some(meta.file_info()), result)
+            }
+            None => (None, self.chmod_file(file_path)),
+        };
+        if let Err(err) = result {
+            self.report_failure(err);
+        }
+
+        // Open again to descend, as GNU does, so the mode just set decides whether
+        // the directory can be read.
+        match DirFd::open(file_path, should_follow_symlink.into()) {
+            Ok(dir_fd) => {
+                if let Some(changed) = changed {
+                    // Descend only into the directory changed above, known not to be "/".
+                    if !dir_fd
+                        .metadata()
+                        .is_ok_and(|meta| meta.file_info() == changed)
+                    {
+                        self.report_failure(ChmodError::Replaced(file_path.into()).into());
+                        return;
+                    }
+                } else if self.preserve_root
+                    && dir_fd
+                        .metadata()
+                        .is_ok_and(|meta| uucore::fs::metadata_is_root_dir(&meta))
+                {
+                    show!(ChmodError::PreserveRootSameAs(file_path.into()));
+                    return;
+                }
+                self.safe_traverse_dir(&dir_fd, file_path, ancestors);
+            }
+            // A directory that does not open cannot be read.
+            Err(err) => self.report_unreadable_dir(file_path, err),
         }
     }
 
@@ -818,12 +906,47 @@ impl Chmoder {
                     }
                 }
             }
+            // `-R -P --dereference` is refused, so only -H gets here with it.
+            TraverseSymlinks::First if self.dereference_in_tree => {
+                self.chmod_referent(path, dir_fd, entry_name)
+            }
             TraverseSymlinks::First | TraverseSymlinks::None => {
                 // Don't follow symlinks encountered during recursion
                 // For these symlinks, don't dereference them even if dereference is normally true
                 self.chmod_file_internal(path, false)
             }
         }
+    }
+
+    /// Change the mode of the referent of a symlink met under `-R --dereference`.
+    /// Unlike with `-L`, a directory it points to is not descended into.
+    #[cfg(not(target_os = "redox"))]
+    fn chmod_referent(
+        &self,
+        path: &Path,
+        dir_fd: &DirFd,
+        entry_name: &std::ffi::OsStr,
+    ) -> UResult<()> {
+        let meta = match dir_fd.metadata_at(entry_name, SymlinkBehavior::Follow) {
+            Ok(meta) => meta,
+            Err(err) => {
+                self.report_failure(ChmodError::CannotDereference(path.into(), err).into());
+                self.report_not_accessed(path);
+                return Ok(());
+            }
+        };
+        // The referent is what changes, so a link to "/" is "/" here.
+        if self.preserve_root && uucore::fs::metadata_is_root_dir(&meta) {
+            show!(ChmodError::PreserveRootSameAs(path.into()));
+            return Ok(());
+        }
+        self.safe_chmod_file(
+            path,
+            dir_fd,
+            entry_name,
+            meta.mode() & 0o7777,
+            SymlinkBehavior::Follow,
+        )
     }
 
     #[cfg(not(target_os = "redox"))]
@@ -841,20 +964,8 @@ impl Chmoder {
 
         // Use safe traversal to change the mode
         if let Err(e) = dir_fd.chmod_at(entry_name, new_mode, symlink_behavior) {
-            if self.verbose {
-                println!(
-                    "failed to change mode of {} to {new_mode:o}",
-                    file_path.quote(),
-                );
-            }
-
-            return Err(match e.kind() {
-                std::io::ErrorKind::ReadOnlyFilesystem => {
-                    ChmodError::ChangingPermissions(file_path.into(), e)
-                }
-                _ => ChmodError::PermissionDenied(file_path.into()),
-            }
-            .into());
+            self.report_failed_change(file_path, e, current_mode, new_mode);
+            return Ok(());
         }
 
         // Report the change using the helper method
@@ -880,7 +991,7 @@ impl Chmoder {
                 // Handle dangling symlinks or other errors
                 return if file.is_symlink() && !dereference {
                     if self.verbose {
-                        Self::print_neither_changed(file.into())?;
+                        self.print_neither_changed(file);
                     }
                     Ok(()) // Skip dangling symlinks
                 } else {
@@ -905,37 +1016,60 @@ impl Chmoder {
         // ignored by the kernel anyway, so changing them has no effect.
         if file.is_symlink() && !dereference {
             if self.verbose {
-                Self::print_neither_changed(file.into())?;
+                self.print_neither_changed(file);
             }
             return Ok(());
         }
 
-        self.change_file(fperm, self.fmode.unwrap_or(new_mode), file)?;
-
-        self.report_umask_conflict(file, new_mode, naively_expected_new_mode);
-
+        self.change_file(fperm, (new_mode, naively_expected_new_mode), file, |mode| {
+            fs::set_permissions(file, fs::Permissions::from_mode(mode))
+        });
         Ok(())
     }
 
-    fn change_file(&self, fperm: u32, mode: u32, file: &Path) -> UResult<()> {
+    /// [`Self::chmod_file`] for a directory already open, which no rename can
+    /// re-point, whose mode bits are `fperm`.
+    #[cfg(not(target_os = "redox"))]
+    fn chmod_dir_fd(&self, dir_fd: &DirFd, fperm: u32, file: &Path) -> UResult<()> {
+        let new_modes = self.calculate_new_mode(fperm, true)?;
+        self.change_file(fperm, new_modes, file, |mode| dir_fd.fchmod(mode));
+        Ok(())
+    }
+
+    /// Apply the mode for `new_mode` to `file` with `set`, and report the
+    /// outcome, a failure included.
+    fn change_file(
+        &self,
+        fperm: u32,
+        (new_mode, naively_expected_new_mode): (u32, u32),
+        file: &Path,
+        set: impl FnOnce(u32) -> std::io::Result<()>,
+    ) {
+        let mode = self.fmode.unwrap_or(new_mode);
         // Always issue the chmod(2) call, even when the bits are unchanged: the
         // syscall can still fail (e.g. lacking permission on the file) and that
         // failure must be reported, matching GNU.
-        if let Err(err) = fs::set_permissions(file, fs::Permissions::from_mode(mode)) {
-            if self.verbose {
-                println!(
-                    "failed to change mode of file {} from {fperm:04o} ({}) to {mode:04o} ({})",
-                    file.quote(),
-                    display_permissions_unix(fperm, false),
-                    display_permissions_unix(mode, false)
-                );
-            }
-            return Err(ChmodError::ChangingPermissions(file.into(), err).into());
+        if let Err(err) = set(mode) {
+            self.report_failed_change(file, err, fperm, mode);
+            return;
         }
 
         // Use the helper method for consistent reporting
         self.report_permission_change(file, fperm, mode);
-        Ok(())
+        self.report_umask_conflict(file, new_mode, naively_expected_new_mode);
+    }
+
+    /// Report a failed chmod: the error first, then the `-v` line, like GNU.
+    fn report_failed_change(&self, file: &Path, err: std::io::Error, old_mode: u32, new_mode: u32) {
+        self.report_failure(ChmodError::ChangingPermissions(file.into(), err).into());
+        if self.verbose {
+            self.print(translate_text!("chmod-verbose-failed-change",
+                "file" => file.quote(),
+                "old_mode" => format!("{old_mode:04o}"),
+                "old_mode_display" => display_permissions_unix(old_mode, false),
+                "new_mode" => format!("{new_mode:04o}"),
+                "new_mode_display" => display_permissions_unix(new_mode, false)));
+        }
     }
 }
 

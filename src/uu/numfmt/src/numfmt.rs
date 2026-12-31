@@ -7,8 +7,8 @@
 
 use crate::errors::NumfmtError;
 use crate::format::{
-    WriteError, escape_line, write_formatted_with_delimiter, write_formatted_with_whitespace,
-    write_unconverted_with_whitespace,
+    FormatScratch, WriteError, escape_line, write_formatted_with_delimiter,
+    write_formatted_with_whitespace, write_unconverted_with_whitespace,
 };
 use crate::options::{
     DEBUG, DELIMITER, FIELD, FIELD_DEFAULT, FORMAT, FROM, FROM_DEFAULT, FROM_UNIT,
@@ -47,6 +47,7 @@ fn format_and_write(
     input_line: &[u8],
     options: &NumfmtOptions,
     eol: Option<u8>,
+    scratch: &mut FormatScratch,
 ) -> UResult<bool> {
     // GNU truncates at the first embedded null byte.
     let line = match memchr::memchr(b'\0', input_line) {
@@ -57,12 +58,12 @@ fn format_and_write(
     // A field that cannot be converted is reported and written unchanged by
     // the writers below, unless --invalid=abort, where it fails the line.
     let result = if options.delimiter.is_some() {
-        write_formatted_with_delimiter(writer, line, options, eol)
+        write_formatted_with_delimiter(writer, line, options, eol, scratch)
     } else {
         match std::str::from_utf8(line) {
             // Scientific notation is rejected per field when the number is
             // parsed, so a token in a field that is not converted is left alone.
-            Ok(s) => write_formatted_with_whitespace(writer, s, options, eol),
+            Ok(s) => write_formatted_with_whitespace(writer, s, options, eol, scratch),
             Err(_) => Err(translate!(
                 "numfmt-error-invalid-number",
                 "input" => escape_line(line).quote()
@@ -151,8 +152,9 @@ fn handle_args<'a>(
     with_stdout(|stdout| {
         let terminator = if options.zero_terminated { 0u8 } else { b'\n' };
         let mut saw_invalid = false;
+        let mut scratch = FormatScratch::default();
         for (n, l) in args.enumerate() {
-            match format_and_write(stdout, l, options, Some(terminator)) {
+            match format_and_write(stdout, l, options, Some(terminator), &mut scratch) {
                 Ok(invalid) => saw_invalid |= invalid,
                 // Only this mode stops on the first bad number; the others carry
                 // on, where a report per line would bury the output.
@@ -185,6 +187,7 @@ fn handle_buffer_to<R: BufRead>(
 ) -> UResult<bool> {
     let terminator = if options.zero_terminated { 0u8 } else { b'\n' };
     let mut buf = Vec::new();
+    let mut scratch = FormatScratch::default();
     let mut line_idx = 0;
     let mut saw_invalid = false;
 
@@ -214,7 +217,7 @@ fn handle_buffer_to<R: BufRead>(
                 stdout.write_all(&[t])?;
             }
         } else {
-            saw_invalid |= format_and_write(stdout, line, options, eol)?;
+            saw_invalid |= format_and_write(stdout, line, options, eol, &mut scratch)?;
         }
 
         line_idx += 1;
@@ -224,18 +227,46 @@ fn handle_buffer_to<R: BufRead>(
 }
 
 fn parse_unit(s: &str, opt: &'static str) -> std::result::Result<Unit, ParseError> {
-    match s {
-        "auto" if opt != TO => Ok(Unit::Auto),
-        "si" => Ok(Unit::Si),
-        "iec" => Ok(Unit::Iec(false)),
-        "iec-i" => Ok(Unit::Iec(true)),
-        "none" => Ok(Unit::None),
-        value => Err(OptionValueError {
-            message: translate!("numfmt-error-invalid-unit-argument", "arg" => value, "opt" => format!("--{opt}")),
+    // GNU accepts any unambiguous prefix of a unit name. An exact match
+    // wins even when it is also a prefix of another unit (`iec` vs `iec-i`),
+    // and matching is case-sensitive.
+    let candidates: &[&str] = if opt == TO {
+        &["none", "si", "iec", "iec-i"]
+    } else {
+        &["none", "auto", "si", "iec", "iec-i"]
+    };
+    // An empty value is a prefix of every candidate, hence ambiguous.
+    let prefix_matches: Vec<&str> = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.starts_with(s))
+        .collect();
+    let resolved = if candidates.contains(&s) {
+        Some(s)
+    } else if prefix_matches.len() == 1 {
+        Some(prefix_matches[0])
+    } else {
+        None
+    };
+
+    match resolved {
+        Some("auto") => Ok(Unit::Auto),
+        Some("si") => Ok(Unit::Si),
+        Some("iec") => Ok(Unit::Iec(false)),
+        Some("iec-i") => Ok(Unit::Iec(true)),
+        Some("none") => Ok(Unit::None),
+        Some(_) => unreachable!("resolved unit is one of the candidates"),
+        None => Err(OptionValueError {
+            message: if prefix_matches.len() > 1 {
+                translate!("numfmt-error-ambiguous-unit-argument", "arg" => s, "opt" => format!("--{opt}"))
+            } else {
+                translate!("numfmt-error-invalid-unit-argument", "arg" => s, "opt" => format!("--{opt}"))
+            },
             option: opt,
-            value: value.to_string(),
+            value: s.to_string(),
             // `auto` is a real unit, just not one --to can scale to.
-            label: (value == "auto").then_some("numfmt-diag-label-auto-from-only"),
+            label: (!s.is_empty() && "auto".starts_with(s))
+                .then_some("numfmt-diag-label-auto-from-only"),
             help: "numfmt-diag-help-unit",
         }
         .into()),
@@ -245,16 +276,23 @@ fn parse_unit(s: &str, opt: &'static str) -> std::result::Result<Unit, ParseErro
 /// Parses a unit size. Suffixes are turned into their integer representations. For example, 'K'
 /// will return `Ok(1000)`, and '2K' will return `Ok(2000)`.
 fn parse_unit_size(s: &str, opt: &'static str) -> std::result::Result<usize, ParseError> {
-    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    let (number, suffix) = s.split_at(split);
+    // Leading blanks and one '+' may come before the digits.
+    let unsigned = s.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+    let unsigned = unsigned.strip_prefix('+').unwrap_or(unsigned);
+    let split = unsigned
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(unsigned.len());
+    let (number, suffix) = unsigned.split_at(split);
 
     // Reject all-zero numeric parts like "0" or "00K".
     let all_zero = !number.is_empty() && number.bytes().all(|b| b == b'0');
     if !all_zero && let Some(multiplier) = parse_unit_size_suffix(suffix) {
         if number.is_empty() {
-            return Ok(multiplier);
-        }
-        if let Some(size) = number
+            // A bare suffix like "K" is a size, but "", " K" and "+K" are not.
+            if !s.is_empty() && suffix == s {
+                return Ok(multiplier);
+            }
+        } else if let Some(size) = number
             .parse::<usize>()
             .ok()
             .and_then(|n| n.checked_mul(multiplier))
@@ -289,7 +327,7 @@ fn parse_unit_size_suffix(s: &str) -> Option<usize> {
 
     let i = ['K', 'M', 'G', 'T', 'P', 'E']
         .iter()
-        .position(|&ch| s.starts_with(ch))?;
+        .position(|&ch| s.starts_with(ch) || (ch == 'K' && s.starts_with('k')))?;
 
     match s.len() {
         1 => Some(SI_BASES[i + 1] as usize),
@@ -327,45 +365,40 @@ fn parse_options(args: &ArgMatches) -> std::result::Result<NumfmtOptions, ParseE
         to_unit,
     };
 
-    let padding = match args.get_one::<String>(PADDING) {
-        Some(s) => s
+    let padding = if let Some(value) = args.get_one::<String>(PADDING) {
+        value
             .parse::<isize>()
-            .map_err(|_| s)
-            .and_then(|n| match n {
-                0 => Err(s),
-                _ => Ok(n),
-            })
-            .map_err(|s| OptionValueError {
-                message: translate!("numfmt-error-invalid-padding", "value" => s.quote()),
+            .ok()
+            .filter(|&n| n != 0)
+            .ok_or_else(|| OptionValueError {
+                message: translate!("numfmt-error-invalid-padding", "value" => value.quote()),
                 option: PADDING,
-                value: s.clone(),
+                value: value.clone(),
                 // A zero parses fine and only fails on meaning.
-                label: (s == "0").then_some("numfmt-diag-label-zero-padding"),
+                label: (value == "0").then_some("numfmt-diag-label-zero-padding"),
                 help: "numfmt-diag-help-padding",
-            }),
-        None => Ok(0),
-    }?;
+            })?
+    } else {
+        0
+    };
 
-    let header = if args.value_source(HEADER) == Some(ValueSource::CommandLine) {
-        let value = args.get_one::<String>(HEADER).unwrap();
-
+    let header = if args.value_source(HEADER) == Some(ValueSource::CommandLine)
+        && let Some(value) = args.get_one::<String>(HEADER)
+    {
         value
             .parse::<usize>()
-            .map_err(|_| value)
-            .and_then(|n| match n {
-                0 => Err(value),
-                _ => Ok(n),
-            })
-            .map_err(|value| OptionValueError {
+            .ok()
+            .filter(|&n| n != 0)
+            .ok_or_else(|| OptionValueError {
                 message: translate!("numfmt-error-invalid-header", "value" => value.quote()),
                 option: HEADER,
                 value: value.clone(),
                 label: (value == "0").then_some("numfmt-diag-label-zero-header"),
                 help: "numfmt-diag-help-header",
-            })
+            })?
     } else {
-        Ok(0)
-    }?;
+        0
+    };
 
     // --field still conflicts with itself, like in GNU numfmt.
     if args
@@ -685,7 +718,9 @@ pub fn uu_app() -> Command {
                 .long(INVALID)
                 .help(translate!("numfmt-help-invalid"))
                 .default_value("abort")
-                .value_parser(["abort", "fail", "warn", "ignore"])
+                .value_parser(ShortcutValueParser::new([
+                    "abort", "fail", "warn", "ignore",
+                ]))
                 .value_name("INVALID")
                 .allow_hyphen_values(true),
         )

@@ -18,7 +18,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 #[cfg(target_os = "wasi")]
 use std::os::wasi::ffi::{OsStrExt, OsStringExt};
 #[cfg(windows)]
-use std::os::windows::prelude::*;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::{borrow::Cow, ffi::OsStr};
 
 #[cfg(not(windows))]

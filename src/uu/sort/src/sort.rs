@@ -23,13 +23,12 @@ use bigdecimal::BigDecimal;
 use chunks::LineData;
 use clap::builder::ValueParser;
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use custom_str_cmp::custom_str_cmp;
+use custom_str_cmp::{custom_str_cmp, custom_str_key};
 use ext_sort::ext_sort;
 use foldhash::fast::FoldHasher;
 use foldhash::{HashMap, SharedSeed};
 use rand::{RngExt as _, rng};
-#[cfg(not(target_os = "wasi"))]
-use rayon::slice::ParallelSliceMut;
+use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -42,13 +41,14 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::str::Utf8Error;
 use std::sync::OnceLock;
+use uucore::HelpVersion as _;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, strip_errno};
+use uucore::error::strip_errno;
 use uucore::error::{UError, UResult, USimpleError, UUsageError};
 use uucore::extendedbigdecimal::ExtendedBigDecimal;
 #[cfg(feature = "i18n-collator")]
-use uucore::i18n::collator::{compute_sort_key_utf8, locale_cmp};
+use uucore::i18n::collator::locale_cmp;
 use uucore::i18n::datetime::get_locale_months;
 use uucore::line_ending::LineEnding;
 use uucore::numeric_str_cmp::{
@@ -58,11 +58,11 @@ use uucore::numeric_str_cmp::{
 use uucore::parser::num_parser::{ExtendedParser, ExtendedParserError};
 use uucore::parser::parse_size::{ParseSizeError, Parser};
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
-use uucore::posix::{MODERN, TRADITIONAL};
+use uucore::posix::allows_traditional_usage;
 use uucore::show_error;
 use uucore::translate;
 use uucore::translate_text;
-use uucore::version_cmp::version_cmp;
+use uucore::version_cmp::{version_cmp, version_cmp_ignore_case};
 use uucore::{format_usage, i18n};
 
 use crate::buffer_hint::automatic_buffer_size;
@@ -88,8 +88,6 @@ mod options {
         pub const DIAGNOSE_FIRST: &str = "diagnose-first";
     }
 
-    pub const HELP: &str = "help";
-    pub const VERSION: &str = "version";
     pub const DICTIONARY_ORDER: &str = "dictionary-order";
     pub const MERGE: &str = "merge";
     pub const DEBUG: &str = "debug";
@@ -151,6 +149,12 @@ pub enum SortError {
     #[error("{}", translate_text!("sort-cannot-read", "path" => format!("{}", .path.maybe_quote()), "error" => strip_errno(.error)))]
     ReadFailed {
         path: PathBuf,
+        error: std::io::Error,
+    },
+
+    #[error("{context}: {}", strip_errno(.error))]
+    WriteFailed {
+        context: String,
         error: std::io::Error,
     },
 
@@ -231,9 +235,9 @@ enum SortMode {
     Default,
 }
 
-/// Return the length of the byte slice while ignoring embedded NULs (used for debug underline alignment).
-fn count_non_null_bytes(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|&&c| c != b'\0').count()
+/// Columns `bytes` take in debug output: control characters take none (tabs already show as `>`).
+fn debug_width(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|c| !c.is_ascii_control()).count()
 }
 
 pub struct Output {
@@ -285,13 +289,17 @@ impl Output {
         }
     }
 
-    /// Error context for a failed write to this output, naming the file or standard output.
-    fn write_failed_context(&self) -> impl Fn() -> String + use<> {
+    /// Mapper turning an `io::Error` from writing to this output into a `SortError`
+    /// that names the file or standard output.
+    fn write_failed(&self) -> impl Fn(std::io::Error) -> SortError + use<> {
         let output_name = self
             .as_output_name()
             .unwrap_or(OsStr::new("standard output"))
             .to_owned();
-        move || translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote())
+        move |error| SortError::WriteFailed {
+            context: translate_text!("sort-error-write-failed", "output" => output_name.maybe_quote()),
+            error,
+        }
     }
 }
 
@@ -307,6 +315,7 @@ pub struct GlobalSettings {
     reverse: bool,
     stable: bool,
     unique: bool,
+    keys_specified: bool,
     check: bool,
     check_silent: bool,
     salt: Option<[u8; 16]>,
@@ -330,6 +339,8 @@ struct Precomputed {
     num_infos_per_line: usize,
     floats_per_line: usize,
     selections_per_line: usize,
+    #[cfg(feature = "i18n-collator")]
+    folded_keys_per_line: usize,
     fast_lexicographic: bool,
     fast_locale_collation: bool,
     fast_ascii_insensitive: bool,
@@ -340,19 +351,24 @@ struct Precomputed {
 
 impl GlobalSettings {
     /// Parse a SIZE string into a number of bytes.
-    /// A size string comprises an integer and an optional unit.
+    /// A size string comprises an optional `+`, an integer and an optional unit.
     /// The unit may be k, K, m, M, g, G, t, T, P, E, Z, Y (powers of 1024), or b which is 1.
     /// Default is K.
     fn parse_byte_count(input: &str) -> Result<usize, ParseSizeError> {
         // GNU sort (8.32)   valid: 1b,        k, K, m, M, g, G, t, T, P, E, Z, Y
         // GNU sort (8.32) invalid:  b, B, 1B,                         p, e, z, y
+        let input = input.trim_start();
+        let unsigned = input
+            .strip_prefix('+')
+            .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            .unwrap_or(input);
         let size = Parser::default()
             .with_allow_list(&[
                 "b", "k", "K", "m", "M", "g", "G", "t", "T", "P", "E", "Z", "Y", "R", "Q", "%",
             ])
             .with_default_unit("K")
             .with_b_byte_count(true)
-            .parse(input.trim())?;
+            .parse(unsigned)?;
 
         usize::try_from(size).map_err(|_| {
             ParseSizeError::SizeTooBig(translate!("sort-error-buffer-size-too-big", "size" => size))
@@ -363,9 +379,9 @@ impl GlobalSettings {
     /// This function **must** be called before starting to sort, and `GlobalSettings` may not be altered
     /// afterwards.
     ///
-    /// When i18n-collator is enabled, `disable_fast_lexicographic` should be set to true if we're
+    /// When i18n-collator is enabled, `use_locale_collation` should be set to true if we're
     /// in a UTF-8 locale (to force locale-aware collation instead of byte comparison).
-    fn init_precomputed(&mut self, disable_fast_lexicographic: bool) {
+    fn init_precomputed(&mut self, use_locale_collation: bool) {
         self.precomputed.needs_tokens = self.selectors.iter().any(|s| s.needs_tokens);
         self.precomputed.selections_per_line =
             self.selectors.iter().filter(|s| s.needs_selection).count();
@@ -395,10 +411,19 @@ impl GlobalSettings {
             self.precomputed.tokenize_blank_thousands_sep && uses_human_numeric;
 
         self.precomputed.fast_lexicographic =
-            !disable_fast_lexicographic && self.can_use_fast_lexicographic();
+            !use_locale_collation && self.can_use_fast_lexicographic();
         self.precomputed.fast_locale_collation =
-            disable_fast_lexicographic && self.can_use_fast_lexicographic();
-        self.precomputed.fast_ascii_insensitive = self.can_use_fast_ascii_insensitive();
+            use_locale_collation && self.can_use_fast_lexicographic();
+        self.precomputed.fast_ascii_insensitive =
+            !use_locale_collation && self.can_use_fast_ascii_insensitive();
+        #[cfg(feature = "i18n-collator")]
+        {
+            self.precomputed.folded_keys_per_line = self
+                .selectors
+                .iter()
+                .filter(|selector| use_locale_collation && selector.settings.is_folded_text())
+                .count();
+        }
         self.precomputed.whole_line_numeric = self.can_use_whole_line_numeric();
     }
 
@@ -479,6 +504,7 @@ impl Default for GlobalSettings {
             reverse: false,
             stable: false,
             unique: false,
+            keys_specified: false,
             check: false,
             check_silent: false,
             salt: None,
@@ -504,6 +530,13 @@ struct KeySettings {
     dictionary_order: bool,
     ignore_non_printing: bool,
     reverse: bool,
+}
+
+#[cfg(feature = "i18n-collator")]
+impl KeySettings {
+    fn is_folded_text(&self) -> bool {
+        self.mode == SortMode::Default && self.ignore_case
+    }
 }
 
 impl From<&GlobalSettings> for KeySettings {
@@ -678,6 +711,7 @@ type Field = Range<usize>;
 #[derive(Clone, Debug)]
 pub struct Line<'a> {
     line: &'a [u8],
+    /// Index in `LineData`, or the sort key in `sort_by_bytes`.
     index: usize,
 }
 
@@ -695,10 +729,7 @@ impl<'a> Line<'a> {
     ) -> Self {
         #[cfg(feature = "i18n-collator")]
         if settings.precomputed.fast_locale_collation {
-            compute_sort_key_utf8(line, &mut line_data.collation_key_buffer);
-            line_data
-                .collation_key_ends
-                .push(line_data.collation_key_buffer.len());
+            line_data.push_collation_key(line);
             return Self { line, index };
         }
 
@@ -811,11 +842,10 @@ impl<'a> Line<'a> {
 
                     if num_range == (0..0) {
                         // This was not a valid number.
-                        // Report no match at the first non-whitespace character.
-                        let leading_whitespace = self.line[selection.clone()]
-                            .iter()
-                            .position(|c| !c.is_ascii_whitespace())
-                            .unwrap_or(0);
+                        // Report no match after the leading blanks of the key.
+                        let key = &self.line[initial_selection];
+                        let leading_whitespace =
+                            key.iter().position(|&c| !is_blank(c)).unwrap_or(key.len());
                         selection.start += leading_whitespace;
                         selection.end += leading_whitespace;
                     } else {
@@ -869,40 +899,35 @@ impl<'a> Line<'a> {
                 _ => {}
             }
 
-            // Don't let embedded NUL bytes influence column alignment in the
-            // debug underline output, since they are often filtered out (e.g.
-            // via `tr -d '\0'`) before inspection.
             let select = &line[..selection.start];
-            let indent = count_non_null_bytes(select);
+            let indent = debug_width(select);
             write!(writer, "{}", " ".repeat(indent))?;
 
-            if selection.is_empty() {
+            // An underline would be empty for a key of control characters too
+            let underline_len = debug_width(&line[selection]);
+            if underline_len == 0 {
                 writeln!(writer, "{}", translate!("sort-error-no-match-for-key"))?;
             } else {
-                let select = &line[selection];
-                let underline_len = count_non_null_bytes(select);
                 writeln!(writer, "{}", "_".repeat(underline_len))?;
             }
         }
 
-        if settings.mode != SortMode::Random
-            && !settings.stable
+        // A key or any global ordering option except -r (even -R) adds the last resort comparison.
+        if !settings.stable
             && !settings.unique
-            && (settings.dictionary_order
+            && (settings.keys_specified
+                || settings.dictionary_order
                 || settings.ignore_leading_blanks
                 || settings.ignore_case
                 || settings.ignore_non_printing
-                || settings.mode != SortMode::Default
-                || settings
-                    .selectors
-                    .last()
-                    .is_none_or(|selector| selector != &FieldSelector::default()))
+                || settings.mode != SortMode::Default)
         {
             // A last resort comparator is in use, underline the whole line.
-            if self.line.is_empty() {
+            let width = debug_width(&line);
+            if width == 0 {
                 writeln!(writer, "{}", translate!("sort-error-no-match-for-key"))?;
             } else {
-                writeln!(writer, "{}", "_".repeat(self.line.len()))?;
+                writeln!(writer, "{}", "_".repeat(width))?;
             }
         }
         Ok(())
@@ -1090,7 +1115,10 @@ fn parse_field_count<'a>(
     offset: usize,
     msg_key: &str,
 ) -> Result<(usize, &'a str), KeyError> {
-    let bytes = input.as_bytes();
+    // The number may follow blanks and a single '+'.
+    let unsigned = input.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+    let unsigned = unsigned.strip_prefix('+').unwrap_or(unsigned);
+    let bytes = unsigned.as_bytes();
     let mut idx = 0;
     while bytes.get(idx).is_some_and(u8::is_ascii_digit) {
         idx += 1;
@@ -1098,7 +1126,7 @@ fn parse_field_count<'a>(
     if idx == 0 {
         return Err(missing_count(offset, msg_key, input));
     }
-    let (num_str, rest) = input.split_at(idx);
+    let (num_str, rest) = unsigned.split_at(idx);
     let value = match num_str.parse::<usize>() {
         Ok(v) => v,
         Err(e) if *e.kind() == IntErrorKind::PosOverflow => usize::MAX,
@@ -1503,7 +1531,7 @@ fn make_sort_mode_arg(mode: &'static str, short: char, help: String) -> Arg {
         .action(ArgAction::SetTrue)
 }
 
-#[cfg(all(unix, not(target_os = "fuchsia")))]
+#[cfg(unix)]
 fn get_rlimit() -> UResult<usize> {
     use rlimit::{Resource, getrlimit};
 
@@ -1514,12 +1542,12 @@ fn get_rlimit() -> UResult<usize> {
         .map_err(|_| UUsageError::new(2, translate!("sort-failed-fetch-rlimit")))
 }
 
-#[cfg(all(unix, not(target_os = "fuchsia")))]
+#[cfg(unix)]
 pub(crate) fn fd_soft_limit() -> Option<usize> {
     get_rlimit().ok()
 }
 
-#[cfg(not(all(unix, not(target_os = "fuchsia"))))]
+#[cfg(not(unix))]
 pub(crate) fn fd_soft_limit() -> Option<usize> {
     None
 }
@@ -1572,12 +1600,6 @@ pub(crate) fn current_open_fd_count() -> Option<usize> {
 }
 
 const STDIN_FILE: &str = "-";
-
-/// Legacy `+POS1 [-POS2]` syntax is permitted unless `_POSIX2_VERSION` is in
-/// the [TRADITIONAL, MODERN) range (matches GNU behaviour).
-fn allows_traditional_usage() -> bool {
-    !matches!(uucore::posix::posix_version(), Some(ver) if (TRADITIONAL..MODERN).contains(&ver))
-}
 
 #[derive(Debug, Clone)]
 struct LegacyKeyPart {
@@ -2109,7 +2131,16 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // https://github.com/uutils/coreutils/issues/2424#issuecomment-863825242,
     // and the same rewrite in `cut`), so rewrite every attached `-t<chars>`
     // argument to its long form, which preserves the separator verbatim.
+    // Arguments after `--` are file operands and must be left untouched.
+    let mut seen_double_dash = false;
     let args = args.into_iter().map(|x| {
+        if seen_double_dash {
+            return x;
+        }
+        if x == "--" {
+            seen_double_dash = true;
+            return x;
+        }
         // Non-UTF-8 separators are rejected later anyway, so lossy conversion
         // here only affects arguments that cannot become a valid separator.
         let as_str = x.to_string_lossy();
@@ -2201,16 +2232,17 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let ignore_non_printing = matches.get_flag(options::IGNORE_NONPRINTING);
     let ignore_case = matches.get_flag(options::IGNORE_CASE);
 
-    if !matches.contains_id(options::KEY)
-        && ordering_incompatible(mode_flags, dictionary_order, ignore_non_printing)
-    {
-        let opts = ordering_opts_string(
+    let global_conflict = ordering_incompatible(mode_flags, dictionary_order, ignore_non_printing);
+    let global_conflict_error = || {
+        incompatible_options_error(&ordering_opts_string(
             mode_flags,
             dictionary_order,
             ignore_non_printing,
             ignore_case,
-        );
-        return Err(incompatible_options_error(&opts));
+        ))
+    };
+    if global_conflict && !matches.contains_id(options::KEY) {
+        return Err(global_conflict_error());
     }
 
     settings.mode = mode_flags.to_mode();
@@ -2269,9 +2301,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         PathBuf::from,
     ));
 
-    settings.compress_prog = matches
-        .get_one::<String>(options::COMPRESS_PROG)
-        .map(String::from);
+    settings.compress_prog = matches.get_one::<String>(options::COMPRESS_PROG).cloned();
 
     if let Some(n_merge) = matches.get_one::<String>(options::BATCH_SIZE) {
         // `None` means the value does not even fit in a `usize`, which is always too large.
@@ -2339,6 +2369,15 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     settings.check = check_silent || check_diagnose;
     settings.check_silent = check_silent;
 
+    if settings.check && settings.debug {
+        let opts = if settings.check_silent {
+            "C --debug"
+        } else {
+            "c --debug"
+        };
+        return Err(incompatible_options_error(opts));
+    }
+
     if matches.contains_id(options::OUTPUT) && settings.check {
         let opts = if settings.check_silent { "Co" } else { "co" };
         return Err(incompatible_options_error(opts));
@@ -2387,9 +2426,20 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     if let Some(values) = matches.get_many::<String>(options::KEY) {
+        let mut inherited_conflict = false;
         for value in values {
+            if global_conflict && !value.bytes().any(is_ordering_option_char) {
+                inherited_conflict = true;
+            }
             let selector = match FieldSelector::parse(value, &settings) {
                 Ok(selector) => selector,
+                // The first ordering conflict wins, but a malformed key takes precedence.
+                Err(error)
+                    if inherited_conflict
+                        && matches!(error.kind, KeyErrorKind::IncompatibleOptions) =>
+                {
+                    continue;
+                }
                 Err(error) => {
                     return Err(uucore::diagnostics::error_after_report(
                         key_args.as_deref(),
@@ -2400,9 +2450,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             };
             settings.selectors.push(selector);
         }
+        if inherited_conflict {
+            return Err(global_conflict_error());
+        }
     }
 
-    if !matches.contains_id(options::KEY) {
+    settings.keys_specified = matches.contains_id(options::KEY);
+    if !settings.keys_specified {
         // add a default selector matching the whole line
         let key_settings = KeySettings::from(&settings);
         settings.selectors.push(FieldSelector::new(
@@ -2465,21 +2519,8 @@ pub fn uu_app() -> Command {
             .override_usage(format_usage(&translate!("sort-usage"))),
     )
     .infer_long_args(true)
-    .disable_help_flag(true)
-    .disable_version_flag(true)
+    .help_version()
     .args_override_self(true)
-    .arg(
-        Arg::new(options::HELP)
-            .long(options::HELP)
-            .help(translate!("sort-help-help"))
-            .action(ArgAction::Help),
-    )
-    .arg(
-        Arg::new(options::VERSION)
-            .long(options::VERSION)
-            .help(translate!("sort-help-version"))
-            .action(ArgAction::Version),
-    )
     .arg(
         Arg::new(options::modes::SORT)
             .long(options::modes::SORT)
@@ -2733,7 +2774,88 @@ fn exec(
     }
 }
 
+/// Longest prefix of `prefix` that every line starts with.
+fn common_prefix<'a>(mut prefix: &'a [u8], lines: &[Line]) -> &'a [u8] {
+    for other in lines {
+        if !other.line.starts_with(prefix) {
+            let shared = prefix.iter().zip(other.line).take_while(|(a, b)| a == b);
+            prefix = &prefix[..shared.count()];
+        }
+    }
+    prefix
+}
+
+/// The first bytes, zero-padded, as an integer with the same ordering.
+fn byte_key(bytes: &[u8]) -> usize {
+    const SIZE: usize = size_of::<usize>();
+    let key = bytes.first_chunk::<SIZE>().copied().unwrap_or_else(|| {
+        let mut padded = [0; SIZE];
+        padded[..bytes.len()].copy_from_slice(bytes);
+        padded
+    });
+    usize::from_be_bytes(key)
+}
+
+/// Sort by the bytes after the common prefix, then recurse on lines with equal keys.
+fn sort_by_bytes(lines: &mut [Line], depth: usize) {
+    const MIN_KEYED: usize = 32;
+    const MIN_PARALLEL: usize = 4096;
+    /// Bounds the recursion on `a`, `aa`, `aaa`, ...
+    const MAX_DEPTH: usize = 8;
+
+    if lines.is_sorted_by(|a, b| a.line <= b.line) {
+        return;
+    }
+    if lines.is_sorted_by(|a, b| a.line >= b.line) {
+        lines.reverse();
+        return;
+    }
+
+    // WASI does not support threads.
+    let parallel = !cfg!(target_os = "wasi") && lines.len() >= MIN_PARALLEL;
+
+    if lines.len() < MIN_KEYED || depth == MAX_DEPTH {
+        if parallel {
+            lines.par_sort_unstable_by(|a, b| a.line.cmp(b.line));
+        } else {
+            lines.sort_unstable_by(|a, b| a.line.cmp(b.line));
+        }
+        return;
+    }
+
+    let first = lines[0].line;
+    let skip = if parallel {
+        let chunks = lines.par_chunks(MIN_PARALLEL);
+        let lengths = chunks.map(|chunk| common_prefix(first, chunk).len());
+        lengths.min().unwrap_or(0)
+    } else {
+        common_prefix(first, lines).len()
+    };
+
+    let set_key = |line: &mut Line| line.index = byte_key(&line.line[skip..]);
+    if parallel {
+        lines.par_iter_mut().for_each(set_key);
+        lines.par_sort_unstable_by_key(|line| line.index);
+        lines
+            .par_chunk_by_mut(|a, b| a.index == b.index)
+            .for_each(|run| sort_by_bytes(run, depth + 1));
+    } else {
+        lines.iter_mut().for_each(set_key);
+        lines.sort_unstable_by_key(|line| line.index);
+        for run in lines.chunk_by_mut(|a, b| a.index == b.index) {
+            sort_by_bytes(run, depth + 1);
+        }
+    }
+}
+
 fn sort_by<'a>(unsorted: &mut Vec<Line<'a>>, settings: &GlobalSettings, line_data: &LineData<'a>) {
+    if settings.precomputed.fast_lexicographic {
+        sort_by_bytes(unsorted, 0);
+        if settings.reverse {
+            unsorted.reverse();
+        }
+        return;
+    }
     let cmp = |a: &Line<'a>, b: &Line<'a>| compare_by(a, b, settings, line_data, line_data);
     // WASI does not support threads, so use non-parallel sort to avoid
     // rayon's thread pool which triggers an unreachable trap.
@@ -2783,15 +2905,29 @@ pub fn merge_compare<'a>(
 #[cfg(feature = "i18n-collator")]
 #[inline(never)]
 fn compare_lines_with_collator(a: &Line<'_>, b: &Line<'_>, settings: &GlobalSettings) -> Ordering {
-    let mut cmp = locale_cmp(a.line, b.line);
-    if cmp == Ordering::Equal {
-        // Equal keys for inputs like `01` and `0_1`; fall back to (reversed) byte order.
-        cmp = b.line.cmp(a.line);
-    }
+    // `locale_cmp` already breaks collator ties by reversed bytes.
+    let cmp = locale_cmp(a.line, b.line);
     if settings.reverse { cmp.reverse() } else { cmp }
 }
 
+// Keep this dispatch out of the merge heap's inline locale comparison.
+#[inline(never)]
 fn compare_by<'a>(
+    a: &Line<'a>,
+    b: &Line<'a>,
+    global_settings: &GlobalSettings,
+    a_line_data: &LineData<'a>,
+    b_line_data: &LineData<'a>,
+) -> Ordering {
+    // Keep comparisons for the other sort modes free of folded-key bookkeeping.
+    #[cfg(feature = "i18n-collator")]
+    if global_settings.precomputed.folded_keys_per_line != 0 {
+        return compare_lines::<true>(a, b, global_settings, a_line_data, b_line_data);
+    }
+    compare_lines::<false>(a, b, global_settings, a_line_data, b_line_data)
+}
+
+fn compare_lines<'a, const FOLDED_KEYS: bool>(
     a: &Line<'a>,
     b: &Line<'a>,
     global_settings: &GlobalSettings,
@@ -2837,6 +2973,8 @@ fn compare_by<'a>(
     }
 
     let mut selection_index = 0;
+    #[cfg(feature = "i18n-collator")]
+    let mut folded_key_index = 0;
     let mut num_info_index = 0;
     let mut parsed_float_index = 0;
 
@@ -2876,19 +3014,29 @@ fn compare_by<'a>(
 
         let cmp: Ordering = match settings.mode {
             SortMode::Random => {
-                // check if the two strings are equal
-                if custom_str_cmp(
-                    a_str,
-                    b_str,
+                let (ignore_non_printing, dictionary_order, ignore_case) = (
                     settings.ignore_non_printing,
                     settings.dictionary_order,
                     settings.ignore_case,
+                );
+                let salt = &global_settings.salt.unwrap();
+                if custom_str_cmp(
+                    a_str,
+                    b_str,
+                    ignore_non_printing,
+                    dictionary_order,
+                    ignore_case,
                 ) == Ordering::Equal
                 {
                     Ordering::Equal
+                } else if ignore_non_printing || dictionary_order || ignore_case {
+                    // Hash the bytes custom_str_cmp compares, so that keys it
+                    // treats as equal also hash equal and stay adjacent.
+                    let hash =
+                        |s| key_hash(s, salt, ignore_non_printing, dictionary_order, ignore_case);
+                    hash(a_str).cmp(&hash(b_str))
                 } else {
-                    // Only if they are not equal compare by the hash
-                    random_shuffle(a_str, b_str, &global_settings.salt.unwrap())
+                    random_shuffle(a_str, b_str, salt)
                 }
             }
             SortMode::Numeric => {
@@ -2916,7 +3064,28 @@ fn compare_by<'a>(
                 general_numeric_compare(a_float, b_float)
             }
             SortMode::Month => month_compare(a_str, b_str),
+            SortMode::Version if settings.ignore_case => {
+                // -f folds lowercase to uppercase before comparing, as in the other modes.
+                version_cmp_ignore_case(a_str, b_str)
+            }
             SortMode::Version => version_cmp(a_str, b_str),
+            #[cfg(feature = "i18n-collator")]
+            SortMode::Default if FOLDED_KEYS && settings.ignore_case => {
+                let stride = global_settings.precomputed.folded_keys_per_line;
+                let a_key = a_line_data.collation_key(a.index * stride + folded_key_index);
+                let b_key = b_line_data.collation_key(b.index * stride + folded_key_index);
+                folded_key_index += 1;
+                // ICU can assign identical weights to distinct bytes, such as control characters.
+                a_key.cmp(b_key).then_with(|| {
+                    custom_str_cmp(
+                        a_str,
+                        b_str,
+                        settings.ignore_non_printing,
+                        settings.dictionary_order,
+                        true,
+                    )
+                })
+            }
             SortMode::Default => {
                 // Use locale-aware comparison if feature is enabled and no custom flags are set
                 #[cfg(feature = "i18n-collator")]
@@ -2996,17 +3165,17 @@ fn ascii_case_insensitive_cmp(a: &[u8], b: &[u8]) -> Ordering {
 // For example, 5e10KFD would be 5e10 or 5x10^10 and +10000HFKJFK would become 10000.
 #[allow(clippy::cognitive_complexity)]
 fn get_leading_gen(inp: &[u8], decimal_pt: u8) -> Range<usize> {
-    // check for inf, -inf and nan
-    const ALLOWED_PREFIXES: &[&[u8]] = &[b"inf", b"-inf", b"nan"];
+    // check for inf and nan, with an optional sign
+    const ALLOWED_PREFIXES: &[&[u8]] = &[b"inf", b"nan"];
 
     let trimmed = inp.trim_ascii_start();
     let leading_whitespace_len = inp.len() - trimmed.len();
+    let sign_len = usize::from(matches!(trimmed.first(), Some(NEGATIVE | POSITIVE)));
 
     for &allowed_prefix in ALLOWED_PREFIXES {
-        if trimmed.len() >= allowed_prefix.len()
-            && trimmed[..allowed_prefix.len()].eq_ignore_ascii_case(allowed_prefix)
-        {
-            return leading_whitespace_len..(leading_whitespace_len + allowed_prefix.len());
+        let end = sign_len + allowed_prefix.len();
+        if trimmed.len() >= end && trimmed[sign_len..end].eq_ignore_ascii_case(allowed_prefix) {
+            return leading_whitespace_len..(leading_whitespace_len + end);
         }
     }
     // Make this iter peekable to see if next char is numeric
@@ -3068,6 +3237,7 @@ fn get_leading_gen(inp: &[u8], decimal_pt: u8) -> Range<usize> {
 #[derive(Clone, PartialEq, PartialOrd, Debug)]
 pub enum GeneralBigDecimalParseResult {
     Invalid,
+    MinusNan,
     Nan,
     MinusInfinity,
     Number(BigDecimal),
@@ -3107,7 +3277,8 @@ fn general_bd_parse(a: &[u8], decimal_pt: u8) -> GeneralBigDecimalParseResult {
         ExtendedBigDecimal::MinusInfinity => GeneralBigDecimalParseResult::MinusInfinity,
         // Minus zero and zero are equal
         ExtendedBigDecimal::MinusZero => GeneralBigDecimalParseResult::Number(0.into()),
-        ExtendedBigDecimal::Nan | ExtendedBigDecimal::MinusNan => GeneralBigDecimalParseResult::Nan,
+        ExtendedBigDecimal::MinusNan => GeneralBigDecimalParseResult::MinusNan,
+        ExtendedBigDecimal::Nan => GeneralBigDecimalParseResult::Nan,
     }
 }
 
@@ -3127,57 +3298,29 @@ fn get_rand_string() -> [u8; SALT_LEN] {
 }
 
 const SALT_LEN: usize = 16; // 128-bit salt
-const MAX_BYTES: usize = 1024 * 1024; // Read cap: 1 MiB
-const BUF_LEN: usize = 8192; // 8 KiB read buffer
-const U64_LEN: usize = 8;
-const RANDOM_SOURCE_TAG: &[u8] = b"uutils-sort-random-source"; // Domain separation tag
 
-/// Create a 128-bit salt by hashing up to 1 MiB from the given file.
+/// Create a 128-bit salt by reading exactly 16 bytes ([`SALT_LEN`]) from the given file.
 ///
 /// The file has to hold at least [`SALT_LEN`] bytes. GNU asks for the same 128
-/// bits and reports `end of file` when the source cannot supply them, rather
-/// than shuffling with whatever it managed to read.
+/// bits and reports `end of file` when the source cannot supply them. Any
+/// remaining bytes in the source are not read.
 fn salt_from_random_source(path: &Path) -> UResult<[u8; SALT_LEN]> {
     let mut reader = open_with_open_failed_error(path)?;
-    let mut buf = [0u8; BUF_LEN];
-    let mut total = 0usize;
-    // freeze seed for --random-source
-    let mut hasher = FoldHasher::with_seed(1, SharedSeed::global_fixed());
+    let mut buf = [0u8; SALT_LEN];
 
-    while let n @ 1.. = reader
-        .read(&mut buf)
-        .map_err(|error| SortError::ReadFailed {
-            path: path.to_owned(),
-            error,
-        })?
-        && let remaining @ 1.. = MAX_BYTES.saturating_sub(total)
-    {
-        let take = n.min(remaining);
-        hasher.write(&buf[..take]);
-        total = total.saturating_add(take);
-        if take < n {
-            break;
-        }
-    }
+    reader
+        .read_exact(&mut buf)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::UnexpectedEof => SortError::RandomSourceEndOfFile {
+                path: path.to_owned(),
+            },
+            _ => SortError::ReadFailed {
+                path: path.to_owned(),
+                error,
+            },
+        })?;
 
-    if total < SALT_LEN {
-        return Err(SortError::RandomSourceEndOfFile {
-            path: path.to_owned(),
-        }
-        .into());
-    }
-
-    let first = hasher.finish();
-    // freeze seed for --random-source
-    let mut second_hasher = FoldHasher::with_seed(2, SharedSeed::global_fixed());
-    second_hasher.write(RANDOM_SOURCE_TAG);
-    second_hasher.write_u64(first);
-    let second = second_hasher.finish();
-
-    let mut out = [0u8; SALT_LEN];
-    out[..U64_LEN].copy_from_slice(&first.to_le_bytes());
-    out[U64_LEN..].copy_from_slice(&second.to_le_bytes());
-    Ok(out)
+    Ok(buf)
 }
 
 fn get_hash<T: Hash>(t: &T) -> u64 {
@@ -3185,6 +3328,48 @@ fn get_hash<T: Hash>(t: &T) -> u64 {
     let mut s = FoldHasher::with_seed(0, SharedSeed::global_fixed());
     t.hash(&mut s);
     s.finish()
+}
+
+/// Hash the bytes of `s` that [`custom_str_cmp()`] compares, without allocating.
+fn key_hash(
+    s: &[u8],
+    salt: &[u8],
+    ignore_non_printing: bool,
+    ignore_non_dictionary: bool,
+    ignore_case: bool,
+) -> u64 {
+    let mut h = FoldHasher::with_seed(0, SharedSeed::global_fixed());
+    // Feed the hasher in chunks, a byte at a time is slow.
+    let mut buf = [0; 64];
+    // `write` does not mix in the length, so `a` and `aa` could collide.
+    let total = if ignore_non_printing || ignore_non_dictionary {
+        let mut total = 0;
+        let mut len = 0;
+        for c in custom_str_key(s, ignore_non_printing, ignore_non_dictionary, ignore_case) {
+            buf[len] = c;
+            len += 1;
+            if len == buf.len() {
+                h.write(&buf);
+                total += len;
+                len = 0;
+            }
+        }
+        h.write(&buf[..len]);
+        total + len
+    } else {
+        for chunk in s.chunks(buf.len()) {
+            let chunk_buf = &mut buf[..chunk.len()];
+            chunk_buf.copy_from_slice(chunk);
+            if ignore_case {
+                chunk_buf.make_ascii_uppercase();
+            }
+            h.write(chunk_buf);
+        }
+        s.len()
+    };
+    h.write_usize(total);
+    salt.hash(&mut h);
+    h.finish()
 }
 
 fn random_shuffle(a: &[u8], b: &[u8], salt: &[u8]) -> Ordering {
@@ -3307,12 +3492,12 @@ fn print_sorted<'a, T: Iterator<Item = &'a Line<'a>>>(
     settings: &GlobalSettings,
     output: Output,
 ) -> UResult<()> {
-    let ctx = output.write_failed_context();
+    let write_failed = output.write_failed();
     let mut writer = output.into_write()?;
     for line in iter {
-        line.write(&mut writer, settings).map_err_context(&ctx)?;
+        line.write(&mut writer, settings).map_err(&write_failed)?;
     }
-    writer.flush().map_err_context(ctx)?;
+    writer.flush().map_err(write_failed)?;
     Ok(())
 }
 

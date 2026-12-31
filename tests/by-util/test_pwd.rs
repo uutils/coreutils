@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use rstest::rstest;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::util::UCommand;
@@ -104,6 +105,18 @@ fn test_symlinked_logical() {
 fn test_symlinked_physical() {
     let mut env = symlinked_env();
     env.ucmd.arg("-P").succeeds().stdout_is(env.subdir + "\n");
+}
+
+#[uutests::wasi_ignore(GuestRootPathResolution)]
+#[rstest]
+#[case::logical(&["-L", "-L"], true)]
+#[case::physical(&["-P", "-P"], false)]
+#[case::physical_then_logical(&["-P", "-L", "--logical"], true)]
+#[case::logical_then_physical(&["-L", "-P", "--physical"], false)]
+fn test_symlinked_repeated_option(#[case] args: &[&str], #[case] logical: bool) {
+    let mut env = symlinked_env();
+    let expected = if logical { env.symdir } else { env.subdir };
+    env.ucmd.args(args).succeeds().stdout_is(expected + "\n");
 }
 
 #[uutests::wasi_ignore(GuestRootPathResolution)]

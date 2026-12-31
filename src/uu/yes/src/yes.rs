@@ -26,7 +26,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let mut buffer = args_into_buffer(matches.get_many::<OsString>("STRING").unwrap());
     // On the platform OsStr is not &[u8], reject invalid utf8
     // todo: accept invalid utf8 on safe output type
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     std::str::from_utf8(&buffer).map_err(|e| USimpleError::new(1, format!("{e}")))?;
 
     repeat_content_to_capacity(&mut buffer);
@@ -89,20 +89,20 @@ mod tests {
     #[cfg(not(any(target_os = "linux", target_os = "android")))] // Linux uses different buffer size
     fn test_prepare_buffer() {
         let tests = [
-            (150, 16350),
-            (1000, 16000),
-            (4093, 16372),
-            (4099, 12297),
-            (4111, 12333),
-            (2, 16384),
-            (3, 16383),
-            (4, 16384),
-            (5, 16380),
-            (8192, 16384),
-            (8191, 16382),
-            (8193, 8193),
-            (10000, 10000),
-            (15000, 15000),
+            (150, 32700),
+            (1000, 32000),
+            (4093, 32744),
+            (4099, 28693),
+            (4111, 28777),
+            (2, 32768),
+            (3, 32766),
+            (4, 32768),
+            (5, 32765),
+            (8192, 32768),
+            (8191, 32764),
+            (8193, 24579),
+            (10000, 30000),
+            (15000, 30000),
             (25000, 25000),
         ];
 

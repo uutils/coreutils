@@ -52,10 +52,6 @@ pub(crate) enum Column {
 
     /// The filesystem type, like "ext4" or "squashfs".
     Fstype,
-
-    /// Percentage of bytes available to non-privileged processes.
-    #[cfg(target_vendor = "apple")]
-    Capacity,
 }
 
 /// An error while defining which columns to display in the output table.
@@ -88,8 +84,6 @@ impl Column {
                 Self::Size,
                 Self::Used,
                 Self::Avail,
-                #[cfg(target_vendor = "apple")]
-                Self::Capacity,
                 Self::Pcent,
                 Self::Target,
             ]),
@@ -131,8 +125,6 @@ impl Column {
                 Self::Size,
                 Self::Used,
                 Self::Avail,
-                #[cfg(target_vendor = "apple")]
-                Self::Capacity,
                 Self::Pcent,
                 Self::Target,
             ]),

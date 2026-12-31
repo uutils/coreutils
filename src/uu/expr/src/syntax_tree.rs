@@ -3,13 +3,13 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) ints paren prec multibytes aaaabc metacharacter
+// spell-checker:ignore (ToDO) ints paren prec multibytes aaaabc metacharacter zabc
 
 use std::{cell::Cell, collections::BTreeMap};
 
 use fancy_regex::{Regex, RegexBuilder};
 use num_bigint::BigInt;
-use num_traits::ToPrimitive;
+use num_traits::{Signed, ToPrimitive};
 
 use crate::{
     ExprError, ExprResult,
@@ -526,6 +526,7 @@ const PRECEDENCE: &[&[(&MaybeNonUtf8Str, BinOp)]] = &[
         (b"<", BinOp::Relation(RelationOp::Lt)),
         (b"<=", BinOp::Relation(RelationOp::Leq)),
         (b"=", BinOp::Relation(RelationOp::Eq)),
+        (b"==", BinOp::Relation(RelationOp::Eq)),
         (b"!=", BinOp::Relation(RelationOp::Neq)),
         (b">=", BinOp::Relation(RelationOp::Geq)),
         (b">", BinOp::Relation(RelationOp::Gt)),
@@ -572,21 +573,32 @@ impl From<MaybeNonUtf8String> for NumOrStr {
     }
 }
 
+/// Parse an integer operand: an optional `-` followed by decimal digits.
+///
+/// `BigInt`'s own parser also takes a leading `+` and `_` separators, which
+/// `expr` treats as plain strings.
+fn parse_integer(bytes: &[u8]) -> Option<BigInt> {
+    let digits = bytes.strip_prefix(b"-").unwrap_or(bytes);
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
 impl NumOrStr {
     pub fn to_bigint(&self) -> Option<BigInt> {
         match self {
             Self::Num(num) => Some(num.clone()),
-            Self::Str(str) => std::str::from_utf8(str).ok()?.parse::<BigInt>().ok(),
+            Self::Str(str) => parse_integer(str),
         }
     }
 
     pub fn eval_as_bigint(self) -> ExprResult<BigInt> {
         match self {
             Self::Num(num) => Ok(num),
-            Self::Str(str) => std::str::from_utf8(&str)
-                .ok()
-                .and_then(|s| s.parse::<BigInt>().ok())
-                .ok_or_else(|| ExprError::NonIntegerArgument(str.clone())),
+            Self::Str(str) => {
+                parse_integer(&str).ok_or_else(|| ExprError::NonIntegerArgument(str.clone()))
+            }
         }
     }
 
@@ -734,11 +746,12 @@ impl AstNode {
                         .ok()
                         .and_then(|n| n.to_usize())
                         .unwrap_or(0);
-                    let length = length?
-                        .eval_as_bigint()
-                        .ok()
-                        .and_then(|n| n.to_usize())
-                        .unwrap_or(0);
+                    // A length too large for `usize` still selects the rest
+                    // of the string.
+                    let length = length?.eval_as_bigint().ok().map_or(0, |n| {
+                        n.to_usize()
+                            .unwrap_or(if n.is_positive() { usize::MAX } else { 0 })
+                    });
 
                     if let (Some(pos), Some(_)) = (pos.checked_sub(1), length.checked_sub(1)) {
                         let result = locale_aware_substr(string, pos, length);
@@ -1027,6 +1040,8 @@ impl<'a, S: AsRef<MaybeNonUtf8Str>> Parser<'a, S> {
                         stack.push(ParseFrame::CloseParen);
                         ParseState::Expression { min_prec: 0 }
                     }
+                    // Only `+ )` makes a value out of it.
+                    b")" => return Err(ExprError::UnexpectedClosingParenthesis),
                     s => ParseState::Value(AstNode::new(AstNodeInner::Leaf {
                         value: s.into(),
                         position: self.index - 1,

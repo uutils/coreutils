@@ -192,9 +192,8 @@ mod tests {
         let dfn = "sample_file".to_string();
         let dired = DiredOutput {
             dired_positions: vec![BytePosition { start: 5, end: 10 }],
-            subdired_positions: vec![],
-            padding: 0,
             line_offset: 11,
+            ..Default::default()
         };
         let (start, end) = calculate_dired(&dired, output_display.len(), dfn.len());
 
@@ -210,9 +209,8 @@ mod tests {
                 BytePosition { start: 4, end: 7 },
                 BytePosition { start: 8, end: 11 },
             ],
-            subdired_positions: vec![],
-            padding: 0,
             line_offset: 12,
+            ..Default::default()
         };
         let path_len = 5;
         calculate_subdired(&mut dired, path_len);
@@ -230,9 +228,7 @@ mod tests {
                 BytePosition { start: 4, end: 7 },
                 BytePosition { start: 8, end: 11 },
             ],
-            subdired_positions: vec![],
-            padding: 0,
-            line_offset: 0,
+            ..Default::default()
         };
         let dir_len = 5;
         add_dir_name(&mut dired, dir_len);
@@ -244,10 +240,9 @@ mod tests {
                     BytePosition { start: 4, end: 7 },
                     BytePosition { start: 8, end: 11 },
                 ],
-                subdired_positions: vec![],
                 // 9 = 5 for dir_len + 2 for "  " + 1 for : + 1 for \n
                 padding: 9,
-                line_offset: 0,
+                ..Default::default()
             }
         );
     }
@@ -260,9 +255,8 @@ mod tests {
                 BytePosition { start: 4, end: 7 },
                 BytePosition { start: 8, end: 11 },
             ],
-            subdired_positions: vec![],
-            padding: 0,
             line_offset: 12,
+            ..Default::default()
         };
         // if we have "total: 2"
         let total_len = 8;
@@ -284,9 +278,8 @@ mod tests {
                 BytePosition { start: 4, end: 7 },
                 BytePosition { start: 8, end: 11 },
             ],
-            subdired_positions: vec![],
-            padding: 0,
             line_offset: 12,
+            ..Default::default()
         };
         let dir_len = 5;
         add_dir_name(&mut dired, dir_len);
@@ -302,9 +295,8 @@ mod tests {
     fn test_dired_update_positions() {
         let mut dired = DiredOutput {
             dired_positions: vec![BytePosition { start: 5, end: 10 }],
-            subdired_positions: vec![],
             padding: 10,
-            line_offset: 0,
+            ..Default::default()
         };
 
         // Test with adjust = true
@@ -328,9 +320,9 @@ mod tests {
                 BytePosition { start: 4, end: 7 },
                 BytePosition { start: 8, end: 11 },
             ],
-            subdired_positions: vec![],
             padding: 5,
             line_offset: 12,
+            ..Default::default()
         };
         let output_display_len = 15;
         let dfn_len = 5;

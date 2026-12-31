@@ -9,6 +9,7 @@
 
 use std::process::Stdio;
 
+use rstest::rstest;
 use uutests::{at_and_ucmd, new_ucmd, util::TestScenario, util_name};
 
 #[test]
@@ -353,6 +354,7 @@ fn test_verbose() {
 
 // Regression test for issue #10551: `rm -v` must report a verbose output
 // write failure on stderr and exit 1 instead of panicking.
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_verbose_write_error_does_not_panic() {
@@ -377,6 +379,7 @@ fn test_verbose_write_error_does_not_panic() {
 }
 
 // Directory variant of the #10551 regression test.
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_verbose_write_error_does_not_panic_dir() {
@@ -996,6 +999,17 @@ fn test_current_or_parent_dir_rm4() {
 }
 
 #[test]
+#[cfg(not(windows))]
+fn test_current_or_parent_dir_missing_parent() {
+    let ts = TestScenario::new(util_name!());
+
+    ts.ucmd()
+        .arg("missing/..")
+        .fails()
+        .stderr_only("rm: refusing to remove '.' or '..' directory: skipping 'missing/..'\n");
+}
+
+#[test]
 #[cfg(windows)]
 fn test_current_or_parent_dir_rm4_windows() {
     let ts = TestScenario::new(util_name!());
@@ -1257,6 +1271,7 @@ fn test_inaccessible_dir_recursive() {
     assert!(!at.dir_exists("a"));
 }
 
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_non_utf8_paths() {
@@ -1324,7 +1339,7 @@ fn test_rm_recursive_long_path_safe_traversal() {
 /// fail, tearing the tree down again falls to `fs::remove_dir_all`, whose own
 /// recursion then overflows the test harness's stack.
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 fn test_rm_recursive_very_deep_hierarchy() {
     const DEPTH: u32 = 32 * 1024;
 
@@ -1564,8 +1579,9 @@ fn test_symlink_to_readonly_no_prompt() {
 }
 
 /// Test that --preserve-root properly detects symlinks pointing to root.
-#[cfg(unix)]
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
+#[cfg(unix)]
 fn test_preserve_root_symlink_to_root() {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -1586,6 +1602,7 @@ fn test_preserve_root_symlink_to_root() {
 }
 
 /// Test that the "same as '/'" error escapes control characters in the name.
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[cfg(unix)]
 #[test]
 fn test_preserve_root_symlink_to_root_escapes_name() {
@@ -1602,8 +1619,9 @@ fn test_preserve_root_symlink_to_root_escapes_name() {
 }
 
 /// Test that --preserve-root properly detects nested symlinks pointing to root.
-#[cfg(unix)]
+#[uutests::wasi_ignore(GuestRootPathResolution)]
 #[test]
+#[cfg(unix)]
 fn test_preserve_root_nested_symlink_to_root() {
     let (at, mut ucmd) = at_and_ucmd!();
 
@@ -1648,22 +1666,15 @@ fn test_preserve_root_symlink_removal_without_trailing_slash() {
 /// even with the guard gone: `-i` reads stdin at EOF and so answers "no" to the
 /// first "descend into directory?" prompt, before any unlink. **Never make this
 /// `-rf`.** The mount itself lives in a throwaway user + mount namespace.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
 #[test]
 fn test_preserve_root_bind_mount_of_root() {
     use std::process::Command;
-
-    let ts = TestScenario::new(util_name!());
-
-    // Unprivileged user namespaces are disabled in some kernels and sandboxes.
-    let can_unshare = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--mount", "true"])
-        .status()
-        .is_ok_and(|status| status.success());
-    if !can_unshare {
+    if !uutests::util::unshare_mountable() {
         println!("TEST SKIPPED: no unprivileged mount namespace available");
         return;
     }
+    let ts = TestScenario::new(util_name!());
 
     // Mount point lives in this test's own temp dir, so parallel runs cannot
     // collide and it goes away with the scenario.
@@ -1721,9 +1732,26 @@ fn test_preserve_root_literal_root() {
         .stderr_contains("use --no-preserve-root to override this failsafe");
 }
 
+/// The last of `--no-preserve-root` and `--preserve-root` wins. With `-i`, a
+/// failure to protect '/' shows up as a prompt answered "n", not a removal.
+#[rstest]
+#[case::preserve(&["--no-preserve-root", "--preserve-root"])]
+#[case::preserve_all(&["--no-preserve-root", "--preserve-root=all"])]
+#[case::preserve_again(&["--preserve-root", "--no-preserve-root", "--preserve-root"])]
+fn test_preserve_root_after_no_preserve_root(#[case] args: &[&str]) {
+    new_ucmd!()
+        .arg("-ri")
+        .args(args)
+        .arg("/")
+        .pipe_in("n\n")
+        .ignore_stdin_write_error()
+        .fails()
+        .stderr_contains("it is dangerous to operate recursively on '/'");
+}
+
 /// `rm -rf / --no-preserve-root` must get past the failsafe. `strace` fakes the
 /// removals and sends SIGINT on the first one, so nothing is deleted.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn test_no_preserve_root_literal_root() {
     use std::os::unix::process::ExitStatusExt;

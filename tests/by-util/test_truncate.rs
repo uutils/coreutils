@@ -3,8 +3,9 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) RFILE
+// spell-checker:ignore (words) RFILE EFBIG
 
+use rstest::rstest;
 use std::io::{Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -36,6 +37,21 @@ fn test_increase_file_size_kb() {
     file.seek(SeekFrom::End(0)).unwrap();
     let actual = file.stream_position().unwrap();
     assert_eq!(expected, actual, "expected '{expected}' got '{actual}'");
+}
+
+#[test]
+fn test_zero_padded_decimal_size() {
+    for (size, original, expected) in [
+        ("010", "ABCDEFGHIJKL", "ABCDEFGHIJ"),
+        ("<010", "ABCDEFGHIJ", "ABCDEFGHIJ"),
+        ("009", "ABCDEFGHIJ", "ABCDEFGHI"),
+        ("00K", "ABCDEFGHIJ", ""),
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write(FILE1, original);
+        ucmd.args(&["-s", size, FILE1]).succeeds().no_output();
+        assert_eq!(at.read(FILE1), expected, "size {size}");
+    }
 }
 
 #[test]
@@ -118,6 +134,16 @@ fn test_space_in_size() {
     file.seek(SeekFrom::End(0)).unwrap();
     let actual = file.stream_position().unwrap();
     assert_eq!(expected, actual, "expected '{expected}' got '{actual}'");
+}
+
+#[test]
+fn test_trailing_whitespace_in_size_is_rejected() {
+    for invalid_num in ["5 ", "+5 "] {
+        new_ucmd!()
+            .args(&["-s", invalid_num, FILE1])
+            .fails()
+            .stderr_contains(format!("Invalid number: '{invalid_num}'"));
+    }
 }
 
 #[test]
@@ -253,6 +279,19 @@ fn test_size_and_reference() {
     assert_eq!(expected, actual, "expected '{expected}' got '{actual}'");
 }
 
+#[rstest]
+#[case::reference_exists(&["--reference", FILE1, "--size", "5", FILE2])]
+#[case::reference_missing(&["-r", "missing", "-s", "5", FILE2])]
+#[case::zero_size(&["-s", "0", "-r", "missing", FILE2])]
+fn test_absolute_size_with_reference(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write(FILE1, "1234567890");
+    ucmd.args(args)
+        .fails_with_code(1)
+        .usage_error("you must specify a relative '--size' with '--reference'");
+    assert!(!at.file_exists(FILE2));
+}
+
 #[test]
 fn test_error_filename_only() {
     // truncate: you must specify either '--size' or '--reference'
@@ -288,6 +327,18 @@ fn test_invalid_numbers() {
         .args(&["-s", "1b", "file"])
         .fails()
         .stderr_contains("Invalid number: '1b'");
+    new_ucmd!()
+        .args(&["-s", "x", "-r", "missing", "file"])
+        .fails_with_code(1)
+        .stderr_only("truncate: Invalid number: 'x'\n");
+    new_ucmd!()
+        .args(&["-s", "+5f", "file"])
+        .fails()
+        .stderr_contains("Invalid number: '+5f'");
+    new_ucmd!()
+        .args(&["-s", "-5f", "file"])
+        .fails()
+        .stderr_contains("Invalid number: '-5f'");
 }
 
 #[test]
@@ -296,6 +347,67 @@ fn test_reference_file_not_found() {
         .args(&["-r", "a", "b"])
         .fails()
         .stderr_contains("cannot stat 'a': No such file or directory");
+}
+
+#[uutests::wasi_ignore(NoUnixDomainSockets)]
+#[test]
+#[cfg(unix)]
+fn test_reference_socket_has_no_size() {
+    use std::os::unix::net::UnixListener;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    let _listener = UnixListener::bind(at.plus("sock")).expect("failed to create socket");
+    at.write(FILE1, "1234567890");
+
+    // The reason differs between platforms (ENXIO on Linux).
+    ucmd.args(&["-r", "sock", FILE1])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("truncate: cannot get the size of 'sock': ");
+    assert_eq!(at.read(FILE1), "1234567890");
+}
+
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+#[cfg(unix)]
+fn test_reference_character_device() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write(FILE1, "1234567890");
+
+    ucmd.args(&["-r", "/dev/null", FILE1])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read(FILE1), "");
+}
+
+// Like GNU, a directory's size is where a seek to its end lands, not its
+// metadata length. The seek fails on tmpfs, gives 0 on btrfs, and on ext4
+// lands on a hash offset too large for a file.
+#[uutests::wasi_ignore(DirectorySizeFromMetadata)]
+#[test]
+#[cfg(unix)]
+fn test_reference_directory_size_is_its_end_offset() {
+    use std::io::{Seek, SeekFrom};
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/entry");
+    at.write(FILE1, "1234567890");
+
+    let end = std::fs::File::open(at.plus("dir")).and_then(|mut dir| dir.seek(SeekFrom::End(0)));
+    let result = ucmd.args(&["-r", "dir", FILE1]).run();
+    if let Ok(end) = end {
+        if result.succeeded() {
+            assert_eq!(at.metadata(FILE1).len(), end);
+        } else {
+            assert_eq!(at.read(FILE1), "1234567890");
+        }
+    } else {
+        result
+            .failure()
+            .stderr_contains("truncate: cannot get the size of 'dir': ");
+        assert_eq!(at.read(FILE1), "1234567890");
+    }
 }
 
 #[test]
@@ -544,6 +656,45 @@ fn test_repeated_size_takes_the_last() {
     assert_eq!(at.metadata("repeated").len(), 2);
 }
 
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(not(wasi_runner))]
+fn test_reports_close_failure() {
+    // FUSE and network file systems can report a failure to store the data
+    // only when the file is closed.
+    use std::process::Command;
+
+    let (at, _ucmd) = at_and_ucmd!();
+    at.touch(FILE1);
+
+    // -P limits the injection to the descriptors of the file, so `when=1` is
+    // its first close however many files the C library closes before it.
+    let Ok(out) = Command::new("strace")
+        .current_dir(at.as_string())
+        .args(["-o", "/dev/null", "-P"])
+        .arg(at.plus(FILE1))
+        .args(["-e", "inject=close:error=EFBIG:when=1"])
+        .arg(uutests::util::get_tests_binary())
+        .args(["truncate", "-s", "10", FILE1])
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .output()
+    else {
+        return; // missing strace
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("ptrace") {
+        return; // tracing not permitted here
+    }
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    // The text of EFBIG comes from the C library, glibc or musl.
+    assert!(
+        stderr.contains(&format!("truncate: failed to close '{FILE1}': ")),
+        "{stderr}"
+    );
+    assert_eq!(at.metadata(FILE1).len(), 10);
+}
+
 #[cfg(unix)]
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
 mod diagnostics {
@@ -590,6 +741,46 @@ mod fifo {
             .fails()
             .no_stdout()
             .stderr_contains("cannot open 'fifo' for writing: No such device or address");
+    }
+
+    #[test]
+    fn test_fifo_as_reference_has_no_size() {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkfifo("fifo");
+        at.write(FILE1, "1234567890");
+
+        // ESPIPE reads "Illegal seek" with glibc and "Invalid seek" with musl.
+        ucmd.args(&["-r", "fifo", FILE1])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains("truncate: cannot get the size of 'fifo': ");
+        assert_eq!(at.read(FILE1), "1234567890");
+    }
+
+    #[test]
+    fn test_fifo_as_reference_is_not_opened() {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkfifo("fifo");
+        at.write(FILE1, "1234567890");
+        let fifo = at.plus("fifo");
+
+        // A blocking write-only open returns as soon as a reader shows up, so a
+        // writer still waiting afterwards proves the FIFO was not opened.
+        let writer = {
+            let fifo = fifo.clone();
+            std::thread::spawn(move || std::fs::OpenOptions::new().write(true).open(fifo))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        ucmd.args(&["-r", "fifo", FILE1]).fails_with_code(1);
+
+        let opened = writer.is_finished();
+
+        // Release the writer so the thread can be joined either way.
+        drop(std::fs::File::open(&fifo));
+        writer.join().unwrap().unwrap();
+
+        assert!(!opened, "truncate opened the FIFO");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) defaultcheck nocheck helpb helpz nwordb nwordwordz wordtotal
+// spell-checker:ignore (words) defaultcheck nocheck helpb helpz nwordb nwordwordz wordtotal xffc xfftotal
 
 use rstest::rstest;
 use uutests::util::TestScenario;
@@ -323,7 +323,50 @@ fn check_order() {
         .args(&["--check-order", "bad_order_1", "bad_order_2"])
         .fails()
         .stdout_is("\t\te\n")
-        .stderr_is("comm: file 2 is not in sorted order\n");
+        .stderr_is("comm: file 1 is not in sorted order\n");
+}
+
+#[test]
+fn check_order_reports_file_1_first() {
+    // After a common line both files move on. If both next lines are out of
+    // order, file 1 is the one reported, whichever line sorts first.
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("d", "e\nd\n");
+    at.write("c", "e\nc\n");
+    at.write("ok", "e\nf\n");
+    for (file1, file2, expected) in [
+        ("d", "c", "1"),
+        ("c", "d", "1"),
+        ("d", "ok", "1"),
+        ("ok", "d", "2"),
+    ] {
+        scene
+            .ucmd()
+            .args(&["--check-order", file1, file2])
+            .fails_with_code(1)
+            .stdout_is("\t\te\n")
+            .stderr_is(format!("comm: file {expected} is not in sorted order\n"));
+    }
+}
+
+#[test]
+fn check_order_failure_prints_no_total() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("unsorted", "a\nc\nb\nd\n");
+    at.write("sorted", "a\nb\nc\nd\n");
+    scene
+        .ucmd()
+        .args(&["--total", "--check-order", "unsorted", "sorted"])
+        .fails_with_code(1)
+        .stdout_is("\t\ta\n\tb\n\t\tc\n")
+        .stderr_is("comm: file 1 is not in sorted order\n");
+    scene
+        .ucmd()
+        .args(&["--total", "--check-order", "sorted", "sorted"])
+        .succeeds()
+        .stdout_is("\t\ta\n\t\tb\n\t\tc\n\t\td\n0\t0\t4\ttotal\n");
 }
 
 #[test]
@@ -790,6 +833,44 @@ fn test_locale_collation() {
         .stdout_only("a1\n");
 }
 
+#[uutests::wasi_ignore(NoLocaleData)]
+#[test]
+#[cfg(unix)]
+fn test_locale_collation_accepts_the_tie_order_of_sort() {
+    // The collator gives U+200B no weight, so `ab` and `a\u{200b}b` tie there.
+    // `sort` puts the longer one first, and `comm` must read that as sorted.
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("one", "a\u{200b}b\nab\n");
+    ts.fixtures.write("two", "ab\n");
+
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["--check-order", "one", "two"])
+        .succeeds()
+        .stdout_only("a\u{200b}b\n\t\tab\n");
+}
+
+#[uutests::wasi_ignore(NoLocaleData)]
+#[test]
+#[cfg(unix)]
+fn test_locale_collation_does_not_match_punctuation_variants() {
+    // The collator gives no weight to `/` and `.`, but these lines differ.
+    let locale = "en_US.UTF-8";
+    if !is_locale_available(locale) {
+        return;
+    }
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("allowed", "/srv/uploads\n");
+    scene.fixtures.write("requested", "/srv/uploads/../..\n");
+
+    scene
+        .ucmd()
+        .env("LC_ALL", locale)
+        .args(&["-12", "allowed", "requested"])
+        .succeeds()
+        .no_stdout();
+}
+
 #[test]
 #[cfg(unix)]
 fn test_c_locale_still_orders_by_bytes() {
@@ -909,4 +990,33 @@ fn test_merge_prefix_lines(
         (["short", "long"], format!("a{ending}\ta\tb{ending}"))
     };
     cmd.args(&files).succeeds().stdout_only(expected);
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_output_delimiter_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("a", "a\nb\n");
+    at.write("b", "b\nc\n");
+    scene
+        .ucmd()
+        .arg(OsStr::from_bytes(b"--output-delimiter=\xff"))
+        .args(&["--total", "a", "b"])
+        .succeeds()
+        .stdout_only_bytes(b"a\n\xff\xffb\n\xffc\n1\xff1\xff1\xfftotal\n");
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .arg("b")
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("comm: {name}: "));
 }

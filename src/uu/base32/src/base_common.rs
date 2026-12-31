@@ -29,7 +29,7 @@ pub const BASE_CMD_PARSE_ERROR: i32 = 1;
 /// This default is only used if no "-w"/"--wrap" argument is passed
 pub const WRAP_DEFAULT: usize = 76;
 
-pub const DEFAULT_BUF_SIZE: usize = 32 * 1024;
+pub const BUF_SIZE: usize = 32 * 1024;
 
 /// Largest "-w" value that is honored; anything larger turns wrapping off like GNU
 const MAX_WRAP: usize = isize::MAX as usize;
@@ -109,7 +109,7 @@ pub fn base_app(about: String, usage: String) -> Command {
         .arg(
             Arg::new(options::DECODE)
                 .short('d')
-                .visible_short_alias('D')
+                .short_alias('D') // macOS compatibility
                 .long(options::DECODE)
                 .help(translate!("base-common-help-decode"))
                 .action(ArgAction::SetTrue)
@@ -144,21 +144,17 @@ pub fn base_app(about: String, usage: String) -> Command {
 }
 
 pub fn get_input(config: &Config) -> UResult<Box<dyn BufRead>> {
-    match &config.to_read {
-        Some(path_buf) => {
-            let file =
-                File::open(path_buf).map_err_context(|| path_buf.maybe_quote().to_string())?;
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
-            let _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::Sequential);
-            Ok(Box::new(BufReader::with_capacity(DEFAULT_BUF_SIZE, file)))
-        }
-        None => {
-            // Stdin is already buffered by the OS; wrap once more to reduce syscalls per read.
-            Ok(Box::new(BufReader::with_capacity(
-                DEFAULT_BUF_SIZE,
-                io::stdin(),
-            )))
-        }
+    if let Some(path_buf) = &config.to_read {
+        let file = File::open(path_buf).map_err_context(|| path_buf.maybe_quote().to_string())?;
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+        let _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::Sequential);
+        Ok(Box::new(BufReader::with_capacity(BUF_SIZE, file)))
+    } else {
+        #[cfg(not(windows))]
+        let stdin = uucore::io::RawReader(rustix::stdio::stdin());
+        #[cfg(windows)]
+        let stdin = io::stdin();
+        Ok(Box::new(BufReader::with_capacity(BUF_SIZE, stdin)))
     }
 }
 pub fn handle_input<R: BufRead>(input: &mut R, format: Format, config: Config) -> UResult<()> {
@@ -201,7 +197,7 @@ pub fn handle_input<R: BufRead>(input: &mut R, format: Format, config: Config) -
         ),
         // Batch Base16's small encoded chunks to reduce write syscalls.
         (Format::Base16, false) => {
-            let mut output = BufWriter::with_capacity(DEFAULT_BUF_SIZE, &mut stdout_lock);
+            let mut output = BufWriter::with_capacity(BUF_SIZE, &mut stdout_lock);
             let result = fast_encode::fast_encode_stream(
                 input,
                 &mut output,

@@ -25,7 +25,7 @@ pinky-help-help = Afficher les informations d'aide
 # En-têtes de colonnes pour le format court
 pinky-column-login = Connexion
 pinky-column-name = Nom
-pinky-column-tty =  TTY
+pinky-column-tty = TTY
 pinky-column-idle = Inactif
 pinky-column-when = Quand
 pinky-column-where = Où
@@ -37,6 +37,3 @@ pinky-directory-label = Répertoire :
 pinky-shell-label = Shell :
 pinky-project-label = Projet :
 pinky-plan-label = Plan
-
-# Messages de statut
-pinky-unsupported-openbsd = commande non prise en charge sur OpenBSD

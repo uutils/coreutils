@@ -78,9 +78,9 @@ fn tee(options: &Options) -> Result<(), ()> {
         0,
         NamedWriter {
             name: translate!("tee-standard-output").into(),
-            #[cfg(any(unix, target_os = "wasi"))]
+            #[cfg(not(windows))]
             inner: Writer::Stdout(uucore::io::RawWriter(rustix::stdio::stdout())),
-            #[cfg(not(any(unix, target_os = "wasi")))]
+            #[cfg(windows)]
             inner: Writer::Stdout(io::stdout()),
         },
     );
@@ -144,20 +144,12 @@ impl MultiWriter {
     /// Copies all bytes from the input buffer to the output buffer
     /// without buffering which is POSIX requirement.
     pub fn copy_unbuffered(&mut self) -> Result<(), ()> {
-        #[cfg(not(any(unix, target_os = "wasi")))]
+        #[cfg(windows)]
         use io::Read as _;
         const BUF_SIZE: usize = 32 * 1024;
-        #[cfg(all(unix, not(target_os = "fuchsia")))]
-        if uucore::signals::stdin_was_closed() {
-            show_error!(
-                "{}",
-                translate!("tee-error-stdin", "error" => strip_errno(&rustix::io::Errno::BADF.into()))
-            );
-            return Err(());
-        }
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         let input = rustix::stdio::stdin();
-        #[cfg(not(any(unix, target_os = "wasi")))]
+        #[cfg(windows)]
         let mut input = io::stdin();
         // needs 2 pipes to duplicate input multiple times
         // freeze by max size since system allocates pipe smaller than default size when user has pages more than fs.pipe-user-pages-soft
@@ -215,17 +207,17 @@ impl MultiWriter {
             }
         }
 
-        #[cfg(any(unix, target_os = "wasi"))]
+        #[cfg(not(windows))]
         let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); BUF_SIZE];
         // todo: avoid cost by 0-fill keeping throughput
-        #[cfg(not(any(unix, target_os = "wasi")))]
+        #[cfg(windows)]
         let mut buf = [0u8; BUF_SIZE];
         loop {
-            #[cfg(any(unix, target_os = "wasi"))]
+            #[cfg(not(windows))]
             let res = rustix::io::read(input, &mut buf)
                 .map(|f| f.0)
                 .map_err(Error::from);
-            #[cfg(not(any(unix, target_os = "wasi")))]
+            #[cfg(windows)]
             let res = input.read(&mut buf).map(|n| &buf[..n]);
             match res {
                 Ok([]) => return Ok(()), // end of file
@@ -298,10 +290,10 @@ fn process_error(
 
 enum Writer {
     File(std::fs::File),
-    // remove buffering for posix requirement and improve throughput
-    #[cfg(any(unix, target_os = "wasi"))]
+    // POSIX requires the tee utility not to buffer its output.
+    #[cfg(not(windows))]
     Stdout(uucore::io::RawWriter<rustix::fd::BorrowedFd<'static>>),
-    #[cfg(not(any(unix, target_os = "wasi")))]
+    #[cfg(windows)]
     Stdout(io::Stdout),
 }
 
@@ -310,12 +302,12 @@ impl Writer {
         match self {
             // File does not have line buffering
             Self::File(f) => f.write_all(buf),
-            #[cfg(any(unix, target_os = "wasi"))]
+            #[cfg(not(windows))]
             Self::Stdout(s) => s.write_all(buf),
-            #[cfg(not(any(unix, target_os = "wasi")))]
+            #[cfg(windows)]
             Self::Stdout(s) => {
                 s.write_all(buf)?;
-                // needs unsafe to remove buffering... flush after write_all to keep overhead minimal
+                // TODO: Ensure stdout is unbuffered on Windows.
                 s.flush()
             }
         }

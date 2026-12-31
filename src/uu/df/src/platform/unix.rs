@@ -23,6 +23,25 @@ pub(crate) fn sync() {
     rustix::fs::sync();
 }
 
+/// Open a directory operand before reading the mount table so automount
+/// filesystems (e.g. autofs) are mounted first. Ignore errors such as
+/// permission denied because `stat` can still inspect unreadable entries.
+pub(crate) fn open_directory(path: &Path) {
+    #[cfg(not(target_os = "redox"))]
+    {
+        use rustix::fs::{Mode, OFlags, open};
+
+        let flags = OFlags::RDONLY
+            | OFlags::DIRECTORY
+            | OFlags::NOCTTY
+            | OFlags::NONBLOCK
+            | OFlags::CLOEXEC;
+        let _ = open(path, flags, Mode::empty());
+    }
+    #[cfg(target_os = "redox")]
+    let _ = path;
+}
+
 /// The path `statfs` is called on to query the filesystem at `mount_info`.
 fn stat_path(mount_info: &MountInfo) -> &OsStr {
     if mount_info.mount_dir.is_empty() {
@@ -118,10 +137,7 @@ where
 {
     let file = path.as_ref().as_os_str().to_owned();
 
-    let canonical_path = path
-        .as_ref()
-        .canonicalize()
-        .map_err(|_| FsError::InvalidPath)?;
+    let canonical_path = path.as_ref().canonicalize().map_err(FsError::InvalidPath)?;
 
     let stat_result = statfs(canonical_path.as_os_str()).map_err(|_| FsError::MountMissing)?;
 
@@ -148,7 +164,7 @@ where
     let path = path.as_ref();
     let file = path.as_os_str().to_owned();
 
-    let canonical_path = path.canonicalize().map_err(|_| FsError::InvalidPath)?;
+    let canonical_path = path.canonicalize().map_err(FsError::InvalidPath)?;
 
     let stat_result = statfs(canonical_path.as_os_str()).map_err(|_| FsError::MountMissing)?;
     let mount_dir = find_mount_point(&canonical_path).map_err(|_| FsError::MountMissing)?;
@@ -223,10 +239,10 @@ mod tests {
 
         let mounts = [mount_info1, mount_info2];
 
-        assert_eq!(
+        assert!(matches!(
             filesystem_from_mount(&mounts, &mounts[0], None).unwrap_err(),
             FsError::OverMounted
-        );
+        ));
     }
 
     /// Mount table entries that make the statfs fallback find a match for
@@ -251,10 +267,10 @@ mod tests {
             Some("/non-existent-dev"),
         ));
 
-        assert_eq!(
+        assert!(matches!(
             filesystem_for_path(&mounts, false, "/dev/null").unwrap_err(),
             FsError::OverMounted
-        );
+        ));
     }
 
     #[test]

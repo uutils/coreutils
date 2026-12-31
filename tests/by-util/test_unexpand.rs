@@ -175,6 +175,23 @@ fn unexpand_ideographic_space_preserved_when_not_converted() {
 }
 
 #[test]
+fn unexpand_single_ideographic_space_before_tab_stop() {
+    // A single blank before a tab stop is kept, even when it is two columns
+    // wide. A longer run ending at the same tab stop is still converted.
+    for (input, expected) in [
+        ("xxxxxx\u{3000}|\n", "xxxxxx\u{3000}|\n"),
+        ("xxxx\u{3000}\u{3000}|\n", "xxxx\t|\n"),
+        ("xxxxx \u{3000}|\n", "xxxxx\t|\n"),
+    ] {
+        new_ucmd!()
+            .arg("-a")
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
 fn unexpand_read_from_file() {
     new_ucmd!().arg("with_spaces.txt").arg("-t4").succeeds();
 }
@@ -385,6 +402,36 @@ fn test_blanks_ext2() {
 }
 
 #[test]
+fn test_tab_specifier_apart_from_its_number() {
+    let test_cases = [
+        // A specifier without a number sets no tab size
+        ("+", "        ", "\t"),
+        ("/", "        ", "\t"),
+        ("+0", "        ", "\t"),
+        ("4,+", "        ", "\t\t"),
+        ("4,/", "        ", "\t\t"),
+        // A specifier applies to the next number, even in a later item
+        ("+,4", "        ", "\t\t"),
+        ("+0,4", "        ", "\t\t"),
+        ("+/4", "        ", "\t\t"),
+        // Tab stops at 2, 6, 10
+        ("2,+,4", "          ", "\t\t\t"),
+        ("2 + 4", "          ", "\t\t\t"),
+        ("2,+0,4", "          ", "\t\t\t"),
+        // Tab stops at 2, 4, 8
+        ("2,+,/4", "        ", "\t\t\t"),
+    ];
+
+    for (tabs, input, expected) in test_cases {
+        new_ucmd!()
+            .args(&["-t", tabs])
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
 fn test_extended_tabstop_syntax() {
     let test_cases = [
         // Standalone /N: tabs at multiples of N
@@ -509,6 +556,49 @@ fn test_backspaces_before_last_tab_stop_resume_conversion() {
         .stdout_is("abcde\x08\x08\tX\n");
 }
 
+// A blank at or past the last tab stop ends conversion for the rest of the
+// line, even when backspaces later move the column back before that tab stop.
+#[rstest]
+#[case::tab_past_last_stop("2,5", "1-\t\t\x08\n", "1-\t\t\x08\n")]
+#[case::space_at_last_stop("2,5", "   x  \x08\n", "\t x  \x08\n")]
+#[case::spaces_past_last_stop("3,5", "abcd  \x08\x08\x08  X\n", "abcd  \x08\x08\x08  X\n")]
+#[case::tab_past_last_stop_then_back("2,5", "1-\t\t\x08\x08\x08   x\n", "1-\t\t\x08\x08\x08   x\n")]
+#[case::text_past_last_stop_then_back("3,5", "abcdef\x08\x08\x08  X\n", "abcdef\x08\x08\x08\tX\n")]
+#[case::next_line_converts_again(
+    "3,5",
+    "abcd  \x08\x08\x08  X\nabcd \x08\x08  X\n",
+    "abcd  \x08\x08\x08  X\nabcd \x08\x08\tX\n"
+)]
+fn test_blank_from_last_tab_stop_ends_conversion(
+    #[case] tabs: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&["-t", tabs])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+// A line that goes on in the next file keeps its state: once a blank past the
+// last tab stop has ended conversion, backspaces in the next file do not
+// resume it.
+#[rstest]
+#[case::backspace("\x08\n", "1-\t\t\x08\n")]
+#[case::backspaces_then_spaces("\x08\x08\x08   x\n", "1-\t\t\x08\x08\x08   x\n")]
+fn test_blank_from_last_tab_stop_ends_conversion_across_files(
+    #[case] second: &str,
+    #[case] expected: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("first", "1-\t\t");
+    at.write("second", second);
+    ucmd.args(&["-t", "2,5", "first", "second"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
 // clap treats a repeated boolean flag as a conflict unless the command
 // allows an argument to override itself.
 #[rstest]
@@ -579,4 +669,38 @@ fn test_line_continues_past_unreadable_file() {
         .fails()
         .stdout_is("\tx\n")
         .stderr_contains("unexpand: dir: Is a directory");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "a multi-byte char split across reads must count as one column"]
+fn test_multibyte_char_split_across_reads() {
+    let scene = uutests::util::TestScenario::new(uutests::util_name!());
+    scene
+        .cmd_shell("(printf '\\303'; sleep 0.3; printf '\\251       z\\n') | \"$BIN\" unexpand -a")
+        .env("BIN", &scene.bin_path)
+        .env("LC_ALL", "C.UTF-8")
+        .succeeds()
+        .stdout_only("\u{e9}\tz\n");
+}
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("unexpand: {name}: "));
+}
+
+#[test]
+fn test_bidi_directory_name_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "\u{2066}dir";
+    at.mkdir(name);
+    ucmd.arg(name)
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_contains(format!("unexpand: {name}: "));
 }

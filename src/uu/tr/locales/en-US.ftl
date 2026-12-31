@@ -2,6 +2,18 @@ tr-about = Translate or delete characters
 tr-usage = tr [OPTION]... SET1 [SET2]
 tr-after-help = Translate, squeeze, and/or delete characters from standard input, writing to standard output.
 
+  In SET1 and SET2 a character stands for itself, except:
+    \NNN       the byte with octal value NNN (1 to 3 digits)
+    \\ \a \b \f \n \r \t \v  backslash and C escapes
+    a-z        the characters from a to z
+  { "  [c*N]" }      c repeated N times; N is octal if it starts with 0
+  { "  [c*]" }       in SET2, c repeated until SET2 is as long as SET1
+  { "  [:class:]" }  alnum alpha blank cntrl digit graph lower print punct
+               space upper xdigit; when translating, SET2 may only use
+               lower and upper, in the same place as in SET1
+  { "  [=c=]" }      the character c; not in SET2 when translating
+  A shorter SET2 is padded with its last character; -t cuts SET1 instead.
+
 # Help messages
 tr-help-complement = use the complement of SET1
 tr-help-delete = delete characters in SET1, do not translate
@@ -18,7 +30,7 @@ tr-error-missing-operand-deleting-squeezing = missing operand after { $set }
 tr-error-extra-operand-deleting-without-squeezing = extra operand { $operand }
   Only one string may be given when deleting without squeezing repeats.
 tr-error-extra-operand-simple = extra operand { $operand }
-tr-error-read-directory = read error: Is a directory
+tr-error-read = { common-read-error }: { $error }
 tr-error-write-error = write error
 
 # Warning messages
@@ -37,7 +49,7 @@ tr-error-equivalence-class-in-set2-when-translating = [=c=] expressions may not 
 tr-error-invalid-repeat-count = invalid repeat count { $count } in [c*n] construct
 tr-error-empty-set2-when-not-truncating = when not truncating set1, string2 must be non-empty
 tr-error-class-except-lower-upper-in-set2 = when translating, the only character classes that may appear in set2 are 'upper' and 'lower'
-tr-error-class-in-set2-not-matched = when translating, every 'upper'/'lower' in set2 must be matched by a 'upper'/'lower' in the same position in set1
+tr-error-class-in-set2-not-matched = misaligned [:upper:] and/or [:lower:] construct
 tr-error-set1-longer-set2-ends-in-class = when translating with string1 longer than string2,
   the latter string must not end with a character class
 tr-error-complement-more-than-one-unique = when translating with complemented character classes,

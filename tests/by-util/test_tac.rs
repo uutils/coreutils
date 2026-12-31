@@ -356,6 +356,26 @@ fn test_regex_bare_anchors() {
 }
 
 #[test]
+fn test_regex_empty_separator_is_rejected() {
+    for args in [&["-r", "-s", ""][..], &["-rs", ""][..]] {
+        new_ucmd!()
+            .args(args)
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is("tac: separator cannot be empty\n");
+    }
+}
+
+#[test]
+fn test_empty_separator_without_regex_is_nul() {
+    new_ucmd!()
+        .args(&["-s", ""])
+        .pipe_in("a\0b\0")
+        .succeeds()
+        .stdout_is_bytes(b"b\0a\0");
+}
+
+#[test]
 fn test_regex() {
     new_ucmd!()
         .args(&["-r", "-s", "[xyz]+"])
@@ -599,4 +619,41 @@ fn test_repeated_option_last_one_wins() {
         .pipe_in("a,b;c;")
         .succeeds()
         .stdout_only("c;a,b;");
+}
+
+#[test]
+fn test_regex_escaped_braces_are_literal() {
+    // Escaped and unescaped braces are literal in Emacs-style regexes, not
+    // repetition operators.
+    for sep in [r"e\{2\}", "e{2}"] {
+        new_ucmd!()
+            .args(&["-r", "-s", sep])
+            .pipe_in("fee bee")
+            .succeeds()
+            .stdout_only("fee bee");
+
+        new_ucmd!()
+            .args(&["-r", "-s", sep])
+            .pipe_in("fee bee ash e{2} oak e{2}")
+            .succeeds()
+            .stdout_only(" oak e{2}fee bee ash e{2}");
+    }
+
+    new_ucmd!()
+        .args(&["-r", "-s", r"e\{1,3\}"])
+        .pipe_in("fee bee")
+        .succeeds()
+        .stdout_only("fee bee");
+
+    new_ucmd!()
+        .args(&["-r", "-s", r"e\{1,3\}"])
+        .pipe_in("one e{1,3} two e{1,3}")
+        .succeeds()
+        .stdout_only(" two e{1,3}one e{1,3}");
+
+    new_ucmd!()
+        .args(&["-r", "-s", r"e\\{2\\}"])
+        .pipe_in(r"one e\{2\} two e\{2\}")
+        .succeeds()
+        .stdout_only(r" two e\{2\}one e\{2\}");
 }

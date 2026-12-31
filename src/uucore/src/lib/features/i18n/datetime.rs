@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore fieldsets prefs febr abmon langinfo uppercased
+// spell-checker:ignore fieldsets prefs febr abmon langinfo uppercased fset
 
 //! Locale-aware datetime formatting utilities using ICU and jiff-icu
 
@@ -218,7 +218,6 @@ pub fn get_locale_months() -> Option<&'static [Vec<u8>; 12]> {
 ))]
 fn get_locale_months_inner() -> Option<[Vec<u8>; 12]> {
     use core::ffi::CStr;
-    use nix::libc;
 
     let abmon_items: [libc::nl_item; 12] = [
         libc::ABMON_1,

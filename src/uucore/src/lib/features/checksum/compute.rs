@@ -13,11 +13,11 @@ use std::path::Path;
 use crate::checksum::{
     AlgoKind, ChecksumError, ReadingMode, SizedAlgoKind, digest_reader, escape_filename,
 };
-use crate::error::{FromIo, UResult, USimpleError};
+use crate::error::{FromIo, UError, UResult, USimpleError};
 use crate::line_ending::LineEnding;
 use crate::quoting_style::locale_aware_shell_escape;
 use crate::sum::DigestOutput;
-use crate::{show, translate_text};
+use crate::{os_str_as_bytes_lossy, show, translate_text};
 
 /// Use the same buffer size as GNU when reading a file to create a checksum
 /// from it: 32 KiB.
@@ -37,6 +37,11 @@ pub struct ChecksumComputeOptions {
 
     /// Whether to finish lines with '\n' or '\0'.
     pub line_ending: LineEnding,
+
+    /// Whether any file operand was given on the command line. GNU prints the
+    /// file name for an explicit "-" in legacy output, but not for the implicit
+    /// stdin used when no operand is provided.
+    pub has_file_operands: bool,
 }
 
 /// Whether to write the digest as hexadecimal or encoded in base64.
@@ -132,43 +137,37 @@ fn write_legacy_checksum(
     options: &ChecksumComputeOptions,
     filename: &OsStr,
     sum: &DigestOutput,
-    size: usize,
+    size: u64,
 ) -> io::Result<()> {
     debug_assert!(options.algo_kind.is_legacy());
     debug_assert!(matches!(sum, DigestOutput::U16(_) | DigestOutput::Crc(_)));
 
-    let (escaped_filename, prefix) = if options.line_ending == LineEnding::Nul {
-        (filename.to_string_lossy().to_string(), "")
-    } else {
-        escape_filename(filename)
-    };
-
     // Print the sum
+    let block_size = u64::try_from(options.algo_kind.bitlen()).unwrap_or(u64::MAX);
     match (options.algo_kind, sum) {
-        (SizedAlgoKind::Sysv, DigestOutput::U16(sum)) => write!(
-            w,
-            "{prefix}{sum} {}",
-            size.div_ceil(options.algo_kind.bitlen()),
-        )?,
+        (SizedAlgoKind::Sysv, DigestOutput::U16(sum)) => {
+            write!(w, "{sum} {}", size.div_ceil(block_size))?;
+        }
         (SizedAlgoKind::Bsd, DigestOutput::U16(sum)) => {
             // The BSD checksum output is 5 digit integer
             let bsd_width = 5;
             write!(
                 w,
-                "{prefix}{sum:0bsd_width$} {:bsd_width$}",
-                size.div_ceil(options.algo_kind.bitlen()),
+                "{sum:0bsd_width$} {:bsd_width$}",
+                size.div_ceil(block_size),
             )?;
         }
         (SizedAlgoKind::Crc | SizedAlgoKind::Crc32b, DigestOutput::Crc(sum)) => {
-            write!(w, "{prefix}{sum} {size}")?;
+            write!(w, "{sum} {size}")?;
         }
         (algo, output) => unreachable!("Bug: Invalid legacy checksum ({algo:?}, {output:?})"),
     }
 
-    // Print the filename after a space if not stdin
-    if escaped_filename != "-" {
+    // Print the filename after a space if a file operand was given explicitly
+    // (GNU prints "-" for an explicit "-", but omits it for implicit stdin).
+    if options.has_file_operands {
         write!(w, " ")?;
-        w.write_all(escaped_filename.as_bytes())?;
+        w.write_all(&os_str_as_bytes_lossy(filename))?;
     }
     Ok(())
 }
@@ -215,6 +214,13 @@ fn write_untagged_checksum(
     w.write_all(escaped_filename.as_bytes())
 }
 
+fn flush_and_show(w: &mut impl io::Write, err: Box<dyn UError>) {
+    // Ignore flush errors so the diagnostic still prints and the final flush
+    // reports the write error.
+    let _ = w.flush();
+    show!(err);
+}
+
 /// Calculate checksum
 ///
 /// # Arguments
@@ -228,16 +234,14 @@ pub fn perform_checksum_computation<'a, W, I>(
 ) -> UResult<()>
 where
     W: io::Write,
-    I: Iterator<Item = &'a OsStr>,
+    I: ExactSizeIterator<Item = &'a OsStr>,
 {
-    let mut files = files.peekable();
+    // Check that in raw mode, we are not provided with several files.
+    if options.output_format.is_raw() && files.len() > 1 {
+        return Err(Box::new(ChecksumError::RawMultipleFiles));
+    }
 
-    while let Some(filename) = files.next() {
-        // Check that in raw mode, we are not provided with several files.
-        if options.output_format.is_raw() && files.peek().is_some() {
-            return Err(Box::new(ChecksumError::RawMultipleFiles));
-        }
-
+    for filename in files {
         let stdin_buf;
         let file_buf;
 
@@ -250,13 +254,16 @@ where
             } else {
                 let filepath = Path::new(filename);
                 if filepath.is_dir() {
-                    show!(USimpleError::new(
-                        1,
-                        translate_text!(
-                            "error-is-a-directory",
-                            "file" => locale_aware_shell_escape(filepath)
-                        )
-                    ));
+                    flush_and_show(
+                        &mut w,
+                        USimpleError::new(
+                            1,
+                            translate_text!(
+                                "error-is-a-directory",
+                                "file" => locale_aware_shell_escape(filepath)
+                            ),
+                        ),
+                    );
                     continue;
                 }
                 file_buf = match File::open(filepath) {
@@ -270,7 +277,10 @@ where
                         file
                     }
                     Err(err) => {
-                        show!(err.map_err_context(|| locale_aware_shell_escape(filepath)));
+                        flush_and_show(
+                            &mut w,
+                            err.map_err_context(|| locale_aware_shell_escape(filepath)),
+                        );
                         continue;
                     }
                 };
@@ -285,7 +295,10 @@ where
         let (digest_output, sz) = match digest_reader(&mut digest, &mut file, ReadingMode::Binary) {
             Ok(result) => result,
             Err(err) => {
-                show!(err.map_err_context(|| locale_aware_shell_escape(filename)));
+                flush_and_show(
+                    &mut w,
+                    err.map_err_context(|| locale_aware_shell_escape(filename)),
+                );
                 continue;
             }
         };
@@ -334,4 +347,29 @@ where
     // The drop of the writer ignores a flush error.
     w.flush().map_err(ChecksumError::Write)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_crc_prints_full_byte_count() {
+        let options = ChecksumComputeOptions {
+            algo_kind: SizedAlgoKind::Crc,
+            output_format: OutputFormat::Legacy,
+            line_ending: LineEnding::Newline,
+            has_file_operands: true,
+        };
+        let mut output = Vec::new();
+        write_legacy_checksum(
+            &mut output,
+            &options,
+            OsStr::new("large.img"),
+            &DigestOutput::Crc(836_864_969),
+            4_294_967_313,
+        )
+        .unwrap();
+        assert_eq!(output, b"836864969 4294967313 large.img");
+    }
 }

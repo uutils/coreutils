@@ -21,6 +21,9 @@ use crate::filesystem::{Filesystem, FsError};
 /// Windows has no call to flush every filesystem for `--sync`.
 pub(crate) fn sync() {}
 
+/// Windows does not trigger automounts via directory `open`.
+pub(crate) fn open_directory(_path: &Path) {}
+
 /// Usage of the filesystem at `mount_info`, `None` if it cannot be queried.
 pub(crate) fn fs_usage(mount_info: &MountInfo) -> Option<FsUsage> {
     FsUsage::new(Path::new(&mount_info.mount_dir)).ok()
@@ -50,8 +53,8 @@ where
     let file = path.as_os_str().to_owned();
     // Not `canonicalize`: it resolves SUBST drives and junctions away and
     // yields `\\?\` prefixes that never match a mount directory.
-    let absolute = std::path::absolute(path).map_err(|_| FsError::InvalidPath)?;
-    absolute.metadata().map_err(|_| FsError::InvalidPath)?;
+    let absolute = std::path::absolute(path).map_err(FsError::InvalidPath)?;
+    absolute.metadata().map_err(FsError::InvalidPath)?;
     let longest = mounts
         .iter()
         .filter(|m| absolute.starts_with(&m.mount_dir))

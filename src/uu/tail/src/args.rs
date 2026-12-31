@@ -5,7 +5,7 @@
 
 // spell-checker:ignore (ToDO) kqueue Signum underflows
 
-use crate::paths::Input;
+use crate::paths::{Input, stdin_is_regular};
 use crate::{Quotable, parse, platform};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use std::ffi::OsString;
@@ -89,32 +89,50 @@ impl FilterMode {
         };
 
         let zero_term = matches.get_flag(options::ZERO_TERM);
-        let mode = if let Some(arg) = matches.get_one::<String>(options::BYTES) {
-            match parse_num(arg) {
-                Ok(signum) => Self::Bytes(signum),
-                Err(e) => {
-                    let message =
-                        translate!("tail-error-invalid-number-of-bytes", "arg" => e.to_string());
-                    return Err(raise(message, arg, 'c', "bytes", &e));
-                }
+        // Every -c/-n occurrence is validated, even when a later one
+        // overrides it; the last occurrence decides the mode, matching GNU.
+        let mut counts = Vec::new();
+        for (id, is_bytes) in [(options::BYTES, true), (options::LINES, false)] {
+            if let (Some(indices), Some(values)) =
+                (matches.indices_of(id), matches.get_many::<String>(id))
+            {
+                counts.extend(
+                    indices
+                        .zip(values)
+                        .map(|(index, value)| (index, is_bytes, value)),
+                );
             }
-        } else if let Some(arg) = matches.get_one::<String>(options::LINES) {
-            match parse_num(arg) {
-                Ok(signum) => {
-                    let delimiter = if zero_term { 0 } else { b'\n' };
-                    Self::Lines(signum, delimiter)
-                }
-                Err(e) => {
-                    let message =
-                        translate!("tail-error-invalid-number-of-lines", "arg" => arg.quote());
-                    return Err(raise(message, arg, 'n', "lines", &e));
-                }
-            }
-        } else if zero_term {
+        }
+        counts.sort_by_key(|(index, ..)| *index);
+
+        let mut mode = if zero_term {
             Self::default_zero()
         } else {
             Self::default()
         };
+        for (_, is_bytes, arg) in counts {
+            if is_bytes {
+                match parse_num(arg) {
+                    Ok(signum) => mode = Self::Bytes(signum),
+                    Err(e) => {
+                        let message = translate!("tail-error-invalid-number-of-bytes", "arg" => e.to_string());
+                        return Err(raise(message, arg, 'c', "bytes", &e));
+                    }
+                }
+            } else {
+                match parse_num(arg) {
+                    Ok(signum) => {
+                        let delimiter = if zero_term { 0 } else { b'\n' };
+                        mode = Self::Lines(signum, delimiter);
+                    }
+                    Err(e) => {
+                        let message =
+                            translate!("tail-error-invalid-number-of-lines", "arg" => arg.quote());
+                        return Err(raise(message, arg, 'n', "lines", &e));
+                    }
+                }
+            }
+        }
 
         Ok(mode)
     }
@@ -178,6 +196,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Named inputs must not block the follow loop's process-exit checks.
+    pub fn use_nonblocking(&self) -> bool {
+        self.follow.is_some() && self.pid.is_some()
+    }
+
     pub fn from_obsolete_args(args: &parse::ObsoleteArgs, name: Option<&OsString>) -> Self {
         let mut settings = Self::default();
         if args.follow {
@@ -350,15 +373,10 @@ impl Settings {
         // as `tty` (but no otherwise blocking stdin), then we print a warning that `--follow`
         // cannot be applied under these circumstances and is therefore ineffective.
         if self.follow.is_some() && self.has_stdin() {
-            #[cfg(unix)]
-            let stdin_is_regular = rustix::fs::fstat(std::io::stdin())
-                .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFREG);
-            #[cfg(not(unix))]
-            let stdin_is_regular = true;
             let blocking_stdin = self.pid.unwrap_or_default() == 0
                 && self.follow == Some(FollowMode::Descriptor)
                 && self.num_inputs() == 1
-                && !stdin_is_regular;
+                && !stdin_is_regular();
 
             if !blocking_stdin && std::io::stdin().is_terminal() {
                 show_warning!("{}", translate!("tail-warning-following-stdin-ineffective"));
@@ -444,13 +462,15 @@ fn parse_num(src: &str) -> Result<Signum, ParseSizeError> {
 pub fn parse_args(args: impl uucore::Args) -> UResult<Settings> {
     let args_vec: Vec<OsString> = args.collect();
     let clap_args = uu_app().try_get_matches_from(args_vec.clone());
+    let mut settings_failed = false;
     let clap_result = match clap_args {
         // Kept for the caret in size diagnostics, which needs the value as
         // typed.
-        Ok(matches) => Ok(Settings::from_with_diagnostics(
+        Ok(matches) => Settings::from_with_diagnostics(
             &matches,
             uucore::diagnostics::capture(&args_vec).as_deref(),
-        )?),
+        )
+        .inspect_err(|_| settings_failed = true),
         Err(err) => Err(err.into()),
     };
 
@@ -481,6 +501,14 @@ pub fn parse_args(args: impl uucore::Args) -> UResult<Settings> {
     if clap_result.is_ok() && possible_obsolete_args.as_encoded_bytes().first() != Some(&b'+') {
         return clap_result;
     }
+    // `tail -cf` is obsolete syntax even though clap reads it as `-c f`,
+    // but in `tail -c f` the separate argument is always the count.
+    // A bare short option such as `-c` is two bytes long: no value is
+    // attached to it, so the value came from the next argument.
+    let no_value_attached = possible_obsolete_args.len() <= "-c".len();
+    if settings_failed && no_value_attached {
+        return clap_result;
+    }
     match parse_obsolete(possible_obsolete_args, args_vec.get(2))? {
         Some(settings) => Ok(settings),
         None => clap_result,
@@ -509,7 +537,7 @@ pub fn uu_app() -> Command {
                 .long(options::BYTES)
                 .value_name("[+]NUM")
                 .allow_hyphen_values(true)
-                .overrides_with_all([options::BYTES, options::LINES])
+                .action(ArgAction::Append)
                 .help(translate!("tail-help-bytes")),
         )
         .arg(
@@ -529,7 +557,7 @@ pub fn uu_app() -> Command {
                 .long(options::LINES)
                 .value_name("[+]NUM")
                 .allow_hyphen_values(true)
-                .overrides_with_all([options::BYTES, options::LINES])
+                .action(ArgAction::Append)
                 .help(translate!("tail-help-lines")),
         )
         .arg(

@@ -9,6 +9,7 @@
 
 #[cfg(not(windows))]
 use libc::mode_t;
+use rstest::rstest;
 #[cfg(not(windows))]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
@@ -93,6 +94,19 @@ fn test_mkdir_verbose() {
         .arg("-v")
         .succeeds()
         .stdout_is(expected);
+}
+
+#[rstest]
+#[case::short(&["-v", "-v"])]
+#[case::long(&["--verbose", "--verbose"])]
+#[case::grouped(&["-vv"])]
+#[case::with_parents(&["-pv", "-pv"])]
+fn test_mkdir_repeated_verbose(#[case] args: &[&str]) {
+    new_ucmd!()
+        .args(args)
+        .arg("test_dir")
+        .succeeds()
+        .stdout_only("mkdir: created directory 'test_dir'\n");
 }
 
 #[test]
@@ -452,6 +466,19 @@ fn test_mkdir_explicit_mode_zero() {
     assert_eq!(perms & 0o777, 0o000);
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest]
+#[case::short(&["-m", "700", "-m", "751"])]
+#[case::long(&["--mode=700", "--mode=751"])]
+#[cfg(unix)]
+fn test_mkdir_repeated_mode_last_wins(#[case] args: &[&str]) {
+    use std::os::unix::fs::PermissionsExt;
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(args).arg("d").succeeds().no_output();
+    let perms = at.metadata("d").permissions().mode();
+    assert_eq!(perms & 0o777, 0o751);
+}
+
 #[uutests::wasi_ignore(HostSystemStateDiffers)]
 #[test]
 #[cfg(unix)]
@@ -649,6 +676,43 @@ fn test_selinux_default_context_relative_name() {
 
     for name in ["parent/relative", "parent/new", "parent/new/relative"] {
         assert_eq!(type_of(name), expected, "{name}");
+    }
+}
+
+#[test]
+fn test_context_without_value() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    // `--context` takes an optional value: a bare `--context` (like `-Z`)
+    // must not consume the following directory operand.
+    for (arg, dir) in [("--context", "bare_context"), ("-Z", "flag_z")] {
+        scene.ucmd().args(&[arg, dir]).succeeds();
+        assert!(at.dir_exists(dir));
+    }
+
+    // Nor does `-Z` consume the next word: both are directories.
+    scene.ucmd().args(&["-Z", "first", "second"]).succeeds();
+    assert!(at.dir_exists("first"));
+    assert!(at.dir_exists("second"));
+}
+
+#[test]
+fn test_context_with_value() {
+    #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
+    if uucore::selinux::is_selinux_enabled() {
+        println!("Test skipped: SELinux is enabled");
+        return;
+    }
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    for (arg, dir) in [
+        ("--context=some_context", "with_context"),
+        ("--context=", "with_empty_context"),
+    ] {
+        scene.ucmd().args(&[arg, dir]).succeeds();
+        assert!(at.dir_exists(dir));
     }
 }
 
@@ -1352,4 +1416,82 @@ fn test_mkdir_concurrent_non_recursive() {
                 .dir_exists(format!("concurrent_target_{round}"))
         );
     }
+}
+
+/// `mkdir -p` creates each directory without a stat of it first.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_parents_no_stat() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("old_dir");
+    if !std::process::Command::new("strace")
+        .args(["-o", "/dev/null", "true"])
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("skipping: strace is unavailable");
+        return;
+    }
+    ts.cmd("strace")
+        .args(&["-qq", "-o", "trace", "-e", "trace=%%stat"])
+        .arg(&ts.bin_path)
+        .args(&["mkdir", "-p", "old_dir/new_dir/leaf"])
+        .succeeds()
+        .no_output();
+    assert!(ts.fixtures.dir_exists("old_dir/new_dir/leaf"));
+    let trace = ts.fixtures.read("trace");
+    assert!(!trace.contains("old_dir"), "{trace}");
+}
+
+/// A parent that is not a directory is reported as GNU does.
+#[cfg(unix)]
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::file("file/sub", "'file/sub': Not a directory")]
+#[case::dangling_symlink("dangling/sub", "'dangling': File exists")]
+#[case::dangling_symlink_deeper("dangling/sub/leaf", "'dangling': File exists")]
+fn test_parents_not_directory(#[case] path: &str, #[case] err: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    at.symlink_file("missing", "dangling");
+    ucmd.args(&["-p", path])
+        .fails_with_code(1)
+        .stderr_only(format!("mkdir: cannot create directory {err}\n"));
+}
+
+/// A parent that is a symlink loop is reported as GNU does.
+#[cfg(unix)]
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[rstest]
+#[case::symlink_loop("loop/sub")]
+#[case::symlink_loop_deeper("loop/sub/leaf")]
+fn test_parents_symlink_loop(#[case] path: &str) {
+    // The C libraries word ELOOP differently.
+    let eloop = if cfg!(target_os = "android") {
+        "Too many symbolic links encountered"
+    } else if cfg!(target_env = "musl") {
+        "Symbolic link loop"
+    } else {
+        "Too many levels of symbolic links"
+    };
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("loop", "loop");
+    ucmd.args(&["-p", path])
+        .fails_with_code(1)
+        .stderr_only(format!("mkdir: cannot create directory 'loop': {eloop}\n"));
+}
+
+/// `mkdir -pv` reports only the directories it creates, not the drive root.
+#[cfg(windows)]
+#[test]
+fn test_parents_verbose_absolute_path() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    let path = at.plus("new");
+    let result = ts.ucmd().arg("-pv").arg(&path).succeeds();
+    let out = result.stdout_str();
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.contains("created directory"), "{out}");
+    assert!(at.dir_exists("new"));
 }

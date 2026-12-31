@@ -25,6 +25,7 @@ use syntax_tree::{AstNode, is_truthy};
 use uucore::os_string_to_vec;
 use uucore::translate;
 use uucore::{
+    HelpVersion as _,
     display::Quotable,
     error::{UError, UResult, strip_errno},
     format_usage, show_error,
@@ -35,8 +36,6 @@ mod locale_aware;
 mod syntax_tree;
 
 mod options {
-    pub const VERSION: &str = "version";
-    pub const HELP: &str = "help";
     pub const EXPRESSION: &str = "expression";
 }
 
@@ -48,6 +47,8 @@ pub enum ExprError {
     UnexpectedArgument(String),
     #[error("{}", translate!("expr-error-missing-argument", "arg" => _0.quote()))]
     MissingArgument(String),
+    #[error("{}", translate!("expr-error-unexpected-closing-parenthesis"))]
+    UnexpectedClosingParenthesis,
     // The offending operand is carried for diagnostics only; GNU prints the bare
     // message, so it is deliberately absent from `Display`. Raw bytes, so that a
     // non-UTF-8 operand can still be matched back to its argument.
@@ -97,20 +98,7 @@ pub fn uu_app() -> Command {
         .override_usage(format_usage(&translate!("expr-usage")))
         .after_help(translate!("expr-after-help"))
         .infer_long_args(true)
-        .disable_help_flag(true)
-        .disable_version_flag(true)
-        .arg(
-            Arg::new(options::VERSION)
-                .long(options::VERSION)
-                .help(translate!("expr-help-version"))
-                .action(ArgAction::Version),
-        )
-        .arg(
-            Arg::new(options::HELP)
-                .long(options::HELP)
-                .help(translate!("expr-help-help"))
-                .action(ArgAction::Help),
-        )
+        .help_version()
         .arg(
             Arg::new(options::EXPRESSION)
                 .action(ArgAction::Append)

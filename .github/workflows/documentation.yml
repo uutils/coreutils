@@ -38,7 +38,10 @@ jobs:
 
       - name: Install/setup prerequisites
         shell: bash
-        run: sudo apt-get -y update ; sudo apt-get -y install libselinux1-dev libsystemd-dev libacl1-dev libattr1-dev libcap-dev
+        run: |
+          sudo rm -vf /etc/apt/sources.list.d/*.list
+          sudo apt-get -y update
+          sudo apt-get -y install libselinux1-dev libsystemd-dev libacl1-dev libattr1-dev libcap-dev
 
       - name: Download tldr
         run: curl -L https://github.com/tldr-pages/tldr/releases/latest/download/tldr.zip -o docs/tldr.zip
@@ -110,6 +113,12 @@ jobs:
             echo "Found unresolved Fluent keys in cat.md - help text not properly translated"
             echo "Unresolved Fluent keys found:"
             grep "cat-help-" docs/src/utils/cat.md
+            exit 1
+          fi
+
+          # Keys shared between crates
+          if [ ! -f docs/src/utils/cksum.md ] || grep "ck-common-help-" docs/src/utils/cksum.md; then
+            echo "cksum.md is missing or has unresolved Fluent keys"
             exit 1
           fi
 
