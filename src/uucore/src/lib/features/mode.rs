@@ -349,16 +349,11 @@ fn parse_change(mode: &str, fperm: u32, considering_dir: bool) -> (u32, usize) {
     (srwx, pos)
 }
 
-/// Whether `clause`, a part of the whole mode string `mode`, is parsed as an
-/// octal number rather than as a symbolic clause.
-///
-/// GNU takes a mode as either one octal number or a comma-separated list of
-/// clauses that each carry an operator: a bare octal clause is a mode only
-/// when it is the whole string, so `1,2` and `644,u+x` are invalid while
-/// `-4,-2` applies both clauses in turn.
-pub fn is_numeric_clause(mode: &str, clause: &str) -> bool {
+/// Whether `clause` is parsed as an octal number rather than as a symbolic clause.
+/// In a comma-separated list (`in_list`), only a clause starting with an operator is numeric.
+pub fn is_numeric_clause(clause: &str, in_list: bool) -> bool {
     clause.chars().any(|c| c.is_ascii_digit())
-        && (!mode.contains(',') || matches!(clause.as_bytes().first(), Some(b'+' | b'-' | b'=')))
+        && (!in_list || matches!(clause.as_bytes().first(), Some(b'+' | b'-' | b'=')))
 }
 
 /// Modify a file mode based on a user-supplied string.
@@ -373,6 +368,7 @@ pub fn parse_chmod(
 
     // Split by commas and process each mode part sequentially
     let mut offset = 0;
+    let in_list = mode_string.contains(',');
     for mode_part in mode_string.split(',') {
         let start = offset;
         // Past the part and the comma that followed it.
@@ -382,7 +378,7 @@ pub fn parse_chmod(
             continue;
         }
 
-        new_mode = if is_numeric_clause(mode_string, mode_part) {
+        new_mode = if is_numeric_clause(mode_part, in_list) {
             parse_numeric(new_mode, mode_part, considering_dir)
         } else {
             parse_symbolic(new_mode, mode_part, umask, considering_dir)
