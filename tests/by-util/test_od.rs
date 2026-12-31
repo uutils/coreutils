@@ -658,6 +658,14 @@ fn test_invalid_type_string_errors() {
 }
 
 #[test]
+fn test_invalid_multibyte_type_character() {
+    new_ucmd!()
+        .args(&["-t", "ж99999999"])
+        .fails_with_code(1)
+        .stderr_is("od: invalid character '�' in type string 'ж99999999'\n");
+}
+
+#[test]
 fn test_zero_width() {
     new_ucmd!()
         .arg("-w0")
