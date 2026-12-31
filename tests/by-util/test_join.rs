@@ -1195,6 +1195,7 @@ fn test_directory_operand_reports_read_error() {
         .stderr_only("join: read error: Is a directory\n");
 }
 
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn test_read_error_after_first_line() {
