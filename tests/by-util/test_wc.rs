@@ -963,3 +963,17 @@ fn test_wc_json_selected_counts(#[case] args: &[&str], #[case] expected: serde_j
     let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
     assert_eq!(value, expected);
 }
+
+#[test]
+// A list file whose name starts with a hyphen is read as the option's value,
+// not rejected as a missing argument.
+fn test_files0_from_hyphen_leading_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.write("words", "mango\nkiwi");
+    at.write("-list", "words\0");
+
+    ucmd.args(&["--files0-from", "-list"])
+        .succeeds()
+        .stdout_is(" 1  2 10 words\n");
+}

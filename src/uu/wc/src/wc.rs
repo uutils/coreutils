@@ -439,7 +439,8 @@ pub fn uu_app() -> Command {
                 .value_name("F")
                 .help(translate!("wc-help-files0-from"))
                 .value_parser(ValueParser::os_string())
-                .value_hint(clap::ValueHint::FilePath),
+                .value_hint(clap::ValueHint::FilePath)
+                .allow_hyphen_values(true),
         )
         .arg(
             Arg::new(options::LINES)
