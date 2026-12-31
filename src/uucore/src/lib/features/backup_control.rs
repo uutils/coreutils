@@ -1109,7 +1109,8 @@ mod tests {
         assert_eq!(fs::read_to_string(p.join("r.~2~")).unwrap(), "orig");
     }
 
-    #[cfg(unix)]
+    // Apple file systems refuse a file name that is not UTF-8.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     #[test]
     fn test_numbered_backup_non_utf8_names() {
         use std::os::unix::ffi::OsStrExt;
