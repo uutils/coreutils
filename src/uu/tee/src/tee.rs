@@ -96,8 +96,11 @@ fn tee(options: &Options) -> Result<(), ()> {
     }
 
     // don't use io::copy since content of 1 read should be immediately written for posix requirement
-    output.copy_unbuffered()?;
+    let copied = output.copy_unbuffered();
+    // closing even if copying failed, so that errors are reported
+    #[cfg(unix)]
     output.close_files()?;
+    copied?;
     if all_open_succeed && output.ignored_errors == 0 {
         return Ok(());
     }
@@ -239,20 +242,22 @@ impl MultiWriter {
         }
     }
 
+    #[cfg(unix)]
     fn close_files(&mut self) -> Result<(), ()> {
+        let mut result = Ok(());
         for writer in self.writers.drain(..) {
             if let Writer::File(file) = writer.inner
                 && let Err(e) = close_file(file)
             {
-                process_error(
+                result = result.and(process_error(
                     self.output_error_mode,
                     e,
                     &writer.name,
                     &mut self.ignored_errors,
-                )?;
+                ));
             }
         }
-        Ok(())
+        result
     }
 
     fn new(writers: Vec<NamedWriter>, output_error_mode: Option<OutputErrorMode>) -> Self {
@@ -287,16 +292,6 @@ impl MultiWriter {
 #[cfg(unix)]
 fn close_file(file: std::fs::File) -> io::Result<()> {
     nix::unistd::close(file).map_err(Error::from)
-}
-
-#[cfg(not(unix))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "fn sig must match on all platforms"
-)]
-fn close_file(file: std::fs::File) -> io::Result<()> {
-    drop(file);
-    Ok(())
 }
 
 fn process_error(
