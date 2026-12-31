@@ -218,7 +218,7 @@ fn hide_newline(escaped: OsString, config: &Config) -> OsString {
         && !single_line
     {
         let bytes = os_str_as_bytes_lossy(&escaped);
-        if bytes.contains(&b'\n') {
+        if memchr::memchr(b'\n', &bytes).is_some() {
             return os_string_from_vec(
                 bytes
                     .iter()

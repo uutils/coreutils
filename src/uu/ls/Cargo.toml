@@ -23,6 +23,7 @@ clap = { workspace = true, features = ["env"] }
 fluent = { workspace = true }
 glob = { workspace = true }
 lscolors = { workspace = true }
+memchr = { workspace = true }
 rustc-hash = { workspace = true }
 terminal_size = { workspace = true }
 thiserror = { workspace = true }
