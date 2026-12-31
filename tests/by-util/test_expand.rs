@@ -540,6 +540,11 @@ fn test_column_kept_across_read_buffers() {
 #[case::plus_alone_first(&["-t", "+5", "-t", "3"], "a  b    c    d\n")]
 #[case::slash_then_larger_stop(&["-t", "2,/4", "-t", "9"], "a b      c  d\n")]
 #[case::slash_before_two_values(&["-t", "/4", "-t", "2", "-t", "7"], "a b    c    d\n")]
+// The specifier may be apart from its number, as in `/,2`.
+#[case::slash_apart_from_number(&["-t/,2", "-t4"], "a   b c d\n")]
+#[case::specifiers_apart_from_number(&["-t/,+2", "-t4"], "a   b c d\n")]
+#[case::slash_blank_number(&["-t/ 2", "-t4"], "a   b c d\n")]
+#[case::plus_slash_apart(&["-t+/,2", "-t4"], "a   b c d\n")]
 fn test_specifier_in_an_earlier_tabs_value(#[case] args: &[&str], #[case] expected: &str) {
     new_ucmd!()
         .args(args)

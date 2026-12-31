@@ -718,6 +718,8 @@ fn test_specifier_in_repeated_tabs_applies_after_all_stops() {
         (vec!["-t/2", "-t4", "-t6"], slash2),
         (vec!["--tabs=/2", "--tabs=4"], slash2),
         (vec!["-t/,2", "-t4"], slash2),
+        (vec!["-t/,+2", "-t4"], slash2),
+        (vec!["-t+/,2", "-t4"], slash2),
         (vec!["-t/ 2", "-t4"], slash2),
         (vec!["-t/3", "-t2,4"], slash3),
         (vec!["-t2,/3", "-t4"], slash3),

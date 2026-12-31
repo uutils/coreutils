@@ -15,6 +15,7 @@ use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, set_exit_code};
 use uucore::io::InputReader;
 use uucore::quoting_style::locale_aware_shell_escape;
+use uucore::tabs::{TAB_STOP_SEPARATORS, join_tabs_values};
 use uucore::translate;
 use uucore::{format_usage, show};
 
@@ -49,7 +50,7 @@ fn parse_tab_num(word: &str, allow_zero: bool) -> Result<usize, ParseError> {
 
 fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
     // GNU accepts a blank (space or tab) or a comma as tab-list separators.
-    let words = s.split([' ', '\t', ',']);
+    let words = s.split(TAB_STOP_SEPARATORS);
 
     let mut nums = Vec::new();
     let mut increment_size: Option<usize> = None;
@@ -156,62 +157,6 @@ struct Options {
     tab_config: TabConfig,
     aflag: bool,
     utf8: bool,
-}
-
-const TAB_STOP_SEPARATORS: [char; 3] = [' ', '\t', ','];
-
-/// Start of the `+N` or `/N` that ends `value`, if there is one. The specifier
-/// may be apart from its number, as in `/,2`, and may follow earlier
-/// specifiers, as in `/,+2`.
-fn trailing_specifier_start(value: &str) -> Option<usize> {
-    let mut tokens = vec![];
-    let mut start = None;
-    for (i, c) in value.char_indices() {
-        if TAB_STOP_SEPARATORS.contains(&c) {
-            if let Some(s) = start.take() {
-                tokens.push((s, i));
-            }
-        } else if start.is_none() {
-            start = Some(i);
-        }
-    }
-    if let Some(s) = start {
-        tokens.push((s, value.len()));
-    }
-
-    let &(last_start, last_end) = tokens.last()?;
-    let last = &value[last_start..last_end];
-    let spec_only = |&(s, e): &(usize, usize)| value[s..e].chars().all(|c| c == '+' || c == '/');
-    let mut idx = tokens.len() - 1;
-    if !last.starts_with(['+', '/']) {
-        if idx == 0 || !last.chars().all(|c| c.is_ascii_digit()) || !spec_only(&tokens[idx - 1]) {
-            return None;
-        }
-        idx -= 1;
-    }
-    while idx > 0 && spec_only(&tokens[idx - 1]) {
-        idx -= 1;
-    }
-    Some(tokens[idx].0)
-}
-
-/// Join the values of a repeated --tabs into one list. A +N or /N ending
-/// one of them applies after all the tab stops, so it is moved to the end:
-/// -t/2 -t4 is the list 4,/2.
-fn join_tabs_values<'a>(values: impl Iterator<Item = &'a str>) -> String {
-    let mut stops = vec![];
-    let mut specifiers = vec![];
-    for value in values {
-        let value = value.trim_end_matches(TAB_STOP_SEPARATORS);
-        if let Some(start) = trailing_specifier_start(value) {
-            specifiers.push(&value[start..]);
-            stops.push(value[..start].trim_end_matches(TAB_STOP_SEPARATORS));
-        } else {
-            stops.push(value);
-        }
-    }
-    stops.extend(specifiers);
-    stops.join(",")
 }
 
 impl Options {
