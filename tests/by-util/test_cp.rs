@@ -1861,6 +1861,23 @@ fn test_cp_numbered_if_existing_backup(#[case] backup_arg: &str) {
     );
 }
 
+#[rstest]
+#[case::recursive(&["-rbT"], "dst/f~")]
+#[case::archive(&["-abT"], "dst/f~")]
+#[case::custom_suffix(&["-rbT", "-S", ".bak"], "dst/f.bak")]
+fn test_cp_backup_preserved_when_dest_is_directory(#[case] flags: &[&str], #[case] backup: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("src");
+    at.write("src/f", "new");
+    at.mkdir_all("dst/f");
+    at.write(backup, "precious");
+
+    ucmd.args(flags).args(&["src", "dst"]).fails_with_code(1);
+
+    assert!(at.dir_exists("dst/f"));
+    assert_eq!(at.read(backup), "precious");
+}
+
 #[test]
 fn test_cp_backup_simple_protect_source() {
     let (at, mut ucmd) = at_and_ucmd!();
