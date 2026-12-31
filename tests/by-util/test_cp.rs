@@ -10512,7 +10512,8 @@ fn test_cp_attributes_only_backup_with_unreadable_source() {
         return;
     }
 
-    ucmd.args(&["--attributes-only", "--backup", "a", "b"]).run();
+    ucmd.args(&["--attributes-only", "--backup", "a", "b"])
+        .run();
 
     assert_eq!(at.read("b"), "old");
 }
