@@ -446,8 +446,8 @@ pub fn canonicalize<P: AsRef<Path>>(
             }
             OwningComponent::CurDir => {}
             OwningComponent::ParentDir => {
-                // Even in strip mode, `..` must traverse an existing directory.
-                if strip && miss_mode == MissingHandling::Normal {
+                // `..` can only be looked up in a directory that exists.
+                if miss_mode != MissingHandling::Missing {
                     ensure_is_directory(&result)?;
                 }
                 result.pop();
