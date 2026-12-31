@@ -258,6 +258,7 @@ impl_try_from_as_fd!(File, io::Stdout);
 ///
 /// Some file systems, such as NFS, may only report a failed write here. The
 /// error is only available on Unix; elsewhere this is the same as `drop`.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 pub fn close(file: File) -> io::Result<()> {
     #[cfg(unix)]
     {
