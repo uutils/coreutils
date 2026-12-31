@@ -262,8 +262,16 @@ fn back_up_file_for_dir(source: &Path, dest: &Path, options: &Options) -> CopyRe
     if backup_would_destroy_source(source, dest, &options.backup_suffix, options.backup, true) {
         return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote()).into());
     }
-    // Rename rather than copy, so that a failure leaves `dest` untouched.
-    fs::rename(dest, backup_path).map_err(|e| CpError::CannotBackup(dest.to_path_buf(), e))
+    // Rename rather than copy, so that a failed backup leaves `dest` untouched.
+    fs::rename(dest, backup_path)
+        // If both names are hard links to the same file, the rename succeeds
+        // without doing anything, and `dest` is still in the way.
+        .and_then(|()| match dest.symlink_metadata() {
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        })
+        .map_err(|e| CpError::CannotBackup(dest.to_path_buf(), e))
 }
 
 /// Copy a single entry during a directory traversal.
@@ -400,9 +408,9 @@ pub(crate) fn copy_directory(
         .into());
     }
 
-    // A directory cannot take the place of a file, nor of a symlink that
-    // does not lead to a directory: a dangling one would be followed and
-    // its target created.
+    // A directory can only take the place of a file that is backed up, and
+    // never of a symlink that does not lead to a directory: a dangling one
+    // would be followed and its target created.
     if target.symlink_metadata().is_ok() && !target.is_dir() {
         // This has to happen before `Context::new`, which looks at whether
         // `target` exists to decide where the copy goes.

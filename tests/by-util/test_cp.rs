@@ -4781,6 +4781,30 @@ fn test_cp_dir_vs_file_backup_keeps_source_symlink() {
     assert_eq!(at.read("file"), "old");
 }
 
+#[test]
+#[cfg(unix)]
+fn test_cp_dir_vs_file_backup_is_hard_link() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("src/sub");
+    at.mkdir_all("src/other");
+    at.mkdir_all("dest/src");
+    at.write("dest/src/sub", "old");
+    at.set_mode("dest/src/sub", 0o600);
+    // Renaming a file to another of its hard links does nothing.
+    at.hard_link("dest/src/sub", "dest/src/sub~");
+
+    ucmd.args(&["-ab", "src", "dest"])
+        .fails_with_code(1)
+        .stderr_contains("cannot backup");
+
+    // The file is left alone, mode included, and the rest of the tree is copied.
+    let file = at.metadata("dest/src/sub");
+    assert_eq!(at.read("dest/src/sub"), "old");
+    assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    assert_eq!(file.ino(), at.metadata("dest/src/sub~").ino());
+    assert!(at.dir_exists("dest/src/other"));
+}
+
 #[rstest]
 #[case::recursive("-r")]
 #[case::no_target_dir("-rT")]
