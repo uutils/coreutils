@@ -7,7 +7,7 @@ use clap::builder::TypedValueParser;
 use clap::{Arg, ArgAction, Command};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write, stdout};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::num::{IntErrorKind, ParseIntError};
 use std::path::Path;
 use std::str::FromStr;
@@ -474,7 +474,7 @@ fn write_line(writer: &mut impl Write, line: &[u8]) -> io::Result<()> {
 /// `nl` implements the main functionality for an individual buffer.
 fn nl(input: impl Read, name: &OsStr, stats: &mut Stats, settings: &Settings) -> UResult<()> {
     let mut reader = BufReader::new(input);
-    let mut writer = BufWriter::new(stdout());
+    let mut writer = BufWriter::new(uucore::io::stdout_line());
     let mut line = Vec::new();
     // Written before every unnumbered line. Capped to avoid OOM on 32-bit targets
     // when -w i32::MAX is passed (allocating 2 GiB would panic).
