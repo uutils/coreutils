@@ -1003,60 +1003,27 @@ fn test_locale_collation_keeps_punctuation_apart() {
 }
 
 #[uutests::wasi_ignore(Usize32BitOverflow)]
-#[test]
-fn test_incompatible_fields_reports_exact_field_number() {
-    // An out-of-range field clamps to usize::MAX, which used to overflow the
-    // one-based increment. Field numbers past 2^53 also used to be rounded on
-    // their way through the localization layer.
+#[rstest]
+#[case::small("3")]
+#[case::above_f64_precision("9007199254740993")]
+#[case::long_max("9223372036854775807")]
+#[case::usize_max("18446744073709551615")]
+#[case::overflow("99999999999999999999999")]
+fn test_incompatible_fields_reports_exact_field_number(#[case] field: &str) {
+    // Field numbers are shown zero-based, like GNU.
     //
-    // `parse_field_number` uses `usize`, so a value at or above `usize::MAX`
-    // saturates to it. The saturation ceiling is therefore pointer-width
-    // dependent, and the expected text is built from `usize::MAX` rather than a
-    // hard-coded 64-bit literal.
-    let max_field = usize::MAX.to_string();
-
-    // A small field number takes the i64 number path through the localization
-    // layer and is platform-independent.
+    // GNU stores field numbers in a signed long, so a value too big for that
+    // is shown as the largest signed long minus one. The localization layer
+    // must print that ceiling exactly rather than rounding it through
+    // Fluent's f64-backed number type.
+    let ceiling = std::os::raw::c_long::MAX as u128 - 1;
+    let expected = field
+        .parse::<u128>()
+        .map_or(ceiling, |n| (n - 1).min(ceiling));
     new_ucmd!()
-        .args(&["-j", "3", "-1", "5", "/dev/null", "/dev/null"])
+        .args(&["-j", field, "-1", "5", "/dev/null", "/dev/null"])
         .fails()
-        .stderr_only("join: incompatible join fields 2, 4\n");
-
-    // Values at or above `usize::MAX` saturate to `usize::MAX` on every
-    // platform; the localization layer must carry that ceiling as an exact
-    // decimal string rather than rounding it through Fluent's f64-backed number
-    // type.
-    for field in ["18446744073709551615", "99999999999999999999999"] {
-        // Field numbers are shown zero-based, like GNU.
-        let expected = field
-            .parse::<usize>()
-            .map_or(max_field.clone(), |n| (n - 1).to_string());
-        new_ucmd!()
-            .args(&["-j", field, "-1", "5", "/dev/null", "/dev/null"])
-            .fails()
-            .stderr_only(format!("join: incompatible join fields {expected}, 4\n"));
-    }
-
-    // A value above f64 precision (2^53) but below `usize::MAX` is reported
-    // exactly on 64-bit (where `usize` holds it); on 32-bit it saturates to
-    // `usize::MAX` like the cases above.
-    #[cfg(target_pointer_width = "64")]
-    let expected_above: String = "9007199254740992".to_string();
-    #[cfg(not(target_pointer_width = "64"))]
-    let expected_above: String = max_field.clone();
-    new_ucmd!()
-        .args(&[
-            "-j",
-            "9007199254740993",
-            "-1",
-            "5",
-            "/dev/null",
-            "/dev/null",
-        ])
-        .fails()
-        .stderr_only(format!(
-            "join: incompatible join fields {expected_above}, 4\n"
-        ));
+        .stderr_only(format!("join: incompatible join fields {expected}, 4\n"));
 }
 
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
@@ -1323,63 +1290,96 @@ fn test_bidi_filename_not_sorted() {
         .stderr_only(format!("join: {name}:2: is not sorted: a\n"));
 }
 
+#[rstest]
+#[case::field_1(&["-1", "1", "-1", "1"], "fields_1.txt", "fields_2.txt", "default.expected")]
+#[case::field_2(&["-2", "2", "-2", "2"], "fields_2.txt", "fields_3.txt", "different_field.expected")]
+#[case::field_both(&["-j", "1", "-j", "1"], "fields_1.txt", "fields_2.txt", "default.expected")]
+#[case::tab(&["-t", ";", "-t", ";"], "semicolon_fields_1.txt", "semicolon_fields_2.txt", "semicolon_separated.expected")]
+#[case::header(&["--header", "--header"], "header_1.txt", "header_2.txt", "header.expected")]
+fn test_repeated_options(
+    #[case] options: &[&str],
+    #[case] file1: &str,
+    #[case] file2: &str,
+    #[case] expected: &str,
+) {
+    // A repeated option is fine when it gives the same value again.
+    new_ucmd!()
+        .args(options)
+        .args(&[file1, file2])
+        .succeeds()
+        .stdout_only_fixture(expected);
+}
+
 #[test]
-fn test_repeated_options() {
+fn test_repeated_ignore_case() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("a", "a 1\nB 2\nc 3\n");
     at.write("b", "A x\nb y\nc z\n");
     ucmd.args(&["-i", "-i", "a", "b"])
         .succeeds()
         .stdout_only("a 1 x\nB 2 y\nc 3 z\n");
-    new_ucmd!()
-        .args(&["--header", "--header", "header_1.txt", "header_2.txt"])
-        .succeeds()
-        .stdout_only_fixture("header.expected");
-    // A repeated -1, -2, -j or -t is fine when it gives the same value again.
-    new_ucmd!()
-        .args(&["-2", "2", "-2", "2", "fields_2.txt", "fields_3.txt"])
-        .succeeds()
-        .stdout_only_fixture("different_field.expected");
-    new_ucmd!()
-        .args(&["-t", ";", "-t", ";"])
-        .args(&["semicolon_fields_1.txt", "semicolon_fields_2.txt"])
-        .succeeds()
-        .stdout_only_fixture("semicolon_separated.expected");
-    new_ucmd!()
-        .args(&["-j", "1", "-j", "1", "fields_1.txt", "fields_2.txt"])
-        .succeeds()
-        .stdout_only_fixture("default.expected");
+}
+
+#[test]
+fn test_repeated_zero_terminated() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("z", "a 1\0b 2\0");
     ucmd.args(&["-z", "-z", "z", "z"])
         .succeeds()
         .stdout_only("a 1 1\0b 2 2\0");
+}
+
+#[rstest]
+#[case::repeated_field_1(&["-1", "1", "-1", "2"], "0, 1")]
+#[case::mixed_in_command_line_order(&["-1", "1", "-2", "2", "-j", "1"], "1, 0")]
+fn test_repeated_field_conflict(#[case] options: &[&str], #[case] fields: &str) {
     // GNU shows the zero-based fields, the earlier value first.
     new_ucmd!()
-        .args(&["-1", "1", "-1", "2", "fields_1.txt", "fields_2.txt"])
+        .args(options)
+        .args(&["fields_1.txt", "fields_2.txt"])
         .fails_with_code(1)
-        .stderr_only("join: incompatible join fields 0, 1\n");
+        .stderr_only(format!("join: incompatible join fields {fields}\n"));
+}
+
+#[test]
+fn test_huge_repeated_fields_are_compatible() {
+    // Both values are too big for a signed long, so GNU lowers both to the
+    // same field and they do not conflict.
     new_ucmd!()
         .args(&[
-            "-1",
-            "1",
-            "-2",
-            "2",
             "-j",
-            "1",
-            "fields_1.txt",
-            "fields_2.txt",
+            "18446744073709551615",
+            "-j",
+            "99999999999999999999999",
         ])
+        .args(&["/dev/null", "/dev/null"])
+        .succeeds()
+        .no_output();
+}
+
+#[rstest]
+#[case::file_number_before_field_conflict(&["-a", "0", "-j", "1", "-2", "2"], "join: invalid file number: '0'\n")]
+#[case::field_conflict_before_file_number(&["-j", "1", "-2", "2", "-a", "0"], "join: incompatible join fields 0, 1\n")]
+#[case::tab_before_field_conflict(&["-t", "ab", "-1", "1", "-1", "2"], "join: multi-character tab 'ab'\n")]
+#[case::field_conflict_before_tab(&["-1", "1", "-1", "2", "-t", "ab"], "join: incompatible join fields 0, 1\n")]
+#[case::earlier_invalid_file_number(&["-a", "3", "-v", "0"], "join: invalid file number: '3'\n")]
+fn test_first_error_on_the_command_line_is_reported(#[case] options: &[&str], #[case] error: &str) {
+    // GNU checks options as it reads them, so it reports the first error.
+    new_ucmd!()
+        .args(options)
+        .args(&["/dev/null", "/dev/null"])
         .fails_with_code(1)
-        .stderr_only("join: incompatible join fields 1, 0\n");
+        .stderr_only(error);
+}
+
+#[rstest]
+#[case::bad_tab_parsed_first(&["-t", ",", "-t", "ab"], "join: multi-character tab 'ab'\n")]
+#[case::different_tabs(&["-t", ";", "-t", ","], "join: incompatible tabs\n")]
+fn test_repeated_tab_conflict(#[case] options: &[&str], #[case] error: &str) {
     // Each -t is parsed before the values are compared.
     new_ucmd!()
-        .args(&["-t", ",", "-t", "ab", "fields_1.txt", "fields_2.txt"])
+        .args(options)
+        .args(&["fields_1.txt", "fields_2.txt"])
         .fails_with_code(1)
-        .stderr_only("join: multi-character tab 'ab'\n");
-    new_ucmd!()
-        .args(&["-t", ";", "-t", ","])
-        .args(&["semicolon_fields_1.txt", "semicolon_fields_2.txt"])
-        .fails_with_code(1)
-        .stderr_only("join: incompatible tabs\n");
+        .stderr_only(error);
 }
