@@ -10,15 +10,13 @@
 //! method to get an iterator over lines of a file-like object.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
-
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 use std::io::StdinLock;
-
+use std::io::{BufRead, BufReader, Read};
 #[cfg(unix)]
 use std::os::fd::AsFd;
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 use uucore::stdio::StdinRaw;
 
 #[cfg(unix)]
@@ -27,7 +25,7 @@ pub trait WordCountable: AsFd + Read {
     fn buffered(self) -> Self::Buffered;
 }
 
-#[cfg(all(not(unix), not(target_os = "wasi")))]
+#[cfg(windows)]
 pub trait WordCountable: Read {
     type Buffered: BufRead;
     fn buffered(self) -> Self::Buffered;
@@ -40,7 +38,7 @@ pub trait WordCountable: Read {
     fn buffered(self) -> Self::Buffered;
 }
 
-#[cfg(not(any(unix, target_os = "wasi")))]
+#[cfg(windows)]
 impl WordCountable for StdinLock<'_> {
     type Buffered = Self;
 
@@ -52,7 +50,7 @@ impl WordCountable for StdinLock<'_> {
     }
 }
 
-#[cfg(any(unix, target_os = "wasi"))]
+#[cfg(not(windows))]
 impl WordCountable for StdinRaw {
     type Buffered = BufReader<Self>;
 
