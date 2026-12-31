@@ -239,25 +239,32 @@ fn create_bundle(
     // Disable Unicode directional isolate characters
     bundle.set_use_isolating(false);
 
+    // A utility and its shared strings may ship with different locale suffixes.
+    // Drop only the region, preserving explicit scripts such as zh-Hant.
+    let parent = (*locale != DEFAULT_LOCALE && locale.region.is_some()).then(|| {
+        let mut parent = locale.clone();
+        parent.region = None;
+        parent
+    });
+
     let mut try_add_resource_from = |dir_opt: Option<PathBuf>| -> bool {
-        let Some(locale_path) = dir_opt.map(|dir| dir.join(format!("{locale}.ftl"))) else {
+        let Some(dir) = dir_opt else {
             return false;
         };
-        let resource = cached_resource(
-            locale_path.to_string_lossy().into_owned(),
-            || -> Result<_, ()> {
-                let ftl = fs::read_to_string(&locale_path).map_err(|_| ())?;
-                // On parse errors, use the partial resource which contains all
-                // successfully parsed messages
-                Ok(FluentResource::try_new(ftl).unwrap_or_else(|(partial, _)| partial))
-            },
-        );
-        if let Ok(resource) = resource {
-            bundle.add_resource_overriding(resource);
-            true
-        } else {
-            false
+        for id in std::iter::once(locale).chain(parent.as_ref()) {
+            let path = dir.join(format!("{id}.ftl"));
+            let resource = cached_resource(path.to_string_lossy().into_owned(), || {
+                fs::read_to_string(&path).map(|ftl| {
+                    // Keep successfully parsed messages even on parse errors.
+                    FluentResource::try_new(ftl).unwrap_or_else(|(partial, _)| partial)
+                })
+            });
+            if let Ok(resource) = resource {
+                bundle.add_resource_overriding(resource);
+                return true;
+            }
         }
+        false
     };
 
     // Load common strings from uucore locales directory
@@ -315,14 +322,8 @@ fn init_localization(
         // If requesting English, just use English as primary (no fallback needed)
         Localizer::new(english_bundle)
     } else {
-        // Some translations ship without a region (e.g. hu.ftl for hu-HU).
-        // Keep an explicit script when falling back, e.g. zh-Hant-TW to zh-Hant.
-        let primary = create_bundle(locale, locales_dir, util_name).or_else(|err| {
-            let mut parent = locale.clone();
-            parent.region.take().ok_or(err)?;
-            create_bundle(&parent, locales_dir, util_name)
-        });
-        if let Ok(primary_bundle) = primary {
+        // Try to load the requested locale with common strings
+        if let Ok(primary_bundle) = create_bundle(locale, locales_dir, util_name) {
             // Successfully loaded requested locale, load English as fallback
             Localizer::new(primary_bundle).with_fallback(english_bundle)
         } else {
@@ -1305,6 +1306,41 @@ invalid-syntax = This is { $missing
         let localizer = Localizer::new(en_bundle);
         let result = localizer.format("nonexistent-message", None);
         assert_eq!(result, "nonexistent-message");
+    }
+
+    fn check_mixed_locale_files(common: &str, utility: &str) {
+        let dir = TempDir::new().unwrap();
+        let shared = dir.path().join("uucore");
+        let sample = dir.path().join("sample");
+        fs::create_dir(&shared).unwrap();
+        fs::create_dir(&sample).unwrap();
+        fs::write(
+            shared.join(format!("{common}.ftl")),
+            "common-error = erreur",
+        )
+        .unwrap();
+        fs::write(
+            sample.join(format!("{utility}.ftl")),
+            "sample-about = exemple",
+        )
+        .unwrap();
+        fs::write(shared.join("en-US.ftl"), "common-error = error").unwrap();
+        fs::write(sample.join("en-US.ftl"), "sample-about = example").unwrap();
+
+        let locale = LanguageIdentifier::from_str("fr-FR").unwrap();
+        init_localization(&locale, &sample, "sample").unwrap();
+        assert_eq!(get_message("sample-about"), "exemple");
+        assert_eq!(get_message("common-error"), "erreur");
+    }
+
+    #[test]
+    fn test_regional_locale_with_language_only_utility() {
+        check_mixed_locale_files("fr-FR", "fr");
+    }
+
+    #[test]
+    fn test_regional_locale_with_language_only_common() {
+        check_mixed_locale_files("fr", "fr-FR");
     }
 
     #[test]
