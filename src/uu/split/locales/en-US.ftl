@@ -40,7 +40,6 @@ split-error-invalid-hex-suffix-start = { $value }: invalid start value for hexad
 split-error-cannot-open-for-reading = cannot open { $file } for reading
 split-error-would-overwrite-input = { $file } would overwrite input; aborting
 split-error-cannot-determine-file-size = { $input }: cannot determine file size
-split-error-cannot-read-from-input = { $input }: cannot read from input: { $error }
 split-error-unable-to-open-file = unable to open { $file }; aborting
 split-error-unable-to-reopen-file = unable to re-open { $file }; aborting
 split-error-file-descriptor-limit = at file descriptor limit, but no file descriptor left to close. Closed { $count } writers before.

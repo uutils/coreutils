@@ -1107,7 +1107,8 @@ fn n_chunks_by_byte(
 
             let mut chunk_reader = reader.by_ref().take(limit);
             loop {
-                let n_bytes_read = chunk_reader.read(&mut buf).map_err(|e| USimpleError::new(1,translate!("split-error-cannot-read-from-input", "input" => settings.input.maybe_quote(), "error" => e)))?;
+                // A read error already names the input.
+                let n_bytes_read = chunk_reader.read(&mut buf)?;
                 if n_bytes_read == 0 {
                     break;
                 }
@@ -1506,6 +1507,25 @@ fn line_bytes(
     Ok(())
 }
 
+/// Reader of the input that names it in its read errors, as GNU does:
+/// `split: dir: Is a directory`.
+struct InputReader<R> {
+    inner: R,
+    name: String,
+}
+
+impl<R: Read> Read for InputReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf).map_err(|e| {
+            if e.kind() == ErrorKind::Interrupted {
+                e
+            } else {
+                io::Error::new(e.kind(), format!("{}: {}", self.name, strip_errno(&e)))
+            }
+        })
+    }
+}
+
 fn split(settings: &Settings) -> UResult<()> {
     let reader = if settings.input == "-" {
         Box::new(stdin()) as Box<dyn Read>
@@ -1516,6 +1536,10 @@ fn split(settings: &Settings) -> UResult<()> {
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
         let _ = rustix::fs::fadvise(&r, 0, None, rustix::fs::Advice::Sequential);
         Box::new(r) as Box<dyn Read>
+    };
+    let reader = InputReader {
+        inner: reader,
+        name: settings.input.maybe_quote().to_string(),
     };
     let io_blksize: usize = settings.io_blksize.unwrap_or(8 * 1024).try_into().unwrap();
     let mut reader = BufReader::with_capacity(io_blksize, reader);
