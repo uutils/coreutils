@@ -101,6 +101,17 @@ pub fn uu_app() -> Command {
         )
 }
 
+// Buffer raw stdout directly on Unix so write errors such as EBADF are reported
+// without nesting a BufWriter around a LineWriter. Retain the standard stdout
+// writer on other platforms.
+fn buffered_stdout() -> impl Write {
+    #[cfg(unix)]
+    let stdout = uucore::io::RawWriter(std::io::stdout());
+    #[cfg(not(unix))]
+    let stdout = std::io::stdout();
+    BufWriter::new(stdout)
+}
+
 /// Print lines of a buffer in reverse, with line separator given as a regex.
 ///
 /// `data` contains the bytes of the file.
@@ -124,7 +135,7 @@ fn buffer_tac_regex(
     pattern: &regex::bytes::Regex,
     before: bool,
 ) -> std::io::Result<()> {
-    let mut out = BufWriter::new(uucore::io::stdout_line());
+    let mut out = buffered_stdout();
 
     // The index of the line separator for the current line.
     //
@@ -193,7 +204,7 @@ fn buffer_tac_regex(
 /// `separator` appears at the beginning of each line, as in
 /// `"/abc/def"`.
 fn buffer_tac(data: &[u8], before: bool, separator: &OsStr) -> std::io::Result<()> {
-    let mut out = BufWriter::new(uucore::io::stdout_line());
+    let mut out = buffered_stdout();
 
     // The number of bytes in the line separator.
     let slen = separator.len();
