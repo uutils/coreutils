@@ -7,8 +7,8 @@ mktemp-help-dry-run = ne rien créer ; afficher seulement un nom (dangereux)
 mktemp-help-quiet = Échouer silencieusement si une erreur se produit.
 mktemp-help-suffix = ajouter SUFFIXE au MODÈLE ; SUFFIXE ne doit pas contenir un séparateur de chemin. Cette option est implicite si MODÈLE ne se termine pas par X.
 mktemp-help-p = forme courte de --tmpdir
-mktemp-help-tmpdir = interpréter MODÈLE relativement à RÉP ; si RÉP n'est pas spécifié, utiliser $TMPDIR ($TMP sur windows) si défini, sinon /tmp. Avec cette option, MODÈLE ne doit pas être un nom absolu ; contrairement à -t, MODÈLE peut contenir des barres obliques, mais mktemp ne crée que le composant final
-mktemp-help-t = Générer un modèle (en utilisant le préfixe fourni et TMPDIR (TMP sur windows) si défini) pour créer un modèle de nom de fichier [obsolète]
+mktemp-help-tmpdir = interpréter MODÈLE relativement à RÉP ; si RÉP n'est pas spécifié, utiliser $TMPDIR si défini, sinon /tmp ($TMP sur windows). Avec cette option, MODÈLE ne doit pas être un nom absolu ; contrairement à -t, MODÈLE peut contenir des barres obliques, mais mktemp ne crée que le composant final
+mktemp-help-t = Générer un modèle (en utilisant le préfixe fourni et TMPDIR si défini) pour créer un modèle de nom de fichier [obsolète]
 
 # Messages d'erreur
 mktemp-error-persist-file = impossible de conserver le fichier { $path }

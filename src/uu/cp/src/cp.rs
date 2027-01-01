@@ -1055,10 +1055,11 @@ impl Attributes {
 
 /// Flags in the mutual-exclusion group for symlink handling.
 /// The last one on the command line determines dereference behavior.
-/// Note: `CLI_SYMBOLIC_LINKS` (-H) is excluded here — it only affects
-/// CLI-level symlinks, not recursive traversal.
+/// `CLI_SYMBOLIC_LINKS` (-H) is part of the group: when it comes last it
+/// cancels an earlier -L for symlinks found while recursing.
 const DEREF_FLAGS: &[&str] = &[
     options::DEREFERENCE,
+    options::CLI_SYMBOLIC_LINKS,
     options::NO_DEREFERENCE,
     options::ARCHIVE,
     options::NO_DEREFERENCE_PRESERVE_LINKS,
@@ -2239,6 +2240,13 @@ fn is_forbidden_to_copy_to_same_file(
             return false;
         }
     }
+    // `dest` gets removed before the copy, so it may be another hard link.
+    if options.overwrite == OverwriteMode::Clobber(ClobberMode::RemoveDestination)
+        && are_hardlinks_to_same_file(source, dest)
+        && paths_are_distinct_entries(source, dest)
+    {
+        return false;
+    }
     if options.copy_mode == CopyMode::Link {
         return false;
     }
@@ -2802,21 +2810,10 @@ fn copy_file(
                 OverwriteMode::Clobber(ClobberMode::RemoveDestination)
             )
             && options.backup == BackupMode::None
+            && options.update != UpdateMode::None
         {
             delete_path(dest, options)?;
         }
-    }
-
-    // Path resolution is the last condition checked, only reached in the rare
-    // hardlink `--remove-destination` case rather than on every file `cp` touches.
-    if are_hardlinks_to_same_file(source, dest)
-        && matches!(
-            options.overwrite,
-            OverwriteMode::Clobber(ClobberMode::RemoveDestination)
-        )
-        && paths_are_distinct_entries(source, dest)
-    {
-        delete_path(dest, options)?;
     }
 
     let mut backup_path = None;

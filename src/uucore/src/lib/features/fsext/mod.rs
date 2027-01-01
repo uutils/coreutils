@@ -561,7 +561,6 @@ impl FsMeta for StatFs {
             not(target_env = "musl"),
             not(target_os = "freebsd"),
             not(target_os = "netbsd"),
-            not(target_os = "redox"),
             not(target_os = "cygwin"),
             any(
                 target_arch = "s390x",
@@ -578,8 +577,8 @@ impl FsMeta for StatFs {
             target_os = "netbsd",
             target_os = "illumos",
             target_os = "solaris",
-            target_os = "redox",
             target_os = "cygwin",
+            all(target_os = "redox", target_pointer_width = "64"),
         ))]
         return self.f_bsize.try_into().unwrap();
     }

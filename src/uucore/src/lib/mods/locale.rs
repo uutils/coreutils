@@ -1698,12 +1698,12 @@ invalid-syntax = This is { $missing
             "unité inconnue"
         );
         assert_eq!(
-            message_for("en-US", "checksum-error-need-algorithm-to-hash"),
-            "Needs an algorithm to hash with.\nUse --help for more information."
+            message_for("en-US", "checksum-error-raw-multiple-files"),
+            "the --raw option is not supported with multiple files"
         );
         assert_eq!(
-            message_for("fr-FR", "checksum-error-need-algorithm-to-hash"),
-            "Un algorithme de hachage est nécessaire.\nUtilisez --help pour plus d'informations."
+            message_for("fr-FR", "checksum-error-raw-multiple-files"),
+            "l'option --raw n'est pas prise en charge avec plusieurs fichiers"
         );
     }
 

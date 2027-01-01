@@ -5053,6 +5053,49 @@ fn test_remove_destination_with_destination_being_a_hardlink_to_source() {
     assert!(at.file_exists(hardlink));
 }
 
+#[cfg(not(target_os = "android"))] // Android denies hard links in the test directory.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+fn test_remove_destination_backs_up_hardlink_to_source() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "content");
+    at.hard_link("source", "dest");
+    at.write("dest~", "older backup");
+
+    ucmd.args(&["--remove-destination", "--backup=simple", "source", "dest"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("source"), "content");
+    assert_eq!(at.read("dest"), "content");
+    assert_eq!(at.read("dest~"), "content");
+    // `dest` was replaced, so it's no longer a hard link to `source`.
+    at.write("dest", "changed");
+    assert_eq!(at.read("source"), "content");
+}
+
+#[cfg(not(target_os = "android"))] // Android denies hard links in the test directory.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[rstest]
+#[case::hardlink(false)]
+#[case::symlink(true)]
+fn test_remove_destination_update_none_keeps_link_to_source(#[case] symlink: bool) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "content");
+    if symlink {
+        at.symlink_file("source", "dest");
+    } else {
+        at.hard_link("source", "dest");
+    }
+
+    ucmd.args(&["--remove-destination", "--update=none", "source", "dest"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.is_symlink("dest"), symlink);
+    assert_eq!(at.read("dest"), "content");
+}
+
 #[test]
 fn test_remove_destination_with_destination_being_relative_path_of_source() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -9371,6 +9414,84 @@ fn test_cp_archive_deref_flag_ordering() {
         ucmd.args(&[flags, "symlink", &dest]).succeeds();
         assert_eq!(at.is_symlink(&dest), expect_symlink, "failed for {flags}");
     }
+}
+
+/// The last of -L/-H/-P wins, both for a symlink given on the command line
+/// and for a symlink found while recursing. In particular a trailing -H
+/// cancels an earlier -L for symlinks found while recursing.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(unix)]
+fn test_cp_recursive_deref_flags_last_wins() {
+    // (flags, top-level symlink kept as symlink, inner symlink kept as symlink)
+    for (flags, top_symlink, inner_symlink) in [
+        ("-LH", false, true),
+        ("-HL", false, false),
+        ("-LP", true, true),
+        ("-PL", false, false),
+        ("-HP", true, true),
+        ("-PH", false, true),
+        ("-LHP", true, true),
+        ("-LPH", false, true),
+        ("-PHL", false, false),
+        ("-PLH", false, true),
+        ("-HLP", true, true),
+        ("-HPL", false, false),
+    ] {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.mkdir("dir");
+        at.write("dir/file", "x");
+        fs::symlink("file", at.plus("dir/file_symlink")).unwrap();
+        at.symlink_dir("dir", "dir_symlink");
+
+        scene
+            .ucmd()
+            .args(&["-R", flags, "dir_symlink", "out"])
+            .succeeds();
+        assert_eq!(
+            at.is_symlink("out"),
+            top_symlink,
+            "top-level symlink, failed for {flags}"
+        );
+        assert_eq!(
+            at.is_symlink("out/file_symlink"),
+            inner_symlink,
+            "inner symlink, failed for {flags}"
+        );
+    }
+}
+
+/// `cp -RLH dir dir2`: -H comes last, so a symlink found while recursing is
+/// copied as a symlink (from the busybox test suite, `cp -RLH`).
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(unix)]
+fn test_cp_rlh_copies_inner_symlink_as_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("dir/file", "x");
+    fs::symlink("file", at.plus("dir/file_symlink")).unwrap();
+
+    ucmd.args(&["-RLH", "dir", "dir2"]).succeeds();
+    assert!(at.is_symlink("dir2/file_symlink"));
+    assert_eq!(at.resolve_link("dir2/file_symlink"), "file");
+}
+
+/// With --link and -H, a symlink found while recursing is hard-linked
+/// itself rather than its target.
+// Linux only, like the other hard-link tests: the Android emulator refuses hard links.
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+#[cfg(target_os = "linux")]
+fn test_cp_recursive_link_cli_deref_keeps_inner_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("dir/file", "x");
+    fs::symlink("file", at.plus("dir/file_symlink")).unwrap();
+
+    ucmd.args(&["-RH", "--link", "dir", "dir2"]).succeeds();
+    assert!(at.is_symlink("dir2/file_symlink"));
 }
 
 /// Regression test: -a keeps recursion when combined with -L/-H/-d.
