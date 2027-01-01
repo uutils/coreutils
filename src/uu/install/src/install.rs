@@ -1265,11 +1265,12 @@ fn finalize_installed_file(
         strip_file(to, b)?;
     }
 
-    set_ownership_and_permissions(to, b)?;
-
+    // Before the mode is set, as it may not let us open the file for writing.
     if b.preserve_timestamps {
         preserve_timestamps(from, to)?;
     }
+
+    set_ownership_and_permissions(to, b)?;
 
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     if b.privileged {
