@@ -4711,11 +4711,12 @@ fn test_cp_dir_vs_file() {
 }
 
 #[rstest]
-#[case::archive(&["-ab"], "file~")]
 #[case::recursive(&["-Rb"], "file~")]
 #[case::no_target_dir(&["-RbT"], "file~")]
 #[case::numbered(&["-R", "--backup=numbered"], "file.~1~")]
 #[case::suffix(&["-Rb", "-S", ".bak"], "file.bak")]
+#[uutests::wasi_ignore(NoPermissionBits)] // Only for the case below.
+#[case::archive(&["-ab"], "file~")]
 fn test_cp_dir_vs_file_backup(#[case] args: &[&str], #[case] backup: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("dir");
@@ -4769,7 +4770,8 @@ fn test_cp_dir_vs_file_backup_fails() {
 fn test_cp_dir_vs_file_backup_keeps_source_symlink() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("dir");
-    at.symlink_dir("dir", "file~");
+    // Relative, as WASI cannot follow a link to an absolute host path.
+    at.relative_symlink_dir("dir", "file~");
     at.write("file", "old");
 
     // The backup of `file` would replace the source `file~`.
@@ -4782,7 +4784,7 @@ fn test_cp_dir_vs_file_backup_keeps_source_symlink() {
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))] // Android denies hard links in the test directory.
 fn test_cp_dir_vs_file_backup_is_hard_link() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir_all("src/sub");
