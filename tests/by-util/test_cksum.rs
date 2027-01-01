@@ -2437,6 +2437,28 @@ fn test_zero_single_file() {
         .stdout_is_fixture("zero_single_file.expected");
 }
 
+// The `read_error` case needs Unix to pass a directory as stdin.
+#[rstest]
+#[case::missing("missing", "No such file or directory")]
+#[case::directory("dir", "Is a directory")]
+#[cfg_attr(unix, case::read_error("-", "Is a directory"))]
+fn test_zero_flushes_stdout_before_error(#[case] bad: &str, #[case] msg: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "hi\n");
+    at.write("b", "hello\n");
+    at.mkdir("dir");
+    if bad == "-" {
+        ucmd.set_stdin(std::fs::File::open(at.plus("dir")).unwrap());
+    }
+
+    ucmd.args(&["-z", "a", bad, "b"])
+        .stderr_to_stdout()
+        .fails_with_code(1)
+        .stdout_is_bytes(format!(
+            "1479881546 3 a\0cksum: {bad}: {msg}\n3015617425 6 b\0"
+        ));
+}
+
 #[test]
 fn test_check_trailing_space_fails() {
     // If a checksum line has trailing spaces after the digest,

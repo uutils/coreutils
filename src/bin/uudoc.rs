@@ -6,8 +6,8 @@
 // spell-checker:ignore mangen tldr mandoc uppercasing uppercased manpages DESTDIR
 
 use std::{
-    collections::HashMap,
-    ffi::OsString,
+    collections::{BTreeMap, HashMap},
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read, Seek, Write},
     path::Path,
@@ -383,7 +383,7 @@ fn main() -> io::Result<()> {
 
     // Keys of every utility, so that keys shared across crates (e.g. sha224sum
     // using ck-common-help-* from checksum_common) resolve too.
-    let shared_fluent = load_all_ftl("src/uu");
+    let fluent = load_all_ftl(Path::new("src/uu"));
 
     println!("Writing to utils");
     for (&name, (_, command)) in utils {
@@ -395,10 +395,6 @@ fn main() -> io::Result<()> {
         };
         let p = format!("docs/src/utils/{usage_name}.md");
 
-        let fluent = fs::read_to_string(format!("src/uu/{utils_name}/locales/en-US.ftl"))
-            .map(|content| parse_fluent(&content))
-            .unwrap_or_default();
-
         if let Ok(f) = File::create(&p) {
             MDWriter {
                 w: Box::new(f),
@@ -406,8 +402,7 @@ fn main() -> io::Result<()> {
                 name: usage_name,
                 tldr_zip: &mut tldr_zip,
                 utils_per_platform: &utils_per_platform,
-                fluent,
-                shared_fluent: &shared_fluent,
+                fluent: &fluent,
                 fluent_key: utils_name.to_string(),
             }
             .markdown()?;
@@ -456,23 +451,20 @@ fn parse_fluent(content: &str) -> FluentMap {
     map
 }
 
-/// Parse the `en-US.ftl` files of every utility under `uu_dir`, in sorted
-/// directory order so that a key defined in several files always resolves
-/// to the same text.
-fn load_all_ftl(uu_dir: &str) -> FluentMap {
-    let mut dirs: Vec<_> = fs::read_dir(Path::new(uu_dir))
-        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-        .unwrap_or_default();
-    dirs.sort();
-    let mut map = FluentMap::new();
-    for dir in dirs {
-        if let Ok(content) = fs::read_to_string(dir.join("locales/en-US.ftl")) {
-            for (key, value) in parse_fluent(&content) {
-                map.entry(key).or_insert(value);
-            }
-        }
-    }
-    map
+/// Parse the `en-US.ftl` file of every utility under `uu_dir`, by utility
+/// name. The map is sorted so that a key defined in several files always
+/// resolves to the same text.
+fn load_all_ftl(uu_dir: &Path) -> BTreeMap<OsString, FluentMap> {
+    let Ok(entries) = fs::read_dir(uu_dir) else {
+        return BTreeMap::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let content = fs::read_to_string(entry.path().join("locales/en-US.ftl")).ok()?;
+            Some((entry.file_name(), parse_fluent(&content)))
+        })
+        .collect()
 }
 
 fn fix_usage(name: &str, usage: String) -> String {
@@ -502,10 +494,8 @@ struct MDWriter<'a, 'b> {
     name: &'a str,
     tldr_zip: &'b mut Option<ZipArchive<File>>,
     utils_per_platform: &'b HashMap<&'b str, Vec<String>>,
-    /// Keys of this utility's own `.ftl` file.
-    fluent: FluentMap,
-    /// Keys of every utility, used when the key is not in `fluent`.
-    shared_fluent: &'b FluentMap,
+    /// Fluent keys of every utility, by utility name.
+    fluent: &'b BTreeMap<OsString, FluentMap>,
     fluent_key: String,
 }
 
@@ -524,9 +514,10 @@ impl MDWriter<'_, '_> {
 
     /// Look up a Fluent key, in the utility's own file first.
     fn extract_fluent_value(&self, key: &str) -> Option<String> {
-        self.fluent
-            .get(key)
-            .or_else(|| self.shared_fluent.get(key))
+        let own = self.fluent.get(OsStr::new(&self.fluent_key));
+        own.into_iter()
+            .chain(self.fluent.values())
+            .find_map(|map| map.get(key))
             .cloned()
     }
 
@@ -961,15 +952,19 @@ mod tests {
         let platforms: &'static HashMap<&'static str, Vec<String>> =
             Box::leak(Box::new(HashMap::new()));
         let tldr_zip: &'static mut Option<ZipArchive<File>> = Box::leak(Box::new(None));
-        let shared_fluent: &'static FluentMap = Box::leak(Box::new(parse_fluent(shared_ftl)));
+        // "another_crate" sorts before the utilities used in the tests, so it
+        // would win if the utility's own keys were not looked up first
+        let fluent: &'static BTreeMap<OsString, FluentMap> = Box::leak(Box::new(BTreeMap::from([
+            ("another_crate".into(), parse_fluent(shared_ftl)),
+            (fluent_key.into(), parse_fluent(own_ftl)),
+        ])));
         MDWriter {
             w: Box::new(Vec::new()),
             command: Command::new("test"),
             name: "test",
             tldr_zip,
             utils_per_platform: platforms,
-            fluent: parse_fluent(own_ftl),
-            shared_fluent,
+            fluent,
             fluent_key: fluent_key.to_string(),
         }
     }
@@ -1120,7 +1115,7 @@ ck-common-help-status = don't output anything, status code shows success
     }
 
     #[test]
-    fn test_load_all_ftl_combines_files_in_sorted_order() {
+    fn test_load_all_ftl_maps_each_utility_in_sorted_order() {
         let dir = tempfile::tempdir().unwrap();
         let tmp = dir.path();
 
@@ -1133,15 +1128,17 @@ ck-common-help-status = don't output anything, status code shows success
             fs::write(locales.join("en-US.ftl"), ftl).unwrap();
         }
 
-        let map = load_all_ftl(tmp.to_str().unwrap());
+        let fluent = load_all_ftl(tmp);
 
-        assert_eq!(map.get("key-a").unwrap(), "value A");
-        assert_eq!(map.get("key-b").unwrap(), "value B");
-        assert_eq!(map.get("shared").unwrap(), "from A");
+        assert!(fluent.keys().eq(["util_a", "util_b"]));
+        assert_eq!(fluent[OsStr::new("util_a")]["key-a"], "value A");
+        assert_eq!(fluent[OsStr::new("util_a")]["shared"], "from A");
+        assert_eq!(fluent[OsStr::new("util_b")]["key-b"], "value B");
+        assert_eq!(fluent[OsStr::new("util_b")]["shared"], "from B");
     }
 
     #[test]
     fn test_load_all_ftl_handles_missing_dir() {
-        assert!(load_all_ftl("/nonexistent/path").is_empty());
+        assert!(load_all_ftl(Path::new("/nonexistent/path")).is_empty());
     }
 }

@@ -7,8 +7,8 @@ mktemp-help-dry-run = do not create anything; merely print a name (unsafe)
 mktemp-help-quiet = Fail silently if an error occurs.
 mktemp-help-suffix = append SUFFIX to TEMPLATE; SUFFIX must not contain a path separator. This option is implied if TEMPLATE does not end with X.
 mktemp-help-p = short form of --tmpdir
-mktemp-help-tmpdir = interpret TEMPLATE relative to DIR; if DIR is not specified, use $TMPDIR ($TMP on windows) if set, else /tmp. With this option, TEMPLATE must not be an absolute name; unlike with -t, TEMPLATE may contain slashes, but mktemp creates only the final component
-mktemp-help-t = Generate a template (using the supplied prefix and TMPDIR (TMP on windows) if set) to create a filename template [deprecated]
+mktemp-help-tmpdir = interpret TEMPLATE relative to DIR; if DIR is not specified, use $TMPDIR if set, else /tmp ($TMP on windows). With this option, TEMPLATE must not be an absolute name; unlike with -t, TEMPLATE may contain slashes, but mktemp creates only the final component
+mktemp-help-t = Generate a template (using the supplied prefix and TMPDIR if set) to create a filename template [deprecated]
 
 # Error messages
 mktemp-error-persist-file = could not persist file { $path }

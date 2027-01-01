@@ -137,14 +137,33 @@ fn test_unrecognized_keyword_location() {
         .env("TERM", "xterm")
         .args(&["-b", "-"])
         .fails_with_code(1)
-        .stderr_only("dircolors: -:2: unrecognized keyword BOGUS\n");
+        .stderr_only("dircolors: -:2: unrecognized keyword 'BOGUS'\n");
 
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("db", "DIR 01;34\nTERM xterm\nbogus 01\n");
     ucmd.args(&["-b", "db"])
         .env("TERM", "xterm")
         .fails_with_code(1)
-        .stderr_only("dircolors: db:3: unrecognized keyword bogus\n");
+        .stderr_only("dircolors: db:3: unrecognized keyword 'bogus'\n");
+}
+
+#[rstest]
+#[case::bourne_shell("-b")]
+#[case::c_shell("-c")]
+fn test_unrecognized_keyword_is_not_escaped(#[case] fmt: &str) {
+    new_ucmd!()
+        .pipe_in("TERM xterm\nit's 1\n")
+        .env("TERM", "xterm")
+        .args(&[fmt, "-"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: -:2: unrecognized keyword \"it's\"\n");
+
+    new_ucmd!()
+        .pipe_in("TERM xterm\na:b=c! 1\n")
+        .env("TERM", "xterm")
+        .args(&[fmt, "-"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: -:2: unrecognized keyword 'a:b=c!'\n");
 }
 
 #[rstest]
@@ -419,7 +438,7 @@ fn test_csh_output_escapes_bang() {
         .ucmd()
         .args(&["-c", "db"])
         .succeeds()
-        .stdout_only("setenv LS_COLORS '*.hey\\!=01;33:'\n");
+        .stdout_only("setenv LS_COLORS '*.hey'\\!'=01;33:'\n");
     scene
         .ucmd()
         .args(&["-b", "db"])

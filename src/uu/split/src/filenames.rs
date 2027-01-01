@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore zaaa zaab stype
+// spell-checker:ignore zaaa zaab stype ilog
 
 //! Compute filenames from a given index.
 //!
@@ -232,10 +232,12 @@ impl Suffix {
         if let Strategy::Number(number_type) = strategy {
             let chunks = number_type.num_chunks();
             if (start as u64) < chunks {
-                // u128 keeps the sum from overflowing for a chunk count near u64::MAX.
-                let required_length = ((start as u128 + chunks as u128) as f64)
-                    .log(stype.radix() as f64)
-                    .ceil() as usize;
+                // Saturate rather than overflow for a chunk count near u64::MAX.
+                let last_suffix = (start as u64).saturating_add(chunks - 1);
+                // Count its digits in integers: f64 loses precision for large counts.
+                let required_length = last_suffix
+                    .checked_ilog(u64::from(stype.radix()))
+                    .map_or(0, |log| log as usize + 1);
 
                 if !is_length_cmd_opt {
                     // with auto-width ON the auto-widening is OFF
