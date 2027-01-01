@@ -257,8 +257,7 @@ pub fn apply_xattrs_fd_ignore_unsupported(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct XattrSummary {
     pub has_acl: bool,
-    /// Linux file capabilities (`security.capability`); meaningful on Unix only.
-    #[cfg(unix)]
+    /// Linux file capabilities (`security.capability`).
     pub has_capability: bool,
 }
 
@@ -281,7 +280,6 @@ pub fn summarize_xattrs<P: AsRef<Path>>(file: P, dereference: bool) -> XattrSumm
     #[cfg(not(target_os = "macos"))]
     let mut has_nfs4_acl = false;
     for name in list {
-        #[cfg(unix)]
         if name.as_bytes() == b"security.capability" {
             summary.has_capability = true;
         }
@@ -704,14 +702,13 @@ mod tests {
         assert!(!has_acl(&file_path, true));
         let summary = summarize_xattrs(&file_path, true);
         assert!(!summary.has_acl);
-        #[cfg(unix)]
         assert!(!summary.has_capability);
 
         // FreeBSD/NetBSD's xattr library does not support the "security" namespace
         // (https://github.com/Stebalien/xattr/blob/master/src/sys/bsd.rs#L148).
         // However, individual file systems might still implement additional namespaces according to
         // https://man.freebsd.org/cgi/man.cgi?query=extattr&sektion=9&manpath=FreeBSD+14.3-RELEASE+and+Ports
-        #[cfg(all(unix, not(any(target_os = "freebsd", target_os = "netbsd"))))]
+        #[cfg(not(any(target_os = "freebsd", target_os = "netbsd")))]
         {
             let test_attr = "security.capability";
             let test_value = b"";

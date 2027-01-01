@@ -8631,12 +8631,8 @@ fn test_long_options_detached() {
     new_ucmd!().arg("--block-size").arg("512").succeeds();
 }
 
-/// `-l --color` used to call `llistxattr` twice per file (padding ACL check +
-/// display/color). Each listed file must be queried only once.
-///
-/// Native CICD installs `strace` and is the real gate. Soft-skip when strace
-/// cannot see guest syscalls (cross/qemu) or ptrace is restricted — same
-/// pattern as `test_no_extra_stat_without_recursion`.
+// `-l --color` must call `llistxattr` once per file, not once for the ACL
+// padding and again for display/color.
 #[test]
 #[cfg(target_os = "linux")]
 #[cfg(not(wasi_runner))]
@@ -8662,7 +8658,7 @@ fn test_long_color_lists_xattrs_once_per_file() {
         return;
     }
 
-    let count = trace.lines().filter(|l| l.contains("\"./file\"")).count();
+    let count = trace.lines().filter(|l| l.contains("(\"file\"")).count();
     assert_eq!(
         count, 1,
         "expected a single llistxattr for file, got {count} in:\n{trace}"
