@@ -6,6 +6,7 @@
 // spell-checker:ignore (words) agroupthatdoesntexist auserthatdoesntexist groupname notexisting passgrp
 // spell-checker:ignore échec changement propriétaire
 
+use rstest::rstest;
 #[cfg(all(unix, not(target_os = "openbsd")))]
 use std::os::unix::fs::MetadataExt;
 use uutests::util::{CmdResult, TestScenario, is_ci, run_ucmd_as_root};
@@ -1443,4 +1444,23 @@ fn test_chown_verbose_failures_are_localized() {
         .stdout_contains("échec du changement du propriétaire de 'file' de ")
         .stdout_contains("échec du changement du propriétaire de 'missing' en 0\n")
         .stderr_contains("changement du propriétaire de 'file' : ");
+}
+
+#[rstest]
+#[case::shortest_with_equals(&["--ref=ref_file"])]
+#[case::longer_with_equals(&["--refer=ref_file"])]
+#[case::separate_value(&["--ref", "ref_file"])]
+fn test_abbreviated_reference_keeps_first_file(#[case] reference: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("ref_file");
+    at.touch("a");
+    at.touch("b");
+
+    ucmd.arg("--verbose")
+        .args(reference)
+        .args(&["a", "b"])
+        .succeeds()
+        .stdout_contains("ownership of 'a' retained as")
+        .stdout_contains("ownership of 'b' retained as")
+        .no_stderr();
 }
