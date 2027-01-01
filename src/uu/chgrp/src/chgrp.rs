@@ -16,8 +16,9 @@ use uucore::translate;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
 #[derive(Debug, thiserror::Error)]
@@ -29,23 +30,29 @@ enum ChgrpError {
 impl UError for ChgrpError {}
 
 fn parse_group(group: &OsStr) -> Result<u32, String> {
-    // Try as group name first, then fall back to a numeric ID.
-    Group::locate(group).map(|g| g.gid).or_else(|_| {
-        group
-            .to_str()
-            .and_then(|s| s.parse::<u32>().ok())
-            .ok_or_else(
-                || translate!("chgrp-error-invalid-group", "group" => group.to_string_lossy()),
-            )
-    })
+    // Try as group name first
+    let by_name = CString::new(group.as_bytes())
+        .ok()
+        .and_then(|name| Group::locate(name.as_c_str()).ok());
+    if let Some(g) = by_name {
+        return Ok(g.gid);
+    }
+    // If group name lookup fails, try parsing as raw number.
+    // u32::MAX is -1, which chown(2) takes as "leave unchanged".
+    match group.to_str().and_then(|s| s.parse::<u32>().ok()) {
+        Some(g) if g != u32::MAX => Ok(g),
+        _ => Err(translate!("chgrp-error-invalid-group", "group" => group.to_string_lossy())),
+    }
 }
 
 /// Parse the `--from` value, which also accepts the `:gid` format.
 fn parse_gid_from_str(group: &OsStr) -> Result<u32, String> {
     if let Some(gid_str) = group.to_str().and_then(|s| s.strip_prefix(':')) {
-        gid_str
-            .parse::<u32>()
-            .map_err(|_| translate!("chgrp-error-invalid-group-id", "gid_str" => gid_str))
+        // Handle :gid format
+        match gid_str.parse::<u32>() {
+            Ok(g) if g != u32::MAX => Ok(g),
+            _ => Err(translate!("chgrp-error-invalid-group-id", "gid_str" => gid_str)),
+        }
     } else {
         parse_group(group)
     }

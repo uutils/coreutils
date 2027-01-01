@@ -61,6 +61,31 @@ fn test_invalid_group() {
         .stderr_is("chgrp: invalid group: '__nosuchgroup__'\n");
 }
 
+/// 4294967295 is -1 for chown(2), which leaves the group unchanged.
+#[test]
+fn test_invalid_group_max_id() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+    ucmd.arg("4294967295")
+        .arg("file")
+        .fails_with_code(1)
+        .stderr_only("chgrp: invalid group: '4294967295'\n");
+
+    new_ucmd!()
+        .arg("--from=4294967295")
+        .arg("0")
+        .arg("/")
+        .fails_with_code(1)
+        .stderr_only("chgrp: invalid user: '4294967295'\n");
+
+    new_ucmd!()
+        .arg("--from=:4294967295")
+        .arg("0")
+        .arg("/")
+        .fails_with_code(1)
+        .no_stdout();
+}
+
 #[test]
 fn test_invalid_group_with_colon_prefix() {
     // The `:gid` format is only accepted by --from, not for the group operand
