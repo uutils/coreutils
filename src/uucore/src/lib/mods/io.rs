@@ -375,7 +375,7 @@ macro_rules! impl_try_from_as_handle {
 }
 
 #[cfg(windows)]
-impl_try_from_as_handle!(File, io::Stdout);
+impl_try_from_as_handle!(File);
 
 #[cfg(not(windows))]
 macro_rules! impl_try_from_as_fd {
@@ -396,7 +396,7 @@ macro_rules! impl_try_from_as_fd {
 }
 
 #[cfg(not(windows))]
-impl_try_from_as_fd!(File, io::Stdout);
+impl_try_from_as_fd!(File);
 
 /// Read and discard up to `n` bytes from `reader`, using a `buf_size` buffer.
 ///
