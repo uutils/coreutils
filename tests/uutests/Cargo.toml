@@ -18,6 +18,10 @@ all-features = true
 [lib]
 path = "src/lib/lib.rs"
 
+[features]
+selinux = ["uucore/selinux"]
+smack = ["uucore/smack"]
+
 [target.'cfg(not(any(target_os = "aix", target_os = "horizon")))'.dependencies]
 libc = { workspace = true }
 pretty_assertions = { workspace = true }
