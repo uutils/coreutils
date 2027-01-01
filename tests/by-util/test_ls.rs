@@ -8632,7 +8632,7 @@ fn test_long_options_detached() {
 }
 
 // `-l --color` must call `llistxattr` once per file, not once for the ACL
-// padding and again for display/color.
+// padding and again for display/color. `ca=` makes the color code ask too.
 #[test]
 #[cfg(target_os = "linux")]
 #[cfg(not(wasi_runner))]
@@ -8647,6 +8647,7 @@ fn test_long_color_lists_xattrs_once_per_file() {
         .arg(&scene.bin_path)
         .arg(scene.util_name.as_str())
         .args(["--color=always", "-l", "."])
+        .env("LS_COLORS", "ca=30;41")
         .current_dir(scene.fixtures.as_string())
         .output()
     else {

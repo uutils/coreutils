@@ -252,8 +252,8 @@ pub fn apply_xattrs_fd_ignore_unsupported(
 /// Summary of a single `listxattr` pass: whether a real ACL is present (the
 /// `ls -l` `+` indicator) and whether `security.capability` is among them.
 ///
-/// On macOS ACL detection uses a separate API; `ls` only caches this summary on
-/// platforms where ACLs are exposed as xattrs.
+/// Not on macOS, where ACLs are not xattrs and `has_acl` asks the ACL API.
+#[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct XattrSummary {
     pub has_acl: bool,
@@ -264,6 +264,7 @@ pub struct XattrSummary {
 /// List extended attributes once and derive the flags that `ls -l` / `--color`
 /// need, so callers can share one `llistxattr` instead of issuing separate
 /// scans for ACLs and capabilities.
+#[cfg(not(target_os = "macos"))]
 pub fn summarize_xattrs<P: AsRef<Path>>(file: P, dereference: bool) -> XattrSummary {
     let file = file.as_ref();
     let attrs = if dereference {
@@ -277,23 +278,17 @@ pub fn summarize_xattrs<P: AsRef<Path>>(file: P, dereference: bool) -> XattrSumm
     };
 
     let mut summary = XattrSummary::default();
-    #[cfg(not(target_os = "macos"))]
     let mut has_nfs4_acl = false;
     for name in list {
         if name.as_bytes() == b"security.capability" {
             summary.has_capability = true;
         }
-        // Match `has_acl`: only real ACL xattrs count, not e.g. selinux.
-        // macOS ACLs are not xattrs; PathData uses the ACL API there instead.
-        #[cfg(not(target_os = "macos"))]
-        {
-            if is_acl_xattr(&name) {
-                summary.has_acl = true;
-            }
-            has_nfs4_acl |= name == NFS4_ACL_XATTR;
+        // Only real ACL xattrs count, not e.g. selinux.
+        if is_acl_xattr(&name) {
+            summary.has_acl = true;
         }
+        has_nfs4_acl |= name == NFS4_ACL_XATTR;
     }
-    #[cfg(not(target_os = "macos"))]
     if !summary.has_acl && has_nfs4_acl {
         let value = if dereference {
             xattr::get_deref(file, NFS4_ACL_XATTR)
@@ -700,15 +695,18 @@ mod tests {
 
         // An unrelated xattr is not an ACL on any platform.
         assert!(!has_acl(&file_path, true));
-        let summary = summarize_xattrs(&file_path, true);
-        assert!(!summary.has_acl);
-        assert!(!summary.has_capability);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let summary = summarize_xattrs(&file_path, true);
+            assert!(!summary.has_acl);
+            assert!(!summary.has_capability);
+        }
 
         // FreeBSD/NetBSD's xattr library does not support the "security" namespace
         // (https://github.com/Stebalien/xattr/blob/master/src/sys/bsd.rs#L148).
         // However, individual file systems might still implement additional namespaces according to
         // https://man.freebsd.org/cgi/man.cgi?query=extattr&sektion=9&manpath=FreeBSD+14.3-RELEASE+and+Ports
-        #[cfg(not(any(target_os = "freebsd", target_os = "netbsd")))]
+        #[cfg(not(any(target_os = "freebsd", target_os = "netbsd", target_os = "macos")))]
         {
             let test_attr = "security.capability";
             let test_value = b"";
