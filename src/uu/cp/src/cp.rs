@@ -1867,7 +1867,12 @@ pub(crate) fn set_selinux_context(path: &Path, context: Option<&String>) -> Copy
     target_os = "macos",
     target_os = "netbsd"
 ))]
-fn copy_extended_attrs(source: &Path, dest: &Path, skip_selinux: bool) -> CopyResult<()> {
+fn copy_extended_attrs(
+    source: &Path,
+    source_is_file: bool,
+    dest: &Path,
+    skip_selinux: bool,
+) -> CopyResult<()> {
     use std::fs::File;
     use uucore::fsxattr::copy_xattrs;
     let metadata = fs::symlink_metadata(dest)?;
@@ -1889,7 +1894,7 @@ fn copy_extended_attrs(source: &Path, dest: &Path, skip_selinux: bool) -> CopyRe
         // When -Z is used, skip copying security.selinux xattr so that
         // the default context can be set instead of preserving from source
         copy_xattrs_skip_selinux(source, dest)
-    } else if metadata.is_file() && fs::symlink_metadata(source)?.is_file() {
+    } else if metadata.is_file() && source_is_file {
         // Use file descriptor-based operations for regular files to avoid TOCTOU races.
         // Directories cannot be opened with write mode for xattr operations
         // Symlinks (especially dangling ones) cannot be opened via File::open
@@ -1947,14 +1952,21 @@ fn is_chown_error_fatal(error: &CpError) -> bool {
 #[allow(unused_variables)]
 pub(crate) fn copy_attributes(
     source: &Path,
+    source_metadata: Option<&Metadata>,
     dest: &Path,
     attributes: &Attributes,
     dest_is_freshly_created_dir: bool,
     skip_selinux_xattr: bool,
 ) -> CopyResult<()> {
     let context = context_for(source, dest);
-    let source_metadata =
-        fs::symlink_metadata(source).map_err(|e| CpError::IoErrContext(e, context.to_string()))?;
+    let stat_now;
+    let source_metadata = if let Some(metadata) = source_metadata {
+        metadata
+    } else {
+        stat_now = fs::symlink_metadata(source)
+            .map_err(|e| CpError::IoErrContext(e, context.to_string()))?;
+        &stat_now
+    };
 
     let mode_explicitly_disabled = matches!(attributes.mode, Preserve::No { explicit: true });
 
@@ -2059,7 +2071,7 @@ pub(crate) fn copy_attributes(
     ownership_result?;
 
     handle_preserve(attributes.timestamps, || -> CopyResult<()> {
-        let (atime, mtime) = source_times(&source_metadata, context)?;
+        let (atime, mtime) = source_times(source_metadata, context)?;
         // On Unix the no-follow variant is a single path-based utimensat: no
         // open, which would block on a FIFO or device with no peer and fail
         // on a socket, and it leaves a symlink's target alone.
@@ -2112,7 +2124,7 @@ pub(crate) fn copy_attributes(
             target_os = "netbsd"
         ))]
         {
-            copy_extended_attrs(source, dest, skip_selinux_xattr)?;
+            copy_extended_attrs(source, source_metadata.is_file(), dest, skip_selinux_xattr)?;
         }
         #[cfg(not(any(
             target_os = "freebsd",
@@ -2538,6 +2550,7 @@ pub(crate) fn set_parent_dirs_attributes(
             .unwrap_or_else(|_| src.join("."));
         let res = copy_attributes(
             &src,
+            None,
             dst,
             &options.attributes,
             created,
@@ -2991,6 +3004,10 @@ fn copy_file(
         fs::set_permissions(dest, dest_permissions).ok();
     }
 
+    // The stat from before the copy, whose reads may have updated the atime.
+    // A symlink's atime is updated by every lookup that resolves it, some of
+    // them before that stat, so it is stat'ed again afterwards, as before.
+    let pre_copy_metadata = (!source_metadata.is_symlink()).then_some(&source_metadata);
     let copy_attributes_result = if options.dereference(source_in_command_line) {
         // Try to canonicalize, but if it fails (e.g., due to inaccessible parent directories),
         // fall back to the original source path
@@ -3000,6 +3017,7 @@ fn copy_file(
             .unwrap_or_else(|| source.to_path_buf());
         copy_attributes(
             &src_for_attrs,
+            pre_copy_metadata,
             dest,
             &options.attributes,
             false,
@@ -3014,6 +3032,7 @@ fn copy_file(
     } else {
         copy_attributes(
             source,
+            pre_copy_metadata,
             dest,
             &options.attributes,
             false,
@@ -3277,6 +3296,7 @@ fn copy_link(
     symlink_file(&link, dest, symlinked_files)?;
     copy_attributes(
         source,
+        None,
         dest,
         &options.attributes,
         false,

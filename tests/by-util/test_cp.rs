@@ -2289,6 +2289,11 @@ fn test_cp_parents_with_permissions_copy_file() {
         at.set_mode(file, file_mode);
     }
 
+    // Read before the copy: reading the source may update its atime.
+    #[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
+    let (p1_metadata, p2_metadata, file_metadata) =
+        (at.metadata("p1"), at.metadata("p1/p2"), at.metadata(file));
+
     ucmd.arg("-p")
         .arg("--parents")
         .arg(file)
@@ -2297,10 +2302,6 @@ fn test_cp_parents_with_permissions_copy_file() {
 
     #[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
     {
-        let p1_metadata = at.metadata("p1");
-        let p2_metadata = at.metadata("p1/p2");
-        let file_metadata = at.metadata(file);
-
         assert_metadata_eq!(p1_metadata, at.metadata("dir/p1"));
         assert_metadata_eq!(p2_metadata, at.metadata("dir/p1/p2"));
         assert_metadata_eq!(file_metadata, at.metadata("dir/p1/p2/file"));
@@ -2332,6 +2333,11 @@ fn test_cp_parents_with_permissions_copy_dir() {
         at.set_mode(file, file_mode);
     }
 
+    // Read before the copy: reading the source may update its atime.
+    #[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
+    let (p1_metadata, p2_metadata, file_metadata) =
+        (at.metadata("p1"), at.metadata("p1/p2"), at.metadata(file));
+
     ucmd.arg("-p")
         .arg("--parents")
         .arg("-r")
@@ -2341,10 +2347,6 @@ fn test_cp_parents_with_permissions_copy_dir() {
 
     #[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
     {
-        let p1_metadata = at.metadata("p1");
-        let p2_metadata = at.metadata("p1/p2");
-        let file_metadata = at.metadata(file);
-
         assert_metadata_eq!(p1_metadata, at.metadata("dir/p1"));
         assert_metadata_eq!(p2_metadata, at.metadata("dir/p1/p2"));
         assert_metadata_eq!(file_metadata, at.metadata("dir/p1/p2/file"));
@@ -2553,6 +2555,9 @@ fn test_cp_preserve_no_args() {
     #[cfg(unix)]
     at.set_mode(src_file, 0o0500);
 
+    // Read before the copy: reading the source may update its atime.
+    #[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
+    let metadata_src = at.metadata(src_file);
     // Copy
     ucmd.arg(src_file)
         .arg(dst_file)
@@ -2563,7 +2568,6 @@ fn test_cp_preserve_no_args() {
     {
         // Assert that the mode, ownership, and timestamps are preserved
         // NOTICE: the ownership is not modified on the src file, because that requires root permissions
-        let metadata_src = at.metadata(src_file);
         let metadata_dst = at.metadata(dst_file);
         assert_metadata_eq!(metadata_src, metadata_dst);
     }
@@ -2582,6 +2586,9 @@ fn test_cp_preserve_no_args_before_opts() {
     #[cfg(unix)]
     at.set_mode(src_file, 0o0500);
 
+    // Read before the copy: reading the source may update its atime.
+    #[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
+    let metadata_src = at.metadata(src_file);
     // Copy
     ucmd.arg("--preserve")
         .arg(src_file)
@@ -2592,7 +2599,6 @@ fn test_cp_preserve_no_args_before_opts() {
     {
         // Assert that the mode, ownership, and timestamps are preserved
         // NOTICE: the ownership is not modified on the src file, because that requires root permissions
-        let metadata_src = at.metadata(src_file);
         let metadata_dst = at.metadata(dst_file);
         assert_metadata_eq!(metadata_src, metadata_dst);
     }
@@ -2612,6 +2618,9 @@ fn test_cp_preserve_all() {
         at.set_mode(src_file, 0o0500);
 
         // TODO: create a destination that does not allow copying of xattr and context
+        // Read before the copy: reading the source may update its atime.
+        #[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
+        let metadata_src = at.metadata(src_file);
         // Copy
         ucmd.arg(src_file).arg(dst_file).arg(argument).succeeds();
 
@@ -2619,10 +2628,30 @@ fn test_cp_preserve_all() {
         {
             // Assert that the mode, ownership, and timestamps are preserved
             // NOTICE: the ownership is not modified on the src file, because that requires root permissions
-            let metadata_src = at.metadata(src_file);
             let metadata_dst = at.metadata(dst_file);
             assert_metadata_eq!(metadata_src, metadata_dst);
         }
+    }
+}
+
+/// `-p` keeps the access times the sources had before the copy read them.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_cp_preserve_atime_from_before_the_copy() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("tree");
+    at.write("tree/leaf", "some bytes");
+    // Older than the mtime, so that reading updates it with the default mount options.
+    let atime = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_234_567_890);
+    for path in ["tree/leaf", "tree"] {
+        std_fs::File::open(at.plus(path))
+            .unwrap()
+            .set_times(std_fs::FileTimes::new().set_accessed(atime))
+            .unwrap();
+    }
+    ucmd.args(&["-pR", "tree", "copy"]).succeeds().no_output();
+    for path in ["copy/leaf", "copy"] {
+        assert_eq!(at.metadata(path).accessed().unwrap(), atime, "{path}");
     }
 }
 
@@ -5188,6 +5217,8 @@ fn test_copy_dir_preserve_permissions() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("d1");
     at.set_mode("d1", 0o0500);
+    // Read before the copy: reading a directory may update its atime.
+    let metadata1 = at.metadata("d1");
 
     // Copy the directory, preserving those permissions.
     //
@@ -5201,7 +5232,6 @@ fn test_copy_dir_preserve_permissions() {
     assert!(at.dir_exists("d2"));
 
     // Assert that the permissions are preserved.
-    let metadata1 = at.metadata("d1");
     let metadata2 = at.metadata("d2");
     assert_metadata_eq!(metadata1, metadata2);
 }
@@ -5217,14 +5247,16 @@ fn test_copy_dir_preserve_subdir_permissions() {
     // Use different permissions for a better test
     at.set_mode("a1/a2", 0o0555);
     at.set_mode("a1", 0o0777);
+    // Read before the copy: reading a directory may update its atime.
+    let (outer, inner) = (at.metadata("a1"), at.metadata("a1/a2"));
 
     ucmd.args(&["-p", "-r", "a1", "b1"]).succeeds().no_output();
 
     // Make sure everything is preserved
     assert!(at.dir_exists("b1"));
     assert!(at.dir_exists("b1/a2"));
-    assert_metadata_eq!(at.metadata("a1"), at.metadata("b1"));
-    assert_metadata_eq!(at.metadata("a1/a2"), at.metadata("b1/a2"));
+    assert_metadata_eq!(outer, at.metadata("b1"));
+    assert_metadata_eq!(inner, at.metadata("b1/a2"));
 }
 
 /// cp should successfully copy a read-only source directory containing files.
@@ -5238,6 +5270,8 @@ fn test_copy_dir_preserve_readonly_source_with_files() {
     at.mkdir("src");
     at.write("src/file.txt", "hello");
     at.set_mode("src", 0o0555);
+    // Read before the copy: reading a directory may update its atime.
+    let src_metadata = at.metadata("src");
 
     ucmd.args(&["-p", "-r", "src", "dest"])
         .succeeds()
@@ -5245,7 +5279,7 @@ fn test_copy_dir_preserve_readonly_source_with_files() {
 
     assert!(at.dir_exists("dest"));
     assert_eq!(at.read("dest/file.txt"), "hello");
-    assert_metadata_eq!(at.metadata("src"), at.metadata("dest"));
+    assert_metadata_eq!(src_metadata, at.metadata("dest"));
 }
 
 /// Test for preserving permissions when copying a directory, even in
@@ -5261,6 +5295,8 @@ fn test_copy_dir_preserve_permissions_inaccessible_file() {
     at.touch("d1/f");
     at.set_mode("d1/f", 0);
     at.set_mode("d1", 0o0500);
+    // Read before the copy: reading a directory may update its atime.
+    let metadata1 = at.metadata("d1");
 
     // Copy the directory, preserving those permissions. There should
     // be an error message that the file `d1/f` is inaccessible.
@@ -5278,7 +5314,6 @@ fn test_copy_dir_preserve_permissions_inaccessible_file() {
     assert!(!at.file_exists("d2/f"));
 
     // Assert that the permissions are preserved.
-    let metadata1 = at.metadata("d1");
     let metadata2 = at.metadata("d2");
     assert_metadata_eq!(metadata1, metadata2);
 }
