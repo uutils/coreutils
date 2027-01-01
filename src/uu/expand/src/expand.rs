@@ -334,36 +334,25 @@ fn open(path: &OsString) -> UResult<InputReader> {
 /// spaces, which this function will return for every input value of
 /// `col` beyond the end of the second-to-last element of `tabstops`.
 fn next_tabstop(tabstops: &[usize], col: usize, remaining_mode: RemainingMode) -> usize {
-    let num_tabstops = tabstops.len();
-    match remaining_mode {
-        RemainingMode::Plus => {
-            if let Some(t) = tabstops[0..num_tabstops - 1].iter().find(|&&t| t > col) {
-                t - col
-            } else {
-                let step_size = tabstops[num_tabstops - 1];
-                let last_fixed_tabstop = tabstops[num_tabstops - 2];
-                let characters_since_last_tabstop = col - last_fixed_tabstop;
+    if let [step] = tabstops {
+        return step - col % step;
+    }
 
-                step_size - characters_since_last_tabstop % step_size
-            }
-        }
-        RemainingMode::Slash => {
-            if let Some(t) = tabstops[0..num_tabstops - 1].iter().find(|&&t| t > col) {
-                t - col
-            } else {
-                tabstops[num_tabstops - 1] - col % tabstops[num_tabstops - 1]
-            }
-        }
-        RemainingMode::None => {
-            if num_tabstops == 1 {
-                tabstops[0] - col % tabstops[0]
-            } else {
-                match tabstops.iter().find(|&&t| t > col) {
-                    Some(t) => t - col,
-                    None => 1,
-                }
-            }
-        }
+    // Only the fixed stops are sorted. A trailing +N or /N is an interval.
+    let fixed = match remaining_mode {
+        RemainingMode::None => tabstops,
+        RemainingMode::Plus | RemainingMode::Slash => &tabstops[..tabstops.len() - 1],
+    };
+    let next = fixed.partition_point(|&stop| stop <= col);
+    if let Some(stop) = fixed.get(next) {
+        return stop - col;
+    }
+
+    let step = tabstops[tabstops.len() - 1];
+    match remaining_mode {
+        RemainingMode::None => 1,
+        RemainingMode::Plus => step - (col - fixed[fixed.len() - 1]) % step,
+        RemainingMode::Slash => step - col % step,
     }
 }
 
@@ -575,6 +564,20 @@ mod tests {
 
     use super::RemainingMode;
     use super::next_tabstop;
+
+    #[test]
+    fn next_tabstop_searches_only_fixed_stops() {
+        // A trailing interval can be smaller than every explicit stop.
+        let stops = [4, 8, 15, 2];
+        for mode in [RemainingMode::Plus, RemainingMode::Slash] {
+            assert_eq!(next_tabstop(&stops, 4, mode), 4);
+            assert_eq!(next_tabstop(&stops, 9, mode), 6);
+        }
+        assert_eq!(next_tabstop(&stops, 15, RemainingMode::Plus), 2);
+        assert_eq!(next_tabstop(&stops, 15, RemainingMode::Slash), 1);
+        assert_eq!(next_tabstop(&stops[..3], 15, RemainingMode::None), 1);
+        assert_eq!(next_tabstop(&[4], 4, RemainingMode::None), 4);
+    }
 
     #[test]
     fn test_next_tabstop_remaining_mode_none() {
