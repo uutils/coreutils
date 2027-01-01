@@ -4359,6 +4359,31 @@ fn test_cp_attributes_only_fifo_keeps_type_and_returns() {
     }
 }
 
+// The backup is a new file of the caller, so it must not keep the special bits
+// of a file that may belong to someone else.
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest]
+#[cfg(unix)]
+fn test_cp_backup_drops_special_bits(
+    #[values("simple", "numbered")] mode: &str,
+    #[values("", "old")] content: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "new");
+    at.write("dest", content);
+    at.set_mode("dest", 0o6755);
+    ucmd.args(&[&format!("--backup={mode}"), "file", "dest"])
+        .succeeds()
+        .no_output();
+    let backup = if mode == "simple" {
+        "dest~"
+    } else {
+        "dest.~1~"
+    };
+    assert_eq!(at.metadata(backup).permissions().mode() & 0o7777, 0o755);
+    assert_eq!(at.read(backup), content);
+}
+
 // The FIFO is moved to the backup, since reading it would block.
 #[uutests::wasi_ignore(NoFifo)]
 #[rstest]

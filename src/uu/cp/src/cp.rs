@@ -2196,7 +2196,7 @@ fn backup_dest(dest: &Path, options: &Options, rename_dest: bool) -> CopyResult<
                 {
                     return Err(err);
                 }
-                fs::copy(dest, dst).map(|_| ())
+                copy_file_noreplace(dest, dst)
             }
         },
     )
@@ -2208,9 +2208,13 @@ fn backup_dest(dest: &Path, options: &Options, rename_dest: bool) -> CopyResult<
     })
 }
 
+/// Copy `src` to the new file `dst`, which belongs to the caller. So the
+/// setuid, setgid and sticky bits of `src` are left out.
 fn copy_file_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
     let mut reader = fs::File::open(src)?;
     let perms = reader.metadata()?.permissions();
+    #[cfg(unix)]
+    let perms = Permissions::from_mode(uucore::safe_copy::preserved_mode(perms.mode(), false));
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
