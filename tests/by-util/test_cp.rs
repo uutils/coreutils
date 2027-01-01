@@ -1872,7 +1872,11 @@ fn test_cp_backup_preserved_when_dest_is_directory(#[case] flags: &[&str], #[cas
     at.mkdir_all("dst/f");
     at.write(backup, "precious");
 
-    ucmd.args(flags).args(&["src", "dst"]).fails_with_code(1);
+    ucmd.args(flags)
+        .args(&["src", "dst"])
+        .fails_with_code(1)
+        .stderr_contains("cannot create regular file")
+        .stderr_contains("Is a directory");
 
     assert!(at.dir_exists("dst/f"));
     assert_eq!(at.read(backup), "precious");
