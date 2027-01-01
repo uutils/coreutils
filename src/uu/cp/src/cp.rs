@@ -2182,6 +2182,22 @@ fn symlink_file(
 fn verbose_quote(path: &Path) -> String {
     #[cfg(not(windows))]
     {
+        // Fast path for plain paths: context_for() runs for every copied
+        // file, and the general quoter is comparatively expensive. For
+        // paths made only of characters that need no escaping, the
+        // always-quoted form is simply the path in single quotes.
+        if let Some(s) = path.to_str()
+            && !s.is_empty()
+            && s.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'/' | b'.' | b'_' | b'-' | b'+' | b',' | b':' | b'@' | b'%' | b'='
+                    )
+            })
+        {
+            return format!("'{s}'");
+        }
         locale_aware_shell_escape_always(path)
     }
     #[cfg(windows)]
