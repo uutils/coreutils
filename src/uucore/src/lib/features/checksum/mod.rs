@@ -130,23 +130,6 @@ impl AlgoKind {
         })
     }
 
-    /// Parses an algo kind from a string, accepting standalone binary names.
-    pub fn from_bin_name(algo: impl AsRef<str>) -> UResult<Self> {
-        use AlgoKind::{Blake2b, Md5, Sha1, Sha3, Sha224, Sha256, Sha384, Sha512};
-        Ok(match algo.as_ref() {
-            "md5sum" => Md5,
-            "sha1sum" => Sha1,
-            "sha224sum" => Sha224,
-            "sha256sum" => Sha256,
-            "sha384sum" => Sha384,
-            "sha512sum" => Sha512,
-            "sha3sum" => Sha3,
-            "b2sum" => Blake2b,
-
-            _ => return Err(ChecksumError::UnknownAlgorithm(algo.as_ref().to_string()).into()),
-        })
-    }
-
     /// Returns a string corresponding to the algorithm kind.
     pub fn to_uppercase(self) -> &'static str {
         use AlgoKind::{
@@ -499,8 +482,6 @@ pub enum ChecksumError {
     CheckOnlyFlag(String),
 
     // --length sanitization errors
-    #[error("{}", translate_text!("checksum-error-length-required", "algorithm" => _0.quote()))]
-    LengthRequired(String),
     #[error("{}", translate_text!("checksum-error-invalid-length", "length" => _0.quote()))]
     InvalidLength(String),
     #[error("{}", translate_text!("checksum-error-length-too-big-for-blake", "algorithm" => _0.quote()))]
@@ -528,10 +509,6 @@ pub enum ChecksumError {
     TextAfterTag,
     #[error("{}", translate!("checksum-error-algorithm-not-supported-with-check"))]
     AlgorithmNotSupportedWithCheck,
-    #[error("{}", translate!("checksum-error-combine-multiple-algorithms"))]
-    CombineMultipleAlgorithms,
-    #[error("{}", translate!("checksum-error-need-algorithm-to-hash"))]
-    NeedAlgorithmToHash,
     #[error("{}", translate_text!("checksum-error-unknown-algorithm", "algorithm" => _0))]
     UnknownAlgorithm(String),
     #[error("{}: {}", translate!("common-write-error"), strip_errno(.0))]
@@ -660,20 +637,6 @@ pub fn parse_blake_length(algo: AlgoKind, bit_length: BlakeLength<'_>) -> UResul
     }
 
     Ok(HashLength::from_bits(n))
-}
-
-pub fn validate_sha2_sha3_length(algo_name: AlgoKind, length: Option<usize>) -> UResult<ShaLength> {
-    match length {
-        Some(224) => Ok(ShaLength::Len224),
-        Some(256) => Ok(ShaLength::Len256),
-        Some(384) => Ok(ShaLength::Len384),
-        Some(512) => Ok(ShaLength::Len512),
-        Some(len) => {
-            show_error!("{}", ChecksumError::InvalidLength(len.to_string()));
-            Err(ChecksumError::InvalidLengthForSha(algo_name.to_uppercase().into()).into())
-        }
-        None => Err(ChecksumError::LengthRequiredForSha(algo_name.to_lowercase().into()).into()),
-    }
 }
 
 pub fn sanitize_sha2_sha3_length_str(algo_kind: AlgoKind, length: &str) -> UResult<HashLength> {

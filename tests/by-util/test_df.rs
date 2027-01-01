@@ -1113,6 +1113,17 @@ fn test_output_file_specific_files() {
 }
 
 #[test]
+#[cfg(not(any(target_os = "freebsd", windows)))]
+fn test_output_file_replaces_control_chars() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "a\nb\tc\rd\x1b]0;owned\x07\x7f";
+    at.touch(name);
+    ucmd.args(&["--output=file", "--", name])
+        .succeeds()
+        .stdout_only("File\na?b?c?d?]0;owned??\n");
+}
+
+#[test]
 #[cfg(not(any(target_os = "freebsd", windows)))] // FIXME: fix test for FreeBSD & Win
 fn test_file_column_width_if_filename_contains_unicode_chars() {
     let (at, mut ucmd) = at_and_ucmd!();
