@@ -136,16 +136,25 @@ const POSIX_ACL_XATTRS: [&str; 2] = ["system.posix_acl_access", "system.posix_ac
 /// failures here when `mode` is the only thing being preserved.
 #[cfg(unix)]
 pub fn copy_acls<P: AsRef<Path>>(source: P, dest: P) {
+    // List each side once rather than probing every ACL name: most files
+    // have none, and then this costs two syscalls instead of four.
+    let list = |path: &P| -> Option<Vec<OsString>> { Some(xattr::list(path).ok()?.collect()) };
+    let Some(source_names) = list(&source) else {
+        return;
+    };
+    let mut dest_names = None;
     for name in POSIX_ACL_XATTRS {
         // Best-effort: silently skip if dest doesn't support ACL xattrs.
-        match xattr::get(&source, name) {
-            Ok(Some(value)) => {
+        if source_names.iter().any(|n| n == name) {
+            if let Ok(Some(value)) = xattr::get(&source, name) {
                 let _ = xattr::set(&dest, name, &value);
             }
-            Ok(None) => {
-                let _ = xattr::remove(&dest, name);
-            }
-            Err(_) => {}
+        } else if dest_names
+            .get_or_insert_with(|| list(&dest).unwrap_or_default())
+            .iter()
+            .any(|n| n == name)
+        {
+            let _ = xattr::remove(&dest, name);
         }
     }
 }

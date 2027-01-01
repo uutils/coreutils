@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::convert::identity;
 use std::env;
-use std::fs::{self, exists};
+use std::fs::{self, Metadata, exists};
 use std::io;
 use std::path::{Component, Path, PathBuf, StripPrefixError};
 
@@ -44,6 +44,9 @@ struct DirNeedingPermissions {
     dest: PathBuf,
     /// Whether this directory was freshly created by the copy operation
     was_created: bool,
+    /// The source's metadata from before its entries were read, which updates
+    /// its atime. `None` for a followed symlink.
+    source_metadata: Option<Metadata>,
 }
 
 /// Ensure a Windows path starts with a `\\?`.
@@ -463,14 +466,14 @@ pub(crate) fn copy_directory(
                 Ok(direntry) => {
                     let direntry_type = direntry.file_type();
                     let direntry_path = direntry.path();
-                    let (entry_is_symlink, entry_is_dir_no_follow) =
-                        match direntry_path.symlink_metadata() {
-                            Ok(metadata) => {
-                                let file_type = metadata.file_type();
-                                (file_type.is_symlink(), file_type.is_dir())
-                            }
-                            Err(_) => (direntry_type.is_symlink(), direntry_type.is_dir()),
-                        };
+                    let source_metadata = direntry_path.symlink_metadata();
+                    let (entry_is_symlink, entry_is_dir_no_follow) = match &source_metadata {
+                        Ok(metadata) => {
+                            let file_type = metadata.file_type();
+                            (file_type.is_symlink(), file_type.is_dir())
+                        }
+                        Err(_) => (direntry_type.is_symlink(), direntry_type.is_dir()),
+                    };
                     let follow =
                         options.dereference(source_in_command_line && direntry.depth() == 0);
                     let followed_dir_symlink = entry_is_symlink && follow && direntry_path.is_dir();
@@ -519,10 +522,13 @@ pub(crate) fn copy_directory(
                     // `./a/b/c` into `./a/`, in which case we'll need to fix the
                     // permissions of both `./a/b/c` and `./a/b`, in that order.)
                     if source_is_dir {
+                        let source_metadata =
+                            source_metadata.ok().filter(|_| !followed_dir_symlink);
                         // For --link mode, copy attributes immediately to avoid O(n) memory
                         if options.copy_mode == CopyMode::Link {
                             copy_attributes(
                                 &entry.source_absolute,
+                                source_metadata.as_ref(),
                                 &entry.local_to_target,
                                 &options.attributes,
                                 false,
@@ -535,6 +541,7 @@ pub(crate) fn copy_directory(
                             source: entry.source_absolute.clone(),
                             dest: entry.local_to_target.clone(),
                             was_created: created,
+                            source_metadata,
                         });
 
                         // If true, last_iter is not a parent of this iter.
@@ -566,6 +573,7 @@ pub(crate) fn copy_directory(
 
                                 copy_attributes(
                                     &entry.source_absolute,
+                                    None,
                                     &entry.local_to_target,
                                     &options.attributes,
                                     false,
@@ -588,6 +596,7 @@ pub(crate) fn copy_directory(
         for dir in dirs_needing_permissions {
             copy_attributes(
                 &dir.source,
+                dir.source_metadata.as_ref(),
                 &dir.dest,
                 &options.attributes,
                 dir.was_created,

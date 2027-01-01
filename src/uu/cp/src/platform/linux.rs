@@ -20,8 +20,8 @@ use uucore::safe_copy::{create_dest_restrictive, open_source};
 use uucore::translate;
 
 use crate::{
-    CopyDebug, CopyResult, CpError, OffloadReflinkDebug, ReflinkMode, SparseDebug, SparseMode,
-    is_stream,
+    CopyContext, CopyDebug, CopyResult, CpError, OffloadReflinkDebug, ReflinkMode, SparseDebug,
+    SparseMode, is_stream,
 };
 
 // Create the destination. It is followed when it is a pre-existing symlink,
@@ -45,7 +45,7 @@ enum CloneFallback {
     /// Raise an error.
     Error,
 
-    /// Copy the bytes with [`buf_copy::copy_fast`].
+    /// Copy the bytes with [`io::copy`], which may use `copy_file_range`.
     FSCopy,
 
     /// Use [`sparse_copy_fd`]
@@ -75,7 +75,7 @@ fn clone(
     src_file: &mut File,
     dest: &Path,
     fallback: CloneFallback,
-    context: &str,
+    context: CopyContext<'_>,
 ) -> CopyResult<()> {
     // Only needed to decide whether a failed --reflink=always clone should
     // clean up the dest, so skip the lstat for the other fallbacks.
@@ -95,10 +95,13 @@ fn clone(
                 if !dest_existed && path_still_refers_to(dest, &dst_file) {
                     let _ = std::fs::remove_file(dest);
                 }
-                Err(CpError::IoErrContext(err.into(), context.to_owned()))
+                Err(CpError::IoErrContext(err.into(), context.to_string()))
             }
-            CloneFallback::FSCopy => buf_copy::copy_fast(src_file, &mut dst_file)
-                .map_err(|e| CpError::IoErrContext(e, context.to_owned())),
+            // A reflink is allowed here, so let `io::copy` use
+            // copy_file_range: one call per file instead of a pipe and splices.
+            CloneFallback::FSCopy => io::copy(src_file, &mut dst_file)
+                .map(|_| ())
+                .map_err(|e| CpError::IoErrContext(e, context.to_string())),
             CloneFallback::SparseCopy => sparse_copy_fd(src_file, &dst_file, context),
             CloneFallback::SparseCopyWithoutHole => {
                 sparse_copy_without_hole_fd(src_file, &dst_file, context)
@@ -142,18 +145,19 @@ fn check_for_data(src_file: &mut File) -> io::Result<(bool, u64, u64)> {
 
 /// Checks whether a file is sparse i.e. it contains holes, uses the crude heuristic blocks < size / 512
 /// Reference:`<https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html#tymethod.blocks>`
-fn check_sparse_detection(src_file: &File) -> io::Result<bool> {
-    let metadata = src_file.metadata()?;
-    let size = metadata.size();
-    let blocks = metadata.blocks();
-
-    Ok(blocks < size / 512)
+/// Takes the size and blocks [`check_for_data`] returned, to save an fstat.
+fn check_sparse_detection(size: u64, blocks: u64) -> bool {
+    blocks < size / 512
 }
 
 /// Optimized [`sparse_copy_fd`] doesn't create holes for large sequences of zeros in non `sparse_files`
 /// Used when `--sparse=auto`
-fn sparse_copy_without_hole_fd(src_file: &File, dst_file: &File, context: &str) -> CopyResult<()> {
-    let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_owned());
+fn sparse_copy_without_hole_fd(
+    src_file: &File,
+    dst_file: &File,
+    context: CopyContext<'_>,
+) -> CopyResult<()> {
+    let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_string());
 
     let size = src_file.metadata().map_err(ctx_err)?.size();
     dst_file.set_len(size).map_err(ctx_err)?;
@@ -190,8 +194,12 @@ fn sparse_copy_without_hole_fd(src_file: &File, dst_file: &File, context: &str) 
 }
 /// Perform a sparse copy from one file to another.
 /// Creates a holes for large sequences of zeros in `non_sparse_files`, used for `--sparse=always`
-fn sparse_copy_fd(src_file: &mut File, dst_file: &File, context: &str) -> CopyResult<()> {
-    let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_owned());
+fn sparse_copy_fd(
+    src_file: &mut File,
+    dst_file: &File,
+    context: CopyContext<'_>,
+) -> CopyResult<()> {
+    let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_string());
 
     // Keep the size as u64: on 32-bit targets a usize conversion would
     // panic for sources of 4 GiB and more.
@@ -232,7 +240,7 @@ fn check_dest_is_fifo(dest: &Path) -> bool {
 }
 
 /// Copy the contents of a stream from `source` to `dest`.
-fn copy_stream<P>(source: P, dest: P, nofollow: bool, context: &str) -> CopyResult<()>
+fn copy_stream<P>(source: P, dest: P, nofollow: bool, context: CopyContext<'_>) -> CopyResult<()>
 where
     P: AsRef<Path>,
 {
@@ -255,7 +263,7 @@ where
     // TODO Update the code below to respect the case where
     // `--preserve=ownership` is not true.
     let mut src_file = open_source(&source, nofollow)
-        .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+        .map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
     // Use the same restrictive initial mode as the regular file path so that
     // the dest does not momentarily sit with broader perms. The `0o622 &
     // !umask` form previously used here could still allow group/other write
@@ -267,7 +275,7 @@ where
         )
     })?;
 
-    let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_owned());
+    let ctx_err = |e: io::Error| CpError::IoErrContext(e, context.to_string());
 
     let dest_is_stream = is_stream(&dst_file.metadata().map_err(ctx_err)?);
     if !dest_is_stream {
@@ -294,7 +302,7 @@ pub(crate) fn copy_on_write(
     dest: &Path,
     reflink_mode: ReflinkMode,
     sparse_mode: SparseMode,
-    context: &str,
+    context: CopyContext<'_>,
     source_is_stream: bool,
     nofollow: bool,
 ) -> CopyResult<CopyDebug> {
@@ -313,7 +321,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
                 let mut copy_method = CopyMethod::Default;
                 let result = handle_reflink_never_sparse_always(&mut src_file, dest);
                 if let Ok((debug, method)) = result {
@@ -324,7 +332,7 @@ pub(crate) fn copy_on_write(
                 let mut dst_file = create_dest(dest)?;
                 match copy_method {
                     CopyMethod::FSCopy => buf_copy::copy_fast(&mut src_file, &mut dst_file)
-                        .map_err(|e| CpError::IoErrContext(e, context.to_owned())),
+                        .map_err(|e| CpError::IoErrContext(e, context.to_string())),
                     _ => sparse_copy_fd(&mut src_file, &dst_file, context),
                 }
             }
@@ -337,14 +345,14 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
                 let result = handle_sparse_never(&mut src_file);
                 if let Ok(debug) = result {
                     copy_debug = debug;
                 }
                 let mut dst_file = create_dest(dest)?;
                 buf_copy::copy_fast(&mut src_file, &mut dst_file)
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))
+                    .map_err(|e| CpError::IoErrContext(e, context.to_string()))
             }
         }
         (ReflinkMode::Never, SparseMode::Auto) => {
@@ -355,7 +363,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
                 let mut copy_method = CopyMethod::Default;
                 let result = handle_reflink_never_sparse_auto(&mut src_file, dest);
                 if let Ok((debug, method)) = result {
@@ -369,7 +377,7 @@ pub(crate) fn copy_on_write(
                         sparse_copy_without_hole_fd(&src_file, &dst_file, context)
                     }
                     _ => buf_copy::copy_fast(&mut src_file, &mut dst_file)
-                        .map_err(|e| CpError::IoErrContext(e, context.to_owned())),
+                        .map_err(|e| CpError::IoErrContext(e, context.to_string())),
                 }
             }
         }
@@ -381,7 +389,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
                 let mut copy_method = CopyMethod::Default;
                 let result = handle_reflink_auto_sparse_always(&mut src_file, dest);
                 if let Ok((debug, method)) = result {
@@ -405,7 +413,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
                 let result = handle_sparse_never(&mut src_file);
                 if let Ok(debug) = result {
                     copy_debug = debug;
@@ -420,7 +428,7 @@ pub(crate) fn copy_on_write(
                 copy_stream(source, dest, nofollow, context)
             } else {
                 let mut src_file = open_source(source, nofollow)
-                    .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+                    .map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
                 let mut copy_method = CopyMethod::Default;
                 let result = handle_reflink_auto_sparse_auto(&mut src_file, dest);
                 if let Ok((debug, method)) = result {
@@ -445,7 +453,7 @@ pub(crate) fn copy_on_write(
             copy_debug.reflink = OffloadReflinkDebug::Yes;
 
             let mut src_file = open_source(source, nofollow)
-                .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+                .map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
             clone(&mut src_file, dest, CloneFallback::Error, context)
         }
         (ReflinkMode::Always, _) => {
@@ -469,7 +477,7 @@ fn handle_reflink_auto_sparse_always(
     };
     let mut copy_method = CopyMethod::Default;
     let (data_flag, size, blocks) = check_for_data(src_file)?;
-    let sparse_flag = check_sparse_detection(src_file)?;
+    let sparse_flag = check_sparse_detection(size, blocks);
 
     if data_flag || size < 512 {
         copy_debug.offload = OffloadReflinkDebug::Avoided;
@@ -499,8 +507,8 @@ fn handle_sparse_never(src_file: &mut File) -> io::Result<CopyDebug> {
         reflink: OffloadReflinkDebug::No,
         sparse_detection: SparseDebug::No,
     };
-    let (data_flag, size, _blocks) = check_for_data(src_file)?;
-    let sparse_flag = check_sparse_detection(src_file)?;
+    let (data_flag, size, blocks) = check_for_data(src_file)?;
+    let sparse_flag = check_sparse_detection(size, blocks);
 
     if sparse_flag {
         copy_debug.sparse_detection = SparseDebug::SeekHole;
@@ -526,7 +534,7 @@ fn handle_reflink_auto_sparse_auto(
 
     let mut copy_method = CopyMethod::Default;
     let (data_flag, size, blocks) = check_for_data(src_file)?;
-    let sparse_flag = check_sparse_detection(src_file)?;
+    let sparse_flag = check_sparse_detection(size, blocks);
 
     if (data_flag && size != 0) || (size > 0 && size < 512) {
         copy_debug.offload = OffloadReflinkDebug::Yes;
@@ -568,7 +576,7 @@ fn handle_reflink_never_sparse_auto(
     };
 
     let (data_flag, size, blocks) = check_for_data(src_file)?;
-    let sparse_flag = check_sparse_detection(src_file)?;
+    let sparse_flag = check_sparse_detection(size, blocks);
 
     let mut copy_method = CopyMethod::Default;
     if data_flag || size < 512 {
@@ -605,7 +613,7 @@ fn handle_reflink_never_sparse_always(
     let mut copy_method = CopyMethod::SparseCopy;
 
     let (data_flag, size, blocks) = check_for_data(src_file)?;
-    let sparse_flag = check_sparse_detection(src_file)?;
+    let sparse_flag = check_sparse_detection(size, blocks);
 
     if data_flag || size < 512 {
         copy_debug.offload = OffloadReflinkDebug::Avoided;
