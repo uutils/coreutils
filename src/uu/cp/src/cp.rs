@@ -2788,12 +2788,14 @@ fn copy_file(
     // Must run before anything below can remove or back up `dest`.
     verify_relative_symlink_in_cwd(source, dest, options)?;
 
-    let source_is_symlink = source.is_symlink();
+    let source_symlink_metadata = source.symlink_metadata().ok();
+    let source_is_symlink = source_symlink_metadata
+        .as_ref()
+        .is_some_and(Metadata::is_symlink);
     let initial_dest_metadata = dest.symlink_metadata().ok();
     let dest_is_symlink = initial_dest_metadata
         .as_ref()
         .is_some_and(|md| md.file_type().is_symlink());
-    let dest_target_exists = dest.try_exists().unwrap_or(false);
     // Fail if dest is a dangling symlink or a symlink this program created previously
     if dest_is_symlink {
         if FileInformation::from_path(dest, false).is_ok_and(|info| symlinked_files.contains(&info))
@@ -2813,7 +2815,7 @@ fn copy_file(
 
         let copy_contents = options.dereference(source_in_command_line) || !source_is_symlink;
         if copy_contents
-            && !dest_target_exists
+            && !dest.try_exists().unwrap_or(false)
             && !matches!(
                 options.overwrite,
                 OverwriteMode::Clobber(ClobberMode::RemoveDestination)
@@ -2907,21 +2909,26 @@ fn copy_file(
         return Err(translate!("cp-error-cannot-change-attribute", "dest" => dest.quote()).into());
     }
 
-    // When using --link mode, hard link structure is automatically preserved
-    // because we link to source files (which share inodes).
-    if options.preserve_hard_links() && options.copy_mode != CopyMode::Link {
-        // if we encounter a matching device/inode pair in the source tree
-        // we can arrange to create a hard link between the corresponding names
-        // in the destination tree.
-        if let Some(new_source) = copied_files.get(
-            &FileInformation::from_path(source, options.dereference(source_in_command_line))
+    // Identifies the source in `copied_files`. Not needed with --link: the
+    // links share the source inodes, so the hard link structure is kept anyway.
+    let source_info = if options.copy_mode == CopyMode::Link {
+        None
+    } else {
+        Some(
+            FileInformation::from_path(source, options.dereference(source_in_command_line))
                 .map_err(|e| {
                     CpError::IoErrContext(
                         e,
                         translate!("cp-error-cannot-stat-context", "source" => source.quote()),
                     )
                 })?,
-        ) {
+        )
+    };
+    if options.preserve_hard_links() {
+        // if we encounter a matching device/inode pair in the source tree
+        // we can arrange to create a hard link between the corresponding names
+        // in the destination tree.
+        if let Some(new_source) = source_info.as_ref().and_then(|info| copied_files.get(info)) {
             fs::hard_link(new_source, dest)?;
 
             if options.verbose {
@@ -2942,7 +2949,16 @@ fn copy_file(
     let context = context_for(source, dest);
 
     let source_metadata = {
-        let result = get_metadata(source, options.dereference(source_in_command_line));
+        let result = match source_symlink_metadata {
+            // Nothing was done at dest that could have changed the source.
+            Some(metadata)
+                if initial_dest_metadata.is_none()
+                    && !options.dereference(source_in_command_line) =>
+            {
+                Ok(metadata)
+            }
+            _ => get_metadata(source, options.dereference(source_in_command_line)),
+        };
         result.map_err(|err| {
             CpError::IoErrContext(
                 err,
@@ -2951,7 +2967,10 @@ fn copy_file(
         })?
     };
 
-    let dest_metadata = dest.symlink_metadata().ok();
+    // Only an existing dest can have changed since `initial_dest_metadata`.
+    let dest_metadata = initial_dest_metadata
+        .as_ref()
+        .and_then(|_| dest.symlink_metadata().ok());
 
     let dest_permissions = calculate_dest_permissions(
         dest_metadata.as_ref(),
@@ -2994,7 +3013,11 @@ fn copy_file(
     // replaces a symlink with a regular file that still needs its mode set.
     // With --link, dest shares the source's inode, so chmod would change the
     // mode of the source file as well.
-    if options.copy_mode != CopyMode::Link && !dest.is_symlink() {
+    //
+    // A preserved mode is set by copy_attributes() below, after the chown.
+    let mode_set_later =
+        matches!(options.attributes.mode, Preserve::Yes { .. }) && !source_is_stream;
+    if options.copy_mode != CopyMode::Link && !mode_set_later && !dest.is_symlink() {
         // Here, to match GNU semantics, we quietly ignore an error
         // if a user does not have the correct ownership to modify
         // the permissions of a file.
@@ -3069,13 +3092,8 @@ fn copy_file(
         set_selinux_context(dest, options.context.as_ref())?;
     }
 
-    // Skip tracking copied files when using --link mode since hard link
-    // structure is automatically preserved
-    if options.copy_mode != CopyMode::Link {
-        copied_files.insert(
-            FileInformation::from_path(source, options.dereference(source_in_command_line))?,
-            dest.to_path_buf(),
-        );
+    if let Some(source_info) = source_info {
+        copied_files.insert(source_info, dest.to_path_buf());
     }
 
     if let Some(progress_bar) = progress_bar
