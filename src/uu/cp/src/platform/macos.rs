@@ -101,9 +101,7 @@ pub(crate) fn copy_on_write(
     }
 
     if attempt_clone && error == 0 {
-        // clonefile(2) copies the source's metadata, mtime included, where a plain copy leaves the
-        // destination with its own. Unconditional is safe: -p restores the source's afterwards in
-        // copy_attributes.
+        // clonefile(2) copies the source's timestamps; -p restores them later in copy_attributes.
         let now = SystemTime::now();
         let times = fs::FileTimes::new().set_accessed(now).set_modified(now);
 
