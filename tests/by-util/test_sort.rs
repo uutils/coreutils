@@ -2113,7 +2113,10 @@ fn test_compress_program_non_utf8() {
     // Write from a child `sh` to avoid holding a writable fd (ETXTBSY).
     scene
         .cmd("sh")
-        .env("COMPRESS_SCRIPT", "#!/bin/sh\necho ran >> marker\nexec cat\n")
+        .env(
+            "COMPRESS_SCRIPT",
+            "#!/bin/sh\necho ran >> marker\nexec cat\n",
+        )
         .arg("-c")
         .arg("printf '%s' \"$COMPRESS_SCRIPT\" > \"$1\"")
         .arg("sh")
