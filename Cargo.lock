@@ -1630,9 +1630,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-tzdb"
-version = "1.0.0"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+checksum = "888d6a9739e031c3a0e4ee8626f186744a8dde82dd0d4904fe8a7cf748ddf40f"
 
 [[package]]
 name = "jiff-tzdb-platform"
