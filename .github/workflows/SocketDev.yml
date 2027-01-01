@@ -18,6 +18,7 @@ concurrency:
 jobs:
    safe-install:
      runs-on: ubuntu-latest
+     timeout-minutes: 90
      steps:
        - uses: actions/checkout@v7.0.1
          with:
