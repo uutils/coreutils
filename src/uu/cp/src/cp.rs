@@ -1055,10 +1055,11 @@ impl Attributes {
 
 /// Flags in the mutual-exclusion group for symlink handling.
 /// The last one on the command line determines dereference behavior.
-/// Note: `CLI_SYMBOLIC_LINKS` (-H) is excluded here — it only affects
-/// CLI-level symlinks, not recursive traversal.
+/// `CLI_SYMBOLIC_LINKS` (-H) is part of the group: when it comes last it
+/// cancels an earlier -L for symlinks found while recursing.
 const DEREF_FLAGS: &[&str] = &[
     options::DEREFERENCE,
+    options::CLI_SYMBOLIC_LINKS,
     options::NO_DEREFERENCE,
     options::ARCHIVE,
     options::NO_DEREFERENCE_PRESERVE_LINKS,
