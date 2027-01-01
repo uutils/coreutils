@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore backupopt noreplace renameat EXCL INVAL NOSYS OPNOTSUPP ndst nver statat
+// spell-checker:ignore backupopt noreplace renameat INVAL NOSYS OPNOTSUPP statat
 
 //! Implement GNU-style backup functionality.
 //!
@@ -502,7 +502,8 @@ pub fn rename_noreplace_at(
     Ok(renameat(dir, from, dir, to)?)
 }
 
-fn already_exists_error() -> io::Error {
+/// The system's own error for a name that is already taken.
+pub fn already_exists_error() -> io::Error {
     #[cfg(any(unix, target_os = "wasi"))]
     return io::Error::from(rustix::io::Errno::EXIST);
     #[cfg(windows)]

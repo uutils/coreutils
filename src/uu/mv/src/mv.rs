@@ -1119,15 +1119,6 @@ fn strip_dir_target_slashes<'a>(from: &Path, to: &'a Path) -> &'a Path {
     }
 }
 
-fn already_exists_error() -> io::Error {
-    #[cfg(unix)]
-    return rustix::io::Errno::EXIST.into();
-    #[cfg(windows)]
-    return io::Error::from_raw_os_error(183); // ERROR_ALREADY_EXISTS
-    #[cfg(not(any(unix, windows)))]
-    io::Error::from(io::ErrorKind::AlreadyExists)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn rename_with_fallback(
     from: &Path,
@@ -1163,7 +1154,7 @@ fn rename_with_fallback(
             return Err(err);
         }
         if no_clobber && to.symlink_metadata().is_ok() {
-            return Err(already_exists_error());
+            return Err(backup_control::already_exists_error());
         }
         // Get metadata without following symlinks
         let metadata = from.symlink_metadata()?;
@@ -2017,10 +2008,11 @@ fn can_delete_file(_: &Path) -> bool {
     false
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn test_strip_dir_target_slashes() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2036,5 +2028,84 @@ mod tests {
         assert_eq!(strip(&dir, "new"), "new");
         assert_eq!(strip(&dir, "C:\\"), "C:\\");
         assert_eq!(strip(&file, "new/"), "new/");
+    }
+
+    /// Run the copy used when `from` can't be renamed to another file system.
+    #[cfg(unix)]
+    fn copy_no_clobber(kind: &str, from: &Path, to: &Path) -> io::Result<()> {
+        match kind {
+            "file" => rename_file_fallback(from, to, true, None, None),
+            "dir" => with_optional_hardlink_context(
+                None,
+                None,
+                from,
+                &HardlinkOptions { verbose: false },
+                |tracker, scanner| {
+                    rename_dir_fallback(from, to, None, false, true, Some(tracker), Some(scanner))
+                },
+            ),
+            "symlink" => rename_symlink_fallback(from, to, true),
+            "fifo" => rename_fifo_fallback(from, to, true),
+            _ => unreachable!(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn create_source(kind: &str, path: &Path) {
+        match kind {
+            "file" => fs::write(path, "new").unwrap(),
+            "dir" => {
+                fs::create_dir(path).unwrap();
+                fs::write(path.join("f"), "new").unwrap();
+            }
+            "symlink" => unix::fs::symlink("new", path).unwrap(),
+            "fifo" => {
+                nix::unistd::mkfifo(path, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_no_clobber_fallback_keeps_an_existing_destination() {
+        for kind in ["file", "dir", "symlink", "fifo"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+            create_source(kind, &from);
+            if kind == "dir" {
+                fs::create_dir(&to).unwrap();
+                fs::write(to.join("old"), "old").unwrap();
+            } else {
+                fs::write(&to, "old").unwrap();
+            }
+
+            let err = copy_no_clobber(kind, &from, &to).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{kind}");
+            assert!(from.symlink_metadata().is_ok(), "{kind}");
+            let old = if kind == "dir" { to.join("old") } else { to };
+            assert_eq!(fs::read(old).unwrap(), b"old", "{kind}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_no_clobber_fallback_moves_to_a_new_name() {
+        for kind in ["file", "dir", "symlink", "fifo"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+            create_source(kind, &from);
+            let file_type = from.symlink_metadata().unwrap().file_type();
+
+            copy_no_clobber(kind, &from, &to).unwrap();
+            assert!(from.symlink_metadata().is_err(), "{kind}");
+            assert_eq!(to.symlink_metadata().unwrap().file_type(), file_type);
+            match kind {
+                "file" => assert_eq!(fs::read(&to).unwrap(), b"new"),
+                "dir" => assert_eq!(fs::read(to.join("f")).unwrap(), b"new"),
+                "symlink" => assert_eq!(fs::read_link(&to).unwrap(), Path::new("new")),
+                _ => {}
+            }
+        }
     }
 }
