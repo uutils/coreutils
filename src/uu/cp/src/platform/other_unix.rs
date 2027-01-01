@@ -13,8 +13,8 @@ use uucore::safe_copy::{create_dest_restrictive, open_source};
 use uucore::translate;
 
 use crate::{
-    CopyDebug, CopyResult, CpError, OffloadReflinkDebug, ReflinkMode, SparseDebug, SparseMode,
-    is_stream,
+    CopyContext, CopyDebug, CopyResult, CpError, OffloadReflinkDebug, ReflinkMode, SparseDebug,
+    SparseMode, is_stream,
 };
 
 /// Copies `source` to `dest` for systems without copy-on-write
@@ -23,7 +23,7 @@ pub(crate) fn copy_on_write(
     dest: &Path,
     reflink_mode: ReflinkMode,
     sparse_mode: SparseMode,
-    context: &str,
+    context: CopyContext<'_>,
     source_is_stream: bool,
     nofollow: bool,
 ) -> CopyResult<CopyDebug> {
@@ -45,7 +45,7 @@ pub(crate) fn copy_on_write(
 
     if source_is_stream {
         let mut src_file = open_source(source, nofollow)
-            .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+            .map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
         let mut dst_file = create_dest_restrictive(dest, false).map_err(|e| {
             CpError::IoErrContext(
                 e,
@@ -61,7 +61,7 @@ pub(crate) fn copy_on_write(
 
         buf_copy::copy_fast(&mut src_file, &mut dst_file)
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))
-            .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+            .map_err(|e| CpError::IoErrContext(e, context.to_string()))?;
 
         return Ok(copy_debug);
     }
@@ -71,7 +71,7 @@ pub(crate) fn copy_on_write(
     // intentionally does not use O_NOFOLLOW so that an existing symlink at
     // dest is followed, matching GNU cp.
     let mut src_file = open_source(source, nofollow)
-        .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+        .map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
     let mut dst_file = create_dest_restrictive(dest, false).map_err(|e| {
         CpError::IoErrContext(
             e,
@@ -79,7 +79,7 @@ pub(crate) fn copy_on_write(
         )
     })?;
     std::io::copy(&mut src_file, &mut dst_file)
-        .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+        .map_err(|e| CpError::IoErrContext(e, context.to_string()))?;
 
     Ok(copy_debug)
 }

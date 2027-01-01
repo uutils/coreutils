@@ -10,7 +10,8 @@ use std::path::Path;
 use uucore::translate;
 
 use crate::{
-    CopyDebug, CopyResult, CpError, OffloadReflinkDebug, ReflinkMode, SparseDebug, SparseMode,
+    CopyContext, CopyDebug, CopyResult, CpError, OffloadReflinkDebug, ReflinkMode, SparseDebug,
+    SparseMode,
 };
 
 /// Copies `source` to `dest` for systems without copy-on-write
@@ -19,7 +20,7 @@ pub(crate) fn copy_on_write(
     dest: &Path,
     reflink_mode: ReflinkMode,
     sparse_mode: SparseMode,
-    context: &str,
+    context: CopyContext<'_>,
 ) -> CopyResult<CopyDebug> {
     if reflink_mode == ReflinkMode::Always {
         return Err(translate!("cp-error-reflink-not-supported")
@@ -36,7 +37,7 @@ pub(crate) fn copy_on_write(
         reflink: OffloadReflinkDebug::Unsupported,
         sparse_detection: SparseDebug::Unsupported,
     };
-    fs::copy(source, dest).map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+    fs::copy(source, dest).map_err(|e| CpError::IoErrContext(e, context.to_string()))?;
 
     Ok(copy_debug)
 }

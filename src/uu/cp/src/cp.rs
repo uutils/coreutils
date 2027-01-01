@@ -1792,19 +1792,22 @@ impl OverwriteMode {
 /// are stable and WASI-backed, so use those instead there.
 // On non-wasi targets this can never fail, but the wasi branch below can.
 #[cfg_attr(not(target_os = "wasi"), allow(clippy::unnecessary_wraps))]
-fn source_times(source_metadata: &Metadata, context: &str) -> CopyResult<(FileTime, FileTime)> {
+fn source_times(
+    source_metadata: &Metadata,
+    context: CopyContext<'_>,
+) -> CopyResult<(FileTime, FileTime)> {
     #[cfg(target_os = "wasi")]
     {
         Ok((
             FileTime::from(
                 source_metadata
                     .accessed()
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?,
+                    .map_err(|e| CpError::IoErrContext(e, context.to_string()))?,
             ),
             FileTime::from(
                 source_metadata
                     .modified()
-                    .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?,
+                    .map_err(|e| CpError::IoErrContext(e, context.to_string()))?,
             ),
         ))
     }
@@ -1949,9 +1952,9 @@ pub(crate) fn copy_attributes(
     dest_is_freshly_created_dir: bool,
     skip_selinux_xattr: bool,
 ) -> CopyResult<()> {
-    let context = &*format!("{} -> {}", source.quote(), dest.quote());
+    let context = context_for(source, dest);
     let source_metadata =
-        fs::symlink_metadata(source).map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+        fs::symlink_metadata(source).map_err(|e| CpError::IoErrContext(e, context.to_string()))?;
 
     let mode_explicitly_disabled = matches!(attributes.mode, Preserve::No { explicit: true });
 
@@ -2028,7 +2031,7 @@ pub(crate) fn copy_attributes(
             let source_perms = source_metadata.permissions();
 
             fs::set_permissions(dest, source_perms)
-                .map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
+                .map_err(|e| CpError::IoErrContext(e, context.to_string()))?;
             // GNU `cp -p` preserves POSIX ACLs as part of mode. On Linux the
             // ACLs are stored as `system.posix_acl_*` xattrs; copy just those
             // so we keep ACL parity with GNU without preserving user xattrs
@@ -2165,8 +2168,23 @@ fn symlink_file(
     Ok(())
 }
 
-fn context_for(src: &Path, dest: &Path) -> String {
-    format!("{} -> {}", src.quote(), dest.quote())
+/// The `source -> dest` prefix of an error message. It is only formatted when
+/// displayed: quoting both paths for every copied file costs more than the
+/// copy of a small file.
+#[derive(Clone, Copy)]
+pub(crate) struct CopyContext<'a> {
+    source: &'a Path,
+    dest: &'a Path,
+}
+
+impl Display for CopyContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} -> {}", self.source.quote(), self.dest.quote())
+    }
+}
+
+fn context_for<'a>(source: &'a Path, dest: &'a Path) -> CopyContext<'a> {
+    CopyContext { source, dest }
 }
 
 /// Implements a simple backup copy for the destination file .
@@ -2597,7 +2615,7 @@ fn handle_copy_mode(
     source: &Path,
     dest: &Path,
     options: &Options,
-    context: &str,
+    context: CopyContext<'_>,
     source_metadata: &Metadata,
     symlinked_files: &mut HashSet<FileInformation>,
     source_in_command_line: bool,
@@ -2708,7 +2726,7 @@ fn calculate_dest_permissions(
     dest: &Path,
     source_metadata: &Metadata,
     options: &Options,
-    context: &str,
+    context: CopyContext<'_>,
 ) -> Permissions {
     if let Some(metadata) = dest_metadata {
         metadata.permissions()
@@ -2909,7 +2927,6 @@ fn copy_file(
 
     // Calculate the context upfront before canonicalizing the path
     let context = context_for(source, dest);
-    let context = context.as_str();
 
     let source_metadata = {
         let result = get_metadata(source, options.dereference(source_in_command_line));
@@ -3118,7 +3135,7 @@ fn copy_helper(
     source: &Path,
     dest: &Path,
     options: &Options,
-    context: &str,
+    context: CopyContext<'_>,
     source_metadata: &Metadata,
     symlinked_files: &mut HashSet<FileInformation>,
     #[cfg_attr(not(unix), allow(unused_variables))] source_in_command_line: bool,

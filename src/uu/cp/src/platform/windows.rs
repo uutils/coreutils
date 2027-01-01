@@ -16,7 +16,8 @@ use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_SPARSE_FILE, FILE_SHARE_READ};
 
 use crate::{
-    CopyDebug, CopyResult, CpError, OffloadReflinkDebug, ReflinkMode, SparseDebug, SparseMode,
+    CopyContext, CopyDebug, CopyResult, CpError, OffloadReflinkDebug, ReflinkMode, SparseDebug,
+    SparseMode,
 };
 
 /// Fallback cluster size used when the destination volume's cluster size cannot
@@ -232,7 +233,7 @@ pub(crate) fn copy_on_write(
     dest: &Path,
     reflink_mode: ReflinkMode,
     sparse_mode: SparseMode,
-    context: &str,
+    context: CopyContext<'_>,
 ) -> CopyResult<CopyDebug> {
     if reflink_mode == ReflinkMode::Always {
         return Err(translate!("cp-error-reflink-not-supported")
@@ -246,11 +247,11 @@ pub(crate) fn copy_on_write(
         sparse_detection: SparseDebug::Unsupported,
     };
 
-    let context_err = |e| CpError::IoErrContext(e, context.to_owned());
+    let context_err = |e| CpError::IoErrContext(e, context.to_string());
     match sparse_mode {
         SparseMode::Always => {
             let mut src_file =
-                File::open(source).map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+                File::open(source).map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
             copy_debug.sparse_detection =
                 sparse_copy_or_plain(&mut src_file, dest).map_err(context_err)?;
         }
@@ -264,7 +265,7 @@ pub(crate) fn copy_on_write(
         // instead query `FSCTL_QUERY_ALLOCATED_RANGES`, which is out of scope.
         SparseMode::Auto => {
             let mut src_file =
-                File::open(source).map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+                File::open(source).map_err(|e| CpError::SourceOpenError(e, context.to_string()))?;
             if is_sparse(&src_file).map_err(context_err)? {
                 copy_debug.sparse_detection =
                     sparse_copy_or_plain(&mut src_file, dest).map_err(context_err)?;
