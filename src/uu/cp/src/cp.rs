@@ -2057,23 +2057,13 @@ pub(crate) fn copy_attributes(
 
     handle_preserve(attributes.timestamps, || -> CopyResult<()> {
         let (atime, mtime) = source_times(&source_metadata, context)?;
-        // `set_file_times` opens the destination (O_RDONLY) before calling
-        // futimens; opening a FIFO or device with no peer blocks forever, and a
-        // socket cannot be opened at all. For symlinks and these special files
-        // use the path-based, no-follow variant, which sets the times via
-        // utimensat without opening.
+        // On Unix the no-follow variant is a single path-based utimensat: no
+        // open, which would block on a FIFO or device with no peer and fail
+        // on a socket, and it leaves a symlink's target alone.
         #[cfg(unix)]
-        let no_open = {
-            let ft = source_metadata.file_type();
-            dest.is_symlink()
-                || ft.is_fifo()
-                || ft.is_socket()
-                || ft.is_char_device()
-                || ft.is_block_device()
-        };
+        filetime::set_symlink_file_times(dest, atime, mtime)?;
         #[cfg(not(unix))]
-        let no_open = dest.is_symlink();
-        if no_open {
+        if dest.is_symlink() {
             filetime::set_symlink_file_times(dest, atime, mtime)?;
         } else {
             filetime::set_file_times(dest, atime, mtime)?;
