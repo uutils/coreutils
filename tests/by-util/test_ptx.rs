@@ -709,6 +709,34 @@ fn test_ignore_case_applies_to_word_regexp() {
         .no_output();
 }
 
+#[rstest]
+#[case::ignore("-i", "       Foo   bar\n")]
+#[case::only("-o", "             Foo bar\n")]
+fn test_ignore_case_applies_to_word_lists(
+    #[case] option: &str,
+    #[case] expected: &str,
+    #[values("foo", "FOO", "fOo")] word: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("words", word);
+    ucmd.args(&["-f", "-w20", option, "words"])
+        .pipe_in("Foo bar\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::ignore("-i", "             Foo bar\n       Foo   bar\n")]
+#[case::only("-o", "")]
+fn test_word_lists_are_case_sensitive_by_default(#[case] option: &str, #[case] expected: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("words", "foo");
+    ucmd.args(&["-w20", option, "words"])
+        .pipe_in("Foo bar\n")
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_ignore_case_does_not_apply_to_break_file() {
     let (at, mut ucmd) = at_and_ucmd!();

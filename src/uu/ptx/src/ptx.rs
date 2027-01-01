@@ -89,9 +89,11 @@ impl Default for Config {
     }
 }
 
+/// reads the word list of an ignore or only file, folding it to upper case if `ignore_case` is set
 fn read_word_filter_file(
     matches: &clap::ArgMatches,
     option: &str,
+    ignore_case: bool,
 ) -> std::io::Result<FxHashSet<String>> {
     let filename = matches
         .get_one::<OsString>(option)
@@ -104,7 +106,12 @@ fn read_word_filter_file(
     });
     let mut words: FxHashSet<String> = FxHashSet::default();
     for word in reader.lines() {
-        words.insert(word?);
+        let word = word?;
+        words.insert(if ignore_case {
+            word.to_uppercase()
+        } else {
+            word
+        });
     }
     Ok(words)
 }
@@ -143,14 +150,14 @@ impl WordFilter {
     #[allow(clippy::cognitive_complexity)]
     fn new(matches: &clap::ArgMatches, config: &Config) -> UResult<Self> {
         let (o, oset): (bool, FxHashSet<String>) = if matches.contains_id(options::ONLY_FILE) {
-            let words =
-                read_word_filter_file(matches, options::ONLY_FILE).map_err_context(String::new)?;
+            let words = read_word_filter_file(matches, options::ONLY_FILE, config.ignore_case)
+                .map_err_context(String::new)?;
             (true, words)
         } else {
             (false, FxHashSet::default())
         };
         let (i, iset): (bool, FxHashSet<String>) = if matches.contains_id(options::IGNORE_FILE) {
-            let words = read_word_filter_file(matches, options::IGNORE_FILE)
+            let words = read_word_filter_file(matches, options::IGNORE_FILE, config.ignore_case)
                 .map_err_context(String::new)?;
             (true, words)
         } else {
@@ -416,14 +423,14 @@ fn create_word_refs<'a>(
                     continue;
                 }
                 let mut word = Cow::Borrowed(&line[beg..end]);
+                if config.ignore_case {
+                    word = Cow::Owned(word.to_uppercase());
+                }
                 if filter.only_specified && !filter.only_set.contains(&*word) {
                     continue;
                 }
                 if filter.ignore_specified && filter.ignore_set.contains(&*word) {
                     continue;
-                }
-                if config.ignore_case {
-                    word = Cow::Owned(word.to_uppercase());
                 }
 
                 // Count from the previous match to avoid rescanning the line prefix.
