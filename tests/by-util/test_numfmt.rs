@@ -898,7 +898,7 @@ fn test_invalid_padding_value() {
 #[case::zero_format(&["--format=%09000000000000000000f"])]
 #[case::with_zero_format(&["--padding=9000000000000000000", "--format=%05f"])]
 #[case::invalid_ignored(&["--padding=9000000000000000000", "--invalid=ignore"])]
-#[cfg(target_pointer_width = "64")]
+#[cfg(all(target_pointer_width = "64", not(wasi_runner)))]
 fn test_padding_too_large_to_allocate(#[case] args: &[&str]) {
     new_ucmd!()
         .args(args)
@@ -915,10 +915,31 @@ fn test_padding_too_large_to_allocate(#[case] args: &[&str]) {
 }
 
 #[test]
-#[cfg(target_pointer_width = "64")]
+#[cfg(all(target_pointer_width = "64", not(wasi_runner)))]
 fn test_format_padding_overrides_padding_too_large_to_allocate() {
     new_ucmd!()
         .args(&["--padding=9000000000000000000", "--format=%5f", "1"])
+        .succeeds()
+        .stdout_is("    1\n");
+}
+
+// The WASI runner executes a 32-bit utility from a host-compiled test.
+#[cfg(any(target_pointer_width = "32", wasi_runner))]
+#[test]
+fn test_padding_on_32_bit_targets() {
+    new_ucmd!()
+        .args(&["--padding=9000000000000000000", "1"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("invalid padding value");
+    // isize::MIN parses, but its absolute value exceeds the maximum String capacity.
+    new_ucmd!()
+        .args(&["--padding=-2147483648", "1"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("numfmt: memory exhausted\n");
+    new_ucmd!()
+        .args(&["--padding=-2147483648", "--format=%5f", "1"])
         .succeeds()
         .stdout_is("    1\n");
 }

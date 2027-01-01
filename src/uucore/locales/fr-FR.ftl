@@ -29,6 +29,7 @@ help-set-quoting-style = Définir le style de citation
 
 # Contextes d'erreur communs
 error-io = Erreur E/S
+error-memory-exhausted = mémoire épuisée
 error-permission-denied = Permission refusée
 error-file-not-found = Aucun fichier ou répertoire de ce type
 error-no-such-process = Aucun processus de ce type

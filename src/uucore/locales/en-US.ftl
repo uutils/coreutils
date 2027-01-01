@@ -30,6 +30,7 @@ help-set-quoting-style = Set quoting style
 
 # Common error contexts
 error-io = I/O error
+error-memory-exhausted = memory exhausted
 error-permission-denied = Permission denied
 error-file-not-found = No such file or directory
 error-no-such-process = No such process

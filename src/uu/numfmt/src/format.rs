@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use uucore::display::Quotable;
-use uucore::error::{UResult, USimpleError};
+use uucore::error::UResult;
 use uucore::i18n::decimal::{group_digits, locale_decimal_separator, locale_grouping_separator};
 use uucore::{show, translate, translate_text};
 
@@ -669,14 +669,35 @@ impl FormatScratch {
             Some(p) => p.unsigned_abs(),
             None => padding,
         };
-        let mut pad_buf = String::new();
-        pad_buf
-            .try_reserve_exact(width)
-            .map_err(|_| USimpleError::new(1, translate!("numfmt-error-memory-exhausted")))?;
+        // Zero padding followed by outer padding can use both buffers for one field.
+        let double_pad = options.format.zero_padding && padding != 0;
+        Self::with_width(width, double_pad)
+    }
+
+    fn with_width(width: usize, double_pad: bool) -> UResult<Self> {
+        let reserve = |size| -> UResult<String> {
+            let mut buffer = String::new();
+            buffer
+                .try_reserve_exact(size)
+                .map_err(|_| NumfmtError::MemoryExhausted(translate!("error-memory-exhausted")))?;
+            Ok(buffer)
+        };
         Ok(Self {
-            buf: String::new(),
-            pad_buf,
+            buf: if double_pad {
+                reserve(width)?
+            } else {
+                String::new()
+            },
+            pad_buf: reserve(width)?,
         })
+    }
+
+    fn prepare_field(&mut self) {
+        // Padding swaps the buffers. Reuse the larger allocation for the next
+        // field instead of allocating the full width again for the second number.
+        if self.buf.capacity() > self.pad_buf.capacity() {
+            std::mem::swap(&mut self.buf, &mut self.pad_buf);
+        }
     }
 }
 
@@ -873,6 +894,7 @@ fn format_string(
     implicit_padding: Option<isize>,
     scratch: &mut FormatScratch,
 ) -> Result<()> {
+    scratch.prepare_field();
     let FormatScratch { buf, pad_buf } = scratch;
     // strip the (optional) suffix before applying any transformation
     let source_without_suffix = match &options.suffix {
@@ -1149,6 +1171,20 @@ pub fn write_unconverted_with_whitespace<W: std::io::Write + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn padding_reuses_reserved_space_after_swapping_buffers() {
+        let mut scratch = FormatScratch::with_width(128, false).unwrap();
+        for value in ["1", "2"] {
+            scratch.prepare_field();
+            scratch.buf.clear();
+            scratch.buf.push_str(value);
+            assert!(scratch.pad_buf.capacity() >= 128);
+            pad_in_place(&mut scratch.buf, &mut scratch.pad_buf, 128);
+            assert_eq!(scratch.buf.len(), 128);
+            assert_eq!(scratch.buf.trim(), value);
+        }
+    }
 
     #[test]
     fn test_format_float_matches_the_general_formatter() {
