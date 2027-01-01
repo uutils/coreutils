@@ -1591,23 +1591,35 @@ fn enter_directory<O: LsOutput>(
                 let child_must_dereference = child.must_dereference;
                 let child_command_line = child.command_line;
 
-                let info = match FileInformation::from_path(&child_path, child_must_dereference) {
-                    Ok(info) => info,
-                    Err(err) => {
-                        output.flush()?;
-                        show!(LsError::IOErrorContext(
-                            child_path.clone(),
-                            err,
-                            child_command_line,
-                        ));
-                        continue;
-                    }
+                // The long format already stat'ed the child: reuse that.
+                #[cfg(unix)]
+                let cached_id = child
+                    .md
+                    .get()
+                    .and_then(Option::as_ref)
+                    .map(|md| DirId(md.dev(), md.ino()));
+                #[cfg(not(unix))]
+                let cached_id = None;
+                let id = match cached_id {
+                    Some(id) => id,
+                    None => match FileInformation::from_path(&child_path, child_must_dereference) {
+                        Ok(info) => DirId::new(&info),
+                        Err(err) => {
+                            output.flush()?;
+                            show!(LsError::IOErrorContext(
+                                child_path.clone(),
+                                err,
+                                child_command_line,
+                            ));
+                            continue;
+                        }
+                    },
                 };
                 stack.push(StackItem::Enter(StackEntry {
                     path: child_path,
                     command_line: child_command_line,
                     is_first: false,
-                    id: Some(DirId::new(&info)),
+                    id: Some(id),
                 }));
             }
         }
