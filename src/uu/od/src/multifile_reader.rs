@@ -53,7 +53,7 @@ impl rustix::fd::AsFd for CurrentReader {
 
 // MultifileReader - concatenate all our input, file or stdin.
 pub struct MultifileReader<'a> {
-    ni: Vec<InputSource<'a>>,
+    remaining: std::vec::IntoIter<InputSource<'a>>,
     curr_file: Option<CurrentReader>,
     any_err: bool,
     file_name: Option<&'a OsStr>,
@@ -66,7 +66,7 @@ pub trait HasError {
 impl MultifileReader<'_> {
     pub fn new(fnames: Vec<InputSource>) -> MultifileReader {
         let mut mf = MultifileReader {
-            ni: fnames,
+            remaining: fnames.into_iter(),
             curr_file: None, // normally this means done; call next_file()
             any_err: false,
             file_name: None,
@@ -78,11 +78,11 @@ impl MultifileReader<'_> {
     fn next_file(&mut self) {
         // loop retries with subsequent files if err - normally 'loops' once
         loop {
-            if self.ni.is_empty() {
+            let Some(input) = self.remaining.next() else {
                 self.curr_file = None;
                 break;
-            }
-            match self.ni.remove(0) {
+            };
+            match input {
                 InputSource::Stdin => {
                     // In order to pass GNU compatibility tests, when the client passes in the
                     // `-N` flag we must not read any bytes beyond that limit. As such, we need
@@ -272,6 +272,23 @@ mod tests {
     use super::*;
     use std::io::{Read, Write as _};
     use tempfile::NamedTempFile;
+
+    #[test]
+    fn skip_and_read_across_empty_and_repeated_operands() {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(b"abc").unwrap();
+        let empty = NamedTempFile::new().unwrap();
+        let inputs = [file.path(), empty.path(), file.path()]
+            .into_iter()
+            .map(|path| InputSource::FileName(path.as_os_str()))
+            .collect();
+        let mut reader = MultifileReader::new(inputs);
+        reader.skip(4).unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"bc");
+        assert!(!reader.has_error());
+    }
 
     #[test]
     fn test_multi_file_reader_one_read() {
