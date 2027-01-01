@@ -87,7 +87,7 @@ struct TraversalOptions {
     one_file_system: bool,
     dereference: Deref,
     count_links: bool,
-    verbose: bool,
+    verbose: Option<fn(String)>,
     excludes: Vec<Pattern>,
     time: Option<MetadataTimeField>,
 }
@@ -607,11 +607,8 @@ fn safe_du(
             if pattern.matches(&this_stat.path.to_string_lossy())
                 || pattern.matches(&entry_name.to_string_lossy())
             {
-                if options.verbose {
-                    println!(
-                        "{}",
-                        translate!("du-verbose-ignored", "path" => this_stat.path.quote())
-                    );
+                if let Some(print) = options.verbose {
+                    print(translate!("du-verbose-ignored", "path" => this_stat.path.quote()));
                 }
                 continue 'file_loop;
             }
@@ -761,10 +758,9 @@ fn du_regular(
                                     || pattern.matches(&entry.file_name().into_string().unwrap())
                                 {
                                     // if the directory is ignored, leave early
-                                    if options.verbose {
-                                        println!(
-                                            "{}",
-                                            translate!("du-verbose-ignored", "path" => this_stat.path.quote())
+                                    if let Some(print) = options.verbose {
+                                        print(
+                                            translate!("du-verbose-ignored", "path" => this_stat.path.quote()),
                                         );
                                     }
                                     // Go to the next file
@@ -872,9 +868,25 @@ fn file_as_vec(filename: impl AsRef<Path>) -> io::Result<Vec<String>> {
     buf.lines().collect()
 }
 
+// The JSON printer holds stdout while waiting for more operands. Writing
+// verbose messages there from the traversal thread would deadlock it.
+fn verbose_printer(matches: &ArgMatches) -> Option<fn(String)> {
+    if !matches.get_flag(options::VERBOSE) {
+        return None;
+    }
+    #[cfg(feature = "json")]
+    if uucore::json::is_json(matches) {
+        return Some(|message| eprintln!("{message}"));
+    }
+    Some(|message| println!("{message}"))
+}
+
 /// Given the `--exclude-from` and/or `--exclude` arguments, returns the globset lists
 /// to ignore the files
-fn build_exclude_patterns(matches: &ArgMatches) -> UResult<Vec<Pattern>> {
+fn build_exclude_patterns(
+    matches: &ArgMatches,
+    verbose: Option<fn(String)>,
+) -> UResult<Vec<Pattern>> {
     let exclude_from_iterator = matches
         .get_many::<String>(options::EXCLUDE_FROM)
         .unwrap_or_default()
@@ -894,11 +906,8 @@ fn build_exclude_patterns(matches: &ArgMatches) -> UResult<Vec<Pattern>> {
 
     let mut exclude_patterns = Vec::new();
     for f in excludes_iterator.chain(exclude_from_iterator) {
-        if matches.get_flag(options::VERBOSE) {
-            println!(
-                "{}",
-                translate!("du-verbose-adding-to-exclude-list", "pattern" => f)
-            );
+        if let Some(print) = verbose {
+            print(translate!("du-verbose-adding-to-exclude-list", "pattern" => f));
         }
         let glob = parse_glob::from_str(&f).map_err(DuError::InvalidGlob)?;
         exclude_patterns.push(glob);
@@ -1200,6 +1209,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     let size_format = parse_size_format(&matches, diag_args.as_deref())?;
 
+    let verbose = verbose_printer(&matches);
     let traversal_options = TraversalOptions {
         all: matches.get_flag(options::ALL),
         separate_dirs: matches.get_flag(options::SEPARATE_DIRS),
@@ -1212,8 +1222,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             Deref::None
         },
         count_links,
-        verbose: matches.get_flag(options::VERBOSE),
-        excludes: build_exclude_patterns(&matches)?,
+        verbose,
+        excludes: build_exclude_patterns(&matches, verbose)?,
         time,
     };
 
@@ -1277,11 +1287,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             for pattern in &traversal_options.excludes {
                 if pattern.matches(&path_string) {
                     // if the directory is ignored, leave early
-                    if traversal_options.verbose {
-                        println!(
-                            "{}",
-                            translate!("du-verbose-ignored", "path" => path_string.quote())
-                        );
+                    if let Some(print) = traversal_options.verbose {
+                        print(translate!("du-verbose-ignored", "path" => path_string.quote()));
                     }
                     continue 'loop_file;
                 }
