@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) copydir fiemap linkgs lstat nlink nlinks pathbuf reflink strs xattrs symlinked deduplicated advcpmv nushell IRWXG IRWXO IRWXU IRWXUGO IRWXU IRWXG IRWXO IRWXUGO sflag fchmodat FDCWD
+// spell-checker:ignore (ToDO) copydir fiemap linkgs lstat nlink nlinks pathbuf reflink strs xattrs symlinked deduplicated advcpmv nushell IRWXG IRWXO IRWXU IRWXUGO IRWXU IRWXG IRWXO IRWXUGO sflag copyfile fcopyfile
 // spell-checker:ignore RDONLY futimens utimensat unioned noreplace
 
 use std::cmp::Ordering;
@@ -2196,7 +2196,7 @@ fn backup_dest(dest: &Path, options: &Options, rename_dest: bool) -> CopyResult<
                 {
                     return Err(err);
                 }
-                copy_to_simple_backup(dest, dst)
+                copy_file_noreplace(dest, dst)
             }
         },
     )
@@ -2208,43 +2208,21 @@ fn backup_dest(dest: &Path, options: &Options, rename_dest: bool) -> CopyResult<
     })
 }
 
-/// On macOS and Windows, `fs::copy` also keeps the extended attributes, the
-/// ACL or the alternate streams.
-#[cfg(any(target_os = "macos", windows))]
-fn copy_to_simple_backup(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::copy(src, dst)?;
-    #[cfg(unix)]
-    if let Err(err) = drop_special_bits(dst) {
+/// Copy `src` to the new file `dst`, with its attributes and alternate streams.
+#[cfg(windows)]
+fn copy_file_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+    // fs::copy overwrites, so take the name first.
+    OpenOptions::new().write(true).create_new(true).open(dst)?;
+    let res = fs::copy(src, dst).map(|_| ());
+    if res.is_err() {
         let _ = fs::remove_file(dst);
-        return Err(err);
     }
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn copy_to_simple_backup(src: &Path, dst: &Path) -> io::Result<()> {
-    copy_file_noreplace(src, dst)
-}
-
-#[cfg(target_os = "macos")]
-fn drop_special_bits(path: &Path) -> io::Result<()> {
-    use nix::sys::stat::{FchmodatFlags, fchmodat};
-
-    let mode = fs::symlink_metadata(path)?.permissions().mode();
-    let wanted = uucore::safe_copy::preserved_mode(mode, false);
-    if mode & 0o7777 != wanted {
-        fchmodat(
-            nix::fcntl::AT_FDCWD,
-            path,
-            Mode::from_bits_truncate(wanted as mode_t),
-            FchmodatFlags::NoFollowSymlink,
-        )?;
-    }
-    Ok(())
+    res
 }
 
 /// Copy `src` to the new file `dst`, which belongs to the caller. So the
 /// setuid, setgid and sticky bits of `src` are left out.
+#[cfg(not(windows))]
 fn copy_file_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
     let mut reader = fs::File::open(src)?;
     let perms = reader.metadata()?.permissions();
@@ -2252,19 +2230,59 @@ fn copy_file_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
     let perms = Permissions::from_mode(uucore::safe_copy::preserved_mode(perms.mode(), false));
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, perms.mode());
+    // The xattrs of a read-only file can't be set on macOS.
+    #[cfg(target_os = "macos")]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, perms.mode() | 0o200);
     let mut writer = opts.open(dst)?;
-    let res =
-        io::copy(&mut reader, &mut writer).and_then(|_| match writer.set_permissions(perms) {
-            Err(err) if err.kind() != io::ErrorKind::Unsupported => Err(err),
-            _ => Ok(()),
-        });
+    let res = (|| {
+        io::copy(&mut reader, &mut writer)?;
+        #[cfg(target_os = "macos")]
+        copy_macos_metadata(&reader, &writer, libc::COPYFILE_XATTR)?;
+        match writer.set_permissions(perms) {
+            Err(err) if err.kind() != io::ErrorKind::Unsupported => return Err(err),
+            _ => {}
+        }
+        // Last, as an ACL can deny the other changes.
+        #[cfg(target_os = "macos")]
+        copy_macos_metadata(&reader, &writer, libc::COPYFILE_ACL)?;
+        Ok(())
+    })();
     drop(writer);
     if res.is_err() {
         let _ = fs::remove_file(dst);
     }
     res
+}
+
+/// Copy the metadata selected by `flags`, if the filesystem supports it.
+#[cfg(target_os = "macos")]
+fn copy_macos_metadata(
+    src: &fs::File,
+    dst: &fs::File,
+    flags: libc::copyfile_flags_t,
+) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    // SAFETY: both descriptors are open, and a null state is allowed.
+    let ret = unsafe {
+        libc::fcopyfile(
+            src.as_raw_fd(),
+            dst.as_raw_fd(),
+            std::ptr::null_mut(),
+            flags,
+        )
+    };
+    if ret == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if uucore::fsxattr::is_xattr_unsupported(&err) {
+        Ok(())
+    } else {
+        Err(err)
+    }
 }
 
 /// Only allow a backup or unlink of a hard link if the paths resolve to

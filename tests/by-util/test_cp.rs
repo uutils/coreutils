@@ -4384,40 +4384,52 @@ fn test_cp_backup_drops_special_bits(
     assert_eq!(at.read(backup), content);
 }
 
-#[test]
+#[rstest]
+#[case::simple("simple", "dest~")]
+#[case::numbered("numbered", "dest.~1~")]
 #[cfg(target_os = "macos")]
-fn test_cp_simple_backup_keeps_xattr() {
+fn test_cp_backup_keeps_xattr_and_acl(#[case] mode: &str, #[case] backup: &str) {
+    let run = |program: &str, args: &[&str]| {
+        let output = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{program} {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("file", "new");
     at.write("dest", "old");
-    let status = std::process::Command::new("/usr/bin/xattr")
-        .args(["-w", "user.test", "value", &at.plus_as_string("dest")])
-        .status()
-        .unwrap();
-    assert!(status.success());
-    ucmd.args(&["--backup=simple", "file", "dest"])
+    at.set_mode("dest", 0o640);
+    let dest = at.plus_as_string("dest");
+    run("/usr/bin/xattr", &["-w", "user.test", "value", &dest]);
+    run("/bin/chmod", &["+a", "everyone allow read", &dest]);
+    ucmd.args(&[&format!("--backup={mode}"), "file", "dest"])
         .succeeds()
         .no_output();
-    let output = std::process::Command::new("/usr/bin/xattr")
-        .args(["-p", "user.test", &at.plus_as_string("dest~")])
-        .output()
-        .unwrap();
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "value");
-    assert_eq!(at.read("dest~"), "old");
+    let path = at.plus_as_string(backup);
+    let value = run("/usr/bin/xattr", &["-p", "user.test", &path]);
+    assert_eq!(value.trim(), "value");
+    let acl = run("/bin/ls", &["-le", &path]);
+    assert!(acl.contains("everyone allow read"), "{acl}");
+    assert_eq!(at.metadata(backup).permissions().mode() & 0o7777, 0o640);
+    assert_eq!(at.read(backup), "old");
 }
 
-#[test]
+#[rstest]
+#[case::simple("simple", "dest~")]
+#[case::numbered("numbered", "dest.~1~")]
 #[cfg(windows)]
-fn test_cp_simple_backup_keeps_alternate_stream() {
+fn test_cp_backup_keeps_alternate_stream(#[case] mode: &str, #[case] backup: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("file", "new");
     at.write("dest", "old");
     at.write("dest:stream", "value");
-    ucmd.args(&["--backup=simple", "file", "dest"])
+    ucmd.args(&[&format!("--backup={mode}"), "file", "dest"])
         .succeeds()
         .no_output();
-    assert_eq!(at.read("dest~"), "old");
-    assert_eq!(at.read("dest~:stream"), "value");
+    assert_eq!(at.read(backup), "old");
+    assert_eq!(at.read(&format!("{backup}:stream")), "value");
 }
 
 // The FIFO is moved to the backup, since reading it would block.
