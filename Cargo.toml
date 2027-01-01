@@ -125,6 +125,7 @@ rustc-hash = "2.1.1"
 rustix = { version = "1.1.4", default-features = false }
 self_cell = "1.0.4"
 selinux = "0.7"
+simdutf8 = "0.1.5"
 syn = { version = "3.0.8", features = ["full"] }
 temp-env = "0.3.6"
 tempfile = "3.15.0"
