@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) copydir fiemap linkgs lstat nlink nlinks pathbuf reflink strs xattrs symlinked deduplicated advcpmv nushell IRWXG IRWXO IRWXU IRWXUGO IRWXU IRWXG IRWXO IRWXUGO sflag
+// spell-checker:ignore (ToDO) copydir fiemap linkgs lstat nlink nlinks pathbuf reflink strs xattrs symlinked deduplicated advcpmv nushell IRWXG IRWXO IRWXU IRWXUGO IRWXU IRWXG IRWXO IRWXUGO sflag fchmodat FDCWD
 // spell-checker:ignore RDONLY futimens utimensat unioned noreplace
 
 use std::cmp::Ordering;
@@ -2196,7 +2196,7 @@ fn backup_dest(dest: &Path, options: &Options, rename_dest: bool) -> CopyResult<
                 {
                     return Err(err);
                 }
-                copy_file_noreplace(dest, dst)
+                copy_to_simple_backup(dest, dst)
             }
         },
     )
@@ -2206,6 +2206,41 @@ fn backup_dest(dest: &Path, options: &Options, rename_dest: bool) -> CopyResult<
             translate!("backup-error-cannot-backup", "file" => dest.quote()),
         )
     })
+}
+
+/// On macOS and Windows, `fs::copy` also keeps the extended attributes, the
+/// ACL or the alternate streams.
+#[cfg(any(target_os = "macos", windows))]
+fn copy_to_simple_backup(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::copy(src, dst)?;
+    #[cfg(unix)]
+    if let Err(err) = drop_special_bits(dst) {
+        let _ = fs::remove_file(dst);
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn copy_to_simple_backup(src: &Path, dst: &Path) -> io::Result<()> {
+    copy_file_noreplace(src, dst)
+}
+
+#[cfg(target_os = "macos")]
+fn drop_special_bits(path: &Path) -> io::Result<()> {
+    use nix::sys::stat::{FchmodatFlags, fchmodat};
+
+    let mode = fs::symlink_metadata(path)?.permissions().mode();
+    let wanted = uucore::safe_copy::preserved_mode(mode, false);
+    if mode & 0o7777 != wanted {
+        fchmodat(
+            nix::fcntl::AT_FDCWD,
+            path,
+            Mode::from_bits_truncate(wanted as mode_t),
+            FchmodatFlags::NoFollowSymlink,
+        )?;
+    }
+    Ok(())
 }
 
 /// Copy `src` to the new file `dst`, which belongs to the caller. So the

@@ -4384,6 +4384,42 @@ fn test_cp_backup_drops_special_bits(
     assert_eq!(at.read(backup), content);
 }
 
+#[test]
+#[cfg(target_os = "macos")]
+fn test_cp_simple_backup_keeps_xattr() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "new");
+    at.write("dest", "old");
+    let status = std::process::Command::new("/usr/bin/xattr")
+        .args(["-w", "user.test", "value", &at.plus_as_string("dest")])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    ucmd.args(&["--backup=simple", "file", "dest"])
+        .succeeds()
+        .no_output();
+    let output = std::process::Command::new("/usr/bin/xattr")
+        .args(["-p", "user.test", &at.plus_as_string("dest~")])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "value");
+    assert_eq!(at.read("dest~"), "old");
+}
+
+#[test]
+#[cfg(windows)]
+fn test_cp_simple_backup_keeps_alternate_stream() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "new");
+    at.write("dest", "old");
+    at.write("dest:stream", "value");
+    ucmd.args(&["--backup=simple", "file", "dest"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("dest~"), "old");
+    assert_eq!(at.read("dest~:stream"), "value");
+}
+
 // The FIFO is moved to the backup, since reading it would block.
 #[uutests::wasi_ignore(NoFifo)]
 #[rstest]
