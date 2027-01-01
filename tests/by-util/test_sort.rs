@@ -4893,3 +4893,12 @@ fn test_c_locale_byte_order(
         .succeeds()
         .stdout_only_bytes(expected);
 }
+
+#[test]
+fn test_parallel_far_beyond_core_count() {
+    new_ucmd!()
+        .arg("--parallel=4294967296")
+        .pipe_in("b\na\n")
+        .succeeds()
+        .stdout_only("a\nb\n");
+}
