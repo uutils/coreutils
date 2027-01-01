@@ -2899,11 +2899,16 @@ fn test_du_inaccessible_directory() {
     result.stderr_contains("du: cannot access 'd/no-x/y': Permission denied");
 }
 
-/// Runs `du` while `strace` makes the stat of `gone.txt` fail with `error`, as if that
+/// Runs `du` while `strace` makes `syscalls` on `name` fail with `error`, as if that
 /// entry had just vanished (or become inaccessible) during the walk.
 /// Returns `None` (after saying so) if `strace` cannot inject errors on this machine.
 #[cfg(target_os = "linux")]
-fn run_du_with_injected_error(du_args: &[&str], error: &str) -> Option<std::process::Output> {
+fn run_du_with_injected_error(
+    du_args: &[&str],
+    syscalls: &str,
+    name: &str,
+    error: &str,
+) -> Option<std::process::Output> {
     use std::process::Command;
 
     let ts = TestScenario::new(util_name!());
@@ -2911,26 +2916,28 @@ fn run_du_with_injected_error(du_args: &[&str], error: &str) -> Option<std::proc
     let bin = ts.bin_path.to_string_lossy().into_owned();
 
     at.mkdir("tree");
-    for name in ["a.txt", "b.txt", "gone.txt"] {
-        at.touch(format!("tree/{name}"));
+    for file in ["a.txt", "b.txt", "gone.txt"] {
+        at.touch(format!("tree/{file}"));
     }
+    at.mkdir("tree/gone_dir");
 
     // strace's -P compares the given path with the one the syscall receives, as is:
-    // the safe walker passes the bare name `gone.txt`, the -L walker `./gone.txt`.
+    // the safe walker passes the bare name, the -L walker adds `./`.
     // One expression: separate `-e inject=` options for the same syscalls override
     // each other instead of combining.
-    let inject = format!("inject=newfstatat,statx:error={error}");
+    let inject = format!("inject={syscalls}:error={error}");
     let Ok(output) = Command::new("strace")
         .current_dir(at.plus("tree"))
+        .env("LC_ALL", "C")
         .args([
             "-f",
             "-qq",
             "-o",
             "/dev/null",
             "-P",
-            "gone.txt",
+            name,
             "-P",
-            "./gone.txt",
+            &format!("./{name}"),
             "-e",
             &inject,
         ])
@@ -2944,9 +2951,8 @@ fn run_du_with_injected_error(du_args: &[&str], error: &str) -> Option<std::proc
         return None;
     };
 
-    // `gone.txt` is listed only when its stat succeeded, i.e. the injection did not fire.
-    if String::from_utf8_lossy(&output.stdout).contains("gone.txt") {
-        eprintln!("TEST SKIPPED: strace syscall injection is not available");
+    if String::from_utf8_lossy(&output.stderr).contains("ptrace") {
+        eprintln!("TEST SKIPPED: strace is not allowed to trace");
         return None;
     }
     Some(output)
@@ -2957,22 +2963,32 @@ fn run_du_with_injected_error(du_args: &[&str], error: &str) -> Option<std::proc
 /// (plain `-a`) and the path-based one used with `-L`.
 #[cfg(target_os = "linux")]
 #[rstest]
-#[case::safe_walker(&["-a"])]
-#[case::dereference_walker(&["-L", "-a"])]
-fn test_du_skips_entry_removed_during_walk(#[case] args: &[&str]) {
-    let Some(output) = run_du_with_injected_error(args, "ENOENT") else {
+#[case::safe_walker(&["-a"], "newfstatat,statx", "gone.txt")]
+#[case::dereference_walker(&["-L", "-a"], "newfstatat,statx", "gone.txt")]
+#[case::safe_walker_open_dir(&["-a"], "?open,openat", "gone_dir")]
+#[case::dereference_walker_open_dir(&["-L", "-a"], "?open,openat", "gone_dir")]
+fn test_du_skips_entry_removed_during_walk(
+    #[case] args: &[&str],
+    #[case] syscalls: &str,
+    #[case] name: &str,
+) {
+    let Some(output) = run_du_with_injected_error(args, syscalls, name, "ENOENT") else {
         return;
     };
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    assert!(!stderr.contains("cannot access"), "{stderr}");
+    assert!(!stderr.contains("cannot"), "{stderr}");
+    assert!(!stdout.contains(name), "{stdout}");
 }
 
 /// Only a vanished entry is skipped: other errors during the walk are still reported.
 #[cfg(target_os = "linux")]
 #[test]
 fn test_du_dereference_still_reports_other_errors_during_walk() {
-    let Some(output) = run_du_with_injected_error(&["-L", "-a"], "EACCES") else {
+    let Some(output) =
+        run_du_with_injected_error(&["-L", "-a"], "newfstatat,statx", "gone.txt", "EACCES")
+    else {
         return;
     };
     let stderr = String::from_utf8_lossy(&output.stderr);
