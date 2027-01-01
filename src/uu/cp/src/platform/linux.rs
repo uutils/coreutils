@@ -45,7 +45,7 @@ enum CloneFallback {
     /// Raise an error.
     Error,
 
-    /// Copy the bytes with [`buf_copy::copy_fast`].
+    /// Copy the bytes with [`io::copy`], which may use `copy_file_range`.
     FSCopy,
 
     /// Use [`sparse_copy_fd`]
@@ -97,8 +97,11 @@ fn clone(
                 }
                 Err(CpError::IoErrContext(err.into(), context.to_owned()))
             }
-            CloneFallback::FSCopy => buf_copy::copy_fast(src_file, &mut dst_file)
-                .map_err(|e| CpError::IoErrContext(e, context.to_owned())),
+            // A reflink is allowed here, so let `io::copy` use
+            // copy_file_range: one call per file instead of a pipe and splices.
+            CloneFallback::FSCopy => io::copy(src_file, &mut dst_file)
+                .map(|_| ())
+                .map_err(|e| CpError::IoErrContext(e, context.to_string())),
             CloneFallback::SparseCopy => sparse_copy_fd(src_file, &dst_file, context),
             CloneFallback::SparseCopyWithoutHole => {
                 sparse_copy_without_hole_fd(src_file, &dst_file, context)
