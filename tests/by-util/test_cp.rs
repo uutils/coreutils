@@ -5678,6 +5678,29 @@ fn test_cp_debug_reflink_never_macos() {
 }
 
 #[test]
+#[cfg(target_vendor = "apple")]
+fn test_cp_debug_reflink_auto_fallback_macos() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.write("a", "hello\n");
+    at.write("c", "old\n");
+    // clonefile(2) fails onto an existing symlink, so auto falls back to a byte copy through it.
+    at.symlink_file("c", "b");
+
+    ts.ucmd()
+        .arg("--debug")
+        .arg("--reflink=auto")
+        .arg("a")
+        .arg("b")
+        .succeeds()
+        .stdout_contains(
+            "copy offload: unknown, reflink: unsupported, sparse detection: unsupported",
+        );
+    assert!(at.is_symlink("b"));
+    assert_eq!(at.read("c"), "hello\n");
+}
+
+#[test]
 fn test_cp_only_source_no_target() {
     let ts = TestScenario::new(util_name!());
     let at = &ts.fixtures;
