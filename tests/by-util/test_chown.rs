@@ -1437,7 +1437,7 @@ fn test_chown_verbose_failures_are_localized() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.touch("file");
 
-    ucmd.env("LANG", "fr_FR.UTF-8")
+    ucmd.env("LC_ALL", "fr_FR.UTF-8")
         .args(&["-v", "0", "file", "missing"])
         .fails_with_code(1)
         .stdout_contains("échec du changement du propriétaire de 'file' de ")

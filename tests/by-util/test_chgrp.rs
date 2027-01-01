@@ -822,7 +822,7 @@ fn test_chgrp_verbose_is_localized() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.touch("file");
 
-    ucmd.env("LANG", "fr_FR.UTF-8")
+    ucmd.env("LC_ALL", "fr_FR.UTF-8")
         .args(&["-v", "--reference=file", "file"])
         .succeeds()
         .stdout_contains("groupe de 'file' conservé : ")

@@ -1257,6 +1257,34 @@ fn test_suffix_length_req_huge_chunk_count() {
     }
 }
 
+// Chunk counts around a power of the radix that f64 cannot tell apart from it.
+#[rstest]
+#[case::decimal(&["-d", "-a", "16", "-n", "1/10000000000000001"], 17)]
+#[case::hex(&["-x", "-a", "13", "-n", "1/4503599627370497"], 14)]
+#[case::alphabetic(&["-a", "11", "-n", "1/3670344486987777"], 12)]
+fn test_suffix_length_req_just_above_radix_power(#[case] args: &[&str], #[case] required: usize) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("empty");
+
+    ucmd.args(args)
+        .arg("empty")
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "split: the suffix length needs to be at least {required}\n"
+        ));
+}
+
+#[rstest]
+#[case::decimal(&["-d", "-a", "16", "-n", "1/10000000000000000"])]
+#[case::hex(&["-x", "-a", "13", "-n", "1/4503599627370496"])]
+#[case::alphabetic(&["-a", "11", "-n", "1/3670344486987776"])]
+fn test_suffix_length_enough_at_radix_power(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("empty");
+
+    ucmd.args(args).arg("empty").succeeds().no_output();
+}
+
 #[test]
 fn test_large_suffix_length_is_rejected() {
     new_ucmd!()
