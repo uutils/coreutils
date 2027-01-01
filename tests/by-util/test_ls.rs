@@ -7687,6 +7687,9 @@ fn test_ls_colors_del_caret_escape() {
     let scene = TestScenario::new(util_name!());
     let at = &scene.fixtures;
     at.touch("img.jpg");
+    at.touch("IMG.JPG");
+    at.touch("archive.tar.gz");
+    at.mkdir("dir");
 
     scene
         .ucmd()
@@ -7695,6 +7698,50 @@ fn test_ls_colors_del_caret_escape() {
         .arg("img.jpg")
         .succeeds()
         .stdout_only("\u{1b}[0m\u{1b}[\x7fmimg.jpg\u{1b}[0m\n");
+
+    // Case-insensitive match when only one casing is defined.
+    scene
+        .ucmd()
+        .env("LS_COLORS", "*.jpg=^?")
+        .arg("--color=always")
+        .arg("IMG.JPG")
+        .succeeds()
+        .stdout_only("\u{1b}[0m\u{1b}[\x7fmIMG.JPG\u{1b}[0m\n");
+
+    // Later non-^? entry overrides the earlier ^? entry.
+    scene
+        .ucmd()
+        .env("LS_COLORS", "*.jpg=^?:*.jpg=01;35")
+        .arg("--color=always")
+        .arg("img.jpg")
+        .succeeds()
+        .stdout_only("\u{1b}[0m\u{1b}[01;35mimg.jpg\u{1b}[0m\n");
+
+    // More specific later suffix overrides earlier ^? entry.
+    scene
+        .ucmd()
+        .env("LS_COLORS", "*.gz=^?:*.tar.gz=31")
+        .arg("--color=always")
+        .arg("archive.tar.gz")
+        .succeeds()
+        .stdout_only("\u{1b}[0m\u{1b}[31marchive.tar.gz\u{1b}[0m\n");
+
+    // Explicit empty fi= does not suppress ^? extension color.
+    scene
+        .ucmd()
+        .env("LS_COLORS", "fi=:*.jpg=^?")
+        .arg("--color=always")
+        .arg("img.jpg")
+        .succeeds()
+        .stdout_only("\u{1b}[0m\u{1b}[\x7fmimg.jpg\u{1b}[0m\n");
+
+    // Indicator entries such as di=^? also decode ^? to DEL.
+    scene
+        .ucmd()
+        .env("LS_COLORS", "di=^?")
+        .args(&["-d", "--color=always", "dir"])
+        .succeeds()
+        .stdout_only("\u{1b}[0m\u{1b}[\x7fmdir\u{1b}[0m\n");
 }
 
 #[test]

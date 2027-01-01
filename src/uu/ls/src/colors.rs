@@ -36,6 +36,13 @@ enum RawIndicatorStyle {
     Code(Indicator),
 }
 
+struct ExtensionCode {
+    suffix: String,
+    value: String,
+    has_del: bool,
+    case_sensitive: bool,
+}
+
 /// We need this struct to be able to store the previous style.
 /// This because we need to check the previous value in case we don't need
 /// the reset
@@ -47,8 +54,8 @@ pub(crate) struct StyleManager<'a> {
     pub(crate) colors: &'a LsColors,
     /// raw indicator codes as specified in `LS_COLORS` (if available)
     indicator_codes: FxHashMap<Indicator, String>,
-    /// raw extension codes containing `^?` (DEL) decoded from `LS_COLORS`
-    extension_codes: Vec<(String, String)>,
+    /// extension codes tracked when `LS_COLORS` contains a `^?` (DEL) escape
+    extension_codes: Vec<ExtensionCode>,
     /// whether ln=target is active
     ln_color_from_target: bool,
     /// Length of the escape sequence the last `apply_*` call prepended to the
@@ -91,31 +98,32 @@ impl<'a> StyleManager<'a> {
             // Fast-path: apply LS_COLORS raw SGR codes verbatim,
             // bypassing LsColors fallbacks so the entry from LS_COLORS
             // is honored exactly as specified.
-            match self.raw_indicator_style_for_path(path) {
-                Some(RawIndicatorStyle::Empty) => {
-                    // An explicit empty entry (e.g. "or=") disables coloring and
-                    // bypasses fallbacks, matching GNU ls behavior.
-                    return self.apply_empty_style(name, wrap);
+            let raw_indicator = self.raw_indicator_style_for_path(path);
+            let raw_ext = match raw_indicator {
+                None | Some(RawIndicatorStyle::Code(Indicator::RegularFile)) => {
+                    self.raw_extension_code_for_path(path).cloned()
                 }
-                Some(RawIndicatorStyle::Code(indicator)) => {
-                    if indicator == Indicator::RegularFile
-                        && let Some(raw) = self.raw_extension_code_for_path(path).cloned()
-                    {
-                        style_code.push_str(&self.build_raw_style_code(&raw));
-                    } else {
-                        self.append_raw_style_code_for_indicator(indicator, &mut style_code);
+                _ => None,
+            };
+            if let Some(raw) = raw_ext {
+                style_code.push_str(&self.build_raw_style_code(&raw));
+                applied_raw_code = true;
+                self.current_style = None;
+                force_suffix_reset = true;
+            } else {
+                match raw_indicator {
+                    Some(RawIndicatorStyle::Empty) => {
+                        // An explicit empty entry (e.g. "or=") disables coloring and
+                        // bypasses fallbacks, matching GNU ls behavior.
+                        return self.apply_empty_style(name, wrap);
                     }
-                    applied_raw_code = true;
-                    self.current_style = None;
-                    force_suffix_reset = true;
-                }
-                None => {
-                    if let Some(raw) = self.raw_extension_code_for_path(path).cloned() {
-                        style_code.push_str(&self.build_raw_style_code(&raw));
+                    Some(RawIndicatorStyle::Code(indicator)) => {
+                        self.append_raw_style_code_for_indicator(indicator, &mut style_code);
                         applied_raw_code = true;
                         self.current_style = None;
                         force_suffix_reset = true;
                     }
+                    None => {}
                 }
             }
         }
@@ -148,11 +156,20 @@ impl<'a> StyleManager<'a> {
             return None;
         }
         let name = path.p_buf.file_name()?.to_str()?;
-        self.extension_codes
-            .iter()
-            .rev()
-            .find(|(suffix, _)| name.ends_with(suffix.as_str()))
-            .map(|(_, value)| value)
+        let nb = name.as_bytes();
+        let entry = self.extension_codes.iter().rev().find(|entry| {
+            let sb = entry.suffix.as_bytes();
+            if nb.len() < sb.len() {
+                return false;
+            }
+            let tail = &nb[nb.len() - sb.len()..];
+            if entry.case_sensitive {
+                tail == sb
+            } else {
+                tail.eq_ignore_ascii_case(sb)
+            }
+        })?;
+        entry.has_del.then_some(&entry.value)
     }
 
     fn raw_indicator_style_for_path(&self, path: &PathData) -> Option<RawIndicatorStyle> {
@@ -692,9 +709,18 @@ fn validate_ls_colors(ls_colors: &str) -> Result<(), LsColorsParseError> {
 // Parse a value with GNU-compatible escape sequences, returning the index of the terminator.
 fn parse_funky_string(
     bytes: &[u8],
-    mut idx: usize,
+    idx: usize,
     equals_end: bool,
 ) -> Result<usize, LsColorsParseError> {
+    walk_funky_string(bytes, idx, equals_end, None).map(|(end, _)| end)
+}
+
+fn walk_funky_string(
+    bytes: &[u8],
+    mut idx: usize,
+    equals_end: bool,
+    mut out: Option<&mut Vec<u8>>,
+) -> Result<(usize, bool), LsColorsParseError> {
     enum State {
         Ground,
         Backslash,
@@ -704,13 +730,17 @@ fn parse_funky_string(
     }
 
     let mut state = State::Ground;
+    let mut saw_del = false;
     loop {
         let byte = bytes.get(idx).unwrap_or(&0);
         match state {
             State::Ground => match byte {
-                b':' | 0 => return Ok(idx),
-                b'=' if equals_end => return Ok(idx),
+                b':' | 0 => return Ok((idx, saw_del)),
+                b'=' if equals_end => return Ok((idx, saw_del)),
                 b'\\' => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(b'\\');
+                    }
                     state = State::Backslash;
                     idx += 1;
                 }
@@ -718,25 +748,42 @@ fn parse_funky_string(
                     state = State::Caret;
                     idx += 1;
                 }
-                _ => idx += 1,
+                _ => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(*byte);
+                    }
+                    idx += 1;
+                }
             },
             State::Backslash => match byte {
                 0 => return Err(LsColorsParseError::InvalidSyntax),
                 b'0'..=b'7' => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(*byte);
+                    }
                     state = State::Octal(byte - b'0');
                     idx += 1;
                 }
                 b'x' | b'X' => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(*byte);
+                    }
                     state = State::Hex(0);
                     idx += 1;
                 }
                 _ => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(*byte);
+                    }
                     state = State::Ground;
                     idx += 1;
                 }
             },
             State::Octal(num) => match byte {
                 b'0'..=b'7' => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(*byte);
+                    }
                     state = State::Octal(num.wrapping_mul(8).wrapping_add(byte - b'0'));
                     idx += 1;
                 }
@@ -744,21 +791,42 @@ fn parse_funky_string(
             },
             State::Hex(num) => match byte {
                 b'0'..=b'9' => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(*byte);
+                    }
                     state = State::Hex(num.wrapping_mul(16).wrapping_add(byte - b'0'));
                     idx += 1;
                 }
                 b'a'..=b'f' => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(*byte);
+                    }
                     state = State::Hex(num.wrapping_mul(16).wrapping_add(byte - b'a' + 10));
                     idx += 1;
                 }
                 b'A'..=b'F' => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(*byte);
+                    }
                     state = State::Hex(num.wrapping_mul(16).wrapping_add(byte - b'A' + 10));
                     idx += 1;
                 }
                 _ => state = State::Ground,
             },
             State::Caret => match byte {
-                b'@'..=b'~' | b'?' => {
+                b'?' => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(0x7f);
+                    }
+                    saw_del = true;
+                    state = State::Ground;
+                    idx += 1;
+                }
+                b'@'..=b'~' => {
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(b'^');
+                        buf.push(*byte);
+                    }
                     state = State::Ground;
                     idx += 1;
                 }
@@ -769,42 +837,15 @@ fn parse_funky_string(
 }
 
 fn decode_del_escape(value: &str) -> Option<String> {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut saw_del = false;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if i + 1 < bytes.len() => {
-                out.push(b'\\');
-                out.push(bytes[i + 1]);
-                i += 2;
-            }
-            b'^' if i + 1 < bytes.len() => {
-                let next = bytes[i + 1];
-                if next == b'?' {
-                    out.push(0x7f);
-                    saw_del = true;
-                } else {
-                    out.push(b'^');
-                    out.push(next);
-                }
-                i += 2;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-
+    let mut out = Vec::with_capacity(value.len());
+    let (_, saw_del) = walk_funky_string(value.as_bytes(), 0, false, Some(&mut out)).ok()?;
     saw_del.then(|| String::from_utf8(out).ok()).flatten()
 }
 
-fn parse_indicator_codes() -> (FxHashMap<Indicator, String>, Vec<(String, String)>, bool) {
+fn parse_indicator_codes() -> (FxHashMap<Indicator, String>, Vec<ExtensionCode>, bool) {
     let mut indicator_codes = FxHashMap::default();
-    let mut extension_codes = Vec::new();
+    let mut raw_extensions: Vec<ExtensionCode> = Vec::new();
+    let mut has_del_extension = false;
     let mut ln_color_from_target = false;
 
     // LS_COLORS validity is checked before enabling color output, so parse
@@ -819,9 +860,15 @@ fn parse_indicator_codes() -> (FxHashMap<Indicator, String>, Vec<(String, String
             };
 
             if let Some(suffix) = key.strip_prefix('*') {
-                if let Some(decoded) = decode_del_escape(value) {
-                    extension_codes.push((suffix.to_string(), decoded));
-                }
+                let decoded = decode_del_escape(value);
+                let has_del = decoded.is_some();
+                has_del_extension |= has_del;
+                raw_extensions.push(ExtensionCode {
+                    suffix: suffix.to_string(),
+                    value: decoded.unwrap_or_else(|| value.to_string()),
+                    has_del,
+                    case_sensitive: false,
+                });
                 continue;
             }
 
@@ -841,10 +888,38 @@ fn parse_indicator_codes() -> (FxHashMap<Indicator, String>, Vec<(String, String
                     }
                     continue;
                 }
-                indicator_codes.insert(indicator, canonicalize_indicator_value(value).into_owned());
+                let decoded = decode_del_escape(value);
+                let raw = decoded.as_deref().unwrap_or(value);
+                indicator_codes.insert(indicator, canonicalize_indicator_value(raw).into_owned());
             }
         }
     }
+
+    let extension_codes = if has_del_extension {
+        let mut last_by_exact: FxHashMap<String, String> = FxHashMap::default();
+        for entry in &raw_extensions {
+            last_by_exact.insert(entry.suffix.clone(), entry.value.clone());
+        }
+        let mut value_by_lower: FxHashMap<String, Option<String>> = FxHashMap::default();
+        for (suffix, value) in &last_by_exact {
+            let lower = suffix.to_ascii_lowercase();
+            value_by_lower
+                .entry(lower)
+                .and_modify(|seen| {
+                    if seen.as_deref() != Some(value.as_str()) {
+                        *seen = None;
+                    }
+                })
+                .or_insert_with(|| Some(value.clone()));
+        }
+        for entry in &mut raw_extensions {
+            let lower = entry.suffix.to_ascii_lowercase();
+            entry.case_sensitive = matches!(value_by_lower.get(&lower), Some(None));
+        }
+        raw_extensions
+    } else {
+        Vec::new()
+    };
 
     (indicator_codes, extension_codes, ln_color_from_target)
 }
