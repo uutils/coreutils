@@ -88,6 +88,10 @@ pub(crate) fn copy_on_write(
                 if !dest_is_symlink
                     && fs::metadata(dest).is_ok_and(|md| !md.permissions().readonly())
                 {
+                    // Once dest is removed it can't be brought back, so first make sure
+                    // that the source can be read.
+                    open_source(source, nofollow)
+                        .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
                     // remove and copy again
                     // TODO: rewrite this to better match linux behavior
                     // linux first opens the source file and destination file then uses the file

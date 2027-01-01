@@ -5283,6 +5283,47 @@ fn test_copy_dir_preserve_permissions_inaccessible_file() {
     assert_metadata_eq!(metadata1, metadata2);
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+fn test_cp_unreadable_source_keeps_target() {
+    if rustix::process::geteuid().is_root() {
+        return; // root can read the source anyway
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("source", "new");
+    at.set_mode("source", 0);
+    at.write("target", "old");
+
+    ucmd.args(&["source", "target"])
+        .fails_with_code(1)
+        .stderr_contains("Permission denied");
+    assert_eq!(at.read("target"), "old");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+fn test_cp_recursive_unreadable_source_keeps_target() {
+    if rustix::process::geteuid().is_root() {
+        return; // root can read the source anyway
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("backup/photos");
+    at.mkdir("photos");
+    at.write("photos/1", "new");
+    at.set_mode("photos/1", 0);
+    at.write("photos/2", "new");
+    at.write("backup/photos/1", "old");
+    at.write("backup/photos/2", "old");
+
+    ucmd.args(&["-r", "photos", "backup"])
+        .fails_with_code(1)
+        .stderr_contains("cannot open 'photos/1' for reading");
+    assert_eq!(at.read("backup/photos/1"), "old");
+    assert_eq!(at.read("backup/photos/2"), "new");
+}
+
 /// Test that copying file to itself with backup fails.
 #[test]
 fn test_same_file_backup() {
