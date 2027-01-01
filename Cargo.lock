@@ -166,7 +166,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -801,7 +801,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1582,9 +1582,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jiff"
-version = "1.1.1"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+checksum = "a0555a5f2ac759c253a55f129e234c771e6fc23d9c904f4ac86b58a6628f1318"
 dependencies = [
  "jiff-core",
  "jiff-static",
@@ -1598,9 +1598,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.1"
+version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+checksum = "5696afae4d60b0c721d361e00360451209d2319fcf23867ad0563e6931f04726"
 dependencies = [
  "log",
 ]
@@ -1618,9 +1618,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.1.1"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+checksum = "d9a9558b2642928ea592329a003faa905f360fd458e4abf7d5e9b801c67d300b"
 dependencies = [
  "jiff-core",
  "proc-macro2",
