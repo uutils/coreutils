@@ -113,6 +113,13 @@ fn test_literal_quoting_on_terminal() {
         .env("QUOTING_STYLE", "literal")
         .terminal_simulation(true)
         .succeeds()
+        .stdout_contains(" a?b\r\n");
+    scene
+        .ucmd()
+        .env("QUOTING_STYLE", "literal")
+        .arg("--show-control-chars")
+        .terminal_simulation(true)
+        .succeeds()
         .stdout_contains(" a\r\nb\r\n");
 }
 
