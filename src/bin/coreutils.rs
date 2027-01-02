@@ -39,13 +39,37 @@ fn matched_utility<T>(name: &[u8], utils: &UtilityMap<T>) -> Option<&'static str
         .copied()
 }
 
+/// When argv0 names no utility, a hardlink or copy acts as its individual binary:
+/// the utility comes from its own file name. This resolves symlinks on the
+/// Linux kernel and FreeBSD.
+/// On Windows, when cmd or PowerShell finds the binary on PATH, this uses the name
+/// stored on the file system, e.g. `TRUE` finds `true.exe` if `true.exe` is the real
+/// name on a case-insensitive file system.
+#[cfg(any(
+    target_os = "android",
+    target_os = "cygwin",
+    target_os = "freebsd",
+    target_os = "linux",
+    windows
+))]
 fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
-    // resolve symlink chain to match with (path-based) AppArmor profile.
-    // Depending on /proc/self/exe is fine since this is an extension.
-    // GNUmakefile installs hardlinks by default.
     let target = std::env::current_exe().ok()?;
     let name = util_name_from_path(&target);
     matched_utility(name.as_encoded_bytes(), utils)
+}
+
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "cygwin",
+    target_os = "freebsd",
+    target_os = "linux",
+    windows
+)))]
+fn utility_from_real<T>(_utils: &UtilityMap<T>) -> Option<&'static str> {
+    // The backend of `std::env::current_exe` must not allow a race caused by the owner
+    // of a symlink to the binary, e.g. argv0 + PATH lookup as a backend is disallowed.
+    // Only a race caused by the owner of the binary is allowed.
+    None
 }
 
 fn usage<T>(utils: &UtilityMap<T>, name: &[u8]) {
@@ -105,9 +129,7 @@ fn main() -> ExitCode {
         // todo: Remove support of "*box" from binary
         uucore::set_utility_is_second_arg();
         args.next()
-    } else if cfg!(target_os = "linux")
-        && let Some(util) = utility_from_real(&utils)
-    {
+    } else if let Some(util) = utility_from_real(&utils) {
         Some(OsString::from(util))
     } else {
         return validation::not_found(binary);
