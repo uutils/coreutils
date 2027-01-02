@@ -347,26 +347,32 @@ pub fn set_utility_is_second_arg() {
     macros::UTILITY_IS_SECOND_ARG.store(true, Ordering::SeqCst);
 }
 
-// args_os() can be expensive to call, it copies all of argv before iterating.
-// So if we want only the first arg or so it's overkill. We cache it.
-#[cfg(windows)]
-static ARGV: LazyLock<Vec<OsString>> = LazyLock::new(|| wild::args_os().collect());
-#[cfg(not(windows))]
-static ARGV: LazyLock<Vec<OsString>> = LazyLock::new(|| std::env::args_os().collect());
+// The first two arguments, saved by `args_os()`. Enough to derive the utility name
+// and the execution phrase.
+static ARGV_HEAD: OnceLock<[Option<OsString>; 2]> = OnceLock::new();
 
-static UTIL_NAME: LazyLock<String> = LazyLock::new(|| {
-    let base_index = usize::from(get_utility_is_second_arg());
-    let is_man = usize::from(ARGV[base_index].eq("manpage"));
-    let argv_index = base_index + is_man;
+/// Get one of the first two arguments, or an empty string if it is missing.
+fn argv_head(index: usize) -> &'static OsStr {
+    if ARGV_HEAD.get().is_none() {
+        // Nobody called `args_os()` yet: call it only to fill `ARGV_HEAD`
+        let _ = args_os();
+    }
+    ARGV_HEAD
+        .get()
+        .and_then(|head| head[index].as_deref())
+        .unwrap_or_default()
+}
+
+static UTIL_NAME: LazyLock<Cow<'static, str>> = LazyLock::new(|| {
+    let name = argv_head(usize::from(get_utility_is_second_arg()));
 
     // Strip directory path to show only utility name
     // (e.g., "mkdir" instead of "./target/debug/mkdir")
     // in version output, error messages, and other user-facing output
-    std::path::Path::new(&ARGV[argv_index])
+    std::path::Path::new(name)
         .file_name()
-        .unwrap_or(&ARGV[argv_index])
+        .unwrap_or(name)
         .to_string_lossy()
-        .into_owned()
 });
 
 static UTILITY_NAME_OVERRIDE: OnceLock<String> = OnceLock::new();
@@ -381,18 +387,15 @@ pub fn set_utility_name(name: String) {
 pub fn util_name() -> &'static str {
     UTILITY_NAME_OVERRIDE
         .get()
-        .map_or_else(|| &*UTIL_NAME, String::as_str)
+        .map_or_else(|| &**UTIL_NAME, String::as_str)
 }
 
-static EXECUTION_PHRASE: LazyLock<String> = LazyLock::new(|| {
+static EXECUTION_PHRASE: LazyLock<Cow<'static, str>> = LazyLock::new(|| {
+    let binary = argv_head(0).to_string_lossy();
     if get_utility_is_second_arg() {
-        ARGV.iter()
-            .take(2)
-            .map(|os_str| os_str.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(" ")
+        format!("{binary} {}", argv_head(1).to_string_lossy()).into()
     } else {
-        ARGV[0].to_string_lossy().into_owned()
+        binary
     }
 });
 
@@ -420,16 +423,24 @@ pub trait Args: Iterator<Item = OsString> + Sized {
 impl<T: Iterator<Item = OsString> + Sized> Args for T {}
 
 /// Returns an iterator over the command line arguments as `OsString`s.
-/// [`args_os()`] can be expensive to call
+/// Each call copies all of argv (and expands globs again on Windows), so call it
+/// once and reuse the result.
 pub fn args_os() -> impl Iterator<Item = OsString> {
-    ARGV.iter().cloned()
+    #[cfg(windows)]
+    let mut args = wild::args_os();
+    #[cfg(not(windows))]
+    let mut args = std::env::args_os();
+
+    let head = std::array::from_fn(|_| args.next());
+    ARGV_HEAD.get_or_init(|| head.clone());
+    head.into_iter().flatten().chain(args)
 }
 
 /// Returns an iterator over the command line arguments as `OsString`s, filtering out empty arguments.
 /// This is useful for handling cases where extra whitespace or empty arguments are present.
-/// [`args_os_filtered()`] can be expensive to call
+/// Like [`args_os()`], it copies all of argv on each call.
 pub fn args_os_filtered() -> impl Iterator<Item = OsString> {
-    ARGV.iter().filter(|arg| !arg.is_empty()).cloned()
+    args_os().filter(|arg| !arg.is_empty())
 }
 
 /// Read a line from stdin and check whether the first character is `'y'` or `'Y'`

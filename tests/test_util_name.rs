@@ -560,6 +560,25 @@ fn coreutils_prog_diagnostics_use_selected_name() {
     assert!(String::from_utf8_lossy(&output.stderr).starts_with("ls:"));
 }
 
+#[rstest::rstest]
+#[case("rm")]
+#[case("--coreutils-prog=rm")]
+#[cfg(all(feature = "rm", unix, not(wasi_runner)))]
+fn execution_phrase_keeps_arguments_as_typed(#[case] util: &str) {
+    let scene = TestScenario::new("dispatch");
+    let binary = scene.bin_path.file_name().unwrap();
+    // Found through PATH, so argv[0] has no directory
+    let output = std::process::Command::new(binary)
+        .env("PATH", scene.bin_path.parent().unwrap())
+        .arg(util)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let expected = format!("Try '{} {util} --help'", binary.display());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&expected), "{stderr}");
+}
+
 // keep this test even if we dropped support of legacy kernel to avoid unnecessary syscall
 #[test]
 #[cfg(all(target_os = "linux", not(wasi_runner)))]

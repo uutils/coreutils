@@ -37,15 +37,15 @@
    ...
    fun:*fluent_syntax*parser*
 }
-# The command line, copied once into a LazyLock static by uucore::args_os().
+# The first few arguments, saved in a static by uucore::args_os().
 {
    uucore-argv
    Memcheck:Leak
    match-leak-kinds: reachable
    ...
-   fun:*uucore*ARGV*
+   fun:*uucore*args_os*
 }
-# Derived from ARGV and cached for error messages ("coreutils cat: ...").
+# Derived from those arguments and cached for error messages ("coreutils cat: ...").
 {
    uucore-execution-phrase
    Memcheck:Leak
