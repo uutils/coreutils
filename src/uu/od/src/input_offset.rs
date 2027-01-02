@@ -47,6 +47,11 @@ impl InputOffset {
         }
     }
 
+    /// Whether no input has been consumed yet, including skipped bytes.
+    pub fn is_at_start(&self) -> bool {
+        self.byte_pos == 0
+    }
+
     /// Increase `byte_pos` and `label` if a label is used.
     /// Fails if `byte_pos` would go past the largest offset.
     pub fn increase_position(&mut self, n: u64) -> UResult<()> {
