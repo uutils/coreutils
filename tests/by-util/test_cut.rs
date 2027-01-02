@@ -1081,6 +1081,13 @@ fn test_failed_write_is_reported() {
         .set_stdout(std::fs::File::create("/dev/full").unwrap())
         .fails()
         .stderr_is("cut: write error: No space left on device\n");
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", &"key=value\n".repeat(5000));
+    ucmd.args(&["-d=", "-f1", "in"])
+        .set_stdout(std::fs::File::create("/dev/full").unwrap())
+        .fails_with_code(1)
+        .stderr_is("cut: write error: No space left on device\n");
 }
 
 #[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
@@ -1337,10 +1344,17 @@ fn test_cut_chars_utf8_mixed_ascii_lines() {
 #[test]
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn test_read_error() {
-    new_ucmd!()
-        .args(&["-c1", "/proc/self/mem"])
-        .fails_with_code(1)
-        .stderr_is("cut: Input/output error\n");
+    for args in [
+        vec!["-c1", "/proc/self/mem"],
+        vec!["-b1", "/proc/self/mem"],
+        vec!["-f1", "/proc/self/mem"],
+        vec!["-w", "-f1", "/proc/self/mem"],
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .fails_with_code(1)
+            .stderr_is("cut: /proc/self/mem: Input/output error\n");
+    }
 }
 
 #[cfg(unix)]

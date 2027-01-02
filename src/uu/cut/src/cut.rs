@@ -13,7 +13,9 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, IsTerminal, Read, Write, stdin, stdout};
 use std::path::Path;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UResult, USimpleError, UUsageError, set_exit_code, strip_errno};
+use uucore::error::{
+    FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code, strip_errno,
+};
 use uucore::i18n::charmap::{Encoding, locale_encoding, mb_char_len};
 use uucore::line_ending::LineEnding;
 use uucore::os_str_as_bytes;
@@ -706,7 +708,7 @@ fn cut_fields_explicit_out_delim<R: Read, W: Write, M: Matcher>(
             )?;
             Ok(true)
         })
-        .map_err(|e| USimpleError::new(1, e.to_string()))
+        .map_err(|e| USimpleError::new(1, strip_errno(&e)))
 }
 
 /// Like [`write_fields_line`], with the input delimiter kept between fields.
@@ -782,7 +784,7 @@ fn cut_fields_implicit_out_delim<R: Read, W: Write, M: Matcher>(
             write_fields_line_implicit(line, out, matcher, ranges, only_delimited, newline_char)?;
             Ok(true)
         })
-        .map_err(|e| USimpleError::new(1, e.to_string()))
+        .map_err(|e| USimpleError::new(1, strip_errno(&e)))
 }
 
 /// Streams and filters fields where the record terminator and
@@ -963,7 +965,7 @@ fn cut_fields_whitespace_trimmed<R: Read, W: Write>(
             )?;
             Ok(true)
         })
-        .map_err(|e| USimpleError::new(1, e.to_string()))
+        .map_err(|e| USimpleError::new(1, strip_errno(&e)))
 }
 
 /// Run field cutting with the given matcher, choosing the explicit- or
@@ -1210,15 +1212,43 @@ fn cut_fields<R: Read, W: Write>(
     }
 }
 
+struct Output<W> {
+    inner: W,
+    failed: bool,
+}
+
+impl<W: Write> Write for Output<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf).inspect_err(|_| self.failed = true)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn cut_error(e: Box<dyn UError>, write_failed: bool, path: Option<&OsString>) -> Box<dyn UError> {
+    if write_failed {
+        USimpleError::new(1, format!("{}: {e}", translate!("cut-error-write-error")))
+    } else if let Some(path) = path {
+        USimpleError::new(1, format!("{}: {e}", path.maybe_quote()))
+    } else {
+        e
+    }
+}
+
 fn cut_files<'a, I>(filenames: I, mode: &Mode)
 where
     I: IntoIterator<Item = &'a OsString>,
 {
     let mut stdin_read = false;
-    let mut out: Box<dyn Write> = if stdout().is_terminal() {
-        Box::new(stdout())
-    } else {
-        Box::new(BufWriter::new(stdout())) as Box<dyn Write>
+    let mut out = Output {
+        inner: if stdout().is_terminal() {
+            Box::new(stdout()) as Box<dyn Write>
+        } else {
+            Box::new(BufWriter::new(stdout()))
+        },
+        failed: false,
     };
 
     for filename in filenames {
@@ -1227,11 +1257,15 @@ where
                 continue;
             }
 
-            show_if_err!(match mode {
+            let result = match mode {
                 Mode::Bytes(ranges, opts) => cut_chars(stdin(), &mut out, ranges, opts, false),
                 Mode::Characters(ranges, opts) => cut_chars(stdin(), &mut out, ranges, opts, true),
                 Mode::Fields(ranges, opts) => cut_fields(stdin(), &mut out, ranges, opts),
-            });
+            };
+            show_if_err!(result.map_err(|e| cut_error(e, out.failed, None)));
+            if out.failed {
+                return;
+            }
 
             stdin_read = true;
         } else {
@@ -1247,21 +1281,17 @@ where
                 continue;
             }
 
-            show_if_err!(
-                File::open(path)
-                    .map_err_context(|| filename.maybe_quote().to_string())
-                    .and_then(|file| {
-                        match &mode {
-                            Mode::Bytes(ranges, opts) => {
-                                cut_chars(file, &mut out, ranges, opts, false)
-                            }
-                            Mode::Characters(ranges, opts) => {
-                                cut_chars(file, &mut out, ranges, opts, true)
-                            }
-                            Mode::Fields(ranges, opts) => cut_fields(file, &mut out, ranges, opts),
-                        }
-                    })
-            );
+            let result = File::open(path)
+                .map_err(|e| -> Box<dyn UError> { e.into() })
+                .and_then(|file| match &mode {
+                    Mode::Bytes(ranges, opts) => cut_chars(file, &mut out, ranges, opts, false),
+                    Mode::Characters(ranges, opts) => cut_chars(file, &mut out, ranges, opts, true),
+                    Mode::Fields(ranges, opts) => cut_fields(file, &mut out, ranges, opts),
+                });
+            show_if_err!(result.map_err(|e| cut_error(e, out.failed, Some(filename))));
+            if out.failed {
+                return;
+            }
         }
     }
 
