@@ -58,6 +58,25 @@ fn test_util_name_with_dot(#[case] name: &str, #[case] exit_code: i32) {
     ts.cmd(&name).run().code_is(exit_code).no_output();
 }
 
+#[rstest::rstest]
+#[case("false")]
+#[case("invalid")]
+#[cfg(all(feature = "env", target_os = "linux"))]
+fn binary_name_argv0_execfn_protection(#[case] execfn: &str) {
+    let ts = TestScenario::new("env");
+    let real_bin = ts.fixtures.plus("hard-env");
+    let fake_execfn = ts.fixtures.plus(execfn);
+    hard_link_or_copy(&ts.bin_path, &real_bin);
+    symlink_file(&real_bin, &fake_execfn).unwrap();
+    ts.ucmd()
+        .arg("-a")
+        .arg(format!("/usr/bin/{execfn}"))
+        .arg(&fake_execfn)
+        .arg("--version")
+        .succeeds()
+        .stdout_contains("env (uutils");
+}
+
 // The multicall `coreutils` binary already has the strongest AppArmor
 // profile, so argv0 may safely select the utility.
 #[test]
@@ -75,27 +94,29 @@ fn binary_name_argv0_coreutils() {
 }
 
 #[rstest::rstest]
-#[case::memfd(true, "/proc/self/fd")] // /proc/self/exe points /memfd:
-#[case::dev_fd_pointing_file(false, "/dev/fd")] // /proc/self/exe points a real file
-#[cfg(all(feature = "true", target_os = "linux", target_env = "gnu"))]
-fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str) {
+#[case::memfd(true, "/proc/self/fd", "true")] // /proc/self/exe points /memfd:
+#[case::dev_fd_pointing_file(false, "/dev/fd", "not-false")] // /proc/self/exe points a real file
+#[cfg(all(feature = "true", target_os = "linux"))]
+fn binary_name_fd(#[case] use_memfd: bool, #[case] at_execfn_dir: &str, #[case] argv0: &str) {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     use std::process::Command;
+    let ts = TestScenario::new("true");
     let file = if use_memfd {
-        let ts = TestScenario::new("true");
-        let fd = rustix::fs::memfd_create("a", rustix::fs::MemfdFlags::empty()).unwrap();
+        let fd =
+            rustix::fs::memfd_create("/usr/bin/false", rustix::fs::MemfdFlags::empty()).unwrap();
         let mut file = std::fs::File::from(fd);
         let mut source = std::fs::File::open(&ts.bin_path).unwrap();
         std::io::copy(&mut source, &mut file).unwrap();
         file
     } else {
-        let coreutils = uutests::util::get_tests_binary();
-        std::fs::File::open(coreutils).unwrap()
+        let real_bin = ts.fixtures.plus("hard-true");
+        hard_link_or_copy(&ts.bin_path, &real_bin);
+        std::fs::File::open(real_bin).unwrap()
     };
     let raw_fd = file.as_raw_fd();
     assert!(
         Command::new(format!("{at_execfn_dir}/{raw_fd}"))
-            .arg0("true")
+            .arg0(argv0)
             .output()
             .unwrap()
             .status
@@ -375,6 +396,7 @@ fn test_sorted_utils() {
     assert!(out.lines().filter(|s| !s.is_empty()).is_sorted());
 }
 
+// even false is enabled, false  -> ... -> echo mimics individual echo binary if echo is installed as hardlink
 #[cfg(all(target_os = "linux", feature = "echo"))]
 #[rstest::rstest]
 #[case::relative_target_absolute_alias(false, false, false, true)]
@@ -404,16 +426,16 @@ fn test_utility_alias_symlink_chain(
     } else {
         std::path::PathBuf::from("bin/echo")
     };
-    symlink_file(target, at.plus("dummy")).unwrap();
+    symlink_file(target, at.plus("not-false")).unwrap();
     let binary = if path_lookup {
-        std::path::PathBuf::from("dummy")
+        std::path::PathBuf::from("not-false")
     } else {
-        at.plus("dummy")
+        at.plus("not-false")
     };
     let mut command = Command::new(binary);
     command.args(["hello", "world"]).current_dir(at.plus("bin"));
     if unset_path {
-        command.arg0("dummy").env_remove("PATH");
+        command.arg0("not-false").env_remove("PATH");
     } else {
         command.env("PATH", at.root_dir_resolved());
     }
@@ -585,7 +607,7 @@ fn coreutils_kernel_6_3_lacks_prctl_no_proc() {
 }
 
 #[test]
-#[cfg(all(unix, not(wasi_runner), feature = "true"))]
+#[cfg(all(target_os = "linux", not(wasi_runner), feature = "true"))]
 fn coreutils_use_argv0_when_real_name_is_broken() {
     let ts = TestScenario::new("coreutils");
     // When VM accidentally saw host's /proc/self/exe, we misunderstand that the binary has
@@ -596,4 +618,51 @@ fn coreutils_use_argv0_when_real_name_is_broken() {
     symlink_file(&real, &symlink).unwrap();
     // Fallback to argv0
     ts.cmd(&symlink).succeeds().no_output();
+}
+
+#[rstest::rstest]
+#[case("true")]
+#[case("uutrue")]
+#[cfg(all(
+    target_os = "linux",
+    not(wasi_runner),
+    feature = "cp",
+    feature = "true"
+))]
+fn coreutils_usr_bin_no_readlink_fast_path(#[case] name: &str) {
+    // /usr/bin/true does not `readlink(2)` `/proc/self/exe` since it is protected by package manager.
+    // `GNUmakefile` with `LN=ln -s` installs symlinks.
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new("coreutils");
+    let coreutils = &ts.bin_path.display();
+    ts.cmd("unshare")
+        .args(&["-rm", "sh", "-c"])
+        .arg(format!("mount -t tmpfs tmpfs /usr/bin && {coreutils} cp {coreutils} /usr/bin/cp && cp -s /usr/bin/cp /usr/bin/{name} && /usr/bin/{name} --typo"))
+        .succeeds();
+}
+
+#[test]
+#[cfg(all(
+    target_os = "linux",
+    not(wasi_runner),
+    feature = "mkdir",
+    feature = "cp",
+    feature = "true"
+))]
+fn coreutils_usr_bin_nest() {
+    // /usr/bin/uu/true does not have fast-path like `/usr/bin/true`.
+    // This is debatable limitation for secirity because root can change AppArmor polocy.
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new("coreutils");
+    let coreutils = &ts.bin_path.display();
+    ts.cmd("unshare")
+        .args(&["-rm", "sh", "-c"])
+        .arg(format!("mount -t tmpfs tmpfs /usr/bin && {coreutils} mkdir -p /usr/bin/uu && {coreutils} cp {coreutils} /usr/bin/cp && cp -s /usr/bin/cp /usr/bin/uu/true && /usr/bin/uu/true --typo"))
+        .fails();
 }
