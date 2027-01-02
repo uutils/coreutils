@@ -536,6 +536,13 @@ fn print_lines<R: FdReadable>(
     let stdout = stdout.lock();
     // Add a 32K buffer for stdout - this greatly improves performance.
     let mut writer = BufWriter::with_capacity(32 * 1024, stdout);
+    // Without numbering or squeezing, nothing depends on where lines start, so a newline can be
+    // converted like any other byte.
+    let whole_buffer_table =
+        (options.show_nonprint && options.number == NumberingMode::None && !options.squeeze_blank)
+            .then(|| nonprint_table(options))
+            .transpose()
+            .map_err(CatError::Write)?;
 
     loop {
         let n = match handle.reader.read(&mut in_buf) {
@@ -545,6 +552,11 @@ fn print_lines<R: FdReadable>(
             Err(e) => return Err(e.into()),
         };
         let in_buf = &in_buf[..n];
+        if let Some(table) = &whole_buffer_table {
+            write_nonprint_buffer(in_buf, &mut writer, table).map_err(CatError::Write)?;
+            writer.flush().map_err(CatError::Write)?;
+            continue;
+        }
         let mut pos = 0;
         while let Some(in_buf_pos) = in_buf.get(pos) {
             // skip empty line_number enumerating them if needed
@@ -708,6 +720,49 @@ fn write_nonprint_to_end<W: Write>(in_buf: &[u8], writer: &mut W, tab: &[u8]) ->
         count += 1;
     }
     Ok(count)
+}
+
+/// Longest notation of a byte, as in `M-^?`
+const MAX_NOTATION_LEN: usize = 4;
+
+/// How a byte is shown, and the length of that notation.
+type Notation = ([u8; MAX_NOTATION_LEN], usize);
+
+/// The notation of every byte, newline included.
+fn nonprint_table(options: &OutputOptions) -> io::Result<[Notation; 256]> {
+    let mut table = [([0; MAX_NOTATION_LEN], 0); 256];
+    for (byte, (notation, len)) in (0..=u8::MAX).zip(&mut table) {
+        let mut unused = notation.as_mut_slice();
+        if byte == b'\n' {
+            unused.write_all(options.end_of_line().as_bytes())?;
+        } else {
+            write_nonprint_to_end(&[byte], &mut unused, options.tab().as_bytes())?;
+        }
+        *len = MAX_NOTATION_LEN - unused.len();
+    }
+    Ok(table)
+}
+
+/// Convert a whole buffer, which may contain any number of lines.
+fn write_nonprint_buffer<W: Write>(
+    in_buf: &[u8],
+    writer: &mut W,
+    table: &[Notation; 256],
+) -> io::Result<()> {
+    const CHUNK_LEN: usize = 1024;
+
+    let mut out = [0; CHUNK_LEN * MAX_NOTATION_LEN];
+    for chunk in in_buf.chunks(CHUNK_LEN) {
+        let mut out_len = 0;
+        for &byte in chunk {
+            // Copying the whole array is faster than just the part in use.
+            let (notation, len) = table[usize::from(byte)];
+            out[out_len..out_len + MAX_NOTATION_LEN].copy_from_slice(&notation);
+            out_len += len;
+        }
+        writer.write_all(&out[..out_len])?;
+    }
+    Ok(())
 }
 
 fn write_end_of_line<W: Write>(
