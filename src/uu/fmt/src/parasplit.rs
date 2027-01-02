@@ -392,6 +392,9 @@ pub struct ParagraphStream<'a> {
     next_mail: bool,
     saw_tab: bool,
     opts: &'a FmtOptions,
+    /// In tagged mode, the indent of the lines after the first one in the
+    /// previous paragraph. GNU fmt carries it over to the next paragraph.
+    tagged_indent: usize,
 }
 
 impl ParagraphStream<'_> {
@@ -403,6 +406,7 @@ impl ParagraphStream<'_> {
             next_mail: true,
             saw_tab: false,
             opts,
+            tagged_indent: 0,
         }
     }
 
@@ -505,19 +509,21 @@ impl Iterator for ParagraphStream<'_> {
                     prefix_indent_len = fl.prefix_indent_len;
 
                     // In tagged mode, until a second line gives the indent, GNU fmt
-                    // puts the following lines right after the prefix, 3 columns in
-                    // when the first line starts at column 0.
+                    // keeps the indent of the previous paragraph's following lines.
+                    // If that is the first line's indent, it uses 3 columns when the
+                    // first line starts at column 0, and none after the prefix otherwise.
                     if self.opts.tagged {
                         let prefix_end = indent_str
                             .iter()
                             .rposition(|&b| !is_fmt_whitespace_byte(b))
                             .map_or(0, |i| i + 1);
                         indent_str.truncate(prefix_end);
-                        indent_len = indent_width(&indent_str, self.opts.tabwidth);
-                        if fl.indent_len == 0 {
-                            indent_str.extend_from_slice(b"   ");
-                            indent_len = 3;
+                        let prefix_width = indent_width(&indent_str, self.opts.tabwidth);
+                        if self.tagged_indent == fl.indent_len {
+                            self.tagged_indent = if fl.indent_len == 0 { 3 } else { 0 };
                         }
+                        indent_len = prefix_width.max(self.tagged_indent);
+                        indent_str.resize(prefix_end + indent_len - prefix_width, b' ');
                     }
                 }
             } else if self.opts.split_only {
@@ -542,6 +548,9 @@ impl Iterator for ParagraphStream<'_> {
                 indent_str.clear();
                 indent_str.extend_from_slice(&fl.line[..fl.indent_end]);
                 indent_len = fl.indent_len;
+                if self.opts.tagged {
+                    self.tagged_indent = indent_len;
+                }
 
                 second_done = true;
             } else {
