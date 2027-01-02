@@ -839,7 +839,7 @@ jobs:
         fail_ci_if_error: false
 
   test_openssl_dynamic:
-    name: Build/OpenSSL (dynamic)
+    name: Build/OpenSSL (dynamic, ${{ matrix.job.backend }})
     needs: [ min_version, deps ]
     runs-on: ${{ matrix.job.os }}
     timeout-minutes: 60
@@ -849,7 +849,8 @@ jobs:
         job:
           # Linux: exercises OPENSSL_NO_VENDOR=1 (dynamic against system libcrypto). ubuntu-latest ships libssl-dev
           # binaries with OPENSSL_NO_VENDOR=0 are tested and published at build job
-          - { os: ubuntu-latest, features: "md5sum,sha1sum,sha224sum,sha256sum,sha384sum,sha512sum,cksum,openssl" }
+          - { os: ubuntu-latest, backend: linked, features: "cksum,openssl" }
+          - { os: ubuntu-latest, backend: on-demand, features: cksum }
           # macOS: vendored only — system libcrypto needs OPENSSL_DIR
           # pointing at Homebrew, which isn't worth wiring up for a smoke test.
           # MinGW(UCRT): done at make.yml as actual consumer is MSYS2 only
@@ -877,7 +878,13 @@ jobs:
         RUST_BACKTRACE: "1"
       run: |
         cargo nextest run --hide-progress-bar --profile ci \
-          --no-default-features --features "${{ matrix.job.features }}"
+          --no-default-features \
+          --features "md5sum,sha1sum,sha224sum,sha256sum,sha384sum,sha512sum,${{ matrix.job.features }}"
+    - name: Verify that OpenSSL accepts SHA-256 without a Rust fallback
+      if: matrix.job.backend == 'on-demand'
+      run: |
+        cargo test -p uucore --lib --no-default-features --features checksum \
+          checksum::libcrypto::sha256_uses_libcrypto -- --ignored
 
   test_no_diagnostics:
     name: Build/No-diagnostics

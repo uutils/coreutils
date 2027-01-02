@@ -42,6 +42,17 @@ Additionally, support for SELinux must be explicitly enabled with the
 
 We recommend including all the utilities that a platform supports.
 
+## System OpenSSL 3 for checksums
+
+On dynamically linked GNU/Linux, the default build tries to load
+`libcrypto.so.3` on the first MD5, SHA-1 or SHA-2 request. If the library
+is unavailable, incompatible or refuses the digest, the utility uses
+the Rust implementation. Other utilities such as `cat` skip this lookup.
+
+The default build needs no OpenSSL package dependency. Use the existing
+`--features openssl` to explicitly link OpenSSL. With `OPENSSL_NO_VENDOR=1`,
+the system library is then a startup dependency of the multicall binary.
+
 ## Compilation parameters
 
 There are several compile-time flags that allow you to tune the coreutils to

@@ -89,6 +89,7 @@ jiff = "1.0"
 jiff-icu = "1.0"
 jiff-tzdb = "1.0"
 libc = "0.2.191"
+libloading = "0.8.9"
 lscolors = { version = "0.21.0", default-features = false, features = [
   "gnu_legacy",
 ] }
@@ -439,9 +440,8 @@ json = [
   "wc?/json",
   "who?/json",
 ]
-# Opt-in: use OpenSSL (libcrypto) for md5/sha1/sha2-family digests in the
-# checksum utilities instead of the pure-Rust crates. Provides large speedups
-# on CPUs without SHA-NI.
+# Explicitly link OpenSSL for MD5, SHA-1 and SHA-2. Without this feature,
+# dynamically linked GNU/Linux builds try system libcrypto on demand.
 #
 # Enable with: `cargo build --release --features openssl`
 #
@@ -450,8 +450,7 @@ json = [
 # libcrypto/libssl dynamically instead, set `OPENSSL_NO_VENDOR=1` at build time.
 #
 # The `?/openssl` entries propagate the choice into each standalone checksum
-# crate only when that crate is itself enabled, so disabling this feature
-# genuinely turns OpenSSL off everywhere.
+# crate only when that crate is itself enabled.
 openssl = [
   "cksum?/openssl",
   "md5sum?/openssl",

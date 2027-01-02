@@ -40,6 +40,7 @@ checksum-error-zero-check = the --zero option is not supported when verifying ch
 checksum-error-text-after-tag = --tag does not support --text mode
 checksum-error-algorithm-not-supported-with-check = --check is not supported with --algorithm={"{"}bsd,sysv,crc,crc32b{"}"}
 checksum-error-unknown-algorithm = unknown algorithm: { $algorithm }: clap should have prevented this case
+checksum-error-openssl = OpenSSL error: { $error }
 
 # Diagnostic labels: what the caret points at in a SIZE
 size-diag-label-invalid-suffix = not a known unit
