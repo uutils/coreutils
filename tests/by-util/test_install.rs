@@ -509,6 +509,28 @@ fn test_install_preserve_timestamps() {
     );
 }
 
+#[rstest]
+#[case::read_only("444")]
+#[case::no_permissions("000")]
+fn test_install_preserve_timestamps_without_write_permission(#[case] mode: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+    at.make_file("source")
+        .set_times(fs::FileTimes::new().set_accessed(time).set_modified(time))
+        .unwrap();
+
+    ucmd.args(&["-p", "-m", mode, "source", "target"])
+        .succeeds()
+        .no_output();
+
+    let metadata = at.metadata("target");
+    assert_eq!(metadata.modified().unwrap(), time);
+    assert_eq!(
+        metadata.permissions().mode() & 0o7777,
+        u32::from_str_radix(mode, 8).unwrap()
+    );
+}
+
 #[test]
 #[cfg(not(target_os = "openbsd"))]
 fn test_install_compare_preserve_timestamps() {
