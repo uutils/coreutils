@@ -1604,6 +1604,52 @@ fn test_cp_arg_no_clobber_twice() {
     assert_eq!(at.read(TEST_HELLO_WORLD_DEST), "");
 }
 
+#[rstest]
+#[case::missing("missing")]
+#[case::trailing_slash("dest/")]
+fn test_cp_keeps_dest_if_source_not_found(
+    #[case] source: &str,
+    #[values(
+        "--remove-destination",
+        "--force",
+        "--backup=simple",
+        "--no-clobber",
+        "--update=none"
+    )]
+    option: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("dest", "content");
+    at.set_readonly("dest"); // else `--force` doesn't remove it
+
+    ucmd.args(&[option, source, "dest"])
+        .fails()
+        .stderr_contains("cannot stat");
+
+    assert_eq!(at.read("dest"), "content");
+    assert!(!at.file_exists("dest~"));
+}
+
+#[uutests::wasi_ignore(SymlinkHardlinkCaps)]
+#[test]
+fn test_remove_destination_fails_if_source_points_to_dest() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.symlink_file("file", "dest");
+    at.symlink_file("dest", "source");
+
+    ucmd.args(&[
+        "--remove-destination",
+        "--attributes-only",
+        "source",
+        "dest",
+    ])
+    .fails()
+    .stderr_contains("cannot stat");
+
+    assert!(!at.file_exists("dest"));
+}
+
 #[test]
 fn test_cp_arg_force() {
     let (at, mut ucmd) = at_and_ucmd!();
