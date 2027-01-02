@@ -6,11 +6,10 @@
 // spell-checker:ignore (ToDO) ugoa cmode
 
 use clap::builder::ValueParser;
-use clap::parser::ValuesRef;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write, stdout};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(not(windows))]
 use uucore::error::ExitCode;
 use uucore::error::{FromIo, UResult, USimpleError};
@@ -115,7 +114,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         context,
     };
 
-    exec(dirs, &config);
+    for dir in dirs {
+        show_if_err!(mkdir(Path::new(dir), &config));
+    }
 
     Ok(())
 }
@@ -174,18 +175,6 @@ pub fn uu_app() -> Command {
                 .value_parser(ValueParser::os_string())
                 .value_hint(clap::ValueHint::DirPath),
         )
-}
-
-/**
- * Create the list of new directories
- */
-fn exec(dirs: ValuesRef<OsString>, config: &Config) {
-    for dir in dirs {
-        let path_buf = PathBuf::from(dir);
-        let path = path_buf.as_path();
-
-        show_if_err!(mkdir(path, config));
-    }
 }
 
 /// Create directory at a given `path`.
