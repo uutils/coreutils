@@ -262,12 +262,29 @@ fn test_tabs_with_invalid_chars() {
         .stderr_contains("tab size contains invalid character(s): 'x2'");
 }
 
-#[test]
-fn test_tabs_shortcut_with_too_large_size() {
-    let arg = format!("-{}", u128::MAX);
-    let expected_error = "tab stop is too large";
+#[rstest]
+#[case::single("--tabs=99999999999999999999999999999999999999")]
+#[case::last_in_list("--tabs=1,99999999999999999999999999999999999999")]
+#[case::increment("--tabs=+99999999999999999999999999999999999999")]
+#[case::extend_after_list("--tabs=1,/99999999999999999999999999999999999999")]
+// Only the number is named, not what follows it.
+#[case::trailing_character("--tabs=99999999999999999999999999999999999999x")]
+fn test_tabs_with_too_large_size(#[case] arg: &str) {
+    new_ucmd!()
+        .arg(arg)
+        .fails()
+        .stderr_is("unexpand: tab stop is too large '99999999999999999999999999999999999999'\n");
+}
 
-    new_ucmd!().arg(arg).fails().stderr_contains(expected_error);
+#[rstest]
+#[case::single("-99999999999999999999999999999999999999")]
+#[case::last_in_list("-1,99999999999999999999999999999999999999")]
+fn test_tabs_shortcut_with_too_large_size(#[case] arg: &str) {
+    // Unlike with `--tabs`, GNU does not name the number here.
+    new_ucmd!()
+        .arg(arg)
+        .fails()
+        .stderr_is("unexpand: tab stop is too large\n");
 }
 
 #[test]
