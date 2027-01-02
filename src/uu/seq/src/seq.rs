@@ -219,7 +219,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             Format::<num_format::Float, &ExtendedBigDecimal>::parse(str).map_err(|error| {
                 uucore::diagnostics::error_after_report(
                     diag_args.as_deref(),
-                    error,
+                    SeqError::invalid_format(str, error),
                     |args, error| diagnostics::render(args, str, error),
                 )
             })?;
