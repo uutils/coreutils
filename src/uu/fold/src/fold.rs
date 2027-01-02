@@ -62,36 +62,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let bytes = matches.get_flag(options::BYTES);
     let characters = matches.get_flag(options::CHARACTERS);
     let spaces = matches.get_flag(options::SPACES);
-    let poss_width = matches.get_one::<String>(options::WIDTH).cloned();
-
-    // leading blanks are skipped, trailing ones are not.
-    let width = match poss_width {
-        Some(inp_width) => match inp_width
-            .trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C'])
-            .parse::<usize>()
-        {
-            Ok(0 | TOO_WIDE..) => {
-                return Err(USimpleError::new(
-                    1,
-                    translate!("fold-error-width-out-of-range", "width" => inp_width.quote()),
-                ));
-            }
-            Ok(parsed_width) => parsed_width,
-            Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
-                return Err(USimpleError::new(
-                    1,
-                    translate!("fold-error-width-out-of-range", "width" => inp_width.quote()),
-                ));
-            }
-            Err(_) => {
-                return Err(USimpleError::new(
-                    1,
-                    translate!("fold-error-illegal-width", "width" => inp_width.quote()),
-                ));
-            }
-        },
-        None => 80,
-    };
+    // GNU validates every width given, even one that a later width overrides.
+    let mut width = 80;
+    if let Some(widths) = matches.get_many::<String>(options::WIDTH) {
+        for inp_width in widths {
+            width = parse_width(inp_width)?;
+        }
+    }
 
     let files = match matches.get_many::<OsString>(options::FILE) {
         Some(v) => v.cloned().collect(),
@@ -101,6 +78,28 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     fold(&files, bytes, characters, spaces, width)
 }
 
+fn parse_width(inp_width: &str) -> UResult<usize> {
+    // leading blanks are skipped, trailing ones are not.
+    match inp_width
+        .trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C'])
+        .parse::<usize>()
+    {
+        Ok(0 | TOO_WIDE..) => Err(USimpleError::new(
+            1,
+            translate!("fold-error-width-out-of-range", "width" => inp_width.quote()),
+        )),
+        Ok(parsed_width) => Ok(parsed_width),
+        Err(e) if *e.kind() == IntErrorKind::PosOverflow => Err(USimpleError::new(
+            1,
+            translate!("fold-error-width-out-of-range", "width" => inp_width.quote()),
+        )),
+        Err(_) => Err(USimpleError::new(
+            1,
+            translate!("fold-error-illegal-width", "width" => inp_width.quote()),
+        )),
+    }
+}
+
 pub fn uu_app() -> Command {
     Command::new("fold")
         .version(uucore::crate_version!())
@@ -108,7 +107,9 @@ pub fn uu_app() -> Command {
         .override_usage(format_usage(&translate!("fold-usage")))
         .about(translate!("fold-about"))
         .infer_long_args(true)
-        // GNU lets a later width override an earlier one, e.g. `fold -w3 -w5`.
+        // Allow a flag to be repeated, e.g. `fold -b -b`. Width is not overridden
+        // here: it uses ArgAction::Append so every value is kept, then each one
+        // is validated and the last is used.
         .args_override_self(true)
         .arg(
             Arg::new(options::BYTES)
@@ -138,6 +139,7 @@ pub fn uu_app() -> Command {
                 .short('w')
                 .help(translate!("fold-width-help"))
                 .value_name("WIDTH")
+                .action(ArgAction::Append)
                 .allow_hyphen_values(true),
         )
         .arg(
@@ -184,8 +186,8 @@ fn takes_width_value(arg: &OsStr) -> bool {
 ///
 /// GNU processes options left to right, so the last width given wins no matter
 /// which spelling was used (`fold -w3 -5` folds at 5). Rewriting in place keeps
-/// that ordering and lets clap apply the same last-one-wins rule, via
-/// `args_override_self`.
+/// that ordering. Each width is kept by `ArgAction::Append`, checked in order,
+/// and the last one is used.
 ///
 /// An argument is only the obsolete form when it is not already being consumed
 /// as the value of `-w`/`--width`, and has not been placed after a `--`
