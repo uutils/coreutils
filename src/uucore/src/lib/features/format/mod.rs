@@ -456,6 +456,11 @@ impl<F: Formatter<T>, T> Format<F, T> {
         w.write_all(&self.suffix)?;
         Ok(())
     }
+
+    /// Write only the formatted value, without the text around the conversion.
+    pub fn fmt_value(&self, mut w: impl Write, f: T) -> std::io::Result<()> {
+        self.formatter.fmt(&mut w, f)
+    }
 }
 
 #[cfg(test)]

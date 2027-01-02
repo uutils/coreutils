@@ -17,6 +17,7 @@ use uucore::error::{FromIo, UResult};
 use uucore::extendedbigdecimal::ExtendedBigDecimal;
 use uucore::format::num_format::FloatVariant;
 use uucore::format::{Format, num_format};
+use uucore::parser::num_parser::ExtendedParser;
 use uucore::{fast_inc::fast_inc, format_usage};
 
 mod diagnostics;
@@ -417,6 +418,34 @@ fn done_printing<T: Zero + PartialOrd>(next: &T, increment: &T, last: &T) -> boo
     }
 }
 
+/// Whether `value`, as printed by `format`, reads back as exactly `last`, and
+/// prints differently from `previous`. Only the conversion itself is considered,
+/// not the text around it.
+fn prints_as_last(
+    format: &Format<num_format::Float, &ExtendedBigDecimal>,
+    value: &ExtendedBigDecimal,
+    previous: &ExtendedBigDecimal,
+    last: &ExtendedBigDecimal,
+) -> std::io::Result<bool> {
+    // -0 and 0 are the same number here.
+    let normalize = |n: ExtendedBigDecimal| match n {
+        ExtendedBigDecimal::MinusZero => ExtendedBigDecimal::zero(),
+        n => n,
+    };
+    let mut printed = Vec::new();
+    format.fmt_value(&mut printed, value)?;
+    let reads_as_last = std::str::from_utf8(&printed)
+        .ok()
+        .and_then(|s| ExtendedBigDecimal::extended_parse(s).ok())
+        .is_some_and(|n| normalize(n) == normalize(last.clone()));
+    if !reads_as_last {
+        return Ok(false);
+    }
+    let mut printed_previous = Vec::new();
+    format.fmt_value(&mut printed_previous, previous)?;
+    Ok(printed != printed_previous)
+}
+
 /// Arbitrary precision decimal number code path ("slow" path)
 fn print_seq(
     range: RangeFloat,
@@ -454,18 +483,28 @@ fn print_seq(
     }
 
     let mut value = first;
+    let mut previous = None;
 
-    let mut is_first_iteration = true;
     while !done_printing(&value, &increment, &last) {
-        if !is_first_iteration {
+        if previous.is_some() {
             stdout.write_all(separator.as_encoded_bytes())?;
         }
         format.fmt(&mut stdout, &value)?;
         // TODO Implement augmenting addition.
-        value = value + increment.clone();
-        is_first_iteration = false;
+        let next = value.clone() + increment.clone();
+        previous = Some(value);
+        value = next;
     }
-    if !is_first_iteration {
+    // Like GNU, also print the first number past LAST if it prints as LAST and
+    // differently from the number before it, so that a format with fewer digits
+    // than the numbers doesn't stop short of LAST.
+    if let Some(previous) = &previous
+        && prints_as_last(format, &value, previous, &last)?
+    {
+        stdout.write_all(separator.as_encoded_bytes())?;
+        format.fmt(&mut stdout, &value)?;
+    }
+    if previous.is_some() {
         stdout.write_all(terminator.as_encoded_bytes())?;
     }
     stdout.flush()?;
