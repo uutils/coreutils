@@ -451,3 +451,47 @@ fn test_csh_output_escapes_bang() {
         .succeeds()
         .stdout_only("LS_COLORS='*.hey!=01;33:';\nexport LS_COLORS\n");
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .args(&["-b", name])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("dircolors: {name}: No such file or directory\n"));
+}
+
+#[test]
+fn test_bidi_filename_invalid_line() {
+    let name = "\u{2066}";
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write(name, "foo\n");
+    ucmd.args(&["-b", name])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!(
+            "dircolors: {name}:1: invalid line;  missing second token\n"
+        ));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_colon_filename_error_is_quoted() {
+    new_ucmd!()
+        .args(&["-b", "host:{a,b}"])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only("dircolors: 'host:{a,b}': No such file or directory\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_colon_filename_invalid_line_is_quoted() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a:b", "foo\n");
+    ucmd.args(&["-b", "a:b"])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only("dircolors: 'a:b':1: invalid line;  missing second token\n");
+}

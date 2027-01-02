@@ -851,3 +851,35 @@ fn test_realpath_canonicalize_vs_existing() {
         }
     }
 }
+
+#[test]
+fn test_bidi_filename_error() {
+    let name = "\u{2066}";
+    new_ucmd!()
+        .args(&["-e", name])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("realpath: {name}: No such file or directory\n"));
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::colon("host:{a,b}", "'host:{a,b}'")]
+#[case::colon_and_bidi("a:\u{2066}", "'a:\u{2066}'")]
+fn test_colon_filename_error_is_quoted(#[case] name: &str, #[case] quoted: &str) {
+    new_ucmd!()
+        .args(&["-e", name])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only(format!("realpath: {quoted}: No such file or directory\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_colon_relative_base_error_is_quoted() {
+    new_ucmd!()
+        .args(&["-e", "--relative-base=r:q", "."])
+        .env("LC_ALL", "C.UTF-8")
+        .fails_with_code(1)
+        .stderr_only("realpath: 'r:q': No such file or directory\n");
+}
