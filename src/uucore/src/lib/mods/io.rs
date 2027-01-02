@@ -131,6 +131,21 @@ impl AsFd for StdinRaw {
     }
 }
 
+/// Buffered standard input that returns read errors such as `EBADF` instead
+/// of treating them as end of file when `rustix` is enabled on non-Windows.
+#[cfg(all(feature = "rustix", not(windows)))]
+pub type StdinReader = io::BufReader<StdinRaw>;
+#[cfg(not(all(feature = "rustix", not(windows))))]
+pub type StdinReader = io::StdinLock<'static>;
+
+/// Opens a [`StdinReader`] for standard input.
+pub fn stdin_reader() -> StdinReader {
+    #[cfg(all(feature = "rustix", not(windows)))]
+    return io::BufReader::new(StdinRaw::new());
+    #[cfg(not(all(feature = "rustix", not(windows))))]
+    return io::stdin().lock();
+}
+
 // create writer without buffering
 // catch `EBADF` when fd is read-only or closed
 #[cfg(all(feature = "rustix", not(windows)))]
@@ -143,6 +158,21 @@ impl<T: AsFd> io::Write for RawWriter<T> {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// Unbuffered standard output that returns write errors such as `EBADF` when
+/// `rustix` is enabled on non-Windows.
+#[cfg(all(feature = "rustix", not(windows)))]
+pub type StdoutRaw = RawWriter<io::Stdout>;
+#[cfg(not(all(feature = "rustix", not(windows))))]
+pub type StdoutRaw = io::Stdout;
+
+/// Opens a [`StdoutRaw`] writer for standard output.
+pub fn stdout_raw() -> StdoutRaw {
+    #[cfg(all(feature = "rustix", not(windows)))]
+    return RawWriter(io::stdout());
+    #[cfg(not(all(feature = "rustix", not(windows))))]
+    return io::stdout();
 }
 
 // TODO(MSRV>=1.102): remove stdout_line <https://github.com/rust-lang/rust/pull/166117>

@@ -8,12 +8,12 @@
 use clap::{Arg, ArgAction, Command};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Stdin, Stdout, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::num::IntErrorKind;
 use uucore::char_width::char_info_at;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, set_exit_code};
-use uucore::io::InputReader;
+use uucore::io::{InputReader, ReadWriteError, StdinReader, StdoutRaw, stdin_reader, stdout_raw};
 use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 use uucore::{format_usage, show};
@@ -286,7 +286,7 @@ pub fn uu_app() -> Command {
         )
 }
 
-fn open(path: &OsString) -> UResult<BufReader<InputReader<File, Stdin>>> {
+fn open(path: &OsString) -> UResult<InputReader<BufReader<File>, StdinReader>> {
     // some platforms show different read error
     #[cfg(any(target_os = "wasi", windows))]
     {
@@ -299,12 +299,12 @@ fn open(path: &OsString) -> UResult<BufReader<InputReader<File, Stdin>>> {
         }
     }
     if path == "-" {
-        return Ok(BufReader::new(InputReader::Stdin(stdin())));
+        return Ok(InputReader::Stdin(stdin_reader()));
     }
     let f = File::open(path).map_err_context(|| locale_aware_shell_escape(path))?;
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     let _ = rustix::fs::fadvise(&f, 0, None, rustix::fs::Advice::Sequential);
-    Ok(BufReader::new(InputReader::File(f)))
+    Ok(InputReader::File(BufReader::new(f)))
 }
 
 fn next_tabstop(tab_config: &TabConfig, col: usize) -> Option<usize> {
@@ -355,11 +355,11 @@ fn next_tabstop(tab_config: &TabConfig, col: usize) -> Option<usize> {
 }
 
 fn write_tabs(
-    output: &mut BufWriter<Stdout>,
+    output: &mut BufWriter<StdoutRaw>,
     tab_config: &TabConfig,
     print_state: &mut PrintState,
     amode: bool,
-) -> UResult<()> {
+) -> std::io::Result<()> {
     // This conditional establishes the following:
     // We never turn a single space before a non-blank into
     // a tab, unless it's at the start of the line.
@@ -525,12 +525,12 @@ impl PrintState {
 #[allow(clippy::cognitive_complexity)]
 fn unexpand_buf(
     buf: &[u8],
-    output: &mut BufWriter<Stdout>,
+    output: &mut BufWriter<StdoutRaw>,
     options: &Options,
     lastcol: usize,
     tab_config: &TabConfig,
     print_state: &mut PrintState,
-) -> UResult<()> {
+) -> std::io::Result<()> {
     // We can only fast forward if we don't need to calculate col/scol
     if Some(&b'\n') == buf.last() {
         // Fast path: if we're not converting all spaces (-a flag not set)
@@ -694,59 +694,52 @@ fn unexpand_buf(
     Ok(())
 }
 
-fn unexpand_file(
-    file: &OsString,
-    output: &mut BufWriter<Stdout>,
+/// Unexpands everything `input` yields, carrying the line state in `line_state`.
+fn unexpand_input(
+    input: &mut impl BufRead,
+    output: &mut BufWriter<StdoutRaw>,
     options: &Options,
     lastcol: usize,
     tab_config: &TabConfig,
     line_state: &mut PrintState,
-) -> UResult<()> {
-    let mut input = open(file)?;
+) -> Result<(), ReadWriteError> {
     // Work on a local copy of the line state, so it can stay in registers
     // while unexpanding, and hand it back when done with this file.
     let mut print_state = std::mem::replace(line_state, PrintState::new());
-    let result = unexpand_input(
-        &mut input,
-        file,
-        output,
-        options,
-        lastcol,
-        tab_config,
-        &mut print_state,
-    );
+    let mut result = Ok(());
+    loop {
+        match input.fill_buf() {
+            Ok([]) => break,
+            Ok(buf) => {
+                for line in buf.split_inclusive(|b| *b == b'\n') {
+                    if let Err(e) =
+                        unexpand_buf(line, output, options, lastcol, tab_config, &mut print_state)
+                    {
+                        result = Err(ReadWriteError::Write(e));
+                        break;
+                    }
+                    if let Some(b'\n') = line.last() {
+                        print_state.new_line();
+                    }
+                }
+                if result.is_err() {
+                    break;
+                }
+                let len = buf.len();
+                input.consume(len);
+            }
+            Err(e) => {
+                result = Err(ReadWriteError::Read(e));
+                break;
+            }
+        }
+    }
     *line_state = print_state;
     result
 }
 
-/// Unexpands everything `input` yields, carrying the line state in `print_state`.
-fn unexpand_input(
-    input: &mut impl BufRead,
-    file: &OsString,
-    output: &mut BufWriter<Stdout>,
-    options: &Options,
-    lastcol: usize,
-    tab_config: &TabConfig,
-    print_state: &mut PrintState,
-) -> UResult<()> {
-    while let buf @ [_, ..] = input
-        .fill_buf()
-        .map_err(|e| e.map_err_context(|| locale_aware_shell_escape(file)) as Box<dyn UError>)?
-    {
-        for line in buf.split_inclusive(|b| *b == b'\n') {
-            unexpand_buf(line, output, options, lastcol, tab_config, print_state)?;
-            if let Some(b'\n') = line.last() {
-                print_state.new_line();
-            }
-        }
-        let len = buf.len();
-        input.consume(len);
-    }
-    Ok(())
-}
-
 fn unexpand(options: &Options) -> UResult<()> {
-    let mut output = BufWriter::new(stdout());
+    let mut output = BufWriter::new(stdout_raw());
     let tab_config = &options.tab_config;
     let lastcol = if tab_config.tabstops.len() > 1
         && tab_config.increment_size.is_none()
@@ -762,21 +755,36 @@ fn unexpand(options: &Options) -> UResult<()> {
     let mut print_state = PrintState::new();
 
     for file in &options.files {
-        if let Err(e) = unexpand_file(
-            file,
+        let mut input = match open(file) {
+            Ok(input) => input,
+            Err(e) => {
+                show!(e);
+                set_exit_code(1);
+                continue;
+            }
+        };
+        match unexpand_input(
+            &mut input,
             &mut output,
             options,
             lastcol,
             tab_config,
             &mut print_state,
         ) {
-            show!(e);
-            set_exit_code(1);
+            Ok(()) => {}
+            Err(ReadWriteError::Read(e)) => {
+                show!(e.map_err_context(|| locale_aware_shell_escape(file)));
+                set_exit_code(1);
+            }
+            Err(ReadWriteError::Write(e)) => {
+                return Err(e.map_err_context(|| translate!("common-write-error")));
+            }
         }
     }
     // write out anything remaining
-    write_tabs(&mut output, tab_config, &mut print_state, options.aflag)?;
-    output.flush()?;
+    write_tabs(&mut output, tab_config, &mut print_state, options.aflag)
+        .and_then(|()| output.flush())
+        .map_err_context(|| translate!("common-write-error"))?;
     Ok(())
 }
 
