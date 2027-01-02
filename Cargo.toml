@@ -15,7 +15,7 @@ license.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
-# serde_json is only used by the tests of the `json` feature.
+# As a dev-dependency, serde_json is only used by the tests of the `json` feature.
 [package.metadata.cargo-udeps.ignore]
 development = ["serde_json"]
 
@@ -411,6 +411,7 @@ rustix = { workspace = true, features = ["net", "process"] }
 
 [build-dependencies]
 phf_codegen.workspace = true
+serde_json = { workspace = true, optional = true }
 
 [features]
 default = ["feat_common_core", "feat_diagnostics", "json"]
@@ -471,6 +472,7 @@ uudoc = [
   "dep:fluent-syntax",
   "dep:jiff",
   "dep:regex",
+  "dep:serde_json",
   "dep:zip",
 ]
 selinux = ["dep:selinux", "uucore/selinux"]

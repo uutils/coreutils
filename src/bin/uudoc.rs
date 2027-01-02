@@ -7,10 +7,9 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::{self, File},
     io::{self, Read, Seek, Write},
-    path::Path,
     process,
 };
 
@@ -31,9 +30,10 @@ use zip::ZipArchive;
 
 use coreutils::validation;
 use uucore::Args;
-use uucore::locale::get_message;
+use uucore::locale::{get_embedded_locale, get_message};
 
 include!(concat!(env!("OUT_DIR"), "/uutils_map.rs"));
+include!(concat!(env!("OUT_DIR"), "/utils_per_platform.rs"));
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -276,10 +276,8 @@ fn main() -> io::Result<()> {
     let utils = util_map::<Box<dyn Iterator<Item = OsString>>>();
     // Initialize localization for uucore common strings (used by tldr example attribution)
     let _ = uucore::locale::setup_localization("uudoc");
-    match fs::create_dir("docs/src/utils/") {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        x => x,
-    }?;
+    let utils_per_platform: HashMap<_, _> = UTILS_PER_PLATFORM.iter().copied().collect();
+    fs::create_dir_all("docs/src/utils/")?;
 
     println!("Writing initial info to SUMMARY.md");
     let mut summary = File::create("docs/src/SUMMARY.md")?;
@@ -305,42 +303,6 @@ fn main() -> io::Result<()> {
         * [Multi-call binary](multicall.md)\n",
     );
 
-    println!("Gathering utils per platform");
-    let utils_per_platform = {
-        let mut map = HashMap::new();
-        for (platform, features) in [
-            ("unix", "feat_os_unix"),
-            ("windows", "feat_os_windows"),
-            ("unix_android", "feat_os_unix_android"),
-            ("linux", "feat_os_unix,feat_selinux"),
-        ] {
-            let output = process::Command::new("cargo")
-                .args([
-                    "tree",
-                    "--depth",
-                    "1",
-                    "--format",
-                    "{lib}",
-                    "--features",
-                    features,
-                    "--prefix",
-                    "none",
-                ])
-                .output()?;
-            if !output.status.success() {
-                return Err(io::Error::other(String::from_utf8_lossy(&output.stderr)));
-            }
-            let platform_utils: Vec<String> = String::from_utf8(output.stdout)
-                .unwrap()
-                .lines()
-                .filter_map(|l| l.trim().strip_prefix("uu_").map(ToString::to_string))
-                .collect();
-            map.insert(platform, platform_utils);
-        }
-
-        map
-    };
-
     let mut utils = utils.entries().collect::<Vec<_>>();
     utils.sort();
 
@@ -351,7 +313,7 @@ fn main() -> io::Result<()> {
         // sum, cksum, b2sum, etc. are all available on all platforms, but not in the data structure
         // otherwise, we check the map for the util name.
         let check_supported = |name: &str, platform: &str| {
-            if name.ends_with("sum") || utils_per_platform[platform].iter().any(|u| u == name) {
+            if name.ends_with("sum") || utils_per_platform[platform].contains(&name) {
                 "✓"
             } else {
                 " "
@@ -383,7 +345,7 @@ fn main() -> io::Result<()> {
 
     // Keys of every utility, so that keys shared across crates (e.g. sha224sum
     // using ck-common-help-* from checksum_common) resolve too.
-    let fluent = load_all_ftl(Path::new("src/uu"));
+    let fluent = load_all_ftl(utils.iter().map(|(name, _)| **name));
 
     println!("Writing to utils");
     for (&name, (_, command)) in utils {
@@ -451,18 +413,16 @@ fn parse_fluent(content: &str) -> FluentMap {
     map
 }
 
-/// Parse the `en-US.ftl` file of every utility under `uu_dir`, by utility
+/// Parse the embedded `en-US.ftl` files of `utils` and of `checksum_common`, by
 /// name. The map is sorted so that a key defined in several files always
 /// resolves to the same text.
-fn load_all_ftl(uu_dir: &Path) -> BTreeMap<OsString, FluentMap> {
-    let Ok(entries) = fs::read_dir(uu_dir) else {
-        return BTreeMap::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let content = fs::read_to_string(entry.path().join("locales/en-US.ftl")).ok()?;
-            Some((entry.file_name(), parse_fluent(&content)))
+fn load_all_ftl<'a>(utils: impl Iterator<Item = &'a str>) -> BTreeMap<&'a str, FluentMap> {
+    utils
+        // Not a utility, but holds the keys shared by the checksum utilities
+        .chain(["checksum_common"])
+        .filter_map(|name| {
+            let content = get_embedded_locale(&format!("{name}/en-US.ftl"))?;
+            Some((name, parse_fluent(content)))
         })
         .collect()
 }
@@ -493,9 +453,9 @@ struct MDWriter<'a, 'b> {
     command: Command,
     name: &'a str,
     tldr_zip: &'b mut Option<ZipArchive<File>>,
-    utils_per_platform: &'b HashMap<&'b str, Vec<String>>,
+    utils_per_platform: &'b HashMap<&'b str, &'b [&'b str]>,
     /// Fluent keys of every utility, by utility name.
-    fluent: &'b BTreeMap<OsString, FluentMap>,
+    fluent: &'b BTreeMap<&'b str, FluentMap>,
     fluent_key: String,
 }
 
@@ -514,7 +474,7 @@ impl MDWriter<'_, '_> {
 
     /// Look up a Fluent key, in the utility's own file first.
     fn extract_fluent_value(&self, key: &str) -> Option<String> {
-        let own = self.fluent.get(OsStr::new(&self.fluent_key));
+        let own = self.fluent.get(self.fluent_key.as_str());
         own.into_iter()
             .chain(self.fluent.values())
             .find_map(|map| map.get(key))
@@ -542,11 +502,7 @@ impl MDWriter<'_, '_> {
             ("unix", "apple"),
             ("windows", "windows"),
         ] {
-            if self.name.contains("sum")
-                || self.utils_per_platform[feature]
-                    .iter()
-                    .any(|u| u == self.name)
-            {
+            if self.name.contains("sum") || self.utils_per_platform[feature].contains(&self.name) {
                 writeln!(self.w, "<i class=\"fa-brands fa-{icon}\"></i>")?;
             }
         }
@@ -942,22 +898,35 @@ mod tests {
         assert_eq!(result, expected);
     }
 
+    #[test]
+    fn test_utils_per_platform() {
+        for (platform, utils) in UTILS_PER_PLATFORM {
+            // The dependency behind `test` is named `uu_test`
+            for util in ["ls", "test"] {
+                assert!(utils.contains(&util), "{util} missing on {platform}");
+            }
+            assert_eq!(utils.contains(&"chcon"), *platform == "linux");
+            assert_eq!(utils.contains(&"chmod"), *platform != "windows");
+        }
+    }
+
     /// Create an `MDWriter` with the given own and shared FTL content.
     fn make_test_writer(
         own_ftl: &str,
         shared_ftl: &str,
-        fluent_key: &str,
+        fluent_key: &'static str,
     ) -> MDWriter<'static, 'static> {
         // Leak the borrowed fields to get 'static references (fine in tests)
-        let platforms: &'static HashMap<&'static str, Vec<String>> =
+        let platforms: &'static HashMap<&'static str, &'static [&'static str]> =
             Box::leak(Box::new(HashMap::new()));
         let tldr_zip: &'static mut Option<ZipArchive<File>> = Box::leak(Box::new(None));
         // "another_crate" sorts before the utilities used in the tests, so it
         // would win if the utility's own keys were not looked up first
-        let fluent: &'static BTreeMap<OsString, FluentMap> = Box::leak(Box::new(BTreeMap::from([
-            ("another_crate".into(), parse_fluent(shared_ftl)),
-            (fluent_key.into(), parse_fluent(own_ftl)),
-        ])));
+        let fluent: &'static BTreeMap<&'static str, FluentMap> =
+            Box::leak(Box::new(BTreeMap::from([
+                ("another_crate", parse_fluent(shared_ftl)),
+                (fluent_key, parse_fluent(own_ftl)),
+            ])));
         MDWriter {
             w: Box::new(Vec::new()),
             command: Command::new("test"),
@@ -1115,30 +1084,11 @@ ck-common-help-status = don't output anything, status code shows success
     }
 
     #[test]
-    fn test_load_all_ftl_maps_each_utility_in_sorted_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let tmp = dir.path();
+    fn test_load_all_ftl_uses_embedded_files() {
+        let fluent = load_all_ftl(["ls", "cat", "not-a-utility"].into_iter());
 
-        for (util, ftl) in [
-            ("util_b", "key-b = value B\nshared = from B\n"),
-            ("util_a", "key-a = value A\nshared = from A\n"),
-        ] {
-            let locales = tmp.join(util).join("locales");
-            fs::create_dir_all(&locales).unwrap();
-            fs::write(locales.join("en-US.ftl"), ftl).unwrap();
-        }
-
-        let fluent = load_all_ftl(tmp);
-
-        assert!(fluent.keys().eq(["util_a", "util_b"]));
-        assert_eq!(fluent[OsStr::new("util_a")]["key-a"], "value A");
-        assert_eq!(fluent[OsStr::new("util_a")]["shared"], "from A");
-        assert_eq!(fluent[OsStr::new("util_b")]["key-b"], "value B");
-        assert_eq!(fluent[OsStr::new("util_b")]["shared"], "from B");
-    }
-
-    #[test]
-    fn test_load_all_ftl_handles_missing_dir() {
-        assert!(load_all_ftl(Path::new("/nonexistent/path")).is_empty());
+        assert!(fluent.keys().eq(&["cat", "checksum_common", "ls"]));
+        assert!(fluent["ls"].contains_key("ls-about"));
+        assert!(fluent["checksum_common"].contains_key("ck-common-help-check"));
     }
 }
