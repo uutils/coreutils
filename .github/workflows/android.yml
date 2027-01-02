@@ -1,6 +1,6 @@
 name: Android
 
-# spell-checker:ignore (people) reactivecircus juliangruber
+# spell-checker:ignore (people) reactivecircus
 # spell-checker:ignore (shell/tools) TERMUX nextest udevadm pkill cmdline commandlinetools sdkmanager
 # spell-checker:ignore (misc) swiftshader playstore noaudio
 
@@ -21,7 +21,6 @@ concurrency:
 
 env:
   TERMUX: v0.118.0
-  KEY_POSTFIX: nextest+rustc-hash+adb+sshd+upgrade+XGB+inc18
   COMMON_EMULATOR_OPTIONS: -no-metrics -no-window -noaudio -no-boot-anim -camera-back none -gpu off
   EMULATOR_DISK_SIZE: 12GB
   EMULATOR_HEAP_SIZE: 2048M
@@ -52,11 +51,11 @@ jobs:
       EMULATOR_RAM_SIZE: ${{ matrix.ram }}
       EMULATOR_CORES: ${{ matrix.cores }}
       RUNNER_OS: ${{ matrix.os }}
-      AVD_CACHE_KEY: "set later due to limitations of github actions not able to concatenate env variables"
+      SNAPSHOT_NAME: "set later due to limitations of github actions not able to concatenate env variables"
     steps:
     - name: Concatenate values to environment file
       run: |
-        echo "AVD_CACHE_KEY=${{ matrix.os }}-${{ matrix.cores }}-${{ matrix.ram }}-${{ matrix.api-level }}-${{ matrix.target }}-${{ matrix.arch }}+termux-${{ env.TERMUX }}+${{ env.KEY_POSTFIX }}" >> $GITHUB_ENV
+        echo "SNAPSHOT_NAME=${{ matrix.os }}-${{ matrix.api-level }}-${{ matrix.target }}-${{ matrix.arch }}+termux-${{ env.TERMUX }}" >> $GITHUB_ENV
     - name: Collect information about runner
       if: always()
       continue-on-error: true
@@ -86,7 +85,7 @@ jobs:
         persist-credentials: false
     - name: Install Android SDK command-line tools 22.0
       run: |
-        curl --fail --location --retry 3 --output "$RUNNER_TEMP/commandlinetools.zip" \
+        curl --fail --location --retry 3 --retry-all-errors --output "$RUNNER_TEMP/commandlinetools.zip" \
           https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip
         unzip -q "$RUNNER_TEMP/commandlinetools.zip" -d "$RUNNER_TEMP/android-tools"
         mv "$ANDROID_HOME/cmdline-tools/latest" "$RUNNER_TEMP/android-tools-previous"
@@ -98,35 +97,12 @@ jobs:
       run: |
         free -mh
         df -Th
-    - name: Restore AVD cache
-      uses: actions/cache/restore@v6
-      id: avd-cache
+    - name: Create emulator image
+      id: create-image
+      # The emulator can lose its adb connection seconds after it has booted.
       continue-on-error: true
-      with:
-        path: |
-          ~/.android/avd/*
-          ~/.android/avd/*/snapshots/*
-          ~/.android/adb*
-          ~/__rustc_hash__
-        key: avd-${{ env.AVD_CACHE_KEY }}
-    - name: Collect information about runner after AVD cache
-      if: always()
-      continue-on-error: true
-      run: |
-        free -mh
-        df -Th
-        ls -lah /mnt/data
-        du -sch /mnt/data
-    - name: Delete AVD Lockfile when run from cache
-      if: steps.avd-cache.outputs.cache-hit == 'true'
-      run: |
-        rm -f \
-          ~/.android/avd/*.avd/*.lock \
-          ~/.android/avd/*/*.lock
-    - name: Create and cache emulator image
-      if: steps.avd-cache.outputs.cache-hit != 'true'
       uses: reactivecircus/android-emulator-runner@v2.38.0
-      with:
+      with: &create_image
         api-level: ${{ matrix.api-level }}
         target: ${{ matrix.target }}
         arch: ${{ matrix.arch }}
@@ -140,30 +116,10 @@ jobs:
         emulator-boot-timeout: ${{ env.EMULATOR_BOOT_TIMEOUT }}
         script: |
           util/android-commands.sh init "${{ matrix.arch }}" "${{ matrix.api-level }}" "${{ env.TERMUX }}"
-    - name: Save AVD cache
-      if: steps.avd-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: |
-          ~/.android/avd/*
-          ~/.android/avd/*/snapshots/*
-          ~/.android/adb*
-          ~/__rustc_hash__
-        key: avd-${{ env.AVD_CACHE_KEY }}
-    - uses: juliangruber/read-file-action@v1
-      id: read_rustc_hash
-      with:
-        # ~ expansion didn't work
-        path: ${{ runner.os == 'Linux' && '/home/runner/__rustc_hash__' || '/Users/runner/__rustc_hash__' }}
-        trim: true
-    - name: Restore rust cache
-      id: rust-cache
-      uses: actions/cache/restore@v6
-      with:
-        path: ~/__rust_cache__
-        # The version vX at the end of the key is just a development version to avoid conflicts in
-        # the github cache during the development of this workflow
-        key: ${{ matrix.arch }}_${{ matrix.target}}_${{ steps.read_rustc_hash.outputs.content }}_${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}_v3
+    - name: Create emulator image (second try)
+      if: steps.create-image.outcome == 'failure'
+      uses: reactivecircus/android-emulator-runner@v2.38.0
+      with: *create_image
     - name: Collect information about runner resources
       if: always()
       continue-on-error: true
@@ -182,7 +138,7 @@ jobs:
         cores: ${{ env.EMULATOR_CORES }}
         force-avd-creation: false
         disable-animations: false
-        emulator-options: ${{ env.COMMON_EMULATOR_OPTIONS }} -no-snapshot-save -snapshot ${{ env.AVD_CACHE_KEY }}
+        emulator-options: ${{ env.COMMON_EMULATOR_OPTIONS }} -no-snapshot-save -snapshot ${{ env.SNAPSHOT_NAME }}
         emulator-boot-timeout: ${{ env.EMULATOR_BOOT_TIMEOUT }}
         # This is not a usual script. Every line is executed in a separate shell with `sh -c`. If
         # one of the lines returns with error the whole script is failed (like running a script with
@@ -191,24 +147,17 @@ jobs:
           timeout --verbose --kill-after=30s 10m util/android-commands.sh sync_host
           util/android-commands.sh build
           util/android-commands.sh tests "${{ matrix.test-suite }}"
-          if [ "${{ steps.rust-cache.outputs.cache-hit }}" != 'true' ]; then util/android-commands.sh sync_image; fi; exit 0
     - name: Collect information about runner resources
       if: always()
       continue-on-error: true
       run: |
         free -mh
         df -Th
-    - name: Save rust cache
-      if: steps.rust-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: ~/__rust_cache__
-        key: ${{ matrix.arch }}_${{ matrix.target}}_${{ steps.read_rustc_hash.outputs.content }}_${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}_v3
     - name: archive any output (error screenshots)
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: test_output_${{ env.AVD_CACHE_KEY }}
+        name: test_output_${{ env.SNAPSHOT_NAME }}
         path: output
     - name: Collect information about runner resources
       if: always()
