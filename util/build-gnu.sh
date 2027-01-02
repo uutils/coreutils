@@ -300,9 +300,10 @@ sed -i "s|# Independent of whether SELinux|return 0\n  #|g" init.cfg
 sed -i "s|\$PACKAGE_VERSION|[0-9]*|g" tests/rm/fail-2eperm.sh tests/mv/sticky-to-xpart.sh init.cfg
 
 # usage_vs_getopt.sh is heavily modified as it runs all the binaries
-# with the option -/ is used, clap is returning a better error than GNU's. Adjust the GNU test
-sed -i -e "s~  grep \" '\*/'\*\" err || framework_failure_~  grep \" '*-/'*\" err || framework_failure_~" tests/misc/usage_vs_getopt.sh
-sed -i -e "s~  sed -n \"1s/'\\\/'/'OPT'/p\" < err >> pat || framework_failure_~  sed -n \"1s/'-\\\/'/'OPT'/p\" < err >> pat || framework_failure_~" tests/misc/usage_vs_getopt.sh
+# The scanner reports '/' for -/ while Clap reports '-/'. Recognize both
+# spellings when extracting the diagnostic pattern for each utility.
+sed -i -e "s~  grep \" '\*/'\*\" err || framework_failure_~  grep \" '*-\\\\?/'*\" err || framework_failure_~" tests/misc/usage_vs_getopt.sh
+sed -i -e "s~  sed -n \"1s/'\\\/'/'OPT'/p\" < err >> pat || framework_failure_~  sed -n \"1s/'-\\\\?\\\/'/'OPT'/p\" < err >> pat || framework_failure_~" tests/misc/usage_vs_getopt.sh
 # Ignore runcon, it needs some extra attention
 # For all other tools, we want drop-in compatibility, and that includes the exit code.
 sed -i -e "s/rcexp=1$/rcexp=1\n  case \"\$prg\" in runcon|stdbuf) return;; esac/" tests/misc/usage_vs_getopt.sh

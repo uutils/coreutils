@@ -81,6 +81,49 @@ fn create_utility_command(utility_name: &str) -> Command {
     cmd
 }
 
+/// Native parser diagnostics retain translation and usage across locales,
+/// and `NO_COLOR` takes precedence over a forced color setting.
+// spell-checker:ignore reconnue
+#[test]
+fn test_cat_parser_error_presentation() {
+    check_parser_error_presentation("cat", 1);
+}
+
+fn check_parser_error_presentation(utility: &str, code: i32) {
+    if get_all_enabled_utilities()
+        .iter()
+        .any(|name| name == utility)
+    {
+        for (locale, diagnostic, usage) in [
+            ("en_US.UTF-8", "unrecognized option", "Usage:"),
+            ("fr_FR.UTF-8", "option non reconnue", "Utilisation:"),
+        ] {
+            for color in [false, true] {
+                let mut command = Command::new(uutests::util::get_tests_binary());
+                command
+                    .arg(utility)
+                    .arg("--invalid-option-that-should-not-exist")
+                    .env("LANG", locale)
+                    .env("LC_ALL", locale)
+                    .env("CLICOLOR_FORCE", "1");
+                if color {
+                    command.env_remove("NO_COLOR");
+                } else {
+                    command.env("NO_COLOR", "1");
+                }
+                let result = command.output().unwrap();
+                assert_eq!(result.status.code(), Some(code));
+                assert!(result.stdout.is_empty());
+                let stderr = str::from_utf8(&result.stderr).unwrap();
+                assert!(stderr.contains(diagnostic), "{utility}: {stderr}");
+                assert!(stderr.contains(usage), "{utility}: {stderr}");
+                assert!(!stderr.contains("parser-error-"), "{utility}: {stderr}");
+                assert_eq!(stderr.contains("\x1b["), color, "{utility}: {stderr}");
+            }
+        }
+    }
+}
+
 /// Test that help messages contain color codes when `CLICOLOR_FORCE=1`
 #[test]
 fn test_help_messages_have_colors() {
@@ -95,6 +138,7 @@ fn test_help_messages_have_colors() {
 
         let output = create_utility_command(utility)
             .arg("--help")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "en_US.UTF-8")
             .output();
@@ -139,6 +183,7 @@ fn test_error_messages_have_colors() {
 
         let output = cmd
             .arg("--invalid-option-that-should-not-exist")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "en_US.UTF-8")
             .output();
@@ -188,6 +233,7 @@ fn test_help_messages_french_translation() {
 
         let output = create_utility_command(utility)
             .arg("--help")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "fr_FR.UTF-8")
             .env("LC_ALL", "fr_FR.UTF-8")
@@ -234,6 +280,7 @@ fn test_error_messages_french_translation() {
 
         let output = cmd
             .arg("--invalid-option-that-should-not-exist")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "fr_FR.UTF-8")
             .env("LC_ALL", "fr_FR.UTF-8")
@@ -280,6 +327,7 @@ fn test_french_colored_error_messages() {
 
         let output = cmd
             .arg("--invalid-option-that-should-not-exist")
+            .env_remove("NO_COLOR")
             .env("CLICOLOR_FORCE", "1")
             .env("LANG", "fr_FR.UTF-8")
             .env("LC_ALL", "fr_FR.UTF-8")

@@ -1826,12 +1826,20 @@ invalid-syntax = This is { $missing
                 get_message("format-error-wrong-spec-type"),
                 "wrong % directive type was given"
             );
+            assert_eq!(
+                get_message("parser-error-valid-arguments"),
+                "Valid arguments are:"
+            );
             let temp_dir = create_test_locales_dir();
             let locale = LanguageIdentifier::from_str("fr-FR").unwrap();
             init_test_localization(&locale, temp_dir.path()).unwrap();
             assert_eq!(
                 get_message("format-error-wrong-spec-type"),
                 "type de directive % incorrect"
+            );
+            assert_eq!(
+                get_message("parser-error-valid-arguments"),
+                "Les arguments valides sont :"
             );
         })
         .join()

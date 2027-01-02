@@ -68,3 +68,15 @@ perms-group-retained = groupe de { $file } conservé : { $owner }
 perms-ownership-retained = propriétaire de { $file } conservé : { $owner }
 perms-error-changing-group = changement du groupe de { $file } : { $error }
 perms-error-changing-ownership = changement du propriétaire de { $file } : { $error }
+
+# Analyseur partagé d'arguments GNU
+parser-error-unknown-option = option non reconnue { $option }
+parser-error-ambiguous-option = l'option { $option } est ambiguë ; possibilités : { $candidates }
+parser-error-missing-value = l'option { $option } nécessite un argument
+parser-error-unexpected-value = l'option { $option } ne permet pas d'argument
+parser-error-invalid-short = option invalide -- { $option }
+parser-error-missing-short-value = l'option nécessite un argument -- { $option }
+parser-error-invalid-argument = argument { $value } invalide pour '{ $option }'
+parser-error-ambiguous-argument = argument { $value } ambigu pour '{ $option }'
+parser-error-valid-arguments = Les arguments valides sont :
+parser-error-help = Essayez '{ $command } --help' pour plus d'informations.
