@@ -658,7 +658,7 @@ fn print_target_section<
         }
     } else {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if uucore::pipes::splice_unbounded_auto::<true>(file, &mut stdout)
+        if uucore::pipes::reflink_splice_to_stdout(file, &mut stdout)
             .map_err(io::Error::from)?
             .is_err()
         {

@@ -6,8 +6,9 @@
 //! Zero-copy-related functions.
 
 use crate::io::{RawReader, RawWriter, ReadWriteError};
+use rustix::io::Errno;
 use rustix::pipe::{SpliceFlags, fcntl_setpipe_size};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::AsFd;
 pub const MAX_ROOTLESS_PIPE_SIZE: usize = 1024 * 1024;
@@ -111,8 +112,6 @@ pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
         let _ = fcntl_setpipe_size(&pipe_rd, MAX_ROOTLESS_PIPE_SIZE);
     }
 
-    // pre-generate page caches for splice
-    let _ = rustix::fs::fadvise(source, 0, None, rustix::fs::Advice::Sequential);
     // 1st error is used to detect missing support for splice
     let res = match splice(&source, &pipe_wr, MAX_ROOTLESS_PIPE_SIZE) {
         Ok(0) => Ok(()),
@@ -236,4 +235,76 @@ pub fn dev_null() -> Option<std::fs::File> {
 #[inline]
 pub fn tee(source: &impl AsFd, target: &impl AsFd, len: usize) -> rustix::io::Result<usize> {
     rustix::pipe::tee(source, target, len, SpliceFlags::empty())
+}
+
+#[inline]
+fn copy_file_range(source: &impl AsFd, dest: &impl AsFd, len: usize) -> rustix::io::Result<usize> {
+    rustix::fs::copy_file_range(source, None, dest, None, len)
+}
+
+#[inline]
+fn has_reflink_or_server_copy(dest: &impl AsFd) -> bool {
+    const BTRFS: u32 = 0x9123_683E;
+    const XFS: u32 = 0x5846_5342;
+    const NFS: u32 = 0x0000_6969;
+    const SMB_2_3: u32 = 0xFE53_4D42;
+    rustix::fs::fstatfs(dest).is_ok_and(|s| matches!(s.f_type as u32, BTRFS | XFS | NFS | SMB_2_3))
+}
+
+/// copy `source` to `dest` via `copy_file_range(2)`, but stops with `EXDEV` if it is might slower than `splice(2)`.
+///
+/// `EXDEV` can be resued to check that `source` and `dest` are files.
+#[inline]
+fn try_copy_file_range_stdout(source: &impl AsFd, dest: &impl AsFd) -> rustix::io::Result<()> {
+    thread_local! {
+        static STDOUT_USES_COPY_FILE_RANGE: OnceCell<bool> = const { OnceCell::new() };
+    }
+    match copy_file_range(source, &dest, KERNEL_DEFAULT_PIPE_SIZE) {
+        // small input does not pay many syscalls if they are on the same FS
+        Ok(n) if n == 0 || copy_file_range(source, &dest, KERNEL_DEFAULT_PIPE_SIZE)? == 0 => Ok(()),
+        Ok(_)
+            if STDOUT_USES_COPY_FILE_RANGE
+                .with(|c| *c.get_or_init(|| has_reflink_or_server_copy(&dest))) =>
+        {
+            const MAX_RW_COUNT: usize = 0x7fff_f000;
+            while copy_file_range(source, &dest, MAX_RW_COUNT)? > 0 {}
+            Ok(())
+        }
+        Err(e) if matches!(e, Errno::DQUOT | Errno::NOSPC | Errno::IO | Errno::ROFS) => Err(e),
+        // `splice(2)` is faster than `copy_file_range(2)` without reflink or server side copy mode
+        Ok(_) | Err(Errno::XDEV) => Err(Errno::XDEV),
+        Err(_) => Err(Errno::OPNOTSUPP),
+    }
+}
+
+// distinguish `copy_file_range(2)`'s error
+#[inline]
+fn label_errno(e: Errno) -> ReadWriteError {
+    match e {
+        Errno::DQUOT | Errno::NOSPC | Errno::ROFS => ReadWriteError::Write(e.into()),
+        // GNU does not label `EIO`: `error copying 'src' to standard output: Input/output error`.
+        // We just avoid showing wrong label `write error:`.
+        _ => ReadWriteError::Read(e.into()),
+    }
+}
+
+// copy `source` to `dest` with reflink, server-side copy, or `splice(2)`. suppors concat unlike `FICLONE`.
+#[inline]
+pub fn reflink_splice_to_stdout(source: &impl AsFd, dest: &mut impl AsFd) -> SpliceRes {
+    use rustix::fs;
+    // pre-generate page caches
+    if fs::fadvise(source, 0, None, fs::Advice::Sequential).is_err() {
+        // `copy_file_range(2)` fails with FIFO
+        return splice_unbounded_auto::<true>(&source, dest);
+    }
+    match try_copy_file_range_stdout(source, &dest) {
+        Ok(_) => Ok(Ok(())),
+        Err(Errno::XDEV) => {
+            // stdout is not fifo
+            STDOUT_RESIZE_TRIED.set(true);
+            splice_unbounded_auto::<true>(&source, dest)
+        }
+        Err(Errno::OPNOTSUPP) => splice_unbounded_auto::<true>(&source, dest),
+        Err(e) => Err(label_errno(e)),
+    }
 }
