@@ -67,7 +67,14 @@ fn prompt_file_with_stat(path: &Path, stat: &FileStat, options: &Options) -> boo
 
     // Interactive::Once or ::PromptProtected (and non-writable Always) paths
     match (stdin_ok, writable, len == 0) {
-        (false, _, _) if options.interactive == InteractiveMode::PromptProtected => true,
+        (false, _, _)
+            if matches!(
+                options.interactive,
+                InteractiveMode::PromptProtected | InteractiveMode::Once
+            ) =>
+        {
+            true
+        }
         (_, true, _) => true,
         (_, false, true) => prompt_yes!(
             "remove write-protected regular empty file {}?",
@@ -88,7 +95,7 @@ fn prompt_dir_with_mode(path: &Path, mode: libc::mode_t, options: &Options) -> b
     let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
 
     match (stdin_ok, readable, writable, options.interactive) {
-        (false, _, _, InteractiveMode::PromptProtected)
+        (false, _, _, InteractiveMode::PromptProtected | InteractiveMode::Once)
         | (false, false, false, InteractiveMode::Never) => true,
         (_, false, false, _) => prompt_yes!(
             "attempt removal of inaccessible directory {}?",
