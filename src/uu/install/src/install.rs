@@ -866,7 +866,16 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                 copy(source, &target, b)
             }
         } else {
-            Err(InstallError::InvalidTarget(target).into())
+            // As GNU: give the reason the target cannot be created, such as a
+            // missing parent directory or a parent that is a file.
+            Err(match metadata(&target) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    InstallError::CreateRegularFileFailed(target, e)
+                }
+                Err(e) => InstallError::TargetStatFailed(target, e),
+                Ok(_) => InstallError::InvalidTarget(target),
+            }
+            .into())
         }
     }
 }
@@ -1080,7 +1089,9 @@ fn copy_file_safe(
         );
     }
     let mut src = File::open(from)?;
-    let mut dst = to_parent_fd.open_file_at(to_filename)?;
+    let mut dst = to_parent_fd
+        .open_file_at(to_filename)
+        .map_err(|e| InstallError::CreateRegularFileFailed(to.to_path_buf(), e))?;
     copy_fast(&mut src, &mut dst)?;
 
     Ok(())
@@ -1140,7 +1151,8 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(to)?;
+        .open(to)
+        .map_err(|e| InstallError::CreateRegularFileFailed(to.to_path_buf(), e))?;
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if rustix::fs::ioctl_ficlone(&dest, &handle).is_ok() {
