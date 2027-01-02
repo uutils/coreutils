@@ -1211,6 +1211,37 @@ fn test_mv_numbered_if_existing_backup(#[case] backup_arg: &str) {
     assert!(at.file_exists(format!("{file_b}.~2~")));
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[cfg(unix)]
+#[test]
+fn test_mv_backup_numbered_unreadable_dir() {
+    for (s1, s2, dst) in [("a", "b", "d/f"), ("s1/f", "s2/f", "d")] {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        for d in ["s1", "s2", "d"] {
+            at.mkdir(d);
+        }
+        for (p, s) in [(s1, "a"), (s2, "b"), ("d/f", "o")] {
+            at.write(p, s);
+        }
+        at.set_mode("d", 0o300);
+        if std::fs::read_dir(at.plus("d")).is_ok() {
+            at.set_mode("d", 0o755);
+            return;
+        }
+        let r1 = scene.ucmd().args(&["--backup=numbered", s1, dst]).run();
+        let r2 = scene.ucmd().args(&["--backup=numbered", s2, dst]).run();
+        at.set_mode("d", 0o755);
+        r1.success().no_stderr();
+        r2.code_is(1)
+            .stderr_only("mv: cannot backup 'd/f': File exists\n");
+        assert!(!at.file_exists(s1) && !at.file_exists("d/f.~2~"));
+        for (p, want) in [(s2, "b"), ("d/f", "a"), ("d/f.~1~", "o")] {
+            assert_eq!(at.read(p), want);
+        }
+    }
+}
+
 #[test]
 fn test_mv_backup_conflicting_options() {
     for conflicting_opt in ["--no-clobber", "--update=none-fail", "--update=none"] {

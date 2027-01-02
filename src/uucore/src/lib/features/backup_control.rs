@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore backupopt
+// spell-checker:ignore backupopt noreplace renameat INVAL NOSYS OPNOTSUPP statat
 
 //! Implement GNU-style backup functionality.
 //!
@@ -87,10 +87,10 @@ use crate::error::{UError, UResult};
 use crate::fs::FileInformation;
 use crate::translate;
 use clap::ArgMatches;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
-use std::{env, fs};
+use std::{env, fs, io};
 
 pub static BACKUP_CONTROL_VALUES: &[&str] = &[
     "simple", "never", "numbered", "t", "existing", "nil", "none", "off",
@@ -410,12 +410,147 @@ pub fn get_backup_path<S: AsRef<OsStr>>(
     backup_path: &Path,
     suffix: S,
 ) -> Option<PathBuf> {
-    match backup_mode {
-        BackupMode::None => None,
-        BackupMode::Simple => Some(simple_backup_path(backup_path, suffix.as_ref())),
-        BackupMode::Numbered => Some(numbered_backup_path(backup_path)),
-        BackupMode::Existing => Some(existing_backup_path(backup_path, suffix.as_ref())),
+    backup_candidate(backup_mode, backup_path, suffix.as_ref())
+        .ok()
+        .flatten()
+        .map(|c| c.path)
+}
+
+/// Compute the backup path for `target` and invoke `create(backup_path, no_clobber)`.
+pub fn backup_with<S: AsRef<OsStr>>(
+    mode: BackupMode,
+    target: &Path,
+    suffix: S,
+    mut create: impl FnMut(&Path, bool) -> io::Result<()>,
+) -> io::Result<Option<PathBuf>> {
+    let suffix = suffix.as_ref();
+    let Some(mut candidate) = backup_candidate(mode, target, suffix)? else {
+        return Ok(None);
+    };
+    loop {
+        match create(&candidate.path, candidate.version.is_some()) {
+            Ok(()) => return Ok(Some(candidate.path)),
+            Err(err) if candidate.dir_readable && err.kind() == io::ErrorKind::AlreadyExists => {
+                if let Some(next) = backup_candidate(mode, target, suffix)?
+                    && next.dir_readable
+                    && next.version > candidate.version
+                {
+                    candidate = next;
+                    continue;
+                }
+                return Err(err);
+            }
+            Err(err) => return Err(err),
+        }
     }
+}
+
+/// Rename `target` to its backup path without clobbering numbered backups.
+pub fn rename_to_backup<S: AsRef<OsStr>>(
+    mode: BackupMode,
+    target: &Path,
+    suffix: S,
+) -> io::Result<Option<PathBuf>> {
+    backup_with(mode, target, suffix, |dst, no_clobber| {
+        if no_clobber {
+            rename_noreplace(target, dst)
+        } else {
+            fs::rename(target, dst)
+        }
+    })
+}
+
+/// Rename `from` to `to` without overwriting an existing entry at `to`.
+pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(all(unix, not(target_os = "redox")))]
+    return rename_noreplace_at(rustix::fs::CWD, from, to);
+    #[cfg(not(all(unix, not(target_os = "redox"))))]
+    {
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(already_exists_error());
+        }
+        fs::rename(from, to)
+    }
+}
+
+/// Like [`rename_noreplace`], but both names are relative to the directory `dir`.
+#[cfg(all(unix, not(target_os = "redox")))]
+pub fn rename_noreplace_at(
+    dir: impl std::os::fd::AsFd,
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+) -> io::Result<()> {
+    use rustix::fs::{AtFlags, renameat, statat};
+
+    let (dir, from, to) = (dir.as_fd(), from.as_ref(), to.as_ref());
+    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    {
+        use rustix::fs::{RenameFlags, renameat_with};
+        use rustix::io::Errno;
+
+        match renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if matches!(e, Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP)
+                    || io::Error::from(e).kind() == io::ErrorKind::Unsupported => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if statat(dir, to, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+        return Err(already_exists_error());
+    }
+    Ok(renameat(dir, from, dir, to)?)
+}
+
+/// The system's own error for a name that is already taken.
+pub fn already_exists_error() -> io::Error {
+    #[cfg(any(unix, target_os = "wasi"))]
+    return io::Error::from(rustix::io::Errno::EXIST);
+    #[cfg(windows)]
+    return io::Error::from_raw_os_error(183); // ERROR_ALREADY_EXISTS
+    #[cfg(not(any(unix, target_os = "wasi", windows)))]
+    io::Error::from(io::ErrorKind::AlreadyExists)
+}
+
+struct BackupCandidate {
+    path: PathBuf,
+    version: Option<u64>,
+    dir_readable: bool,
+}
+
+fn backup_candidate(
+    mode: BackupMode,
+    path: &Path,
+    suffix: &OsStr,
+) -> io::Result<Option<BackupCandidate>> {
+    let (version, dir_readable) = match mode {
+        BackupMode::None => return Ok(None),
+        BackupMode::Simple => (None, false),
+        BackupMode::Numbered => match max_numbered_backup(path) {
+            Ok(Some(max)) => match max.checked_add(1) {
+                Some(next) => (Some(next), true),
+                None => return Err(already_exists_error()),
+            },
+            Ok(None) => (Some(1), true),
+            Err(_) => (Some(1), false),
+        },
+        BackupMode::Existing => match max_numbered_backup(path) {
+            Ok(Some(max)) => match max.checked_add(1) {
+                Some(next) => (Some(next), true),
+                None => return Err(already_exists_error()),
+            },
+            _ => (None, false),
+        },
+    };
+    let path = match version {
+        Some(v) => simple_backup_path(path, format!(".~{v}~")),
+        None => simple_backup_path(path, suffix),
+    };
+    Ok(Some(BackupCandidate {
+        path,
+        version,
+        dir_readable,
+    }))
 }
 
 fn simple_backup_path<S: AsRef<OsStr>>(path: &Path, suffix: S) -> PathBuf {
@@ -424,27 +559,35 @@ fn simple_backup_path<S: AsRef<OsStr>>(path: &Path, suffix: S) -> PathBuf {
     path.with_file_name(file_name)
 }
 
+#[cfg(test)]
 fn numbered_backup_path(path: &Path) -> PathBuf {
-    let mut i: u64 = 1;
-    loop {
-        let new_path = simple_backup_path(path, OsString::from(format!(".~{i}~")));
-        // Use `symlink_metadata` rather than `exists()` so that a dangling
-        // symlink still counts as an existing backup (avoiding a silent
-        // overwrite), and so we do not report a live symlink as missing when
-        // the target cannot be stat'd.
-        if fs::symlink_metadata(&new_path).is_err() {
-            return new_path;
-        }
-        i += 1;
-    }
+    get_backup_path(BackupMode::Numbered, path, "").unwrap()
 }
 
-fn existing_backup_path<S: AsRef<OsStr>>(path: &Path, suffix: S) -> PathBuf {
-    let test_path = simple_backup_path(path, OsString::from(".~1~"));
-    if fs::symlink_metadata(&test_path).is_ok() {
-        return numbered_backup_path(path);
+fn max_numbered_backup(path: &Path) -> io::Result<Option<u64>> {
+    let Some(base) = path.file_name().map(OsStr::as_encoded_bytes) else {
+        return Ok(None);
+    };
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut max: Option<u64> = None;
+    for entry in fs::read_dir(parent)? {
+        let name = entry?.file_name();
+        if let Some(n) = name
+            .as_encoded_bytes()
+            .strip_prefix(base)
+            .and_then(|s| s.strip_prefix(b".~"))
+            .and_then(|s| s.strip_suffix(b"~"))
+            .filter(|d| matches!(d.first(), Some(b'1'..=b'9')))
+            .and_then(|d| std::str::from_utf8(d).ok())
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            max = Some(max.map_or(n, |cur| cur.max(n)));
+        }
     }
-    simple_backup_path(path, suffix.as_ref())
+    Ok(max)
 }
 
 /// Returns true if backing up `target` would destroy `source`.
@@ -905,5 +1048,125 @@ mod tests {
             BackupMode::Simple,
             false
         ));
+    }
+
+    #[test]
+    fn test_numbered_backup_scan() {
+        use BackupMode::{Existing, Numbered};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (p, f) = (dir.path(), dir.path().join("f"));
+        for name in [
+            "f", "f.~0~", "f.~01~", "f.~~", "f.~abc~", "f.~1a~", "f.~+1~", "f.~-1~",
+        ] {
+            fs::write(p.join(name), "orig").unwrap();
+        }
+        assert_eq!(get_backup_path(Numbered, &f, "~"), Some(p.join("f.~1~")));
+        assert_eq!(get_backup_path(Existing, &f, "~"), Some(p.join("f~")));
+
+        for (file, mode, want) in [
+            ("f.~2~", Numbered, "f.~3~"),
+            ("f.~2~", Existing, "f.~3~"),
+            ("f.~9~", Numbered, "f.~10~"),
+            ("f.~10~", Numbered, "f.~11~"),
+        ] {
+            fs::write(p.join(file), "").unwrap();
+            assert_eq!(get_backup_path(mode, &f, "~"), Some(p.join(want)));
+        }
+
+        fs::write(p.join(format!("f.~{}~", u64::MAX)), "").unwrap();
+        assert_eq!(get_backup_path(Numbered, &f, "~"), None);
+        let err = backup_with(Numbered, &f, "~", |_, _| Ok(())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn test_numbered_backup_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, r) = (dir.path(), dir.path().join("r"));
+        fs::write(&r, "orig").unwrap();
+
+        let mut n = 0;
+        let err = backup_with(BackupMode::Numbered, &r, "~", |_, nc| {
+            assert!(nc);
+            n += 1;
+            Err(already_exists_error())
+        });
+        assert_eq!(n, 1);
+        assert_eq!(err.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+
+        n = 0;
+        let res = backup_with(BackupMode::Numbered, &r, "~", |dst, _| {
+            n += 1;
+            if n == 1 {
+                fs::write(dst, "raced").unwrap();
+                Err(already_exists_error())
+            } else {
+                fs::rename(&r, dst)
+            }
+        });
+        assert_eq!((n, res.unwrap()), (2, Some(p.join("r.~2~"))));
+        assert_eq!(fs::read_to_string(p.join("r.~1~")).unwrap(), "raced");
+        assert_eq!(fs::read_to_string(p.join("r.~2~")).unwrap(), "orig");
+    }
+
+    // Apple file systems refuse a file name that is not UTF-8.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    #[test]
+    fn test_numbered_backup_non_utf8_names() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let raw = p.join(OsStr::from_bytes(b"g\xff"));
+        fs::write(&raw, "").unwrap();
+        fs::write(p.join(OsStr::from_bytes(b"g\xff.~2~")), "").unwrap();
+        let got = get_backup_path(BackupMode::Numbered, &raw, "~");
+        assert_eq!(got, Some(p.join(OsStr::from_bytes(b"g\xff.~3~"))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_rename_to_backup_unreadable_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (sub, target) = (dir.path().join("d"), dir.path().join("d/f"));
+        fs::create_dir(&sub).unwrap();
+        fs::write(&target, "o").unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o300)).unwrap();
+        if fs::read_dir(&sub).is_ok() {
+            fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let r1 = rename_to_backup(BackupMode::Numbered, &target, "~");
+        fs::write(&target, "a").unwrap();
+        let r2 = rename_to_backup(BackupMode::Numbered, &target, "~");
+        let r3 = rename_to_backup(BackupMode::Existing, &target, "~");
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r1.unwrap(), Some(sub.join("f.~1~")));
+        assert_eq!(r2.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(r3.unwrap(), Some(sub.join("f~")));
+        assert_eq!(fs::read_to_string(sub.join("f.~1~")).unwrap(), "o");
+        assert_eq!(fs::read_to_string(sub.join("f~")).unwrap(), "a");
+        assert!(!sub.join("f.~2~").exists());
+    }
+
+    #[cfg(all(unix, not(target_os = "redox")))]
+    #[test]
+    fn test_rename_noreplace_at_keeps_an_existing_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = fs::File::open(tmp.path()).unwrap();
+        fs::write(tmp.path().join("a"), "a").unwrap();
+        std::os::unix::fs::symlink("missing", tmp.path().join("b")).unwrap();
+
+        let err = rename_noreplace_at(&dir, "a", "b").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(tmp.path().join("a").exists());
+        assert!(tmp.path().join("b").is_symlink());
+
+        rename_noreplace_at(&dir, "a", "c").unwrap();
+        assert_eq!(fs::read(tmp.path().join("c")).unwrap(), b"a");
+        assert!(!tmp.path().join("a").exists());
     }
 }

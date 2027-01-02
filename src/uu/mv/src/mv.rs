@@ -5,7 +5,7 @@
 
 // spell-checker:ignore (ToDO) sourcepath targetpath nushell canonicalized unwriteable
 // spell-checker:ignore renameat symlinkat unlinkat unguessability RDONLY CLOEXEC
-// spell-checker:ignore renamer fsetxattr
+// spell-checker:ignore renamer fsetxattr noreplace
 
 mod error;
 #[cfg(unix)]
@@ -483,12 +483,10 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
     if target_is_dir {
         if opts.no_target_dir {
             if source.is_dir() {
-                rename(source, target, opts, None, None, None).map_err(|e| {
-                    if is_declined_prompt(&e) {
-                        e.into()
-                    } else {
-                        cannot_move_error(e, source, target)
-                    }
+                rename(source, target, opts, None, None, None).map_err(|e| match e {
+                    RenameError::Backup(e) => cannot_backup_error(e, target),
+                    RenameError::Move(e) if is_declined_prompt(&e) => e.into(),
+                    RenameError::Move(e) => cannot_move_error(e, source, target),
                 })
             } else {
                 Err(MvError::DirectoryToNonDirectory(
@@ -518,14 +516,14 @@ fn handle_two_paths(source: &Path, target: &Path, opts: &Options) -> UResult<()>
         )
         .into())
     } else {
-        rename(source, target, opts, None, None, None).map_err(|e| -> Box<dyn UError> {
+        rename(source, target, opts, None, None, None).map_err(|e| match e {
+            RenameError::Backup(e) => cannot_backup_error(e, target),
             // OS errors get the same "cannot move" context as GNU; our own
             // messages (e.g. "not replacing") are already complete.
-            if e.raw_os_error().is_some() {
+            RenameError::Move(e) if e.raw_os_error().is_some() => {
                 cannot_move_error(e, source, target)
-            } else {
-                USimpleError::new(1, format!("{e}"))
             }
+            RenameError::Move(e) => USimpleError::new(1, format!("{e}")),
         })
     }
 }
@@ -860,9 +858,12 @@ fn move_files_into_dir(files: &[PathBuf], target_dir: &Path, options: &Options) 
             hardlink_params.0,
             hardlink_params.1,
         ) {
-            Err(e) if is_declined_prompt(&e) => {}
+            Err(RenameError::Move(e)) if is_declined_prompt(&e) => {}
             Err(e) => {
-                let e = cannot_move_error(e, sourcepath, &targetpath);
+                let e = match e {
+                    RenameError::Backup(e) => cannot_backup_error(e, &targetpath),
+                    RenameError::Move(e) => cannot_move_error(e, sourcepath, &targetpath),
+                };
                 if let Some(ref pb) = display_manager {
                     pb.suspend(|| show!(e));
                 } else {
@@ -929,6 +930,21 @@ fn should_replace(from: &Path, to: &Path, opts: &Options) -> io::Result<bool> {
     Ok(true)
 }
 
+enum RenameError {
+    Backup(io::Error),
+    Move(io::Error),
+}
+
+impl From<io::Error> for RenameError {
+    fn from(err: io::Error) -> Self {
+        Self::Move(err)
+    }
+}
+
+fn cannot_backup_error(e: io::Error, target: &Path) -> Box<dyn UError> {
+    e.map_err_context(|| translate!("backup-error-cannot-backup", "file" => target.quote()))
+}
+
 fn rename(
     from: &Path,
     to: &Path,
@@ -938,7 +954,7 @@ fn rename(
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
-) -> io::Result<()> {
+) -> Result<(), RenameError> {
     let mut backup_path = None;
 
     // The destination entry itself is replaced, so look at it without
@@ -948,19 +964,20 @@ fn rename(
             return Ok(());
         }
 
-        backup_path = backup_control::get_backup_path(opts.backup, to, &opts.suffix);
-        if let Some(ref backup_path) = backup_path {
-            // For backup renames, we don't need to track hardlinks as we're just moving the existing file
-            rename_with_fallback(
-                to,
-                backup_path,
-                display_manager,
-                false,
-                opts.no_copy,
-                None,
-                None,
-            )?;
-        }
+        backup_path =
+            backup_control::backup_with(opts.backup, to, &opts.suffix, |dst, no_clobber| {
+                rename_with_fallback(
+                    to,
+                    dst,
+                    display_manager,
+                    false,
+                    opts.no_copy,
+                    no_clobber,
+                    None,
+                    None,
+                )
+            })
+            .map_err(RenameError::Backup)?;
     }
 
     // "to" may no longer exist if it was backed up
@@ -984,10 +1001,10 @@ fn rename(
             if is_empty_dir(to) {
                 fs::remove_dir(to)?;
             } else {
-                return Err(io::Error::new(
+                return Err(RenameError::Move(io::Error::new(
                     io::ErrorKind::DirectoryNotEmpty,
                     translate!("mv-error-directory-not-empty"),
-                ));
+                )));
             }
         }
     }
@@ -1000,6 +1017,7 @@ fn rename(
             display_manager,
             opts.verbose,
             opts.no_copy,
+            false,
             hardlink_tracker,
             hardlink_scanner,
         )?;
@@ -1012,6 +1030,7 @@ fn rename(
             display_manager,
             opts.verbose,
             opts.no_copy,
+            false,
             None,
             None,
         )?;
@@ -1100,12 +1119,14 @@ fn strip_dir_target_slashes<'a>(from: &Path, to: &'a Path) -> &'a Path {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rename_with_fallback(
     from: &Path,
     to: &Path,
     display_manager: Option<&MultiProgress>,
     verbose: bool,
     no_copy: bool,
+    no_clobber: bool,
     #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
@@ -1114,7 +1135,13 @@ fn rename_with_fallback(
     #[cfg(windows)]
     let to = strip_dir_target_slashes(from, to);
 
-    fs::rename(from, to).or_else(|err| {
+    let rename_res = if no_clobber {
+        backup_control::rename_noreplace(from, to)
+    } else {
+        fs::rename(from, to)
+    };
+
+    rename_res.or_else(|err| {
         // We will only copy if:
         // 1. Files are on different devices (CrossesDevices / EXDEV error)
         // 2. On Windows, if the target file exists and source file is opened by another process
@@ -1126,11 +1153,14 @@ fn rename_with_fallback(
         if !should_fallback || no_copy {
             return Err(err);
         }
+        if no_clobber && to.symlink_metadata().is_ok() {
+            return Err(backup_control::already_exists_error());
+        }
         // Get metadata without following symlinks
         let metadata = from.symlink_metadata()?;
         let file_type = metadata.file_type();
         if file_type.is_symlink() {
-            rename_symlink_fallback(from, to)
+            rename_symlink_fallback(from, to, no_clobber)
         } else if file_type.is_dir() {
             #[cfg(unix)]
             {
@@ -1145,6 +1175,7 @@ fn rename_with_fallback(
                             to,
                             display_manager,
                             verbose,
+                            no_clobber,
                             Some(tracker),
                             Some(scanner),
                         )
@@ -1153,10 +1184,10 @@ fn rename_with_fallback(
             }
             #[cfg(not(unix))]
             {
-                rename_dir_fallback(from, to, display_manager, verbose)
+                rename_dir_fallback(from, to, display_manager, verbose, no_clobber)
             }
         } else if is_fifo(file_type) {
-            rename_fifo_fallback(from, to)
+            rename_fifo_fallback(from, to, no_clobber)
         } else {
             #[cfg(unix)]
             {
@@ -1165,12 +1196,14 @@ fn rename_with_fallback(
                     hardlink_scanner,
                     from,
                     &HardlinkOptions { verbose },
-                    |tracker, scanner| rename_file_fallback(from, to, Some(tracker), Some(scanner)),
+                    |tracker, scanner| {
+                        rename_file_fallback(from, to, no_clobber, Some(tracker), Some(scanner))
+                    },
                 )
             }
             #[cfg(not(unix))]
             {
-                rename_file_fallback(from, to)
+                rename_file_fallback(from, to, no_clobber)
             }
         }
     })
@@ -1178,8 +1211,8 @@ fn rename_with_fallback(
 
 /// Replace the destination with a new pipe with the same name as the source.
 #[cfg(unix)]
-fn rename_fifo_fallback(from: &Path, to: &Path) -> io::Result<()> {
-    if to.try_exists()? {
+fn rename_fifo_fallback(from: &Path, to: &Path, no_clobber: bool) -> io::Result<()> {
+    if !no_clobber && to.try_exists()? {
         fs::remove_file(to)?;
     }
     copy_fifo(from, to)?;
@@ -1213,24 +1246,24 @@ fn copy_fifo(from: &Path, to: &Path) -> io::Result<()> {
     clippy::unnecessary_wraps,
     reason = "fn sig must match on all platforms"
 )]
-fn rename_fifo_fallback(_from: &Path, _to: &Path) -> io::Result<()> {
+fn rename_fifo_fallback(_from: &Path, _to: &Path, _no_clobber: bool) -> io::Result<()> {
     Ok(())
 }
 
 /// Move the given symlink to the given destination. On Windows, dangling
 /// symlinks return an error.
 #[cfg(unix)]
-fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
+fn rename_symlink_fallback(from: &Path, to: &Path, no_clobber: bool) -> io::Result<()> {
     // Reading the link changes its access time.
     #[cfg(not(target_os = "redox"))]
     let from_meta = from.symlink_metadata()?;
     let path_symlink_points_to = fs::read_link(from)?;
 
     // On AlreadyExists, fall through to atomic temp-and-rename so the
-    // destination is replaced rather than the call failing.
+    // destination is replaced rather than the call failing, unless no_clobber is set.
     match unix::fs::symlink(&path_symlink_points_to, to) {
         Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+        Err(e) if !no_clobber && e.kind() == io::ErrorKind::AlreadyExists => {
             #[cfg(not(target_os = "redox"))]
             uucore::fs::replace_link(&path_symlink_points_to, to, true)?;
             #[cfg(target_os = "redox")]
@@ -1259,7 +1292,7 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
     fs::remove_file(from)
 }
 #[cfg(windows)]
-fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
+fn rename_symlink_fallback(from: &Path, to: &Path, _no_clobber: bool) -> io::Result<()> {
     let path_symlink_points_to = fs::read_link(from)?;
     if path_symlink_points_to.exists() {
         if path_symlink_points_to.is_dir() {
@@ -1277,7 +1310,7 @@ fn rename_symlink_fallback(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "wasi")]
-fn rename_symlink_fallback(_from: &Path, _to: &Path) -> io::Result<()> {
+fn rename_symlink_fallback(_from: &Path, _to: &Path, _no_clobber: bool) -> io::Result<()> {
     Err(io::Error::other(translate!("mv-error-no-symlink-support")))
 }
 
@@ -1286,12 +1319,13 @@ fn rename_dir_fallback(
     to: &Path,
     display_manager: Option<&MultiProgress>,
     verbose: bool,
+    no_clobber: bool,
     #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
 ) -> io::Result<()> {
     // We remove the destination directory if it exists to match the
-    // behavior of `fs::rename`.
-    if to.exists() {
+    // behavior of `fs::rename`, unless no_clobber is set.
+    if !no_clobber && to.exists() {
         fs::remove_dir_all(to)?;
     }
 
@@ -1333,7 +1367,7 @@ fn rename_dir_fallback(
     let from_meta = from.symlink_metadata()?;
 
     // Use directory copying (with or without hardlink support)
-    let result = copy_dir_contents(
+    copy_dir_contents(
         from,
         to,
         #[cfg(unix)]
@@ -1343,7 +1377,7 @@ fn rename_dir_fallback(
         verbose,
         progress_bar.as_ref(),
         display_manager,
-    );
+    )?;
 
     // Apply xattrs using a file descriptor to avoid TOCTOU races, ignoring
     // ENOTSUP/EOPNOTSUPP (filesystem without xattr support, which is expected
@@ -1363,8 +1397,6 @@ fn rename_dir_fallback(
         let dest = File::open(to)?;
         fsxattr::apply_xattrs_fd_ignore_unsupported(&dest, xattrs)?;
     }
-
-    result?;
 
     // As for subdirectories, the mode and times go on last.
     #[cfg(unix)]
@@ -1509,7 +1541,7 @@ fn copy_dir_contents_recursive(
             }
             #[cfg(not(unix))]
             {
-                rename_symlink_fallback(&from_path, &to_path)?;
+                rename_symlink_fallback(&from_path, &to_path, false)?;
             }
 
             print_verbose(&from_path, &to_path);
@@ -1673,11 +1705,11 @@ fn copy_file_with_hardlinks_helper(
     if from.is_symlink() {
         // Copy a symlink file (no-follow).
         // rename_symlink_fallback already preserves ownership and removes the source.
-        rename_symlink_fallback(from, to)?;
+        rename_symlink_fallback(from, to, false)?;
     } else if is_fifo(from.symlink_metadata()?.file_type()) {
         copy_fifo(from, to)?;
     } else {
-        copy_regular_file(from, to)?;
+        copy_regular_file(from, to, false)?;
     }
 
     Ok(())
@@ -1689,9 +1721,9 @@ fn copy_file_with_hardlinks_helper(
 /// xattr, and chmod so a concurrent path-swap can't redirect any step to a
 /// different inode.
 #[cfg(unix)]
-fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    use uucore::safe_copy::{create_dest_restrictive, open_source};
+fn copy_regular_file(from: &Path, to: &Path, no_clobber: bool) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use uucore::safe_copy::{DEST_INITIAL_MODE, create_dest_restrictive, open_source};
 
     let src_file = open_source(from, /* nofollow */ true)?;
     let src_meta = src_file.metadata()?;
@@ -1699,7 +1731,15 @@ fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
         // Reading a device could never end.
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut dst_file = create_dest_restrictive(to, /* nofollow */ true)?;
+    let mut dst_file = if no_clobber {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(DEST_INITIAL_MODE)
+            .open(to)?
+    } else {
+        create_dest_restrictive(to, /* nofollow */ true)?
+    };
     uucore::buf_copy::copy_fast(&mut &src_file, &mut dst_file)?;
 
     #[cfg(any(
@@ -1725,18 +1765,21 @@ fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
 fn rename_file_fallback(
     from: &Path,
     to: &Path,
+    no_clobber: bool,
     #[cfg(unix)] hardlink_tracker: Option<&mut HardlinkTracker>,
     #[cfg(unix)] hardlink_scanner: Option<&HardlinkGroupScanner>,
 ) -> io::Result<()> {
-    // Remove existing target file if it exists
-    if to.is_symlink() {
-        fs::remove_file(to).map_err(|err| {
-            let inter_device_msg = translate!("mv-error-inter-device-move-failed", "from" => from.quote(), "to" => to.quote(), "err" => err);
-            io::Error::new(err.kind(), inter_device_msg)
-        })?;
-    } else if to.exists() {
-        // For non-symlinks, just remove the file without special error handling
-        fs::remove_file(to)?;
+    // Remove existing target file if it exists, unless no_clobber is set
+    if !no_clobber {
+        if to.is_symlink() {
+            fs::remove_file(to).map_err(|err| {
+                let inter_device_msg = translate!("mv-error-inter-device-move-failed", "from" => from.quote(), "to" => to.quote(), "err" => err);
+                io::Error::new(err.kind(), inter_device_msg)
+            })?;
+        } else if to.exists() {
+            // For non-symlinks, just remove the file without special error handling
+            fs::remove_file(to)?;
+        }
     }
 
     // Check if this file is part of a hardlink group and if so, create a hardlink instead of copying
@@ -1757,13 +1800,36 @@ fn rename_file_fallback(
     }
 
     #[cfg(unix)]
-    copy_regular_file(from, to)
-        .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
+    copy_regular_file(from, to, no_clobber).map_err(|err| {
+        if no_clobber && err.kind() == io::ErrorKind::AlreadyExists {
+            err
+        } else {
+            io::Error::new(err.kind(), translate!("mv-error-permission-denied"))
+        }
+    })?;
 
     #[cfg(not(unix))]
     {
-        fs::copy(from, to)
-            .map_err(|err| io::Error::new(err.kind(), translate!("mv-error-permission-denied")))?;
+        if no_clobber {
+            let mut src_file = fs::File::open(from)?;
+            let mut dst_file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(to)?;
+            let copy_res = io::copy(&mut src_file, &mut dst_file);
+            drop(dst_file);
+            if let Err(err) = copy_res {
+                let _ = fs::remove_file(to);
+                return Err(io::Error::new(
+                    err.kind(),
+                    translate!("mv-error-permission-denied"),
+                ));
+            }
+        } else {
+            fs::copy(from, to).map_err(|err| {
+                io::Error::new(err.kind(), translate!("mv-error-permission-denied"))
+            })?;
+        }
     }
 
     fs::remove_file(from)
@@ -1942,10 +2008,11 @@ fn can_delete_file(_: &Path) -> bool {
     false
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn test_strip_dir_target_slashes() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1961,5 +2028,84 @@ mod tests {
         assert_eq!(strip(&dir, "new"), "new");
         assert_eq!(strip(&dir, "C:\\"), "C:\\");
         assert_eq!(strip(&file, "new/"), "new/");
+    }
+
+    /// Run the copy used when `from` can't be renamed to another file system.
+    #[cfg(unix)]
+    fn copy_no_clobber(kind: &str, from: &Path, to: &Path) -> io::Result<()> {
+        match kind {
+            "file" => rename_file_fallback(from, to, true, None, None),
+            "dir" => with_optional_hardlink_context(
+                None,
+                None,
+                from,
+                &HardlinkOptions { verbose: false },
+                |tracker, scanner| {
+                    rename_dir_fallback(from, to, None, false, true, Some(tracker), Some(scanner))
+                },
+            ),
+            "symlink" => rename_symlink_fallback(from, to, true),
+            "fifo" => rename_fifo_fallback(from, to, true),
+            _ => unreachable!(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn create_source(kind: &str, path: &Path) {
+        match kind {
+            "file" => fs::write(path, "new").unwrap(),
+            "dir" => {
+                fs::create_dir(path).unwrap();
+                fs::write(path.join("f"), "new").unwrap();
+            }
+            "symlink" => unix::fs::symlink("new", path).unwrap(),
+            "fifo" => {
+                nix::unistd::mkfifo(path, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_no_clobber_fallback_keeps_an_existing_destination() {
+        for kind in ["file", "dir", "symlink", "fifo"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+            create_source(kind, &from);
+            if kind == "dir" {
+                fs::create_dir(&to).unwrap();
+                fs::write(to.join("old"), "old").unwrap();
+            } else {
+                fs::write(&to, "old").unwrap();
+            }
+
+            let err = copy_no_clobber(kind, &from, &to).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{kind}");
+            assert!(from.symlink_metadata().is_ok(), "{kind}");
+            let old = if kind == "dir" { to.join("old") } else { to };
+            assert_eq!(fs::read(old).unwrap(), b"old", "{kind}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_no_clobber_fallback_moves_to_a_new_name() {
+        for kind in ["file", "dir", "symlink", "fifo"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+            create_source(kind, &from);
+            let file_type = from.symlink_metadata().unwrap().file_type();
+
+            copy_no_clobber(kind, &from, &to).unwrap();
+            assert!(from.symlink_metadata().is_err(), "{kind}");
+            assert_eq!(to.symlink_metadata().unwrap().file_type(), file_type);
+            match kind {
+                "file" => assert_eq!(fs::read(&to).unwrap(), b"new"),
+                "dir" => assert_eq!(fs::read(to.join("f")).unwrap(), b"new"),
+                "symlink" => assert_eq!(fs::read_link(&to).unwrap(), Path::new("new")),
+                _ => {}
+            }
+        }
     }
 }

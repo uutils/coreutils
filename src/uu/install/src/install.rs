@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) rwxr sourcepath targetpath Isnt uioerror matchpathcon
+// spell-checker:ignore (ToDO) rwxr sourcepath targetpath Isnt uioerror matchpathcon renameat noreplace
 
 #![cfg(unix)]
 
@@ -850,10 +850,13 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                     source,
                     &target,
                     b,
-                    |old, new| {
+                    |old, new, no_clobber| {
                         // Both names are siblings in the directory opened for -D.
                         let old = old.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
                         let new = new.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+                        if no_clobber {
+                            return backup_control::rename_noreplace_at(parent_fd, old, new);
+                        }
                         rustix::fs::renameat(parent_fd, old, parent_fd, new).map_err(Into::into)
                     },
                     || copy_file_safe(source, &target, parent_fd, filename.as_os_str()),
@@ -1003,7 +1006,7 @@ fn perform_backup(
     from: &Path,
     to: &Path,
     b: &Behavior,
-    rename: &impl Fn(&Path, &Path) -> std::io::Result<()>,
+    rename: &impl Fn(&Path, &Path, bool) -> std::io::Result<()>,
 ) -> UResult<Option<PathBuf>> {
     // Renaming the destination over the source would leave nothing to install
     // from, so refuse instead.
@@ -1043,11 +1046,11 @@ fn perform_backup(
                 translate!("install-verbose-removed", "path" => to.quote())
             )?;
         }
-        let backup_path = backup_control::get_backup_path(b.backup_mode, to, &b.suffix);
-        if let Some(ref backup_path) = backup_path {
-            rename(to, backup_path)
-                .map_err(|err| InstallError::BackupFailed(to.to_path_buf(), err))?;
-        }
+        let backup_path =
+            backup_control::backup_with(b.backup_mode, to, &b.suffix, |backup, no_clobber| {
+                rename(to, backup, no_clobber)
+            })
+            .map_err(|err| InstallError::BackupFailed(to.to_path_buf(), err))?;
         Ok(backup_path)
     } else {
         Ok(None)
@@ -1324,7 +1327,13 @@ fn copy(from: &Path, to: &Path, b: &Behavior) -> UResult<()> {
         from,
         to,
         b,
-        |old, new| fs::rename(old, new),
+        |old, new, no_clobber| {
+            if no_clobber {
+                backup_control::rename_noreplace(old, new)
+            } else {
+                fs::rename(old, new)
+            }
+        },
         || copy_file(from, to),
     )
 }
@@ -1333,13 +1342,13 @@ fn copy_with_backup(
     from: &Path,
     to: &Path,
     b: &Behavior,
-    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    rename: impl Fn(&Path, &Path, bool) -> std::io::Result<()>,
     copy_contents: impl FnOnce() -> UResult<()>,
 ) -> UResult<()> {
     let backup_path = perform_backup(from, to, b, &rename)?;
     if let Err(copy_error) = copy_contents() {
         if let Some(backup) = &backup_path
-            && let Err(e) = rename(backup, to)
+            && let Err(e) = rename(backup, to, false)
         {
             show_error!(
                 "{}",

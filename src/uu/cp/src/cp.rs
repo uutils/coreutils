@@ -3,8 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) copydir fiemap linkgs lstat nlink nlinks pathbuf reflink strs xattrs symlinked deduplicated advcpmv nushell IRWXG IRWXO IRWXU IRWXUGO IRWXU IRWXG IRWXO IRWXUGO sflag
-// spell-checker:ignore RDONLY futimens utimensat unioned
+// spell-checker:ignore (ToDO) copydir fiemap linkgs lstat nlink nlinks pathbuf reflink strs xattrs symlinked deduplicated advcpmv nushell IRWXG IRWXO IRWXU IRWXUGO IRWXU IRWXG IRWXO IRWXUGO sflag copyfile fcopyfile
+// spell-checker:ignore RDONLY futimens utimensat unioned noreplace
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -2180,20 +2180,110 @@ fn context_for(src: &Path, dest: &Path) -> String {
 }
 
 /// Implements a simple backup copy for the destination file .
-/// if `is_dest_symlink` flag is set to true dest will be renamed to `backup_path`
+/// if `rename_dest` is set to true dest will be renamed to `backup_path`
 /// TODO: for the backup, should this function be replaced by `copy_file(...)`?
-fn backup_dest(dest: &Path, backup_path: &Path, is_dest_symlink: bool) -> CopyResult<()> {
-    if is_dest_symlink {
-        fs::rename(dest, backup_path)?;
-    } else {
-        match fs::remove_file(backup_path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
-        }
-        fs::copy(dest, backup_path)?;
+fn backup_dest(dest: &Path, options: &Options, rename_dest: bool) -> CopyResult<Option<PathBuf>> {
+    backup_control::backup_with(
+        options.backup,
+        dest,
+        &options.backup_suffix,
+        |dst, nc| match (rename_dest, nc) {
+            (true, true) => backup_control::rename_noreplace(dest, dst),
+            (true, false) => fs::rename(dest, dst),
+            (false, true) => copy_file_noreplace(dest, dst),
+            (false, false) => {
+                if let Err(err) = fs::remove_file(dst)
+                    && err.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(err);
+                }
+                copy_file_noreplace(dest, dst)
+            }
+        },
+    )
+    .map_err(|err| {
+        CpError::IoErrContext(
+            err,
+            translate!("backup-error-cannot-backup", "file" => dest.quote()),
+        )
+    })
+}
+
+/// Copy `src` to the new file `dst`, with its attributes and alternate streams.
+#[cfg(windows)]
+fn copy_file_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+    // fs::copy overwrites, so take the name first.
+    OpenOptions::new().write(true).create_new(true).open(dst)?;
+    let res = fs::copy(src, dst).map(|_| ());
+    if res.is_err() {
+        let _ = fs::remove_file(dst);
     }
-    Ok(())
+    res
+}
+
+/// Copy `src` to the new file `dst`, which belongs to the caller. So the
+/// setuid, setgid and sticky bits of `src` are left out.
+#[cfg(not(windows))]
+fn copy_file_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
+    let mut reader = fs::File::open(src)?;
+    let perms = reader.metadata()?.permissions();
+    #[cfg(unix)]
+    let perms = Permissions::from_mode(uucore::safe_copy::preserved_mode(perms.mode(), false));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, perms.mode());
+    // The xattrs of a read-only file can't be set on macOS.
+    #[cfg(target_os = "macos")]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, perms.mode() | 0o200);
+    let mut writer = opts.open(dst)?;
+    let res = (|| {
+        io::copy(&mut reader, &mut writer)?;
+        #[cfg(target_os = "macos")]
+        copy_macos_metadata(&reader, &writer, libc::COPYFILE_XATTR)?;
+        match writer.set_permissions(perms) {
+            Err(err) if err.kind() != io::ErrorKind::Unsupported => return Err(err),
+            _ => {}
+        }
+        // Last, as an ACL can deny the other changes.
+        #[cfg(target_os = "macos")]
+        copy_macos_metadata(&reader, &writer, libc::COPYFILE_ACL)?;
+        Ok(())
+    })();
+    drop(writer);
+    if res.is_err() {
+        let _ = fs::remove_file(dst);
+    }
+    res
+}
+
+/// Copy the metadata selected by `flags`, if the filesystem supports it.
+#[cfg(target_os = "macos")]
+fn copy_macos_metadata(
+    src: &fs::File,
+    dst: &fs::File,
+    flags: libc::copyfile_flags_t,
+) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    // SAFETY: both descriptors are open, and a null state is allowed.
+    let ret = unsafe {
+        libc::fcopyfile(
+            src.as_raw_fd(),
+            dst.as_raw_fd(),
+            std::ptr::null_mut(),
+            flags,
+        )
+    };
+    if ret == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if uucore::fsxattr::is_xattr_unsupported(&err) {
+        Ok(())
+    } else {
+        Err(err)
+    }
 }
 
 /// Only allow a backup or unlink of a hard link if the paths resolve to
@@ -2327,15 +2417,20 @@ fn handle_existing_dest(
     }
 
     let mut is_dest_removed = false;
-    let backup_path = backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
-    if let Some(backup_path) = &backup_path {
+    let backup_path = if options.backup == BackupMode::None {
+        None
+    } else {
         if backup_would_destroy_source(source, dest, &options.backup_suffix, options.backup, true) {
             return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote())
             .into());
         }
-        is_dest_removed = dest.is_symlink();
-        backup_dest(dest, backup_path, is_dest_removed)?;
-    }
+        // A symlink or a special file is moved away: reading a device or a FIFO
+        // to copy it could never end.
+        is_dest_removed = dest
+            .symlink_metadata()
+            .is_ok_and(|metadata| !metadata.is_file() && !metadata.is_dir());
+        backup_dest(dest, options, is_dest_removed)?
+    };
     if !is_dest_removed {
         delete_dest_if_needed_and_allowed(
             source,
@@ -2612,6 +2707,7 @@ fn handle_copy_mode(
     symlinked_files: &mut HashSet<FileInformation>,
     source_in_command_line: bool,
     created_parent_dirs: &mut HashSet<PathBuf>,
+    backup_made: bool,
 ) -> CopyResult<PerformedAction> {
     if options.copy_mode == CopyMode::Update && dest.exists() {
         match options.update {
@@ -2648,10 +2744,7 @@ fn handle_copy_mode(
         CopyMode::Link => {
             let mut force = false;
             if dest.exists() {
-                let backup_path =
-                    backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
-                if let Some(backup_path) = backup_path {
-                    backup_dest(dest, &backup_path, dest.is_symlink())?;
+                if backup_made {
                     fs::remove_file(dest)?;
                 }
                 force = options.overwrite == OverwriteMode::Clobber(ClobberMode::Force);
@@ -2953,6 +3046,7 @@ fn copy_file(
         symlinked_files,
         source_in_command_line,
         created_parent_dirs,
+        backup_path.is_some(),
     )?;
 
     if options.verbose && performed_action != PerformedAction::Skipped {

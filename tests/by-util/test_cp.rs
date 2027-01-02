@@ -1972,6 +1972,38 @@ fn test_cp_backup_numbered_allows_source_named_like_backup() {
     assert_eq!(at.read(TEST_HELLO_WORLD_SOURCE), "source content");
 }
 
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[cfg(all(unix, not(target_os = "android")))]
+#[test]
+fn test_cp_backup_unreadable_dir() {
+    for extra in [&[][..], &["-l"]] {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.mkdir("d");
+        for (p, s) in [("a", "a"), ("b", "b"), ("d/f", "o")] {
+            at.write(p, s);
+        }
+        at.set_mode("d", 0o300);
+        if std::fs::read_dir(at.plus("d")).is_ok() {
+            at.set_mode("d", 0o755);
+            return;
+        }
+        let run = |a: &[&str]| scene.ucmd().args(extra).args(a).run();
+        let r1 = run(&["--backup=numbered", "a", "d/f"]);
+        let r2 = run(&["--backup=numbered", "b", "d/f"]);
+        let r3 = run(&["--backup=existing", "b", "d/f"]);
+        at.set_mode("d", 0o755);
+        r1.success().no_stderr();
+        r2.code_is(1)
+            .stderr_only("cp: cannot backup 'd/f': File exists\n");
+        r3.success().no_stderr();
+        for (p, want) in [("d/f", "b"), ("d/f~", "a"), ("d/f.~1~", "o")] {
+            assert_eq!(at.read(p), want);
+        }
+        assert!(!at.file_exists("d/f.~2~"));
+    }
+}
+
 // The VERSION_CONTROL branches are unit tested in uucore's backup_control;
 // these check that cp passes the variable through.
 #[test]
@@ -4342,6 +4374,102 @@ fn test_cp_attributes_only_fifo_keeps_type_and_returns() {
             "--attributes-only {recursive} did not create a FIFO"
         );
     }
+}
+
+// The backup is a new file of the caller, so it must not keep the special bits
+// of a file that may belong to someone else.
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest]
+#[cfg(unix)]
+fn test_cp_backup_drops_special_bits(
+    #[values("simple", "numbered")] mode: &str,
+    #[values("", "old")] content: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "new");
+    at.write("dest", content);
+    at.set_mode("dest", 0o6755);
+    ucmd.arg(format!("--backup={mode}"))
+        .args(&["file", "dest"])
+        .succeeds()
+        .no_output();
+    let backup = if mode == "simple" {
+        "dest~"
+    } else {
+        "dest.~1~"
+    };
+    assert_eq!(at.metadata(backup).permissions().mode() & 0o7777, 0o755);
+    assert_eq!(at.read(backup), content);
+}
+
+#[rstest]
+#[case::simple("simple", "dest~")]
+#[case::numbered("numbered", "dest.~1~")]
+#[cfg(target_os = "macos")]
+fn test_cp_backup_keeps_xattr_and_acl(#[case] mode: &str, #[case] backup: &str) {
+    let run = |program: &str, args: &[&str]| {
+        let output = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{program} {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "new");
+    at.write("dest", "old");
+    at.set_mode("dest", 0o640);
+    let dest = at.plus_as_string("dest");
+    run("/usr/bin/xattr", &["-w", "user.test", "value", &dest]);
+    run("/bin/chmod", &["+a", "everyone allow read", &dest]);
+    ucmd.arg(format!("--backup={mode}"))
+        .args(&["file", "dest"])
+        .succeeds()
+        .no_output();
+    let path = at.plus_as_string(backup);
+    let value = run("/usr/bin/xattr", &["-p", "user.test", &path]);
+    assert_eq!(value.trim(), "value");
+    let acl = run("/bin/ls", &["-le", &path]);
+    assert!(acl.contains("everyone allow read"), "{acl}");
+    assert_eq!(at.metadata(backup).permissions().mode() & 0o7777, 0o640);
+    assert_eq!(at.read(backup), "old");
+}
+
+#[rstest]
+#[case::simple("simple", "dest~")]
+#[case::numbered("numbered", "dest.~1~")]
+#[cfg(windows)]
+fn test_cp_backup_keeps_alternate_stream(#[case] mode: &str, #[case] backup: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "new");
+    at.write("dest", "old");
+    at.write("dest:stream", "value");
+    ucmd.arg(format!("--backup={mode}"))
+        .args(&["file", "dest"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read(backup), "old");
+    assert_eq!(at.read(format!("{backup}:stream")), "value");
+}
+
+// The FIFO is moved to the backup, since reading it would block.
+#[uutests::wasi_ignore(NoFifo)]
+#[rstest]
+#[case::simple("simple", "fifo~")]
+#[case::numbered("numbered", "fifo.~1~")]
+#[cfg(unix)]
+fn test_cp_backup_fifo(#[case] mode: &str, #[case] backup: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.mkfifo("fifo");
+    ucmd.arg(format!("--backup={mode}"))
+        .args(&["file", "fifo"])
+        .timeout(Duration::from_secs(10))
+        .succeeds()
+        .no_output();
+    assert!(at.is_fifo(backup));
+    assert!(!at.is_fifo("fifo"));
+    assert_eq!(at.read("fifo"), "content");
 }
 
 #[uutests::wasi_ignore(NoFifo)]
