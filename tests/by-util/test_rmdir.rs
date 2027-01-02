@@ -26,6 +26,11 @@ const NOT_A_DIRECTORY: &str = "The directory name is invalid.";
 #[cfg(not(windows))]
 const NOT_A_DIRECTORY: &str = "Not a directory";
 
+#[cfg(windows)]
+const INVALID: &str = "invalid input parameter";
+#[cfg(not(windows))]
+const INVALID: &str = "Invalid argument";
+
 #[test]
 fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
@@ -286,6 +291,38 @@ fn test_rmdir_parents_symlink_ancestor() {
         .stderr_is(format!("rmdir: failed to remove 'dl': {NOT_A_DIRECTORY}\n"));
 
     assert!(!at.dir_exists("dir/sub"));
+}
+
+#[rstest::rstest]
+#[case::middle("dir/./sub", "dir/.")]
+#[case::trailing_slashes("dir/./sub//", "dir/.")]
+#[case::leading("./dir/./sub", "./dir/.")]
+#[case::nested("dir/ect/./ory", "dir/ect/.")]
+#[cfg_attr(windows, case::backslash(r"dir\.\sub", r"dir\."))]
+fn test_rmdir_parents_dot_ancestor(#[case] arg: &str, #[case] failed: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.mkdir_all(NESTED_DIR);
+    at.mkdir("dir/sub");
+
+    ucmd.arg("-p").arg(arg).fails().stderr_is(format!(
+        "rmdir: failed to remove directory '{failed}': {INVALID}\n"
+    ));
+
+    assert!(at.dir_exists("dir/ect"));
+}
+
+#[test]
+fn test_rmdir_dot_operand() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.mkdir(DIR);
+
+    ucmd.arg("dir/.")
+        .fails()
+        .stderr_is(format!("rmdir: failed to remove 'dir/.': {INVALID}\n"));
+
+    assert!(at.dir_exists(DIR));
 }
 
 // This behavior is known to happen on Linux but not all Unixes

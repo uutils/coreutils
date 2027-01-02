@@ -7,10 +7,10 @@
 
 use clap::builder::ValueParser;
 use clap::{Arg, ArgAction, Command};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{read_dir, remove_dir};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, is_separator};
 use uucore::error::{FromIo, UResult, set_exit_code, strip_errno};
 use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::translate;
@@ -61,7 +61,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             // - It either points to a directory or dangles
             #[cfg(unix)]
             {
-                use std::ffi::OsStr;
                 use std::os::unix::ffi::OsStrExt;
 
                 fn points_to_directory(path: &Path) -> io::Result<bool> {
@@ -113,7 +112,7 @@ fn remove<'a>(
 ) -> Result<(), Error<'a>> {
     remove_single(path, opts, verbose_result)?;
     if opts.parents {
-        while let Some(new) = path.parent() {
+        while let Some(new) = parent_keeping_dot(path) {
             path = new;
             if path.as_os_str().is_empty() {
                 break;
@@ -137,16 +136,45 @@ fn remove_single<'a>(
             translate!("rmdir-verbose-removing-directory", "util_name" => "rmdir", "path" => locale_aware_shell_escape_always(path))
         );
     }
+    // Windows resolves `a/.` to `a` and would remove it, other systems reject it.
+    #[cfg(windows)]
+    if strip_trailing_slashes_from_path(path.as_os_str().as_encoded_bytes())
+        .rsplit(|&b| is_separator(b as char))
+        .next()
+        == Some(b".")
+    {
+        let error = io::ErrorKind::InvalidInput.into();
+        return Err(Error { error, path });
+    }
     remove_dir(path).map_err(|error| Error { error, path })
 }
 
-#[cfg(unix)]
 fn strip_trailing_slashes_from_path(path: &[u8]) -> &[u8] {
     let mut end = path.len();
-    while end > 0 && path[end - 1] == b'/' {
+    while end > 0 && is_separator(path[end - 1] as char) {
         end -= 1;
     }
     &path[..end]
+}
+
+/// `Path::parent` drops `.` components: it turns `a/./b` into `a` instead of `a/.`.
+fn parent_keeping_dot(path: &Path) -> Option<&Path> {
+    let parent = path.parent()?;
+    let bytes = strip_trailing_slashes_from_path(path.as_os_str().as_encoded_bytes());
+    let name_len = bytes
+        .iter()
+        .rev()
+        .take_while(|&&b| !is_separator(b as char))
+        .count();
+    let dir = strip_trailing_slashes_from_path(&bytes[..bytes.len() - name_len]);
+    if dir.len() <= parent.as_os_str().len() {
+        // No `.` was dropped, or `parent` is a root like `/` or `C:\`.
+        return Some(parent);
+    }
+    // SAFETY: `dir` is a prefix of `path` that ends right before an ASCII separator.
+    Some(Path::new(unsafe {
+        OsStr::from_encoded_bytes_unchecked(dir)
+    }))
 }
 
 // POSIX: https://pubs.opengroup.org/onlinepubs/009696799/functions/rmdir.html
