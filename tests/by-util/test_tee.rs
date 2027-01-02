@@ -270,6 +270,7 @@ fn test_tee_continues_after_short_read() {
 #[uutests::wasi_ignore(NoPipeSignalSupport)]
 #[cfg(target_os = "linux")]
 mod linux_only {
+    use rstest::rstest;
     use uutests::util::{AtPath, CmdResult, UCommand};
 
     use std::fmt::Write;
@@ -622,7 +623,7 @@ mod linux_only {
 
         let (content, output) = run_tee(proc);
 
-        expect_failure(&output, "No space left");
+        expect_failure(&output, "Broken pipe");
         expect_short(file_out_a, &at, content.as_str());
     }
 
@@ -642,6 +643,61 @@ mod linux_only {
 
         expect_failure(&output, "No space left");
         expect_short(file_out_a, &at, content.as_str());
+    }
+
+    // Leaves no room for tee's 2 pipes, so that it uses read and write instead of splice.
+    const NO_SPLICE_FD_LIMIT: u64 = 6;
+
+    #[rstest]
+    fn test_space_error_exit_skips_later_outputs(
+        #[values("exit", "exit-nopipe")] mode: &str,
+        #[values(true, false)] can_splice: bool,
+    ) {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write("in", "ab\n");
+        if !can_splice {
+            ucmd.limit(
+                rlimit::Resource::NOFILE,
+                NO_SPLICE_FD_LIMIT,
+                NO_SPLICE_FD_LIMIT,
+            );
+        }
+        ucmd.arg(format!("--output-error={mode}"))
+            .args(&["a", "/dev/full", "b"])
+            .set_stdin(std::fs::File::open(at.plus("in")).unwrap())
+            .fails_with_code(1)
+            .stdout_is("ab\n")
+            .stderr_is("tee: /dev/full: No space left on device\n");
+        assert_eq!(at.read("a"), "ab\n");
+        assert_eq!(at.read("b"), "");
+    }
+
+    #[rstest]
+    fn test_stdout_space_error_exit_skips_files(
+        #[values("exit", "exit-nopipe")] mode: &str,
+        #[values(true, false)] can_splice: bool,
+    ) {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write("in", "ab\n");
+        if !can_splice {
+            ucmd.limit(
+                rlimit::Resource::NOFILE,
+                NO_SPLICE_FD_LIMIT,
+                NO_SPLICE_FD_LIMIT,
+            );
+        }
+        ucmd.arg(format!("--output-error={mode}"))
+            .arg("a")
+            .set_stdin(std::fs::File::open(at.plus("in")).unwrap())
+            .set_stdout(
+                std::fs::File::options()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
+            .fails_with_code(1)
+            .stderr_is("tee: 'standard output': No space left on device\n");
+        assert_eq!(at.read("a"), "");
     }
 
     #[test]
