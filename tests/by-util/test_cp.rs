@@ -4372,7 +4372,8 @@ fn test_cp_backup_drops_special_bits(
     at.write("file", "new");
     at.write("dest", content);
     at.set_mode("dest", 0o6755);
-    ucmd.args(&[&format!("--backup={mode}"), "file", "dest"])
+    ucmd.arg(format!("--backup={mode}"))
+        .args(&["file", "dest"])
         .succeeds()
         .no_output();
     let backup = if mode == "simple" {
@@ -4404,7 +4405,8 @@ fn test_cp_backup_keeps_xattr_and_acl(#[case] mode: &str, #[case] backup: &str) 
     let dest = at.plus_as_string("dest");
     run("/usr/bin/xattr", &["-w", "user.test", "value", &dest]);
     run("/bin/chmod", &["+a", "everyone allow read", &dest]);
-    ucmd.args(&[&format!("--backup={mode}"), "file", "dest"])
+    ucmd.arg(format!("--backup={mode}"))
+        .args(&["file", "dest"])
         .succeeds()
         .no_output();
     let path = at.plus_as_string(backup);
@@ -4425,11 +4427,12 @@ fn test_cp_backup_keeps_alternate_stream(#[case] mode: &str, #[case] backup: &st
     at.write("file", "new");
     at.write("dest", "old");
     at.write("dest:stream", "value");
-    ucmd.args(&[&format!("--backup={mode}"), "file", "dest"])
+    ucmd.arg(format!("--backup={mode}"))
+        .args(&["file", "dest"])
         .succeeds()
         .no_output();
     assert_eq!(at.read(backup), "old");
-    assert_eq!(at.read(&format!("{backup}:stream")), "value");
+    assert_eq!(at.read(format!("{backup}:stream")), "value");
 }
 
 // The FIFO is moved to the backup, since reading it would block.
