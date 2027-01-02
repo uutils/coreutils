@@ -194,7 +194,7 @@ impl AsRawFd for Device {
 }
 
 impl<'a> Options<'a> {
-    fn from(matches: &'a ArgMatches) -> io::Result<Self> {
+    fn from(matches: &'a ArgMatches) -> UResult<Self> {
         let (file, device_name) = match matches.get_one::<String>(options::FILE) {
             // Two notes here:
             // 1. O_NONBLOCK is needed because according to GNU docs, a
@@ -210,7 +210,8 @@ impl<'a> Options<'a> {
                     std::fs::OpenOptions::new()
                         .read(true)
                         .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-                        .open(f)?,
+                        .open(f)
+                        .map_err_context(|| f.clone())?,
                 ),
                 f.clone(),
             ),

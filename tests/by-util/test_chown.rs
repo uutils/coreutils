@@ -1254,30 +1254,52 @@ fn test_repeated_flags_are_accepted() {
 }
 
 #[cfg(unix)]
+#[rstest::rstest]
+#[case::plus_uid("+{uid}", "ownership of 'ghost' to {uid}")]
+#[case::plus_gid(":+{gid}", "group of 'ghost' to {gid}")]
+#[case::plus_both("+{uid}:+{gid}", "ownership of 'ghost' to {uid}:{gid}")]
+#[case::only_separator(":", "ownership of 'ghost'")]
+#[case::empty("", "ownership of 'ghost'")]
+fn test_chown_verbose_broken_symlink(#[case] spec: &str, #[case] expected: &str) {
+    let uid = rustix::process::geteuid().as_raw().to_string();
+    let gid = rustix::process::getegid().as_raw().to_string();
+    let fill = |text: &str| text.replace("{uid}", &uid).replace("{gid}", &gid);
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("absent", "ghost");
+    ucmd.args(&["-v", &fill(spec), "ghost"])
+        .fails_with_code(1)
+        .stdout_is(format!("failed to change {}\n", fill(expected)))
+        .stderr_contains("chown: cannot dereference 'ghost': ");
+}
+
+/// A user name with a dot is shown whole, not split into user and group.
+#[cfg(target_os = "linux")]
 #[test]
-#[ignore = "chown -v must print +ID specs as plain IDs"]
-fn test_chown_verbose_broken_symlink_plus_ids() {
-    let scene = TestScenario::new(util_name!());
-    scene.fixtures.symlink_file("absent", "ghost");
-    let uid = rustix::process::geteuid().as_raw();
-    let gid = rustix::process::getegid().as_raw();
-    for (spec, expected) in [
-        (
-            format!("+{uid}"),
-            format!("failed to change ownership of 'ghost' to {uid}\n"),
-        ),
-        (
-            format!(":+{gid}"),
-            format!("failed to change group of 'ghost' to {gid}\n"),
-        ),
-    ] {
-        scene
-            .ucmd()
-            .args(&["-v", &spec, "ghost"])
-            .fails_with_code(1)
-            .stdout_is(expected)
-            .stderr_contains("chown: cannot dereference 'ghost': ");
+fn test_chown_verbose_broken_symlink_dotted_user() {
+    let unshare_works = std::process::Command::new("unshare")
+        .args(["-rm", "true"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !unshare_works {
+        println!("Test skipped: cannot unshare the mount namespace");
+        return;
     }
+
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures
+        .write("passwd", "ana.maria:x:7311:7311::/nonexistent:/bin/false\n");
+    ts.fixtures.symlink_file("missing", "dangling");
+
+    // Bind a passwd file holding the dotted user over the real one.
+    ts.cmd("unshare")
+        .args(&["-rm", "sh", "-c"])
+        .arg("mount --bind \"$1\" /etc/passwd && exec \"$2\" chown -v ana.maria dangling")
+        .arg("sh")
+        .arg(ts.fixtures.plus("passwd"))
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stdout_is("failed to change ownership of 'dangling' to ana.maria\n")
+        .stderr_contains("cannot dereference 'dangling'");
 }
 
 /// Under `-R -H` a symlink met in the tree is changed through, so the file

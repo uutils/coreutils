@@ -2240,6 +2240,13 @@ fn is_forbidden_to_copy_to_same_file(
             return false;
         }
     }
+    // `dest` gets removed before the copy, so it may be another hard link.
+    if options.overwrite == OverwriteMode::Clobber(ClobberMode::RemoveDestination)
+        && are_hardlinks_to_same_file(source, dest)
+        && paths_are_distinct_entries(source, dest)
+    {
+        return false;
+    }
     if options.copy_mode == CopyMode::Link {
         return false;
     }
@@ -2803,21 +2810,10 @@ fn copy_file(
                 OverwriteMode::Clobber(ClobberMode::RemoveDestination)
             )
             && options.backup == BackupMode::None
+            && options.update != UpdateMode::None
         {
             delete_path(dest, options)?;
         }
-    }
-
-    // Path resolution is the last condition checked, only reached in the rare
-    // hardlink `--remove-destination` case rather than on every file `cp` touches.
-    if are_hardlinks_to_same_file(source, dest)
-        && matches!(
-            options.overwrite,
-            OverwriteMode::Clobber(ClobberMode::RemoveDestination)
-        )
-        && paths_are_distinct_entries(source, dest)
-    {
-        delete_path(dest, options)?;
     }
 
     let mut backup_path = None;
@@ -3047,9 +3043,10 @@ fn copy_file(
         set_selinux_context(dest, options.context.as_ref())?;
     }
 
-    // Skip tracking copied files when using --link mode since hard link
-    // structure is automatically preserved
-    if options.copy_mode != CopyMode::Link {
+    // Copied files are only looked up to preserve hard links, which --link
+    // mode does by itself. Tracking them otherwise costs a stat per file and
+    // memory for every file copied.
+    if options.preserve_hard_links() && options.copy_mode != CopyMode::Link {
         copied_files.insert(
             FileInformation::from_path(source, options.dereference(source_in_command_line))?,
             dest.to_path_buf(),

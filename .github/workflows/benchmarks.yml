@@ -22,8 +22,9 @@ permissions:
   contents: read # to fetch code (actions/checkout)
 
 # End the current execution if there is a new changeset in the PR.
+# Each push to main has its own group: a shared one cancels the waiting runs.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:

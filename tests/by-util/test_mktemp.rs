@@ -12,9 +12,7 @@ use uutests::util_name;
 
 use uucore::display::Quotable;
 
-#[cfg(not(windows))]
-use std::path::MAIN_SEPARATOR;
-use std::path::PathBuf;
+use std::path::{MAIN_SEPARATOR, PathBuf};
 use tempfile::tempdir;
 
 #[cfg(unix)]
@@ -33,10 +31,7 @@ static TEST_TEMPLATE8: &str = "tempXXXl/ate";
 static TEST_TEMPLATE8: &str = "tempXXXl\\ate";
 static TEST_TEMPLATE9: &str = "XXX_XX";
 
-#[cfg(not(windows))]
 const TMPDIR: &str = "TMPDIR";
-#[cfg(windows)]
-const TMPDIR: &str = "TMP";
 
 /// An assertion that uses [`matches_template`] and adds a helpful error message.
 macro_rules! assert_matches_template {
@@ -46,21 +41,6 @@ macro_rules! assert_matches_template {
             "\"{}\" != \"{}\"",
             $template,
             $s
-        );
-    }};
-}
-
-/// Like [`assert_matches_template`] but for the suffix of a string.
-#[cfg(windows)]
-macro_rules! assert_suffix_matches_template {
-    ($template:expr, $s:expr) => {{
-        let n = ($s).len();
-        let m = ($template).len();
-        let suffix = &$s[n - m..n];
-        assert!(
-            matches_template($template, suffix),
-            "\"{}\" does not end with \"{suffix}\"",
-            $template,
         );
     }};
 }
@@ -836,44 +816,24 @@ fn test_tmpdir_env_var() {
     let (at, mut ucmd) = at_and_ucmd!();
     let result = ucmd.env(TMPDIR, ".").succeeds();
     let filename = result.no_stderr().stdout_str().trim_end();
-    #[cfg(not(windows))]
-    {
-        let template = format!(".{MAIN_SEPARATOR}tmp.XXXXXXXXXX");
-        assert_matches_template!(&template, filename);
-    }
-    // On Windows, `env::temp_dir()` seems to give an absolute path
-    // regardless of the value of `TMPDIR`; see
-    // * https://github.com/uutils/coreutils/pull/3552#issuecomment-1211804981
-    // * https://doc.rust-lang.org/std/env/fn.temp_dir.html
-    // * https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppath2w
-    #[cfg(windows)]
-    assert_suffix_matches_template!("tmp.XXXXXXXXXX", filename);
+    let template = format!(".{MAIN_SEPARATOR}tmp.XXXXXXXXXX");
+    assert_matches_template!(&template, filename);
     assert!(at.file_exists(filename));
 
     // `TMPDIR=. mktemp --tmpdir`
     let (at, mut ucmd) = at_and_ucmd!();
     let result = ucmd.env(TMPDIR, ".").arg("--tmpdir").succeeds();
     let filename = result.no_stderr().stdout_str().trim_end();
-    #[cfg(not(windows))]
-    {
-        let template = format!(".{MAIN_SEPARATOR}tmp.XXXXXXXXXX");
-        assert_matches_template!(&template, filename);
-    }
-    #[cfg(windows)]
-    assert_suffix_matches_template!("tmp.XXXXXXXXXX", filename);
+    let template = format!(".{MAIN_SEPARATOR}tmp.XXXXXXXXXX");
+    assert_matches_template!(&template, filename);
     assert!(at.file_exists(filename));
 
     // `TMPDIR=. mktemp --tmpdir XXX`
     let (at, mut ucmd) = at_and_ucmd!();
     let result = ucmd.env(TMPDIR, ".").args(&["--tmpdir", "XXX"]).succeeds();
     let filename = result.no_stderr().stdout_str().trim_end();
-    #[cfg(not(windows))]
-    {
-        let template = format!(".{MAIN_SEPARATOR}XXX");
-        assert_matches_template!(&template, filename);
-    }
-    #[cfg(windows)]
-    assert_suffix_matches_template!("XXX", filename);
+    let template = format!(".{MAIN_SEPARATOR}XXX");
+    assert_matches_template!(&template, filename);
     assert!(at.file_exists(filename));
 
     // `TMPDIR=. mktemp XXX` - in this case `TMPDIR` is ignored.
@@ -924,14 +884,15 @@ fn test_nonexistent_tmpdir_env_var() {
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
+#[cfg(not(windows))]
 fn test_empty_tmpdir_env_var() {
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(not(target_os = "android"))]
     {
         let result = new_ucmd!().env(TMPDIR, "").succeeds();
         assert!(result.stdout_str().starts_with("/tmp"));
     }
 
-    #[cfg(any(windows, target_os = "android"))]
+    #[cfg(target_os = "android")]
     {
         let result = new_ucmd!().env(TMPDIR, "").fails();
         result.no_stdout();
@@ -940,25 +901,19 @@ fn test_empty_tmpdir_env_var() {
             stderr.starts_with("mktemp: failed to create file via template"),
             "{stderr}"
         );
-        #[cfg(windows)]
-        assert!(
-            stderr.ends_with("/tmp\\tmp.XXXXXXXXXX': No such file or directory\n"),
-            "{stderr}",
-        );
-        #[cfg(target_os = "android")]
         assert!(
             stderr.ends_with("/tmp/tmp.XXXXXXXXXX': No such file or directory\n"),
             "{stderr}",
         );
     }
 
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(not(target_os = "android"))]
     {
         let result = new_ucmd!().env(TMPDIR, "").arg("-d").succeeds();
         assert!(result.stdout_str().starts_with("/tmp"));
     }
 
-    #[cfg(any(windows, target_os = "android"))]
+    #[cfg(target_os = "android")]
     {
         let result = new_ucmd!().env(TMPDIR, "").arg("-d").fails();
         result.no_stdout();
@@ -967,16 +922,39 @@ fn test_empty_tmpdir_env_var() {
             stderr.starts_with("mktemp: failed to create directory via template"),
             "{stderr}"
         );
-        #[cfg(windows)]
-        assert!(
-            stderr.ends_with("/tmp\\tmp.XXXXXXXXXX': No such file or directory\n"),
-            "{stderr}",
-        );
-        #[cfg(target_os = "android")]
         assert!(
             stderr.ends_with("/tmp/tmp.XXXXXXXXXX': No such file or directory\n"),
             "{stderr}",
         );
+    }
+}
+
+/// Windows has no `/tmp`, so `TMP` is used if `TMPDIR` is unset or empty.
+#[test]
+#[cfg(windows)]
+fn test_windows_tmp_env_var() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("tmp");
+    at.mkdir("p");
+    let tmp = at.plus_as_string("tmp");
+    let p = at.plus_as_string("p");
+
+    for (args, dir) in [
+        (&["-u"][..], &tmp),
+        (&["-u", "-t", "XXX"], &tmp),
+        (&["-u", "-t", "-p", &p, "XXX"], &p),
+    ] {
+        for tmpdir in [None, Some("")] {
+            let mut ucmd = scene.ucmd();
+            ucmd.env("TMP", &tmp).args(args);
+            if let Some(tmpdir) = tmpdir {
+                ucmd.env(TMPDIR, tmpdir);
+            }
+            let result = ucmd.succeeds();
+            let path = PathBuf::from(result.stdout_str().trim_end());
+            assert_eq!(path.parent(), Some(dir.as_ref()), "{args:?} {tmpdir:?}");
+        }
     }
 }
 
@@ -1126,7 +1104,6 @@ fn test_missing_xs_tmpdir_template() {
 fn test_both_tmpdir_flags_present() {
     let scene = TestScenario::new(util_name!());
 
-    #[cfg(not(windows))]
     let template = format!(".{MAIN_SEPARATOR}foobarXXXX");
 
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1139,10 +1116,7 @@ fn test_both_tmpdir_flags_present() {
         .succeeds();
     let filename = result.no_stderr().stdout_str().trim_end();
 
-    #[cfg(not(windows))]
     assert_matches_template!(&template, filename);
-    #[cfg(windows)]
-    assert_suffix_matches_template!("foobarXXXX", filename);
 
     assert!(at.file_exists(filename));
 
@@ -1164,10 +1138,7 @@ fn test_both_tmpdir_flags_present() {
         .succeeds();
     let filename = result.no_stderr().stdout_str().trim_end();
 
-    #[cfg(not(windows))]
     assert_matches_template!(&template, filename);
-    #[cfg(windows)]
-    assert_suffix_matches_template!("foobarXXXX", filename);
 
     assert!(at.file_exists(filename));
 }
