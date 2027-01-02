@@ -1659,21 +1659,20 @@ fn test_line_num_range_with_up_to_match2() {
     assert_eq!(at.read("xx01"), "");
 }
 
-// NOTE: output different than gnu's: the pattern /10/ is matched but should not
 #[test]
-fn test_line_num_range_with_up_to_match3() {
+fn test_number_then_up_to_match_on_pending_line() {
     let (at, mut ucmd) = at_and_ucmd!();
     ucmd.args(&["numbers50.txt", "10", "/10/", "-k"])
-        .fails()
-        .stderr_is("csplit: '/10/': match not found\n")
-        .stdout_is("18\n123\n");
+        .succeeds()
+        .stdout_only("18\n0\n123\n");
 
     let count = glob(&at.plus_as_string("xx*"))
         .expect("there should be splits created")
         .count();
-    assert_eq!(count, 2);
+    assert_eq!(count, 3);
     assert_eq!(at.read("xx00"), generate(1, 10));
-    assert_eq!(at.read("xx01"), generate(10, 51));
+    assert_eq!(at.read("xx01"), "");
+    assert_eq!(at.read("xx02"), generate(10, 51));
 
     let (at, mut ucmd) = at_and_ucmd!();
     ucmd.args(&["numbers50.txt", "/10/", "10"])
@@ -2006,4 +2005,228 @@ fn test_match_offset_overflow() {
         .args(&["numbers50.txt", "/9$/-2147483649"])
         .fails_with_code(1)
         .stderr_is("csplit: '/9$/-2147483649': line number out of range\n");
+}
+
+#[test]
+fn test_line_number_after_match_at_last_line_out_of_range() {
+    // Repro for #17428: a numeric operand that refers to a line the preceding
+    // regex split already covered must fail like GNU when the match is the
+    // last line of the input, and no split files may remain on disk.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^end$/", "2"])
+        .pipe_in("one\ntwo\nend\n")
+        .fails_with_code(1)
+        .stderr_is("csplit: '2': line number out of range\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("the test directory should be usable")
+        .count();
+    assert_eq!(count, 0, "no split files must remain after the error");
+}
+
+#[test]
+fn test_line_number_equal_to_matched_line_out_of_range() {
+    // Repro for #17428: even an operand equal to the matched line's number
+    // fails when no input follows the match; GNU reports the same error.
+    new_ucmd!()
+        .args(&["-", "/^end$/", "3"])
+        .pipe_in("one\ntwo\nend\n")
+        .fails_with_code(1)
+        .stderr_is("csplit: '3': line number out of range\n");
+}
+
+#[test]
+fn test_line_number_after_match_with_input_left() {
+    // The operand refers to an already-consumed line, but input follows the
+    // match: GNU accepts it and yields an empty split in the middle.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^end$/", "2"])
+        .pipe_in("one\ntwo\nend\nlast\n")
+        .succeeds()
+        .stdout_only("8\n0\n9\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 3);
+    assert_eq!(at.read("xx00"), "one\ntwo\n");
+    assert_eq!(at.read("xx01"), "");
+    assert_eq!(at.read("xx02"), "end\nlast\n");
+}
+
+#[test]
+fn test_equal_numeric_operands_with_last_line_pending() {
+    // A numeric operand equal to the pending line stays valid when the
+    // previous pattern was numeric too: the split in the middle is empty and
+    // the remainder goes to the final file.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "2", "2"])
+        .pipe_in("a\nb\n")
+        .succeeds()
+        .stdout_is("2\n0\n2\n")
+        // GNU prints the same-parse-value warning and still exits 0.
+        .stderr_is("csplit: warning: line number '2' is the same as preceding line number\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 3);
+    assert_eq!(at.read("xx00"), "a\n");
+    assert_eq!(at.read("xx01"), "");
+    assert_eq!(at.read("xx02"), "b\n");
+}
+
+#[test]
+fn test_first_operand_one_on_single_line() {
+    // An operand equal to the first line is valid even at EOF: GNU yields an
+    // empty first split and the remainder in the second file.
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "1"])
+        .pipe_in("a\n")
+        .succeeds()
+        .stdout_only("0\n2\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 2);
+    assert_eq!(at.read("xx00"), "");
+    assert_eq!(at.read("xx01"), "a\n");
+}
+
+#[test]
+fn test_regex_after_number_matches_line_read_ahead() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "2", "/^two$/"])
+        .pipe_in("one\ntwo\nthree\nfour\nfive\nsix\n")
+        .succeeds()
+        .stdout_only("4\n0\n24\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 3);
+    assert_eq!(at.read("xx00"), "one\n");
+    assert_eq!(at.read("xx01"), "");
+    assert_eq!(at.read("xx02"), "two\nthree\nfour\nfive\nsix\n");
+}
+
+#[test]
+fn test_regex_after_number_matches_peeked_line() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^b$/+1", "2", "/^d$/"])
+        .pipe_in("a\nb\nc\nd\ne\n")
+        .succeeds()
+        .stdout_only("4\n0\n2\n4\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 4);
+    assert_eq!(at.read("xx00"), "a\nb\n");
+    assert_eq!(at.read("xx01"), "");
+    assert_eq!(at.read("xx02"), "c\n");
+    assert_eq!(at.read("xx03"), "d\ne\n");
+}
+
+#[test]
+fn test_number_after_match_with_positive_offset() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^b$/+1", "2"])
+        .pipe_in("a\nb\nc\nd\ne\n")
+        .succeeds()
+        .stdout_only("4\n0\n6\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 3);
+    assert_eq!(at.read("xx00"), "a\nb\n");
+    assert_eq!(at.read("xx01"), "");
+    assert_eq!(at.read("xx02"), "c\nd\ne\n");
+}
+
+#[test]
+fn test_number_after_match_with_positive_offset_out_of_range() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^b$/+1", "2"])
+        .pipe_in("a\nb\nc\n")
+        .fails_with_code(1)
+        .stdout_is("4\n0\n")
+        .stderr_is("csplit: '2': line number out of range\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("the test directory should be usable")
+        .count();
+    assert_eq!(count, 0, "no split files must remain after the error");
+}
+
+#[test]
+fn test_number_after_match_with_negative_offset() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^d$/-1", "2"])
+        .pipe_in("a\nb\nc\nd\ne\n")
+        .succeeds()
+        .stdout_only("4\n0\n6\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 3);
+    assert_eq!(at.read("xx00"), "a\nb\n");
+    assert_eq!(at.read("xx01"), "");
+    assert_eq!(at.read("xx02"), "c\nd\ne\n");
+}
+
+#[test]
+fn test_number_after_match_with_negative_offset_out_of_range() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^d$/-1", "2"])
+        .pipe_in("a\nb\nc\nd\n")
+        .fails_with_code(1)
+        .stdout_is("4\n0\n")
+        .stderr_is("csplit: '2': line number out of range\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("the test directory should be usable")
+        .count();
+    assert_eq!(count, 0, "no split files must remain after the error");
+}
+
+#[test]
+fn test_number_between_offset_patterns() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^b$/+1", "2", "/^e$/-1"])
+        .pipe_in("a\nb\nc\nd\ne\nf\n")
+        .succeeds()
+        .stdout_only("4\n0\n2\n6\n");
+
+    let count = glob(&at.plus_as_string("xx*"))
+        .expect("there should be splits created")
+        .count();
+    assert_eq!(count, 4);
+    assert_eq!(at.read("xx00"), "a\nb\n");
+    assert_eq!(at.read("xx01"), "");
+    assert_eq!(at.read("xx02"), "c\n");
+    assert_eq!(at.read("xx03"), "d\ne\nf\n");
+}
+
+#[test]
+fn test_negative_offset_context_not_matched_after_number() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "2", "/^d$/-1", "/^c$/"])
+        .pipe_in("a\nb\nc\nd\ne\n")
+        .fails_with_code(1)
+        .stdout_is("2\n2\n6\n")
+        .stderr_is("csplit: '/^c$/': match not found\n");
+}
+
+#[test]
+fn test_number_then_regex_does_not_match_offset_break_line() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-", "/^b$/+1", "2", "/^c$/"])
+        .pipe_in("a\nb\nc\nd\ne\n")
+        .fails_with_code(1)
+        .stdout_is("4\n0\n6\n")
+        .stderr_is("csplit: '/^c$/': match not found\n");
 }

@@ -102,7 +102,8 @@ impl<T: BufRead> Iterator for LinesWithNewlines<T> {
 ///
 /// - [`io::Error`] if there is some problem reading/writing from/to a file.
 /// - [`CsplitError::LineOutOfRange`] if the line number pattern is larger than the number of input
-///   lines.
+///   lines, or refers to a line already covered by an earlier pattern with no input left after
+///   it (as GNU's `csplit` reports).
 /// - [`CsplitError::LineOutOfRangeOnRepetition`], like previous but after applying the pattern
 ///   more than once.
 /// - [`CsplitError::MatchNotFound`] if no line matched a regular expression.
@@ -262,6 +263,13 @@ struct SplitWriter<'a> {
     dev_null: bool,
     /// whether the current split has already been accounted for
     split_finished: bool,
+    /// the number (1-based) of the last input line covered by the splits written so far: the
+    /// line a regex pattern matched on, or the last line a line-number operand wrote
+    current_line: usize,
+    /// whether the line a line-number operand stopped before is still a match candidate for
+    /// the next pattern: true when the operand stopped before an input line it did not cover
+    /// and that line is the only one held back for the next split
+    match_pending: bool,
 }
 
 impl SplitWriter<'_> {
@@ -273,6 +281,8 @@ impl SplitWriter<'_> {
             size: 0,
             dev_null: false,
             split_finished: true,
+            current_line: 0,
+            match_pending: false,
         }
     }
 
@@ -375,6 +385,9 @@ impl SplitWriter<'_> {
     /// `n` is greater than the total available lines, then a
     /// [`CsplitError::LineOutOfRange`] error is returned. With `--suppress-matched`,
     /// `n` may also be one past the last line, if this split read any lines.
+    ///
+    /// An operand is also out of range if the line following the last line read so far does
+    /// not exist: an earlier pattern already covered the line the operand refers to.
     fn do_to_line<I>(
         &mut self,
         pattern_as_str: &str,
@@ -399,9 +412,13 @@ impl SplitWriter<'_> {
                     "the buffer is big enough to contain 1 line"
                 );
                 ret = Ok(());
+                self.match_pending = !self.options.suppress_matched
+                    && n > self.current_line
+                    && input_iter.buffer_len() == 1;
                 break;
             }
             self.writeln(&line)?;
+            self.current_line = self.current_line.max(ln + 1);
         }
         // With --suppress-matched, a split that ends with the input right before
         // line `n` is complete: line `n` would have been dropped anyway.
@@ -409,6 +426,19 @@ impl SplitWriter<'_> {
             ret = Ok(());
         }
         self.finish_split()?;
+        if ret.is_ok() && !self.options.suppress_matched {
+            // After the split, the line following the last line read so far must exist, otherwise the
+            // operand is out of range. The line may still be buffered (the pending line of the next
+            // split) or already read ahead; if it is neither, it has to be read from the input and
+            // kept for the next pattern.
+            let next = self.current_line; // the needed line, 0-based
+            if !(input_iter.last_buffered_line().is_some_and(|ln| ln >= next)
+                || input_iter.peeked_line().is_some_and(|ln| ln >= next)
+                || input_iter.take_next_line()?)
+            {
+                ret = Err(CsplitError::LineOutOfRange(pattern_as_str.to_string()));
+            }
+        }
         ret
     }
 
@@ -436,9 +466,14 @@ impl SplitWriter<'_> {
         if offset >= 0 {
             // The offset is zero or positive, no need for a buffer on the lines read.
             // NOTE: drain the buffer of input_iter, no match should be done within.
-            for line in input_iter.drain_buffer() {
-                self.writeln(&line)?;
+            if self.match_pending {
+                input_iter.rewind_buffer();
+            } else {
+                for line in input_iter.drain_buffer() {
+                    self.writeln(&line)?;
+                }
             }
+            self.match_pending = false;
             // retain the matching line
             input_iter.set_size_of_buffer(1);
 
@@ -446,6 +481,9 @@ impl SplitWriter<'_> {
                 let line = line?;
                 let l = line.strip_suffix(b"\n").unwrap_or(&line);
                 if regex.is_match(l) {
+                    // the lines up to a matched line are covered by the split; with a positive offset the
+                    // covered range ends at the break line, the first line of the next split
+                    self.current_line = self.current_line.max(ln + 1 + offset as usize);
                     let mut next_line_suppress_matched = false;
                     match (self.options.suppress_matched, offset) {
                         // no offset, add the line to the next split
@@ -492,6 +530,11 @@ impl SplitWriter<'_> {
             // but do not rewind it either since no match should be done within.
             // The consequence is that the buffer may already be full with lines from a previous
             // split, which is taken care of when calling `shrink_buffer_to_size`.
+            input_iter.rewind = false;
+            if let Some(item) = input_iter.peeked.take() {
+                input_iter.buffer.push(item);
+            }
+            self.match_pending = false;
             let offset_usize = offset.unsigned_abs() as usize;
             // lines of the current split before the match; a negative offset may not go past them
             let mut lines_in_split = input_iter.buffer_len();
@@ -500,6 +543,9 @@ impl SplitWriter<'_> {
                 let line = line?;
                 let l = line.strip_suffix(b"\n").unwrap_or(&line);
                 if regex.is_match(l) {
+                    // with a negative offset the covered range still ends at the matched line,
+                    // which the buffered context keeps for the next split's content
+                    self.current_line = self.current_line.max(ln + 1);
                     if offset_usize > lines_in_split {
                         self.finish_split()?;
                         return Err(CsplitError::LineOutOfRange(pattern_as_str.to_string()));
@@ -553,6 +599,9 @@ where
     /// flag to indicate content off the buffer should be returned instead of off the wrapped
     /// iterator
     rewind: bool,
+    /// a line read ahead of the buffer without being part of its content: it is handed out
+    /// after the buffered lines, so a following pattern still matches against it
+    peeked: Option<<I as Iterator>::Item>,
 }
 
 impl<I> InputSplitter<I>
@@ -565,6 +614,7 @@ where
             buffer: Vec::new(),
             rewind: false,
             size: 1,
+            peeked: None,
         }
     }
 
@@ -617,6 +667,31 @@ where
     fn buffer_len(&self) -> usize {
         self.buffer.len()
     }
+
+    /// Returns the line number (0-based) of the last line stored in the buffer.
+    fn last_buffered_line(&self) -> Option<usize> {
+        self.buffer.last().map(|(ln, _)| *ln)
+    }
+
+    /// Returns the line number (0-based) of the line read ahead of the buffer, if any.
+    fn peeked_line(&self) -> Option<usize> {
+        self.peeked.as_ref().map(|(ln, _)| *ln)
+    }
+
+    /// Reads one line straight from the wrapped input, keeping it aside so the next rewound
+    /// iteration hands it out after the buffered lines, and reports whether a line was
+    /// available. A read error is returned, not reported as a missing line.
+    fn take_next_line(&mut self) -> Result<bool, CsplitError> {
+        match self.iter.next() {
+            Some((ln, line)) => {
+                let line = line?;
+                self.peeked = Some((ln, Ok(line)));
+                self.rewind = true;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
 }
 
 impl<I> Iterator for InputSplitter<I>
@@ -629,6 +704,9 @@ where
         if self.rewind {
             if !self.buffer.is_empty() {
                 return Some(self.buffer.remove(0));
+            }
+            if let Some(item) = self.peeked.take() {
+                return Some(item);
             }
             self.rewind = false;
         }
@@ -917,5 +995,36 @@ mod tests {
         }
 
         assert!(input_splitter.next().is_none());
+    }
+
+    #[test]
+    fn numeric_operand_post_check_propagates_read_error() {
+        let options = CsplitOptions {
+            split_name: SplitName::new(None, None, None).unwrap(),
+            keep_files: false,
+            quiet: true,
+            elide_empty_files: false,
+            suppress_matched: false,
+        };
+        let mut writer = SplitWriter::new(&options);
+        writer.as_dev_null();
+        writer.current_line = 3;
+        let input: Vec<UResult<Vec<u8>>> = vec![
+            Ok(b"a\n".to_vec()),
+            Ok(b"b\n".to_vec()),
+            Err(io::Error::other("read failure").into()),
+        ];
+        let mut splitter = InputSplitter::new(input.into_iter().enumerate());
+        let err = writer
+            .do_to_line("'2'", 2, &mut splitter)
+            .expect_err("the read error must be propagated");
+        assert!(
+            matches!(err, CsplitError::UError(_)),
+            "expected the read error to be propagated, got: {err}"
+        );
+        assert!(
+            err.to_string().contains("read failure"),
+            "expected the read error message, got: {err}"
+        );
     }
 }
