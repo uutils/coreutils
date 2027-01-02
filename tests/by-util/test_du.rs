@@ -3729,6 +3729,23 @@ fn test_dereference_args_after_dereference_wins() {
 }
 
 #[cfg(feature = "json")]
+#[test]
+fn test_du_files0_from_json_verbose_exclusion() {
+    new_ucmd!()
+        .args(&[
+            "--files0-from=-",
+            "--output-format=json",
+            "--verbose",
+            "--exclude=skip",
+        ])
+        .pipe_in("skip\0")
+        .timeout(std::time::Duration::from_secs(10))
+        .succeeds()
+        .stdout_is("[]\n")
+        .stderr_is("adding skip to the exclude list\n'skip' ignored\n");
+}
+
+#[cfg(feature = "json")]
 #[rstest::rstest]
 #[case::apparent_size(&["-b"], &["-b"])]
 #[case::kilobytes_are_bytes(&["-k"], &["-B1"])]
