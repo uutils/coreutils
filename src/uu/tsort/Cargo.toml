@@ -24,13 +24,13 @@ hashbrown = { workspace = true }
 memchr = { workspace = true }
 rustc-hash = { workspace = true }
 thiserror = { workspace = true }
-uucore = { workspace = true, features = ["quoting-style", "rustix"] }
+uucore = { workspace = true, features = ["quoting-style", "stdio"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
-rustix = { workspace = true, features = ["fs", "std", "stdio"] }
+rustix = { workspace = true, features = ["fs", "std"] }
 
 [[bin]]
 name = "tsort"

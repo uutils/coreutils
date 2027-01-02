@@ -800,9 +800,9 @@ enum CountResult {
 fn word_count_from_input(input: &Input<'_>, settings: &Settings) -> CountResult {
     let (total, maybe_err) = match input {
         Input::Stdin(_) => {
-            #[cfg(any(unix, target_os = "wasi"))]
-            let stdin = uucore::io::StdinRaw::new();
-            #[cfg(not(any(unix, target_os = "wasi")))]
+            #[cfg(not(windows))]
+            let stdin = uucore::stdio::stdin_raw();
+            #[cfg(windows)]
             let stdin = io::stdin().lock();
             word_count_from_reader(stdin, settings)
         }

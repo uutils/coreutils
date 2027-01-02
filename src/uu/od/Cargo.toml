@@ -24,10 +24,8 @@ uucore = { workspace = true, features = [
   "parser-size",
   "pipes",
   "quoting-style",
+  "stdio",
 ] }
-
-[target.'cfg(any(unix, target_os = "wasi"))'.dependencies]
-rustix = { workspace = true, features = ["stdio"] }
 
 [dev-dependencies]
 divan = { workspace = true }

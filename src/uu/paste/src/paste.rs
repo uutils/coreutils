@@ -21,7 +21,7 @@ use uucore::translate;
 
 // Unlike `std::io::Stdin`, this does not read EBADF as end of file.
 #[cfg(not(windows))]
-type StdinReader = BufReader<uucore::io::StdinRaw>;
+type StdinReader = BufReader<uucore::stdio::StdinRaw>;
 #[cfg(windows)]
 type StdinReader = std::io::StdinLock<'static>;
 
@@ -398,7 +398,7 @@ impl<'a> DelimiterState<'a> {
 
 fn new_stdin_reader() -> StdinReader {
     #[cfg(not(windows))]
-    return BufReader::new(uucore::io::StdinRaw::new());
+    return BufReader::new(uucore::stdio::stdin_raw());
     #[cfg(windows)]
     return std::io::stdin().lock();
 }

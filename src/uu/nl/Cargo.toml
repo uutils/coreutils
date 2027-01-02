@@ -20,7 +20,7 @@ clap = { workspace = true }
 fluent = { workspace = true }
 itoa = { workspace = true }
 regex = { workspace = true }
-uucore = { workspace = true, features = ["fs", "quoting-style"] }
+uucore = { workspace = true, features = ["fs", "quoting-style", "stdio"] }
 
 [dev-dependencies]
 divan = { workspace = true }

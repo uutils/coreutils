@@ -61,6 +61,8 @@ pub mod quoting_style;
 pub mod ranges;
 #[cfg(feature = "ringbuffer")]
 pub mod ringbuffer;
+#[cfg(all(feature = "stdio", not(windows)))]
+pub mod stdio;
 #[cfg(feature = "sum")]
 pub mod sum;
 #[cfg(feature = "time")]

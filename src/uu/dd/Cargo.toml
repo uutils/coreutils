@@ -27,6 +27,7 @@ uucore = { workspace = true, features = [
   "quoting-style",
   "fs",
   "signals",
+  "stdio",
   "zeroed-alloc",
 ] }
 

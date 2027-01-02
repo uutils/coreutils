@@ -151,7 +151,7 @@ pub fn get_input(config: &Config) -> UResult<Box<dyn BufRead>> {
         Ok(Box::new(BufReader::with_capacity(BUF_SIZE, file)))
     } else {
         #[cfg(not(windows))]
-        let stdin = uucore::io::RawReader(rustix::stdio::stdin());
+        let stdin = uucore::stdio::stdin_raw();
         #[cfg(windows)]
         let stdin = io::stdin();
         Ok(Box::new(BufReader::with_capacity(BUF_SIZE, stdin)))

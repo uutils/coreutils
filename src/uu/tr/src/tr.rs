@@ -17,7 +17,9 @@ use simd::process_input;
 use std::ffi::OsString;
 #[cfg(windows)]
 use std::io::Write;
-use std::io::{Error, ErrorKind, Read, stdout};
+#[cfg(windows)]
+use std::io::stdout;
+use std::io::{Error, ErrorKind, Read};
 use uucore::display::Quotable;
 use uucore::error::{UError, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::translate;
@@ -103,7 +105,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // Every chunk is written as soon as it is translated, so `-u` has nothing
     // left to do here.
     #[cfg(not(windows))]
-    let mut output = uucore::io::RawWriter(stdout());
+    let mut output = uucore::stdio::stdout_raw();
     #[cfg(windows)]
     let mut output = FlushEachChunk {
         inner: stdout().lock(),
@@ -168,7 +170,7 @@ const BUFFER_SIZE: usize = 32768;
 fn for_each_stdin_chunk(mut process: impl FnMut(&[u8]) -> UResult<()>) -> UResult<()> {
     // StdinLock treats EBADF as EOF, including when stdin is open write-only.
     #[cfg(not(windows))]
-    let mut input = uucore::io::StdinRaw::new();
+    let mut input = uucore::stdio::stdin_raw();
     #[cfg(windows)]
     let mut input = std::io::stdin().lock();
 
@@ -177,7 +179,7 @@ fn for_each_stdin_chunk(mut process: impl FnMut(&[u8]) -> UResult<()>) -> UResul
     // Some Unix filesystems allow reading raw directory entries. Check after
     // the first read so its error takes precedence and no entries reach stdout.
     #[cfg(unix)]
-    if uucore::fs::is_stdin_directory(&std::io::stdin()) {
+    if uucore::fs::is_stdin_directory() {
         return Err(read_error(ErrorKind::IsADirectory.into()));
     }
     while len != 0 {
