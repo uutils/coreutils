@@ -73,9 +73,17 @@ fn get_doc_file_from_output(output: &str) -> (String, String) {
     (correct_path_test, content)
 }
 
+// `uudoc` rewrites every page in the shared docs directory, so it runs once, in a
+// single test: two tests running it at the same time could read a page while the
+// other one is rewriting it.
 #[test]
-fn uudoc_check_test() {
+fn uudoc_check_pages() {
     let pages = run_write_doc();
+    check_test_page(&pages);
+    check_sum_pages(&pages);
+}
+
+fn check_test_page(pages: &[String]) {
     // assert wrote to the correct file
     let path_test = pages.iter().find(|line| line.contains("test.md")).unwrap();
     let (correct_path, content) = get_doc_file_from_output(path_test);
@@ -96,9 +104,7 @@ test
     );
 }
 
-#[test]
-fn uudoc_check_sums() {
-    let pages = run_write_doc();
+fn check_sum_pages(pages: &[String]) {
     let sums = [
         "md5sum",
         "sha1sum",
