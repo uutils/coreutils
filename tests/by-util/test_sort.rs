@@ -519,7 +519,17 @@ fn test_check_zero_terminated_failure() {
         .arg("-c")
         .arg("zero-terminated.txt")
         .fails()
-        .stderr_only("sort: zero-terminated.txt:2: disorder: ../../fixtures/du\n");
+        .stderr_only("sort: zero-terminated.txt:2: disorder: ../../fixtures/du\0");
+}
+
+#[test]
+fn test_check_silent_zero_terminated_failure() {
+    new_ucmd!()
+        .arg("-z")
+        .arg("-C")
+        .arg("zero-terminated.txt")
+        .fails_with_code(1)
+        .no_output();
 }
 
 #[test]
