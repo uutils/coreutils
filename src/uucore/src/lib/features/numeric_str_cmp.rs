@@ -130,7 +130,11 @@ impl NumInfo {
             }
             first_char = false;
 
-            if parse_settings.thousands_separator == Some(char) {
+            if !had_decimal_pt
+                && had_digit
+                && parse_settings.thousands_separator == Some(char)
+                && num.get(idx + 1).is_some_and(u8::is_ascii_digit)
+            {
                 continue;
             }
 
@@ -558,5 +562,32 @@ mod tests {
                 0..0
             )
         );
+    }
+
+    #[test]
+    fn si_unit_requires_digit_or_decimal_before_suffix() {
+        let settings = NumInfoParseSettings {
+            accept_si_units: true,
+            thousands_separator: Some(b','),
+            ..Default::default()
+        };
+        assert_eq!(NumInfo::parse(b"50,Kelly", &settings).1, 0..2);
+        assert_eq!(NumInfo::parse(b"50,K", &settings).1, 0..2);
+        assert_eq!(NumInfo::parse(b"1,000,K", &settings).1, 0..5);
+        assert_eq!(NumInfo::parse(b"1,000K", &settings).1, 0..6);
+        assert_eq!(NumInfo::parse(b"50.K", &settings).1, 0..4);
+        assert_eq!(NumInfo::parse(b"50.5,K", &settings).1, 0..4);
+        assert_eq!(NumInfo::parse(b"-50,K", &settings).1, 1..3);
+        assert_eq!(NumInfo::parse(b"0,5K", &settings).1, 2..4);
+        assert_eq!(NumInfo::parse(b",50K", &settings).1, 0..0);
+        assert_eq!(NumInfo::parse(b"50,,1K", &settings).1, 0..2);
+        assert_eq!(NumInfo::parse(b"50,.5K", &settings).1, 0..2);
+
+        let folded = NumInfoParseSettings {
+            fold_si_units: true,
+            ..settings
+        };
+        assert_eq!(NumInfo::parse(b"50,m", &folded).1, 0..2);
+        assert_eq!(NumInfo::parse(b"50m", &folded).1, 0..3);
     }
 }
