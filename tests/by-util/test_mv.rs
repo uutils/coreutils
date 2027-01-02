@@ -4814,3 +4814,47 @@ fn test_mv_exchange_both_missing_reports_stat() {
         .code_is(1)
         .stderr_is("mv: cannot stat 'x': No such file or directory\n");
 }
+
+#[test]
+#[cfg(unix)]
+#[cfg(not(wasi_runner))]
+fn test_mv_symlink_writability() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.touch("source_file");
+    at.touch("target_file");
+    at.set_readonly("target_file");
+    at.symlink_file("source_file", "source");
+    at.symlink_file("target_file", "target");
+
+    ucmd.arg("source")
+        .arg("target")
+        .terminal_sim_stdio(TerminalSimulation {
+            stdin: true,
+            stdout: false,
+            stderr: false,
+            ..Default::default()
+        })
+        .succeeds()
+        .no_output();
+}
+
+#[test]
+#[cfg(unix)]
+#[cfg(not(wasi_runner))]
+fn test_mv_symlink_overwrite_interactive() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.touch("source_file");
+    at.touch("target_file");
+    at.set_readonly("target_file");
+    at.symlink_file("source_file", "source");
+    at.symlink_file("target_file", "target");
+
+    ucmd.arg("source")
+        .arg("target")
+        .arg("-i")
+        .pipe_in("n\n")
+        .fails()
+        .stderr_only("mv: overwrite 'target'? ");
+}
