@@ -692,15 +692,19 @@ fn print_timestamp(
     precision: Precision,
     padding_char: Padding,
 ) {
-    let prefix = if flags.sign {
-        "+"
-    } else if flags.space {
-        " "
-    } else {
-        ""
-    };
     let num_str = format_timestamp(seconds, nanoseconds, precision);
-    let extended = format!("{prefix}{num_str}");
+    let (prefix, magnitude) = match num_str.strip_prefix('-') {
+        Some(magnitude) => ("-", magnitude),
+        None if flags.sign => ("+", num_str.as_str()),
+        None if flags.space => (" ", num_str.as_str()),
+        None => ("", num_str.as_str()),
+    };
+    let (extended, width) = if matches!(padding_char, Padding::Zero) {
+        let magnitude_width = width.saturating_sub(prefix.len());
+        (format!("{prefix}{magnitude:0>magnitude_width$}"), 0)
+    } else {
+        (format!("{prefix}{magnitude}"), width)
+    };
     pad_and_print(&extended, flags.left, width, padding_char);
 }
 

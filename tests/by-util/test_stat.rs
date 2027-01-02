@@ -443,6 +443,40 @@ fn test_timestamp_format_before_epoch_truncation() {
     }
 }
 
+#[rstest]
+#[case::zero_padding("%010.2Y", "-000000.25", "0000003.25")]
+#[case::explicit_sign("%+.2Y", "-0.25", "+3.25")]
+#[case::signed_zero_padding("%+010.2Y", "-000000.25", "+000003.25")]
+#[case::space_sign("% .2Y", "-0.25", " 3.25")]
+#[case::space_sign_zero_padding("% 010.2Y", "-000000.25", " 000003.25")]
+#[case::sign_precedence("%+ 010.2Y", "-000000.25", "+000003.25")]
+#[case::space_padding("%10.2Y", "     -0.25", "      3.25")]
+#[case::left_alignment("%-010.2Y", "-0.25     ", "3.25      ")]
+#[case::signed_left_alignment("%+-010.2Y", "-0.25     ", "+3.25     ")]
+#[case::narrow_width("%+04.2Y", "-0.25", "+3.25")]
+#[case::integer_seconds("%+010Y", "-000000001", "+000000003")]
+fn test_timestamp_format_sign_and_padding(
+    #[case] format: &str,
+    #[case] negative: &str,
+    #[case] positive: &str,
+) {
+    let ts = TestScenario::new(util_name!());
+    let file = File::create(ts.fixtures.plus("timestamp")).unwrap();
+
+    for (timestamp, expected) in [
+        (UNIX_EPOCH - Duration::from_millis(250), negative),
+        (UNIX_EPOCH + Duration::from_millis(3250), positive),
+    ] {
+        file.set_times(FileTimes::new().set_modified(timestamp))
+            .unwrap();
+        ts.ucmd()
+            .env("LC_ALL", "C")
+            .args(&["--printf", format, "timestamp"])
+            .succeeds()
+            .stdout_only(expected);
+    }
+}
+
 #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
 #[test]
 fn test_date() {
