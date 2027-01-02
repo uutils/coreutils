@@ -4893,3 +4893,30 @@ fn test_c_locale_byte_order(
         .succeeds()
         .stdout_only_bytes(expected);
 }
+
+#[test]
+// A list file whose name starts with a hyphen is read as the option's value,
+// not rejected as a missing argument.
+fn test_files0_from_hyphen_leading_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.write("words", "mango\nkiwi");
+    at.write("-list", "words\0");
+
+    ucmd.args(&["--files0-from", "-list"])
+        .succeeds()
+        .stdout_only("kiwi\nmango\n");
+}
+
+#[test]
+// `--` is taken as the option's value, not as the end-of-options separator.
+fn test_files0_from_double_dash_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    at.write("words", "mango\nkiwi");
+    at.write("--", "words\0");
+
+    ucmd.args(&["--files0-from", "--"])
+        .succeeds()
+        .stdout_only("kiwi\nmango\n");
+}

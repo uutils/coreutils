@@ -2730,7 +2730,8 @@ pub fn uu_app() -> Command {
             .help(translate!("sort-help-files0-from"))
             .value_name("NUL_FILE")
             .value_parser(ValueParser::os_string())
-            .value_hint(clap::ValueHint::FilePath),
+            .value_hint(clap::ValueHint::FilePath)
+            .allow_hyphen_values(true),
     )
     .arg(
         Arg::new(options::DEBUG)
