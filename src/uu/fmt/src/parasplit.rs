@@ -151,14 +151,34 @@ pub enum Line {
     NoFormatLine(NoFormatLine),
 }
 
-/// A line that is copied as it is
+/// A line whose text is copied without reflow.
 #[derive(Debug)]
 pub struct NoFormatLine {
     pub line: Vec<u8>,
     /// Whether the line is entirely blank
     blank: bool,
+    /// Leading blanks before the text or prefix.
+    indent_end: usize,
+    /// Includes tabs in blanks that are removed before output.
+    has_tab: bool,
     /// Whether the line ends with a newline in the output
     pub newline: bool,
+}
+
+impl NoFormatLine {
+    fn compress_leading_blanks(&mut self, tabwidth: usize) {
+        let indent = &self.line[..self.indent_end];
+        // An arbitrarily large -T must not overflow when expanding a copied line.
+        if indent.is_empty() || indent.len().checked_mul(tabwidth).is_none() {
+            return;
+        }
+        let width = indent_width(indent, tabwidth);
+        if width < tabwidth {
+            return;
+        }
+        self.line
+            .splice(..self.indent_end, padding(0, width, tabwidth));
+    }
 }
 
 /// Each line's prefix has to be considered to know whether to merge it with
@@ -214,8 +234,8 @@ impl FileLines<'_> {
             return (true, 0);
         }
 
+        let mut i = 0;
         if !exact {
-            let mut i = 0;
             while i < line.len() {
                 if line[i..].starts_with(pfx) {
                     return (true, i);
@@ -226,7 +246,8 @@ impl FileLines<'_> {
             }
         }
 
-        (false, 0)
+        // Keep the leading whitespace offset even when the prefix is absent.
+        (false, i)
     }
 
     fn compute_indent(&self, bytes: &[u8], prefix_end: usize) -> (usize, usize, usize) {
@@ -276,37 +297,52 @@ impl Iterator for FileLines<'_> {
             buf.pop();
         }
 
-        let n = buf;
+        let mut n = buf;
 
         // Empty or whitespace-only line.
         if n.iter().all(|&b| is_fmt_whitespace_byte(b)) {
             return Some(Ok(Line::NoFormatLine(NoFormatLine {
                 line: Vec::new(),
+                indent_end: 0,
+                has_tab: n.contains(&b'\t'),
                 blank: true,
-                newline: true,
+                newline: has_newline || self.opts.prefix.as_ref().is_none_or(Vec::is_empty),
             })));
         }
 
         let (pmatch, poffset) = self.match_prefix(&n[..]);
 
-        // Lines without the requested prefix pass through.
+        // GNU fmt still processes the indentation before a failed prefix match.
         if !pmatch {
             return Some(Ok(Line::NoFormatLine(NoFormatLine {
+                has_tab: n[..poffset].contains(&b'\t'),
                 line: n,
+                indent_end: poffset,
                 blank: false,
                 newline: has_newline,
             })));
         }
 
         // Lines containing only a prefix and whitespace.
-        if n[poffset + self.opts.prefix.as_ref().map_or(0, Vec::len)..]
-            .iter()
-            .all(|&b| is_fmt_whitespace_byte(b))
-        {
+        let prefix_end = poffset + self.opts.prefix.as_ref().map_or(0, Vec::len);
+        if n[prefix_end..].iter().all(|&b| is_fmt_whitespace_byte(b)) {
+            // Only blanks outside the literal prefix affect tab stops. A leading
+            // tab is consumed as indentation before GNU fmt looks for the prefix.
+            let leading_tab = n[poffset] == b'\t' && !self.opts.xprefix;
+            let has_tab =
+                leading_tab || n[..poffset].contains(&b'\t') || n[prefix_end..].contains(&b'\t');
+            if !leading_tab {
+                n.truncate(prefix_end);
+                while n.last() == Some(&b' ') {
+                    n.pop();
+                }
+            }
             return Some(Ok(Line::NoFormatLine(NoFormatLine {
+                has_tab,
                 line: n,
+                indent_end: poffset,
                 blank: false,
-                newline: true,
+                newline: !leading_tab || has_newline,
             })));
         }
 
@@ -314,12 +350,12 @@ impl Iterator for FileLines<'_> {
         if !self.match_anti_prefix(&n[..]) {
             return Some(Ok(Line::NoFormatLine(NoFormatLine {
                 line: n,
+                has_tab: false,
+                indent_end: 0,
                 blank: false,
                 newline: has_newline,
             })));
         }
-
-        let prefix_end = poffset + self.opts.prefix.as_ref().map_or(0, Vec::len);
 
         let (indent_end, prefix_len, indent_len) = self.compute_indent(&n[..], prefix_end);
 
@@ -343,15 +379,17 @@ pub(crate) fn tabbed_spacing(column: usize, target: usize, tabwidth: usize) -> (
     }
 }
 
+fn padding(column: usize, target: usize, tabwidth: usize) -> impl Iterator<Item = u8> {
+    let (tabs, spaces) = tabbed_spacing(column, target, tabwidth);
+    std::iter::repeat_n(b'\t', tabs).chain(std::iter::repeat_n(b' ', spaces))
+}
+
 /// Use tab stops on either side of the prefix, keeping its contents intact.
 fn compress_indent(indent: &mut Vec<u8>, width: usize, tabwidth: usize) {
     if width < tabwidth {
         return;
     }
-    let pad = |column, target| {
-        let (tabs, spaces) = tabbed_spacing(column, target, tabwidth);
-        std::iter::repeat_n(b'\t', tabs).chain(std::iter::repeat_n(b' ', spaces))
-    };
+    let pad = |column, target| padding(column, target, tabwidth);
     let is_prefix = |&b: &u8| !is_fmt_whitespace_byte(b);
     if let (Some(first), Some(last)) = (
         indent.iter().position(is_prefix),
@@ -458,10 +496,14 @@ impl Iterator for ParagraphStream<'_> {
             }
             Ok(Line::FormatLine(_)) => {}
             Ok(Line::NoFormatLine(_)) => {
-                let Some(Ok(Line::NoFormatLine(nfl))) = self.lines.next() else {
+                let Some(Ok(Line::NoFormatLine(mut nfl))) = self.lines.next() else {
                     unreachable!("peeked unformatted line must still be available");
                 };
 
+                self.saw_tab |= nfl.has_tab;
+                if self.saw_tab {
+                    nfl.compress_leading_blanks(self.opts.tabwidth);
+                }
                 self.next_mail = nfl.blank;
                 return Some(Err(ParagraphStreamError::NoFormatLine(nfl)));
             }
@@ -566,6 +608,10 @@ impl Iterator for ParagraphStream<'_> {
         // Allow another mail header only after a mail header paragraph.
         self.next_mail = in_mail;
 
+        // The next line's indentation also affects the paragraph we are about to print.
+        if let Some(Ok(Line::NoFormatLine(next))) = self.lines.peek() {
+            self.saw_tab |= next.has_tab;
+        }
         if self.saw_tab && !in_mail {
             compress_indent(&mut init_str, init_len, self.opts.tabwidth);
             compress_indent(&mut indent_str, indent_len, self.opts.tabwidth);
