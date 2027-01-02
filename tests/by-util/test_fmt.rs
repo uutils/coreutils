@@ -1031,3 +1031,123 @@ fn test_fmt_prefix_non_utf8() {
         .succeeds()
         .stdout_only_bytes(b"\xff a b\n");
 }
+
+#[test]
+fn test_empty_stdin() {
+    new_ucmd!().pipe_in("").succeeds().no_output();
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" fmt <&-"#)]
+#[case::closed_dash(r#"exec "$0" fmt - <&-"#)]
+#[case::write_only(r#"exec "$0" fmt 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("fmt: error reading '-': Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_unreadable_stdin_with_file() {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("f", "one\ntwo\n");
+
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" fmt f - <&-"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stdout_is("one two\n")
+        .stderr_is("fmt: error reading '-': Bad file descriptor\n");
+
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" fmt - f <&-"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stdout_is("one two\n")
+        .stderr_is("fmt: error reading '-': Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("f", "one\ntwo\n");
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" fmt f <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_only("one two\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"printf 'hello\n' | "$0" fmt >&-"#)]
+#[case::read_only(r#"printf 'hello\n' | "$0" fmt 1</dev/null"#)]
+fn test_unwritable_stdout(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("fmt: write error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_empty_input_with_closed_stdout() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" fmt </dev/null >&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .no_output();
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_write_error_dev_full_stops_once() {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("f1", &"hello world\n".repeat(4096));
+    at.write("f2", &"second file\n".repeat(4096));
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" fmt f1 f2 >/dev/full"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("fmt: write error: No space left on device\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_write_error_broken_pipe_sigpipe_ignored() {
+    let (at, scene) = uutests::at_and_ts!();
+    // Exceed the 64 KiB pipe buffer so writing deterministically hits EPIPE.
+    at.write("f", &"hello world\n".repeat(16384));
+    scene
+        .cmd("sh")
+        .args(&[
+            "-c",
+            r#"trap '' PIPE; ( "$0" fmt f; printf '%s' "$?" > rc ) | :; exit "$(cat rc)""#,
+        ])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("fmt: write error: Broken pipe\n");
+}
