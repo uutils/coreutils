@@ -144,9 +144,8 @@ impl MultiWriter {
     /// Copies all bytes from the input buffer to the output buffer
     /// without buffering which is POSIX requirement.
     pub fn copy_unbuffered(&mut self) -> Result<(), ()> {
-        #[cfg(windows)]
-        use io::Read as _;
-        const BUF_SIZE: usize = 32 * 1024;
+        use uucore::io::ReadUninit as _;
+
         #[cfg(not(windows))]
         let input = rustix::stdio::stdin();
         #[cfg(windows)]
@@ -208,20 +207,13 @@ impl MultiWriter {
         }
 
         #[cfg(not(windows))]
-        let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); BUF_SIZE];
-        // todo: avoid cost by 0-fill keeping throughput
-        #[cfg(windows)]
-        let mut buf = [0u8; BUF_SIZE];
+        let mut input = uucore::io::RawReader(input);
+        let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 32 * 1024];
         loop {
-            #[cfg(not(windows))]
-            let res = rustix::io::read(input, &mut buf)
-                .map(|f| f.0)
-                .map_err(Error::from);
-            #[cfg(windows)]
-            let res = input.read(&mut buf).map(|n| &buf[..n]);
+            let res = input.read_uninit(&mut buf);
             match res {
                 Ok([]) => return Ok(()), // end of file
-                Ok(slice) => self.write_flush(slice)?,
+                Ok(filled) => self.write_flush(filled)?,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => {
                     show_error!(
