@@ -19,6 +19,7 @@ use uucore::format_usage;
 use uucore::io::InputReader;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
 use uucore::posix::allows_traditional_usage;
+use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::translate;
 
 pub mod options {
@@ -894,7 +895,7 @@ fn get_delimiter(matches: &ArgMatches) -> Delimiters {
 fn open_input_file(in_file_name: Option<&OsStr>) -> UResult<InputReader> {
     Ok(match in_file_name {
         Some(path) if path != "-" => {
-            let in_file = File::open(path).map_err_context(|| path.maybe_quote().to_string())?;
+            let in_file = File::open(path).map_err_context(|| locale_aware_shell_escape(path))?;
             InputReader::File(BufReader::with_capacity(OUTPUT_BUFFER_CAPACITY, in_file))
         }
         _ => InputReader::Stdin(stdin().lock()),
@@ -905,7 +906,8 @@ fn open_input_file(in_file_name: Option<&OsStr>) -> UResult<InputReader> {
 fn open_output_file(out_file_name: Option<&OsStr>) -> UResult<Box<dyn Write>> {
     Ok(match out_file_name {
         Some(path) if path != "-" => {
-            let out_file = File::create(path).map_err_context(|| path.maybe_quote().to_string())?;
+            let out_file =
+                File::create(path).map_err_context(|| locale_aware_shell_escape(path))?;
             Box::new(BufWriter::with_capacity(OUTPUT_BUFFER_CAPACITY, out_file))
         }
         _ => Box::new(BufWriter::with_capacity(
