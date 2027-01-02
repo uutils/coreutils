@@ -80,11 +80,6 @@ fn test_nohup_with_pseudo_terminal_emulation_on_stdin_stdout_stderr_get_replaced
     );
 }
 
-// Note: Testing stdin preservation is complex because nohup's behavior depends on
-// whether stdin is a TTY. When stdin is a TTY, nohup redirects it to /dev/null.
-// When stdin is not a TTY (e.g., a pipe), nohup preserves it.
-// This behavior is already tested indirectly through other tests.
-
 // When stdin is a terminal, the replacement must be unreadable so that a
 // command which mistakenly reads from it gets an error instead of a silent
 // EOF (GNU opens /dev/null write-only). Since nohup execs the command, the
@@ -406,8 +401,99 @@ fn test_nohup_help_and_version() {
         .arg("--help")
         .succeeds()
         .stdout_contains("nohup COMMAND");
+    let version = Regex::new(r"^nohup \(uutils coreutils\) (\d+\.\d+\.\d+)\n$").unwrap();
+    // long options may be abbreviated
+    for arg in ["--version", "--vers"] {
+        new_ucmd!().arg(arg).succeeds().stdout_matches(&version);
+    }
+}
+
+// nohup must ignore SIGHUP: a command sending itself SIGHUP survives.
+#[test]
+#[cfg(unix)]
+fn test_nohup_ignores_sighup() {
     new_ucmd!()
-        .arg("--version")
+        .args(&["sh", "-c", "kill -HUP $$; echo alive"])
         .succeeds()
-        .stdout_matches(&Regex::new(r"^nohup \(uutils coreutils\) (\d+\.\d+\.\d+)\n$").unwrap());
+        .stdout_only("alive\n");
+}
+
+// Options after the command name belong to the command, not to nohup.
+#[test]
+#[cfg(unix)]
+fn test_nohup_command_options_are_not_parsed() {
+    new_ucmd!()
+        .args(&["sh", "-c", "echo \"$1\"", "sh", "--version"])
+        .succeeds()
+        .stdout_only("--version\n");
+    new_ucmd!()
+        .args(&["--", "echo", "hi"])
+        .succeeds()
+        .stdout_only("hi\n");
+}
+
+// Streams that are not terminals are passed to the command untouched, and
+// no nohup.out is created nor announced.
+#[test]
+#[cfg(unix)]
+fn test_nohup_keeps_redirected_streams() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    ts.ucmd()
+        .arg("cat")
+        .pipe_in("from stdin\n")
+        .succeeds()
+        .stdout_only("from stdin\n");
+    assert!(!at.file_exists("nohup.out"));
+
+    ts.ucmd()
+        .args(&["sh", "-c", "echo out; echo err >&2"])
+        .succeeds()
+        .stdout_is("out\n")
+        .stderr_is("err\n");
+    assert!(!at.file_exists("nohup.out"));
+}
+
+// When neither ./nohup.out nor $HOME/nohup.out can be opened, nohup fails
+// with 125 (127 with POSIXLY_CORRECT) and reports both paths.
+#[test]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "openbsd"
+))]
+fn test_nohup_cannot_open_any_output_file() {
+    if rustix::process::geteuid().is_root() {
+        println!("Skipping test when running as root (file permissions bypassed)");
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("cwd");
+    at.mkdir("home");
+    let home_out = format!("{}/nohup.out", at.plus_as_string("home"));
+    at.set_mode("cwd", 0o555);
+    at.set_mode("home", 0o555);
+
+    for (env, code) in [(None, 125), (Some("1"), 127)] {
+        let mut cmd = ts.ucmd();
+        cmd.env("HOME", at.plus("home"));
+        if let Some(v) = env {
+            cmd.env("POSIXLY_CORRECT", v);
+        }
+        cmd.current_dir(at.plus("cwd"))
+            .terminal_simulation(true)
+            .args(&["echo", "never run"])
+            .fails_with_code(code)
+            .stderr_contains("nohup: failed to open 'nohup.out'")
+            .stderr_contains(format!("failed to open '{home_out}'"));
+    }
+
+    at.set_mode("cwd", 0o755);
+    at.set_mode("home", 0o755);
+    assert!(!at.file_exists("cwd/nohup.out"));
+    assert!(!at.file_exists("home/nohup.out"));
 }
