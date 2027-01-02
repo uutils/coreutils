@@ -17,6 +17,7 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_SPARSE_FILE, FILE_S
 
 use crate::{
     CopyDebug, CopyResult, CpError, OffloadReflinkDebug, ReflinkMode, SparseDebug, SparseMode,
+    context_for,
 };
 
 /// Fallback cluster size used when the destination volume's cluster size cannot
@@ -232,7 +233,6 @@ pub(crate) fn copy_on_write(
     dest: &Path,
     reflink_mode: ReflinkMode,
     sparse_mode: SparseMode,
-    context: &str,
 ) -> CopyResult<CopyDebug> {
     if reflink_mode == ReflinkMode::Always {
         return Err(translate!("cp-error-reflink-not-supported")
@@ -246,11 +246,11 @@ pub(crate) fn copy_on_write(
         sparse_detection: SparseDebug::Unsupported,
     };
 
-    let context_err = |e| CpError::IoErrContext(e, context.to_owned());
+    let context_err = |e| CpError::IoErrContext(e, context_for(source, dest));
+    let open_err = |e| CpError::SourceOpenError(e, context_for(source, dest));
     match sparse_mode {
         SparseMode::Always => {
-            let mut src_file =
-                File::open(source).map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+            let mut src_file = File::open(source).map_err(open_err)?;
             copy_debug.sparse_detection =
                 sparse_copy_or_plain(&mut src_file, dest).map_err(context_err)?;
         }
@@ -263,8 +263,7 @@ pub(crate) fn copy_on_write(
         // identical and the result is sparse; a byte-exact hole layout would
         // instead query `FSCTL_QUERY_ALLOCATED_RANGES`, which is out of scope.
         SparseMode::Auto => {
-            let mut src_file =
-                File::open(source).map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
+            let mut src_file = File::open(source).map_err(open_err)?;
             if is_sparse(&src_file).map_err(context_err)? {
                 copy_debug.sparse_detection =
                     sparse_copy_or_plain(&mut src_file, dest).map_err(context_err)?;

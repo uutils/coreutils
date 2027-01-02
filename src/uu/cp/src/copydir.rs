@@ -19,11 +19,11 @@ use std::io;
 use std::path::{Component, Path, PathBuf, StripPrefixError};
 
 use crate::CopyProgress;
-use uucore::display::Quotable;
 use uucore::error::set_exit_code;
 use uucore::fs::{
     FileInformation, MissingHandling, ResolveMode, canonicalize, path_ends_with_terminator,
 };
+use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::show;
 use uucore::translate;
 use walkdir::{DirEntry, WalkDir};
@@ -367,13 +367,16 @@ pub(crate) fn copy_directory(
     }
 
     if !options.recursive {
-        return Err(translate!("cp-error-omitting-directory", "dir" => root.quote()).into());
+        return Err(
+            translate!("cp-error-omitting-directory", "dir" => locale_aware_shell_escape_always(root))
+                .into(),
+        );
     }
 
     // check if root is a prefix of target
     if path_has_prefix(target, root)? {
         let dest_name = root.file_name().unwrap_or(root.as_os_str());
-        return Err(translate!("cp-error-cannot-copy-directory-into-itself", "source" => root.quote(), "dest" => target.join(dest_name).quote())
+        return Err(translate!("cp-error-cannot-copy-directory-into-itself", "source" => locale_aware_shell_escape_always(root), "dest" => locale_aware_shell_escape_always(target.join(dest_name)))
         .into());
     }
 
@@ -701,7 +704,7 @@ fn build_dir(
     builder.create(path).map_err(|e| {
         CpError::IoErrContext(
             e,
-            translate!("cp-error-cannot-create-directory", "path" => path.quote()),
+            translate!("cp-error-cannot-create-directory", "path" => locale_aware_shell_escape_always(path)),
         )
     })?;
     Ok(())
