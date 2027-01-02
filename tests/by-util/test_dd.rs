@@ -99,6 +99,20 @@ fn build_ascii_block(n: usize) -> Vec<u8> {
 }
 
 #[test]
+#[cfg(all(unix, not(target_os = "fuchsia"), not(wasi_runner)))]
+fn test_closed_stderr() {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" dd count=0 2>&-"#])
+        .arg(&ts.bin_path)
+        .fails_with_code(1);
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" dd count=0 status=none 2>&-"#])
+        .arg(&ts.bin_path)
+        .succeeds();
+}
+
+#[test]
 fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
 }
