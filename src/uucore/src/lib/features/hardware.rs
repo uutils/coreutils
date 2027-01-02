@@ -44,6 +44,7 @@
 
 use std::collections::BTreeSet;
 use std::env;
+use std::str::FromStr;
 use std::sync::OnceLock;
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
@@ -66,10 +67,10 @@ pub enum HardwareFeature {
 
 pub struct InvalidHardwareFeature;
 
-impl TryFrom<&str> for HardwareFeature {
-    type Error = InvalidHardwareFeature;
+impl FromStr for HardwareFeature {
+    type Err = InvalidHardwareFeature;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         use HardwareFeature::{Asimd, Avx, Avx2, Avx512, Pclmulqdq, Pmull, Sse2};
         // TODO: like GNU, accept `PCLMULQDQ` for `Pclmulqdq` and `PMULL` for
         // `Pmull`.
@@ -327,7 +328,7 @@ fn parse_disabled_features(tunables: &str) -> BTreeSet<HardwareFeature> {
     hwcaps
         .split(',')
         .filter_map(|item| item.strip_prefix('-'))
-        .filter_map(|name| HardwareFeature::try_from(name).ok())
+        .filter_map(|name| HardwareFeature::from_str(name).ok())
         .collect()
 }
 
