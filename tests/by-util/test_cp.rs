@@ -10546,3 +10546,141 @@ fn test_cp_parents_verbose_quotes_directories() {
         result.stdout_contains("'a' -> 'd/a'\n\"a/it's\" -> \"d/a/it's\"\n");
     }
 }
+
+#[test]
+fn test_cp_attributes_only_makes_backup() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("b", "old");
+
+    ucmd.args(&["--attributes-only", "--backup", "a", "b"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("b~"), "old");
+    assert_eq!(at.read("b"), "");
+}
+
+#[test]
+fn test_cp_attributes_only_backup_skips_newer_destination() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("b", "old");
+    std::fs::File::options()
+        .write(true)
+        .open(at.plus("a"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+
+    ucmd.args(&["--attributes-only", "--backup", "-u", "a", "b"])
+        .succeeds();
+
+    assert_eq!(at.read("b"), "old");
+    assert!(!at.file_exists("b~"));
+}
+
+#[test]
+fn test_cp_attributes_only_backup_with_missing_source() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("b", "old");
+
+    ucmd.args(&["--attributes-only", "--backup", "missing", "b"])
+        .fails();
+
+    assert_eq!(at.read("b"), "old");
+    assert!(!at.file_exists("b~"));
+}
+
+#[test]
+fn test_cp_attributes_only_backup_keeps_backup_of_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.mkdir_all("dir/a");
+    at.write("dir/a~", "older");
+
+    ucmd.args(&["--attributes-only", "--backup", "a", "dir"])
+        .fails();
+
+    assert_eq!(at.read("dir/a~"), "older");
+}
+
+#[test]
+fn test_cp_attributes_only_backup_asks_before_replacing_older_destination() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("b", "old");
+    std::fs::File::options()
+        .write(true)
+        .open(at.plus("b"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+
+    ucmd.args(&["--attributes-only", "--backup", "-u", "-i", "a", "b"])
+        .pipe_in("n\n")
+        .succeeds();
+
+    assert_eq!(at.read("b"), "old");
+    assert!(!at.file_exists("b~"));
+}
+
+#[test]
+fn test_cp_attributes_only_backup_onto_itself_keeps_old_backup() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("a~", "older");
+
+    ucmd.args(&["--attributes-only", "--backup", "-f", "a", "a"])
+        .succeeds();
+
+    assert_eq!(at.read("a"), "new");
+    assert_eq!(at.read("a~"), "older");
+}
+
+// Case-insensitive file systems are the default here.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn test_cp_attributes_only_backup_source_is_backup_in_other_case() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "current");
+    at.write("a~", "older");
+
+    ucmd.args(&["--attributes-only", "--backup", "A~", "a"])
+        .succeeds();
+
+    assert_eq!(at.read("a"), "current");
+    assert_eq!(at.read("a~"), "older");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_cp_attributes_only_backup_with_unreadable_source() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "new");
+    at.write("b", "old");
+    at.set_mode("a", 0o000);
+    // root reads it anyway
+    if std::fs::File::open(at.plus("a")).is_ok() {
+        return;
+    }
+
+    ucmd.args(&["--attributes-only", "--backup", "a", "b"])
+        .run();
+
+    assert_eq!(at.read("b"), "old");
+}
+
+#[test]
+fn test_cp_attributes_only_backup_reports_source_at_risk() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("b", "current");
+    at.write("b~", "older");
+
+    ucmd.args(&["--attributes-only", "--backup", "b~", "b"])
+        .fails()
+        .stderr_contains("might destroy source");
+
+    assert_eq!(at.read("b"), "current");
+    assert_eq!(at.read("b~"), "older");
+}

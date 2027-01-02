@@ -2322,7 +2322,8 @@ fn handle_existing_dest(
         .into());
     }
 
-    if options.update != UpdateMode::IfOlder {
+    // With `--attributes-only` nothing asks later, so ask before the backup.
+    if options.update != UpdateMode::IfOlder || options.attributes_only {
         options.overwrite.verify(dest, options.debug)?;
     }
 
@@ -2742,6 +2743,35 @@ fn calculate_dest_permissions(
     }
 }
 
+/// Whether `--attributes-only --backup` is going to replace `dest`.
+fn attributes_only_replaces(source: &Path, dest: &Path, options: &Options) -> bool {
+    let modified = |m: io::Result<Metadata>| m.and_then(|m| m.modified()).ok();
+    if !source.exists()
+        || dest.is_dir()
+        || (options.update == UpdateMode::IfOlder
+            && modified(fs::metadata(source)) <= modified(fs::symlink_metadata(dest)))
+        // Only regular files: opening a FIFO would block.
+        || (source.is_file() && fs::File::open(source).is_err())
+    {
+        return false;
+    }
+    // `source` is `dest` itself, maybe spelled in another case.
+    if !dest.is_symlink()
+        && paths_refer_to_same_file(source, dest, true)
+        && (!paths_are_distinct_entries(source, dest)
+            || FileInformation::from_path(dest, false).is_ok_and(|i| i.number_of_links() == 1))
+    {
+        return false;
+    }
+    // `handle_existing_dest` reports this.
+    if backup_would_destroy_source(source, dest, &options.backup_suffix, options.backup, true) {
+        return true;
+    }
+    // `source` is the backup that would be overwritten.
+    !backup_control::get_backup_path(options.backup, dest, &options.backup_suffix)
+        .is_some_and(|backup| paths_refer_to_same_file(source, &backup, true))
+}
+
 /// Copy the a file from `source` to `dest`. `source` will be dereferenced if
 /// `options.dereference` is set to true. `dest` will be dereferenced only if
 /// the source was not a symlink.
@@ -2822,7 +2852,10 @@ fn copy_file(
             || matches!(
                 options.overwrite,
                 OverwriteMode::Clobber(ClobberMode::RemoveDestination)
-            ))
+            )
+            || (options.backup != BackupMode::None
+                && !source_is_symlink
+                && attributes_only_replaces(source, dest, options)))
     {
         if paths_refer_to_same_file(source, dest, true) && options.copy_mode == CopyMode::Link {
             if source_is_symlink {
@@ -2844,6 +2877,14 @@ fn copy_file(
         }
         backup_path =
             handle_existing_dest(source, dest, options, source_in_command_line, copied_files)?;
+        // The old contents are in the backup, so start from an empty file.
+        if options.attributes_only
+            && backup_path.is_some()
+            && paths_are_distinct_entries(source, dest)
+            && dest.is_file()
+        {
+            fs::remove_file(dest)?;
+        }
         if are_hardlinks_to_same_file(source, dest) {
             // `--update=all` copies like no `--update` at all. Copying the file
             // onto itself would empty it.
