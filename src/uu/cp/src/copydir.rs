@@ -302,10 +302,8 @@ fn copy_direntry(
         if matches!(err, CpError::Skipped) {
             return Ok(false);
         }
-        if preserve_hard_links {
-            if !source_is_symlink {
-                return Err(err);
-            }
+        let source_unreadable = matches!(err, CpError::SourceOpenError(..));
+        if preserve_hard_links && source_is_symlink && !source_unreadable {
             // silent the error with a symlink
             // In case we do --archive, we might copy the symlink
             // before the file itself
