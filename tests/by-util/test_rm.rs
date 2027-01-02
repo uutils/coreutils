@@ -877,6 +877,78 @@ fn test_force_prompts_order() {
 }
 
 #[test]
+fn test_interactive_prompt_regular_file() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("f", "x");
+
+    ucmd.args(&["-i", "f"])
+        .pipe_in("n")
+        .succeeds()
+        .stderr_only("rm: remove regular file 'f'? ");
+    assert!(at.file_exists("f"));
+}
+
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+#[cfg(unix)]
+fn test_interactive_prompt_fifo() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkfifo("p");
+    at.mkdir("d");
+    at.mkfifo("d/p");
+
+    scene
+        .ucmd()
+        .args(&["-i", "p"])
+        .pipe_in("n")
+        .succeeds()
+        .stderr_only("rm: remove fifo 'p'? ");
+    assert!(at.is_fifo("p"));
+
+    scene
+        .ucmd()
+        .args(&["-ri", "d"])
+        .pipe_in("y\ny\ny\n")
+        .succeeds()
+        .stderr_only(
+            "rm: descend into directory 'd'? rm: remove fifo 'd/p'? rm: remove directory 'd'? ",
+        );
+    assert!(!at.dir_exists("d"));
+}
+
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+#[cfg(unix)]
+fn test_interactive_prompt_write_protected_fifo() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkfifo("p");
+    at.set_mode("p", 0o444);
+    at.mkdir("d");
+    at.mkfifo("d/p");
+    at.set_mode("d/p", 0o444);
+
+    scene
+        .ucmd()
+        .args(&["-i", "p"])
+        .pipe_in("n")
+        .succeeds()
+        .stderr_only("rm: remove write-protected fifo 'p'? ");
+    assert!(at.is_fifo("p"));
+
+    scene
+        .ucmd()
+        .args(&["-ri", "d"])
+        .pipe_in("y\nn\nn\n")
+        .succeeds()
+        .stderr_only(
+            "rm: descend into directory 'd'? rm: remove write-protected fifo 'd/p'? rm: remove directory 'd'? ",
+        );
+    assert!(at.is_fifo("d/p"));
+}
+
+#[test]
 #[ignore = "issue #3722"]
 fn test_directory_rights_rm1() {
     let (at, mut ucmd) = at_and_ucmd!();
