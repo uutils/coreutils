@@ -2179,11 +2179,20 @@ fn context_for(src: &Path, dest: &Path) -> String {
     format!("{} -> {}", src.quote(), dest.quote())
 }
 
-/// Implements a simple backup copy for the destination file .
-/// if `is_dest_symlink` flag is set to true dest will be renamed to `backup_path`
+/// Back up a destination, renaming symlinks rather than following them.
 /// TODO: for the backup, should this function be replaced by `copy_file(...)`?
-fn backup_dest(dest: &Path, backup_path: &Path, is_dest_symlink: bool) -> CopyResult<()> {
-    if is_dest_symlink {
+fn backup_dest(dest: &Path, backup_path: &Path, dest_type: fs::FileType) -> CopyResult<()> {
+    // Copying a directory would fail after removing the previous backup.
+    if dest_type.is_dir() {
+        return Err(CpError::IoErrContext(
+            io::Error::new(
+                io::ErrorKind::IsADirectory,
+                translate!("error-is-a-directory-text"),
+            ),
+            translate!("cp-error-cannot-create-regular-file", "path" => dest.quote()),
+        ));
+    }
+    if dest_type.is_symlink() {
         fs::rename(dest, backup_path)?;
     } else {
         match fs::remove_file(backup_path) {
@@ -2333,8 +2342,9 @@ fn handle_existing_dest(
             return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote())
             .into());
         }
-        is_dest_removed = dest.is_symlink();
-        backup_dest(dest, backup_path, is_dest_removed)?;
+        let dest_type = dest.symlink_metadata()?.file_type();
+        is_dest_removed = dest_type.is_symlink();
+        backup_dest(dest, backup_path, dest_type)?;
     }
     if !is_dest_removed {
         delete_dest_if_needed_and_allowed(
@@ -2651,7 +2661,7 @@ fn handle_copy_mode(
                 let backup_path =
                     backup_control::get_backup_path(options.backup, dest, &options.backup_suffix);
                 if let Some(backup_path) = backup_path {
-                    backup_dest(dest, &backup_path, dest.is_symlink())?;
+                    backup_dest(dest, &backup_path, dest.symlink_metadata()?.file_type())?;
                     fs::remove_file(dest)?;
                 }
                 force = options.overwrite == OverwriteMode::Clobber(ClobberMode::Force);
