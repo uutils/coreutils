@@ -1276,6 +1276,40 @@ fn test_empty_value_may_look_like_an_option() {
         .stdout_only("1 a -a1\n2 b x\n");
 }
 
+#[test]
+#[cfg(all(unix, not(wasi_runner)))]
+fn test_directory_operand_reports_read_error() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "1 a\n");
+    at.mkdir("dir");
+    ucmd.args(&["a", "dir"])
+        .fails_with_code(1)
+        .stderr_only("join: read error: Is a directory\n");
+}
+
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_read_error_after_first_line() {
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    let (mut input, mut peer) = UnixStream::pair().unwrap();
+    peer.write_all(b"1 a\n").unwrap();
+    // Closing a socket with unread data resets the connection, so reading
+    // fails once the first line has been consumed.
+    input.write_all(b"x").unwrap();
+    drop(peer);
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "1 a\n");
+    ucmd.args(&["a", "-"])
+        .set_stdin(std::process::Stdio::from(OwnedFd::from(input)))
+        .fails_with_code(1)
+        .stderr_is("join: read error: Connection reset by peer\n");
+}
+
 #[cfg(all(unix, not(wasi_runner)))]
 #[test]
 fn test_empty_filler_non_utf8() {
