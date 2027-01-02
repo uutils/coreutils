@@ -254,6 +254,26 @@ macro_rules! impl_try_from_as_fd {
 #[cfg(not(windows))]
 impl_try_from_as_fd!(File, io::Stdout);
 
+/// Close `file` and report the error, which dropping it would ignore.
+///
+/// Some file systems, such as NFS, may only report a failed write here. The
+/// error is only available on Unix; elsewhere this is the same as `drop`.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
+pub fn close(file: File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        // SAFETY: `into_raw_fd` gives up the ownership of the descriptor, so
+        // nothing else closes it. It is not retried: it is gone even on error.
+        if unsafe { libc::close(file.into_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(unix))]
+    drop(file);
+    Ok(())
+}
+
 /// Read and discard up to `n` bytes from `reader`, using a `buf_size` buffer.
 ///
 /// Returns the number of bytes actually read; a value less than `n` means the

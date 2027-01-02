@@ -714,6 +714,18 @@ impl Dest {
         Ok(())
     }
 
+    /// Close the output file. Standard output is left alone.
+    fn close(self) -> io::Result<()> {
+        match self {
+            Self::File(f, _) => uucore::io::close(f),
+            #[cfg(unix)]
+            Self::Fifo(f) => uucore::io::close(f),
+            #[cfg(unix)]
+            Self::Sink => Ok(()),
+            Self::Stdout(_) => Ok(()),
+        }
+    }
+
     /// Discard the system file cache for the given portion of the destination.
     ///
     /// `offset` and `len` specify a contiguous portion of the
@@ -1055,6 +1067,17 @@ impl<'a> Output<'a> {
     fn extend_sparse(&mut self) -> io::Result<()> {
         self.dst.extend_sparse()
     }
+
+    /// Close the file given by `of=`, as a failed write may only be reported then.
+    fn close(self) -> UResult<()> {
+        // Without `of=`, `dst` can be a `Dest::File` that is a duplicate of stdout.
+        let Some(outfile) = &self.settings.outfile else {
+            return Ok(());
+        };
+        self.dst
+            .close()
+            .map_err_context(|| translate!("dd-error-failed-to-close", "path" => outfile.quote()))
+    }
 }
 
 /// The block writer either with or without partial block buffering.
@@ -1100,6 +1123,14 @@ impl BlockWriter<'_> {
         match self {
             Self::Unbuffered(o) => o.extend_sparse(),
             Self::Buffered(o) => o.extend_sparse(),
+        }
+    }
+
+    /// Close the output file. See [`Output::close`].
+    fn close(self) -> UResult<()> {
+        match self {
+            Self::Unbuffered(o) => o.close(),
+            Self::Buffered(o) => o.close(),
         }
     }
 
@@ -1409,7 +1440,7 @@ fn write_to<'a>(
     }
 }
 
-/// Flush output, print final stats, and join with the progress thread.
+/// Flush output, print final stats, join with the progress thread, and close the output.
 fn finalize<T>(
     mut output: BlockWriter,
     rstat: ReadStat,
@@ -1437,6 +1468,8 @@ fn finalize<T>(
     output_thread
         .join()
         .expect("Failed to join with the output thread.");
+
+    show_if_err!(output.close());
 
     Ok(())
 }

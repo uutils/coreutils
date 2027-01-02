@@ -3082,3 +3082,31 @@ fn test_ascii_ebcdic_without_cbs_still_convert() {
             .stdout_only_bytes(expected);
     }
 }
+
+#[test]
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(wasi_runner)))]
+fn test_close_error() {
+    // On NFS, for example, a failed write may only be reported by close.
+    let (at, ts) = uutests::at_and_ts!();
+    // strace only resolves the path given to -P if the file exists.
+    at.touch("output");
+    let strace = ["-P", "output", "-e", "inject=close:error=EIO"];
+    if !Command::new("strace")
+        .args(strace)
+        .args(["-o", "/dev/null", "true"])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return; // missing strace
+    }
+    ts.cmd("strace")
+        .args(&strace)
+        .args(&["-o", "/dev/null"])
+        .arg(&ts.bin_path)
+        .args(&["dd", "of=output", "status=none"])
+        .pipe_in("data")
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("dd: failed to close 'output': Input/output error\n");
+    assert_eq!(at.read("output"), "data");
+}

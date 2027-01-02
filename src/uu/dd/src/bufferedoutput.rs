@@ -63,6 +63,11 @@ impl<'a> BufferedOutput<'a> {
         self.inner.dst.extend_sparse()
     }
 
+    /// Close the inner block writer.
+    pub(crate) fn close(self) -> uucore::error::UResult<()> {
+        self.inner.close()
+    }
+
     /// Write the given bytes one block at a time.
     ///
     /// Only complete blocks will be written. Partial blocks will be
