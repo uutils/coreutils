@@ -1499,6 +1499,22 @@ fn test_obsolete_skip_chars_disabled(#[case] posix: &str) {
         .stderr_is("uniq: +1: No such file or directory\n");
 }
 
+#[test]
+fn test_skip_and_check_options_accept_leading_blanks() {
+    for opt in ["-f", "-s", "-w"] {
+        new_ucmd!()
+            .args(&[opt, " 1"])
+            .pipe_in("a 1\nb 1\n")
+            .succeeds()
+            .stdout_only(if opt == "-w" { "a 1\nb 1\n" } else { "a 1\n" });
+    }
+    new_ucmd!()
+        .args(&["-f", " \t"])
+        .pipe_in("a\n")
+        .fails_with_code(1)
+        .stderr_contains("uniq: Invalid argument for skip-fields: ");
+}
+
 #[rstest]
 #[case::skip_chars_max(&["+18446744073709551615"])]
 #[case::skip_chars_overflow(&["+18446744073709551616"])]

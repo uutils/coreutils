@@ -349,7 +349,11 @@ impl Uniq {
 
 fn opt_parsed(opt_name: &str, matches: &ArgMatches) -> UResult<Option<usize>> {
     match matches.get_one::<String>(opt_name) {
-        Some(arg_str) => match arg_str.parse::<usize>() {
+        // A leading run of blanks is skipped before the number
+        Some(arg_str) => match arg_str
+            .trim_start_matches(|c| matches!(c, ' ' | '\t'..='\r'))
+            .parse::<usize>()
+        {
             Ok(v) => Ok(Some(v)),
             Err(e) => match e.kind() {
                 IntErrorKind::PosOverflow => Ok(Some(usize::MAX)),
