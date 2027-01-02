@@ -218,12 +218,12 @@ pub fn mkdir(path: &Path, config: &Config) -> UResult<()> {
         path.to_path_buf()
     };
     let path = path_buf.as_path();
-    create_dir(path, false, config)
+    create_dir(path, config)
 }
 
 // Create a directory at the given path.
 // Uses iterative approach instead of recursion to avoid stack overflow with deep nesting.
-fn create_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
+fn create_dir(path: &Path, config: &Config) -> UResult<()> {
     if path.as_os_str().is_empty() {
         return Ok(());
     }
@@ -250,7 +250,7 @@ fn create_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
     }
 
     // Create the target directory
-    create_single_dir(path, is_parent, config)
+    create_single_dir(path, false, config)
 }
 
 /// Create a directory with the exact mode specified, bypassing umask.
