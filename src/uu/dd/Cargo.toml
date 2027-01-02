@@ -30,8 +30,8 @@ uucore = { workspace = true, features = [
   "zeroed-alloc",
 ] }
 
-[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
-rustix = { workspace = true, features = ["fs"] }
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event", "fs"] }
 
 [[bin]]
 name = "dd"
