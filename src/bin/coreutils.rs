@@ -48,7 +48,7 @@ fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
     matched_utility(name.as_encoded_bytes(), utils)
 }
 
-fn usage<T>(utils: &UtilityMap<T>, name: &[u8]) {
+fn usage<T>(utils: &UtilityMap<T>, name: &[u8]) -> ExitCode {
     let name = String::from_utf8_lossy(name);
     let display_list = utils.keys().copied().join(", ");
     let width = cmp::min(textwrap::termwidth(), 100) - 8; // (opinion/heuristic) max 100 chars wide with 4 character side indentions
@@ -70,8 +70,9 @@ Currently defined functions:
         && e.kind() != io::ErrorKind::BrokenPipe
     {
         let _ = writeln!(io::stderr(), "coreutils: {}", strip_errno(&e));
-        exit(1);
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
 
 #[allow(clippy::cognitive_complexity)]
@@ -142,8 +143,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             b if b == b"-h" || (b.starts_with(b"--h") && b"--help".starts_with(b)) => {
-                usage(&utils, binary_as_util);
-                return ExitCode::SUCCESS;
+                return usage(&utils, binary_as_util);
             }
             b if b.starts_with(b"-") => {
                 // Argument looks like an option but wasn't recognized
@@ -173,21 +173,21 @@ fn main() -> ExitCode {
         // binary to avoid the load of the flt
         // Could be something like:
         // #[cfg(not(feature = "only_english"))]
-        validation::setup_localization_or_exit(util);
+        if let Err(code) = validation::setup_localization(util) {
+            return code;
+        }
         let code = uumain(vec![util_os].into_iter().chain(args));
-        // `exit` remaps the code for WASI's `proc_exit`; preview 2 also maps
-        // every nonzero `ExitCode` returned from main to 1, so WASI always
-        // has to go through `exit` rather than return.
+        // WASI's proc_exit traps on exit statuses outside [0, 126); remap first.
+        // WASI preview 2 and later report any nonzero code returned from main as 1.
         #[cfg(target_os = "wasi")]
-        exit(code);
+        let code = uucore::error::wasi_safe_exit_code(code);
         // ExitCode only holds a u8; larger codes (Windows) go through exit.
-        #[cfg(not(target_os = "wasi"))]
         return u8::try_from(code).map_or_else(|_| exit(code), ExitCode::from);
     }
     // GNU just fails, but busybox tests needs usage
     // todo: patch the test suite instead
     if binary_as_util.ends_with(b"box") {
-        usage(&utils, binary_as_util);
+        let _ = usage(&utils, binary_as_util);
     } else {
         let _ = writeln!(io::stderr(), "coreutils: missing argument");
     }

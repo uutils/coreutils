@@ -71,10 +71,12 @@ pub fn unrecognized_option(binary_name: &str, option: &OsStr) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Sets up localization for a utility with proper error handling
-pub fn setup_localization_or_exit(util_name: &str) {
+/// Sets up localization for a utility, printing any error.
+///
+/// Returns the exit code 99 on failure.
+pub fn setup_localization(util_name: &str) -> Result<(), ExitCode> {
     let util_name = get_canonical_util_name(util_name);
-    locale::setup_localization(util_name).unwrap_or_else(|err| {
+    locale::setup_localization(util_name).map_err(|err| {
         match err {
             locale::LocalizationError::ParseResource {
                 error: err_msg,
@@ -82,8 +84,15 @@ pub fn setup_localization_or_exit(util_name: &str) {
             } => eprintln!("Localization parse error at {snippet}: {err_msg}"),
             other => eprintln!("Could not init the localization system: {other}"),
         }
-        exit(99)
-    });
+        ExitCode::from(99)
+    })
+}
+
+/// Sets up localization for a utility, exiting with 99 on failure.
+pub fn setup_localization_or_exit(util_name: &str) {
+    if setup_localization(util_name).is_err() {
+        exit(99);
+    }
 }
 
 /// Gets the canonical utility name, resolving aliases
