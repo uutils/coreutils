@@ -41,13 +41,14 @@ fn init() {
 #[rstest::rstest]
 #[case("true.false", 1)]
 #[case("false.true", 0)]
+#[case("-false-falsetrue", 0)]
 #[cfg(all(
     any(unix, windows),
     not(wasi_runner),
     feature = "true",
     feature = "false"
 ))]
-fn test_util_name_with_dot(#[case] name: &str, #[case] exit_code: i32) {
+fn test_util_prefix(#[case] name: &str, #[case] exit_code: i32) {
     let ts = TestScenario::new(name);
     #[cfg(unix)]
     let name = ts.fixtures.plus(name);
