@@ -20,6 +20,10 @@ The WASI guest only sees directories explicitly mapped with `--dir`. Host paths 
 
 The WASI specification requires that argv entries and filenames are valid UTF-8. Tests that pass non-UTF-8 bytes as arguments or create files with non-UTF-8 names cannot run under WASI.
 
+## WASI: cp does not support `--one-file-system`
+
+The `cp -x` option is only implemented on Unix and Windows.
+
 ## WASI: no FIFO/mkfifo support
 
 WASI does not support creating or opening FIFOs (named pipes). Tests that use `mkfifo` are skipped.
