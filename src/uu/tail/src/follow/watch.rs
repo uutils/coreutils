@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Receiver, channel};
 use uucore::display::Quotable;
 use uucore::error::{UResult, USimpleError, set_exit_code};
 #[cfg(target_os = "linux")]
-use uucore::signals::ensure_stdout_not_broken;
+use uucore::stdio::ensure_stdout_not_broken;
 use uucore::{translate, translate_text};
 
 use uucore::show_error;

@@ -17,10 +17,10 @@ mod cli;
 pub use crate::cli::uu_app;
 use crate::cli::{Options, OutputErrorMode, options};
 
-#[cfg(target_os = "linux")]
-use uucore::signals::ensure_stdout_not_broken;
 #[cfg(all(unix, not(target_os = "fuchsia")))]
 use uucore::signals::{disable_pipe_errors, ignore_interrupts};
+#[cfg(target_os = "linux")]
+use uucore::stdio::ensure_stdout_not_broken;
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
