@@ -240,6 +240,96 @@ fn test_mkdir_parent_mode_skip_existing_last_component_chmod() {
     assert_eq!(at.metadata("a/b").permissions().mode() as mode_t, 0o40000);
 }
 
+/// mkdir(2) drops setuid/setgid from its mode argument, so -m must reapply them.
+#[cfg(not(windows))]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+fn test_mkdir_mode_special_bits() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+
+    for (mode, dir, expected) in [
+        ("3710", "num", 0o3710),
+        ("4500", "suid", 0o4500),
+        ("o-w,g+s", "sym", 0o2775),
+        ("1777", "sticky", 0o1777),
+        // Not readable by the owner: created readable, then the read bit is dropped.
+        ("2300", "blind", 0o2300),
+        ("2750", "slash/", 0o2750),
+    ] {
+        scene
+            .ucmd()
+            .args(&["-m", mode, dir])
+            .umask(0o022)
+            .succeeds()
+            .no_output();
+        assert_eq!(at.metadata(dir).permissions().mode() & 0o7777, expected);
+    }
+
+    // Only the last component gets the requested special bits.
+    scene
+        .ucmd()
+        .args(&["-p", "-m", "2701", "top/mid/leaf"])
+        .umask(0o027)
+        .succeeds()
+        .no_output();
+    assert_eq!(at.metadata("top").permissions().mode() & 0o7777, 0o750);
+    assert_eq!(at.metadata("top/mid").permissions().mode() & 0o7777, 0o750);
+    assert_eq!(
+        at.metadata("top/mid/leaf").permissions().mode() & 0o7777,
+        0o2701
+    );
+}
+
+/// Write that the mode does not mention is not given to others with special bits.
+/// Linux only: other systems may drop the sticky bit in mkdir(2).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest::rstest]
+#[case::sticky("+t", 0o1755)]
+#[case::owner_and_sticky("u=rwx,+t", 0o1755)]
+#[case::copied_to_group("g=u,o=,+t", 0o1770)]
+#[case::copied_to_other("u=rx,o=g,+t", 0o1577)]
+fn test_mkdir_mode_sticky_and_write(#[case] mode: &str, #[case] expected: u32) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    ucmd.args(&["-m", mode, "drop"])
+        .umask(0o022)
+        .succeeds()
+        .no_output();
+    assert_eq!(at.metadata("drop").permissions().mode() & 0o7777, expected);
+}
+
+/// setgid inherited from the parent survives -m unless the mode clears it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[test]
+fn test_mkdir_mode_inherited_setgid() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("shared");
+    at.set_mode("shared", 0o2770);
+
+    for (args, dir, expected) in [
+        (&["shared/plain"][..], "shared/plain", 0o2750),
+        (&["-m", "711", "shared/short"], "shared/short", 0o2711),
+        (&["-m", "o=", "shared/sym"], "shared/sym", 0o2770),
+        (&["-m", "g-s", "shared/cleared"], "shared/cleared", 0o777),
+        // Everything mentioned is already there: write is not given to others.
+        (&["-m", "g+s", "shared/already"], "shared/already", 0o2755),
+        (&["-m", "000711", "shared/long"], "shared/long", 0o711),
+        (&["-m", "00000", "shared/none"], "shared/none", 0),
+        (&["-p", "-m", "1700", "shared/p/q"], "shared/p", 0o2750),
+        (&["-p", "-m", "1700", "shared/p/r"], "shared/p/r", 0o3700),
+    ] {
+        scene.ucmd().args(args).umask(0o027).succeeds().no_output();
+        assert_eq!(
+            at.metadata(dir).permissions().mode() & 0o7777,
+            expected,
+            "{args:?}"
+        );
+    }
+}
+
 #[test]
 fn test_mkdir_dup_file() {
     let scene = TestScenario::new(util_name!());
@@ -335,20 +425,18 @@ fn test_recursive_reporting() {
         .stdout_contains("created directory 'test_dir/../test_dir_a/../test_dir_b'");
 }
 
-#[test]
-// Windows don't have acl entries
-// TODO Enable and modify this for macos when xattr processing for macos is added.
-// TODO Enable and modify this for freebsd when xattr processing for freebsd is enabled.
 #[cfg(target_os = "linux")]
-fn test_mkdir_acl() {
-    use rustc_hash::FxHashMap;
-    use std::ffi::OsString;
+const ACL_USER_OBJ: u8 = 0x01;
+#[cfg(target_os = "linux")]
+const ACL_GROUP_OBJ: u8 = 0x04;
+#[cfg(target_os = "linux")]
+const ACL_MASK: u8 = 0x10;
+#[cfg(target_os = "linux")]
+const ACL_OTHER: u8 = 0x20;
 
-    let (at, mut ucmd) = at_and_ucmd!();
-
-    at.mkdir("a");
-
-    let mut map: FxHashMap<OsString, Vec<u8>> = FxHashMap::default();
+/// Set the default ACL of `dir` from (tag, permissions) pairs.
+#[cfg(target_os = "linux")]
+fn set_default_acl(at: &uutests::util::AtPath, dir: &str, entries: &[(u8, u8)]) {
     // posix_acl entries are in the form of
     // struct posix_acl_entry{
     //  tag: u16,
@@ -361,27 +449,28 @@ fn test_mkdir_acl() {
     // The id is undefined i.e. -1 which in u32 is 0xFFFFFFFF and tag and perm bits as given in the
     // header file.
     // Reference: `<https://github.com/torvalds/linux/blob/master/include/uapi/linux/posix_acl.h>`
-    //
-    //
-    // There is a bindgen bug which generates the ACL_OTHER constant whose value is 0x20 into 32.
-    // which when the bug is fixed will need to be changed back to 20 from 32 in the vec 'xattr_val'.
-    //
-    // Reference `<https://github.com/rust-lang/rust-bindgen/issues/2926>`
-    //
-    // The xattr_val vector is the header 0x0002 followed by tag and permissions for user_obj , tag
-    // and permissions and for group_obj and finally the tag and permissions for ACL_OTHER. Each
-    // entry has undefined id as mentioned above.
-    //
-    //
+    let mut acl = vec![2, 0, 0, 0];
+    for &(tag, perm) in entries {
+        acl.extend([tag, 0, perm, 0, 255, 255, 255, 255]);
+    }
+    let xattrs = std::iter::once(("system.posix_acl_default".into(), acl)).collect();
+    uucore::fsxattr::apply_xattrs(at.plus(dir), xattrs).unwrap();
+}
 
-    let xattr_val: Vec<u8> = vec![
-        2, 0, 0, 0, 1, 0, 7, 0, 255, 255, 255, 255, 4, 0, 7, 0, 255, 255, 255, 255, 32, 0, 5, 0,
-        255, 255, 255, 255,
-    ];
+#[test]
+// Windows don't have acl entries
+// TODO Enable and modify this for macos when xattr processing for macos is added.
+// TODO Enable and modify this for freebsd when xattr processing for freebsd is enabled.
+#[cfg(target_os = "linux")]
+fn test_mkdir_acl() {
+    let (at, mut ucmd) = at_and_ucmd!();
 
-    map.insert(OsString::from("system.posix_acl_default"), xattr_val);
-
-    uucore::fsxattr::apply_xattrs(at.plus("a"), map).unwrap();
+    at.mkdir("a");
+    set_default_acl(
+        &at,
+        "a",
+        &[(ACL_USER_OBJ, 7), (ACL_GROUP_OBJ, 7), (ACL_OTHER, 5)],
+    );
 
     ucmd.arg("-p").arg("a/b").umask(0x077).succeeds();
 
@@ -394,35 +483,24 @@ fn test_mkdir_acl() {
 #[test]
 #[cfg(target_os = "linux")]
 fn test_mkdir_acl_inheritance_with_restrictive_mask() {
-    use rustc_hash::FxHashMap;
-    use std::ffi::OsString;
-
     let (at, mut ucmd) = at_and_ucmd!();
 
     at.mkdir("parent");
-
-    let mut map: FxHashMap<OsString, Vec<u8>> = FxHashMap::default();
 
     // Default ACL with mask::r-x (0o5) — more restrictive than a umask of 0o022 would allow.
     // With umask 0o022, group bits would be r-x already, but the mask enforces this
     // regardless of what umask would permit. With umask 0o000, without ACL mask the
     // child would get rwx for group, but mask caps it to r-x.
-    //
-    // Encoding: header(0x0002) + entries:
-    //   ACL_USER_OBJ  (0x0001) perm=7 (rwx)
-    //   ACL_GROUP_OBJ (0x0004) perm=7 (rwx) — would be rwx without mask
-    //   ACL_MASK      (0x0010) perm=5 (r-x) — restricts group effective to r-x
-    //   ACL_OTHER     (0x0020) perm=0 (---)
-    let xattr_val: Vec<u8> = vec![
-        2, 0, 0, 0, // header
-        1, 0, 7, 0, 255, 255, 255, 255, // ACL_USER_OBJ  rwx
-        4, 0, 7, 0, 255, 255, 255, 255, // ACL_GROUP_OBJ rwx (masked to r-x)
-        16, 0, 5, 0, 255, 255, 255, 255, // ACL_MASK      r-x
-        32, 0, 0, 0, 255, 255, 255, 255, // ACL_OTHER     ---
-    ];
-
-    map.insert(OsString::from("system.posix_acl_default"), xattr_val);
-    uucore::fsxattr::apply_xattrs(at.plus("parent"), map).unwrap();
+    set_default_acl(
+        &at,
+        "parent",
+        &[
+            (ACL_USER_OBJ, 7),
+            (ACL_GROUP_OBJ, 7), // rwx, masked to r-x
+            (ACL_MASK, 5),
+            (ACL_OTHER, 0),
+        ],
+    );
 
     // umask 0o000 — without correct ACL inheritance, group would get rwx (7)
     // With correct inheritance the mask restricts group to r-x (5)
@@ -442,6 +520,36 @@ fn test_mkdir_acl_inheritance_with_restrictive_mask() {
     assert!(
         uucore::fsxattr::has_acl(at.plus("parent/child"), true),
         "Child directory should have inherited ACL entries"
+    );
+}
+
+/// -m wins over the parent's default ACL for the bits it mentions.
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoPermissionBits)]
+#[rstest::rstest]
+#[case::plain("775", 0o775)]
+#[case::setgid("2771", 0o2771)]
+#[case::unreadable("333", 0o333)]
+#[case::symbolic_setuid("u+s", 0o4777)]
+#[case::copied_to_group("g=u", 0o777)]
+#[case::nothing_to_change("o-w", 0o710)]
+#[case::nothing_to_clear("g-s", 0o710)]
+fn test_mkdir_mode_with_default_acl(#[case] mode: &str, #[case] expected: u32) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("top");
+    set_default_acl(
+        &at,
+        "top",
+        &[(ACL_USER_OBJ, 7), (ACL_GROUP_OBJ, 1), (ACL_OTHER, 0)],
+    );
+
+    ucmd.args(&["-m", mode, "top/sub"])
+        .umask(0o022)
+        .succeeds()
+        .no_output();
+    assert_eq!(
+        at.metadata("top/sub").permissions().mode() & 0o7777,
+        expected
     );
 }
 

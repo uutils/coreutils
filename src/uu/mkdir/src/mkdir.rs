@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) ugoa cmode
+// spell-checker:ignore (ToDO) ugoa cmode fchmod NOFOLLOW
 
 use clap::builder::ValueParser;
 use clap::parser::ValuesRef;
@@ -22,6 +22,8 @@ use uucore::{format_usage, show_if_err};
 use uucore::{translate, translate_text};
 
 static DEFAULT_PERM: u32 = 0o777;
+#[cfg(not(windows))]
+const ALL_BITS: u32 = 0o7777;
 
 mod options {
     pub const MODE: &str = "mode";
@@ -32,13 +34,24 @@ mod options {
     pub const CONTEXT: &str = "context";
 }
 
+/// A mode given with -m.
+#[derive(Clone, Copy)]
+pub struct Mode {
+    /// Permission bits (octal) to create the directory with.
+    pub bits: u32,
+
+    /// Bits that the mode does not mention, neither to set nor to clear them
+    /// (e.g. setgid inherited from the parent).
+    pub unmentioned: u32,
+}
+
 /// Configuration for directory creation.
 pub struct Config<'a> {
     /// Create parent directories as needed.
     pub recursive: bool,
 
-    /// File permissions (octal) if provided via -m
-    pub mode: Option<u32>,
+    /// File permissions if provided via -m
+    pub mode: Option<Mode>,
 
     /// Print message for each created directory.
     pub verbose: bool,
@@ -55,21 +68,31 @@ pub struct Config<'a> {
     clippy::unnecessary_wraps,
     reason = "fn sig must match on all platforms"
 )]
-fn get_mode(_matches: &ArgMatches, _diag_args: Option<&[OsString]>) -> UResult<Option<u32>> {
+fn get_mode(_matches: &ArgMatches, _diag_args: Option<&[OsString]>) -> UResult<Option<Mode>> {
     Ok(None)
 }
 
 /// `diag_args` is the argument list a caret can point into, or `None` when the
 /// plain one-line message is all that is wanted.
 #[cfg(not(windows))]
-fn get_mode(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Option<u32>> {
+fn get_mode(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Option<Mode>> {
     // Not tested on Windows
     let Some(m) = matches.get_one::<String>(options::MODE) else {
         // If no mode argument, let the kernel apply umask and ACLs naturally.
         return Ok(None);
     };
-    mode::parse_chmod(DEFAULT_PERM, m, true, mode::get_umask())
-        .map(Some)
+    let umask = mode::get_umask();
+    let parse = |start| mode::parse_chmod(start, m, true, umask);
+    parse(DEFAULT_PERM)
+        .and_then(|bits| {
+            // A bit the mode does not mention follows its own starting value. Flip them
+            // one at a time: with `g=u`, the group bits follow those of the user.
+            let mut unmentioned = 0;
+            for bit in (0..12).map(|shift| 1 << shift) {
+                unmentioned |= (parse(DEFAULT_PERM ^ bit)? ^ bits) & bit;
+            }
+            Ok(Some(Mode { bits, unmentioned }))
+        })
         .map_err(|err| {
             if diag_args.is_some_and(|args| err.render_mode_value(args, m, 0, &err.to_string())) {
                 // The diagnostic is already on stderr; exit quietly.
@@ -268,6 +291,36 @@ fn create_dir_with_mode(path: &Path, mode: u32, shaped_umask: u32) -> std::io::R
     })
 }
 
+/// Whether -m sets special bits, or clears a setuid/setgid the parent may pass on.
+#[cfg(unix)]
+fn mentions_special_bits(mode: Mode) -> bool {
+    mode.bits & 0o7000 != 0 || mode.unmentioned & 0o6000 != 0o6000
+}
+
+/// Apply the mode if mkdir(2) did not: it ignores setuid/setgid, and a default
+/// ACL on the parent can remove permissions. When every bit that -m mentions is
+/// already right, the directory is left as created.
+#[cfg(unix)]
+fn apply_mode(path: &Path, mode: Mode) -> std::io::Result<()> {
+    use std::fs::{OpenOptions, Permissions};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use uucore::libc;
+
+    let is_applied = |current: u32| (current ^ mode.bits) & ALL_BITS & !mode.unmentioned == 0;
+    // `components()` drops a trailing slash, which would follow a symlink.
+    let path = path.components().as_path();
+    if is_applied(path.symlink_metadata()?.permissions().mode()) {
+        return Ok(());
+    }
+    // Work through an fd so a swapped-in symlink cannot redirect the chmod.
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?;
+    let inherited = dir.metadata()?.permissions().mode() & mode.unmentioned & 0o7000;
+    dir.set_permissions(Permissions::from_mode(mode.bits | inherited))
+}
+
 #[cfg(not(unix))]
 fn create_dir_with_mode(path: &Path, _mode: u32, _shaped_umask: u32) -> std::io::Result<()> {
     std::fs::create_dir(path)
@@ -289,14 +342,20 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
         } else {
             match config.mode {
                 // Explicit -m: shape umask so it cannot block explicitly requested bits.
-                Some(m) => (m, umask & !m),
+                // Until `apply_mode` finishes the job, keep the directory openable and,
+                // with special bits, not writable by others.
+                Some(m) => {
+                    let openable = m.bits | 0o400;
+                    let hidden = if mentions_special_bits(m) { 0o022 } else { 0 };
+                    (openable & !hidden, umask & !openable)
+                }
                 // No -m: leave umask fully intact; kernel applies umask + ACL naturally.
                 None => (DEFAULT_PERM, umask),
             }
         }
     };
     #[cfg(not(unix))]
-    let (mkdir_mode, shaped_umask) = (config.mode.unwrap_or(DEFAULT_PERM), 0u32);
+    let (mkdir_mode, shaped_umask) = (config.mode.map_or(DEFAULT_PERM, |m| m.bits), 0u32);
 
     // Label the directory at creation, as GNU does; relabelling after leaves a window.
     #[cfg(all(feature = "selinux", any(target_os = "android", target_os = "linux")))]
@@ -317,6 +376,15 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
 
     match create_dir_with_mode(path, mkdir_mode, shaped_umask) {
         Ok(()) => {
+            #[cfg(unix)]
+            if let Some(m) = config.mode.filter(|_| !is_parent) {
+                apply_mode(path, m).map_err_context(
+                    || {
+                        translate_text!("mkdir-error-cannot-set-permissions", "path" => locale_aware_c_single_escape(path))
+                    },
+                )?;
+            }
+
             if config.verbose {
                 writeln!(
                     stdout(),
