@@ -17,8 +17,6 @@ mod cli;
 pub use crate::cli::uu_app;
 use crate::cli::{Options, OutputErrorMode, options};
 
-#[cfg(target_os = "linux")]
-use uucore::signals::ensure_stdout_not_broken;
 #[cfg(all(unix, not(target_os = "fuchsia")))]
 use uucore::signals::{disable_pipe_errors, ignore_interrupts};
 
@@ -48,7 +46,6 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let options = Options {
         append,
         ignore_interrupts,
-        ignore_pipe_errors,
         files,
         output_error,
     };
@@ -86,14 +83,6 @@ fn tee(options: &Options) -> Result<(), ()> {
     );
 
     let mut output = MultiWriter::new(writers, options.output_error);
-
-    #[cfg(target_os = "linux")]
-    if options.ignore_pipe_errors
-        && !ensure_stdout_not_broken().map_err(|_| ())?
-        && output.writers.len() == 1
-    {
-        return Ok(());
-    }
 
     // don't use io::copy since content of 1 read should be immediately written for posix requirement
     output.copy_unbuffered()?;
@@ -184,7 +173,9 @@ impl MultiWriter {
                     }
                 };
             }
-            while let Ok(s) = uucore::pipes::splice(&input, &pipe_write, MAX_ROOTLESS_PIPE_SIZE) {
+            while self.wait_for_input(input)
+                && let Ok(s) = uucore::pipes::splice(&input, &pipe_write, MAX_ROOTLESS_PIPE_SIZE)
+            {
                 if s == 0 {
                     return Ok(());
                 }
@@ -213,6 +204,10 @@ impl MultiWriter {
         #[cfg(windows)]
         let mut buf = [0u8; BUF_SIZE];
         loop {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if !self.wait_for_input(input) {
+                return Ok(());
+            }
             #[cfg(not(windows))]
             let res = rustix::io::read(input, &mut buf)
                 .map(|f| f.0)
@@ -236,6 +231,56 @@ impl MultiWriter {
                 return Ok(());
             }
         }
+    }
+
+    /// Waits until there is input to read, and drops the outputs whose reader goes away
+    /// in the meantime.
+    ///
+    /// A closed pipe is otherwise only noticed by writing to it, which cannot happen as
+    /// long as the input is idle. This matters only if broken pipes are not errors.
+    ///
+    /// Returns `false` if no output is left.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn wait_for_input(&mut self, input: rustix::fd::BorrowedFd<'_>) -> bool {
+        use rustix::event::{PollFd, PollFlags, poll};
+        use rustix::pipe::fcntl_getpipe_size;
+
+        if !matches!(
+            self.output_error_mode,
+            Some(OutputErrorMode::WarnNoPipe | OutputErrorMode::ExitNoPipe)
+        ) {
+            return true;
+        }
+        while !self.writers.is_empty() {
+            // No event is requested for the outputs, since `ERR` is always reported.
+            let mut fds: Vec<_> = std::iter::once(PollFd::new(&input, PollFlags::IN))
+                .chain(
+                    self.writers
+                        .iter()
+                        .map(|w| PollFd::new(w, PollFlags::empty())),
+                )
+                .collect();
+            match poll(&mut fds, None) {
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                // let the read report what is wrong
+                Err(_) => return true,
+            }
+            let input_ready = !fds[0].revents().is_empty();
+            let broken: Vec<_> = fds[1..]
+                .iter()
+                .map(|fd| fd.revents().contains(PollFlags::ERR))
+                .collect();
+            let mut broken = broken.into_iter();
+            let writers = self.writers.len();
+            // Anything but a pipe, like a terminal that is gone, has to fail on write.
+            self.writers
+                .retain(|w| broken.next() != Some(true) || fcntl_getpipe_size(w).is_err());
+            if input_ready || self.writers.len() == writers {
+                break;
+            }
+        }
+        !self.writers.is_empty()
     }
 
     fn new(writers: Vec<NamedWriter>, output_error_mode: Option<OutputErrorMode>) -> Self {

@@ -34,7 +34,6 @@ pub enum OutputErrorMode {
 pub struct Options {
     pub append: bool,
     pub ignore_interrupts: bool,
-    pub ignore_pipe_errors: bool,
     pub files: Vec<OsString>,
     pub output_error: Option<OutputErrorMode>,
 }

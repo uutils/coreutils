@@ -270,6 +270,7 @@ fn test_tee_continues_after_short_read() {
 #[uutests::wasi_ignore(NoPipeSignalSupport)]
 #[cfg(target_os = "linux")]
 mod linux_only {
+    use rstest::rstest;
     use uutests::util::{AtPath, CmdResult, UCommand};
 
     use std::fmt::Write;
@@ -652,6 +653,100 @@ mod linux_only {
             .set_stdin(make_hanging_read())
             .set_stdout(make_broken_pipe())
             .succeeds();
+    }
+
+    /// Runs tee with 2 outputs that are pipes, closes stdout once it got data, and then
+    /// the other one if `close_both` is set. The input stays open and idle meanwhile.
+    fn check_outputs_closed_while_input_is_idle(flag: &str, close_both: bool, exits: bool) {
+        use std::io::{Read, Write as _};
+        use std::os::fd::AsRawFd;
+
+        let (stdin_read, mut stdin_write) = std::io::pipe().unwrap();
+        let (mut stdout_read, stdout_write) = std::io::pipe().unwrap();
+        let (mut other_read, other_write) = std::io::pipe().unwrap();
+        let mut buf = [0; 1];
+
+        let mut child = new_ucmd!()
+            .arg(flag)
+            .arg(format!(
+                "/proc/{}/fd/{}",
+                std::process::id(),
+                other_write.as_raw_fd()
+            ))
+            .set_stdin(stdin_read)
+            .set_stdout(stdout_write)
+            .run_no_wait();
+        stdin_write.write_all(b"x").unwrap();
+        stdout_read.read_exact(&mut buf).unwrap();
+        other_read.read_exact(&mut buf).unwrap();
+        drop(other_write);
+
+        drop(stdout_read);
+        if close_both {
+            drop(other_read);
+        } else {
+            // the remaining output still gets what comes in later
+            child.delay(100);
+            stdin_write.write_all(b"y").unwrap();
+            other_read.read_exact(&mut buf).unwrap();
+            assert_eq!(&buf, b"y");
+        }
+
+        if exits {
+            child.wait().unwrap().success().no_stderr();
+        } else {
+            child.delay(500).make_assertion().is_alive();
+            drop(stdin_write);
+            child.wait().unwrap().success().no_stderr();
+        }
+    }
+
+    #[rstest]
+    #[case::pipe("-p")]
+    #[case::warn_nopipe("--output-error=warn-nopipe")]
+    #[case::exit_nopipe("--output-error=exit-nopipe")]
+    fn test_pipe_mode_exits_when_all_outputs_close(#[case] flag: &str) {
+        check_outputs_closed_while_input_is_idle(flag, true, true);
+    }
+
+    #[test]
+    fn test_pipe_mode_continues_while_an_output_is_open() {
+        check_outputs_closed_while_input_is_idle("-p", false, false);
+    }
+
+    #[test]
+    fn test_pipe_mode_reports_a_closed_terminal() {
+        use std::io::Write as _;
+
+        let (_path, controller, replica) = uutests::util::pty_path();
+        let (stdin_read, mut stdin_write) = std::io::pipe().unwrap();
+        let mut child = new_ucmd!()
+            .arg("-p")
+            .set_stdin(stdin_read)
+            .set_stdout(replica)
+            .run_no_wait();
+        child.delay(100);
+        drop(controller);
+        // unlike a closed pipe, it only fails once there is something to write
+        child.delay(100).make_assertion().is_alive();
+        stdin_write.write_all(b"x").unwrap();
+        drop(stdin_write);
+        let error = if cfg!(target_env = "musl") {
+            "I/O error"
+        } else {
+            "Input/output error"
+        };
+        child
+            .wait()
+            .unwrap()
+            .failure()
+            .code_is(1)
+            .stderr_only(format!("tee: 'standard output': {error}\n"));
+    }
+
+    #[test]
+    fn test_warn_mode_waits_for_input_after_outputs_close() {
+        check_outputs_closed_while_input_is_idle("--output-error=warn", true, false);
     }
 
     #[test]
