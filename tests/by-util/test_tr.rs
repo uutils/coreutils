@@ -1672,6 +1672,7 @@ fn locale_test_env(
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
+#[allow(clippy::unnecessary_wraps)]
 fn locale_test_env(
     _at: &uutests::util::AtPath,
     _charmap: &str,
