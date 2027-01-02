@@ -286,9 +286,12 @@ fn parse_type_string(params: &str) -> Result<Vec<ParsedFormatterItemInfo>, Strin
     let mut ch = chars.next();
 
     while let Some(type_char) = ch {
-        let type_char = format_type(type_char).ok_or_else(
-            || translate!("od-error-invalid-char", "char" => type_char, "spec" => params.quote()),
-        )?;
+        let type_char = format_type(type_char).ok_or_else(|| {
+            let mut buf = [0; 4];
+            let first_byte = [type_char.encode_utf8(&mut buf).as_bytes()[0]];
+            let ch = String::from_utf8_lossy(&first_byte).into_owned();
+            translate!("od-error-invalid-char", "char" => ch, "spec" => params.quote())
+        })?;
 
         let type_cat = format_type_category(type_char);
 
