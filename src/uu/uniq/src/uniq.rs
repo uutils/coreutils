@@ -11,7 +11,7 @@ use clap::{
 };
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, Write, stdout};
 use std::num::IntErrorKind;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError};
@@ -891,13 +891,23 @@ fn get_delimiter(matches: &ArgMatches) -> Delimiters {
 }
 
 // None or "-" means stdin.
-fn open_input_file(in_file_name: Option<&OsStr>) -> UResult<InputReader> {
+fn open_input_file(
+    in_file_name: Option<&OsStr>,
+) -> UResult<InputReader<BufReader<File>, impl BufRead>> {
     Ok(match in_file_name {
         Some(path) if path != "-" => {
             let in_file = File::open(path).map_err_context(|| path.maybe_quote().to_string())?;
             InputReader::File(BufReader::with_capacity(OUTPUT_BUFFER_CAPACITY, in_file))
         }
-        _ => InputReader::Stdin(stdin().lock()),
+        _ => {
+            // std's Stdin reads EBADF as end of file.
+            #[cfg(not(windows))]
+            let stdin =
+                BufReader::with_capacity(OUTPUT_BUFFER_CAPACITY, uucore::io::StdinRaw::new());
+            #[cfg(windows)]
+            let stdin = std::io::stdin().lock();
+            InputReader::Stdin(stdin)
+        }
     })
 }
 
