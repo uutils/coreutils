@@ -101,13 +101,13 @@ pub fn uu_app() -> Command {
         )
 }
 
-// Buffer raw stdout directly on Unix so write errors such as EBADF are reported
-// without nesting a BufWriter around a LineWriter. Retain the standard stdout
-// writer on other platforms.
+// Buffer raw stdout directly on non-Windows platforms so write errors such as
+// EBADF are reported without nesting a BufWriter around a LineWriter. Retain
+// the standard stdout writer on Windows.
 fn buffered_stdout() -> impl Write {
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     let stdout = uucore::io::RawWriter(std::io::stdout());
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     let stdout = std::io::stdout();
     BufWriter::new(stdout)
 }
