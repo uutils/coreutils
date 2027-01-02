@@ -48,7 +48,7 @@ use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError};
 use uucore::fs::display_permissions_unix;
 use uucore::fs::{
     MissingHandling, ResolveMode, are_hardlinks_or_one_way_symlink_to_same_file,
-    are_hardlinks_to_same_file, canonicalize, path_ends_with_terminator,
+    are_hardlinks_to_same_file, canonicalize, path_ends_with_terminator, strip_trailing_slashes,
 };
 #[cfg(any(
     target_os = "freebsd",
@@ -431,9 +431,7 @@ fn parse_paths(files: &[OsString], opts: &Options) -> Vec<PathBuf> {
     let paths = files.iter().map(Path::new);
 
     if opts.strip_slashes {
-        paths
-            .map(|p| p.components().as_path().to_owned())
-            .collect::<Vec<PathBuf>>()
+        paths.map(strip_trailing_slashes).collect::<Vec<PathBuf>>()
     } else {
         paths.map(ToOwned::to_owned).collect::<Vec<PathBuf>>()
     }
@@ -647,6 +645,21 @@ fn handle_multiple_paths(paths: &[PathBuf], opts: &Options) -> UResult<()> {
 /// file or directory, then 'source' will be renamed to 'target'.
 pub fn mv(files: &[OsString], opts: &Options) -> UResult<()> {
     let paths = parse_paths(files, opts);
+
+    // Without `-T`, only a directory can be moved to `new/`, even if the slash is stripped.
+    if opts.strip_slashes
+        && !opts.no_target_dir
+        && !opts.exchange
+        && opts.target_dir.is_none()
+        && let ([_, name], [source, target]) = (files, &*paths)
+        && path_ends_with_terminator(Path::new(name))
+        && source.symlink_metadata().is_ok_and(|m| !m.is_dir())
+        && target
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        return Err(MvError::FailedToAccessNotADirectory(name.quote().to_string()).into());
+    }
 
     if opts.exchange {
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -940,6 +953,7 @@ fn rename(
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
 ) -> io::Result<()> {
     let mut backup_path = None;
+    let mut renamed = false;
 
     // The destination entry itself is replaced, so look at it without
     // following symlinks: a dangling symlink is still there to protect.
@@ -975,25 +989,16 @@ fn rename(
         // A symlink to a directory is not a directory: like any other
         // non-directory, it must not replace the empty directory. Drop
         // trailing slashes first, as they make lstat follow the symlink.
-        if from
-            .components()
-            .as_path()
+        if strip_trailing_slashes(from)
             .symlink_metadata()
             .is_ok_and(|metadata| metadata.is_dir())
         {
-            if is_empty_dir(to) {
-                fs::remove_dir(to)?;
-            } else {
-                return Err(io::Error::new(
-                    io::ErrorKind::DirectoryNotEmpty,
-                    translate!("mv-error-directory-not-empty"),
-                ));
-            }
+            renamed = rename_over_dir(from, to, opts.no_copy)?;
         }
     }
 
     #[cfg(unix)]
-    {
+    if !renamed {
         rename_with_fallback(
             from,
             to,
@@ -1005,7 +1010,7 @@ fn rename(
         )?;
     }
     #[cfg(not(unix))]
-    {
+    if !renamed {
         rename_with_fallback(
             from,
             to,
@@ -1868,8 +1873,80 @@ fn preserve_ownership(from: &Path, to: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-fn is_empty_dir(path: &Path) -> bool {
-    fs::read_dir(path).is_ok_and(|mut contents| contents.next().is_none())
+/// Rename the directory `from` to `to`, if that is an empty directory.
+///
+/// Returns `false` if `from` has to be copied to another file system. The empty `to` is removed
+/// then, as the copy creates it anew. A directory with files in it is never touched.
+fn rename_over_dir(from: &Path, to: &Path, no_copy: bool) -> io::Result<bool> {
+    let not_empty = || {
+        io::Error::new(
+            io::ErrorKind::DirectoryNotEmpty,
+            translate!("mv-error-directory-not-empty"),
+        )
+    };
+    let Err(error) = fs::rename(from, to) else {
+        return Ok(true);
+    };
+    match error.kind() {
+        // It fails without `to` as well, e.g. for `dir/.`.
+        io::ErrorKind::ResourceBusy | io::ErrorKind::InvalidInput => return Err(error),
+        io::ErrorKind::CrossesDevices if no_copy => return Err(error),
+        io::ErrorKind::CrossesDevices => {
+            return match remove_empty_dir(to) {
+                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Err(not_empty()),
+                result => result.map(|()| false),
+            };
+        }
+        _ => match fs::read_dir(to).map(|mut entries| entries.next().is_none()) {
+            Ok(true) => {}
+            Ok(false) => return Err(not_empty()),
+            // Unreadable. macOS can't replace such a directory, even if it's empty.
+            Err(_) => return Err(error),
+        },
+    }
+
+    // Not every file system can replace a directory. Move `to` aside, to put it back on failure.
+    let parent = to.parent().filter(|path| !path.as_os_str().is_empty());
+    let Ok(temp_dir) = tempfile::tempdir_in(parent.unwrap_or(Path::new("."))) else {
+        return Err(error);
+    };
+    let old = temp_dir.path().join("old");
+    if fs::rename(to, &old).is_err() {
+        return Err(error);
+    }
+    let result = fs::rename(from, to).and_then(|()| {
+        remove_empty_dir(&old).or_else(|error| {
+            fs::rename(to, from)?;
+            Err(error)
+        })
+    });
+    if result.is_err()
+        && let Err(error) = fs::rename(&old, to)
+    {
+        // Another program may have put files into it.
+        let _ = temp_dir.keep();
+        return Err(error);
+    }
+    result.map(|()| true)
+}
+
+/// Delete an empty directory, even if it's read-only on Windows.
+fn remove_empty_dir(path: &Path) -> io::Result<()> {
+    let result = fs::remove_dir(path);
+    #[cfg(windows)]
+    if result.is_err() {
+        let read_only = path.symlink_metadata()?.permissions();
+        if read_only.readonly() {
+            let mut writable = read_only.clone();
+            #[allow(clippy::permissions_set_readonly_false)]
+            writable.set_readonly(false);
+            fs::set_permissions(path, writable)?;
+            return fs::remove_dir(path).inspect_err(|_| {
+                let _ = fs::set_permissions(path, read_only);
+            });
+        }
+    }
+    result
 }
 
 /// Check if file is writable, returning the mode for potential reuse.

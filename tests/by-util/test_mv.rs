@@ -1580,6 +1580,165 @@ fn test_mv_repeated_flag(#[case] flag: &str) {
     assert!(at.file_exists("b"));
 }
 
+// Windows itself drops the `/.`.
+#[cfg(not(windows))]
+#[rstest]
+#[case::source(&["new/.", "file"])]
+#[case::source_and_slash(&["new/./", "file"])]
+#[cfg_attr(unix, case::target(&["new", "file/."]))]
+fn test_mv_strip_trailing_slashes_keeps_dot(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("new", "new");
+    at.write("file", "old");
+    ucmd.arg("--strip-trailing-slashes")
+        .args(args)
+        .fails_with_code(1);
+    assert_eq!(at.read("new"), "new");
+    assert_eq!(at.read("file"), "old");
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::no_option(&["-T"])]
+#[case::strip_slashes(&["-T", "--strip-trailing-slashes"])]
+fn test_mv_symlink_with_dot_keeps_full_target_on_other_fs(#[case] options: &[&str]) {
+    use tempfile::TempDir;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/new");
+    at.relative_symlink_dir("dir", "link");
+    let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+    let old = other_fs_tempdir.path().join("old");
+    std::fs::write(&old, "content").unwrap();
+
+    ucmd.args(options)
+        .arg("link/.")
+        .arg(other_fs_tempdir.path())
+        .fails_with_code(1)
+        .stderr_contains("Directory not empty");
+    assert_eq!(std::fs::read_to_string(old).unwrap(), "content");
+    assert!(at.file_exists("dir/new"));
+}
+
+// Windows can rename `dir/.`.
+#[cfg(not(windows))]
+#[rstest]
+#[case::dot(&["-T", "dir/.", "empty"])]
+#[case::dot_and_slash(&["-T", "dir/./", "empty"])]
+#[case::strip_slashes(&["-T", "--strip-trailing-slashes", "dir/./", "empty"])]
+#[case::parent(&["-T", "dir/sub/..", "empty"])]
+#[case::into_directory(&["dir/.", "target"])]
+fn test_mv_dot_keeps_empty_target(#[case] args: &[&str]) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("dir/sub");
+    at.mkdir("empty");
+    at.mkdir_all("target/dir");
+
+    ucmd.args(args).fails_with_code(1);
+    assert!(at.dir_exists("dir/sub"));
+    assert!(at.dir_exists("empty"));
+    assert!(at.dir_exists("target/dir"));
+}
+
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[test]
+fn test_mv_no_copy_keeps_empty_target() {
+    use tempfile::TempDir;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+    let target = other_fs_tempdir.path().join("dir");
+    std::fs::create_dir(&target).unwrap();
+
+    ucmd.args(&["--no-copy", "dir"])
+        .arg(other_fs_tempdir.path())
+        .fails_with_code(1);
+    assert!(target.is_dir());
+    assert!(at.dir_exists("dir"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_mv_readonly_directory_replaces_empty_target() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/file");
+    at.mkdir("empty");
+    at.set_mode("dir", 0o555);
+
+    if cfg!(target_os = "openbsd") {
+        // The system refuses to rename a read-only directory.
+        ucmd.args(&["-T", "dir", "empty"])
+            .fails_with_code(1)
+            .stderr_is("mv: cannot move 'dir' to 'empty': Permission denied\n");
+        assert!(at.dir_exists("empty"));
+        return;
+    }
+    ucmd.args(&["-T", "dir", "empty"]).succeeds().no_output();
+    at.set_mode("empty", 0o755);
+    assert!(at.file_exists("empty/file"));
+    assert!(!at.dir_exists("dir"));
+}
+
+/// Only the parent directory has to be writable, so the target can be unreadable.
+#[cfg(unix)]
+#[test]
+fn test_mv_replaces_unreadable_empty_target() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/file");
+    at.mkdir("empty");
+    at.set_mode("empty", 0o000);
+
+    if cfg!(any(target_vendor = "apple", target_os = "openbsd")) {
+        // The system refuses to rename onto it.
+        ucmd.args(&["-T", "dir", "empty"])
+            .fails_with_code(1)
+            .stderr_is("mv: cannot move 'dir' to 'empty': Permission denied\n");
+        assert!(at.file_exists("dir/file"));
+        return;
+    }
+    ucmd.args(&["-T", "dir", "empty"]).succeeds().no_output();
+    assert!(at.file_exists("empty/file"));
+    assert!(!at.dir_exists("dir"));
+}
+
+#[cfg(windows)]
+#[test]
+fn test_mv_replaces_read_only_empty_target() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.touch("dir/file");
+    at.mkdir("empty");
+    let mut permissions = at.metadata("empty").permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(at.plus("empty"), permissions).unwrap();
+
+    ucmd.args(&["-T", "dir", "empty"]).succeeds().no_output();
+    assert!(at.file_exists("empty/file"));
+    assert!(!at.dir_exists("dir"));
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+#[test]
+fn test_mv_from_readonly_directory_keeps_empty_target() {
+    if rustix::process::geteuid().is_root() {
+        return; // root may write to the folder
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("ro/dir");
+    at.mkdir("empty");
+    at.set_mode("ro", 0o555);
+
+    let result = ucmd.args(&["-T", "ro/dir", "empty"]).run();
+    at.set_mode("ro", 0o755);
+    result.code_is(1).stderr_contains("Permission denied");
+    assert!(at.dir_exists("ro/dir"));
+    assert!(at.dir_exists("empty"));
+}
+
 #[test]
 fn test_mv_repeated_suffix_keeps_last() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -4813,4 +4972,29 @@ fn test_mv_exchange_both_missing_reports_stat() {
         .fails()
         .code_is(1)
         .stderr_is("mv: cannot stat 'x': No such file or directory\n");
+}
+
+/// A file can't get the name of a directory, but `-T` makes it a file name.
+#[rstest]
+#[case::default(&["file", "new/"], false)]
+#[case::both(&["file/", "new/"], false)]
+#[case::no_target_directory(&["-T", "file", "new/"], true)]
+#[case::directory(&["dir", "new/"], true)]
+#[case::existing(&["file", "other/"], true)]
+fn test_mv_strip_trailing_slashes_new_target(#[case] args: &[&str], #[case] is_moved: bool) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("file", "content");
+    at.write("other", "other");
+    at.mkdir("dir");
+    let result = ucmd.arg("--strip-trailing-slashes").args(args).run();
+    if is_moved {
+        result.success().no_output();
+        assert!(!at.plus(args[args.len() - 2]).exists());
+    } else {
+        result
+            .code_is(1)
+            .stderr_only("mv: failed to access 'new/': Not a directory\n");
+        assert_eq!(at.read("file"), "content");
+        assert!(!at.plus("new").exists());
+    }
 }
