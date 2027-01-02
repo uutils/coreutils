@@ -25,6 +25,7 @@ uucore = { workspace = true, features = [
   "ranges",
   "i18n-common",
   "i18n-decimal",
+  "rustix",
 ] }
 
 [dev-dependencies]
