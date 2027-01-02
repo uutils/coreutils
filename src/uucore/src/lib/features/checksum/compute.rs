@@ -242,15 +242,17 @@ where
     }
 
     for filename in files {
-        let stdin_buf;
         let file_buf;
 
         // Handle the file input
         let mut file = io::BufReader::with_capacity(
             READ_BUFFER_SIZE,
             if filename == "-" {
-                stdin_buf = io::stdin();
-                Box::new(stdin_buf) as Box<dyn io::Read>
+                #[cfg(not(windows))]
+                let stdin = crate::io::StdinRaw::new();
+                #[cfg(windows)]
+                let stdin = io::stdin();
+                Box::new(stdin) as Box<dyn io::Read>
             } else {
                 let filepath = Path::new(filename);
                 if filepath.is_dir() {

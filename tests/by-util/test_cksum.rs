@@ -3865,6 +3865,76 @@ fn test_check_stdin_read_error_names_standard_input() {
         .stderr_only("cksum: 'standard input': read error\n");
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+// Since Android 10, bionic opens /dev/null on a closed stdin.
+#[cfg_attr(not(target_os = "android"), case::closed("<&-"))]
+#[case::write_only("0>/dev/null")]
+fn test_unreadable_stdin(
+    #[case] redirect: &str,
+    #[values("-a md5", "--raw -a md5", "-a crc", "-a bsd -")] args: &str,
+) {
+    let scene = TestScenario::new(util_name!());
+    scene
+        .cmd("sh")
+        .args(&["-c", &format!("exec \"$0\" cksum {args} {redirect}")])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("cksum: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_unreadable_stdin_does_not_stop_next_file() {
+    let scene = TestScenario::new(util_name!());
+    scene.fixtures.write("empty", "");
+    scene
+        .cmd("sh")
+        .args(&[
+            "-c",
+            r#"exec "$0" cksum -a md5 --untagged - empty 0>/dev/null"#,
+        ])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stdout_is("d41d8cd98f00b204e9800998ecf8427e  empty\n")
+        .stderr_is("cksum: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_check_list_from_unreadable_stdin() {
+    let scene = TestScenario::new(util_name!());
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" cksum -a md5 --check 0>/dev/null"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("cksum: 'standard input': read error\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_check_unreadable_stdin_is_not_ok() {
+    let scene = TestScenario::new(util_name!());
+    scene
+        .fixtures
+        .write("sums", "d41d8cd98f00b204e9800998ecf8427e  -\n");
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" cksum -a md5 --check sums 0>/dev/null"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stdout_is("-: FAILED open or read\n")
+        .stderr_is(
+            "cksum: -: Bad file descriptor\n\
+             cksum: WARNING: 1 listed file could not be read\n",
+        );
+}
+
 #[rstest]
 #[case::default_length(
     &[],
@@ -4459,4 +4529,18 @@ fn test_json_conflicts_with_raw() {
         .args(&["-a", "sha256", "--raw", "--output-format=json"])
         .fails_with_code(1)
         .stderr_contains("cannot be used with");
+}
+
+#[cfg(all(unix, feature = "json"))]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_json_unreadable_stdin() {
+    let scene = TestScenario::new(util_name!());
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" cksum --output-format=json 0>/dev/null"#])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stdout_is("[]\n")
+        .stderr_is("cksum: -: Bad file descriptor\n");
 }
