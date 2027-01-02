@@ -17,7 +17,7 @@ use clap::{Arg, ArgAction, Command};
 use uucore::colors::{FILE_ATTRIBUTE_CODES, FILE_COLORS, FILE_TYPES, TERMS};
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError, strip_errno};
-use uucore::quoting_style::locale_aware_shell_escape;
+use uucore::quoting_style::locale_aware_shell_escape_colon;
 use uucore::translate;
 
 use uucore::{format_usage, parser::parse_glob};
@@ -201,7 +201,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 let read_error = |e: &std::io::Error| {
                     USimpleError::new(
                         1,
-                        translate!("dircolors-error-read", "path" => locale_aware_shell_escape(path), "error" => strip_errno(e)),
+                        translate!("dircolors-error-read", "path" => locale_aware_shell_escape_colon(path), "error" => strip_errno(e)),
                     )
                 };
                 // Windows detects a directory as error of open instead of read
@@ -209,10 +209,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     if cfg!(windows) && path.is_dir() {
                         USimpleError::new(
                             1,
-                            translate!("dircolors-error-read-directory", "path" => locale_aware_shell_escape(path)),
+                            translate!("dircolors-error-read-directory", "path" => locale_aware_shell_escape_colon(path)),
                         )
                     } else {
-                        e.map_err_context(|| locale_aware_shell_escape(path))
+                        e.map_err_context(|| locale_aware_shell_escape_colon(path))
                     }
                 })?;
                 let mut lines = Vec::new();
@@ -373,7 +373,7 @@ where
         let (key, val) = line.split_two();
         if val.is_empty() {
             return Err(
-                translate!("dircolors-error-invalid-line-missing-token", "file" => locale_aware_shell_escape(fp), "line" => num),
+                translate!("dircolors-error-invalid-line-missing-token", "file" => locale_aware_shell_escape_colon(fp), "line" => num),
             );
         }
 
@@ -412,7 +412,7 @@ where
                     && state != ParseState::Global
                 {
                     return Err(
-                        translate!("dircolors-error-unrecognized-keyword", "file" => locale_aware_shell_escape(fp), "line" => num, "keyword" => key.quote()),
+                        translate!("dircolors-error-unrecognized-keyword", "file" => locale_aware_shell_escape_colon(fp), "line" => num, "keyword" => key.quote()),
                     );
                 }
             }

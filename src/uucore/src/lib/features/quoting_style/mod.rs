@@ -370,6 +370,16 @@ pub fn locale_aware_shell_escape(name: impl AsRef<OsStr>) -> String {
         .unwrap() // SAFETY: string was just escaped
 }
 
+/// Like [`locale_aware_shell_escape`], but a ':' in the name also forces
+/// quoting. Useful for file names that are followed by a colon in error
+/// messages (e.g. `realpath: 'host:{a,b}': No such file or directory`).
+#[inline(always)]
+pub fn locale_aware_shell_escape_colon(name: impl AsRef<OsStr>) -> String {
+    locale_aware_escape_dir_name(name.as_ref(), QuotingStyle::SHELL_ESCAPE)
+        .into_string()
+        .unwrap() // SAFETY: string was just escaped
+}
+
 /// Shorthand function for [`locale_aware_escape_name`] with
 /// [`QuotingStyle::SHELL_ESCAPE_ALWAYS`]: like [`locale_aware_shell_escape`],
 /// but the name is quoted even if it does not need it.
