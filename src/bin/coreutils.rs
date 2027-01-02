@@ -39,13 +39,38 @@ fn matched_utility<T>(name: &[u8], utils: &UtilityMap<T>) -> Option<&'static str
         .copied()
 }
 
-fn utility_from_real<T>(utils: &UtilityMap<T>) -> Option<&'static str> {
-    // resolve symlink chain to match with (path-based) AppArmor profile.
-    // Depending on /proc/self/exe is fine since this is an extension.
-    // GNUmakefile installs hardlinks by default.
-    let target = std::env::current_exe().ok()?;
-    let name = util_name_from_path(&target);
-    matched_utility(name.as_encoded_bytes(), utils)
+#[cfg(any(
+    target_os = "android",
+    target_os = "cygwin",
+    target_os = "freebsd",
+    target_os = "linux",
+    windows
+))]
+fn utility_from_real<T>(argv0_name: &[u8], utils: &UtilityMap<T>) -> Option<&'static str> {
+    // argv0 is high-priority to avoid additional syscall
+    matched_utility(argv0_name, utils).or_else(|| {
+        // On platforms `std::env::current_exe` follows symlink, the hardlink `true`
+        // mimics individual binaries e.g. `dummy` -> ... `true` works as `true`.
+        // Some Windows applications try to call `true.exe` via `TRUE` which works on
+        // some limited cases, but we don't explicitly support it.
+        // GNUmakefile installs hardlinks by default.
+        let exe = std::env::current_exe().ok()?;
+        let name = util_name_from_path(&exe);
+        matched_utility(name.as_encoded_bytes(), utils)
+    })
+}
+
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "cygwin",
+    target_os = "freebsd",
+    target_os = "linux",
+    windows
+)))]
+fn utility_from_real<T>(argv0_name: &[u8], utils: &UtilityMap<T>) -> Option<&'static str> {
+    // If `std::env::current_exe` is implemented by PATH lookup + argv0,
+    // it causes race condition independently on the ownership of the binary.
+    matched_utility(argv0_name, utils)
 }
 
 fn usage<T>(utils: &UtilityMap<T>, name: &[u8]) {
@@ -85,7 +110,7 @@ fn main() -> ExitCode {
 
     // binary name ends with util name?
     let is_coreutils = binary_as_util.ends_with(b"utils");
-    let util_name = if let Some(util) = matched_utility(binary_as_util, &utils) {
+    let util_name = if let Some(util) = utility_from_real(binary_as_util, &utils) {
         Some(OsString::from(util))
     } else if is_coreutils
         && let Some(util) = args
@@ -105,10 +130,6 @@ fn main() -> ExitCode {
         // todo: Remove support of "*box" from binary
         uucore::set_utility_is_second_arg();
         args.next()
-    } else if cfg!(target_os = "linux")
-        && let Some(util) = utility_from_real(&utils)
-    {
-        Some(OsString::from(util))
     } else {
         return validation::not_found(binary);
     };
