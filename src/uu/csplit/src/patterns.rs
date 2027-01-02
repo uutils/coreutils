@@ -222,7 +222,13 @@ fn caret_span(text: &str, regex: &str) -> Option<Range<usize>> {
         let carets = lines.next()?;
         let start = carets.find('^')?;
         let width = carets[start..].bytes().take_while(|&b| b == b'^').count();
-        return start.checked_sub(INDENT.len()).map(|s| s..s + width);
+        // The regex renderer counts Unicode scalars, but PatternProblem needs
+        // byte offsets in the original operand.
+        let column = start.checked_sub(INDENT.len())?;
+        let mut boundaries = regex.char_indices().map(|(i, _)| i).chain([regex.len()]);
+        let first = boundaries.nth(column)?;
+        let end = boundaries.nth(width - 1)?;
+        return Some(first..end);
     }
     None
 }
@@ -256,6 +262,16 @@ fn validate_line_numbers(patterns: &[Pattern]) -> Result<(), CsplitError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_regex_after_multibyte_text_points_to_the_opening_bracket() {
+        for arg in ["/é[/", "%中[%+1"] {
+            let Err(CsplitError::InvalidPattern(_, Some(problem))) = get_patterns(&[arg]) else {
+                panic!("expected an invalid pattern");
+            };
+            assert_eq!(arg.get(problem.span), Some("["));
+        }
+    }
 
     #[test]
     fn bad_pattern() {
