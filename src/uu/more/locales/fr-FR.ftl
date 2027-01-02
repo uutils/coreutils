@@ -4,6 +4,7 @@ more-usage = more [OPTIONS] FICHIER...
 # Messages d'erreur
 more-error-is-directory = {$path} : est un répertoire
 more-error-cannot-open = impossible d'ouvrir {$path} : {$error}
+more-error-cannot-read = {$path} : {$error}
 more-error-bad-usage = mauvaise utilisation
 more-error-cannot-seek-to-line = Impossible d'atteindre la ligne numéro {$line}
 more-error-pattern-not-found = Motif non trouvé
