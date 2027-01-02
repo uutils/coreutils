@@ -18,8 +18,8 @@ use std::{
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use regex::bytes::Regex;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UResult};
-use uucore::format_usage;
+use uucore::error::{ExitCode, FromIo, UError, UResult};
+use uucore::{format_usage, show, translate};
 
 mod csplit_error;
 mod diagnostics;
@@ -28,8 +28,6 @@ mod split_name;
 
 use crate::csplit_error::CsplitError;
 use crate::split_name::SplitName;
-
-use uucore::translate;
 
 mod options {
     pub const SUFFIX_FORMAT: &str = "suffix-format";
@@ -147,11 +145,18 @@ where
     } else {
         ret
     };
-    // GNU still reports the bytes written to the split that was in progress
-    // when the failure happened.
-    if ret.is_err() && !split_writer.split_finished {
-        let _ = split_writer.finish_split();
-    }
+    // GNU reports a read/write error before finishing the split that was in
+    // progress, so the diagnostic precedes the split's byte count when both
+    // streams share a terminal or file.
+    let ret = match ret {
+        Err(err) if !split_writer.split_finished => {
+            let code = err.code();
+            show!(err);
+            let _ = split_writer.finish_split();
+            Err(CsplitError::UError(ExitCode::new(code)))
+        }
+        other => other,
+    };
 
     // delete files on error by default
     if ret.is_err() && !options.keep_files {
