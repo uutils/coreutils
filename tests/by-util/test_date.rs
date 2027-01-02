@@ -160,6 +160,7 @@ fn test_date_rejects_input_that_cannot_take_a_timezone() {
         "2024-01-15 12:00 GMT EST",   // likewise, spelled differently
         "2024-01-15 12:00 +0000 EST", // a numeric offset matching TZ
         "2024-01-15 12:00 -0500 EST", // a standalone negative offset
+        "2024-01-15 12:00-0500 EST",  // negative offset attached to time
         "UTC 2024-01-15 12:00 EST",   // zone stated before the date
     ] {
         new_ucmd!()
@@ -4497,4 +4498,26 @@ fn test_full_date_plus_modifier_with_four_digit_year() {
         .args(&["-d", "1987-11-30", "+%+F|%+4F|%+12F|%+11F"])
         .succeeds()
         .stdout_only("1987-11-30|1987-11-30|+01987-11-30|+1987-11-30\n");
+}
+
+#[test]
+fn test_date_input_trailing_tz_abbrev_ignores_local_dst() {
+    // 2024-03-10 02:30:00 does not exist on New York clocks (spring forward DST gap).
+    // An input specifying GMT or UTC should parse to epoch 1710037800 regardless of the local timezone.
+    for tz in ["GMT", "UTC"] {
+        new_ucmd!()
+            .env("LC_ALL", "C")
+            .env("TZ", "America/New_York")
+            .args(&["-d", &format!("Sun, 10 Mar 2024 02:30:00 {tz}"), "+%s"])
+            .succeeds()
+            .stdout_is("1710037800\n");
+    }
+
+    // Relative hours with trailing GMT, also crossing into the DST gap day.
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .env("TZ", "America/New_York")
+        .args(&["-d", "2024-03-09 12:00 24 hours GMT", "+%s"])
+        .succeeds()
+        .stdout_is("1710072000\n");
 }
