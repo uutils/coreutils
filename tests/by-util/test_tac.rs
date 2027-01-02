@@ -5,6 +5,8 @@
 
 // spell-checker:ignore axxbxx bxxaxx axxx axxxx xxaxx xxax xxxxa axyz zyax zyxa bbaaa aaabc bcdddd cddddaaabc xyzabc abcxyzabc nbbaaa EISDIR SIGBUS mmap
 
+#[cfg(all(unix, not(target_os = "android")))]
+use rstest::rstest;
 #[cfg(unix)]
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
@@ -447,6 +449,22 @@ fn test_failed_write_is_reported() {
         .set_stdout(std::fs::File::create("/dev/full").unwrap())
         .fails()
         .stderr_is("tac: failed to write to stdout: No space left on device\n");
+}
+
+// Android opens /dev/null on a closed stdout before the program starts.
+#[cfg(all(unix, not(target_os = "android")))]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" tac prime_per_line.txt >&-"#)]
+#[case::regex(r#"exec "$0" tac -r prime_per_line.txt >&-"#)]
+#[case::read_only(r#"exec "$0" tac prime_per_line.txt 1</dev/null"#)]
+fn test_unwritable_stdout(#[case] command: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", command])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_only("tac: failed to write to stdout: Bad file descriptor\n");
 }
 
 #[cfg(unix)]

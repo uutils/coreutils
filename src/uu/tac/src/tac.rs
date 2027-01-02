@@ -12,7 +12,7 @@ use memchr::memmem;
 #[cfg(not(target_os = "wasi"))]
 use memmap2::Mmap;
 use std::ffi::{OsStr, OsString};
-use std::io::{BufWriter, Read, Write, stdin, stdout};
+use std::io::{BufWriter, Read, Write, stdin};
 use std::{fs::File, path::Path};
 #[cfg(all(unix, not(target_os = "fuchsia")))]
 use uucore::error::UError;
@@ -101,6 +101,17 @@ pub fn uu_app() -> Command {
         )
 }
 
+// Buffer raw stdout directly on non-Windows platforms so write errors such as
+// EBADF are reported without nesting a BufWriter around a LineWriter. Retain
+// the standard stdout writer on Windows.
+fn buffered_stdout() -> impl Write {
+    #[cfg(not(windows))]
+    let stdout = uucore::io::RawWriter(std::io::stdout());
+    #[cfg(windows)]
+    let stdout = std::io::stdout();
+    BufWriter::new(stdout)
+}
+
 /// Print lines of a buffer in reverse, with line separator given as a regex.
 ///
 /// `data` contains the bytes of the file.
@@ -124,8 +135,7 @@ fn buffer_tac_regex(
     pattern: &regex::bytes::Regex,
     before: bool,
 ) -> std::io::Result<()> {
-    let out = stdout();
-    let mut out = BufWriter::new(out.lock());
+    let mut out = buffered_stdout();
 
     // The index of the line separator for the current line.
     //
@@ -183,7 +193,7 @@ fn buffer_tac_regex(
 
 /// Write lines from `data` to stdout in reverse.
 ///
-/// This function writes to [`stdout`] each line appearing in `data`,
+/// This function writes to stdout each line appearing in `data`,
 /// starting with the last line and ending with the first line. The
 /// `separator` parameter defines what characters to use as a line
 /// separator.
@@ -194,8 +204,7 @@ fn buffer_tac_regex(
 /// `separator` appears at the beginning of each line, as in
 /// `"/abc/def"`.
 fn buffer_tac(data: &[u8], before: bool, separator: &OsStr) -> std::io::Result<()> {
-    let out = stdout();
-    let mut out = BufWriter::new(out.lock());
+    let mut out = buffered_stdout();
 
     // The number of bytes in the line separator.
     let slen = separator.len();
