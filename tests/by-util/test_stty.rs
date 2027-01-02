@@ -618,7 +618,7 @@ fn file_argument() {
     new_ucmd!()
         .args(&["--file", "/nonexistent/device"])
         .fails()
-        .stderr_contains("No such file or directory");
+        .stderr_contains("/nonexistent/device: No such file or directory");
 }
 
 #[test]

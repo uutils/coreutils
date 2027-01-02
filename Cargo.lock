@@ -3192,6 +3192,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
+ "rstest",
  "temp-env",
  "uucore",
 ]

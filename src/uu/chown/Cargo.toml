@@ -21,6 +21,7 @@ fluent = { workspace = true }
 uucore = { workspace = true, features = ["entries", "fs", "perms"] }
 
 [dev-dependencies]
+rstest = { workspace = true }
 temp-env = { workspace = true }
 
 [lints]

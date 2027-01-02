@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore overridable colorterm
+// spell-checker:ignore overridable colorterm cmex
 
 use rstest::rstest;
 use uutests::at_and_ucmd;
@@ -204,7 +204,13 @@ fn test_quoting() {
 fn test_escape_colon_and_equals() {
     for (input, expected) in [
         ("exec x=y 01;33\n", r"ex=x\=y 01;33:"),
-        ("exec ^:x 01;33\n", "ex=^:x 01;33:"),
+        ("exec ^:x 01;33\n", r"ex=\^\:x 01;33:"),
+        // A `^` or a `\` that starts no escape sequence is escaped too
+        ("exec 40;33^\n", r"ex=40;33\^:"),
+        ("exec 40;33\\\n", r"ex=40;33\\:"),
+        ("exec ^1^[^?\n", r"ex=\^1^[^?:"),
+        (".a^ 40;33\n", r"*.a\^=40;33:"),
+        (".a\\ 40;33\n", r"*.a\\=40;33:"),
         ("exec x\\\\:y 01;33\n", r"ex=x\\\:y 01;33:"),
     ] {
         new_ucmd!()

@@ -1794,20 +1794,21 @@ fn test_od_eintr_handling() {
 }
 
 // Regression test: od should handle write errors to /dev/full without aborting.
-#[test]
 #[cfg(target_os = "linux")]
-fn test_write_error_dev_full() {
+#[rstest::rstest]
+#[case::dump("-An")]
+#[case::strings("-S2")]
+fn test_write_error_dev_full(#[case] arg: &str) {
     use std::fs::File;
 
     let dev_full = File::create("/dev/full").expect("Failed to open /dev/full");
 
     new_ucmd!()
-        .arg("-An")
-        .pipe_in("abcd")
+        .arg(arg)
+        .pipe_in("abcd\0")
         .set_stdout(dev_full)
-        .fails()
-        .code_is(1)
-        .stderr_contains("No space left on device");
+        .fails_with_code(1)
+        .stderr_is("od: No space left on device\n");
 }
 
 #[test]
@@ -1841,6 +1842,18 @@ fn test_is_a_directory() {
         .args(&["a"])
         .fails_with_code(1)
         .stderr_is("od: a: Is a directory\n");
+}
+
+#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[test]
+fn test_strings_and_input_errors_stay_in_order() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("first", "apple\0");
+    at.write("last", "cherry\0");
+    ucmd.args(&["-An", "-S4", "first", "absent", "last"])
+        .stderr_to_stdout()
+        .fails_with_code(1)
+        .stdout_only("apple\nod: absent: No such file or directory\ncherry\n");
 }
 
 // Regression: offset must be 4, not 3, and -N must be respected
