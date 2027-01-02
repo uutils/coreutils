@@ -80,6 +80,10 @@ skip = [
   { name = "syn", version = "2.0.117" },
   # blake3, blake2b_simd
   { name = "constant_time_eq", version = "0.4.2" },
+  # zbus, zruntime, zocket
+  { name = "windows-sys", version = "0.61.2" },
+  # windows-sys
+  { name = "windows-link", version = "0.2.1" },
 ]
 # spell-checker: enable
 
