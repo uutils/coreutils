@@ -9929,22 +9929,17 @@ fn test_cp_preserve_directory_permissions_by_default() {
     at.touch(file_path);
 
     scene.cmd("chmod").arg("-R").arg("555").arg("a").succeeds();
-    scene.cmd("cp").arg("-r").arg("a").arg("b").succeeds();
-
     scene.ucmd().arg("-r").arg("a").arg("c").succeeds();
 
     // only verify owner bits on Android
+    // since toybox `cp` differes from GNU
     if cfg!(target_os = "android") {
-        assert_eq!(at.metadata("b").mode() & 0o700, 0o500);
-        assert_eq!(at.metadata("b/b").mode() & 0o700, 0o500);
-        assert_eq!(at.metadata("b/b/c").mode() & 0o700, 0o500);
-        assert_eq!(at.metadata("b/b/c/d").mode() & 0o700, 0o500);
-
         assert_eq!(at.metadata("c").mode() & 0o700, 0o500);
         assert_eq!(at.metadata("c/b").mode() & 0o700, 0o500);
         assert_eq!(at.metadata("c/b/c").mode() & 0o700, 0o500);
         assert_eq!(at.metadata("c/b/c/d").mode() & 0o700, 0o500);
     } else {
+        scene.cmd("cp").arg("-r").arg("a").arg("b").succeeds();
         assert_eq!(at.metadata("b").mode(), 0o40555);
         assert_eq!(at.metadata("b/b").mode(), 0o40555);
         assert_eq!(at.metadata("b/b/c").mode(), 0o40555);

@@ -2413,7 +2413,7 @@ fn test_non_utf8_env_vars() {
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(all(unix, feature = "seq"))]
 fn test_ignore_signal_pipe_broken_pipe_regression() {
     // Test that --ignore-signal=PIPE properly ignores SIGPIPE in child processes.
     // When SIGPIPE is ignored, processes should handle broken pipes gracefully
@@ -2435,8 +2435,10 @@ fn test_ignore_signal_pipe_broken_pipe_regression() {
             cmd.arg("--ignore-signal=PIPE");
         }
 
-        // Use seq instead of yes - writes bounded output but enough to trigger SIGPIPE
-        cmd.arg("seq")
+        // Use `seq` instead of yes - writes bounded output but enough to trigger SIGPIPE
+        // Avoid Android(toybox) `seq` which resets `SIGPIPE` to its default.
+        cmd.arg(&scene.bin_path)
+            .arg("seq")
             .arg("1")
             .arg("1000000")
             .stdout(Stdio::piped())

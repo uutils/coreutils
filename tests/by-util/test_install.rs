@@ -934,7 +934,7 @@ fn test_install_and_strip_with_program_hyphen() {
     let content = r#"#!/bin/sh
     case "$1" in
         "" | -*) exit 1 ;;
-        *) printf -- '%s\n' "$1" ;;
+        *) printf '%s\n' "$1" ;;
     esac
     "#;
     write_strip_program(&scene, "no-hyphen", content);

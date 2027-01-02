@@ -1038,6 +1038,8 @@ fn test_file_not_owned_by_egid() {
         // which matches the gid of /bin/sh, so use /sbin/shutdown which has gid
         // of "operator".
         "/sbin/shutdown"
+    } else if cfg!(target_os = "android") {
+        "/system/etc/hosts"
     } else {
         "/bin/sh"
     };
