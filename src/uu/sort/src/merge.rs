@@ -192,7 +192,9 @@ pub fn merge_with_file_limit<
             // original mask. Finish the output even if opening an input fails.
             let merger = merge_without_limit(files.by_ref().take(batch_size), settings);
             temporary_files.push(tmp_file.write_and_finish(|out| {
-                merger?.write_all_to(settings, out, |error| SortError::WriteTmpFileFailed { error })
+                merger?.write_all_to(settings, out, |error| SortError::WriteTmpFileFailed {
+                    error,
+                })
             })?);
         }
         merge_with_file_limit::<_, _, Tmp>(

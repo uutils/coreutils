@@ -731,13 +731,18 @@ pub fn with_sigpipe_blocked<T>(write: impl FnOnce() -> std::io::Result<T>) -> st
         }
 
         fn consume_sigpipe(&self) -> std::io::Result<()> {
-            if !self.was_pending && pipe_pending()? {
-                let mut received = 0;
-                // SAFETY: SIGPIPE is blocked and pending; the set and output are valid.
-                // Use libc because nix does not expose sigwait on all Unix targets.
-                let error = unsafe { libc::sigwait(self.blocked.as_ref(), &raw mut received) };
-                if error != 0 {
-                    return Err(std::io::Error::from_raw_os_error(error));
+            if !self.was_pending {
+                // Platforms such as FreeBSD can queue multiple SIGPIPE instances
+                // across repeated EPIPE writes (e.g. BufWriter::flush + Drop),
+                // so drain all of them before unblocking.
+                while pipe_pending()? {
+                    let mut received = 0;
+                    // SAFETY: SIGPIPE is blocked and pending; the set and output are valid.
+                    // Use libc because nix does not expose sigwait on all Unix targets.
+                    let error = unsafe { libc::sigwait(self.blocked.as_ref(), &raw mut received) };
+                    if error != 0 {
+                        return Err(std::io::Error::from_raw_os_error(error));
+                    }
                 }
             }
             Ok(())
@@ -1087,6 +1092,7 @@ mod with_sigpipe_blocked_tests {
     }
 
     #[test]
+    #[cfg(panic = "unwind")]
     fn panic() {
         run_isolated("panic", SigDfl, false, || {
             let result = std::panic::catch_unwind(|| {
@@ -1097,6 +1103,7 @@ mod with_sigpipe_blocked_tests {
     }
 
     #[test]
+    #[cfg(panic = "unwind")]
     fn panic_after_broken_pipe() {
         run_isolated("panic_after_broken_pipe", SigDfl, false, || {
             let result = std::panic::catch_unwind(|| {
