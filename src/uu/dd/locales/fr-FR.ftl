@@ -90,6 +90,7 @@ dd-error-cannot-skip-invalid = '{ $file }' : impossible d'ignorer : Argument inv
 dd-error-cannot-seek-invalid = '{ $output }' : impossible de rechercher : Argument invalide
 dd-error-not-directory = définir les indicateurs pour '{ $file }' : N'est pas un répertoire
 dd-error-failed-discard-cache = échec de la suppression du cache pour : { $file }
+dd-error-sync-failed = échec de { $function } pour { $file } : { $error }
 
 # Parse errors
 dd-error-unrecognized-operand = opérande non reconnue '{ $operand }'

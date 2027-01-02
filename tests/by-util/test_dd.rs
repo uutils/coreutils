@@ -1748,6 +1748,37 @@ fn test_sparse_notrunc_does_not_shrink() {
     assert_eq!(at.metadata("outfile").len(), 4096);
 }
 
+/// A pipe cannot be synced, so `conv=fsync`/`fdatasync` to a piped stdout fails.
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(wasi_runner)))]
+#[rstest]
+#[case::fsync("conv=fsync")]
+#[case::fdatasync("conv=fdatasync")]
+fn test_sync_piped_stdout_fails(#[case] conv: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("infile", "abc");
+    ucmd.args(&["if=infile", "status=noxfer", conv])
+        .set_stdout(Stdio::piped())
+        .fails_with_code(1)
+        .stdout_is("abc")
+        .stderr_is(
+            "dd: fsync failed for 'standard output': Invalid argument\n\
+             0+1 records in\n0+1 records out\n",
+        );
+}
+
+/// The error names the output file given with `of=`.
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(wasi_runner)))]
+#[rstest]
+#[case::fsync("conv=fsync")]
+#[case::fdatasync("conv=fdatasync")]
+fn test_sync_dev_null_fails(#[case] conv: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("infile", "abc");
+    ucmd.args(&["if=infile", "of=/dev/null", "status=none", conv])
+        .fails_with_code(1)
+        .stderr_only("dd: fsync failed for '/dev/null': Invalid argument\n");
+}
+
 /// Without `of=`, a seekable stdout was not asked to be truncated, so the
 /// data after the written range must survive. Linux only: elsewhere dd does
 /// not detect a seekable stdout and emulates the seek by writing zeros.

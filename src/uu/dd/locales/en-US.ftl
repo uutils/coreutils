@@ -90,6 +90,7 @@ dd-error-cannot-skip-invalid = '{ $file }': cannot skip: Invalid argument
 dd-error-cannot-seek-invalid = '{ $output }': cannot seek: Invalid argument
 dd-error-not-directory = setting flags for '{ $file }': Not a directory
 dd-error-failed-discard-cache = failed to discard cache for: { $file }
+dd-error-sync-failed = { $function } failed for { $file }: { $error }
 
 # Parse errors
 dd-error-unrecognized-operand = unrecognized operand '{ $operand }'
