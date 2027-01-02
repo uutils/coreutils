@@ -301,11 +301,10 @@ impl Uniq {
             line_out.extend_from_slice(prefix);
         }
 
-        line_out.extend_from_slice(line);
-        line_out.push(line_terminator);
-
         writer
             .write_all(line_out)
+            .and_then(|()| writer.write_all(line))
+            .and_then(|()| writer.write_all(&[line_terminator]))
             .map_err_context(|| translate!("uniq-error-write-error"))
     }
 
