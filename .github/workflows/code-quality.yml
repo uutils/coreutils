@@ -91,7 +91,8 @@ jobs:
         persist-credentials: false
     - uses: dtolnay/rust-toolchain@master
       with:
-        toolchain: stable
+        # Fixed, so that the new lints of a release only fail in Renovate's PR for it
+        toolchain: 1.101.0
         components: clippy
         targets: ${{ matrix.job.target || '' }}
     - uses: Swatinem/rust-cache@v2
