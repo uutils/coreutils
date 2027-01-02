@@ -122,7 +122,7 @@ cargo build --release --target wasm32-wasip1 --no-default-features --features fe
 To build SELinux-specific features, including `chcon` and `runcon`, ensure that `libselinux`
 and `libclang` are installed on your system. Then, run the following command:
 ```
-cargo build --release --features unix,feat_selinux
+cargo build --release --features unix,selinux,feat_require_selinux
 ```
 
 To speed up the checksum utilities (`md5sum`, `sha1sum`, `sha224sum`, `sha256sum`,

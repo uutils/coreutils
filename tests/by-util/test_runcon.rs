@@ -99,6 +99,10 @@ fn invalid() {
 #[test]
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 fn plain_context() {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("test skipped: Kernel has no support for SElinux context");
+        return;
+    }
     let ctx = "unconfined_u:unconfined_r:unconfined_t:s0-s0";
     new_ucmd!().args(&[ctx, "/bin/true"]).succeeds();
     new_ucmd!().args(&[ctx, "/bin/false"]).fails_with_code(1);
@@ -118,6 +122,10 @@ fn plain_context() {
 #[test]
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 fn custom_context() {
+    if !uucore::selinux::is_selinux_enabled() {
+        println!("test skipped: Kernel has no support for SElinux context");
+        return;
+    }
     let t_ud = "unconfined_t";
     let u_ud = "unconfined_u";
     let r_ud = "unconfined_r";
