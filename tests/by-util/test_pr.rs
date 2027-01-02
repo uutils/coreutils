@@ -1905,7 +1905,6 @@ fn test_expand_tabs_line_too_long() {
 }
 
 #[test]
-#[ignore = "a character wider than the page width must be dropped"]
 fn test_page_width_narrower_than_leading_tab() {
     new_ucmd!()
         .args(&["-t", "-W", "5"])
@@ -1917,6 +1916,22 @@ fn test_page_width_narrower_than_leading_tab() {
         .pipe_in("\tone\n\ttwo\n")
         .succeeds()
         .stdout_only("    1\t\n    2\t\n");
+}
+
+#[rstest]
+#[case::tab_inside_line(&["-t", "-W", "12"], "a\tbcdefghij\n", "a\tbcde\n")]
+#[case::number_fills_width(&["-t", "-n:3", "-W", "4"], "xyz\nq\n", "  1:x\n  2:q\n")]
+#[case::tab_padded_by_columns(&["-t", "-2", "-w", "30", "-s|"], "ab\tc\nd\te\nf\ng\n", "ab\tc     |f\nd\te     |g\n")]
+fn test_page_width_cut_by_columns(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(args)
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[rstest]
