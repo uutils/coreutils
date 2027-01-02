@@ -1821,6 +1821,7 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "os_display",
+ "parse_datetime",
  "procfs",
  "rustc-hash",
  "rustix",

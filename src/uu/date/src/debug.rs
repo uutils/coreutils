@@ -8,8 +8,7 @@
 //! operand is valid and which instant to print.
 
 use super::{
-    Abbreviation, Format, input_timezone, nonexistent_local_time, normalize_parse_input,
-    timestamp_seconds_floor,
+    Abbreviation, Format, nonexistent_local_time, normalize_parse_input, timestamp_seconds_floor,
 };
 use jiff::ZonedDateTime;
 use jiff::tz::{Offset, TimeZone};
@@ -102,7 +101,7 @@ impl Trace {
         self.buffer.clear();
         let input = input.trim();
         if let Some((name, operand)) = super::timezone_prefix(input) {
-            let local = now.with_time_zone(input_timezone(input, now));
+            let local = now.with_time_zone(uucore::time::input_timezone(input, now.time_zone()));
             let labels = Zones::new(Some(name), true);
             trace(
                 &mut self.buffer,
@@ -187,7 +186,9 @@ fn invalid(
                    date: error: invalid date/time value:\n\
                    date:     user provided time: '(Y-M-D) {date} {time:.0}'"
     )?;
-    if let Ok(actual) = local.to_zoned_datetime(input_timezone(input, now)) {
+    if let Ok(actual) =
+        local.to_zoned_datetime(uucore::time::input_timezone(input, now.time_zone()))
+    {
         let label = "date:        normalized time: '(Y-M-D) ";
         writeln!(out, "{label}{}'", actual.strftime("%F %T"))?;
         let fields = ["%Y", "%m", "%d", "%H", "%M", "%S"];
