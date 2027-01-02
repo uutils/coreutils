@@ -893,6 +893,34 @@ fn test_word_joiner_separator() {
         .stdout_is("1\n");
 }
 
+#[rstest]
+#[case::next_line("C.UTF-8", &[], "a\u{85}b\n", "1\n")]
+#[case::next_line_posix("C.UTF-8", &[("POSIXLY_CORRECT", "1")], "a\u{85}b\n", "1\n")]
+#[case::em_space("C.UTF-8", &[], "a\u{2003}b\n", "2\n")]
+#[case::em_space_posix("C.UTF-8", &[("POSIXLY_CORRECT", "1")], "a\u{2003}b\n", "2\n")]
+#[case::ideographic_space_posix("C.UTF-8", &[("POSIXLY_CORRECT", "1")], "a\u{3000}b\n", "2\n")]
+#[case::figure_space("C.UTF-8", &[], "a\u{2007}b\n", "2\n")]
+#[case::figure_space_posix("C.UTF-8", &[("POSIXLY_CORRECT", "1")], "a\u{2007}b\n", "1\n")]
+#[case::narrow_no_break_space_posix("C.UTF-8", &[("POSIXLY_CORRECT", "1")], "a\u{202f}b\n", "1\n")]
+#[case::em_space_c_locale("C", &[], "a\u{2003}b\n", "1\n")]
+#[case::figure_space_c_locale("C", &[], "a\u{2007}b\n", "1\n")]
+#[case::ideographic_space_c_locale("C", &[], "a\u{3000}b\n", "1\n")]
+#[case::ideographic_space_c_locale_posix("C", &[("POSIXLY_CORRECT", "1")], "a\u{3000}b\n", "1\n")]
+fn test_unicode_word_separators(
+    #[case] locale: &str,
+    #[case] env: &[(&str, &str)],
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .arg("-w")
+        .env("LC_ALL", locale)
+        .envs(env.iter().copied())
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[cfg(unix)]
 #[rstest::rstest]
 #[case::partial(6, 1)]
