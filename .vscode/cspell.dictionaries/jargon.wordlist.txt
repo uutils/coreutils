@@ -281,3 +281,6 @@ charmap
 hijri
 ctype
 clocale
+userns
+apparmor
+seccomp

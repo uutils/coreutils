@@ -83,6 +83,8 @@ jobs:
         # Restore cache for target/release (we only did a debug build)
         mv -t target/ target.cache/release 2>/dev/null || true
     # only check the GNUmakefile logic, full tests run in CICD.yml
+    - uses: ./.github/actions/enable-userns
+      if: runner.os == 'Linux'
     - name: "`make nextest UTILS=stdbuf`"
       shell: bash
       run: make nextest PROFILE=ci UTILS=stdbuf CARGOFLAGS="--hide-progress-bar"
