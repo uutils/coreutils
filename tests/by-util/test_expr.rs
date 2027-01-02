@@ -302,6 +302,31 @@ fn test_regex_trailing_backslash() {
         .stderr_only("expr: Trailing backslash\n");
 }
 
+#[rstest]
+#[case::only_backslash("\\", r"[\]", "1\n", 0)]
+#[case::literal_open_parenthesis("x(", r"x[\(]", "2\n", 0)]
+#[case::literal_close_parenthesis("x)", r"x[\)]", "2\n", 0)]
+#[case::literal_letter("d", r"[\d]", "1\n", 0)]
+#[case::digit_does_not_match("7", r"[\d]", "0\n", 1)]
+#[case::leading_close_bracket("]", r"[]\]", "1\n", 0)]
+#[case::negated_leading_close_bracket("]", r"[^]\]", "0\n", 1)]
+#[case::named_class("\\", r"[[:digit:]\]", "1\n", 0)]
+#[case::named_class_then_capture(")abc", r"[[:digit:]\)]\(abc\)", "abc\n", 0)]
+#[case::followed_by_capture(r"\abc", r"[\]\(abc\)", "abc\n", 0)]
+fn test_regex_bracket_backslash(
+    #[case] input: &str,
+    #[case] pattern: &str,
+    #[case] expected: &str,
+    #[case] status: i32,
+) {
+    new_ucmd!()
+        .env("LC_ALL", "C")
+        .args(&[input, ":", pattern])
+        .run()
+        .code_is(status)
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_regex_alternation_is_anchored() {
     new_ucmd!()
