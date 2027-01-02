@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io::{Write, stdout};
 use std::ops::ControlFlow;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, UError, UResult, UUsageError};
+use uucore::error::{OrWriteError, UError, UResult, UUsageError};
 use uucore::format::{
     FormatArgument, FormatArguments, FormatError, FormatItem, parse_spec_and_escape,
 };
@@ -34,7 +34,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         && let Err(e) = stdout().flush()
         && e.kind() != std::io::ErrorKind::BrokenPipe
     {
-        return Err(e).map_err_context(|| translate!("common-write-error"));
+        return Err(e).or_write_error();
     }
     result
 }

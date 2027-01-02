@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::fs::{read_dir, remove_dir};
 use std::io::{self, Write};
 use std::path::Path;
-use uucore::error::{FromIo, UResult, set_exit_code, strip_errno};
+use uucore::error::{OrWriteError, UResult, set_exit_code, strip_errno};
 use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::translate;
 
@@ -98,7 +98,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
     }
 
-    verbose_result.map_err_context(|| translate!("common-write-error"))
+    verbose_result.or_write_error()
 }
 
 struct Error<'a> {

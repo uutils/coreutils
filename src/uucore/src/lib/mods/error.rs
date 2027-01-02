@@ -546,6 +546,26 @@ impl FromIo<Box<UIoError>> for std::io::ErrorKind {
     }
 }
 
+/// Turns an output failure into the "write error" diagnostic.
+pub trait OrWriteError<T> {
+    /// Report an [`std::io::Error`] as a failure to write the output.
+    fn or_write_error(self) -> UResult<T>;
+}
+
+impl<T> OrWriteError<T> for std::io::Result<T> {
+    #[inline]
+    fn or_write_error(self) -> UResult<T> {
+        // Kept out of line, as this is called for every write.
+        #[cold]
+        #[inline(never)]
+        fn write_error(error: std::io::Error) -> Box<dyn UError> {
+            error.map_err_context(|| crate::translate!("common-write-error"))
+        }
+
+        self.map_err(write_error)
+    }
+}
+
 impl From<std::io::Error> for UIoError {
     fn from(f: std::io::Error) -> Self {
         Self {
