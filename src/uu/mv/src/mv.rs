@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (ToDO) sourcepath targetpath nushell canonicalized unwriteable
-// spell-checker:ignore renameat symlinkat unlinkat unguessability RDONLY CLOEXEC
+// spell-checker:ignore renameat symlinkat unlinkat unguessability RDONLY CLOEXEC NOREPLACE
 // spell-checker:ignore renamer fsetxattr
 
 mod error;
@@ -939,6 +939,20 @@ fn rename(
     #[cfg(not(unix))] _hardlink_tracker: Option<()>,
     #[cfg(not(unix))] _hardlink_scanner: Option<()>,
 ) -> io::Result<()> {
+    // `to` can appear after any check, so with -n the rename itself has to
+    // refuse to replace it. Where that isn't supported, go on as usual.
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    if opts.overwrite == OverwriteMode::NoClobber
+        || matches!(opts.update, UpdateMode::None | UpdateMode::NoneFail)
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+            Ok(()) => return finish_rename(from, to, opts, None, display_manager),
+            Err(rustix::io::Errno::EXIST) => return should_replace(from, to, opts).map(|_| ()),
+            Err(_) => {}
+        }
+    }
+
     let mut backup_path = None;
 
     // The destination entry itself is replaced, so look at it without
@@ -993,30 +1007,44 @@ fn rename(
     }
 
     #[cfg(unix)]
-    {
-        rename_with_fallback(
-            from,
-            to,
-            display_manager,
-            opts.verbose,
-            opts.no_copy,
-            hardlink_tracker,
-            hardlink_scanner,
-        )?;
-    }
+    rename_with_fallback(
+        from,
+        to,
+        display_manager,
+        opts.verbose,
+        opts.no_copy,
+        hardlink_tracker,
+        hardlink_scanner,
+    )?;
     #[cfg(not(unix))]
-    {
-        rename_with_fallback(
-            from,
-            to,
-            display_manager,
-            opts.verbose,
-            opts.no_copy,
-            None,
-            None,
-        )?;
-    }
+    rename_with_fallback(
+        from,
+        to,
+        display_manager,
+        opts.verbose,
+        opts.no_copy,
+        None,
+        None,
+    )?;
 
+    finish_rename(from, to, opts, backup_path, display_manager)
+}
+
+/// Sets the security context and prints the message of -v after a rename.
+#[cfg_attr(
+    not(all(feature = "selinux", any(target_os = "linux", target_os = "android"))),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "only setting the security context can fail"
+    )
+)]
+fn finish_rename(
+    from: &Path,
+    to: &Path,
+    opts: &Options,
+    backup_path: Option<PathBuf>,
+    display_manager: Option<&MultiProgress>,
+) -> io::Result<()> {
     #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
     if let Some(ref context) = opts.context {
         // -Z gives an empty context, which means the default context for `to`
