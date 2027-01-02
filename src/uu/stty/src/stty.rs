@@ -371,10 +371,10 @@ fn stty(opts: &Options) -> UResult<()> {
 
         // The output speed as modified by the settings applied so far, so
         // that `speed` prints the speed in effect at its position in the
-        // argument list (e.g. `stty 9600 speed` prints 9600).
-        let mut output_speed = rustix::termios::tcgetattr(opts.file.as_fd())
-            .map(|t| t.output_speed())
-            .ok();
+        // argument list (e.g. `stty 9600 speed` prints 9600). It is only
+        // read from the terminal when `speed` is actually printed, so
+        // other settings do not pay for an extra syscall.
+        let mut output_speed: Option<u32> = None;
 
         // iterate over valid_args, match on the arg type, do the matching apply function
         for arg in &valid_args {
@@ -392,11 +392,12 @@ fn stty(opts: &Options) -> UResult<()> {
                     apply_special_setting(&mut termios, setting, &opts.file)?;
                 }
                 ArgOptions::Print(setting) => {
-                    print_special_setting(setting, &opts.file, output_speed)?;
+                    print_special_setting(setting, &opts.file, &mut output_speed)?;
                 }
                 ArgOptions::SavedState(state) => {
                     apply_saved_state(&mut termios, state);
-                    // The saved state also sets the speed; it is not tracked.
+                    // The saved state also sets the speed; it is not tracked,
+                    // so read it again if it is printed afterwards.
                     output_speed = None;
                 }
             }
@@ -510,7 +511,7 @@ fn check_flag_group<T>(flag: &Flag<T>, remove: bool) -> bool {
 fn print_special_setting(
     setting: &PrintSetting,
     fd: impl AsFd,
-    output_speed: Option<u32>,
+    output_speed: &mut Option<u32>,
 ) -> Result<(), SttyError> {
     match setting {
         PrintSetting::Size => {
@@ -518,11 +519,14 @@ fn print_special_setting(
             writeln!(stdout(), "{} {}", size.ws_row, size.ws_col).map_err(SttyError::Write)?;
         }
         PrintSetting::Speed => {
-            let speed = match output_speed {
-                Some(speed) => speed,
-                None => rustix::termios::tcgetattr(fd)
+            let speed = if let Some(speed) = output_speed {
+                *speed
+            } else {
+                let speed = rustix::termios::tcgetattr(fd)
                     .map_err(io::Error::from)?
-                    .output_speed(),
+                    .output_speed();
+                *output_speed = Some(speed);
+                speed
             };
             writeln!(stdout(), "{speed}").map_err(SttyError::Write)?;
         }
