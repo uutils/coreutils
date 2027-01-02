@@ -3593,6 +3593,7 @@ dependencies = [
  "glob",
  "hostname",
  "lscolors",
+ "memchr",
  "rustc-hash",
  "selinux",
  "temp-env",

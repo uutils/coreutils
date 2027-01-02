@@ -79,7 +79,7 @@ fn test_literal_quoting_on_terminal() {
         .env("QUOTING_STYLE", "literal")
         .terminal_simulation(true)
         .succeeds()
-        .stdout_only("a\r\nb\r\n");
+        .stdout_only("a?b\r\n");
 }
 
 #[test]
