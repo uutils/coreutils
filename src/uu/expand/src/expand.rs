@@ -334,25 +334,47 @@ fn open(path: &OsString) -> UResult<InputReader> {
 /// spaces, which this function will return for every input value of
 /// `col` beyond the end of the second-to-last element of `tabstops`.
 fn next_tabstop(tabstops: &[usize], col: usize, remaining_mode: RemainingMode) -> usize {
-    if let [step] = tabstops {
-        return step - col % step;
-    }
-
-    // Only the fixed stops are sorted. A trailing +N or /N is an interval.
-    let fixed = match remaining_mode {
-        RemainingMode::None => tabstops,
-        RemainingMode::Plus | RemainingMode::Slash => &tabstops[..tabstops.len() - 1],
+    // Scanning wins on short lists. Only search the sorted fixed stops,
+    // since a trailing +N or /N is an interval and can be smaller.
+    let find_next = |stops: &[usize]| {
+        if stops.len() < 64 {
+            stops.iter().copied().find(|&stop| stop > col)
+        } else {
+            stops
+                .get(stops.partition_point(|&stop| stop <= col))
+                .copied()
+        }
     };
-    let next = fixed.partition_point(|&stop| stop <= col);
-    if let Some(stop) = fixed.get(next) {
-        return stop - col;
-    }
-
-    let step = tabstops[tabstops.len() - 1];
+    let num_tabstops = tabstops.len();
     match remaining_mode {
-        RemainingMode::None => 1,
-        RemainingMode::Plus => step - (col - fixed[fixed.len() - 1]) % step,
-        RemainingMode::Slash => step - col % step,
+        RemainingMode::Plus => {
+            if let Some(t) = find_next(&tabstops[..num_tabstops - 1]) {
+                t - col
+            } else {
+                let step_size = tabstops[num_tabstops - 1];
+                let last_fixed_tabstop = tabstops[num_tabstops - 2];
+                let characters_since_last_tabstop = col - last_fixed_tabstop;
+
+                step_size - characters_since_last_tabstop % step_size
+            }
+        }
+        RemainingMode::Slash => {
+            if let Some(t) = find_next(&tabstops[..num_tabstops - 1]) {
+                t - col
+            } else {
+                tabstops[num_tabstops - 1] - col % tabstops[num_tabstops - 1]
+            }
+        }
+        RemainingMode::None => {
+            if num_tabstops == 1 {
+                tabstops[0] - col % tabstops[0]
+            } else {
+                match find_next(tabstops) {
+                    Some(t) => t - col,
+                    None => 1,
+                }
+            }
+        }
     }
 }
 
@@ -564,6 +586,19 @@ mod tests {
 
     use super::RemainingMode;
     use super::next_tabstop;
+
+    #[test]
+    fn long_tabstop_lists_exclude_the_trailing_interval() {
+        let mut stops: Vec<usize> = (1..=100).map(|i| i * 3).collect();
+        assert_eq!(next_tabstop(&stops, 150, RemainingMode::None), 3);
+        assert_eq!(next_tabstop(&stops, 300, RemainingMode::None), 1);
+        stops.push(7);
+        for mode in [RemainingMode::Plus, RemainingMode::Slash] {
+            assert_eq!(next_tabstop(&stops, 299, mode), 1);
+        }
+        assert_eq!(next_tabstop(&stops, 300, RemainingMode::Plus), 7);
+        assert_eq!(next_tabstop(&stops, 300, RemainingMode::Slash), 1);
+    }
 
     #[test]
     fn next_tabstop_searches_only_fixed_stops() {
