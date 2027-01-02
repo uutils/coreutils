@@ -3,13 +3,23 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) getreent reent IOFBF IOLBF IONBF setvbuf stderrp stdinp stdoutp fdopen
+// spell-checker:ignore (ToDO) getreent reent IOFBF IOLBF IONBF setvbuf stderrp stdinp stdoutp fdopen fprintf getenv
 
-use core::ffi::{c_char, c_int};
+// stdbuf's build script builds this library without std, as every process stdbuf runs loads it.
+// Avoid `str::parse`, formatting and panics: they link compiled code of core, which needs std.
+#![cfg_attr(stdbuf_no_std, no_std)]
+
+use core::ffi::{CStr, c_int};
+use core::ptr;
 use ctor::ctor;
 use libc::{_IOFBF, _IOLBF, _IONBF, FILE, fileno, size_t};
-use std::io::{Write, stderr};
-use std::{env, ptr};
+
+#[cfg(stdbuf_no_std)]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    // SAFETY: abort can be called at any time.
+    unsafe { libc::abort() }
+}
 
 // This runs automatically when the library is loaded via LD_PRELOAD
 #[ctor(unsafe)]
@@ -206,30 +216,50 @@ pub unsafe extern "C" fn __stdbuf_get_stderr() -> *mut FILE {
     }
 }
 
-fn set_buffer(stream: *mut FILE, value: &str) {
-    let (mode, size): (c_int, size_t) = match value {
-        "0" => (_IONBF, 0_usize),
-        "L" => (_IOLBF, 0_usize),
+fn env_var(name: &CStr) -> Option<&'static CStr> {
+    // SAFETY: name is NUL-terminated.
+    let value = unsafe { libc::getenv(name.as_ptr()) };
+    // SAFETY: value is NUL-terminated, and nothing changes the environment during loading.
+    (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) })
+}
+
+fn parse_size(input: &[u8]) -> Option<size_t> {
+    if input.is_empty() {
+        return None;
+    }
+    input.iter().try_fold(0_usize, |size, byte| {
+        let digit = byte.checked_sub(b'0').filter(|digit| *digit <= 9)?;
+        size.checked_mul(10)?.checked_add(digit.into())
+    })
+}
+
+fn set_buffer(stream: *mut FILE, value: &CStr) {
+    let (mode, size): (c_int, size_t) = match value.to_bytes() {
+        b"0" => (_IONBF, 0),
+        b"L" => (_IOLBF, 0),
         input => {
-            let Ok(buff_size) = input.parse::<usize>() else {
-                let _ = writeln!(stderr(), "failed to allocate a {value} byte stdio buffer");
-                std::process::exit(1);
+            let Some(size) = parse_size(input) else {
+                let message = c"failed to allocate a %s byte stdio buffer\n";
+                // SAFETY: getting the stream has no preconditions.
+                let stderr = unsafe { __stdbuf_get_stderr() };
+                // SAFETY: stderr is a valid stream, and %s takes a C string.
+                unsafe { libc::fprintf(stderr, message.as_ptr(), value.as_ptr()) };
+                // SAFETY: no other thread calls exit during loading.
+                unsafe { libc::exit(1) };
             };
-            (_IOFBF, buff_size as size_t)
+            (_IOFBF, size)
         }
     };
-    let res: c_int;
-    unsafe {
-        let buffer: *mut c_char = ptr::null_mut();
-        assert!(buffer.is_null());
-        res = libc::setvbuf(stream, buffer, mode, size);
-    }
+    // SAFETY: stream is valid, and the C library allocates the buffer.
+    let res = unsafe { libc::setvbuf(stream, ptr::null_mut(), mode, size) };
     if res != 0 {
-        let _ = writeln!(
-            stderr(),
-            "could not set buffering of {} to mode {mode}",
-            unsafe { fileno(stream) }
-        );
+        let message = c"could not set buffering of %d to mode %d\n";
+        // SAFETY: stream is valid.
+        let fd = unsafe { fileno(stream) };
+        // SAFETY: getting the stream has no preconditions.
+        let stderr = unsafe { __stdbuf_get_stderr() };
+        // SAFETY: stderr is a valid stream, and %d takes an int.
+        unsafe { libc::fprintf(stderr, message.as_ptr(), fd, mode) };
     }
 }
 
@@ -239,14 +269,14 @@ fn set_buffer(stream: *mut FILE, value: &str) {
 /// The caller must ensure this function is only called in a compatible runtime environment.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __stdbuf() {
-    if let Ok(val) = env::var("_STDBUF_E") {
-        set_buffer(unsafe { __stdbuf_get_stderr() }, &val);
+    if let Some(val) = env_var(c"_STDBUF_E") {
+        set_buffer(unsafe { __stdbuf_get_stderr() }, val);
     }
-    if let Ok(val) = env::var("_STDBUF_I") {
-        set_buffer(unsafe { __stdbuf_get_stdin() }, &val);
+    if let Some(val) = env_var(c"_STDBUF_I") {
+        set_buffer(unsafe { __stdbuf_get_stdin() }, val);
     }
-    if let Ok(val) = env::var("_STDBUF_O") {
-        set_buffer(unsafe { __stdbuf_get_stdout() }, &val);
+    if let Some(val) = env_var(c"_STDBUF_O") {
+        set_buffer(unsafe { __stdbuf_get_stdout() }, val);
     }
 }
 
@@ -261,6 +291,15 @@ mod tests {
             assert_eq!(fileno(__stdbuf_get_stdin()), libc::STDIN_FILENO);
             assert_eq!(fileno(__stdbuf_get_stdout()), libc::STDOUT_FILENO);
             assert_eq!(fileno(__stdbuf_get_stderr()), libc::STDERR_FILENO);
+        }
+    }
+
+    #[test]
+    fn test_parse_size() {
+        assert_eq!(parse_size(b"0"), Some(0));
+        assert_eq!(parse_size(b"4096"), Some(4096));
+        for input in ["", "1x", "-1", "18446744073709551616"] {
+            assert_eq!(parse_size(input.as_bytes()), None, "{input}");
         }
     }
 }
