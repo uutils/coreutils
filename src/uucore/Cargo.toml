@@ -181,7 +181,7 @@ fsext = [
   "windows-sys/Win32_System_Diagnostics_Debug",
   "windows-sys/Win32_System_WindowsProgramming",
 ]
-fsxattr = ["xattr", "itertools", "libc"]
+fsxattr = ["xattr", "libc"]
 hardware = []
 lines = []
 format = [
