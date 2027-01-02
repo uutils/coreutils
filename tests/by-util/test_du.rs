@@ -156,6 +156,23 @@ fn test_du_invalid_size() {
             .arg("/tmp")
             .fails_with_code(1)
             .stderr_only(format!("du: --{s} argument '1Y' too large\n"));
+        // Check all rejected lowercase suffix letters across all supported forms.
+        // This is a cartesian product to avoid uneven sampling (e.g. only `1eB` and `1piB`).
+        let rejected_letters = ["p", "e", "z", "y", "r", "q"];
+        let forms = ["", "B", "iB", "D"];
+
+        for letter in rejected_letters {
+            for form in forms {
+                let size = format!("1{letter}{form}");
+                ts.ucmd()
+                    .arg(format!("--{s}={size}"))
+                    .arg("/tmp")
+                    .fails_with_code(1)
+                    .stderr_only(format!(
+                        "du: invalid suffix in --{s} argument '{size}'\n"
+                    ));
+            }
+        }
     }
 }
 
