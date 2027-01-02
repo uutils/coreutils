@@ -14,6 +14,17 @@ fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn test_repeated_options() {
+    use uutests::at_and_ucmd;
+    for args in [["-d", "--data"], ["-f", "--file-system"]] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.touch("file");
+        ucmd.args(&args).arg("file").succeeds().no_output();
+    }
+}
+
 #[test]
 fn test_sync_default() {
     new_ucmd!().succeeds();

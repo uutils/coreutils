@@ -107,7 +107,8 @@ pub fn uu_app() -> Command {
         .version(uucore::crate_version!())
         .about(translate!("printenv-about"))
         .override_usage(format_usage(&translate!("printenv-usage")))
-        .infer_long_args(true);
+        .infer_long_args(true)
+        .args_override_self(true);
     let cmd = uucore::clap_localization::configure_localized_command(cmd)
         .arg(
             Arg::new(OPT_NULL)

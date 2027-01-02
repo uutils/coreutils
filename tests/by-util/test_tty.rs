@@ -29,6 +29,16 @@ fn test_dev_null_silent() {
 
 #[test]
 #[cfg(unix)]
+fn test_repeated_silent() {
+    new_ucmd!()
+        .args(&["-s", "--silent", "--quiet"])
+        .set_stdin(File::open("/dev/null").unwrap())
+        .fails_with_code(1)
+        .no_output();
+}
+
+#[test]
+#[cfg(unix)]
 fn test_close_stdin() {
     let mut child = new_ucmd!().run_no_wait();
     child.close_stdin();

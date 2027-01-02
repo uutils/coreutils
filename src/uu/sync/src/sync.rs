@@ -297,6 +297,7 @@ pub fn uu_app() -> Command {
         .about(translate!("sync-about"))
         .override_usage(format_usage(&translate!("sync-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new(options::FILE_SYSTEM)
                 .short('f')
