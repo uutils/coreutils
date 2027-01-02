@@ -195,9 +195,97 @@ fn test_du_time_style_empty() {
         .stderr_contains("du: invalid argument '' for 'time style'");
     ts.ucmd()
         .args(&["--time", "a"])
+        .env("TIME_STYLE", "")
+        .fails_with_code(1)
+        .stderr_contains("du: invalid argument '' for 'time style'");
+    ts.ucmd()
+        .args(&["--time", "a"])
         .env("TIME_STYLE", "posix-")
         .fails_with_code(1)
         .stderr_contains("du: invalid argument '' for 'time style'");
+}
+
+#[cfg(feature = "touch")]
+#[rstest]
+#[case::cli_long(Some("--time-style=long"), None, "0\t2016-06-16 00:00\tdate_test\n")]
+#[case::cli_l(Some("--time-style=l"), None, "0\t2016-06-16 00:00\tdate_test\n")]
+#[case::cli_full(
+    Some("--time-style=full"),
+    None,
+    "0\t2016-06-16 00:00:00.000000000 +0000\tdate_test\n"
+)]
+#[case::cli_f(
+    Some("--time-style=f"),
+    None,
+    "0\t2016-06-16 00:00:00.000000000 +0000\tdate_test\n"
+)]
+#[case::cli_i(Some("--time-style=i"), None, "0\t2016-06-16\tdate_test\n")]
+#[case::env_long(None, Some("long"), "0\t2016-06-16 00:00\tdate_test\n")]
+#[case::env_l(None, Some("l"), "0\t2016-06-16 00:00\tdate_test\n")]
+#[case::env_full(
+    None,
+    Some("full"),
+    "0\t2016-06-16 00:00:00.000000000 +0000\tdate_test\n"
+)]
+#[case::env_f(None, Some("f"), "0\t2016-06-16 00:00:00.000000000 +0000\tdate_test\n")]
+#[case::env_i(None, Some("i"), "0\t2016-06-16\tdate_test\n")]
+#[case::env_posix_f(
+    None,
+    Some("posix-f"),
+    "0\t2016-06-16 00:00:00.000000000 +0000\tdate_test\n"
+)]
+#[case::cli_overrides_env(Some("--time-style=i"), Some("f"), "0\t2016-06-16\tdate_test\n")]
+fn test_du_time_style_prefixes(
+    #[case] cli_arg: Option<&str>,
+    #[case] env_style: Option<&str>,
+    #[case] expected: &str,
+) {
+    let ts = TestScenario::new(util_name!());
+    ts.ccmd("touch")
+        .env("TZ", "UTC")
+        .arg("-m")
+        .arg("-t")
+        .arg("201606160000")
+        .arg("date_test")
+        .succeeds();
+
+    let mut cmd = ts.ucmd();
+    cmd.env("TZ", "UTC").arg("--time");
+    if let Some(style) = env_style {
+        cmd.env("TIME_STYLE", style);
+    }
+    if let Some(arg) = cli_arg {
+        cmd.arg(arg);
+    }
+    cmd.arg("date_test").succeeds().stdout_only(expected);
+}
+
+#[rstest]
+#[case::cli_full_isox(Some("--time-style=full-isox"), None, "full-isox")]
+#[case::cli_longx(Some("--time-style=longx"), None, "longx")]
+#[case::cli_isox(Some("--time-style=isox"), None, "isox")]
+#[case::cli_x(Some("--time-style=x"), None, "x")]
+#[case::env_full_isox(None, Some("full-isox"), "full-isox")]
+#[case::env_longx(None, Some("longx"), "longx")]
+#[case::env_x(None, Some("x"), "x")]
+fn test_du_invalid_time_style_prefixes(
+    #[case] cli_arg: Option<&str>,
+    #[case] env_style: Option<&str>,
+    #[case] bad_style: &str,
+) {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("a");
+    let mut cmd = ts.ucmd();
+    cmd.arg("--time");
+    if let Some(style) = env_style {
+        cmd.env("TIME_STYLE", style);
+    }
+    if let Some(arg) = cli_arg {
+        cmd.arg(arg);
+    }
+    cmd.arg("a").fails_with_code(1).stderr_contains(format!(
+        "du: invalid argument '{bad_style}' for 'time style'"
+    ));
 }
 
 #[rstest]
