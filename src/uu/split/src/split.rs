@@ -413,7 +413,7 @@ impl Settings {
     fn instantiate_current_writer(&self, filename: &OsStr, is_new: bool) -> io::Result<Writer> {
         if platform::paths_refer_to_same_file(&self.input, filename) {
             return Err(io::Error::other(
-                translate!("split-error-would-overwrite-input", "file" => filename.quote()),
+                translate!("error-would-overwrite-input", "file" => filename.quote()),
             ));
         }
 

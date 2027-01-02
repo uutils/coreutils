@@ -20,6 +20,7 @@ use regex::bytes::Regex;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult};
 use uucore::format_usage;
+use uucore::fs::{FileInformation, create_or_truncate_output_file};
 
 mod csplit_error;
 mod diagnostics;
@@ -98,6 +99,10 @@ impl<T: BufRead> Iterator for LinesWithNewlines<T> {
 
 /// Splits a file into severals according to the command line patterns.
 ///
+/// `input_info` identifies the input, so that a split is never allowed to
+/// truncate the file it is being read from. Pass `None` when the input cannot
+/// be identified.
+///
 /// # Errors
 ///
 /// - [`io::Error`] if there is some problem reading/writing from/to a file.
@@ -108,7 +113,12 @@ impl<T: BufRead> Iterator for LinesWithNewlines<T> {
 /// - [`CsplitError::MatchNotFound`] if no line matched a regular expression.
 /// - [`CsplitError::MatchNotFoundOnRepetition`], like previous but after applying the pattern
 ///   more than once.
-pub fn csplit<T>(options: &CsplitOptions, patterns: &[&str], input: T) -> Result<(), CsplitError>
+pub fn csplit<T>(
+    options: &CsplitOptions,
+    patterns: &[&str],
+    input: T,
+    input_info: Option<FileInformation>,
+) -> Result<(), CsplitError>
 where
     T: BufRead,
 {
@@ -116,7 +126,7 @@ where
         .map(|line| line.map_err_context(|| translate!("csplit-read-error")))
         .enumerate();
     let mut input_iter = InputSplitter::new(enumerated_input_lines);
-    let mut split_writer = SplitWriter::new(options);
+    let mut split_writer = SplitWriter::new(options, input_info);
     let patterns_vec: Vec<patterns::Pattern> = patterns::get_patterns(patterns)?;
     // A `{*}` regex only stops once it no longer matches, and by then it has
     // consumed the rest of the input.
@@ -133,14 +143,17 @@ where
     let ret = if ret.is_ok() {
         input_iter.rewind_buffer();
         if let Some((_, line)) = input_iter.next() {
-            // There is remaining input: create a final split and copy remainder
-            split_writer.new_writer()?;
-            copy_remainder(&mut split_writer, line, input_iter)
+            // There is remaining input: create a final split and copy remainder.
+            // No `?` here, the cleanup below must run on failure.
+            split_writer
+                .new_writer()
+                .and_then(|()| copy_remainder(&mut split_writer, line, input_iter))
         } else if !repeats_forever {
             // GNU semantics: even if no remaining input, create a final
             // (possibly empty) split
-            split_writer.new_writer()?;
-            split_writer.finish_split()
+            split_writer
+                .new_writer()
+                .and_then(|()| split_writer.finish_split())
         } else {
             Ok(())
         }
@@ -262,10 +275,12 @@ struct SplitWriter<'a> {
     dev_null: bool,
     /// whether the current split has already been accounted for
     split_finished: bool,
+    /// identifies the input, so a split never truncates the file being read
+    input_info: Option<FileInformation>,
 }
 
 impl SplitWriter<'_> {
-    fn new(options: &CsplitOptions) -> SplitWriter<'_> {
+    fn new(options: &CsplitOptions, input_info: Option<FileInformation>) -> SplitWriter<'_> {
         SplitWriter {
             options,
             counter: 0,
@@ -273,6 +288,7 @@ impl SplitWriter<'_> {
             size: 0,
             dev_null: false,
             split_finished: true,
+            input_info,
         }
     }
 
@@ -283,9 +299,16 @@ impl SplitWriter<'_> {
     /// Returns an error if creating the split file fails.
     fn new_writer(&mut self) -> Result<(), CsplitError> {
         let file_name = self.options.split_name.get(self.counter);
-        let file = File::create(&file_name)
-            .map_err_context(|| file_name.clone())
-            .map_err(CsplitError::from)?;
+        // Comparing the open file rather than its name also catches links to the
+        // input, and the input arriving on stdin.
+        let is_input = |file: &File| {
+            self.input_info.is_some() && self.input_info == FileInformation::from_file(file).ok()
+        };
+        let Some(file) = create_or_truncate_output_file(&file_name, is_input)
+            .map_err_context(|| file_name.clone())?
+        else {
+            return Err(CsplitError::WouldOverwriteInput(file_name));
+        };
         self.current_writer = Some(BufWriter::new(file));
         self.counter += 1;
         self.size = 0;
@@ -671,11 +694,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let options = CsplitOptions::new(&matches).map_err(report)?;
     if file_name == "-" {
         let stdin = io::stdin();
-        csplit(&options, &patterns, stdin.lock()).map_err(report)?;
+        let input_info = FileInformation::from_file(&stdin).ok();
+        csplit(&options, &patterns, stdin.lock(), input_info).map_err(report)?;
     } else {
         let file = File::open(file_name)
             .map_err_context(|| format!("cannot open {} for reading", file_name.quote()))?;
-        csplit(&options, &patterns, BufReader::new(file)).map_err(report)?;
+        let input_info = FileInformation::from_file(&file).ok();
+        csplit(&options, &patterns, BufReader::new(file), input_info).map_err(report)?;
     }
     Ok(())
 }

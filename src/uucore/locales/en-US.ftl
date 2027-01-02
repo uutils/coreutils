@@ -37,6 +37,7 @@ error-invalid-argument = Invalid argument
 error-is-a-directory-text = Is a directory
 error-is-a-directory = { $file }: { error-is-a-directory-text }
 error-too-many-symlink-levels = Too many levels of symbolic links
+error-would-overwrite-input = { $file } would overwrite input; aborting
 
 # Common actions
 action-copying = copying

@@ -183,8 +183,7 @@ mod tests {
             panic!("re-opened writer should reject swapped symlink");
         };
         assert!(
-            err.to_string()
-                .contains("split-error-would-overwrite-input"),
+            err.to_string().contains("would overwrite input; aborting"),
             "unexpected error: {err}"
         );
 

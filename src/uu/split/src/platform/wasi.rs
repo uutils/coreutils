@@ -26,7 +26,7 @@ pub fn instantiate_current_writer(
     // unix/windows use, so this is a best-effort path comparison.
     if paths_refer_to_same_file(input, filename) {
         return Err(std::io::Error::other(
-            translate!("split-error-would-overwrite-input", "file" => filename.quote()),
+            translate!("error-would-overwrite-input", "file" => filename.quote()),
         ));
     }
     let file = if is_new {

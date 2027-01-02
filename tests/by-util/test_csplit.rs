@@ -2007,3 +2007,83 @@ fn test_match_offset_overflow() {
         .fails_with_code(1)
         .stderr_is("csplit: '/9$/-2147483649': line number out of range\n");
 }
+
+#[test]
+fn test_refuses_to_overwrite_input() {
+    // Repro for #17855
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("xx01", &generate(1, 51));
+    ucmd.args(&["xx01", "2"])
+        .fails()
+        .stderr_contains("'xx01' would overwrite input; aborting");
+    assert_eq!(at.read("xx01"), generate(1, 51));
+    // The split written before the abort is removed, as for any other error.
+    assert!(!at.file_exists("xx00"));
+}
+
+#[test]
+fn test_refuses_to_overwrite_input_with_the_first_split() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("xx00", &generate(1, 51));
+    ucmd.args(&["xx00", "2"])
+        .fails_with_code(1)
+        .stderr_only("csplit: 'xx00' would overwrite input; aborting\n");
+    // The cleanup must not remove the input either.
+    assert_eq!(at.read("xx00"), generate(1, 51));
+    assert!(!at.file_exists("xx01"));
+}
+
+#[test]
+fn test_refuses_to_overwrite_input_read_from_stdin() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("xx01", &generate(1, 51));
+    ucmd.args(&["-", "2"])
+        .set_stdin(std::fs::File::open(at.plus("xx01")).unwrap())
+        .fails()
+        .stderr_contains("'xx01' would overwrite input; aborting");
+    assert_eq!(at.read("xx01"), generate(1, 51));
+}
+
+#[test]
+#[cfg(not(target_os = "android"))] // Android denies hard links in the test directory.
+fn test_refuses_to_overwrite_a_link_to_the_input() {
+    // The names differ, so only the file identity catches this one.
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input.txt", &generate(1, 51));
+    at.hard_link("input.txt", "xx01");
+    ucmd.args(&["input.txt", "2"])
+        .fails()
+        .stderr_contains("'xx01' would overwrite input; aborting");
+    assert_eq!(at.read("input.txt"), generate(1, 51));
+}
+
+#[test]
+fn test_keep_files_keeps_splits_when_input_would_be_overwritten() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("xx01", &generate(1, 51));
+    ucmd.args(&["-k", "xx01", "2"])
+        .fails()
+        .stderr_contains("'xx01' would overwrite input; aborting");
+    assert_eq!(at.read("xx01"), generate(1, 51));
+    assert!(at.file_exists("xx00"));
+}
+
+#[test]
+fn test_overwrites_a_longer_existing_split() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", &generate(1, 11));
+    at.write("xx00", &generate(1, 1001));
+    ucmd.args(&["in", "3"]).succeeds();
+    assert_eq!(at.read("xx00"), generate(1, 3));
+    assert_eq!(at.read("xx01"), generate(3, 11));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_split_that_cannot_be_truncated() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("in", &generate(1, 11));
+    at.symlink_file("/dev/null", "xx00");
+    ucmd.args(&["in", "3"]).succeeds().stdout_only("4\n17\n");
+    assert_eq!(at.read("xx01"), generate(3, 11));
+}

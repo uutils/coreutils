@@ -38,7 +38,6 @@ split-error-numerical-suffix-start-too-large = numerical suffix start value is t
 split-error-invalid-numeric-suffix-start = { $value }: invalid start value for numerical suffix
 split-error-invalid-hex-suffix-start = { $value }: invalid start value for hexadecimal suffix
 split-error-cannot-open-for-reading = cannot open { $file } for reading
-split-error-would-overwrite-input = { $file } would overwrite input; aborting
 split-error-cannot-determine-file-size = { $input }: cannot determine file size
 split-error-cannot-read-from-input = { $input }: cannot read from input: { $error }
 split-error-unable-to-open-file = unable to open { $file }; aborting
