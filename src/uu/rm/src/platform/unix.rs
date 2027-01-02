@@ -8,7 +8,9 @@
 // Unix-specific implementations for the rm utility
 
 use indicatif::ProgressBar;
-use std::ffi::{OsStr, OsString};
+#[cfg(not(target_os = "redox"))]
+use std::ffi::CString;
+use std::ffi::{CStr, OsStr};
 use std::fs;
 use std::io::{IsTerminal, stdin};
 use std::os::unix::ffi::OsStrExt;
@@ -17,6 +19,8 @@ use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, strip_errno};
 use uucore::prompt_yes;
+#[cfg(not(target_os = "redox"))]
+use uucore::safe_traversal::DirEntries;
 use uucore::safe_traversal::{DirFd, FileInfo, FileStat, OPEN_DIR_FDS, SymlinkBehavior};
 use uucore::show_error;
 use uucore::translate;
@@ -214,12 +218,12 @@ fn handle_permission_denied(
 /// Helper to handle unlink operation with error reporting
 fn handle_unlink(
     dir_fd: &DirFd,
-    entry_name: &OsStr,
+    entry_name: &CStr,
     entry_path: &Path,
     is_dir: bool,
     options: &Options,
 ) -> bool {
-    if let Err(e) = dir_fd.unlink_at(entry_name, is_dir) {
+    if let Err(e) = dir_fd.unlink_at_cstr(entry_name, is_dir) {
         let e = e
             .map_err_context(|| translate!("rm-error-cannot-remove", "file" => entry_path.quote()));
         show_error!("{e}");
@@ -406,10 +410,10 @@ pub fn safe_remove_dir_recursive(
 struct Frame {
     dir_fd: Option<DirFd>,
     id: FileInfo,
-    entries: std::vec::IntoIter<OsString>,
+    entries: DirEntries,
     error: bool,
     /// The entry being emptied, removed once that is done.
-    entry_name: OsString,
+    entry_name: CString,
     entry_mode: libc::mode_t,
     /// Length of this directory's own path, to cut the entry back off with.
     path_len: usize,
@@ -453,7 +457,7 @@ pub fn safe_remove_dir_recursive_impl(
     root: FileInfo,
 ) -> bool {
     // Read directory entries using safe traversal
-    let entries = match cur_fd.read_dir() {
+    let mut entries = match cur_fd.read_dir_names() {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             if !options.force {
@@ -467,7 +471,6 @@ pub fn safe_remove_dir_recursive_impl(
     };
 
     let mut error = false;
-    let mut entries = entries.into_iter();
     let mut path_buf = path.as_os_str().as_bytes().to_vec();
     // Entries of the root directory have the root itself as their parent.
     // Identity of the directory being walked.
@@ -478,7 +481,7 @@ pub fn safe_remove_dir_recursive_impl(
 
     // Process each entry
     loop {
-        let Some(entry_name) = entries.next() else {
+        let Some(name) = entries.next_name() else {
             // This directory is done: resume its parent, which removes it.
             let Some(parent) = stack.pop() else {
                 return error;
@@ -520,10 +523,11 @@ pub fn safe_remove_dir_recursive_impl(
         // Build the entry's path in place: a tree deep enough to need this
         // walk also has paths too long to reallocate once per entry.
         let parent_len = path_buf.len();
-        path_push(&mut path_buf, &entry_name);
+        let entry_name = OsStr::from_bytes(name.to_bytes());
+        path_push(&mut path_buf, entry_name);
         let descended = 'entry: {
             // Get metadata for the entry using fstatat
-            let entry_stat = match cur_fd.stat_at(&entry_name, SymlinkBehavior::NoFollow) {
+            let entry_stat = match cur_fd.stat_at_cstr(name, SymlinkBehavior::NoFollow) {
                 Ok(stat) => stat,
                 Err(e) => {
                     error |= handle_error_with_force(e, path_of(&path_buf), options);
@@ -536,8 +540,7 @@ pub fn safe_remove_dir_recursive_impl(
             if !is_dir {
                 // Remove file - check if user wants to remove it first
                 if prompt_file_with_stat(path_of(&path_buf), &entry_stat, options) {
-                    error |=
-                        handle_unlink(&cur_fd, &entry_name, path_of(&path_buf), false, options);
+                    error |= handle_unlink(&cur_fd, name, path_of(&path_buf), false, options);
                 }
                 break 'entry false;
             }
@@ -564,7 +567,7 @@ pub fn safe_remove_dir_recursive_impl(
 
             // Ask user if they want to descend into this directory
             if options.interactive == InteractiveMode::Always
-                && !is_subdir_empty(&cur_fd, &entry_name)
+                && !is_subdir_empty(&cur_fd, entry_name)
                 && !prompt_descend(path_of(&path_buf))
             {
                 break 'entry false;
@@ -575,7 +578,7 @@ pub fn safe_remove_dir_recursive_impl(
             // attacker swaps this just-stat'd directory for a symlink before the
             // open, O_NOFOLLOW makes openat fail instead of descending off-tree
             // and deleting unrelated files.
-            let child_dir_fd = match cur_fd.open_subdir(&entry_name, SymlinkBehavior::NoFollow) {
+            let child_dir_fd = match cur_fd.open_subdir(entry_name, SymlinkBehavior::NoFollow) {
                 Ok(fd) => fd,
                 Err(e) => {
                     // If we can't open the subdirectory for safe traversal,
@@ -583,7 +586,7 @@ pub fn safe_remove_dir_recursive_impl(
                     if e.kind() == std::io::ErrorKind::PermissionDenied {
                         error |= handle_permission_denied(
                             &cur_fd,
-                            &entry_name,
+                            entry_name,
                             path_of(&path_buf),
                             options,
                         );
@@ -594,21 +597,23 @@ pub fn safe_remove_dir_recursive_impl(
                 }
             };
 
-            let child_entries = match child_dir_fd.read_dir() {
-                Ok(child_entries) => (child_entries.into_iter(), false),
+            let child_entries = match child_dir_fd.read_dir_names() {
+                Ok(child_entries) => (child_entries, false),
                 Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                     if !options.force {
                         show_permission_denied_error(path_of(&path_buf));
                     }
-                    (Vec::new().into_iter(), !options.force)
+                    (DirEntries::default(), !options.force)
                 }
                 Err(e) => (
-                    Vec::new().into_iter(),
+                    DirEntries::default(),
                     handle_error_with_force(e, path_of(&path_buf), options),
                 ),
             };
 
             // Suspend this directory and empty the subdirectory first.
+            // Only a subdirectory needs an owned name for unlinking on return.
+            let entry_name = name.to_owned();
             stack.push(Frame {
                 dir_fd: Some(std::mem::replace(&mut cur_fd, child_dir_fd)),
                 id: cur,

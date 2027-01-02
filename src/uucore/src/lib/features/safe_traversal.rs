@@ -132,19 +132,13 @@ const READ_DIR_BUF_SIZE: usize = 8192;
 
 // Helper function to read directory entries using rustix.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn read_dir_entries(fd: impl AsFd) -> io::Result<Vec<OsString>> {
+fn read_dir_entries(fd: impl AsFd, mut push: impl FnMut(&CStr)) -> io::Result<()> {
     let mut buffer = [MaybeUninit::<u8>::uninit(); READ_DIR_BUF_SIZE];
     let mut dir = RawDir::new(fd.as_fd(), &mut buffer);
-    let mut entries = Vec::new();
 
     let result = loop {
         match dir.next() {
-            Some(Ok(entry)) => {
-                let name = OsStr::from_bytes(entry.file_name().to_bytes());
-                if name != "." && name != ".." {
-                    entries.push(name.to_os_string());
-                }
-            }
+            Some(Ok(entry)) => push(entry.file_name()),
             Some(Err(e)) => break Err(e),
             None => break Ok(()),
         }
@@ -154,28 +148,39 @@ fn read_dir_entries(fd: impl AsFd) -> io::Result<Vec<OsString>> {
     let rewind = rustix::fs::seek(fd, rustix::fs::SeekFrom::Start(0));
     result?;
     rewind?;
-    Ok(entries)
+    Ok(())
 }
 
 // Helper function to read directory entries using nix.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn read_dir_entries(fd: impl AsFd) -> io::Result<Vec<OsString>> {
-    let mut entries = Vec::new();
-
+fn read_dir_entries(fd: impl AsFd, mut push: impl FnMut(&CStr)) -> io::Result<()> {
     // Duplicate the fd for Dir (it takes ownership)
     let dup_fd =
         nix::unistd::dup(fd.as_fd()).map_err(|e| io::Error::from_raw_os_error(e as i32))?;
     let mut dir = Dir::from_fd(dup_fd).map_err(|e| io::Error::from_raw_os_error(e as i32))?;
     for entry_result in dir.iter() {
         let entry = entry_result.map_err(|e| io::Error::from_raw_os_error(e as i32))?;
-        let name = entry.file_name();
-        let name_os = OsStr::from_bytes(name.to_bytes());
-        if name_os != "." && name_os != ".." {
-            entries.push(name_os.to_os_string());
-        }
+        push(entry.file_name());
     }
+    Ok(())
+}
 
-    Ok(entries)
+/// A snapshot of a directory's names in iteration order, stored together so
+/// a wide directory doesn't need an allocation per file.
+#[derive(Default)]
+pub struct DirEntries {
+    names: Vec<u8>,
+    pos: usize,
+}
+
+impl DirEntries {
+    /// Borrow the next name until the cursor advances again.
+    pub fn next_name(&mut self) -> Option<&CStr> {
+        // Each name was appended with its terminator, including the last.
+        let name = CStr::from_bytes_until_nul(&self.names[self.pos..]).ok()?;
+        self.pos += name.to_bytes_with_nul().len();
+        Some(name)
+    }
 }
 
 fn fstatat_fd(
@@ -356,14 +361,16 @@ impl DirFd {
         let name_cstr =
             CString::new(name.as_bytes()).map_err(|_| SafeTraversalError::PathContainsNull)?;
 
-        let stat = fstatat_fd(&self.fd, name_cstr.as_c_str(), symlink_behavior).map_err(|e| {
-            SafeTraversalError::StatFailed {
-                path: name.into(),
-                source: e,
-            }
-        })?;
+        self.stat_at_cstr(&name_cstr, symlink_behavior)
+    }
 
-        Ok(stat)
+    /// Like [`Self::stat_at`] for names from [`DirEntries`].
+    pub fn stat_at_cstr(
+        &self,
+        name: &CStr,
+        symlink_behavior: SymlinkBehavior,
+    ) -> io::Result<FileStat> {
+        fstatat_fd(&self.fd, name, symlink_behavior)
     }
 
     /// Get metadata for a file relative to this directory
@@ -392,7 +399,27 @@ impl DirFd {
 
     /// Read directory entries
     pub fn read_dir(&self) -> io::Result<Vec<OsString>> {
-        read_dir_entries(&self.fd).map_err(|e| {
+        let mut entries = Vec::new();
+        self.read_names(|name| entries.push(OsStr::from_bytes(name.to_bytes()).to_owned()))?;
+        Ok(entries)
+    }
+
+    /// Like [`Self::read_dir`], but keep the NUL-terminated names together for
+    /// descriptor-relative operations. Finish reading before the caller can
+    /// modify the directory or descend into a child.
+    pub fn read_dir_names(&self) -> io::Result<DirEntries> {
+        let mut entries = DirEntries::default();
+        self.read_names(|name| entries.names.extend_from_slice(name.to_bytes_with_nul()))?;
+        Ok(entries)
+    }
+
+    fn read_names(&self, mut push: impl FnMut(&CStr)) -> io::Result<()> {
+        read_dir_entries(&self.fd, |name| {
+            if !matches!(name.to_bytes(), b"." | b"..") {
+                push(name);
+            }
+        })
+        .map_err(|e| {
             SafeTraversalError::ReadDirFailed {
                 path: translate!("safe-traversal-directory").into(),
                 source: e,
@@ -405,20 +432,18 @@ impl DirFd {
     pub fn unlink_at(&self, name: &OsStr, is_dir: bool) -> io::Result<()> {
         let name_cstr =
             CString::new(name.as_bytes()).map_err(|_| SafeTraversalError::PathContainsNull)?;
+        self.unlink_at_cstr(&name_cstr, is_dir)
+    }
+
+    /// Like [`Self::unlink_at`] for names from [`DirEntries`].
+    pub fn unlink_at_cstr(&self, name: &CStr, is_dir: bool) -> io::Result<()> {
         let flags = if is_dir {
             UnlinkatFlags::RemoveDir
         } else {
             UnlinkatFlags::NoRemoveDir
         };
 
-        unlinkat(&self.fd, name_cstr.as_c_str(), flags).map_err(|e| {
-            SafeTraversalError::UnlinkFailed {
-                path: name.into(),
-                source: io::Error::from_raw_os_error(e as i32),
-            }
-        })?;
-
-        Ok(())
+        unlinkat(&self.fd, name, flags).map_err(Into::into)
     }
 
     /// Rename an entry of this directory
@@ -1380,6 +1405,19 @@ mod tests {
     }
 
     #[test]
+    fn test_dir_entries_preserve_name_bytes() {
+        let mut entries = DirEntries {
+            names: b"a\0\xff\xfe\0last\0".to_vec(),
+            pos: 0,
+        };
+        assert_eq!(entries.next_name(), Some(c"a"));
+        assert_eq!(entries.next_name(), Some(c"\xff\xfe"));
+        assert_eq!(entries.next_name(), Some(c"last"));
+        assert_eq!(entries.next_name(), None);
+        assert_eq!(entries.next_name(), None);
+    }
+
+    #[test]
     fn test_dirfd_read_dir_refills_buffer() {
         let temp_dir = TempDir::new().unwrap();
         // Enough entries of enough length that a single 8 KiB getdents64
@@ -1397,6 +1435,19 @@ mod tests {
             dir_fd.read_dir().unwrap().into_iter().collect();
 
         assert_eq!(entries, expected);
+
+        let mut names = dir_fd.read_dir_names().unwrap();
+        let mut remaining = expected;
+        while let Some(name) = names.next_name() {
+            assert!(remaining.remove(OsStr::from_bytes(name.to_bytes())));
+            let stat = dir_fd
+                .stat_at_cstr(name, SymlinkBehavior::NoFollow)
+                .unwrap();
+            assert_eq!(stat.st_size, 1);
+            dir_fd.unlink_at_cstr(name, false).unwrap();
+        }
+        assert!(remaining.is_empty());
+        assert!(dir_fd.read_dir_names().unwrap().next_name().is_none());
     }
 
     #[test]
