@@ -21,15 +21,20 @@ pub fn main() {
 
     // Check for tldr.zip when building uudoc to warn users once at build time
     // instead of repeatedly at runtime for each utility
-    println!("cargo:rerun-if-changed=docs/tldr.zip");
-    if env::var("CARGO_FEATURE_UUDOC").is_ok() && !Path::new("docs/tldr.zip").exists() {
-        println!(
-            "cargo:warning=No tldr archive found, so the documentation will not include examples."
-        );
-        println!("cargo:warning=To include examples, download the tldr archive:");
-        println!(
-            "cargo:warning=  curl -L https://github.com/tldr-pages/tldr/releases/latest/download/tldr.zip -o docs/tldr.zip"
-        );
+    if env::var("CARGO_FEATURE_UUDOC").is_ok() {
+        if Path::new("docs/tldr.zip").exists() {
+            println!("cargo:rerun-if-changed=docs/tldr.zip");
+        } else {
+            // Watch the folder instead: cargo always rebuilds for a missing file
+            println!("cargo:rerun-if-changed=docs");
+            println!(
+                "cargo:warning=No tldr archive found, so the documentation will not include examples."
+            );
+            println!("cargo:warning=To include examples, download the tldr archive:");
+            println!(
+                "cargo:warning=  curl -L https://github.com/tldr-pages/tldr/releases/latest/download/tldr.zip -o docs/tldr.zip"
+            );
+        }
     }
 
     if let Ok(profile) = env::var("PROFILE") {
