@@ -830,14 +830,17 @@ const STRIP_PROGRAM: &str = "#!/bin/sh\n: > \"$1\"\n";
 /// one process: if this process held the script open for writing, a sibling
 /// test forking at that moment would inherit the fd, and exec'ing the script
 /// would then fail with ETXTBSY.
-fn write_strip_program(scene: &TestScenario, name: &str, script: &str) {
+fn write_strip_program(scene: &TestScenario, name: impl AsRef<std::ffi::OsStr>, script: &str) {
+    let name = name.as_ref();
     scene
         .cmd("sh")
         .env("STRIP_SCRIPT", script)
         .arg("-c")
-        .arg(format!("printf '%s' \"$STRIP_SCRIPT\" > {name}"))
+        .arg("printf '%s' \"$STRIP_SCRIPT\" > \"$1\"")
+        .arg("sh")
+        .arg(name)
         .succeeds();
-    fs::set_permissions(scene.fixtures.plus(name), fs::Permissions::from_mode(0o755)).unwrap();
+    scene.fixtures.set_mode(name, 0o755);
 }
 
 #[test]
@@ -3693,4 +3696,28 @@ fn test_install_strip_program_sees_caller_umask() {
         0o027,
         "strip program saw umask {reported}"
     );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_install_strip_program_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let prog_name = OsStr::from_bytes(b"s\xff");
+    write_strip_program(&scene, prog_name, "#!/bin/sh\necho ran > marker\n");
+    at.write("src", "data");
+
+    scene
+        .ucmd()
+        .arg("-s")
+        .arg("--strip-program")
+        .arg(OsStr::from_bytes(b"./s\xff"))
+        .arg("src")
+        .arg("dest")
+        .succeeds();
+
+    assert_eq!(at.read("marker"), "ran\n");
 }

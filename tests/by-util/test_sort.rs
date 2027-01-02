@@ -2098,6 +2098,48 @@ fn test_compress_fail() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+fn test_compress_program_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use uutests::util_name;
+
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    let prog_name = OsStr::from_bytes(b"c\xff");
+    // Ignore `-d` when sort reopens the temporary file for decompression.
+    // Write a marker file so we prove the program actually ran instead of falling back.
+    // Write from a child `sh` to avoid holding a writable fd (ETXTBSY).
+    scene
+        .cmd("sh")
+        .env(
+            "COMPRESS_SCRIPT",
+            "#!/bin/sh\necho ran >> marker\nexec cat\n",
+        )
+        .arg("-c")
+        .arg("printf '%s' \"$COMPRESS_SCRIPT\" > \"$1\"")
+        .arg("sh")
+        .arg(prog_name)
+        .succeeds();
+    at.set_mode(prog_name, 0o755);
+
+    let expected = scene
+        .ucmd()
+        .args(&["ext_sort.txt", "-n"])
+        .succeeds()
+        .stdout_move_str();
+
+    scene
+        .ucmd()
+        .args(&["ext_sort.txt", "-n", "-S", "10", "--compress-program"])
+        .arg(OsStr::from_bytes(b"./c\xff"))
+        .succeeds()
+        .stdout_only(expected);
+    assert!(at.file_exists("marker"), "compress program did not run");
+}
+
+#[test]
 fn test_merge_batches() {
     new_ucmd!()
         .timeout(Duration::from_secs(120))

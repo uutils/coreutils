@@ -49,7 +49,7 @@ pub struct Behavior {
     preserve_timestamps: bool,
     compare: bool,
     strip: bool,
-    strip_program: String,
+    strip_program: OsString,
     caller_umask: u32,
     create_leading: bool,
     target_dir: Option<OsString>,
@@ -295,7 +295,8 @@ pub fn uu_app() -> Command {
                 .long(OPT_STRIP_PROGRAM)
                 .help(translate!("install-help-strip-program"))
                 .value_name("PROGRAM")
-                .value_hint(clap::ValueHint::CommandName),
+                .value_hint(clap::ValueHint::CommandName)
+                .value_parser(clap::value_parser!(OsString)),
         )
         .arg(backup_control::arguments::suffix())
         .arg(
@@ -420,7 +421,7 @@ fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Beh
     let preserve_timestamps = matches.get_flag(OPT_PRESERVE_TIMESTAMPS);
     let compare = matches.get_flag(OPT_COMPARE);
     let strip = matches.get_flag(OPT_STRIP);
-    let strip_program = match matches.get_one::<String>(OPT_STRIP_PROGRAM) {
+    let strip_program = match matches.get_one::<OsString>(OPT_STRIP_PROGRAM) {
         Some(p) => {
             if !strip
                 && writeln!(
@@ -432,11 +433,10 @@ fn behavior(matches: &ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Beh
             {
                 uucore::error::set_exit_code(1);
             }
-            p
+            p.clone()
         }
-        None => DEFAULT_STRIP_PROGRAM,
-    }
-    .to_string();
+        None => OsString::from(DEFAULT_STRIP_PROGRAM),
+    };
 
     if compare && strip {
         show_error!(
