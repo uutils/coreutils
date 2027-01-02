@@ -118,6 +118,13 @@ rand = { version = "0.10.1", features = ["std_rng"] }
 rand_chacha = { version = "0.10.0" }
 rayon = "1.10"
 regex = "1.10.4"
+regex-automata = { version = "0.4.19", default-features = false, features = [
+  "hybrid",
+  "meta",
+  "perf-inline",
+  "std",
+  "unicode",
+] }
 rlimit = "0.12.0"
 rstest = "0.29.1"
 rstest_reuse = "0.7.2"

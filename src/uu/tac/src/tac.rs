@@ -11,6 +11,7 @@ use clap::{Arg, ArgAction, Command};
 use memchr::memmem;
 #[cfg(not(target_os = "wasi"))]
 use memmap2::Mmap;
+use regex_automata::{Anchored, Input, MatchKind, meta::Regex, util::syntax};
 use std::ffi::{OsStr, OsString};
 use std::io::{BufWriter, Read, Write, stdin, stdout};
 use std::{fs::File, path::Path};
@@ -105,11 +106,9 @@ pub fn uu_app() -> Command {
 ///
 /// `data` contains the bytes of the file.
 ///
-/// `pattern` is the regular expression given as a
-/// [`regex::bytes::Regex`] (not a [`regex::Regex`], since the input is
-/// given as a slice of bytes). If `before` is `true`, then each match
-/// of this pattern in `data` is interpreted as the start of a line. If
-/// `before` is `false`, then each match of this pattern is interpreted
+/// `pattern` is compiled for byte-oriented matching. If `before` is `true`,
+/// each match of this pattern in `data` is interpreted as the start of a line.
+/// If `before` is `false`, then each match of this pattern is interpreted
 /// as the end of a line.
 ///
 /// This function writes each line in `data` to [`std::io::Stdout`] in
@@ -119,13 +118,10 @@ pub fn uu_app() -> Command {
 ///
 /// If there is a problem writing to `stdout`, then this function
 /// returns [`std::io::Error`].
-fn buffer_tac_regex(
-    data: &[u8],
-    pattern: &regex::bytes::Regex,
-    before: bool,
-) -> std::io::Result<()> {
+fn buffer_tac_regex(data: &[u8], pattern: &Regex, before: bool) -> std::io::Result<()> {
     let out = stdout();
     let mut out = BufWriter::new(out.lock());
+    let mut cache = pattern.create_cache();
 
     // The index of the line separator for the current line.
     //
@@ -152,24 +148,22 @@ fn buffer_tac_regex(
     // the end of the line (as in "abc\ndef\n") or at the beginning of
     // the line (as in "/abc/def").
     for i in (0..data.len()).rev() {
-        // Determine if there is a match for `pattern` starting at index
-        // `i` in `data`. Only search up to the line ending that was
-        // found previously.
-        if let Some(match_) = pattern.find_at(&data[..this_line_end], i)
-            && match_.start() == i
-        {
+        // Anchoring fixes the start; MatchKind::All lets the search retain the
+        // longest match there while still seeing the bytes before the start.
+        let input = Input::new(&data[..this_line_end])
+            .range(i..)
+            .anchored(Anchored::Yes);
+        if let Some(matched) = pattern.search_half_with(&mut cache, &input) {
             // Record this index as the ending of the current line.
             this_line_end = i;
-
-            // The length of the match (that is, the line separator), in bytes.
-            let slen = match_.end() - match_.start();
 
             if before {
                 out.write_all(&data[i..following_line_start])?;
                 following_line_start = i;
             } else {
-                out.write_all(&data[i + slen..following_line_start])?;
-                following_line_start = i + slen;
+                let match_end = matched.offset();
+                out.write_all(&data[match_end..following_line_start])?;
+                following_line_start = match_end;
             }
         }
     }
@@ -331,13 +325,19 @@ fn translate_regex_flavor(bytes: &[u8]) -> String {
 fn tac(filenames: &[OsString], before: bool, regex: bool, separator: &OsStr) -> UResult<()> {
     // Compile the regular expression pattern if it is provided.
     let maybe_pattern = if regex {
-        match regex::bytes::RegexBuilder::new(&translate_regex_flavor(separator.as_encoded_bytes()))
-            .multi_line(true)
-            .build()
-        {
-            Ok(p) => Some(p),
-            Err(e) => return Err(TacError::InvalidRegex(e).into()),
-        }
+        Some(
+            Regex::builder()
+                .configure(
+                    Regex::config()
+                        .match_kind(MatchKind::All)
+                        .utf8_empty(false)
+                        // Keep the previous regex::bytes::RegexBuilder default.
+                        .nfa_size_limit(Some(10 * 1024 * 1024)),
+                )
+                .syntax(syntax::Config::new().multi_line(true).utf8(false))
+                .build(&translate_regex_flavor(separator.as_encoded_bytes()))
+                .map_err(TacError::InvalidRegex)?,
+        )
     } else {
         None
     };

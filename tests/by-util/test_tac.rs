@@ -4,6 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore axxbxx bxxaxx axxx axxxx xxaxx xxax xxxxa axyz zyax zyxa bbaaa aaabc bcdddd cddddaaabc xyzabc abcxyzabc nbbaaa EISDIR SIGBUS mmap
+// spell-checker:ignore cedarqumaplequ maplequcedarqu firrowelmrow elmrowfirrow firxqucedar qumaple qufirxqucedar qufir
 
 #[cfg(unix)]
 use uutests::at_and_ucmd;
@@ -468,6 +469,57 @@ fn test_regex_or_operator() {
         .pipe_in("abc")
         .succeeds()
         .stdout_is("cba");
+}
+
+#[rstest::rstest]
+#[case(r"q\|qu", "cedarqumaplequ", "maplequcedarqu")]
+#[case(r"qu\|q", "cedarqumaplequ", "maplequcedarqu")]
+#[case(r"r\(o\|ow\)", "firrowelmrow", "elmrowfirrow")]
+#[case(r"\bq\|\bqu", "firxqucedar qumaple qu", "maple qufirxqucedar qu")]
+#[case(r"\bq\|\bqu", "fir éqé cedar qumaple qu", "maple qufir éqé cedar qu")]
+fn test_regex_chooses_longest_at_rightmost_start(
+    #[case] pattern: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    new_ucmd!()
+        .args(&["-r", "-s", pattern])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+fn test_regex_overlapping_alternatives_before() {
+    new_ucmd!()
+        .args(&["-b", "-r", "-s", r"q\|qu"])
+        .pipe_in("cedarqumaplequ")
+        .succeeds()
+        .stdout_only(concat!("qu", "qu", "maple", "cedar"));
+}
+
+#[test]
+fn test_regex_invalid_syntax() {
+    new_ucmd!()
+        .args(&["-r", "-s", r"\("])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("invalid regular expression: regex parse error:")
+        .stderr_contains("error: unclosed group");
+}
+
+#[test]
+fn test_regex_size_limit() {
+    // Repeating the Unicode word class exceeds the compiled regex size limit
+    // without relying on interval syntax, which tac treats as literal text.
+    let pattern = r"\w".repeat(512);
+    new_ucmd!()
+        .args(&["-r", "-s", &pattern])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is(
+            "tac: invalid regular expression: Compiled regex exceeds size limit of 10485760 bytes.\n",
+        );
 }
 
 #[test]
