@@ -5,6 +5,7 @@
 
 // spell-checker:ignore (flags) lwmcL clmwL ; (path) bogusfile emptyfile manyemptylines moby notrailingnewline onelongemptyline onelongword weirdchars ioerrdir cdef
 // spell-checker:ignore (linux) NOFILE
+// spell-checker:ignore (encodings) big5 eucjp euckr gb18030
 
 use rstest::rstest;
 #[cfg(any(unix, feature = "json"))]
@@ -963,4 +964,128 @@ fn test_wc_json_selected_counts(#[case] args: &[&str], #[case] expected: serde_j
         .succeeds();
     let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
     assert_eq!(value, expected);
+}
+
+#[test]
+fn test_chars_gb18030_split_across_reads() {
+    // 2-byte GB18030 character split across the 64 KiB read buffer boundary.
+    let mut two_byte = vec![b'a'; 65535];
+    two_byte.extend_from_slice(b"\xb0\xa1b");
+    new_ucmd!()
+        .arg("-m")
+        .env("LC_ALL", "zh_CN.GB18030")
+        .pipe_in(two_byte)
+        .succeeds()
+        .stdout_only("65537\n");
+
+    // 4-byte GB18030 character split at 3+1, 2+2, and 1+3 across the 64 KiB boundary.
+    for prefix_len in [65533usize, 65534, 65535] {
+        let mut data = vec![b'a'; prefix_len];
+        data.extend_from_slice(b"\x81\x30\x81\x30b\n");
+        let expected_chars = prefix_len + 3; // prefix + 4-byte char + 'b' + '\n'
+        let expected_bytes = data.len();
+
+        new_ucmd!()
+            .arg("-m")
+            .env("LC_ALL", "zh_CN.GB18030")
+            .pipe_in(data.clone())
+            .succeeds()
+            .stdout_only(format!("{expected_chars}\n"));
+
+        new_ucmd!()
+            .arg("-cml")
+            .env("LC_ALL", "zh_CN.GB18030")
+            .pipe_in(data.clone())
+            .succeeds()
+            .stdout_only(format!("      1 {expected_chars:>7} {expected_bytes:>7}\n"));
+
+        new_ucmd!()
+            .arg("-mw")
+            .env("LC_ALL", "zh_CN.GB18030")
+            .pipe_in(data)
+            .succeeds()
+            .stdout_only(format!("      1 {expected_chars:>7}\n"));
+    }
+}
+
+#[test]
+fn test_chars_non_utf8_multibyte_locales() {
+    // Valid 2-byte and 4-byte GB18030 sequences, plus invalid and truncated sequences.
+    new_ucmd!()
+        .arg("-m")
+        .env("LC_ALL", "zh_CN.GB18030")
+        .pipe_in(b"a\xb0\xa1\x81\x30\x81\x30\x90\x30\x81\x30\n")
+        .succeeds()
+        .stdout_only("5\n");
+
+    // Incomplete or invalid GB18030 lead bytes do not count as characters, while
+    // valid following bytes still do.
+    new_ucmd!()
+        .arg("-m")
+        .env("LC_ALL", "zh_CN.GB18030")
+        .pipe_in(b"\x81\x30\x81\x40")
+        .succeeds()
+        .stdout_only("2\n");
+
+    new_ucmd!()
+        .arg("-m")
+        .env("LC_ALL", "zh_CN.GB18030")
+        .pipe_in(b"\x81\x30")
+        .succeeds()
+        .stdout_only("1\n");
+
+    // Ideographic space (U+3000 = 0xA1 0xA1) and 4-byte Unicode spaces
+    // (such as U+2003 = 0x81 0x36 0xA3 0x39) separate words in GB18030.
+    new_ucmd!()
+        .arg("-mw")
+        .env("LC_ALL", "zh_CN.GB18030")
+        .pipe_in(b"a\xa1\xa1b")
+        .succeeds()
+        .stdout_only("      2       3\n");
+
+    new_ucmd!()
+        .arg("-mw")
+        .env("LC_ALL", "zh_CN.GB18030")
+        .pipe_in(b"a\x81\x36\xa3\x39b")
+        .succeeds()
+        .stdout_only("      2       3\n");
+
+    // CJK characters in GB18030 are 2 columns wide; U+2003 is 1 column wide.
+    new_ucmd!()
+        .arg("-L")
+        .env("LC_ALL", "zh_CN.GB18030")
+        .pipe_in(b"\xb0\xa1")
+        .succeeds()
+        .stdout_only("2\n");
+
+    new_ucmd!()
+        .arg("-L")
+        .env("LC_ALL", "zh_CN.GB18030")
+        .pipe_in(b"\xb0\xa1\x81\x36\xa3\x39\x81\x39\xee\x39")
+        .succeeds()
+        .stdout_only("5\n");
+
+    // EUC-JP: 2-byte, SS2 2-byte, and SS3 3-byte characters.
+    new_ucmd!()
+        .arg("-mL")
+        .env("LC_ALL", "ja_JP.EUC-JP")
+        .pipe_in(b"\xa4\xa2\x8e\xa1\x8f\xb0\xa1")
+        .succeeds()
+        .stdout_only("      3       5\n");
+
+    // EUC-KR: 2-byte character plus trailing incomplete byte.
+    new_ucmd!()
+        .arg("-m")
+        .env("LC_ALL", "ko_KR.EUC-KR")
+        .pipe_in(b"\xb0\xa1\xb0")
+        .succeeds()
+        .stdout_only("1\n");
+
+    // Big5: 2-byte characters with low and high trailing bytes.
+    new_ucmd!()
+        .arg("-m")
+        .env("LC_ALL", "zh_TW.BIG5")
+        .pipe_in(b"\xa4\x40\xa4\xa1")
+        .succeeds()
+        .stdout_only("2\n");
 }
