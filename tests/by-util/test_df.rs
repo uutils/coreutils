@@ -725,19 +725,23 @@ fn test_block_size_1m_option_with_output() {
     }
 }
 
+fn size_output(scene: &TestScenario, option: &str) -> String {
+    scene
+        .ucmd()
+        .env("LC_ALL", "C")
+        .args(&[option, "--output=size", "."])
+        .succeeds()
+        .no_stderr()
+        .stdout_str()
+        .to_owned()
+}
+
 #[rstest::rstest]
 #[case("human-readable", "-h")]
 #[case("si", "--si")]
 fn test_named_block_size(#[case] size: &str, #[case] flag: &str) {
     let scene = TestScenario::new("df");
-    let expected = scene
-        .ucmd()
-        .env("LC_ALL", "C")
-        .args(&[flag, "--output=size", "."])
-        .succeeds()
-        .no_stderr()
-        .stdout_str()
-        .to_owned();
+    let expected = size_output(&scene, flag);
 
     scene
         .ucmd()
@@ -756,14 +760,7 @@ fn test_named_block_size_from_env(
     #[values("DF_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE")] var: &str,
 ) {
     let scene = TestScenario::new("df");
-    let expected = scene
-        .ucmd()
-        .env("LC_ALL", "C")
-        .args(&[flag, "--output=size", "."])
-        .succeeds()
-        .no_stderr()
-        .stdout_str()
-        .to_owned();
+    let expected = size_output(&scene, flag);
     let mut command = scene.ucmd();
     for lower_var in ["DF_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE"]
         .into_iter()
@@ -780,14 +777,7 @@ fn test_named_block_size_from_env(
         .stdout_only(expected);
 
     for option in ["-h", "--si", "-k", "-m", "--block-size=2K"] {
-        let expected = scene
-            .ucmd()
-            .env("LC_ALL", "C")
-            .args(&[option, "--output=size", "."])
-            .succeeds()
-            .no_stderr()
-            .stdout_str()
-            .to_owned();
+        let expected = size_output(&scene, option);
         scene
             .ucmd()
             .env("LC_ALL", "C")
@@ -804,14 +794,7 @@ fn test_named_block_size_from_env(
 fn test_named_block_size_env_precedence(#[case] size: &str) {
     let scene = TestScenario::new("df");
     for (higher_value, option) in [("2K", "-B2K"), ("invalid", "-k"), ("", "-k"), ("0", "-k")] {
-        let expected = scene
-            .ucmd()
-            .env("LC_ALL", "C")
-            .args(&[option, "--output=size", "."])
-            .succeeds()
-            .no_stderr()
-            .stdout_str()
-            .to_owned();
+        let expected = size_output(&scene, option);
         scene
             .ucmd()
             .env("LC_ALL", "C")

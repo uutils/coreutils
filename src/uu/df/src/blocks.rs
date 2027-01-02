@@ -162,14 +162,11 @@ impl Default for BlockSize {
     }
 }
 
-fn parse_block_size(size: &str) -> Result<(BlockSize, Option<HumanReadable>), ParseSizeError> {
-    let human_readable = match size {
-        "human-readable" => Some(HumanReadable::Binary),
-        "si" => Some(HumanReadable::Decimal),
-        _ => None,
-    };
-    if human_readable.is_some() {
-        return Ok((BlockSize::Bytes(1), human_readable));
+fn parse_block_size_spec(size: &str) -> Result<(BlockSize, Option<HumanReadable>), ParseSizeError> {
+    match size {
+        "human-readable" => return Ok((BlockSize::Bytes(1), Some(HumanReadable::Binary))),
+        "si" => return Ok((BlockSize::Bytes(1), Some(HumanReadable::Decimal))),
+        _ => {}
     }
 
     let bytes = parse_size_u64(size)?;
@@ -185,7 +182,7 @@ pub(crate) fn read_block_size(
 ) -> Result<(BlockSize, Option<HumanReadable>), ParseSizeError> {
     if matches.contains_id(OPT_BLOCKSIZE) {
         let s = matches.get_one::<String>(OPT_BLOCKSIZE).unwrap();
-        parse_block_size(s)
+        parse_block_size_spec(s)
     } else if matches.get_flag(OPT_KILO) {
         Ok((BlockSize::Bytes(1024), None))
     } else if matches.get_flag(OPT_MEGA) {
@@ -198,7 +195,7 @@ pub(crate) fn read_block_size(
             "BLOCK_SIZE",
             "BLOCKSIZE",
         ])
-        .and_then(|size| parse_block_size(&size).ok())
+        .and_then(|size| parse_block_size_spec(&size).ok())
         .unwrap_or_default())
     }
 }
