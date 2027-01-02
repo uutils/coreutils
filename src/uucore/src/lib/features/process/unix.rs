@@ -5,6 +5,7 @@
 
 // spell-checker:ignore sigwait KTIME timeval itimerval setitimer itimer timerid
 // spell-checker:ignore sigevent sigev sigval itimerspec signo clockid sevp
+// spell-checker:ignore SIGILL SIGTRAP SIGBUS SIGFPE SIGSTKFLT SIGXCPU SIGXFSZ SIGVTALRM SIGPROF SIGPWR SIGSYS emscripten
 
 #[cfg(not(any(target_os = "fuchsia", target_os = "haiku")))]
 use libc::pid_t;
@@ -60,6 +61,13 @@ impl ChildExt for Child {
         let old_handler = unsafe { nix_signal::signal(signal, SigHandler::SigIgn) }
             .map_err(|e| io::Error::from_raw_os_error(e as i32))?;
         let result = nix_signal::kill(Pid::from_raw(0), Some(signal));
+        // If `signal` is blocked, `kill` still leaves it pending on us despite
+        // `SIG_IGN`. Re-installing `SIG_IGN` discards the pending signal even
+        // when blocked (POSIX) before restoring `old_handler` (if `old_handler`
+        // is already `SIG_IGN`, the restore call itself does this).
+        if !matches!(old_handler, SigHandler::SigIgn) {
+            let _ = unsafe { nix_signal::signal(signal, SigHandler::SigIgn) };
+        }
         // Restore the old handler
         let _ = unsafe { nix_signal::signal(signal, old_handler) };
         result.map_err(|e| io::Error::from_raw_os_error(e as i32))
@@ -111,6 +119,42 @@ pub fn timeout_signal_set() -> SigSet {
     set.add(Signal::SIGUSR1);
     set.add(Signal::SIGUSR2);
     set.add(Signal::SIGCHLD);
+    set.add(Signal::SIGILL);
+    set.add(Signal::SIGTRAP);
+    set.add(Signal::SIGABRT);
+    set.add(Signal::SIGBUS);
+    set.add(Signal::SIGFPE);
+    set.add(Signal::SIGSEGV);
+    #[cfg(all(
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "emscripten",
+            target_os = "fuchsia"
+        ),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    set.add(Signal::SIGSTKFLT);
+    set.add(Signal::SIGXCPU);
+    set.add(Signal::SIGXFSZ);
+    set.add(Signal::SIGVTALRM);
+    set.add(Signal::SIGPROF);
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "fuchsia",
+        target_os = "aix"
+    ))]
+    set.add(Signal::SIGPWR);
+    set.add(Signal::SIGSYS);
     set
 }
 

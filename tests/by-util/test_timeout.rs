@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore dont SIGBREAK
+// spell-checker:ignore dont SIGBREAK SIGILL SIGTRAP SIGABRT SIGBUS SIGFPE SIGSEGV SIGSTKFLT SIGXCPU SIGXFSZ SIGVTALRM SIGPROF SIGPWR SIGSYS ABRT
 
 use rstest::rstest;
 use std::time::Duration;
@@ -519,6 +519,101 @@ fn test_forward_sigint_to_child(#[values("0", "10")] duration: &str) {
         .is_not_alive()
         .with_current_output()
         .stdout_contains("got_int");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_forward_additional_signals_to_child() {
+    use nix::sys::signal::Signal;
+    use std::time::Instant;
+
+    let signals =
+        "SIGILL SIGTRAP SIGABRT SIGBUS SIGFPE SIGSEGV SIGXCPU SIGXFSZ SIGVTALRM SIGPROF SIGSYS"
+            .split_whitespace()
+            .map(|s| s.parse::<Signal>().unwrap())
+            .chain(
+                "SIGSTKFLT SIGPWR"
+                    .split_whitespace()
+                    .filter_map(|s| s.parse().ok()),
+            );
+
+    for signal in signals {
+        let ts = TestScenario::new(util_name!());
+        let sig_num = signal as i32;
+        let script = format!(
+            "trap 'echo caught; kill $! 2>/dev/null; exit 7' {sig_num}; sleep 5 </dev/null >/dev/null 2>&1 & : > ready; wait"
+        );
+        let mut cmd = ts
+            .ucmd()
+            .args(&["5", "sh", "-c", &script])
+            .timeout(Duration::from_secs(10))
+            .run_no_wait();
+
+        let start = Instant::now();
+        while !ts.fixtures.file_exists("ready") && start.elapsed() < Duration::from_secs(10) {
+            cmd.delay(10);
+        }
+        assert!(ts.fixtures.file_exists("ready"), "{signal} not ready");
+
+        cmd.kill_with_custom_signal(signal);
+        // Preserving the child's exit status (7) after a relayed signal is
+        // tracked in #15862; for now `timeout` reports 128 + signal.
+        cmd.wait()
+            .unwrap()
+            .code_is(128 + sig_num)
+            .stdout_contains("caught");
+    }
+}
+
+/// When `-k` is used with a blocked/forwarded signal like `ABRT`, the self-sent
+/// process-group signal must be dropped instead of remaining pending and
+/// triggering an immediate `SIGKILL` during the grace period.
+#[test]
+#[cfg(unix)]
+fn test_kill_after_with_abrt_does_not_escalate_early() {
+    use std::time::Instant;
+
+    let ts = TestScenario::new(util_name!());
+    let mut cmd = ts
+        .ucmd()
+        .args(&[
+            "--verbose",
+            "-s",
+            "ABRT",
+            "-k",
+            "10",
+            "0.2",
+            "sh",
+            "-c",
+            "ulimit -c 0 2>/dev/null; trap ': > caught' ABRT; while [ ! -f finish ]; do sleep .01; done; exit 0",
+        ])
+        .timeout(Duration::from_secs(10))
+        .run_no_wait();
+
+    // Wait until the child has received ABRT and timeout is in the -k grace period.
+    let start = Instant::now();
+    while !ts.fixtures.file_exists("caught") && start.elapsed() < Duration::from_secs(10) {
+        cmd.delay(10);
+    }
+    assert!(ts.fixtures.file_exists("caught"), "child never got ABRT");
+
+    // The child must remain alive well into the grace period rather than being
+    // killed immediately with SIGKILL.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(300) {
+        if !cmd.is_alive() {
+            cmd.wait().unwrap();
+            panic!("timeout escalated to KILL early during -k grace period");
+        }
+        cmd.delay(20);
+    }
+
+    ts.fixtures.touch("finish");
+    cmd.wait()
+        .unwrap()
+        .code_is(124)
+        .stderr_contains("timeout: sending signal ABRT to command")
+        .stderr_does_not_contain("KILL");
 }
 
 #[rstest]
