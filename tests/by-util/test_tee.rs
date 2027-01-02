@@ -3,13 +3,15 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore nopipe FSIZE NOFILE sigxfsz
+// spell-checker:ignore nopipe FSIZE NOFILE sigxfsz lseek
 
 #![allow(clippy::borrow_as_ptr)]
 
 use uutests::{at_and_ucmd, new_ucmd};
 
 use regex::Regex;
+#[cfg(target_os = "linux")]
+use rstest::rstest;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -842,4 +844,87 @@ fn test_write_failure_reports_error_and_nonzero_exit() {
     let result = ucmd.arg("out_dir").pipe_in("data").fails();
 
     assert!(!result.stderr_str().is_empty());
+}
+
+/// `tee` under strace, with `close` failing on `files`. `None` if strace can't be used here.
+#[cfg(target_os = "linux")]
+fn tee_with_close_error(
+    ts: &uutests::util::TestScenario,
+    files: &[&str],
+) -> Option<uutests::util::UCommand> {
+    if !std::process::Command::new("strace")
+        .args(["-o", "/dev/null", "-e", "inject=lseek:error=EIO", "true"])
+        .output()
+        .is_ok_and(|output| output.status.success())
+    {
+        eprintln!("skipping: strace fault injection is unavailable");
+        return None;
+    }
+    let mut cmd = ts.cmd("strace");
+    cmd.args(&["-f", "-o", "/dev/null", "-e", "inject=close:error=EIO"]);
+    for file in files {
+        cmd.args(&["-P", file]);
+    }
+    cmd.arg(&ts.bin_path).arg("tee");
+    Some(cmd)
+}
+
+#[rstest]
+#[case::default(&[])]
+#[case::warn(&["--output-error=warn"])]
+#[case::exit(&["--output-error=exit"])]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+fn test_close_error_is_reported(#[case] args: &[&str]) {
+    let (at, ts) = ::uutests::at_and_ts!();
+    let file = at.plus_as_string("out");
+    let Some(mut cmd) = tee_with_close_error(&ts, &[&file]) else {
+        return;
+    };
+    cmd.args(args)
+        .arg(&file)
+        .pipe_in("hi\n")
+        .fails_with_code(1)
+        .stdout_is("hi\n")
+        .stderr_is(format!("tee: {file}: Input/output error\n"));
+}
+
+#[rstest]
+#[case::default(&[])]
+#[case::warn(&["--output-error=warn"])]
+#[case::exit(&["--output-error=exit"])]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+fn test_close_error_is_reported_for_every_file(#[case] args: &[&str]) {
+    let (at, ts) = ::uutests::at_and_ts!();
+    let a = at.plus_as_string("a");
+    let b = at.plus_as_string("b");
+    let Some(mut cmd) = tee_with_close_error(&ts, &[&a, &b]) else {
+        return;
+    };
+    cmd.args(args)
+        .args(&[&a, &b])
+        .pipe_in("hi\n")
+        .fails_with_code(1)
+        .stdout_is("hi\n")
+        .stderr_is(format!(
+            "tee: {a}: Input/output error\ntee: {b}: Input/output error\n"
+        ));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+fn test_close_error_is_reported_after_read_error() {
+    let (at, ts) = ::uutests::at_and_ts!();
+    let file = at.plus_as_string("out");
+    let Some(mut cmd) = tee_with_close_error(&ts, &[&file]) else {
+        return;
+    };
+    cmd.arg(&file)
+        .set_stdin(std::fs::File::open(".").unwrap())
+        .fails_with_code(1)
+        .stderr_is(format!(
+            "tee: read error: Is a directory\ntee: {file}: Input/output error\n"
+        ));
 }

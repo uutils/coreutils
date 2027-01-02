@@ -96,7 +96,11 @@ fn tee(options: &Options) -> Result<(), ()> {
     }
 
     // don't use io::copy since content of 1 read should be immediately written for posix requirement
-    output.copy_unbuffered()?;
+    let copied = output.copy_unbuffered();
+    // closing even if copying failed, so that errors are reported
+    #[cfg(unix)]
+    output.close_files()?;
+    copied?;
     if all_open_succeed && output.ignored_errors == 0 {
         return Ok(());
     }
@@ -166,7 +170,7 @@ impl MultiWriter {
                         self.aborted |= process_error(
                             self.output_error_mode,
                             e,
-                            &$writer,
+                            &$writer.name,
                             &mut self.ignored_errors,
                         ).is_err();
                         $writer.name.clear(); //mark as exited
@@ -238,6 +242,24 @@ impl MultiWriter {
         }
     }
 
+    #[cfg(unix)]
+    fn close_files(&mut self) -> Result<(), ()> {
+        let mut result = Ok(());
+        for writer in self.writers.drain(..) {
+            if let Writer::File(file) = writer.inner
+                && let Err(e) = close_file(file)
+            {
+                result = result.and(process_error(
+                    self.output_error_mode,
+                    e,
+                    &writer.name,
+                    &mut self.ignored_errors,
+                ));
+            }
+        }
+        result
+    }
+
     fn new(writers: Vec<NamedWriter>, output_error_mode: Option<OutputErrorMode>) -> Self {
         Self {
             writers,
@@ -254,7 +276,7 @@ impl MultiWriter {
                 Ok(()) => true,
                 Err(e) => {
                     self.aborted |=
-                        process_error(mode, e, writer, &mut self.ignored_errors).is_err();
+                        process_error(mode, e, &writer.name, &mut self.ignored_errors).is_err();
                     false
                 }
             });
@@ -265,10 +287,17 @@ impl MultiWriter {
     }
 }
 
+// we close by hand instead of letting rust do it, because rust ignores the error if closing
+// fails, and we want to report it
+#[cfg(unix)]
+fn close_file(file: std::fs::File) -> io::Result<()> {
+    nix::unistd::close(file).map_err(Error::from)
+}
+
 fn process_error(
     mode: Option<OutputErrorMode>,
     e: Error,
-    writer: &NamedWriter,
+    name: &std::ffi::OsStr,
     ignored_errors: &mut usize,
 ) -> Result<(), ()> {
     let ignore_pipe = matches!(
@@ -279,7 +308,7 @@ fn process_error(
     if ignore_pipe && e.kind() == ErrorKind::BrokenPipe {
         return Ok(());
     }
-    show_error!("{}: {}", writer.name.maybe_quote(), strip_errno(&e));
+    show_error!("{}: {}", name.maybe_quote(), strip_errno(&e));
     if let Some(OutputErrorMode::Exit | OutputErrorMode::ExitNoPipe) = mode {
         Err(())
     } else {
