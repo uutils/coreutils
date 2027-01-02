@@ -552,6 +552,40 @@ impl Line<'_> {
         start.min(end)..end
     }
 
+    /// `range` with whitespace dropped from its right end only. Callers that
+    /// only need the end of the trimmed range use this so that a long run of
+    /// leading whitespace is not rescanned for every keyword on the line.
+    fn trim_end(&self, range: Range<usize>) -> Range<usize> {
+        let Range { start, mut end } = range;
+        while start < end && self.is_space(end - 1) {
+            end -= 1;
+        }
+        start..end
+    }
+
+    /// `range` with whitespace dropped from its left end only, for the
+    /// mirror-image reason: only the start of the trimmed range is needed.
+    fn trim_start(&self, range: Range<usize>) -> Range<usize> {
+        let Range { mut start, end } = range;
+        while start < end && self.is_space(start) {
+            start += 1;
+        }
+        start..end
+    }
+
+    /// Whether any non-whitespace character sits before `end`, searching
+    /// backwards from `end` so the nearest text decides the answer instead
+    /// of the first text on the line.
+    fn has_text_before(&self, end: usize) -> bool {
+        self.0[..end].iter().rev().any(|c| !c.is_whitespace())
+    }
+
+    /// Whether any non-whitespace character sits at or after `start`,
+    /// searching forwards from `start` for the same reason.
+    fn has_text_after(&self, start: usize) -> bool {
+        self.0[start..].iter().any(|c| !c.is_whitespace())
+    }
+
     /// Move `range.start` forward past a word it cuts in half, so a field never
     /// opens on a word fragment. A start that already sits on a boundary, or at
     /// the beginning of the line, stays put.
@@ -585,7 +619,7 @@ impl Line<'_> {
     /// keyword grow leftwards from a fixed right edge, so this is how they are
     /// filled.
     fn window_ending_at(&self, range: Range<usize>, width: usize) -> Range<usize> {
-        let end = self.trim(range).end;
+        let end = self.trim_end(range).end;
         let start = end.saturating_sub(width);
         self.trim(self.align_start_to_word(start..end))
     }
@@ -643,7 +677,7 @@ impl Chunks {
         let max_tail_size = max_before_size
             .saturating_sub(before.len())
             .saturating_sub(config.gap_size);
-        let tail_start = after_text.trim(after.end..after_text.len()).start;
+        let tail_start = after_text.trim_start(after.end..after_text.len()).start;
         let mut tail = after_text.window_starting_at(tail_start..after_text.len(), max_tail_size);
 
         // A one-character word at the very end survives the alignment above,
@@ -674,20 +708,22 @@ impl Chunks {
         if config.format != OutFormat::Tex {
             // A mark goes on the outermost field that actually lost text, so
             // that it appears at the edge of the line rather than in its middle.
-            // Whitespace at either end of the line is not text.
-            let text = before_text.trim(0..before_text.len()).start
-                ..after_text.trim(0..after_text.len()).end;
-            if after.end != text.end {
+            // Whitespace at either end of the line is not text. Whether text
+            // was lost is decided from the field edge outwards: trimming the
+            // whole before/after text here would rescan a long run of
+            // leading or trailing whitespace once per keyword on the line,
+            // which makes a line of N spaces followed by N words quadratic.
+            if after_text.has_text_after(after.end) {
                 if tail.is_empty() {
                     chunks.after.push_str(&config.trunc_str);
-                } else if tail.end != text.end {
+                } else if after_text.has_text_after(tail.end) {
                     chunks.tail.push_str(&config.trunc_str);
                 }
             }
-            if before.start != text.start {
+            if before_text.has_text_before(before.start) {
                 if head.is_empty() {
                     chunks.before.insert_str(0, &config.trunc_str);
-                } else if head.start != text.start {
+                } else if before_text.has_text_before(head.start) {
                     chunks.head.insert_str(0, &config.trunc_str);
                 }
             }
@@ -1310,6 +1346,37 @@ mod tests {
         assert_eq!(chunks.before, "/plum");
         // No word at all fit to the right of the keyword.
         assert_eq!(chunks.after, "/");
+        assert!(chunks.head.is_empty());
+        assert!(chunks.tail.is_empty());
+    }
+
+    #[test]
+    fn trim_end_and_text_searches_ignore_the_far_whitespace() {
+        let text = chars("  pear  plum  ");
+        let line = Line(&text);
+        assert_eq!(line.trim_end(0..14), 0..12);
+        assert_eq!(line.trim_start(0..14), 2..14);
+        assert_eq!(line.trim_end(12..14), 12..12);
+        assert!(!line.has_text_before(2));
+        assert!(line.has_text_before(3));
+        assert!(line.has_text_after(11));
+        assert!(!line.has_text_after(12));
+    }
+
+    #[test]
+    fn long_whitespace_runs_do_not_change_the_marks() {
+        // Only whitespace lies beyond the fields, so nothing is marked,
+        // however long the runs at the ends of the line are.
+        let before = format!("{}pear ", " ".repeat(10_000));
+        let after = format!(" cake{}", " ".repeat(10_000));
+        let chunks = Chunks::new(
+            &Config::default(),
+            &chars(&before),
+            "nut".to_owned(),
+            &chars(&after),
+        );
+        assert_eq!(chunks.before, "pear");
+        assert_eq!(chunks.after, " cake");
         assert!(chunks.head.is_empty());
         assert!(chunks.tail.is_empty());
     }
