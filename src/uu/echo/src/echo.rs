@@ -166,8 +166,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             uu_app().print_help()?;
             return Ok(());
         } else if first_arg == "--version" && args.peek().is_none() {
-            writeln!(stdout(), "echo {}", crate_version!())?;
-            return Ok(());
+            return uucore::error::write_version(format_args!("echo {}\n", crate_version!()), 1);
         }
 
         // if POSIXLY_CORRECT is not set we filter the flags normally
