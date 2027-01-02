@@ -8,8 +8,8 @@
 use clap::builder::ValueParser;
 use clap::{Arg, ArgAction, Command};
 use std::ffi::OsString;
-use std::io::{Write, stdout};
-use std::path::{PathBuf, is_separator};
+use std::io::{self, Write, stdout};
+use std::path::{Path, is_separator};
 use uucore::display::Quotable;
 use uucore::error::{UResult, UUsageError};
 use uucore::format_usage;
@@ -65,11 +65,12 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // Main Program Processing
     //
 
+    let mut out = io::BufWriter::new(stdout().lock());
     for path in name_args {
-        let mut out = stdout();
-        out.write_all(&basename(path, &suffix)?)?;
+        basename(&mut out, path, &suffix)?;
         write!(out, "{line_ending}")?;
     }
+    out.flush()?;
 
     Ok(())
 }
@@ -116,9 +117,8 @@ pub fn uu_app() -> Command {
         )
 }
 
-// We return a Vec<u8>. Returning a seemingly more proper `OsString` would
-// require back and forth conversions as we need a &[u8] for printing anyway.
-fn basename(fullname: &OsString, suffix: &OsString) -> UResult<Vec<u8>> {
+/// Writes the last component of `fullname`, without `suffix`, to `writer`.
+fn basename(writer: &mut impl Write, fullname: &OsString, suffix: &OsString) -> UResult<()> {
     let fullname_bytes = uucore::os_str_as_bytes(fullname)?;
 
     // Path::components() normalizes a trailing `.` away. Inspect a trimmed view
@@ -133,23 +133,20 @@ fn basename(fullname: &OsString, suffix: &OsString) -> UResult<Vec<u8>> {
         && path_end.ends_with(b".")
         && is_separator(char::from(path_end[path_end.len() - 2]))
     {
-        return Ok(b".".into());
+        writer.write_all(b".")?;
+        return Ok(());
     }
 
-    // Convert to path buffer and get last path component
-    let pb = PathBuf::from(fullname);
-
-    pb.components().next_back().map_or(Ok([].into()), |c| {
+    // Get the last path component
+    if let Some(c) = Path::new(fullname).components().next_back() {
         let name = c.as_os_str();
         let name_bytes = uucore::os_str_as_bytes(name)?;
         if name == suffix {
-            Ok(name_bytes.into())
+            writer.write_all(name_bytes)?;
         } else {
             let suffix_bytes = uucore::os_str_as_bytes(suffix)?;
-            Ok(name_bytes
-                .strip_suffix(suffix_bytes)
-                .unwrap_or(name_bytes)
-                .into())
+            writer.write_all(name_bytes.strip_suffix(suffix_bytes).unwrap_or(name_bytes))?;
         }
-    })
+    }
+    Ok(())
 }
