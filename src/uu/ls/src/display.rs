@@ -308,12 +308,6 @@ impl ExtendPad for Vec<u8> {
     }
 }
 
-// TODO: Consider converting callers to use ExtendPad instead, as it avoids
-// additional copies.
-fn pad_left(string: &str, count: usize) -> String {
-    format!("{string:>count$}")
-}
-
 /// Returns the alternate-access indicator that follows the 9-bit permission
 /// string in long-format output: `+` for an ACL, `.` for a non-trivial
 /// security context without one, otherwise a space (which acts as a
@@ -348,6 +342,9 @@ fn has_quoted_names(items: &[PathData], config: &Config) -> bool {
 /// Calculates padding for security context display if context is enabled.
 fn calculate_context_padding(items: &[PathData], config: &Config) -> Option<usize> {
     config.context.then(|| {
+        if config.format == Format::Commas {
+            return 0;
+        }
         items
             .iter()
             .map(|item| item.security_context(config).len())
@@ -388,13 +385,16 @@ fn display_items_non_long(
         write!(state.out, "{}", style_manager.apply_normal())?;
     }
 
-    let display_leading = config.should_display_leading_info();
+    let display_leading = config.should_display_leading_info() || config.context;
     let mut names: Vec<DisplayWithQuote> = Vec::with_capacity(items.len());
 
     for item in items {
         let more_info = if display_leading {
             let mut s = Vec::new();
             display_additional_leading_info(item, &padding, config, &mut s)?;
+            if let Some(width) = prefix_context {
+                write!(s, "{:>width$} ", item.security_context(config))?;
+            }
             Some(String::from_utf8(s).unwrap()) // Should always be UTF-8
         } else {
             None
@@ -404,7 +404,6 @@ fn display_items_non_long(
         let cell = display_item_name(
             item,
             config,
-            prefix_context,
             more_info,
             state.style_manager.as_mut(),
             LazyCell::new(|| 0),
@@ -728,12 +727,10 @@ fn group_digits(size: u64) -> String {
 ///
 /// This function relies on the following parameters in the provided `&Config`:
 /// * `config.quoting_style` to decide how we will escape `name` using [`locale_aware_escape_name`].
-/// * `config.inode` decides whether to display inode numbers beside names using [`display_inode`].
 /// * `config.color` decides whether it's going to color `name` using [`color_name`].
 /// * `config.indicator_style` to append specific characters to `name` using [`classify_file`].
 /// * `config.format` to display symlink targets if `Format::Long`. This function is also
 ///   responsible for coloring symlink target names if `config.color` is specified.
-/// * `config.context` to prepend security context to `name` if compiled with `feat_selinux`.
 /// * `config.hyperlink` decides whether to hyperlink the item
 ///
 /// Note that non-unicode sequences in symlink targets are dealt with using
@@ -742,7 +739,6 @@ fn group_digits(size: u64) -> String {
 fn display_item_name(
     path: &PathData,
     config: &Config,
-    prefix_context: Option<usize>,
     more_info: Option<String>,
     mut style_manager: Option<&mut StyleManager>,
     current_column: LazyCell<usize, impl FnOnce() -> usize>,
@@ -897,24 +893,6 @@ fn display_item_name(
         }
     }
 
-    // Prepend the security context to the `name` and adjust `width` in order
-    // to get correct alignment from later calls to`display_grid()`.
-    if config.context
-        && let Some(pad_count) = prefix_context
-    {
-        let security_context: Cow<'_, str> = if matches!(config.format, Format::Commas) {
-            path.security_context(config).into()
-        } else {
-            pad_left(path.security_context(config), pad_count).into()
-        };
-
-        let old_name = name;
-        name = OsString::with_capacity(security_context.len() + 1 + old_name.len());
-        name.push(security_context.as_ref());
-        name.push(" ");
-        name.push(old_name);
-    }
-
     DisplayItemName {
         displayed: name,
         dired_name,
@@ -1021,13 +999,6 @@ fn display_item_long(
             );
         }
 
-        if config.context {
-            state.display_buf.push(b' ');
-            state
-                .display_buf
-                .extend_pad_right(item.security_context(config), padding.context);
-        }
-
         // Author is only different from owner on GNU/Hurd, so we reuse
         // the owner, since GNU/Hurd is not currently supported by Rust.
         if config.long.author {
@@ -1036,6 +1007,13 @@ fn display_item_long(
                 display_uname(md, config, &mut state.uid_cache),
                 padding.uname,
             );
+        }
+
+        if config.context {
+            state.display_buf.push(b' ');
+            state
+                .display_buf
+                .extend_pad_right(item.security_context(config), padding.context);
         }
 
         match display_len_or_rdev(md, config) {
@@ -1078,7 +1056,6 @@ fn display_item_long(
         let item_display = display_item_name(
             item,
             config,
-            None,
             None,
             state.style_manager.as_mut(),
             LazyCell::new(|| ansi_width(&String::from_utf8_lossy(&state.display_buf))),
@@ -1165,13 +1142,6 @@ fn display_item_long(
             state.display_buf.extend_pad_right("?", padding.group);
         }
 
-        if config.context {
-            state.display_buf.push(b' ');
-            state
-                .display_buf
-                .extend_pad_right(item.security_context(config), padding.context);
-        }
-
         // Author is only different from owner on GNU/Hurd, so we reuse
         // the owner, since GNU/Hurd is not currently supported by Rust.
         if config.long.author {
@@ -1179,10 +1149,16 @@ fn display_item_long(
             state.display_buf.extend_pad_right("?", padding.uname);
         }
 
+        if config.context {
+            state.display_buf.push(b' ');
+            state
+                .display_buf
+                .extend_pad_right(item.security_context(config), padding.context);
+        }
+
         let displayed_item = display_item_name(
             item,
             config,
-            None,
             None,
             state.style_manager.as_mut(),
             LazyCell::new(|| ansi_width(&String::from_utf8_lossy(&state.display_buf))),
