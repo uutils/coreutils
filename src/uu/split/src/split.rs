@@ -1397,54 +1397,14 @@ fn read_available(reader: &mut impl BufRead, sep: u8, line: &mut Vec<u8>) -> io:
     Ok(end.is_some())
 }
 
-/// Like `io::Lines`, but includes the line ending character.
-///
-/// This struct is generally created by calling `lines_with_sep` on a
-/// reader.
-pub struct LinesWithSep<R> {
-    inner: R,
-    separator: u8,
-}
-
-impl<R> Iterator for LinesWithSep<R>
-where
-    R: BufRead,
-{
-    type Item = io::Result<Vec<u8>>;
-
-    /// Read bytes from a buffer up to the requested number of lines.
-    fn next(&mut self) -> Option<Self::Item> {
-        let mut buf = vec![];
-        match self.inner.read_until(self.separator, &mut buf) {
-            Ok(0) => None,
-            Ok(_) => Some(Ok(buf)),
-            Err(e) => Some(Err(e)),
-        }
-    }
-}
-
-/// Like `std::str::lines` but includes the line ending character.
-///
-/// The `separator` defines the character to interpret as the line
-/// ending. For the usual notion of "line", set this to `b'\n'`.
-pub fn lines_with_sep<R>(reader: R, separator: u8) -> LinesWithSep<R>
-where
-    R: BufRead,
-{
-    LinesWithSep {
-        inner: reader,
-        separator,
-    }
-}
-
 fn line_bytes(
     settings: &Settings,
     reader: &mut impl Read,
     chunk_size: usize,
     io_blksize: usize,
 ) -> UResult<()> {
-    // todo: GNU is not buffered. So BufReader might wrong.
-    let reader = BufReader::with_capacity(io_blksize, reader);
+    let mut buffer = uucore::zeroed_alloc::try_new_vec(io_blksize)?;
+
     let mut filename_iterator = FilenameIterator::new(&settings.prefix, &settings.suffix);
     let mut next_writer = || -> UResult<_> {
         let name = filename_iterator.next().ok_or_else(|| {
@@ -1456,58 +1416,72 @@ fn line_bytes(
         Ok(settings.instantiate_current_writer(&name, true)?)
     };
 
-    let mut writer = next_writer()?;
+    let mut current_writer = None;
     debug_assert!(chunk_size > 0);
     let mut remaining = chunk_size;
+    let mut pending = Vec::new();
+    let mut continuing_line = false;
 
-    for line in lines_with_sep(reader, settings.separator) {
-        let line = line?;
-        let mut line = &line[..];
-        loop {
-            if remaining == 0 {
-                writer = next_writer()?;
-                remaining = chunk_size;
-            }
-
-            // Special case: if this is the last line and it doesn't end
-            // with a newline character, then count its length as though
-            // it did end with a newline. If that puts it over the edge
-            // of this chunk, continue to the next chunk.
-            if line.len() == remaining
-                && remaining < chunk_size
-                && line[line.len() - 1] != settings.separator
-            {
-                remaining = 0;
-                continue;
-            }
-
-            // If the entire line fits in this chunk, write it and
-            // continue to the next line.
-            if line.len() <= remaining {
-                custom_write_all(line, &mut writer, settings)?;
-                remaining -= line.len();
-                break;
-            } else if remaining == chunk_size {
-                // If the line is too large to fit in *any* chunk and we are
-                // at the start of a new chunk, write as much as we can of
-                // it and pass the remainder along to the next chunk.
-                custom_write_all(&line[..chunk_size], &mut writer, settings)?;
-                line = &line[chunk_size..];
-                remaining = 0;
-                continue;
-            }
-
-            // If the line is too large to fit in *this* chunk, but
-            // might otherwise fit in the next chunk, then just continue
-            // to the next chunk and let it be handled there.
-            remaining = 0;
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
         }
+
+        // Empty input must not create or truncate the first output file.
+        let writer = match &mut current_writer {
+            Some(writer) => writer,
+            None => current_writer.insert(next_writer()?),
+        };
+        let mut input = &buffer[..count];
+        while !input.is_empty() {
+            let separator = memchr::memchr(settings.separator, input);
+            let end = separator.map_or(input.len(), |pos| pos + 1);
+            let complete_line = separator.is_some();
+            pending.extend_from_slice(&input[..end]);
+            input = &input[end..];
+
+            // After a complete line, keep the next line intact if it fits.
+            // Lines starting a new chunk can be written as input arrives.
+            if !continuing_line && remaining < chunk_size {
+                if !complete_line && pending.len() <= remaining {
+                    continue;
+                }
+                if pending.len() > remaining {
+                    remaining = 0;
+                }
+            }
+
+            let mut bytes = pending.as_slice();
+            while !bytes.is_empty() {
+                if remaining == 0 {
+                    *writer = next_writer()?;
+                    remaining = chunk_size;
+                }
+                let write_len = bytes.len().min(remaining);
+                custom_write_all(&bytes[..write_len], writer, settings)?;
+                remaining -= write_len;
+                bytes = &bytes[write_len..];
+            }
+            pending.clear();
+            continuing_line = !complete_line;
+        }
+    }
+
+    if let Some(mut writer) = current_writer
+        && !pending.is_empty()
+    {
+        // An unterminated final line needs room for an implicit separator.
+        if pending.len() == remaining {
+            writer = next_writer()?;
+        }
+        custom_write_all(&pending, &mut writer, settings)?;
     }
     Ok(())
 }
 
 fn split(settings: &Settings) -> UResult<()> {
-    let reader = if settings.input == "-" {
+    let mut reader = if settings.input == "-" {
         Box::new(stdin()) as Box<dyn Read>
     } else {
         let r = File::open(Path::new(&settings.input)).map_err_context(
@@ -1518,56 +1492,64 @@ fn split(settings: &Settings) -> UResult<()> {
         Box::new(r) as Box<dyn Read>
     };
     let io_blksize: usize = settings.io_blksize.unwrap_or(8 * 1024).try_into().unwrap();
-    let mut reader = BufReader::with_capacity(io_blksize, reader);
-
-    // Fixed-size modes only open an output when there is data to split.
-    // Keep the first block buffered so the selected strategy can consume it.
-    if matches!(
-        settings.strategy,
-        Strategy::Lines(_) | Strategy::Bytes(_) | Strategy::LineBytes(_)
-    ) && reader.fill_buf()?.is_empty()
-    {
-        return Ok(());
-    }
-
     match settings.strategy {
-        Strategy::Number(NumberType::Bytes(num_chunks)) => {
-            n_chunks_by_byte(settings, &mut reader, num_chunks, None, io_blksize)
+        Strategy::LineBytes(chunk_size) => {
+            line_bytes(settings, &mut reader, chunk_size as usize, io_blksize)
         }
-        Strategy::Number(NumberType::KthBytes(chunk_number, num_chunks)) => n_chunks_by_byte(
-            settings,
-            &mut reader,
-            num_chunks,
-            Some(chunk_number),
-            io_blksize,
-        ),
-        Strategy::Number(NumberType::Lines(num_chunks)) => {
-            n_chunks_by_line(settings, &mut reader, num_chunks, None, io_blksize)
-        }
-        Strategy::Number(NumberType::KthLines(chunk_number, num_chunks)) => n_chunks_by_line(
-            settings,
-            &mut reader,
-            num_chunks,
-            Some(chunk_number),
-            io_blksize,
-        ),
-        Strategy::Number(NumberType::RoundRobin(num_chunks)) => {
-            n_chunks_by_line_round_robin(settings, &mut reader, num_chunks, None, io_blksize)
-        }
-        Strategy::Number(NumberType::KthRoundRobin(chunk_number, num_chunks)) => {
-            n_chunks_by_line_round_robin(
-                settings,
-                &mut reader,
-                num_chunks,
-                Some(chunk_number),
-                io_blksize,
-            )
+        Strategy::Number(ref number) => {
+            let mut reader = BufReader::with_capacity(io_blksize, reader);
+            match *number {
+                NumberType::Bytes(num_chunks) => {
+                    n_chunks_by_byte(settings, &mut reader, num_chunks, None, io_blksize)
+                }
+                NumberType::KthBytes(chunk_number, num_chunks) => n_chunks_by_byte(
+                    settings,
+                    &mut reader,
+                    num_chunks,
+                    Some(chunk_number),
+                    io_blksize,
+                ),
+                NumberType::Lines(num_chunks) => {
+                    n_chunks_by_line(settings, &mut reader, num_chunks, None, io_blksize)
+                }
+                NumberType::KthLines(chunk_number, num_chunks) => n_chunks_by_line(
+                    settings,
+                    &mut reader,
+                    num_chunks,
+                    Some(chunk_number),
+                    io_blksize,
+                ),
+                NumberType::RoundRobin(num_chunks) => n_chunks_by_line_round_robin(
+                    settings,
+                    &mut reader,
+                    num_chunks,
+                    None,
+                    io_blksize,
+                ),
+                NumberType::KthRoundRobin(chunk_number, num_chunks) => {
+                    n_chunks_by_line_round_robin(
+                        settings,
+                        &mut reader,
+                        num_chunks,
+                        Some(chunk_number),
+                        io_blksize,
+                    )
+                }
+            }
         }
         Strategy::Lines(chunk_size) => {
+            let mut reader = BufReader::with_capacity(io_blksize, reader);
+            if reader.fill_buf()?.is_empty() {
+                return Ok(());
+            }
             let mut writer = LineChunkWriter::new(chunk_size, settings)?;
             Ok(writer.copy(&mut reader, io_blksize)?)
         }
         Strategy::Bytes(chunk_size) => {
+            let mut reader = BufReader::with_capacity(io_blksize, reader);
+            if reader.fill_buf()?.is_empty() {
+                return Ok(());
+            }
             let mut writer = ByteChunkWriter::new(chunk_size, settings)?;
             // todo: distinct read error and write error
             match writer.copy(&mut reader, io_blksize) {
@@ -1579,9 +1561,6 @@ fn split(settings: &Settings) -> UResult<()> {
                 }
                 Err(e) => Err(e.into()),
             }
-        }
-        Strategy::LineBytes(chunk_size) => {
-            line_bytes(settings, &mut reader, chunk_size as usize, io_blksize)
         }
     }
 }
