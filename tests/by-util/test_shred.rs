@@ -930,3 +930,17 @@ fn test_shred_verbose_quotes_new_name() {
              shred: 'a b/cd': removed\n",
         );
 }
+
+#[test]
+#[cfg(unix)]
+fn test_shred_verbose_quotes_newline_like_gnu() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("a\nb");
+    ucmd.args(&["-u", "-v", "-n0", "--remove=unlink", "a\nb"])
+        .succeeds()
+        .stderr_only(
+            "shred: 'a'$'\\n''b': removing\n\
+             shred: 'a'$'\\n''b': removed\n",
+        );
+    assert!(!at.file_exists("a\nb"));
+}

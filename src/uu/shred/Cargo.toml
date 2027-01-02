@@ -20,7 +20,7 @@ clap = { workspace = true }
 fluent = { workspace = true }
 libc = { workspace = true }
 rand = { workspace = true }
-uucore = { workspace = true, features = ["parser-size"] }
+uucore = { workspace = true, features = ["parser-size", "quoting-style"] }
 
 [target.'cfg(all(unix, not(target_os = "redox")))'.dependencies]
 uucore = { workspace = true, features = ["safe-traversal"] }
