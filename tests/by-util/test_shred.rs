@@ -831,42 +831,58 @@ fn test_shred_socket() {
         .stderr_contains("shred: s: failed to open for writing: ");
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(not(wasi_runner))]
+fn run_shred_with_strace(
+    at: &uutests::util::AtPath,
+    trace_path: impl AsRef<std::path::Path>,
+    injections: &[&str],
+    shred_args: &[&str],
+) -> Option<std::process::Output> {
+    // -P limits fault injection to one path, sparing other files and coverage writes.
+    let mut cmd = std::process::Command::new("strace");
+    cmd.current_dir(at.as_string())
+        .args(["-qq", "-o", "/dev/null", "-P"])
+        .arg(trace_path.as_ref());
+    for injection in injections {
+        cmd.args(["-e", injection]);
+    }
+    let out = cmd
+        .arg(uutests::util::get_tests_binary())
+        .arg("shred")
+        .args(shred_args)
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .output()
+        .ok()?;
+    if String::from_utf8_lossy(&out.stderr).contains("ptrace") {
+        return None; // tracing not permitted here
+    }
+    Some(out)
+}
+
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[cfg(not(wasi_runner))]
 fn test_stat_failure_reports_open_error() {
     // Make stat and open fail with different errors on the same path: the
     // one shown must come from open.
-    use std::process::Command;
-
     let (at, _ucmd) = at_and_ucmd!();
     at.touch("victim");
-    let path = at.plus("victim");
+    let path = at.plus_as_string("victim");
 
-    let Ok(out) = Command::new("strace")
-        .arg("-o")
-        .arg("/dev/null")
-        .arg("-P")
-        .arg(&path)
-        .args([
-            "-e",
+    let Some(out) = run_shred_with_strace(
+        &at,
+        &path,
+        &[
             "inject=%%stat:error=EOVERFLOW",
-            "-e",
             "inject=open,openat:error=ETXTBSY",
-        ])
-        .arg(uutests::util::get_tests_binary())
-        .arg("shred")
-        .arg(&path)
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .output()
-    else {
-        return; // missing strace
+        ],
+        &[&path],
+    ) else {
+        return;
     };
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.contains("ptrace") {
-        return; // tracing not permitted here
-    }
     assert_eq!(out.status.code(), Some(1));
     assert!(
         stderr.ends_with("failed to open for writing: Text file busy\n"),
@@ -879,34 +895,18 @@ fn test_stat_failure_reports_open_error() {
 #[cfg(not(wasi_runner))]
 fn test_remove_reports_truncate_failure() {
     // When the data cannot be deallocated, say so and keep the file.
-    use std::process::Command;
-
     let (at, _ucmd) = at_and_ucmd!();
     at.write("notes.txt", "keep me around\n");
 
-    // -P limits the injection to notes.txt, sparing e.g. coverage profile writes.
-    let Ok(out) = Command::new("strace")
-        .current_dir(at.as_string())
-        .args([
-            "-o",
-            "/dev/null",
-            "-e",
-            "inject=ftruncate:error=EROFS",
-            "-P",
-        ])
-        .arg(at.plus("notes.txt"))
-        .arg(uutests::util::get_tests_binary())
-        .args(["shred", "-u", "notes.txt"])
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .output()
-    else {
-        return; // missing strace
+    let Some(out) = run_shred_with_strace(
+        &at,
+        at.plus("notes.txt"),
+        &["inject=ftruncate:error=EROFS"],
+        &["-u", "notes.txt"],
+    ) else {
+        return;
     };
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.contains("ptrace") {
-        return; // tracing not permitted here
-    }
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stderr,
@@ -929,4 +929,34 @@ fn test_shred_verbose_quotes_new_name() {
              shred: 'a b/00': renamed to 'a b/0'\n\
              shred: 'a b/cd': removed\n",
         );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(not(wasi_runner))]
+#[rstest::rstest]
+#[case::keep(&["draft.txt", "other.txt"])]
+#[case::remove(&["-u", "draft.txt", "other.txt"])]
+fn test_shred_reports_close_failure(#[case] args: &[&str]) {
+    let (at, _ucmd) = at_and_ucmd!();
+    at.write("draft.txt", "overwrite me\n");
+    at.write("other.txt", "second file\n");
+
+    let Some(out) =
+        run_shred_with_strace(&at, at.plus("draft.txt"), &["inject=close:error=EIO"], args)
+    else {
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr,
+        format!("shred: draft.txt: failed to close: {error}\n")
+    );
+    assert!(at.file_exists("draft.txt"));
+    if args.contains(&"-u") {
+        assert!(!at.file_exists("other.txt"));
+    } else {
+        assert_ne!(at.read_bytes("other.txt"), b"second file\n");
+    }
 }

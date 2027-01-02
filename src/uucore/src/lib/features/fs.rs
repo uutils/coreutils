@@ -50,6 +50,27 @@ pub fn get_metadata(path: impl AsRef<Path>, follow: bool) -> IOResult<fs::Metada
     }
 }
 
+/// Close `file`, reporting the error that dropping a [`fs::File`] ignores. A file
+/// system can report a failure to write the data only when the file is closed,
+/// as network and FUSE file systems do.
+#[cfg(unix)]
+pub fn close_file(file: fs::File) -> IOResult<()> {
+    // This takes ownership of the descriptor, which is released even if
+    // `close` fails, so it is never closed twice.
+    nix::unistd::close(file).map_err(Error::from)
+}
+
+/// Close `file`. The error of the close is not available on this platform.
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the Unix version, which can fail"
+)]
+pub fn close_file(file: fs::File) -> IOResult<()> {
+    drop(file);
+    Ok(())
+}
+
 /// Maximum number of symlinks followed while resolving a single path.
 ///
 /// Matches the limit Linux enforces during path lookup; going past it is

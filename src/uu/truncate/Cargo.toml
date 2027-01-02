@@ -20,9 +20,6 @@ clap = { workspace = true }
 fluent = { workspace = true }
 uucore = { workspace = true, features = ["fs", "parser-size"] }
 
-[target.'cfg(unix)'.dependencies]
-nix = { workspace = true }
-
 [features]
 diagnostics = ["uucore/diagnostics"]
 
