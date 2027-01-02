@@ -1411,15 +1411,26 @@ fn parse_time_style(s: Option<&String>) -> UResult<String> {
         }
     };
     match s {
-        Some(s) => match s.as_ref() {
-            "full-iso" => Ok(format::FULL_ISO.to_string()),
-            "long-iso" => Ok(format::LONG_ISO.to_string()),
-            "iso" => Ok(format::ISO.to_string()),
-            _ => match s.strip_prefix('+') {
-                Some(rest) => Ok(rest.to_string()),
-                None => Err(DuError::InvalidTimeStyleArg(s).into()),
-            },
-        },
+        Some(s) => {
+            // Resolve only unique prefixes, leaving ambiguous or invalid values
+            // unchanged so they produce the existing time-style error.
+            let mut styles = ["full-iso", "long-iso", "iso"]
+                .into_iter()
+                .filter(|style| style.starts_with(s.as_str()));
+            let style = match (styles.next(), styles.next()) {
+                (Some(style), None) => style,
+                _ => s.as_str(),
+            };
+            match style {
+                "full-iso" => Ok(format::FULL_ISO.to_string()),
+                "long-iso" => Ok(format::LONG_ISO.to_string()),
+                "iso" => Ok(format::ISO.to_string()),
+                _ => match s.strip_prefix('+') {
+                    Some(rest) => Ok(rest.to_string()),
+                    None => Err(DuError::InvalidTimeStyleArg(s).into()),
+                },
+            }
+        }
         None => Ok(format::LONG_ISO.to_string()),
     }
 }
