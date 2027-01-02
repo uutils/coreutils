@@ -3518,7 +3518,9 @@ fn test_cp_reflink_never_does_not_clonefile() {
     let past = FileTime::from_unix_time(1_000_000_000, 0); // 2001-09-09
     filetime::set_file_times(at.plus("src"), past, past).unwrap();
 
-    ucmd.arg("--reflink=never").arg("src").arg("dst").succeeds();
+    ucmd.args(&["--debug", "--reflink=never", "src", "dst"])
+        .succeeds()
+        .stdout_contains("reflink: no,");
 
     assert_eq!(at.read("dst"), "reflink never contents");
     let src_mtime = FileTime::from_last_modification_time(&at.metadata("src"));
@@ -5521,57 +5523,39 @@ fn test_cp_archive_on_directory_ending_dot() {
 }
 
 #[uutests::wasi_ignore(DebugReportsUnsupported)]
-#[test]
 #[cfg(any(windows, target_vendor = "apple", target_os = "linux"))]
-fn test_cp_debug_default() {
+#[rstest]
+#[case::default(&["a", "dst"], 1)]
+#[case::multiple(&["a", "b", "dir"], 2)]
+#[cfg_attr(not(windows), case::sparse_auto(&["--sparse=auto", "a", "dst"], 1))]
+#[cfg_attr(not(windows), case::reflink_auto(&["--reflink=auto", "a", "dst"], 1))]
+fn test_cp_debug_auto(#[case] args: &[&str], #[case] copies: usize) {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.touch("a");
+    at.touch("b");
+    at.mkdir("dir");
+
     #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported\n";
+    let expected: &str = &{
+        // Probe the same volume without relying on the debug output under test.
+        let probe = ts.ucmd().args(&["--reflink=always", "a", "probe"]).run();
+        let reflink = if probe.succeeded() {
+            "yes"
+        } else {
+            "unsupported"
+        };
+        format!("copy offload: unknown, reflink: {reflink}, sparse detection: unsupported\n")
+    };
     #[cfg(target_os = "linux")]
     let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no\n";
     #[cfg(windows)]
     let expected =
         "copy offload: unsupported, reflink: unsupported, sparse detection: unsupported\n";
 
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
-    at.touch("a");
-
-    ts.ucmd()
-        .arg("--debug")
-        .arg("a")
-        .arg("b")
-        .succeeds()
-        .stdout_contains(expected);
-}
-
-#[uutests::wasi_ignore(DebugReportsUnsupported)]
-#[test]
-#[cfg(any(windows, target_vendor = "apple", target_os = "linux"))]
-fn test_cp_debug_multiple_default() {
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
-    let dir = "dir";
-    at.touch("a");
-    at.touch("b");
-    at.mkdir(dir);
-
-    let result = ts
-        .ucmd()
-        .arg("--debug")
-        .arg("a")
-        .arg("b")
-        .arg(dir)
-        .succeeds();
-
-    #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
-    #[cfg(target_os = "linux")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
-    #[cfg(windows)]
-    let expected = "copy offload: unsupported, reflink: unsupported, sparse detection: unsupported";
-
-    // two files, two occurrences
-    assert_eq!(result.stdout_str().matches(expected).count(), 2);
+    let result = ts.ucmd().arg("--debug").args(args).succeeds();
+    let stdout = result.stdout_str();
+    assert_eq!(stdout.matches(expected).count(), copies, "{stdout}");
 }
 
 #[cfg(target_os = "linux")]
@@ -5622,57 +5606,13 @@ fn test_cp_debug_no_update() {
 }
 
 #[uutests::wasi_ignore(DebugReportsUnsupported)]
+#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
 #[test]
 fn test_cp_debug_sparse_auto() {
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
+    let (at, mut ucmd) = at_and_ucmd!();
     at.touch("a");
-
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-    ts.ucmd()
-        .arg("--debug")
-        .arg("--sparse=auto")
-        .arg("a")
-        .arg("b")
+    ucmd.args(&["--debug", "--sparse=auto", "a", "b"])
         .succeeds();
-
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-    {
-        #[cfg(target_vendor = "apple")]
-        let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
-        #[cfg(target_os = "linux")]
-        let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
-
-        ts.ucmd()
-            .arg("--debug")
-            .arg("--sparse=auto")
-            .arg("a")
-            .arg("b")
-            .succeeds()
-            .stdout_contains(expected);
-    }
-}
-
-#[uutests::wasi_ignore(DebugReportsUnsupported)]
-#[test]
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-fn test_cp_debug_reflink_auto() {
-    #[cfg(target_vendor = "apple")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: unsupported";
-    #[cfg(target_os = "linux")]
-    let expected = "copy offload: unknown, reflink: unsupported, sparse detection: no";
-
-    let ts = TestScenario::new(util_name!());
-    let at = &ts.fixtures;
-    at.touch("a");
-
-    ts.ucmd()
-        .arg("--debug")
-        .arg("--reflink=auto")
-        .arg("a")
-        .arg("b")
-        .succeeds()
-        .stdout_contains(expected);
 }
 
 #[test]
