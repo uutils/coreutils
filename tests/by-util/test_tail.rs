@@ -77,6 +77,82 @@ const INVALID_UTF8: u8 = 0x80;
 #[cfg(windows)]
 const INVALID_UTF16: u16 = 0xD800;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(NoPipeSignalSupport)]
+#[rstest]
+#[case("-c+0", "")]
+#[case("-c+1", "")]
+#[case("-c+8", "header:")]
+#[case("-c+131080", &"x".repeat(128 * 1024 + 7))]
+fn test_pipe_bytes_before_eof(#[case] arg: &str, #[case] prefix: &str) {
+    let mut child = new_ucmd!().arg(arg).set_stdin(Stdio::piped()).run_no_wait();
+    child.write_in(format!("{prefix}first"));
+    wait_for_output(&mut child, "first", "");
+    child.write_in("second");
+    wait_for_output(&mut child, "firstsecond", "");
+    child.wait().unwrap().success().no_output();
+}
+
+#[uutests::wasi_ignore(NoPipeSignalSupport)]
+#[test]
+fn test_pipe_bytes_repeated_stdin() {
+    let (at, mut cmd) = at_and_ucmd!();
+    let prefix = "x".repeat(128 * 1024 + 7);
+    let suffix = "data\n".repeat(32 * 1024);
+    cmd.arg(format!("-c+{}", prefix.len() + 1))
+        .args(&["-", "-"])
+        .pipe_in(prefix + &suffix)
+        .set_stdout(at.make_file("out"))
+        .succeeds()
+        .no_stderr();
+    assert_eq!(
+        at.read("out"),
+        format!("==> 'standard input' <==\n{suffix}\n==> 'standard input' <==\n")
+    );
+}
+
+#[uutests::wasi_ignore(NoPipeSignalSupport)]
+#[test]
+fn test_pipe_bytes_between_files_preserves_output_order() {
+    let (at, mut cmd) = at_and_ucmd!();
+    at.write("file1", "xfirst");
+    at.write("file2", "xlast");
+
+    // Redirect to a regular file so tail can splice stdin into stdout.
+    cmd.args(&["-c", "+2", "file1", "-", "file2"])
+        .pipe_in("xmiddle")
+        .set_stdout(at.make_file("out"))
+        .succeeds()
+        .no_stderr();
+    assert_eq!(
+        at.read("out"),
+        "==> file1 <==\nfirst\n\
+         ==> 'standard input' <==\nmiddle\n\
+         ==> file2 <==\nlast"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(NoPipeSignalSupport)]
+#[test]
+fn test_stream_packet_pipe_to_byte_stream() {
+    use rustix::pipe::{PipeFlags, pipe_with};
+    let (input, sender) = pipe_with(PipeFlags::DIRECT | PipeFlags::CLOEXEC).unwrap();
+    let mut cmd = new_ucmd!();
+    cmd.arg("-c+3").set_stdin(input).set_stdout(Stdio::piped());
+    let mut child = cmd.run_no_wait();
+    for packet in [b"xxab".as_slice(), b"cd", b"ef"] {
+        rustix::io::write(&sender, packet).unwrap();
+    }
+    drop(sender);
+    // Preserving the packet flag would discard 'd' when reading 'c'.
+    assert_eq!(child.stdout_exact_bytes(3), b"abc");
+    assert_eq!(child.stdout_exact_bytes(2), b"de");
+    assert_eq!(child.stdout_exact_bytes(1), b"f");
+    child.close_stdout();
+    child.wait().unwrap().success();
+}
+
 #[test]
 fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);

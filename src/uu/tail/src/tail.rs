@@ -29,6 +29,8 @@ use follow::Observer;
 use memchr::{memchr_iter, memrchr_iter};
 use paths::{FileExtTail, HeaderPrinter, Input, InputKind, stdout_writer};
 use read::ReadAvailable;
+#[cfg(unix)]
+use rustix::fs::FileType;
 use std::cmp::Ordering;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write, stdin, stdout};
@@ -282,13 +284,13 @@ fn is_stdout<
 /// file that standard output writes to (`tail < f >> f`), which ends where
 /// it ended when we started. On macOS and Windows, such a file is not resolved
 /// to a path, so it is read here rather than by `tail_file`.
-fn stdin_limit() -> u64 {
+fn stdin_limit(#[cfg(unix)] stat: Option<&rustix::fs::Stat>) -> u64 {
     #[cfg(windows)]
     use std::os::windows::io::AsHandle;
 
     #[cfg(unix)]
-    if let Ok(st) = rustix::fs::fstat(stdin())
-        && rustix::fs::FileType::from_raw_mode(st.st_mode).is_file()
+    if let Some(st) = stat
+        && FileType::from_raw_mode(st.st_mode).is_file()
         && is_stdout(&stdin())
         && let Ok(pos) = rustix::fs::tell(stdin())
     {
@@ -357,9 +359,13 @@ fn tail_stdin(
             stdin_offset,
         )?;
     } else {
-        // pipe
         // Taken before the header, which may be appended to standard input.
-        let limit = stdin_limit();
+        #[cfg(unix)]
+        let stat = rustix::fs::fstat(stdin()).ok();
+        let limit = stdin_limit(
+            #[cfg(unix)]
+            stat.as_ref(),
+        );
         header_printer.print_input(input)?;
         if paths::stdin_is_bad_fd() {
             set_exit_code(1);
@@ -373,10 +379,54 @@ fn tail_stdin(
                     translate!("tail-error-reading-file", "file" => translate!("tail-stdin-header"), "error" => translate!("tail-bad-fd"))
                 );
             }
-        } else {
-            let mut reader = BufReader::new(stdin().take(limit));
-            unbounded_tail(&mut reader, settings)?;
+            return Ok(());
         }
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let skip = match settings.mode {
+            FilterMode::Bytes(Signum::PlusZero) => Some(0),
+            FilterMode::Bytes(Signum::Positive(n)) => Some(n - 1),
+            _ => None,
+        };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(mut skip) = skip
+            && settings.follow.is_none()
+            && stat.is_some_and(|st| FileType::from_raw_mode(st.st_mode).is_fifo())
+        {
+            use uucore::io::{RawWriter, StdinRaw};
+            use uucore::pipes::{discard_n_bytes, splice_unbounded_auto};
+
+            let input = StdinRaw::new();
+            let mut output = stdout();
+            // Finish any buffered header before writing directly to stdout.
+            output.flush()?;
+            if skip > 0 {
+                let (Ok(n) | Err(n)) = discard_n_bytes(&input, skip);
+                skip -= n;
+            }
+
+            // Splicing into another pipe preserves packet flags, so a short
+            // read downstream could discard the rest of a packet.
+            if skip == 0
+                && let Ok(st) = rustix::fs::fstat(&output)
+                && !FileType::from_raw_mode(st.st_mode).is_fifo()
+                && splice_unbounded_auto::<true>(&input, &mut output)
+                    .map_err(io::Error::from)?
+                    .is_ok()
+            {
+                return Ok(());
+            }
+
+            // Keep any bytes read past the skip and forward them without waiting for EOF.
+            let mut reader =
+                BufReader::with_capacity(chunks::BLOCK_SIZE as usize, ReadAvailable::new(input));
+            io::copy(&mut reader.by_ref().take(skip), &mut io::sink())?;
+            io::copy(&mut reader, &mut RawWriter(output))?;
+            return Ok(());
+        }
+
+        let mut reader = BufReader::new(stdin().take(limit));
+        unbounded_tail(&mut reader, settings)?;
     }
 
     Ok(())
