@@ -1020,3 +1020,33 @@ fn test_bidi_filename_error() {
         .fails_with_code(1)
         .stderr_contains(format!("comm: {name}: "));
 }
+
+// A stdin that cannot be read must not be taken for an empty one.
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" comm - /dev/null <&-"#)]
+#[case::write_only(r#"exec "$0" comm /dev/null - 0>/dev/null"#)]
+#[case::both_files(r#"exec "$0" comm - - <&-"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", command])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_only("comm: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_files_with_closed_stdin() {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.write("a", "x\n");
+    ts.fixtures.write("b", "x\ny\n");
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" comm a b <&-"#])
+        .arg(&ts.bin_path)
+        .succeeds()
+        .stdout_only("\t\tx\n\ty\n");
+}

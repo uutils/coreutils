@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Stdin, Write, stderr, stdin};
+use std::io::{self, BufRead, BufReader, BufWriter, Write, stderr};
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
 use uucore::i18n::collator::{
@@ -83,16 +83,24 @@ fn line_cmp(a: &[u8], b: &[u8], line_ending: u8, use_locale: bool) -> Ordering {
     }
 }
 
+// Unlike `std::io::Stdin`, this does not read EBADF as end of file.
+#[cfg(not(windows))]
+type StdinReader = BufReader<uucore::io::StdinRaw>;
+#[cfg(windows)]
+type StdinReader = io::StdinLock<'static>;
+
 enum Input {
-    // Locked per read rather than once, so that `comm - -` reads both operands
-    // from the one shared stdin buffer instead of blocking on a second lock.
-    Stdin(Stdin),
+    Stdin(StdinReader),
     FileIn(BufReader<File>),
 }
 
 impl Input {
     fn stdin() -> Self {
-        Self::Stdin(stdin())
+        #[cfg(not(windows))]
+        let stdin = BufReader::new(uucore::io::StdinRaw::new());
+        #[cfg(windows)]
+        let stdin = io::stdin().lock();
+        Self::Stdin(stdin)
     }
 
     fn from_file(f: File) -> Self {
@@ -114,7 +122,7 @@ impl LineReader {
         let line_ending = self.line_ending.into();
 
         let result = match &mut self.input {
-            Input::Stdin(r) => r.lock().read_until(line_ending, buf),
+            Input::Stdin(r) => r.read_until(line_ending, buf),
             Input::FileIn(r) => r.read_until(line_ending, buf),
         };
 
@@ -183,7 +191,8 @@ fn write_line_with_delimiter<W: Write>(writer: &mut W, delim: &[u8], line: &[u8]
 
 fn comm(
     a: &mut LineReader,
-    b: &mut LineReader,
+    // `None` for `comm - -`, which reads both files from the one buffer in `a`.
+    b: &mut Option<LineReader>,
     filename1: &OsString,
     filename2: &OsString,
     delim: &[u8],
@@ -207,6 +216,8 @@ fn comm(
         .map_err_context(|| locale_aware_shell_escape(filename1))?;
     let rb = &mut Vec::new();
     let mut nb = b
+        .as_mut()
+        .unwrap_or(a)
         .read_line(rb)
         .map_err_context(|| locale_aware_shell_escape(filename2))?;
 
@@ -265,6 +276,8 @@ fn comm(
                 }
                 rb.clear();
                 nb = b
+                    .as_mut()
+                    .unwrap_or(a)
                     .read_line(rb)
                     .map_err_context(|| locale_aware_shell_escape(filename2))?;
                 total_col_2 += 1;
@@ -285,6 +298,8 @@ fn comm(
                     .read_line(ra)
                     .map_err_context(|| locale_aware_shell_escape(filename1))?;
                 nb = b
+                    .as_mut()
+                    .unwrap_or(a)
                     .read_line(rb)
                     .map_err_context(|| locale_aware_shell_escape(filename2))?;
                 total_col_3 += 1;
@@ -364,8 +379,14 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let filename2 = matches.get_one::<OsString>(options::FILE_2).unwrap();
     let mut f1 = open_file(filename1, line_ending)
         .map_err_context(|| locale_aware_shell_escape(filename1))?;
-    let mut f2 = open_file(filename2, line_ending)
-        .map_err_context(|| locale_aware_shell_escape(filename2))?;
+    let mut f2 = if filename1 == "-" && filename2 == "-" {
+        None
+    } else {
+        Some(
+            open_file(filename2, line_ending)
+                .map_err_context(|| locale_aware_shell_escape(filename2))?,
+        )
+    };
 
     // Due to default_value(), there must be at least one value here, thus unwrap() must not panic.
     let all_delimiters = matches
