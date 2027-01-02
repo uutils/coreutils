@@ -66,3 +66,21 @@ fn test_full() {
             .stderr_is("true: No space left on device\n");
     }
 }
+
+#[test]
+#[cfg(all(feature = "true", target_os = "linux", not(wasi_runner)))]
+fn test_closed_stdio_rust_std_cannot_open_dev_null() {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = uutests::util::TestScenario::new("true");
+    ts.cmd("unshare")
+        .args(&["-rm", "sh", "-c"])
+        .arg(format!(
+            "mount -t tmpfs tmpfs /dev && {} true <&- >&- 2>&-",
+            ts.bin_path.display()
+        ))
+        .succeeds()
+        .no_output();
+}
