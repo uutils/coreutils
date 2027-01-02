@@ -6,10 +6,15 @@
 // spell-checker:ignore winsize Openpty openpty xpixel ypixel ptyprocess
 
 #[cfg(unix)]
+use rstest::rstest;
+#[cfg(unix)]
 use std::thread::sleep;
 use uutests::new_ucmd;
 #[cfg(unix)]
-use uutests::{util::TestScenario, util_name};
+use uutests::{
+    util::{TerminalSimulation, TestScenario},
+    util_name,
+};
 
 // General observation: nohup.out will not be created in tests run by cargo test
 // because stdin/stdout is not attached to a TTY.
@@ -210,40 +215,32 @@ fn test_nohup_fallback_to_home() {
         .current_dir(&readonly_path)
         .terminal_simulation(true)
         .args(&["echo", "fallback test"])
-        .run(); // Use run() instead of succeeds() since it might fail
+        .run();
 
     // Restore permissions for cleanup before any assertions
     let mut perms = fs::metadata(&readonly_path).unwrap().permissions();
     perms.set_mode(0o755);
     fs::set_permissions(&readonly_path, perms).unwrap();
 
-    // Should mention HOME/nohup.out in stderr if it fell back
-    let stderr_str = String::from_utf8_lossy(result.stderr());
     let home_nohup = format!("{home_dir}/nohup.out");
-
-    // Check either stderr mentions the HOME path or the file was created in HOME
-    sleep(std::time::Duration::from_millis(50));
-    assert!(
-        stderr_str.contains(&home_nohup) || std::path::Path::new(&home_nohup).exists(),
-        "nohup should fall back to HOME when cwd is not writable. stderr: {stderr_str}"
+    result.success().no_stdout();
+    assert_eq!(
+        result.stderr_str().trim(),
+        format!("nohup: ignoring input and appending output to '{home_nohup}'")
     );
+    assert!(!at.file_exists("readonly_dir/nohup.out"));
+    assert_eq!(at.read("home/nohup.out"), "fallback test\n");
 }
 
-// Test that nohup exits with 127 when command is not found
-// or 126 when command exists but is not executable
+// Test that nohup exits with 127 when the command cannot be found
 #[test]
 fn test_nohup_command_not_found() {
     let command = "this-command-definitely-does-not-exist-anywhere";
-    let result = new_ucmd!().arg(command).fails();
-
-    result.stderr_contains(format!("failed to run command '{command}'"));
-
-    // Accept either 126 (cannot execute) or 127 (command not found)
-    let code = result.try_exit_status().and_then(|s| s.code());
-    assert!(
-        code == Some(126) || code == Some(127),
-        "Expected exit code 126 or 127, got: {code:?}"
-    );
+    new_ucmd!()
+        .arg(command)
+        .fails_with_code(127)
+        .no_stdout()
+        .stderr_contains(format!("failed to run command '{command}'"));
 }
 
 #[test]
@@ -410,4 +407,155 @@ fn test_nohup_help_and_version() {
         .arg("--version")
         .succeeds()
         .stdout_matches(&Regex::new(r"^nohup \(uutils coreutils\) (\d+\.\d+\.\d+)\n$").unwrap());
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::non_executable_file(false)]
+#[case::directory(true)]
+fn test_nohup_command_cannot_invoke(#[case] is_dir: bool) {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    let target = if is_dir {
+        at.mkdir("a_dir");
+        at.plus("a_dir")
+    } else {
+        at.touch("not_executable");
+        at.set_mode("not_executable", 0o644);
+        at.plus("not_executable")
+    };
+    ts.ucmd()
+        .arg(&target)
+        .fails_with_code(126)
+        .no_stdout()
+        .stderr_contains("failed to run command");
+}
+
+// When ./nohup.out cannot be opened and HOME is unset, nohup fails with
+// OpenFailed (125 by default, 127 with POSIXLY_CORRECT) and reports only
+// the cwd path.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "openbsd"
+))]
+#[rstest]
+#[case::default(None, 125)]
+#[case::posixly_correct(Some("1"), 127)]
+fn test_nohup_cannot_open_output_file_without_home(
+    #[case] posixly_correct: Option<&str>,
+    #[case] expected_code: i32,
+) {
+    if rustix::process::geteuid().is_root() {
+        println!("Skipping test when running as root (file permissions bypassed)");
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("readonly_dir");
+    let readonly_path = at.plus("readonly_dir");
+    at.set_mode("readonly_dir", 0o555);
+
+    // UCommand clears the environment by default, so HOME is unset here.
+    let mut cmd = ts.ucmd();
+    if let Some(val) = posixly_correct {
+        cmd.env("POSIXLY_CORRECT", val);
+    }
+    let res = cmd
+        .current_dir(&readonly_path)
+        .terminal_simulation(true)
+        .args(&["echo", "never run"])
+        .run();
+
+    // Restore permissions before asserting so cleanup always succeeds.
+    at.set_mode("readonly_dir", 0o755);
+
+    res.code_is(expected_code).no_stdout();
+    let stderr = res.stderr_str();
+    assert!(
+        stderr.contains("nohup: failed to open 'nohup.out'"),
+        "expected open failure message, got: {stderr:?}"
+    );
+    assert_eq!(
+        stderr.matches("failed to open").count(),
+        1,
+        "without HOME, only nohup.out should be reported: {stderr:?}"
+    );
+    assert!(!at.file_exists("readonly_dir/nohup.out"));
+}
+
+// Running with a simulated TTY and a command whose exec fails exercises the
+// full Unix file descriptor replacement path while returning normally from
+// exec (so post-exec error reporting goes into nohup.out and exit code is 126).
+#[test]
+#[cfg(unix)]
+fn test_nohup_tty_setup_with_exec_failure() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    at.touch("not_executable");
+    at.set_mode("not_executable", 0o644);
+    let cmd_path = at.plus("not_executable");
+
+    let res = ts
+        .ucmd()
+        .terminal_simulation(true)
+        .arg(&cmd_path)
+        .fails_with_code(126);
+
+    res.no_stdout();
+    assert_eq!(
+        res.stderr_str().trim(),
+        "nohup: ignoring input and appending output to 'nohup.out'"
+    );
+
+    let content = at.read("nohup.out");
+    assert!(
+        content.contains("nohup: failed to run command"),
+        "expected exec failure in nohup.out, got: {content:?}"
+    );
+}
+
+// When only stderr is a terminal (stdout is already redirected), stderr is
+// redirected into stdout without creating nohup.out.
+#[test]
+#[cfg(unix)]
+fn test_nohup_only_stderr_is_tty() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    ts.ucmd()
+        .terminal_sim_stdio(TerminalSimulation {
+            stderr: true,
+            ..Default::default()
+        })
+        .args(&["sh", "-c", "echo out_msg; echo err_msg >&2"])
+        .succeeds()
+        .stdout_only("out_msg\nerr_msg\n");
+    assert!(!at.file_exists("nohup.out"));
+}
+
+// When only stdout is a terminal, piped stdin is preserved, stdout goes to
+// nohup.out, and piped stderr remains on stderr rather than going to nohup.out.
+#[test]
+#[cfg(unix)]
+fn test_nohup_only_stdout_is_tty() {
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+
+    ts.ucmd()
+        .terminal_sim_stdio(TerminalSimulation {
+            stdout: true,
+            ..Default::default()
+        })
+        .pipe_in("from pipe\n")
+        .args(&["sh", "-c", "cat; echo err_msg >&2"])
+        .succeeds()
+        .stderr_only("nohup: ignoring input and appending output to 'nohup.out'\nerr_msg\n");
+
+    let content = at.read("nohup.out");
+    assert_eq!(content, "from pipe\n");
 }
