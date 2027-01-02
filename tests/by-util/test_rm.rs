@@ -705,6 +705,119 @@ fn test_descend_directory() {
     assert!(!at.file_exists(file_2));
 }
 
+#[test]
+fn test_regular_file_prompt_and_decline() {
+    let (at, mut command) = at_and_ucmd!();
+    at.write("file", "keep");
+    command
+        .args(&["-i", "file"])
+        .pipe_in("n\n")
+        .succeeds()
+        .no_stdout()
+        .stderr_is("rm: remove regular file 'file'? ");
+    assert_eq!(at.read("file"), "keep");
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_raw_name_in_declined_prompt() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let name = OsStr::from_bytes(b"raw-\xff");
+    let (at, mut command) = at_and_ucmd!();
+    std::fs::write(at.plus(name), "keep").unwrap();
+    command
+        .env("LC_ALL", "C")
+        .arg("-i")
+        .arg(name)
+        .pipe_in("n\n")
+        .succeeds()
+        .no_stdout()
+        .stderr_is("rm: remove regular file 'raw-'$'\\377'? ");
+    assert_eq!(std::fs::read(at.plus(name)).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_recursive_regular_file_prompt() {
+    let (at, mut command) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("dir/child", "data");
+    command
+        .args(&["-ri", "dir"])
+        .pipe_in("y\ny\ny\n")
+        .succeeds()
+        .stderr_only(concat!(
+            "rm: descend into directory 'dir'? ",
+            "rm: remove regular file 'dir/child'? ",
+            "rm: remove directory 'dir'? "
+        ));
+    assert!(!at.dir_exists("dir"));
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
+#[test]
+fn test_recursive_raw_directory_prompt() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let (at, mut command) = at_and_ucmd!();
+    at.mkdir("dir");
+    let child = at.plus(OsStr::from_bytes(b"dir/raw-\xff"));
+    std::fs::create_dir(&child).unwrap();
+    command
+        .env("LC_ALL", "C")
+        .args(&["-ri", "dir"])
+        .pipe_in("y\nn\nn\n")
+        .succeeds()
+        .stderr_contains("remove directory 'dir/raw-'$'\\377'? ");
+    assert!(child.is_dir());
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoFifo)]
+#[test]
+fn test_fifo_prompt() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.mkdir("dir");
+    at.mkfifo("dir/pipe");
+    scene
+        .ucmd()
+        .args(&["-i", "dir/pipe"])
+        .pipe_in("n\n")
+        .succeeds()
+        .stderr_only("rm: remove fifo 'dir/pipe'? ");
+    assert!(at.is_fifo("dir/pipe"));
+    scene
+        .ucmd()
+        .args(&["-ri", "dir"])
+        .pipe_in("y\ny\ny\n")
+        .succeeds()
+        .stderr_contains("remove fifo 'dir/pipe'? ");
+    assert!(!at.dir_exists("dir"));
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_write_protected_socket_prompt() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    let (at, mut command) = at_and_ucmd!();
+    let socket = at.plus("socket");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o400)).unwrap();
+    command
+        .args(&["-i", "socket"])
+        .pipe_in("n\n")
+        .succeeds()
+        .stderr_only("rm: remove write-protected socket 'socket'? ");
+    assert!(socket.exists());
+}
+
 #[cfg(feature = "chmod")]
 #[test]
 fn test_prompts() {

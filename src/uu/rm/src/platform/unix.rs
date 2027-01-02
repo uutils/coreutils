@@ -14,7 +14,6 @@ use std::io::{IsTerminal, stdin};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use uucore::display::Quotable;
 use uucore::error::{FromIo, strip_errno};
 use uucore::prompt_yes;
 use uucore::safe_traversal::{DirFd, FileInfo, FileStat, OPEN_DIR_FDS, SymlinkBehavior};
@@ -22,9 +21,10 @@ use uucore::show_error;
 use uucore::translate;
 
 use super::super::{
-    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend, remove_file,
-    report_verbose_write_error, show_permission_denied_error, show_removal_error,
-    verbose_removed_directory, verbose_removed_file,
+    InteractiveMode, Options, QuotedPath, file_description, is_dir_empty, is_readable_metadata,
+    prompt_descend, prompt_remove_file, remove_file, report_verbose_write_error,
+    show_permission_denied_error, show_removal_error, verbose_removed_directory,
+    verbose_removed_file,
 };
 
 #[inline]
@@ -43,38 +43,18 @@ fn prompt_file_with_stat(path: &Path, stat: &FileStat, options: &Options) -> boo
         return true;
     }
 
-    let is_symlink = ((stat.st_mode as libc::mode_t) & libc::S_IFMT) == libc::S_IFLNK;
-    let writable = mode_writable(stat.st_mode as libc::mode_t);
-    let len = stat.st_size as u64;
-    let stdin_ok = options.__presume_input_tty.unwrap_or(false) || stdin().is_terminal();
-
-    // Match original behaviour:
-    // - Interactive::Always: always prompt; use non-protected wording when writable,
-    //   otherwise fall through to protected wording.
-    if options.interactive == InteractiveMode::Always {
-        if is_symlink {
-            return prompt_yes!("remove symbolic link {}?", path.quote());
-        }
-        if writable {
-            return if len == 0 {
-                prompt_yes!("remove regular empty file {}?", path.quote())
-            } else {
-                prompt_yes!("remove file {}?", path.quote())
-            };
-        }
-        // Not writable: use protected wording below
+    let mode = stat.st_mode as libc::mode_t;
+    let kind = mode & libc::S_IFMT;
+    if kind == libc::S_IFLNK {
+        return options.interactive != InteractiveMode::Always
+            || prompt_yes!("remove symbolic link {}?", QuotedPath(path.as_os_str()));
     }
-
-    // Interactive::Once or ::PromptProtected (and non-writable Always) paths
-    match (stdin_ok, writable, len == 0) {
-        (false, _, _) if options.interactive == InteractiveMode::PromptProtected => true,
-        (_, true, _) => true,
-        (_, false, true) => prompt_yes!(
-            "remove write-protected regular empty file {}?",
-            path.quote()
-        ),
-        _ => prompt_yes!("remove write-protected regular file {}?", path.quote()),
-    }
+    prompt_remove_file(
+        path,
+        options,
+        mode_writable(mode),
+        file_description(kind, stat.st_size == 0),
+    )
 }
 
 /// Directory prompt that reuses existing stat data to avoid extra statx calls
@@ -92,16 +72,21 @@ fn prompt_dir_with_mode(path: &Path, mode: libc::mode_t, options: &Options) -> b
         | (false, false, false, InteractiveMode::Never) => true,
         (_, false, false, _) => prompt_yes!(
             "attempt removal of inaccessible directory {}?",
-            path.quote()
+            QuotedPath(path.as_os_str())
         ),
         (_, false, true, InteractiveMode::Always) => {
             prompt_yes!(
                 "attempt removal of inaccessible directory {}?",
-                path.quote()
+                QuotedPath(path.as_os_str())
             )
         }
-        (_, true, false, _) => prompt_yes!("remove write-protected directory {}?", path.quote()),
-        (_, _, _, InteractiveMode::Always) => prompt_yes!("remove directory {}?", path.quote()),
+        (_, true, false, _) => prompt_yes!(
+            "remove write-protected directory {}?",
+            QuotedPath(path.as_os_str())
+        ),
+        (_, _, _, InteractiveMode::Always) => {
+            prompt_yes!("remove directory {}?", QuotedPath(path.as_os_str()))
+        }
         (_, _, _, _) => true,
     }
 }
@@ -134,7 +119,11 @@ pub fn safe_remove_file(
         }
         Err(e) => {
             if e.kind() == std::io::ErrorKind::PermissionDenied {
-                show_error!("cannot remove {}: {}", path.quote(), strip_errno(&e));
+                show_error!(
+                    "{}: {}",
+                    translate!("rm-error-cannot-remove", "file" => QuotedPath(path.as_os_str())),
+                    strip_errno(&e)
+                );
             } else {
                 let _ = show_removal_error(e, path);
             }
@@ -164,8 +153,9 @@ pub fn safe_remove_empty_dir(
             Some(false)
         }
         Err(e) => {
-            let e =
-                e.map_err_context(|| translate!("rm-error-cannot-remove", "file" => path.quote()));
+            let e = e.map_err_context(
+                || translate!("rm-error-cannot-remove", "file" => QuotedPath(path.as_os_str())),
+            );
             show_error!("{e}");
             Some(true)
         }
@@ -182,7 +172,9 @@ fn handle_error_with_force(e: std::io::Error, path: &Path, options: &Options) ->
     }
 
     if !options.force {
-        let e = e.map_err_context(|| translate!("rm-error-cannot-remove", "file" => path.quote()));
+        let e = e.map_err_context(
+            || translate!("rm-error-cannot-remove", "file" => QuotedPath(path.as_os_str())),
+        );
         show_error!("{e}");
     }
     !options.force
@@ -220,8 +212,9 @@ fn handle_unlink(
     options: &Options,
 ) -> bool {
     if let Err(e) = dir_fd.unlink_at(entry_name, is_dir) {
-        let e = e
-            .map_err_context(|| translate!("rm-error-cannot-remove", "file" => entry_path.quote()));
+        let e = e.map_err_context(
+            || translate!("rm-error-cannot-remove", "file" => QuotedPath(entry_path.as_os_str())),
+        );
         show_error!("{e}");
         true
     } else {
@@ -282,7 +275,7 @@ fn parent_device(path: &Path) -> Option<u64> {
 fn show_preserve_root_all_skip(path: &Path) {
     show_error!(
         "{}",
-        translate!("rm-error-skipping-different-device", "file" => path.quote())
+        translate!("rm-error-skipping-different-device", "file" => QuotedPath(path.as_os_str()))
     );
     show_error!("{}", translate!("rm-error-and-preserve-root-all-in-effect"));
 }
@@ -353,7 +346,7 @@ pub fn safe_remove_dir_recursive(
             // lands here too, so don't claim ELOOP.
             show_error!(
                 "{}",
-                translate!("rm-error-cannot-remove-changed", "file" => path.quote())
+                translate!("rm-error-cannot-remove-changed", "file" => QuotedPath(path.as_os_str()))
             );
             return true;
         }
@@ -547,7 +540,7 @@ pub fn safe_remove_dir_recursive_impl(
             if options.one_fs && entry.dev != root.dev {
                 show_error!(
                     "{}",
-                    translate!("rm-error-skipping-different-device", "file" => path_of(&path_buf).quote())
+                    translate!("rm-error-skipping-different-device", "file" => QuotedPath(path_of(&path_buf).as_os_str()))
                 );
                 error = true;
                 break 'entry false;
