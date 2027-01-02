@@ -454,6 +454,35 @@ pub fn display_items(
     }
 }
 
+/// Replaces invalid UTF-8 bytes with NUL (zero display width) so `ansi_width`
+/// measures raw byte slices without counting invalid bytes as width-1
+/// replacement characters.
+fn sanitize_for_width(bytes: &[u8]) -> Cow<'_, str> {
+    if let Ok(s) = str::from_utf8(bytes) {
+        return Cow::Borrowed(s);
+    }
+    let mut sanitized = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        sanitized.push_str(chunk.valid());
+        sanitized.extend(iter::repeat_n('\0', chunk.invalid().len()));
+    }
+    Cow::Owned(sanitized)
+}
+
+fn display_width(bytes: &[u8]) -> usize {
+    ansi_width(&sanitize_for_width(bytes))
+}
+
+fn write_repeated<W: Write>(out: &mut W, byte: u8, mut count: usize) -> std::io::Result<()> {
+    let buf = [byte; 64];
+    while count > 0 {
+        let n = count.min(buf.len());
+        out.write_all(&buf[..n])?;
+        count -= n;
+    }
+    Ok(())
+}
+
 /// Displays items in comma-separated format, wrapping at terminal width.
 fn display_commas_format(
     names: impl Iterator<Item = DisplayWithQuote>,
@@ -461,16 +490,17 @@ fn display_commas_format(
     line_ending: LineEnding,
     out: &mut BufWriter<Stdout>,
 ) -> UResult<()> {
+    let width = usize::from(width);
     let mut names = names.peekable();
     let mut current_col = 0;
     if let Some(name) = names.next() {
         write_os_str(out, &name.displayed)?;
-        current_col = ansi_width(&name.displayed.to_string_lossy()) as u16 + 2;
+        current_col = display_width(&os_str_as_bytes_lossy(&name.displayed)) + 2;
     }
     while let Some(name) = names.next() {
-        let name_width = ansi_width(&name.displayed.to_string_lossy()) as u16;
+        let name_width = display_width(&os_str_as_bytes_lossy(&name.displayed));
         // If the width is 0 we print one single line
-        if width != 0 && current_col + name_width + u16::from(names.peek().is_some()) > width {
+        if width != 0 && current_col + name_width + usize::from(names.peek().is_some()) > width {
             current_col = name_width + 2;
             writeln!(out, ",")?;
         } else {
@@ -500,6 +530,69 @@ fn display_oneline_format(
     Ok(())
 }
 
+/// Writes grid entries as raw bytes using the layout computed by `term_grid::Grid`.
+fn write_raw_grid<W: Write, T: AsRef<str>>(
+    out: &mut W,
+    entries: &[DisplayWithQuote],
+    grid: &Grid<T>,
+    direction: Direction,
+    quoted: bool,
+    tab_size: usize,
+) -> std::io::Result<()> {
+    let num_rows = grid.row_count();
+    let col_widths = grid.column_widths();
+    let num_cols = col_widths.len();
+
+    for y in 0..num_rows {
+        let mut cursor = 0;
+        for (x, &col_width) in col_widths.iter().enumerate() {
+            let (current, offset) = match direction {
+                Direction::LeftToRight => (y * num_cols + x, 1),
+                Direction::TopToBottom => (y + num_rows * x, num_rows),
+            };
+            if current >= entries.len() {
+                break;
+            }
+
+            let din = &entries[current];
+            let needs_space = quoted && !din.starts_with_quote;
+            if needs_space {
+                out.write_all(b" ")?;
+            }
+            write_os_str(out, &din.displayed)?;
+
+            let last_in_row = x == num_cols - 1;
+            if last_in_row || current + offset >= entries.len() {
+                break;
+            }
+
+            let cell_width =
+                usize::from(needs_space) + display_width(&os_str_as_bytes_lossy(&din.displayed));
+            let total_spaces = col_width.saturating_sub(cell_width) + DEFAULT_SEPARATOR_SIZE;
+
+            if tab_size == 0 {
+                write_repeated(out, b' ', total_spaces)?;
+            } else {
+                cursor += cell_width;
+                let closest_tab = tab_size - (cursor % tab_size);
+                if closest_tab > total_spaces {
+                    write_repeated(out, b' ', total_spaces)?;
+                } else {
+                    let rest_spaces = total_spaces - closest_tab;
+                    let tabs = 1 + (rest_spaces / tab_size);
+                    let spaces = rest_spaces % tab_size;
+                    write_repeated(out, b'\t', tabs)?;
+                    write_repeated(out, b' ', spaces)?;
+                }
+                cursor += total_spaces;
+            }
+        }
+        out.write_all(b"\n")?;
+    }
+
+    Ok(())
+}
+
 fn display_grid(
     names: impl Iterator<Item = DisplayWithQuote>,
     width: u16,
@@ -522,32 +615,54 @@ fn display_grid(
             writeln!(out)?;
         }
     } else {
-        let names: Vec<String> = {
-            let mut buf = Vec::new();
-            names
-                .map(|din| {
-                    // In case some names are quoted, GNU adds a space before each
-                    // entry that does not start with a quote to make it prettier
-                    // on multiline.
-                    //
-                    // Example:
-                    // ```
-                    // $ ls
-                    // 'a\nb'   bar
-                    //  foo     baz
-                    // ^       ^
-                    // These spaces is added
-                    // ```
-                    // FIXME: the Grid crate only supports &str, so can't display raw bytes
-                    buf.clear();
-                    if quoted && !din.starts_with_quote {
-                        buf.push(b' ');
+        let entries: Vec<DisplayWithQuote> = names.collect();
+        if entries.is_empty() {
+            return Ok(());
+        }
+
+        let mut all_valid_utf8 = true;
+        let sanitized: Vec<Cow<'_, str>> = entries
+            .iter()
+            .map(|din| {
+                // In case some names are quoted, GNU adds a space before each
+                // entry that does not start with a quote to make it prettier
+                // on multiline.
+                //
+                // Example:
+                // ```
+                // $ ls
+                // 'a\nb'   bar
+                //  foo     baz
+                // ^       ^
+                // These spaces is added
+                // ```
+                let needs_space = quoted && !din.starts_with_quote;
+                if let Some(s) = din.displayed.to_str() {
+                    if needs_space {
+                        let mut cell = String::with_capacity(1 + s.len());
+                        cell.push(' ');
+                        cell.push_str(s);
+                        Cow::Owned(cell)
+                    } else {
+                        Cow::Borrowed(s)
                     }
-                    buf.extend(din.displayed.as_encoded_bytes());
-                    String::from_utf8_lossy(&buf).into_owned()
-                })
-                .collect()
-        };
+                } else {
+                    let bytes = os_str_as_bytes_lossy(&din.displayed);
+                    let content = sanitize_for_width(&bytes);
+                    if matches!(content, Cow::Owned(_)) {
+                        all_valid_utf8 = false;
+                    }
+                    if needs_space {
+                        let mut cell = String::with_capacity(1 + content.len());
+                        cell.push(' ');
+                        cell.push_str(&content);
+                        Cow::Owned(cell)
+                    } else {
+                        Cow::Owned(content.into_owned())
+                    }
+                }
+            })
+            .collect();
 
         // Since tab_size=0 means no \t, use Spaces separator for optimization.
         let filling = match tab_size {
@@ -559,14 +674,18 @@ fn display_grid(
         };
 
         let grid = Grid::new(
-            names,
+            sanitized,
             GridOptions {
                 filling,
                 direction,
                 width: width as usize,
             },
         );
-        write!(out, "{grid}")?;
+        if all_valid_utf8 {
+            write!(out, "{grid}")?;
+        } else {
+            write_raw_grid(out, &entries, &grid, direction, quoted, tab_size)?;
+        }
     }
     Ok(())
 }
@@ -1081,7 +1200,7 @@ fn display_item_long(
             None,
             None,
             state.style_manager.as_mut(),
-            LazyCell::new(|| ansi_width(&String::from_utf8_lossy(&state.display_buf))),
+            LazyCell::new(|| display_width(&state.display_buf)),
         );
 
         let needs_space = quoted && !item_display.starts_with_quote;
@@ -1185,7 +1304,7 @@ fn display_item_long(
             None,
             None,
             state.style_manager.as_mut(),
-            LazyCell::new(|| ansi_width(&String::from_utf8_lossy(&state.display_buf))),
+            LazyCell::new(|| display_width(&state.display_buf)),
         );
         let date_len = 12;
 
@@ -1454,4 +1573,25 @@ fn os_str_starts_with(haystack: &OsStr, needle: &[u8]) -> bool {
 
 fn write_os_str<W: Write>(writer: &mut W, string: &OsStr) -> std::io::Result<()> {
     writer.write_all(&os_str_as_bytes_lossy(string))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_display_width_bytes() {
+        // spell-checker:disable
+        // Valid U+FFFD has width 1; invalid bytes have width 0 without merging ESC/[ or breaking OSC.
+        assert_eq!(display_width(b""), 0);
+        assert_eq!(display_width("漢".as_bytes()), 2);
+        assert_eq!(display_width("a\u{fffd}b".as_bytes()), 3);
+        assert_eq!(display_width(b"a\xffb"), 2);
+        assert_eq!(display_width(b"\xff\xfe"), 0);
+        assert_eq!(display_width(b"a\xe2\x82b"), 2);
+        assert_eq!(display_width(b"\x1b[01;32ma\xffb\x1b[0m"), 2);
+        assert_eq!(display_width(b"\x1b\xff[31m"), 4);
+        assert_eq!(display_width(b"\x1b]8;;a\xffb\x07ok"), 2);
+        // spell-checker:enable
+    }
 }
