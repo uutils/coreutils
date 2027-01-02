@@ -25,7 +25,7 @@ du-help-bytes = équivalent à '--apparent-size --block-size=1'
 du-help-total = produire un total général
 du-help-max-depth = afficher le total pour un répertoire (ou fichier, avec --all) seulement s'il est à N niveaux ou moins sous l'argument de ligne de commande ; --max-depth=0 est identique à --summarize
 du-help-human-readable = afficher les tailles dans un format lisible par l'homme (p. ex., 1K 234M 2G)
-du-help-inodes = lister les informations d'utilisation des inodes au lieu de l'utilisation des blocs comme --block-size=1K
+du-help-inodes = lister les informations d'utilisation des inodes au lieu de l'utilisation des blocs
 du-help-block-size-1k = comme --block-size=1K
 du-help-count-links = compter les tailles plusieurs fois si liées en dur
 du-help-dereference = suivre tous les liens symboliques

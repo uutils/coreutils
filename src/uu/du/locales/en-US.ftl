@@ -25,7 +25,7 @@ du-help-bytes = equivalent to '--apparent-size --block-size=1'
 du-help-total = produce a grand total
 du-help-max-depth = print the total for a directory (or file, with --all) only if it is N or fewer levels below the command line argument;  --max-depth=0 is the same as --summarize
 du-help-human-readable = print sizes in human readable format (e.g., 1K 234M 2G)
-du-help-inodes = list inode usage information instead of block usage like --block-size=1K
+du-help-inodes = list inode usage information instead of block usage
 du-help-block-size-1k = like --block-size=1K
 du-help-count-links = count sizes many times if hard linked
 du-help-dereference = follow all symbolic links
