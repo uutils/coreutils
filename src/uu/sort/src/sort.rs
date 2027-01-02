@@ -2255,9 +2255,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     settings.ignore_non_printing = ignore_non_printing && !dictionary_order;
     settings.ignore_case = ignore_case;
 
+    let available = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
     let threads = match matches.get_one::<String>(options::PARALLEL) {
-        Some(value) => parse_parallel(value)?,
-        None => std::thread::available_parallelism().map_or(1, |n| n.get() as u64),
+        Some(value) => parse_parallel(value)?.min(available),
+        None => available,
     };
     // WASI doesn't support threads, so the value is only validated there
     #[cfg(not(target_os = "wasi"))]
