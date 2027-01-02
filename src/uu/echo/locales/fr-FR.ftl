@@ -20,5 +20,3 @@ echo-after-help = Affiche la ou les CHAÎNE(s) sur la sortie standard.
 echo-help-no-newline = ne pas afficher la nouvelle ligne finale
 echo-help-enable-escapes = activer l'interprétation des séquences d'échappement
 echo-help-disable-escapes = désactiver l'interprétation des séquences d'échappement (par défaut)
-
-echo-error-non-utf8 = Arguments non-UTF-8 fournis, mais cette plateforme ne les prend pas en charge

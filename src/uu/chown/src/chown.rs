@@ -8,7 +8,7 @@
 use uucore::display::Quotable;
 pub use uucore::entries::{self, Group, Locate, Passwd};
 use uucore::error::{FromIo, UResult, USimpleError};
-use uucore::perms::{GidUidOwnerFilter, IfFrom, chown_base, options};
+use uucore::perms::{GidUidOwnerFilter, IfFrom, chown_base, display_id, options};
 use uucore::{format_usage, show_warning, translate};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -21,10 +21,10 @@ use std::os::unix::fs::MetadataExt;
 fn parse_gid_uid_and_filter(matches: &ArgMatches) -> UResult<GidUidOwnerFilter> {
     let filter = if let Some(spec) = matches.get_one::<OsString>(options::FROM) {
         match parse_spec(spec, ':')? {
-            (Some(uid), None) => IfFrom::User(uid),
-            (None, Some(gid)) => IfFrom::Group(gid),
-            (Some(uid), Some(gid)) => IfFrom::UserGroup(uid, gid),
-            (None, None) => IfFrom::All,
+            (Some(uid), None, _) => IfFrom::User(uid),
+            (None, Some(gid), _) => IfFrom::Group(gid),
+            (Some(uid), Some(gid), _) => IfFrom::UserGroup(uid, gid),
+            (None, None, _) => IfFrom::All,
         }
     } else {
         IfFrom::All
@@ -48,10 +48,7 @@ fn parse_gid_uid_and_filter(matches: &ArgMatches) -> UResult<GidUidOwnerFilter> 
         );
     } else {
         let spec = matches.get_one::<OsString>(options::ARG_OWNER).unwrap();
-        let (u, g) = parse_spec(spec, ':')?;
-        raw_owner = spec.to_string_lossy().into_owned();
-        dest_uid = u;
-        dest_gid = g;
+        (dest_uid, dest_gid, raw_owner) = parse_spec(spec, ':')?;
     }
     Ok(GidUidOwnerFilter {
         dest_gid,
@@ -204,7 +201,10 @@ fn parse_gid(group: &OsStr, spec: &OsStr) -> UResult<Option<u32>> {
 /// separator between the owner and group; calling code should set
 /// this to `':'`. If a separator is given but the group is omitted
 /// (as in `"owner:"`), the group is set to the owner's login group.
-fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>)> {
+///
+/// Also returns the spec as shown in verbose messages: `owner:group`,
+/// without the `+` that forces an ID and with the login group filled in.
+fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>, String)> {
     assert!(['.', ':'].contains(&sep));
     let bytes = spec.as_bytes();
     let mut args = bytes.splitn(2, |&c| c == sep as u8);
@@ -215,7 +215,7 @@ fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>)> {
     if sep == ':' && !bytes.contains(&b':') && bytes.contains(&b'.') {
         if let Ok(uid) = parse_uid(user, spec) {
             let gid = parse_gid(group, spec)?;
-            return Ok((uid, gid));
+            return Ok((uid, gid, display_spec(user, group)));
         }
         show_warning!(
             "{}",
@@ -232,7 +232,15 @@ fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>)> {
             .ok()
             .and_then(|name| Passwd::locate(name.as_c_str()).ok());
         return match passwd {
-            Some(passwd) => Ok((Some(passwd.uid), Some(passwd.gid))),
+            Some(passwd) => {
+                let login_group =
+                    entries::gid2grp(passwd.gid).unwrap_or_else(|_| passwd.gid.to_string());
+                Ok((
+                    Some(passwd.uid),
+                    Some(passwd.gid),
+                    display_spec(user, OsStr::new(&login_group)),
+                ))
+            }
             _ => Err(USimpleError::new(
                 1,
                 translate!("chown-error-invalid-spec", "spec" => spec.quote()),
@@ -240,12 +248,28 @@ fn parse_spec(spec: &OsStr, sep: char) -> UResult<(Option<u32>, Option<u32>)> {
         };
     }
 
-    Ok((parse_uid(user, spec)?, parse_gid(group, spec)?))
+    Ok((
+        parse_uid(user, spec)?,
+        parse_gid(group, spec)?,
+        display_spec(user, group),
+    ))
+}
+
+fn display_spec(user: &OsStr, group: &OsStr) -> String {
+    let (user, group) = (display_id(user), display_id(group));
+    if group.is_empty() {
+        user
+    } else if user.is_empty() {
+        group
+    } else {
+        format!("{user}:{group}")
+    }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+    use rstest::rstest;
     use uucore::locale;
 
     #[test]
@@ -253,9 +277,18 @@ mod test {
         temp_env::with_var("LANG", Some("C"), || {
             let _ = locale::setup_localization("chown");
         });
-        assert!(matches!(parse_spec(OsStr::new(":"), ':'), Ok((None, None))));
-        assert!(matches!(parse_spec(OsStr::new("."), ':'), Ok((None, None))));
-        assert!(matches!(parse_spec(OsStr::new("."), '.'), Ok((None, None))));
+        assert!(matches!(
+            parse_spec(OsStr::new(":"), ':'),
+            Ok((None, None, _))
+        ));
+        assert!(matches!(
+            parse_spec(OsStr::new("."), ':'),
+            Ok((None, None, _))
+        ));
+        assert!(matches!(
+            parse_spec(OsStr::new("."), '.'),
+            Ok((None, None, _))
+        ));
         assert!(
             format!("{}", parse_spec(OsStr::new("::"), ':').err().unwrap())
                 .starts_with("invalid group: ")
@@ -270,9 +303,11 @@ mod test {
     #[test]
     fn test_parse_spec_login_group() {
         if let Ok(passwd) = Passwd::locate("root") {
-            let (uid, gid) = parse_spec(OsStr::new("root:"), ':').unwrap();
+            let (uid, gid, shown) = parse_spec(OsStr::new("root:"), ':').unwrap();
             assert_eq!(uid, Some(passwd.uid));
             assert_eq!(gid, Some(passwd.gid));
+            let login_group = entries::gid2grp(passwd.gid).unwrap();
+            assert_eq!(shown, format!("root:{login_group}"));
         }
     }
 
@@ -282,16 +317,25 @@ mod test {
         // This assumes that there is no named user with ID 12345.
         assert!(matches!(
             parse_spec(OsStr::new("12345"), ':'),
-            Ok((Some(12345), None))
+            Ok((Some(12345), None, _))
         ));
         // This assumes that there is no named group with ID 54321.
         assert!(matches!(
             parse_spec(OsStr::new(":54321"), ':'),
-            Ok((None, Some(54321)))
+            Ok((None, Some(54321), _))
         ));
         assert!(matches!(
             parse_spec(OsStr::new("12345:54321"), ':'),
-            Ok((Some(12345), Some(54321)))
+            Ok((Some(12345), Some(54321), _))
         ));
+    }
+
+    #[rstest]
+    #[case::plus_ids("+12345:+54321", "12345:54321")]
+    #[case::group_only(":+54321", "54321")]
+    #[case::dot_separator("12345.54321", "12345:54321")]
+    fn test_parse_spec_shown(#[case] spec: &str, #[case] expected: &str) {
+        let (_, _, shown) = parse_spec(OsStr::new(spec), ':').unwrap();
+        assert_eq!(shown, expected);
     }
 }

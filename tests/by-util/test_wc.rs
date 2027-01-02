@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (flags) lwmcL clmwL ; (path) bogusfile emptyfile manyemptylines moby notrailingnewline onelongemptyline onelongword weirdchars ioerrdir
+// spell-checker:ignore (flags) lwmcL clmwL ; (path) bogusfile emptyfile manyemptylines moby notrailingnewline onelongemptyline onelongword weirdchars ioerrdir cdef
 // spell-checker:ignore (linux) NOFILE
 
 use rstest::rstest;
@@ -409,7 +409,8 @@ fn test_files0_from_with_stdin_in_file() {
         ));
 }
 
-#[cfg(unix)]
+// Recent Android versions open /dev/null on a closed stdin before the program starts.
+#[cfg(all(unix, not(target_os = "android")))]
 #[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[rstest]
 #[case::bytes("-c")]

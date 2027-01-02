@@ -200,7 +200,7 @@ fn exec(dirs: ValuesRef<OsString>, config: &Config) {
 /// ## Trailing dot
 ///
 /// To match the GNU behavior, a path with the last directory being a single dot
-/// (like `some/path/to/.`) is created (with the dot stripped).
+/// (like `some/path/to/.`) is created (with the dot stripped) if `recursive`.
 pub fn mkdir(path: &Path, config: &Config) -> UResult<()> {
     if path.as_os_str().is_empty() {
         return Err(USimpleError::new(
@@ -210,8 +210,13 @@ pub fn mkdir(path: &Path, config: &Config) -> UResult<()> {
     }
     // Special case to match GNU's behavior:
     // mkdir -p foo/. should work and just create foo/
-    // std::fs::create_dir("foo/."); fails in pure Rust
-    let path_buf = dir_strip_dot_for_creation(path);
+    // std::fs::create_dir("foo/."); fails in pure Rust,
+    // which is the expected result without -p
+    let path_buf = if config.recursive {
+        dir_strip_dot_for_creation(path)
+    } else {
+        path.to_path_buf()
+    };
     let path = path_buf.as_path();
     create_dir(path, false, config)
 }
