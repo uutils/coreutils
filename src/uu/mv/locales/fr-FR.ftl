@@ -67,6 +67,11 @@ mv-help-no-copy = ne pas copier si le renommage échoue
 mv-verbose-renamed = renommé {$from} -> {$to}
 mv-verbose-renamed-with-backup = renommé {$from} -> {$to} (sauvegarde : {$backup})
 mv-verbose-exchanged = échangé {$from} <-> {$to}
+mv-verbose-copied = copié {$from} -> {$to}
+mv-verbose-copied-with-backup = copié {$from} -> {$to} (sauvegarde : {$backup})
+mv-verbose-created-directory = répertoire {$dir} créé
+mv-verbose-removed = {$file} supprimé
+mv-verbose-removed-directory = répertoire {$dir} supprimé
 
 # Messages de débogage
 mv-debug-skipped = ignoré {$target}
