@@ -8,22 +8,16 @@
 use crate::options;
 use crate::uu_app;
 
-use uucore::display::Quotable;
-use uucore::error::{FromIo, UResult};
-use uucore::libc::S_IWGRP;
-use uucore::translate;
-
-use uucore::utmpx::{self, UtmpxRecord, time};
+#[cfg(windows)]
+mod windows;
 
 use std::borrow::Cow;
 use std::fmt::Write;
 use std::io::{Write as _, stdout};
-use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
-
-fn get_long_usage() -> String {
-    translate!("who-long-usage", "default_file" => utmpx::DEFAULT_FILE)
-}
+use uucore::error::UResult;
+use uucore::translate;
+#[cfg(unix)]
+use uucore::utmpx::{self, UtmpxRecord};
 
 /// Which kinds of accounting record are worth reporting.
 #[derive(Default)]
@@ -45,16 +39,13 @@ struct Selection {
 }
 
 impl Selection {
-    /// True when no selecting option was given at all, including `--users`.
-    /// Such an invocation falls back to reporting user sessions.
-    fn is_default(&self) -> bool {
-        !(self.boot
+    fn has_events(&self) -> bool {
+        self.boot
             || self.exited
             || self.login_slots
             || self.init_children
             || self.clock_change
             || self.runlevel
-            || self.sessions)
     }
 }
 
@@ -75,6 +66,7 @@ struct Layout {
 }
 
 /// The events that are reported from something other than a live session.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Event {
     Boot,
@@ -114,8 +106,12 @@ impl Default for Row<'_> {
 }
 
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
-    let matches =
-        uucore::clap_localization::handle_clap_result(uu_app().after_help(get_long_usage()), args)?;
+    #[cfg(unix)]
+    let cmd =
+        uu_app().after_help(translate!("who-long-usage", "default_file" => utmpx::DEFAULT_FILE));
+    #[cfg(windows)]
+    let cmd = uu_app().after_help(translate!("who-windows-usage"));
+    let matches = uucore::clap_localization::handle_clap_result(cmd, args)?;
 
     let files: Vec<String> = matches
         .get_many::<String>(options::FILE)
@@ -123,7 +119,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         .unwrap_or_default();
 
     let all = matches.get_flag(options::ALL);
-    let flag = |name: &str| all || matches.get_flag(name);
+    let flag = |name: &str| (cfg!(unix) && all) || matches.get_flag(name);
 
     let mut select = Selection {
         boot: flag(options::BOOT),
@@ -137,19 +133,19 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     // With no selecting option the report falls back to user sessions, and the
     // narrower row shape that goes with them.
-    let defaulted = select.is_default();
+    let defaulted = !all && !select.sessions && !select.has_events();
     select.sessions |= all || defaulted;
 
     let layout = Layout {
         header: matches.get_flag(options::HEADING),
-        write_state: flag(options::MESG),
+        write_state: all || matches.get_flag(options::MESG),
         // The idle column is only meaningful for records tied to a terminal.
         idle: select.exited || select.login_slots || select.runlevel || select.sessions,
         exit: select.exited,
         terse: !select.exited && defaulted,
     };
 
-    let mut who = Who {
+    let who = Who {
         // Resolve each recorded host to its canonical name before printing it.
         resolve_hosts: matches.get_flag(options::LOOKUP),
         // Print just the login names followed by a total, instead of one row
@@ -165,6 +161,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     };
 
     who.exec()?;
+    #[cfg(feature = "json")]
+    if let Some(records) = &who.json {
+        uucore::json::print_json(&records.take().into())?;
+    }
     Ok(())
 }
 
@@ -184,7 +184,7 @@ struct Who {
 /// minute, and the localized `old` past a day or before the given boot time.
 fn format_idle<'a>(when: i64, since_boot: i64) -> Cow<'a, str> {
     thread_local! {
-        static NOW: time::OffsetDateTime = time::OffsetDateTime::now_local().unwrap();
+        static NOW: time::OffsetDateTime = time::OffsetDateTime::now_utc();
     }
     NOW.with(|n| {
         let now = n.unix_timestamp();
@@ -211,7 +211,7 @@ fn uses_c_time_format() -> bool {
         == Some(std::ffi::OsStr::new("C"))
 }
 
-fn format_timestamp(ut: &UtmpxRecord) -> String {
+fn format_timestamp(login: time::OffsetDateTime) -> String {
     const FORMAT_DESCRIPTION_VERSION: usize = 2;
 
     let pattern: Vec<time::format_description::FormatItem> = if uses_c_time_format() {
@@ -227,24 +227,30 @@ fn format_timestamp(ut: &UtmpxRecord) -> String {
         )
         .unwrap()
     };
-    ut.login_time().format(&pattern).unwrap()
+    login.format(&pattern).unwrap()
 }
 
+#[cfg(unix)]
 fn current_tty() -> String {
     rustix::termios::ttyname(std::io::stdin(), Vec::with_capacity(16))
         .map(|s| s.to_string_lossy().trim_start_matches("/dev/").to_owned())
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
 impl Who {
-    fn exec(&mut self) -> UResult<()> {
+    fn exec(&self) -> UResult<()> {
         let f = if self.args.len() == 1 {
             self.args[0].as_ref()
         } else {
             utmpx::DEFAULT_FILE
         };
         if self.names_only {
-            return self.emit_names(f);
+            let users = utmpx::Utmpx::iter_all_records_from(f)
+                .filter(UtmpxRecord::is_user_process)
+                .map(|ut| ut.user())
+                .collect::<Vec<_>>();
+            return self.emit_names(&users);
         }
 
         let records = utmpx::Utmpx::iter_all_records_from(f);
@@ -268,28 +274,6 @@ impl Who {
                 self.emit_event(&ut, event)?;
             }
         }
-        #[cfg(feature = "json")]
-        if let Some(records) = &self.json {
-            uucore::json::print_json(&records.take().into())?;
-        }
-        Ok(())
-    }
-
-    /// The `-q` report: every login name on one line, then the total.
-    fn emit_names(&self, path: &str) -> UResult<()> {
-        let users = utmpx::Utmpx::iter_all_records_from(path)
-            .filter(UtmpxRecord::is_user_process)
-            .map(|ut| ut.user())
-            .collect::<Vec<_>>();
-        // `println!` panics on a write error; the rest of this file surfaces
-        // it through `?` instead so the caller can report it and exit
-        // non-zero, matching GNU (#13388).
-        writeln!(stdout(), "{}", users.join(" "))?;
-        writeln!(
-            stdout(),
-            "{}",
-            translate!("who-user-count", "count" => users.len())
-        )?;
         Ok(())
     }
 
@@ -314,7 +298,7 @@ impl Who {
     }
 
     fn emit_event(&self, ut: &UtmpxRecord, event: Event) -> UResult<()> {
-        let time = format_timestamp(ut);
+        let time = format_timestamp(ut.login_time());
         let pid = format!("{}", ut.pid());
         let note = translate!("who-login-id", "id" => ut.terminal_suffix());
 
@@ -388,6 +372,12 @@ impl Who {
     }
 
     fn emit_session(&self, ut: &UtmpxRecord) -> UResult<()> {
+        use std::os::unix::fs::MetadataExt;
+        use std::path::PathBuf;
+        use uucore::display::Quotable;
+        use uucore::error::FromIo;
+        use uucore::libc::S_IWGRP;
+
         let mut p = PathBuf::from("/dev");
         p.push(ut.tty_device().as_str());
         // A terminal that cannot be stat'ed reports an unknown write state and
@@ -432,13 +422,28 @@ impl Who {
             user: &ut.user(),
             write_state,
             line: &ut.tty_device(),
-            time: &format_timestamp(ut),
+            time: &format_timestamp(ut.login_time()),
             idle: &idle,
             pid: &format!("{}", ut.pid()),
             note: &note,
             exit: "",
         })?;
 
+        Ok(())
+    }
+}
+
+impl Who {
+    fn emit_names(&self, users: &[String]) -> UResult<()> {
+        // `println!` panics on a write error; the rest of this file surfaces
+        // it through `?` instead so the caller can report it and exit
+        // non-zero, matching GNU (#13388).
+        writeln!(stdout(), "{}", users.join(" "))?;
+        writeln!(
+            stdout(),
+            "{}",
+            translate!("who-user-count", "count" => users.len())
+        )?;
         Ok(())
     }
 
@@ -465,7 +470,9 @@ impl Who {
             if self.layout.idle {
                 write!(buf, " {:<6}", row.idle).unwrap();
             }
-            write!(buf, " {:>10}", row.pid).unwrap();
+            if cfg!(unix) {
+                write!(buf, " {:>10}", row.pid).unwrap();
+            }
         }
         write!(buf, " {:<8}", row.note).unwrap();
         if self.layout.exit {

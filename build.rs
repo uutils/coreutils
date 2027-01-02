@@ -56,7 +56,8 @@ pub fn main() {
                         || target_os == "cygwin"
                         || target_os == "freebsd"
                         || target_os == "linux"
-                        || target_os == "netbsd") =>
+                        || target_os == "netbsd"
+                        || (krate == "who" && target_os == "windows")) =>
                 {
                     continue;
                 }

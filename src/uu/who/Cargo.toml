@@ -18,11 +18,18 @@ path = "src/who.rs"
 test = false
 doctest = false
 
-[target.'cfg(any(target_vendor = "apple", target_os = "cygwin", target_os = "freebsd", target_os = "linux", target_os = "netbsd"))'.dependencies]
+[target.'cfg(any(windows, target_vendor = "apple", target_os = "cygwin", target_os = "freebsd", target_os = "linux", target_os = "netbsd"))'.dependencies]
 clap = { workspace = true }
 fluent = { workspace = true }
+time = { workspace = true, features = ["formatting", "local-offset"] }
+
+[target.'cfg(any(target_vendor = "apple", target_os = "cygwin", target_os = "freebsd", target_os = "linux", target_os = "netbsd"))'.dependencies]
 rustix = { workspace = true, features = ["fs", "termios"] }
 uucore = { workspace = true, features = ["utmpx"] }
+
+[target.'cfg(windows)'.dependencies]
+dns-lookup = { workspace = true }
+uucore = { workspace = true, features = ["wts"] }
 
 [features]
 default = ["json"]
