@@ -17,7 +17,7 @@ type PipeRes = std::io::Result<Result<(), ()>>;
 
 thread_local! {
     /// Cache empty pipe pair to avoid calling `pipe2` at each copy.
-    static PIPE_CACHE: Cell<Option<(PipeReader, PipeWriter)>> = const { Cell::new(None) };
+    static PIPE_CACHE: Cell<Option<(PipeReader, PipeWriter, bool)>> = const { Cell::new(None) };
     static STDOUT_RESIZE_TRIED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -94,52 +94,93 @@ pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
     source: &impl AsFd,
     dest: &mut impl AsFd,
 ) -> SpliceRes {
-    let cached = PIPE_CACHE.take();
-    let is_new_pipe = cached.is_none();
-    let Ok((pipe_rd, pipe_wr)) = cached.map_or_else(std::io::pipe, Ok) else {
-        return Ok(Err(()));
-    };
     // fcntl for input would not improve throughput since
     // - sender with splice probably increased size already
     // - sender without splice is bottleneck
     if !DEST_IS_STDOUT || !STDOUT_RESIZE_TRIED.replace(true) {
         let _ = fcntl_setpipe_size(&mut *dest, MAX_ROOTLESS_PIPE_SIZE);
     }
-    // Resize broker after dest since only succeeding to resize broker wastes pipe size
-    // (if dest is a pipe).
-    if is_new_pipe {
-        let _ = fcntl_setpipe_size(&pipe_rd, MAX_ROOTLESS_PIPE_SIZE);
+    splice_broker(source, dest, false)
+}
+
+/// Copy through the broker pipe without changing the destination's pipe capacity.
+#[inline]
+pub fn splice_unbounded_broker(source: &impl AsFd, dest: &mut impl AsFd) -> SpliceRes {
+    splice_broker(source, dest, false)
+}
+
+/// Like `splice_unbounded_broker`, but also grow the destination
+/// once a single splice shows that the input is large.
+#[inline]
+pub fn splice_unbounded_deferred(source: &impl AsFd, dest: &mut impl AsFd) -> SpliceRes {
+    splice_broker(source, dest, true)
+}
+
+fn maybe_grow(pipe_rd: &PipeReader, dest: &impl AsFd, grow_dest: bool, grown: &mut bool, n: usize) {
+    if !*grown && n >= KERNEL_DEFAULT_PIPE_SIZE {
+        if grow_dest {
+            let _ = fcntl_setpipe_size(dest, MAX_ROOTLESS_PIPE_SIZE);
+        }
+        let _ = fcntl_setpipe_size(pipe_rd, MAX_ROOTLESS_PIPE_SIZE);
+        *grown = true;
     }
+}
+
+fn splice_broker(source: &impl AsFd, dest: &mut impl AsFd, grow_dest: bool) -> SpliceRes {
+    let (pipe_rd, pipe_wr, mut grown) = match PIPE_CACHE.take() {
+        Some(cached) => cached,
+        None => match std::io::pipe() {
+            Ok((r, w)) => (r, w, false),
+            Err(_) => return Ok(Err(())),
+        },
+    };
 
     // pre-generate page caches for splice
     let _ = rustix::fs::fadvise(source, 0, None, rustix::fs::Advice::Sequential);
+
     // 1st error is used to detect missing support for splice
-    let res = match splice(&source, &pipe_wr, MAX_ROOTLESS_PIPE_SIZE) {
-        Ok(0) => Ok(()),
-        Ok(n) => {
-            if drain_pipe(&pipe_rd, dest, n)
-                .map_err(ReadWriteError::Write)?
-                .is_err()
-            {
-                Err(())
-            } else {
-                // GNU cat catches all strace injections for 2nd+ splice
-                while let mut n @ 1.. = splice(&source, &pipe_wr, MAX_ROOTLESS_PIPE_SIZE)
-                    .map_err(|error| ReadWriteError::Read(error.into()))?
-                {
-                    while n > 0 {
-                        n -= splice(&pipe_rd, dest, n)
-                            .map_err(|error| ReadWriteError::Write(error.into()))?;
-                    }
-                }
-                Ok(())
+    let mut n = match splice(source, &pipe_wr, MAX_ROOTLESS_PIPE_SIZE) {
+        Ok(0) => {
+            PIPE_CACHE.set(Some((pipe_rd, pipe_wr, grown)));
+            return Ok(Ok(()));
+        }
+        Ok(bytes) => bytes,
+        Err(_) => {
+            PIPE_CACHE.set(Some((pipe_rd, pipe_wr, grown)));
+            return Ok(Err(()));
+        }
+    };
+
+    maybe_grow(&pipe_rd, dest, grow_dest, &mut grown, n);
+    if drain_pipe(&pipe_rd, dest, n)
+        .map_err(ReadWriteError::Write)?
+        .is_err()
+    {
+        PIPE_CACHE.set(Some((pipe_rd, pipe_wr, grown)));
+        return Ok(Err(()));
+    }
+
+    // GNU cat catches all strace injections for 2nd+ splice
+    loop {
+        n = match splice(source, &pipe_wr, MAX_ROOTLESS_PIPE_SIZE) {
+            Ok(0) => break,
+            Ok(bytes) => bytes,
+            Err(error) => return Err(ReadWriteError::Read(error.into())),
+        };
+
+        maybe_grow(&pipe_rd, dest, grow_dest, &mut grown, n);
+
+        while n > 0 {
+            match splice(&pipe_rd, dest, n) {
+                Ok(written) => n -= written,
+                Err(error) => return Err(ReadWriteError::Write(error.into())),
             }
         }
-        Err(_) => Err(()),
-    };
+    }
+
     // pipe is empty. Then we can reuse it at next splice.
-    PIPE_CACHE.set(Some((pipe_rd, pipe_wr)));
-    Ok(res)
+    PIPE_CACHE.set(Some((pipe_rd, pipe_wr, grown)));
+    Ok(Ok(()))
 }
 
 /// splice `n` bytes with read/write fallback
@@ -153,13 +194,13 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
     if resize {
         let _ = fcntl_setpipe_size(&target, pipe_size);
     }
-    let Some((broker_r, broker_w)) = PIPE_CACHE.take().or_else(|| {
+    let Some((broker_r, broker_w, grown)) = PIPE_CACHE.take().or_else(|| {
         // use std::io::pipe to avoid fcntl when it is not useful
         let pair = std::io::pipe().ok()?;
         if resize {
             let _ = fcntl_setpipe_size(&pair.0, pipe_size);
         }
-        Some(pair)
+        Some((pair.0, pair.1, resize))
     }) else {
         return std::io::copy(&mut RawReader(input).take(n), &mut RawWriter(target));
     };
@@ -168,7 +209,7 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
     while n > 0 {
         match splice(&input, &broker_w, usize::try_from(n).unwrap_or(usize::MAX)) {
             Ok(0) => {
-                PIPE_CACHE.set(Some((broker_r, broker_w)));
+                PIPE_CACHE.set(Some((broker_r, broker_w, grown)));
                 return Ok(bytes_written);
             }
             Ok(s) => {
@@ -182,7 +223,7 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
         }
     }
     // pipe is empty. Then we can reuse it at next splice.
-    PIPE_CACHE.set(Some((broker_r, broker_w)));
+    PIPE_CACHE.set(Some((broker_r, broker_w, grown)));
     // remove buffering from this fallback by RawReader, or order of output would be wrong with multiple input
     bytes_written += std::io::copy(&mut RawReader(input).take(n), &mut RawWriter(target))?;
     Ok(bytes_written)
