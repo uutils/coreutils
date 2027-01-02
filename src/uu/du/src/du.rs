@@ -436,7 +436,7 @@ fn safe_du(
     print_tx: &mpsc::Sender<UResult<StatPrintInfo>>,
     parent_fd: Option<&DirFd>,
     initial_stat: Option<io::Result<Stat>>,
-) -> Result<Stat, Box<mpsc::SendError<UResult<StatPrintInfo>>>> {
+) -> Result<Option<Stat>, Box<mpsc::SendError<UResult<StatPrintInfo>>>> {
     // The caller provides an already-computed stat for this entry, which lets us
     // avoid re-stating it here. For subdirectories this saves both a redundant
     // `fstatat` and an expensive full-path `lstat` per directory (the dominant cost
@@ -491,7 +491,7 @@ fn safe_du(
         }
     };
     if !my_stat.metadata.is_dir() {
-        return Ok(my_stat);
+        return Ok(Some(my_stat));
     }
 
     // Open the directory using DirFd. A subdirectory is opened with O_NOFOLLOW:
@@ -507,11 +507,13 @@ fn safe_du(
 
     let dir_fd = match open_result {
         Ok(fd) => fd,
+        // the directory was removed after stat so skip it like other vanished entry cases
+        Err(e) if depth > 0 && e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
             print_tx.send(Err(e.map_err_context(
                 || translate!("du-error-cannot-read-directory", "path" => path.quote()),
             )))?;
-            return Ok(my_stat);
+            return Ok(Some(my_stat));
         }
     };
 
@@ -522,7 +524,7 @@ fn safe_du(
             print_tx.send(Err(e.map_err_context(
                 || translate!("du-error-cannot-read-directory", "path" => path.quote()),
             )))?;
-            return Ok(my_stat);
+            return Ok(Some(my_stat));
         }
     };
 
@@ -535,6 +537,11 @@ fn safe_du(
         let lstat = match dir_fd.stat_at(&entry_name, SymlinkBehavior::NoFollow) {
             Ok(stat) => stat,
             Err(e) => {
+                if e.kind() == io::ErrorKind::NotFound {
+                    // this stat doesn't follow symlink, so NotFound means the entry was removed after listing the directory
+                    // so skip it silently.
+                    continue;
+                }
                 let entry_path = path.join(&entry_name);
                 print_tx.send(Err(e.map_err_context(
                     || translate!("du-error-cannot-access", "path" => entry_path.quote()),
@@ -639,7 +646,7 @@ fn safe_du(
             // Reuse the stat we already computed for this entry instead of
             // re-stating it inside the recursive call.
             let sub_path = this_stat.path.clone();
-            let this_stat = safe_du(
+            let Some(this_stat) = safe_du(
                 &sub_path,
                 options,
                 depth + 1,
@@ -647,7 +654,10 @@ fn safe_du(
                 print_tx,
                 Some(&dir_fd),
                 Some(Ok(this_stat)),
-            )?;
+            )?
+            else {
+                continue;
+            };
 
             if !options.separate_dirs {
                 my_stat.add_entry(&this_stat);
@@ -669,7 +679,7 @@ fn safe_du(
         }
     }
 
-    Ok(my_stat)
+    Ok(Some(my_stat))
 }
 
 // this takes `my_stat` to avoid having to stat files multiple times.
@@ -685,7 +695,7 @@ fn du_regular(
     print_tx: &mpsc::Sender<UResult<StatPrintInfo>>,
     ancestors: Option<&mut FxHashSet<FileInfo>>,
     symlink_depth: Option<usize>,
-) -> Result<Stat, Box<mpsc::SendError<UResult<StatPrintInfo>>>> {
+) -> Result<Option<Stat>, Box<mpsc::SendError<UResult<StatPrintInfo>>>> {
     let mut default_ancestors = FxHashSet::default();
     let ancestors = ancestors.unwrap_or(&mut default_ancestors);
     let symlink_depth = symlink_depth.unwrap_or(0);
@@ -703,11 +713,13 @@ fn du_regular(
     if my_stat.metadata.is_dir() {
         let read = match fs::read_dir(&my_stat.path) {
             Ok(read) => read,
+            // the directory was removed after its stat so skip it like other vanished entry cases
+            Err(e) if depth > 0 && e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => {
                 print_tx.send(Err(e.map_err_context(
                     || translate!("du-error-cannot-read-directory", "path" => my_stat.path.quote()),
                 )))?;
-                return Ok(my_stat);
+                return Ok(Some(my_stat));
             }
         };
 
@@ -788,7 +800,7 @@ fn du_regular(
                             }
 
                             if this_stat.metadata.is_dir() {
-                                let this_stat = du_regular(
+                                let Some(this_stat) = du_regular(
                                     this_stat,
                                     options,
                                     depth + 1,
@@ -796,7 +808,10 @@ fn du_regular(
                                     print_tx,
                                     Some(ancestors),
                                     Some(current_symlink_depth),
-                                )?;
+                                )?
+                                else {
+                                    continue;
+                                };
 
                                 if !options.separate_dirs {
                                     my_stat.add_entry(&this_stat);
@@ -818,6 +833,15 @@ fn du_regular(
                             }
                         }
                         Err(e) => {
+                            // with -L a dangling symlink also gives NotFound, so recheck without following. skip only if the entry itself is gone.
+                            if e.kind() == io::ErrorKind::NotFound
+                                && matches!(
+                                    fs::symlink_metadata(&entry_path),
+                                    Err(err) if err.kind() == io::ErrorKind::NotFound
+                                )
+                            {
+                                continue 'file_loop;
+                            }
                             print_tx.send(Err(e.map_err_context(
                                     || translate!("du-error-cannot-access", "path" => entry_path.quote()),
                                 )))?;
@@ -834,7 +858,7 @@ fn du_regular(
         ancestors.remove(&inode);
     }
 
-    Ok(my_stat)
+    Ok(Some(my_stat))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1317,7 +1341,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     None,
                     Some(stat),
                 ) {
-                    Ok(stat) => {
+                    Ok(None) => {}
+                    Ok(Some(stat)) => {
                         let is_dir = stat.metadata.is_dir();
                         print_tx
                             .send(Ok(StatPrintInfo {
@@ -1342,7 +1367,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         } else {
             // Use regular traversal (non-Linux or when -L is used)
             if let Ok(stat) = stat {
-                let stat = du_regular(
+                let Some(stat) = du_regular(
                     stat,
                     &traversal_options,
                     0,
@@ -1351,7 +1376,10 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                     None,
                     None,
                 )
-                .map_err(|e| USimpleError::new(1, e.to_string()))?;
+                .map_err(|e| USimpleError::new(1, e.to_string()))?
+                else {
+                    continue 'loop_file;
+                };
 
                 let is_dir = stat.metadata.is_dir();
                 print_tx
