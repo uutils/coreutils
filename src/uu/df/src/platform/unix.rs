@@ -23,6 +23,25 @@ pub(crate) fn sync() {
     rustix::fs::sync();
 }
 
+/// Open a directory operand before reading the mount table so automount
+/// filesystems (e.g. autofs) are mounted first. Ignore errors such as
+/// permission denied because `stat` can still inspect unreadable entries.
+pub(crate) fn open_directory(path: &Path) {
+    #[cfg(not(target_os = "redox"))]
+    {
+        use rustix::fs::{Mode, OFlags, open};
+
+        let flags = OFlags::RDONLY
+            | OFlags::DIRECTORY
+            | OFlags::NOCTTY
+            | OFlags::NONBLOCK
+            | OFlags::CLOEXEC;
+        let _ = open(path, flags, Mode::empty());
+    }
+    #[cfg(target_os = "redox")]
+    let _ = path;
+}
+
 /// The path `statfs` is called on to query the filesystem at `mount_info`.
 fn stat_path(mount_info: &MountInfo) -> &OsStr {
     if mount_info.mount_dir.is_empty() {

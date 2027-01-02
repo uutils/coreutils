@@ -5,6 +5,7 @@
 
 // spell-checker:ignore wipesync couldnt defgh
 
+use uucore::display::Quotable;
 use uutests::at_and_ucmd;
 use uutests::new_ucmd;
 use uutests::util::TestScenario;
@@ -114,6 +115,49 @@ fn test_shred_remove_wipesync() {
     }
 }
 
+// While the file gets overwritten, its directory can be replaced, e.g. by a
+// symlink to another one that has a file with the same name.
+#[uutests::wasi_ignore(NoFifo)]
+#[rstest::rstest]
+#[case::unlink("--remove=unlink")]
+#[case::wipe("--remove=wipe")]
+#[case::wipesync("--remove=wipesync")]
+#[cfg(target_os = "linux")]
+fn test_remove_after_the_parent_was_replaced(#[case] remove: &str) {
+    use std::io::Write;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("ours");
+    at.write("ours/file", "removed");
+    at.mkdir("theirs");
+    at.write("theirs/file", "kept");
+    at.mkfifo("random");
+
+    // Without any random bytes to read, shred is held back in its only pass
+    let mut child = ucmd
+        .args(&["-v", "-x", "-n1", remove, "--random-source=random"])
+        .arg("ours/file")
+        .run_no_wait();
+    let mut random = std::fs::OpenOptions::new()
+        .write(true)
+        .open(at.plus("random"))
+        .unwrap();
+    for _ in 0..500 {
+        if child.stderr_all().contains("pass 1/1 (random)") {
+            break;
+        }
+        child.delay(10);
+    }
+
+    at.rename("ours", "moved");
+    at.symlink_dir("theirs", "ours");
+    random.write_all(b"removed").unwrap();
+
+    child.wait().unwrap().success();
+    assert_eq!(at.read("theirs/file"), "kept");
+    assert_eq!(std::fs::read_dir(at.plus("moved")).unwrap().count(), 0);
+}
+
 #[rstest::rstest]
 #[case::unlink_last(&["-u", "--remove=unlink"], "shred: f: removing\nshred: f: removed\n")]
 #[case::u_last(
@@ -135,7 +179,8 @@ fn test_shred_last_remove_option_wins(#[case] args: &[&str], #[case] expected: &
         .args(args)
         .arg("f")
         .succeeds()
-        .stderr_is(expected);
+        // On Windows, a name that starts with a digit is quoted.
+        .stderr_is(expected.replace("to 0", &format!("to {}", "0".maybe_quote())));
     assert!(!at.file_exists("f"));
 }
 
@@ -415,9 +460,9 @@ fn test_shred_rename_exhaustion() {
         .arg("-vu")
         .arg("test")
         .succeeds()
-        .stderr_contains("renamed to 0000")
-        .stderr_contains("renamed to 001")
-        .stderr_contains("renamed to 00")
+        .stderr_contains(format!("renamed to {}", "0000".maybe_quote()))
+        .stderr_contains(format!("renamed to {}", "001".maybe_quote()))
+        .stderr_contains(format!("renamed to {}", "00".maybe_quote()))
         .stderr_contains("removed");
 
     assert!(!at.file_exists("test"));
@@ -488,7 +533,7 @@ fn test_shred_twenty_passes_with_known_random_source() {
 
     // Also verify removal messages
     result.stderr_contains("removing");
-    result.stderr_contains("renamed to 0");
+    result.stderr_contains(format!("renamed to {}", "0".maybe_quote()));
     result.stderr_contains("removed");
 
     // File should be deleted
@@ -868,4 +913,20 @@ fn test_remove_reports_truncate_failure() {
         "shred: notes.txt: error truncating: Read-only file system\n"
     );
     assert!(at.file_exists("notes.txt"));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_shred_verbose_quotes_new_name() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("a b");
+    at.touch("a b/cd");
+    ucmd.args(&["-u", "-v", "-n0", "a b/cd"])
+        .succeeds()
+        .stderr_only(
+            "shred: 'a b/cd': removing\n\
+             shred: 'a b/cd': renamed to 'a b/00'\n\
+             shred: 'a b/00': renamed to 'a b/0'\n\
+             shred: 'a b/cd': removed\n",
+        );
 }

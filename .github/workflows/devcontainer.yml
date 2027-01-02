@@ -4,9 +4,12 @@ name: Devcontainer
 
 on:
   pull_request:
+    paths:
+      - '.github/workflows/devcontainer.yml'
+      - '.devcontainer/**'
   push:
     branches:
-      - '*'
+      - main
 
 permissions:
   contents: read # to fetch code (actions/checkout)

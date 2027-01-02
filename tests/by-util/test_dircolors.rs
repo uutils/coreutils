@@ -137,14 +137,33 @@ fn test_unrecognized_keyword_location() {
         .env("TERM", "xterm")
         .args(&["-b", "-"])
         .fails_with_code(1)
-        .stderr_only("dircolors: -:2: unrecognized keyword BOGUS\n");
+        .stderr_only("dircolors: -:2: unrecognized keyword 'BOGUS'\n");
 
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("db", "DIR 01;34\nTERM xterm\nbogus 01\n");
     ucmd.args(&["-b", "db"])
         .env("TERM", "xterm")
         .fails_with_code(1)
-        .stderr_only("dircolors: db:3: unrecognized keyword bogus\n");
+        .stderr_only("dircolors: db:3: unrecognized keyword 'bogus'\n");
+}
+
+#[rstest]
+#[case::bourne_shell("-b")]
+#[case::c_shell("-c")]
+fn test_unrecognized_keyword_is_not_escaped(#[case] fmt: &str) {
+    new_ucmd!()
+        .pipe_in("TERM xterm\nit's 1\n")
+        .env("TERM", "xterm")
+        .args(&[fmt, "-"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: -:2: unrecognized keyword \"it's\"\n");
+
+    new_ucmd!()
+        .pipe_in("TERM xterm\na:b=c! 1\n")
+        .env("TERM", "xterm")
+        .args(&[fmt, "-"])
+        .fails_with_code(1)
+        .stderr_only("dircolors: -:2: unrecognized keyword 'a:b=c!'\n");
 }
 
 #[rstest]
@@ -179,6 +198,30 @@ fn test_quoting() {
         .args(&["-b", "-"])
         .succeeds()
         .stdout_only("LS_COLORS='ex='\\''echo Hello;\\:'\\'':';\nexport LS_COLORS\n");
+}
+
+#[test]
+fn test_escape_colon_and_equals() {
+    for (input, expected) in [
+        ("exec x=y 01;33\n", r"ex=x\=y 01;33:"),
+        ("exec ^:x 01;33\n", "ex=^:x 01;33:"),
+        ("exec x\\\\:y 01;33\n", r"ex=x\\\:y 01;33:"),
+    ] {
+        new_ucmd!()
+            .pipe_in(input)
+            .args(&["-b", "-"])
+            .succeeds()
+            .stdout_only(format!("LS_COLORS='{expected}';\nexport LS_COLORS\n"));
+    }
+}
+
+#[test]
+fn test_print_ls_colors_does_not_escape() {
+    new_ucmd!()
+        .pipe_in("exec a:b=c\n")
+        .args(&["--print-ls-colors", "-"])
+        .succeeds()
+        .stdout_only("\x1B[a:b=cmex\ta:b=c\x1B[0m\n");
 }
 
 /*
@@ -395,7 +438,7 @@ fn test_csh_output_escapes_bang() {
         .ucmd()
         .args(&["-c", "db"])
         .succeeds()
-        .stdout_only("setenv LS_COLORS '*.hey\\!=01;33:'\n");
+        .stdout_only("setenv LS_COLORS '*.hey'\\!'=01;33:'\n");
     scene
         .ucmd()
         .args(&["-b", "db"])

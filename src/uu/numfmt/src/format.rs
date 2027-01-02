@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use uucore::display::Quotable;
-use uucore::i18n::decimal::{locale_decimal_separator, locale_grouping_separator};
+use uucore::i18n::decimal::{group_digits, locale_decimal_separator, locale_grouping_separator};
 use uucore::{show, translate, translate_text};
 
 use crate::errors::NumfmtError;
@@ -310,24 +310,20 @@ fn parse_suffix(
     let number_part = &trimmed[..trimmed.len() - suffix_len];
 
     if suffix.is_some() {
-        let separator_len = if explicit_unit_separator {
-            if number_part.ends_with(unit_separator) {
-                unit_separator.len()
-            } else if unit_separator.is_empty() {
-                0
-            } else {
-                return Err(translate!("numfmt-error-invalid-suffix", "input" => s.quote()));
-            }
+        let number_part = if explicit_unit_separator {
+            number_part
+                .strip_suffix(unit_separator)
+                .unwrap_or(number_part)
         } else {
             let number_trimmed = number_part.trim_end_matches(is_blank);
             let whitespace = number_part.len() - number_trimmed.len();
             if whitespace > 1 {
                 return Err(translate!("numfmt-error-invalid-suffix", "input" => s.quote()));
             }
-            whitespace
+            number_trimmed
         };
 
-        let number = parse_number_part(&number_part[..number_part.len() - separator_len], s)?;
+        let number = parse_number_part(number_part, s)?;
 
         return Ok((number, suffix));
     }
@@ -342,11 +338,16 @@ fn apply_grouping_in_place(buf: &mut String, sep: &str, dec_sep: &str) {
         return;
     }
     let start = usize::from(buf.starts_with('-'));
-    let mut pos = buf[start..].find(dec_sep).map_or(buf.len(), |i| start + i);
-    while pos >= start + 4 {
-        pos -= 3;
-        buf.insert_str(pos, sep);
+    let end = buf[start..].find(dec_sep).map_or(buf.len(), |i| start + i);
+    if end - start < 4 {
+        return;
     }
+    let digits = group_digits(&buf.as_bytes()[start..end], sep.as_bytes());
+    // Both inputs are UTF-8, so the grouped digits are too.
+    buf.replace_range(
+        start..end,
+        std::str::from_utf8(&digits).expect("grouped digits are UTF-8"),
+    );
 }
 
 fn split_next_field(s: &str) -> (&str, &str, &str) {
