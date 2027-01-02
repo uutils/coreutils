@@ -14,11 +14,12 @@ use uucore::{format_usage, translate};
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let command = uu_app();
     // The arguments are kept for the caret in SIZE diagnostics, which echoes
-    // the command line.
+    // the command line, and for the tab size, whose short form clap rewrites.
+    let args: Vec<OsString> = args.collect();
     let (matches, diag_args) =
-        uucore::clap_localization::handle_clap_result_with_diagnostics(command, args.collect(), 2)?;
+        uucore::clap_localization::handle_clap_result_with_diagnostics(command, args.clone(), 2)?;
 
-    let config = Config::from_vdir(&matches, diag_args.as_deref())?;
+    let config = Config::from_vdir(&matches, &args, diag_args.as_deref())?;
 
     let locs = matches
         .get_many::<OsString>(options::PATHS)
