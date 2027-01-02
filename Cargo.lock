@@ -166,7 +166,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -801,7 +801,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1030,7 +1030,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
 dependencies = [
  "memchr",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -2535,7 +2535,7 @@ dependencies = [
  "libc",
  "once_cell",
  "selinux-sys",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -2846,11 +2846,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "9e8694ddce8283bcba300341399ee0ec1700ca7765170f9b03f85e5ec829a35c"
 dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl 2.0.32",
 ]
 
 [[package]]
@@ -2866,13 +2866,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "dfb610aeb9fc84e5366be6490386efb0ea1525a3a194ddb143c6b2bfe6478a79"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -3049,7 +3050,7 @@ checksum = "db5a80feb3b4d6ca5e7f2075904e6ef26d335a888f28c453f94efafbc9d0e5cb"
 dependencies = [
  "cfg-if",
  "libc",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "time",
  "utmp-classic-raw",
  "zerocopy",
@@ -3139,7 +3140,7 @@ dependencies = [
  "memchr",
  "rustix",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
  "windows-sys",
 ]
@@ -3153,7 +3154,7 @@ dependencies = [
  "libc",
  "rustix",
  "selinux",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3172,7 +3173,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3182,7 +3183,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3202,7 +3203,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3240,7 +3241,7 @@ dependencies = [
  "rustix",
  "selinux",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
  "walkdir",
  "windows-sys",
@@ -3255,7 +3256,7 @@ dependencies = [
  "fluent",
  "regex",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3287,7 +3288,7 @@ dependencies = [
  "parse_datetime",
  "rustix",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
  "windows-sys",
 ]
@@ -3304,7 +3305,7 @@ dependencies = [
  "rustix",
  "temp-env",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3318,7 +3319,7 @@ dependencies = [
  "rustix",
  "temp-env",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "unicode-width",
  "uucore",
 ]
@@ -3360,7 +3361,7 @@ dependencies = [
  "glob",
  "rustc-hash",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
  "windows-sys",
 ]
@@ -3383,7 +3384,7 @@ dependencies = [
  "fluent",
  "nix",
  "temp-env",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3396,7 +3397,7 @@ dependencies = [
  "fluent",
  "rustix",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3410,7 +3411,7 @@ dependencies = [
  "fluent",
  "num-bigint",
  "num-traits",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3444,7 +3445,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3466,7 +3467,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3477,7 +3478,7 @@ dependencies = [
  "clap",
  "fluent",
  "memchr",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3522,7 +3523,7 @@ dependencies = [
  "clap",
  "fluent",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3535,7 +3536,7 @@ dependencies = [
  "fluent",
  "memchr",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3547,7 +3548,7 @@ dependencies = [
  "fluent",
  "libc",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3567,7 +3568,7 @@ dependencies = [
  "clap",
  "fluent",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3597,7 +3598,7 @@ dependencies = [
  "temp-env",
  "tempfile",
  "terminal_size",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
  "uutils_term_grid",
 ]
@@ -3650,7 +3651,7 @@ dependencies = [
  "fluent",
  "rand 0.10.5",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3677,7 +3678,7 @@ dependencies = [
  "rustc-hash",
  "rustix",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
  "windows-sys",
 ]
@@ -3714,7 +3715,7 @@ dependencies = [
  "fluent",
  "libc",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
  "windows-sys",
 ]
@@ -3739,7 +3740,7 @@ dependencies = [
  "fluent",
  "memchr",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3794,7 +3795,7 @@ dependencies = [
  "itertools 0.16.0",
  "memchr",
  "regex",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3825,7 +3826,7 @@ dependencies = [
  "fluent",
  "regex",
  "rustc-hash",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3866,7 +3867,7 @@ dependencies = [
  "indicatif",
  "libc",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3888,7 +3889,7 @@ dependencies = [
  "fluent",
  "libc",
  "selinux",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -3902,7 +3903,7 @@ dependencies = [
  "fluent",
  "num-bigint",
  "num-traits",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -4011,7 +4012,7 @@ dependencies = [
  "rustix",
  "self_cell",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -4025,7 +4026,7 @@ dependencies = [
  "memchr",
  "rustix",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -4036,7 +4037,7 @@ dependencies = [
  "clap",
  "fluent",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -4047,7 +4048,7 @@ dependencies = [
  "clap",
  "fluent",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uu_stdbuf_libstdbuf",
  "uucore",
 ]
@@ -4069,7 +4070,7 @@ dependencies = [
  "fluent",
  "nix",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -4105,7 +4106,7 @@ dependencies = [
  "memmap2",
  "regex",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -4146,7 +4147,7 @@ dependencies = [
  "libc",
  "rustix",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
  "windows-sys",
 ]
@@ -4177,7 +4178,7 @@ dependencies = [
  "rustix",
  "temp-env",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
  "windows-sys",
 ]
@@ -4227,7 +4228,7 @@ dependencies = [
  "memchr",
  "rustc-hash",
  "rustix",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
  "windows-sys",
 ]
@@ -4262,7 +4263,7 @@ dependencies = [
  "fluent",
  "rustix",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -4292,7 +4293,7 @@ dependencies = [
  "clap",
  "fluent",
  "jiff",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "uucore",
 ]
 
@@ -4326,7 +4327,7 @@ dependencies = [
  "libc",
  "rustix",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "unicode-width",
  "uucore",
 ]
@@ -4414,7 +4415,7 @@ dependencies = [
  "sm3",
  "temp-env",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.32",
  "time",
  "unic-langid",
  "unicode-width",
