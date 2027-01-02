@@ -24,4 +24,3 @@ shuf-error-end-of-random-bytes = end of random source
 shuf-error-no-lines-to-repeat = no lines to repeat
 shuf-error-invalid-input-range = invalid input range: { $range }
 shuf-error-invalid-input-range-too-large = invalid input range: { $range }: Value too large to be stored in data type
-shuf-error-memory-exhausted = memory exhausted

@@ -152,7 +152,7 @@ fn handle_args<'a>(
     with_stdout(|stdout| {
         let terminator = if options.zero_terminated { 0u8 } else { b'\n' };
         let mut saw_invalid = false;
-        let mut scratch = FormatScratch::default();
+        let mut scratch = FormatScratch::new(options)?;
         for (n, l) in args.enumerate() {
             match format_and_write(stdout, l, options, Some(terminator), &mut scratch) {
                 Ok(invalid) => saw_invalid |= invalid,
@@ -187,7 +187,7 @@ fn handle_buffer_to<R: BufRead>(
 ) -> UResult<bool> {
     let terminator = if options.zero_terminated { 0u8 } else { b'\n' };
     let mut buf = Vec::new();
-    let mut scratch = FormatScratch::default();
+    let mut scratch = FormatScratch::new(options)?;
     let mut line_idx = 0;
     let mut saw_invalid = false;
 
