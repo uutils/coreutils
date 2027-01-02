@@ -24,7 +24,7 @@
 //! ```
 
 use std::cmp::Ordering;
-use std::ops::{Add, Neg};
+use std::ops::{Add, AddAssign, Neg};
 
 use bigdecimal::BigDecimal;
 use bigdecimal::num_bigint::BigUint;
@@ -173,6 +173,15 @@ impl Add for ExtendedBigDecimal {
             | (_, Self::Nan) => Self::Nan,
             (Self::MinusNan, _) | (_, Self::MinusNan) => Self::MinusNan,
             (Self::MinusZero, other) => other,
+        }
+    }
+}
+
+impl AddAssign<&Self> for ExtendedBigDecimal {
+    fn add_assign(&mut self, rhs: &Self) {
+        match (self, rhs) {
+            (Self::BigDecimal(lhs), Self::BigDecimal(rhs)) => *lhs += rhs,
+            (lhs, rhs) => *lhs = std::mem::take(lhs) + rhs.clone(),
         }
     }
 }
