@@ -18,10 +18,16 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
+#[cfg(target_os = "wasi")]
+use std::mem::ManuallyDrop;
+#[cfg(target_os = "wasi")]
+use std::ops::Deref;
 #[cfg(all(feature = "rustix", not(windows)))]
 use std::os::fd::BorrowedFd;
 #[cfg(not(windows))]
 use std::os::fd::{AsFd, OwnedFd};
+#[cfg(target_os = "wasi")]
+use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::Path;
@@ -212,6 +218,95 @@ impl From<OwnedFileDescriptorOrHandle> for Stdio {
     }
 }
 
+/// Borrowed access to file descriptor 1 as a [`File`].
+///
+/// WASI cannot duplicate descriptors, and no value owns file descriptor 1
+/// for the life of the process. This type exposes the descriptor only
+/// through [`Deref`], and never runs the inner `File`'s
+/// destructor. A caller can read or write through it, but can never take
+/// ownership of it and close it by accident.
+#[cfg(target_os = "wasi")]
+pub struct StdoutFile(ManuallyDrop<File>);
+
+#[cfg(target_os = "wasi")]
+impl StdoutFile {
+    /// Borrows file descriptor 1 as a `File`.
+    pub fn get() -> Self {
+        // SAFETY: `ManuallyDrop` keeps this `File` from running its
+        // destructor, so this does not create a second owner of
+        // descriptor 1.
+        let fd = unsafe { OwnedFd::from_raw_fd(io::stdout().as_raw_fd()) };
+        Self(ManuallyDrop::new(File::from(fd)))
+    }
+}
+
+#[cfg(target_os = "wasi")]
+impl Deref for StdoutFile {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+
+#[cfg(target_os = "wasi")]
+impl io::Write for StdoutFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Borrowed access to file descriptor 0 as a [`File`].
+///
+/// WASI cannot duplicate descriptors, and no value owns file descriptor 0
+/// for the life of the process. This type exposes the descriptor only
+/// through [`Deref`], and never runs the inner `File`'s
+/// destructor. A caller can read through it, but can never take ownership
+/// of it and close it by accident.
+#[cfg(target_os = "wasi")]
+pub struct StdinFile(ManuallyDrop<File>);
+
+#[cfg(target_os = "wasi")]
+impl StdinFile {
+    /// Borrows file descriptor 0 as a `File`.
+    pub fn get() -> Self {
+        // SAFETY: `ManuallyDrop` keeps this `File` from running its
+        // destructor, so this does not create a second owner of
+        // descriptor 0.
+        let fd = unsafe { OwnedFd::from_raw_fd(io::stdin().as_raw_fd()) };
+        Self(ManuallyDrop::new(File::from(fd)))
+    }
+}
+
+#[cfg(target_os = "wasi")]
+impl Deref for StdinFile {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+
+#[cfg(target_os = "wasi")]
+impl io::Read for StdinFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+#[cfg(target_os = "wasi")]
+impl io::Seek for StdinFile {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
 #[cfg(windows)]
 macro_rules! impl_try_from_as_handle {
     ($($ty:ty),* $(,)?) => {
@@ -252,7 +347,12 @@ macro_rules! impl_try_from_as_fd {
 }
 
 #[cfg(not(windows))]
-impl_try_from_as_fd!(File, io::Stdout);
+impl_try_from_as_fd!(File);
+
+// WASI cannot duplicate descriptors.
+// Use [`StdoutFile`] instead of `OwnedFileDescriptorOrHandle` there.
+#[cfg(all(not(windows), not(target_os = "wasi")))]
+impl_try_from_as_fd!(io::Stdout);
 
 /// Read and discard up to `n` bytes from `reader`, using a `buf_size` buffer.
 ///
@@ -294,5 +394,35 @@ mod tests {
         let mut r = Cursor::new(b"abc".to_vec());
         // Asking for more than is available returns only what was read.
         assert_eq!(read_and_discard(&mut r, 100, 4).unwrap(), 3);
+    }
+
+    #[cfg(target_os = "wasi")]
+    #[test]
+    fn stdout_file_does_not_close_descriptor_1_on_drop() {
+        use super::StdoutFile;
+
+        {
+            let _first = StdoutFile::get();
+        }
+
+        // Descriptor 1 must still be open here. A `StdoutFile` that
+        // incorrectly closed it on drop would make this call fail with
+        // `EBADF`.
+        StdoutFile::get().metadata().unwrap();
+    }
+
+    #[cfg(target_os = "wasi")]
+    #[test]
+    fn stdin_file_does_not_close_descriptor_0_on_drop() {
+        use super::StdinFile;
+
+        {
+            let _first = StdinFile::get();
+        }
+
+        // Descriptor 0 must still be open here. A `StdinFile` that
+        // incorrectly closed it on drop would make this call fail with
+        // `EBADF`.
+        StdinFile::get().metadata().unwrap();
     }
 }
