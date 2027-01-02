@@ -114,5 +114,5 @@ pr-error-value-too-large = {$message} : {$value} : Valeur trop grande pour le ty
 pr-error-value-out-of-range = {$message} : {$value} : Résultat numérique hors limites
 pr-error-starting-page-exceeds-page-count = le numéro de page de début {$start} dépasse le nombre de pages {$count}
 pr-error-integer-overflow = dépassement de capacité d'entier
-pr-error-invalid-expand-tab-argument = Caractères supplémentaires ou nombre invalide dans l'argument de '-e': {$arg}
-pr-error-invalid-number-argument = Caractères supplémentaires ou nombre invalide dans l'argument de '-n': {$arg}
+pr-error-invalid-expand-tab-argument = Caractères supplémentaires ou nombre invalide dans l'argument de '-e'
+pr-error-invalid-number-argument = Caractères supplémentaires ou nombre invalide dans l'argument de '-n'

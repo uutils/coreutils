@@ -36,6 +36,8 @@ const DEFAULT_COLUMN_SEPARATOR: &char = &TAB;
 const FF: u8 = 0x0C_u8;
 const NL: u8 = b'\n';
 const MAX_INT_VALUE: usize = i32::MAX as usize;
+/// Columns a tab separator counts for, whatever `-e` or `-i` say.
+const DEFAULT_TAB_WIDTH: usize = 8;
 
 mod options {
     pub const HEADER: &str = "header";
@@ -816,21 +818,18 @@ fn build_options(
     let number = matches
         .get_one::<String>(options::NUMBER_LINES)
         .map(|i| {
+            let option_message = translate!("pr-error-invalid-number-argument");
             let invalid = |arg: &str| PrError::EncounteredErrors {
                 msg: format!(
                     "{}\n{}",
-                    translate!("pr-error-invalid-number-argument", "arg" => arg.quote()),
+                    translate!("pr-error-invalid-value", "message" => &option_message, "value" => arg.quote()),
                     translate!("pr-try-help-message")
                 ),
             };
-
             let invalid_too_large = |arg: &str| PrError::EncounteredErrors {
                 msg: format!(
                     "{}\n{}",
-                    value_too_large(
-                        "'-n' extra characters or invalid number in the argument",
-                        arg
-                    ),
+                    value_too_large(&option_message, arg),
                     translate!("pr-try-help-message")
                 ),
             };
@@ -860,14 +859,29 @@ fn build_options(
                     let digits = i.get(1..).unwrap_or_default();
                     match digits.parse::<usize>() {
                         Ok(res @ ..=MAX_INT_VALUE) => res,
-                        Ok(_) => return Err(invalid_too_large(digits)),
+                        Ok(_) => return Err(invalid_too_large(i)),
                         Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
-                            return Err(invalid_too_large(digits));
+                            return Err(invalid_too_large(i));
                         }
-                        Err(_) => NumberingMode::default().width,
+                        // A separator on its own is the whole argument and
+                        // leaves the width alone. Anything else trailing it is
+                        // not a width, so the argument does not make sense.
+                        Err(_) if digits.is_empty() => NumberingMode::default().width,
+                        Err(_) => return Err(invalid(i)),
                     }
                 }
             };
+
+            // The number and its separator together have to fit in an `int`,
+            // and a tab counts for its width on the page.
+            let separator_width = if separator.starts_with(TAB) {
+                DEFAULT_TAB_WIDTH
+            } else {
+                1
+            };
+            if width + separator_width > MAX_INT_VALUE {
+                return Err(PrError::IntegerOverflow);
+            }
 
             Ok(NumberingMode {
                 width,
@@ -891,29 +905,38 @@ fn build_options(
             s.chars()
                 .next()
                 .map_or(Ok(ExpandTabsOptions::default()), |c| {
-                    let invalid = |arg: &str| PrError::EncounteredErrors {
+                    let option_message = translate!("pr-error-invalid-expand-tab-argument");
+                    let invalid = || PrError::EncounteredErrors {
                         msg: format!(
                             "{}\n{}",
-                            translate!("pr-error-invalid-expand-tab-argument", "arg" => arg.quote()),
+                            translate!("pr-error-invalid-value", "message" => &option_message, "value" => s.quote()),
                             translate!("pr-try-help-message")
                         ),
                     };
-                    if c.is_ascii_digit() {
-                        let width: i32 = s.parse().map_err(|_e| invalid(s))?;
-                        if width <= 0 {
-                            return Err(invalid(s));
+                    // A width that does not fit an `int` is reported as such.
+                    let parse_width = |digits: &str| match digits.parse::<i32>() {
+                        Ok(width) if width > 0 => Ok(width),
+                        Err(e) if *e.kind() == IntErrorKind::PosOverflow => {
+                            Err(PrError::EncounteredErrors {
+                                msg: format!(
+                                    "{}\n{}",
+                                    value_too_large(&option_message, s),
+                                    translate!("pr-try-help-message")
+                                ),
+                            })
                         }
+                        _ => Err(invalid()),
+                    };
+                    if c.is_ascii_digit() {
+                        let width = parse_width(s)?;
                         Ok(ExpandTabsOptions {
                             input_char: TAB,
                             width,
                         })
                     } else if !c.is_ascii() {
-                        Err(invalid(s))
+                        Err(invalid())
                     } else if s.len() > 1 {
-                        let width: i32 = s[1..].parse().map_err(|_e| invalid(&s[1..]))?;
-                        if width <= 0 {
-                            return Err(invalid(&s[1..]));
-                        }
+                        let width = parse_width(&s[1..])?;
                         Ok(ExpandTabsOptions {
                             input_char: c,
                             width,
