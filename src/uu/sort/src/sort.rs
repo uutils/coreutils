@@ -3178,15 +3178,7 @@ fn get_leading_gen(inp: &[u8], decimal_pt: u8) -> Range<usize> {
             return leading_whitespace_len..(leading_whitespace_len + end);
         }
     }
-    // Make this iter peekable to see if next char is numeric
-    let mut char_indices = itertools::peek_nth(trimmed.iter().enumerate());
-
-    let first = char_indices.peek();
-
-    if matches!(first, Some((_, NEGATIVE | POSITIVE))) {
-        char_indices.next();
-    }
-
+    let mut char_indices = trimmed.iter().enumerate().skip(sign_len);
     let mut had_e_notation = false;
     let mut had_decimal_pt = false;
     let mut had_hex_notation: bool = false;
@@ -3196,7 +3188,7 @@ fn get_leading_gen(inp: &[u8], decimal_pt: u8) -> Range<usize> {
         }
 
         if c.is_ascii_digit() {
-            if c == b'0' && matches!(char_indices.peek(), Some((_, b'x' | b'X'))) {
+            if c == b'0' && matches!(trimmed.get(idx + 1), Some(b'x' | b'X')) {
                 had_hex_notation = true;
                 char_indices.next();
             }
@@ -3210,24 +3202,16 @@ fn get_leading_gen(inp: &[u8], decimal_pt: u8) -> Range<usize> {
         let is_decimal_e = (c == b'e' || c == b'E') && !had_hex_notation;
         let is_hex_e = (c == b'p' || c == b'P') && had_hex_notation;
         if (is_decimal_e || is_hex_e) && !had_e_notation {
-            // we can only consume the 'e' if what follow is either a digit, or a sign followed by a digit.
-            if let Some(&(_, &next_char)) = char_indices.peek() {
-                if (next_char == b'+' || next_char == b'-')
-                    && matches!(
-                        char_indices.peek_nth(1),
-                        Some((_, c)) if c.is_ascii_digit()
-                    )
-                {
-                    // Consume the sign. The following digits will be consumed by the main loop.
+            // An exponent requires at least one digit after the optional sign.
+            match &trimmed[idx + 1..] {
+                [b'+' | b'-', b'0'..=b'9', ..] => {
                     char_indices.next();
-                    had_e_notation = true;
-                    continue;
                 }
-                if next_char.is_ascii_digit() {
-                    had_e_notation = true;
-                    continue;
-                }
+                [b'0'..=b'9', ..] => {}
+                _ => return leading_whitespace_len..(leading_whitespace_len + idx),
             }
+            had_e_notation = true;
+            continue;
         }
         return leading_whitespace_len..(leading_whitespace_len + idx);
     }
@@ -3615,6 +3599,7 @@ fn format_error_message(error: &ParseSizeError, s: &str, option: &str) -> String
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
 
     use super::*;
 
@@ -3623,6 +3608,20 @@ mod tests {
         let precomputed = Precomputed::default();
         tokenize(line, separator, &mut buffer, &precomputed);
         buffer
+    }
+
+    #[rstest]
+    #[case::signed_exponent("  -1.2e+3x", "-1.2e+3")]
+    #[case::uppercase_exponent("+2E4", "+2E4")]
+    #[case::missing_digits("3e", "3")]
+    #[case::trailing_sign("4e-", "4")]
+    #[case::invalid_digit("5e+x", "5")]
+    #[case::hex_exponent("0x1.ep-2!", "0x1.ep-2")]
+    #[case::incomplete_hex_exponent("-0Xfp+", "-0Xf")]
+    #[case::zero("0", "0")]
+    fn general_numeric_exponent_lookahead(#[case] input: &str, #[case] expected: &str) {
+        let prefix = get_leading_gen(input.as_bytes(), b'.');
+        assert_eq!(&input[prefix], expected);
     }
 
     #[test]
