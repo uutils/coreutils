@@ -64,7 +64,8 @@ pub fn main() {
                 | "clap_complete" | "clap_mangen" | "fluent_syntax" | "json" | "openssl" => {
                     continue;
                 }
-                "nightly" | "test_unimplemented" | "expensive_tests" | "test_risky_names" => {
+                "nightly" | "test_unimplemented" | "expensive_tests" | "test_risky_names"
+                | "test_logind" => {
                     continue;
                 } // crate-local custom features
                 "uudoc" => continue, // is not a utility

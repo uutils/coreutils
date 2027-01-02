@@ -22,4 +22,6 @@ textwrap
 thiserror
 walkdir
 winapi
+zbus
 zerocopy
+zruntime
