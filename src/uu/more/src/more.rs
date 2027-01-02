@@ -74,6 +74,10 @@ const BELL: char = '\x07'; // Printing this character will ring the bell
 /// with the file name in the middle
 const MULTI_FILE_TOP_PROMPT: &str = "\r::::::::::::::\n\r{}\n\r::::::::::::::\n";
 
+fn write_multi_file_header(out: &mut impl Write, file_name: &str) -> std::io::Result<()> {
+    out.write_all(MULTI_FILE_TOP_PROMPT.replace("{}", file_name).as_bytes())
+}
+
 pub mod options {
     pub const SILENT: &str = "silent";
     pub const LOGICAL: &str = "logical";
@@ -92,9 +96,9 @@ pub mod options {
 
 struct Options {
     silent: bool,
-    _logical: bool,     // not implemented
-    _exit_on_eof: bool, // not implemented
-    _no_pause: bool,    // not implemented
+    _logical: bool, // not implemented
+    exit_on_eof: bool,
+    _no_pause: bool, // not implemented
     print_over: bool,
     clean_print: bool,
     squeeze: bool,
@@ -119,10 +123,15 @@ impl Options {
             _ => 0,
         };
         let pattern = matches.get_one::<String>(options::PATTERN).cloned();
+        // exit_on_eof is enabled by default unless POSIXLY_CORRECT is set and stdout is a tty.
+        // The -e/--exit-on-eof flag re-enables it explicitly.
+        let posixly_correct = std::env::var_os("POSIXLY_CORRECT").is_some();
+        let is_tty = stdout().is_terminal();
+        let exit_on_eof = !posixly_correct || !is_tty || matches.get_flag(options::EXIT_ON_EOF);
         Self {
             silent: matches.get_flag(options::SILENT),
             _logical: matches.get_flag(options::LOGICAL),
-            _exit_on_eof: matches.get_flag(options::EXIT_ON_EOF),
+            exit_on_eof,
             _no_pause: matches.get_flag(options::NO_PAUSE),
             print_over: matches.get_flag(options::PRINT_OVER),
             clean_print: matches.get_flag(options::CLEAN_PRINT),
@@ -302,7 +311,8 @@ struct Input {
 
 impl Input {
     fn from_file(file: File) -> std::io::Result<Self> {
-        let file_size = Some(file.metadata()?.len());
+        let metadata = file.metadata()?;
+        let file_size = metadata.is_file().then_some(metadata.len());
         Ok(Self {
             reader: Box::new(BufReader::new(file)),
             file_size,
@@ -430,11 +440,17 @@ fn more(
         pager.display_multi_file_header()?;
     }
     // Initial display
+    let first_line = pager.upper_mark;
     pager.draw(None)?;
     // Reset multi-file settings after initial display
     if multiple_file {
         pager.reset_multi_file_header();
         options.from_line = 0;
+    }
+    // Exit immediately if the last file fit on the first page and exit_on_eof is enabled.
+    // Otherwise wait at the "(Next file: ...)" prompt.
+    if pager.try_exit_at_eof(first_line, multiple_file)? {
+        return Ok(());
     }
     // Main event loop
     pager.process_events(options)
@@ -453,12 +469,17 @@ struct Pager<'a> {
     content_rows: usize,
     /// Count of blank lines that have been condensed in the current view
     lines_squeezed: usize,
+    /// Index of the first line after the page shown
+    line_after_page: usize,
+    /// Read error hit while checking for EOF ahead of the page shown
+    lookahead_error: Option<Box<dyn uucore::error::UError>>,
     pattern: Option<String>,
     file_name: Option<&'a str>,
     next_file: Option<&'a str>,
     eof_reached: bool,
     silent: bool,
     squeeze: bool,
+    exit_on_eof: bool,
     stdout: OutputType,
 }
 
@@ -480,12 +501,15 @@ impl<'a> Pager<'a> {
             upper_mark: options.from_line,
             content_rows,
             lines_squeezed: 0,
+            line_after_page: 0,
+            lookahead_error: None,
             pattern: options.pattern.clone(),
             file_name,
             next_file,
             eof_reached: false,
             silent: options.silent,
             squeeze: options.squeeze,
+            exit_on_eof: options.exit_on_eof,
             stdout,
         }
     }
@@ -529,6 +553,11 @@ impl<'a> Pager<'a> {
     }
 
     fn read_until_line(&mut self, target_line: usize) -> UResult<bool> {
+        if target_line >= self.lines.len()
+            && let Some(error) = self.lookahead_error.take()
+        {
+            return Err(error);
+        }
         // Read lines until we reach the target line or EOF
         let mut line = String::new();
         while self.lines.len() <= target_line {
@@ -606,11 +635,7 @@ impl<'a> Pager<'a> {
 
     fn display_multi_file_header(&mut self) -> UResult<()> {
         self.clear_line()?;
-        self.stdout.write_all(
-            MULTI_FILE_TOP_PROMPT
-                .replace("{}", self.file_name.unwrap_or_default())
-                .as_bytes(),
-        )?;
+        write_multi_file_header(&mut self.stdout, self.file_name.unwrap_or_default())?;
         self.content_rows = self
             .content_rows
             .saturating_sub(MULTI_FILE_TOP_PROMPT.lines().count());
@@ -672,7 +697,7 @@ impl<'a> Pager<'a> {
                     modifiers: KeyModifiers::NONE,
                     ..
                 }) => {
-                    if self.eof_reached {
+                    if self.check_leave_file_at_eof() {
                         return Ok(());
                     }
                     self.page_down();
@@ -682,7 +707,7 @@ impl<'a> Pager<'a> {
                     modifiers: KeyModifiers::NONE,
                     ..
                 }) => {
-                    if self.eof_reached {
+                    if self.check_leave_file_at_eof() {
                         return Ok(());
                     }
                     self.next_line();
@@ -725,7 +750,12 @@ impl<'a> Pager<'a> {
                 _ => continue,
             }
             self.update_display(options)?;
+            let first_line = self.upper_mark;
             self.draw(wrong_key)?;
+            // Exit as soon as the last file reaches EOF
+            if self.try_exit_at_eof(first_line, false)? {
+                return Ok(());
+            }
         }
     }
 
@@ -772,9 +802,45 @@ impl<'a> Pager<'a> {
 
     fn draw(&mut self, wrong_key: Option<char>) -> UResult<()> {
         self.draw_lines()?;
+        // A page that ends exactly at the last line still gets the
+        // "(Next file: ...)" prompt
+        if self.next_file.is_some() && self.at_eof() {
+            self.eof_reached = true;
+        }
         self.draw_status_bar(wrong_key)?;
         self.stdout.flush()?;
         Ok(())
+    }
+
+    /// Check whether a forward key leaves this file, reading ahead when needed.
+    /// With `exit_on_eof` off, stay on the last file. Other files still move on,
+    /// since there is no `:n` yet.
+    fn check_leave_file_at_eof(&mut self) -> bool {
+        (self.exit_on_eof || self.next_file.is_some()) && self.at_eof()
+    }
+
+    /// Whether the page shown ends at the end of the input. Also true when the
+    /// page ends exactly at the last line, which `eof_reached` misses. Only
+    /// regular files are checked ahead, so a slow pipe never blocks key input.
+    fn at_eof(&mut self) -> bool {
+        if self.eof_reached {
+            return true;
+        }
+        if self.input.len().is_none() {
+            return false;
+        }
+        let mut index = self.line_after_page;
+        loop {
+            match self.read_until_line(index) {
+                Ok(true) if self.should_squeeze_line(index) => index += 1,
+                Ok(more_lines) => return !more_lines,
+                // The failed line is already consumed, so report the error on the next read
+                Err(error) => {
+                    self.lookahead_error = Some(error);
+                    return false;
+                }
+            }
+        }
     }
 
     fn draw_lines(&mut self) -> UResult<()> {
@@ -799,21 +865,51 @@ impl<'a> Pager<'a> {
                 continue;
             }
             // Display the line
-            let mut line = self.lines[index].clone();
-            if let Some(pattern) = &self.pattern {
-                let highlighted = self.highlight_text(pattern);
-                line = line.replace(pattern, &highlighted);
-            }
+            let line = self.display_line(index);
             self.stdout.write_all(format!("\r{line}\n").as_bytes())?;
             lines_printed += 1;
             index += 1;
         }
+        self.line_after_page = index;
         // Fill remaining lines with `~`
         while lines_printed < self.content_rows {
             self.stdout.write_all(b"\r~\n")?;
             lines_printed += 1;
         }
         Ok(())
+    }
+
+    /// Check whether to exit at EOF, reading ahead when needed.
+    /// If so, leave the alternate screen and preserve the displayed lines on
+    /// the main screen. Return whether the caller should exit.
+    fn try_exit_at_eof(&mut self, first_line: usize, multiple_file: bool) -> UResult<bool> {
+        if !(self.exit_on_eof && self.next_file.is_none() && self.at_eof()) {
+            return Ok(false);
+        }
+        if !self.stdout.is_tty() {
+            return Ok(true);
+        }
+        reset_term()?;
+        let mut stdout = stdout().lock();
+        if multiple_file {
+            write_multi_file_header(&mut stdout, self.file_name.unwrap_or_default())?;
+        }
+        for index in first_line..self.lines.len() {
+            if !self.should_squeeze_line(index) {
+                writeln!(stdout, "{}", self.display_line(index))?;
+            }
+        }
+        stdout.flush()?;
+        Ok(true)
+    }
+
+    /// Return the line at `index` with the search pattern highlighted.
+    fn display_line(&self, index: usize) -> String {
+        let line = &self.lines[index];
+        match &self.pattern {
+            Some(pattern) => line.replace(pattern, &self.highlight_text(pattern)),
+            None => line.clone(),
+        }
     }
 
     fn should_squeeze_line(&self, index: usize) -> bool {
@@ -829,9 +925,8 @@ impl<'a> Pager<'a> {
     }
 
     fn draw_status_bar(&mut self, wrong_key: Option<char>) -> std::io::Result<()> {
-        // Calculate the index of the last visible line
-        let lower_mark =
-            (self.upper_mark + self.content_rows).min(self.lines.len().saturating_sub(1));
+        // Index of the last visible line
+        let lower_mark = self.line_after_page.saturating_sub(1);
         // Determine progress information to display
         // - Show next file name when at EOF and there is a next file
         // - Otherwise show percentage of the file read (if available)
@@ -926,7 +1021,7 @@ mod tests {
                 options: Options {
                     silent: false,
                     _logical: false,
-                    _exit_on_eof: false,
+                    exit_on_eof: false,
                     _no_pause: false,
                     print_over: false,
                     clean_print: false,
