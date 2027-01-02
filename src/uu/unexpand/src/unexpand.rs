@@ -30,6 +30,10 @@ enum ParseError {
     TabSizeTooLarge,
     #[error("{}", translate!("unexpand-error-tab-sizes-must-be-ascending"))]
     TabSizesMustBeAscending,
+    #[error("{}", translate!("unexpand-error-specifier-only-allowed-with-last", "specifier" => _0.to_string().quote()))]
+    SpecifierOnlyAllowedWithLastValue(char),
+    #[error("{}", translate!("unexpand-error-specifiers-mutually-exclusive"))]
+    SpecifiersMutuallyExclusive,
 }
 
 impl UError for ParseError {}
@@ -58,7 +62,8 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
     // The last `+` or `/` seen; it applies to the next number, which may be
     // in a later item.
     let mut specifier = None;
-    // The specifier of the `+N` or `/N` given; no other number may follow it.
+    // The specifier of the `+N` or `/N` given, even if N is zero; no other
+    // number may follow it.
     let mut final_specifier = None;
 
     for word in words {
@@ -71,13 +76,13 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
         if digits.is_empty() {
             continue;
         }
-        if final_specifier.is_some() {
-            // Only a zero under the other specifier may follow.
-            if specifier != final_specifier && parse_tab_num(digits, true)? == 0 {
-                continue;
-            }
-            let invalid = last_prefix.map_or(word.to_string(), String::from);
-            return Err(ParseError::InvalidCharacter(invalid));
+        if let Some(c) = final_specifier {
+            parse_tab_num(digits, true)?;
+            return Err(if specifier == final_specifier {
+                ParseError::SpecifierOnlyAllowedWithLastValue(c)
+            } else {
+                ParseError::SpecifiersMutuallyExclusive
+            });
         }
         let Some(c) = specifier else {
             nums.push(parse_tab_num(digits, false)?);
@@ -85,12 +90,12 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
         };
 
         let value = parse_tab_num(digits, true)?;
+        final_specifier = specifier;
         if nums.is_empty() {
             // Standalone +N or /N: tab stops at multiples of N. A zero sets
             // no tab size yet.
             if value > 0 {
                 nums.push(value);
-                final_specifier = specifier;
             }
             continue;
         }
@@ -101,9 +106,6 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
         } else {
             (None, Some(value))
         };
-        if value > 0 {
-            final_specifier = specifier;
-        }
     }
 
     if nums.is_empty() && increment_size.is_none() && extend_size.is_none() {
@@ -845,14 +847,24 @@ mod tests {
         }
 
         // A specifier applies to the next number, even in a later item
-        for list in ["+,4", "/ 4", "+0,4", "+/4", "//4"] {
+        for list in ["+,4", "/ 4", "+/4", "//4"] {
             let config = parse_tabstops(list).unwrap();
             assert_eq!(config.tabstops, vec![4], "{list}");
         }
-        for list in ["2,+,4", "2,+0,4", "2,/,+4"] {
+        for list in ["2,+,4", "2,/,+4"] {
             let config = parse_tabstops(list).unwrap();
             assert_eq!(config.tabstops, vec![2, 6], "{list}");
             assert_eq!(config.increment_size, Some(4), "{list}");
+        }
+        // but a number given with a specifier must be the last one, even a zero
+        for list in ["+0,4", "2,+0,4", "+0,+0"] {
+            assert!(
+                matches!(
+                    parse_tabstops(list),
+                    Err(ParseError::SpecifierOnlyAllowedWithLastValue('+'))
+                ),
+                "{list}"
+            );
         }
         let config = parse_tabstops("2,+,/4").unwrap();
         assert_eq!(config.tabstops, vec![2]);
