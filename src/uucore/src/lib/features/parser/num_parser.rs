@@ -402,6 +402,93 @@ fn make_error(overflow: bool, negative: bool) -> ExtendedParserError<ExtendedBig
     }
 }
 
+/// Smallest power of two in a subnormal `long double`: subnormals are multiples of
+/// `2**LDBL_SUBNORMAL_EXP`.
+const LDBL_SUBNORMAL_EXP: u32 = 16445;
+/// Exponent of the smallest normal `long double`, `LDBL_MIN = 2**-16382`.
+const LDBL_MIN_EXP: u32 = 16382;
+
+/// `2**-exp` as an exact [`BigDecimal`].
+fn neg_pow2(exp: u32) -> BigDecimal {
+    BigDecimal::from_bigint(BigInt::from(5).pow(exp), exp.into())
+}
+
+/// Bring `value` within the range of an x87 80-bit `long double`, which is what
+/// GNU printf reads float arguments as on x86-64 Linux.
+///
+/// A magnitude that rounds above `LDBL_MAX` overflows to infinity. Below `LDBL_MIN`,
+/// the value is rounded to the nearest subnormal (possibly 0), and an underflow is
+/// reported when that rounding is inexact, as `strtold` does. Values in between are
+/// kept as they are, with their full precision.
+pub fn clamp_to_long_double(
+    value: ExtendedBigDecimal,
+) -> Result<ExtendedBigDecimal, ExtendedParserError<ExtendedBigDecimal>> {
+    use std::sync::LazyLock;
+    // LDBL_MAX plus half an ulp, `2**16384 - 2**16319`: anything at least this
+    // large rounds to infinity.
+    static OVERFLOW: LazyLock<BigDecimal> = LazyLock::new(|| {
+        let mantissa = (BigInt::from(1) << 65u32) - 1;
+        BigDecimal::from_bigint(mantissa << 16319u32, 0)
+    });
+    static MIN_NORMAL: LazyLock<BigDecimal> = LazyLock::new(|| neg_pow2(LDBL_MIN_EXP));
+
+    let ExtendedBigDecimal::BigDecimal(bd) = &value else {
+        return Ok(value);
+    };
+    let negative = bd.is_negative();
+    let magnitude = bd.abs();
+    if magnitude >= *OVERFLOW {
+        return Err(make_error(true, negative));
+    }
+    if magnitude.is_zero() || magnitude >= *MIN_NORMAL {
+        return Ok(value);
+    }
+
+    // Round to a multiple of the smallest subnormal, ties to even. Hexadecimal
+    // input with a large negative exponent was already rounded to the default
+    // `BigDecimal` precision (100 digits) by `powi`, so a value within that
+    // precision (relative) of a multiple or of a tie is taken to be exactly on it.
+    let scaled = magnitude * BigDecimal::from_bigint(BigInt::from(1) << LDBL_SUBNORMAL_EXP, 0);
+    let floor = scaled.with_scale_round(0, bigdecimal::RoundingMode::Floor);
+    let frac = &scaled - &floor;
+    let tolerance = BigDecimal::from_bigint(BigInt::from(1), 90) * &scaled;
+    let half = BigDecimal::from_bigint(BigInt::from(5), 1);
+    let (units, exact) = if frac <= tolerance {
+        (floor, true)
+    } else if BigDecimal::from(1) - &frac <= tolerance {
+        (floor + BigDecimal::from(1), true)
+    } else if (&frac - &half).abs() <= tolerance {
+        let (int, _) = floor.as_bigint_and_exponent();
+        let even = if int.bit(0) {
+            floor + BigDecimal::from(1)
+        } else {
+            floor
+        };
+        (even, false)
+    } else {
+        (
+            scaled.with_scale_round(0, bigdecimal::RoundingMode::HalfEven),
+            false,
+        )
+    };
+    let rounded = if units.is_zero() {
+        if negative {
+            ExtendedBigDecimal::MinusZero
+        } else {
+            ExtendedBigDecimal::zero()
+        }
+    } else {
+        let (units, _) = units.into_bigint_and_exponent();
+        let rounded = BigDecimal::from_bigint(units, 0) * neg_pow2(LDBL_SUBNORMAL_EXP);
+        ExtendedBigDecimal::BigDecimal(if negative { -rounded } else { rounded })
+    };
+    if exact {
+        Ok(rounded)
+    } else {
+        Err(ExtendedParserError::Underflow(rounded))
+    }
+}
+
 /// Largest binary exponent (in absolute value) accepted for hexadecimal floats:
 /// `floor(i32::MAX * log2(10))` (= `7_133_786_260`). Since `2**e == 10**(e * log10(2))`,
 /// a larger exponent has a decimal exponent that does not fit in an `i32` (the limit
@@ -597,7 +684,7 @@ mod tests {
 
     use crate::extendedbigdecimal::ExtendedBigDecimal;
 
-    use super::{ExtendedParser, ExtendedParserError, MAX_HEX_EXPONENT};
+    use super::{ExtendedParser, ExtendedParserError, MAX_HEX_EXPONENT, clamp_to_long_double};
 
     #[test]
     fn test_decimal_u64() {
@@ -1267,5 +1354,43 @@ mod tests {
             Err(ExtendedParserError::NotNumeric),
             i64::extended_parse("- 0x9")
         );
+    }
+
+    #[test]
+    fn test_clamp_to_long_double() {
+        let parse = |s: &str| ExtendedBigDecimal::extended_parse(s).unwrap();
+        assert_eq!(
+            clamp_to_long_double(parse("1e5000")),
+            Err(ExtendedParserError::Overflow(ExtendedBigDecimal::Infinity))
+        );
+        assert_eq!(
+            clamp_to_long_double(parse("-1e5000")),
+            Err(ExtendedParserError::Overflow(
+                ExtendedBigDecimal::MinusInfinity
+            ))
+        );
+        assert_eq!(
+            clamp_to_long_double(parse("-1e-5000")),
+            Err(ExtendedParserError::Underflow(
+                ExtendedBigDecimal::MinusZero
+            ))
+        );
+        for s in ["1", "-0", "1e4932", "0x1p-16382", "inf"] {
+            let v = parse(s);
+            assert_eq!(clamp_to_long_double(v.clone()), Ok(v), "{s}");
+        }
+        assert!(matches!(
+            clamp_to_long_double(parse("nan")),
+            Ok(ExtendedBigDecimal::Nan)
+        ));
+        // An exact subnormal is in range. Hex input is already rounded by the
+        // parser, so only check that no underflow is reported.
+        assert!(clamp_to_long_double(parse("0x1p-16445")).is_ok());
+        assert!(matches!(
+            clamp_to_long_double(parse("4e-4951")),
+            Err(ExtendedParserError::Underflow(
+                ExtendedBigDecimal::BigDecimal(_)
+            ))
+        ));
     }
 }

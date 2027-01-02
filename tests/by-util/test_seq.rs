@@ -46,6 +46,20 @@ fn test_format_precision_too_large() {
 }
 
 #[test]
+fn test_number_outside_long_double_range() {
+    for args in [&["1e5000"][..], &["-1e5000", "1"], &["1", "1.2e4932", "2"]] {
+        let bad = args.iter().find(|a| a.contains('e')).unwrap();
+        new_ucmd!()
+            .args(args)
+            .fails()
+            .usage_error(format!("invalid floating point argument: '{bad}'"));
+    }
+    new_ucmd!()
+        .args(&["1.18973149535723176502e4932", "1.18973149535723176502e4932"])
+        .succeeds();
+}
+
+#[test]
 fn test_format_extreme_exponent_does_not_overflow() {
     // A value with an exponent that does not fit in an i32 used to overflow the
     // hex-float exponent math. GNU seq rejects such astronomically large
