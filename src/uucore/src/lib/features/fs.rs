@@ -22,7 +22,7 @@ use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 #[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::AsHandle;
 use std::path::{Component, MAIN_SEPARATOR, Path, PathBuf};
 #[cfg(unix)]
 use std::sync::OnceLock;
@@ -84,10 +84,13 @@ impl FileInformation {
 
     /// Get information from a currently open file
     #[cfg(windows)]
-    pub fn from_file(file: &impl AsRawHandle) -> IOResult<Self> {
+    pub fn from_file(file: &impl AsHandle) -> IOResult<Self> {
+        use std::os::windows::io::AsRawHandle;
+
+        let handle = file.as_handle();
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: `info` is a valid pointer to be populated by GetFileInformationByHandle.
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) } == 0 {
+        if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &raw mut info) } == 0 {
             return Err(Error::last_os_error());
         }
         Ok(Self(info))
@@ -1174,6 +1177,8 @@ pub fn disk_free_space(root: &Path) -> IOResult<DiskFreeSpace> {
 /// `ERROR_NOT_SUPPORTED`.
 #[cfg(windows)]
 pub fn set_file_sparse(file: &fs::File) -> IOResult<()> {
+    use std::os::windows::io::AsRawHandle;
+
     let mut bytes_returned: u32 = 0;
     // SAFETY: `file.as_raw_handle()` is a valid, open file handle owned by `file`.
     // `FSCTL_SET_SPARSE` takes no input or output buffer, so the buffer pointers

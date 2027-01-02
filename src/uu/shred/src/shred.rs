@@ -692,12 +692,7 @@ fn wipe_file(
     #[cfg(target_os = "openbsd")]
     let get_metadata = || {
         if is_stdout {
-            use std::{io::stdout, os::fd::AsFd};
-
-            stdout()
-                .as_fd()
-                .try_clone_to_owned()
-                .and_then(|fd| File::from(fd).metadata())
+            uucore::io::stdout_file().metadata()
         } else {
             fs::metadata(path)
         }

@@ -11,7 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io::{self, BufWriter, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::num::TryFromIntError;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsFd;
 #[cfg(windows)]
 use std::path::Path;
@@ -19,6 +19,8 @@ use std::path::PathBuf;
 use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError, strip_errno};
+#[cfg(not(windows))]
+use uucore::io::StdinFile;
 use uucore::line_ending::LineEnding;
 use uucore::parser::parse_signed_num::number_offset;
 use uucore::parser::parse_size::ParseSizeError;
@@ -234,6 +236,29 @@ impl HeadOptions {
     }
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+trait FileRead: Read + Seek {
+    fn metadata(&self) -> io::Result<Metadata>;
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+trait FileRead: Read + Seek + AsFd {
+    fn metadata(&self) -> io::Result<Metadata>;
+}
+
+impl FileRead for File {
+    fn metadata(&self) -> io::Result<Metadata> {
+        Self::metadata(self)
+    }
+}
+
+#[cfg(not(windows))]
+impl FileRead for StdinFile {
+    fn metadata(&self) -> io::Result<Metadata> {
+        File::metadata(self)
+    }
+}
+
 #[inline]
 fn wrap_in_stdout_error(err: io::Error) -> io::Error {
     io::Error::new(
@@ -392,7 +417,7 @@ where
     }
 }
 
-fn is_seekable(input: &mut File) -> bool {
+fn is_seekable(input: &mut impl FileRead) -> bool {
     let current_pos = input.stream_position();
     current_pos.is_ok()
         && input.seek(SeekFrom::End(0)).is_ok()
@@ -400,7 +425,7 @@ fn is_seekable(input: &mut File) -> bool {
 }
 
 fn head_backwards_file(
-    input: &mut File,
+    input: &mut impl FileRead,
     st: &Metadata,
     options: &HeadOptions,
     out: &mut impl Write,
@@ -414,7 +439,7 @@ fn head_backwards_file(
 }
 
 fn head_backwards_without_seek_file(
-    input: &mut File,
+    input: &mut impl FileRead,
     options: &HeadOptions,
     out: &mut impl Write,
 ) -> io::Result<u64> {
@@ -428,7 +453,7 @@ fn head_backwards_without_seek_file(
 }
 
 fn head_backwards_on_seekable_file(
-    input: &mut File,
+    input: &mut impl FileRead,
     size: u64,
     options: &HeadOptions,
     out: &mut impl Write,
@@ -476,7 +501,7 @@ fn directory_read_error(input: &mut impl Read) -> String {
 }
 
 fn head_file(
-    input: &mut File,
+    input: &mut impl FileRead,
     operand: &OsStr,
     options: &HeadOptions,
     out: &mut impl Write,
@@ -537,28 +562,26 @@ fn uu_head(options: &HeadOptions) -> UResult<()> {
                     flush_stdout(&mut out)?;
                 }
             }
-            let stdin = io::stdin();
 
-            #[cfg(unix)]
+            #[cfg(not(windows))]
             {
-                let stdin_owned_fd = stdin.as_fd().try_clone_to_owned()?;
-                let mut stdin_file = File::from(stdin_owned_fd);
-                let current_pos = stdin_file.stream_position();
+                let mut stdin = uucore::io::stdin_file();
+                let current_pos = stdin.stream_position();
                 if let Ok(current_pos) = current_pos {
                     // We have a seekable file. Ensure we set the input stream to the
                     // last byte read so that any tools that parse the remainder of
                     // the stdin stream read from the correct place.
 
-                    let bytes_read = head_file(&mut stdin_file, file, options, &mut out)?;
-                    stdin_file.seek(SeekFrom::Start(current_pos + bytes_read))?;
+                    let bytes_read = head_file(&mut stdin, file, options, &mut out)?;
+                    stdin.seek(SeekFrom::Start(current_pos + bytes_read))?;
                 } else {
-                    let _bytes_read = head_file(&mut stdin_file, file, options, &mut out)?;
+                    let _bytes_read = head_file(&mut stdin, file, options, &mut out)?;
                 }
             }
 
-            #[cfg(not(unix))]
+            #[cfg(windows)]
             {
-                let mut stdin = stdin.lock();
+                let mut stdin = io::stdin().lock();
 
                 match options.mode {
                     Mode::FirstBytes(n) => print_n_bytes(&mut stdin, n, &mut out),
