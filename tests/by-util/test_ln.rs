@@ -1138,6 +1138,36 @@ fn test_relative_recursive() {
     assert_eq!(at.resolve_link("dir/recursive"), ".");
 }
 
+#[uutests::wasi_ignore(ReadLinkAbsoluteFailsViaHarness)]
+#[test]
+fn test_relative_symlink_loop() {
+    let scene = TestScenario::new(util_name!());
+    let at = &scene.fixtures;
+    at.write("f", "data\n");
+    at.write("f~", "previous\n");
+    at.relative_symlink_file("cycle/x", "cycle");
+    let err = "Too many levels of symbolic links";
+    for (args, detail) in [
+        (["-srf", "cycle", "f"], "'f' -> 'cycle'"),
+        (["-srb", "cycle", "f"], "'f' -> 'cycle'"),
+        (["-sri", "cycle", "f"], "'f' -> 'cycle'"),
+        (["-sr", "cycle", "new"], "'new' -> 'cycle'"),
+        (["-srf", "f", "cycle/link"], "'cycle/link'"),
+    ] {
+        let msg = format!("ln: failed to create symbolic link {detail}: {err}\n");
+        scene
+            .ucmd()
+            .args(&args)
+            .pipe_in("y\n")
+            .ignore_stdin_write_error()
+            .fails_with_code(1)
+            .stderr_only(msg);
+    }
+    assert!(!at.is_symlink("f") && at.read("f") == "data\n");
+    assert_eq!(at.read("f~"), "previous\n");
+    assert!(!at.is_symlink("new") && !at.file_exists("new"));
+}
+
 #[test]
 fn test_backup_same_file() {
     let (at, mut ucmd) = at_and_ucmd!();
