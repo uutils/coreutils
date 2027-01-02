@@ -15,6 +15,7 @@ use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, set_exit_code};
 use uucore::io::InputReader;
 use uucore::quoting_style::locale_aware_shell_escape;
+use uucore::tabs::{TAB_STOP_SEPARATORS, join_tabs_values};
 use uucore::translate;
 use uucore::{format_usage, show};
 
@@ -49,7 +50,7 @@ fn parse_tab_num(word: &str, allow_zero: bool) -> Result<usize, ParseError> {
 
 fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
     // GNU accepts a blank (space or tab) or a comma as tab-list separators.
-    let words = s.split([' ', '\t', ',']);
+    let words = s.split(TAB_STOP_SEPARATORS);
 
     let mut nums = Vec::new();
     let mut increment_size: Option<usize> = None;
@@ -92,6 +93,11 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
                 nums.push(value);
                 final_specifier = specifier;
             }
+            continue;
+        }
+        // +0 or /0 after a tab list sets no tab size, so the list is used
+        // as given. A later nonzero specifier still applies.
+        if value == 0 {
             continue;
         }
         // +N: N positions after the last tab stop, repeated.
@@ -166,7 +172,7 @@ impl Options {
                 increment_size: None,
                 extend_size: None,
             },
-            Some(s) => parse_tabstops(&s.map(String::as_str).collect::<Vec<_>>().join(","))?,
+            Some(s) => parse_tabstops(&join_tabs_values(s.map(String::as_str)))?,
         };
 
         let aflag = (matches.get_flag(options::ALL) || matches.contains_id(options::TABS))
@@ -870,15 +876,14 @@ mod tests {
         assert_eq!(config.tabstops, vec![3]);
         assert_eq!(config.extend_size, Some(4));
 
-        // +0 with previous tab stop should be allowed
+        // +0 or /0 with previous tab stop is allowed and sets no tab size
         let config = parse_tabstops("3,+0").unwrap();
         assert_eq!(config.tabstops, vec![3]);
-        assert_eq!(config.increment_size, Some(0));
+        assert_eq!(config.increment_size, None);
 
-        // /0 with previous tab stop should be allowed
         let config = parse_tabstops("3,/0").unwrap();
         assert_eq!(config.tabstops, vec![3]);
-        assert_eq!(config.extend_size, Some(0));
+        assert_eq!(config.extend_size, None);
     }
 
     #[test]

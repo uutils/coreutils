@@ -63,6 +63,8 @@ pub mod ranges;
 pub mod ringbuffer;
 #[cfg(feature = "sum")]
 pub mod sum;
+#[cfg(feature = "tabs")]
+pub mod tabs;
 #[cfg(feature = "time")]
 pub mod time;
 #[cfg(feature = "update-control")]

@@ -88,6 +88,8 @@ pub use crate::features::ringbuffer;
 pub use crate::features::sum;
 #[cfg(all(feature = "systemd_logind", target_os = "linux"))]
 pub use crate::features::systemd_logind;
+#[cfg(feature = "tabs")]
+pub use crate::features::tabs;
 #[cfg(feature = "time")]
 pub use crate::features::time;
 #[cfg(feature = "update-control")]

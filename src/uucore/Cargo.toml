@@ -251,6 +251,7 @@ sum = [
   "zeroed-alloc",
 ]
 systemd_logind = ["utmpx", "libc"]
+tabs = []
 update-control = ["parser"]
 utf8 = []
 utmpx = ["time", "time/macros", "libc", "dns-lookup"]
