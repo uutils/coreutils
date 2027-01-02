@@ -3292,6 +3292,43 @@ fn test_cp_preserve_timestamps() {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_cp_preserve_through_symlink_applies_to_target() {
+    // The data is written through the symlink, so the attributes must reach the
+    // same file, and the link itself must be left alone.
+    for args in [
+        &["-p"][..],
+        &["-a"],
+        &["--preserve=mode,timestamps"],
+        &["-p", "--attributes-only"],
+    ] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.write("source", "new");
+        at.set_mode("source", 0o600);
+        let time = filetime::FileTime::from_unix_time(1_000_000_000, 0);
+        filetime::set_file_times(at.plus("source"), time, time).unwrap();
+
+        at.mkdir("dir");
+        at.write("target", "old");
+        at.set_mode("target", 0o755);
+        at.relative_symlink_file("../target", "dir/link");
+        let link_time = filetime::FileTime::from_unix_time(1_100_000_000, 0);
+        filetime::set_symlink_file_times(at.plus("dir/link"), link_time, link_time).unwrap();
+
+        ucmd.args(args).args(&["source", "dir/link"]).succeeds();
+
+        assert!(at.is_symlink("dir/link"));
+        assert_eq!(at.metadata("target").mode() & 0o7777, 0o600, "{args:?}");
+        assert_eq!(at.metadata("target").mtime(), 1_000_000_000, "{args:?}");
+        assert_eq!(
+            at.symlink_metadata("dir/link").mtime(),
+            1_100_000_000,
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn test_cp_no_preserve_timestamps() {
     let (at, mut ucmd) = at_and_ucmd!();

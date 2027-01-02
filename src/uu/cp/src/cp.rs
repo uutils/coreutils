@@ -2984,6 +2984,20 @@ fn copy_file(
         fs::set_permissions(dest, dest_permissions).ok();
     }
 
+    // When the data went through an existing symlink, the file it leads to is
+    // the destination, so the attributes belong there and not on the link.
+    let link_target = if performed_action != PerformedAction::Skipped
+        && !matches!(options.copy_mode, CopyMode::Link | CopyMode::SymLink)
+        && !source_metadata.is_symlink()
+        && dest_metadata.as_ref().is_some_and(Metadata::is_symlink)
+        && dest.is_symlink()
+    {
+        fs::canonicalize(dest).ok().filter(|path| path.is_file())
+    } else {
+        None
+    };
+    let attributes_dest = link_target.as_deref().unwrap_or(dest);
+
     let copy_attributes_result = if options.dereference(source_in_command_line) {
         // Try to canonicalize, but if it fails (e.g., due to inaccessible parent directories),
         // fall back to the original source path
@@ -2993,7 +3007,7 @@ fn copy_file(
             .unwrap_or_else(|| source.to_path_buf());
         copy_attributes(
             &src_for_attrs,
-            dest,
+            attributes_dest,
             &options.attributes,
             false,
             options.set_selinux_context,
@@ -3007,7 +3021,7 @@ fn copy_file(
     } else {
         copy_attributes(
             source,
-            dest,
+            attributes_dest,
             &options.attributes,
             false,
             options.set_selinux_context,
