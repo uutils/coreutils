@@ -262,32 +262,29 @@ fn test_tabs_with_invalid_chars() {
         .stderr_contains("tab size contains invalid character(s): 'x2'");
 }
 
-#[test]
-fn test_tabs_with_too_large_size() {
-    let size = u128::MAX;
-    let expected_error = format!("unexpand: tab stop is too large '{size}'\n");
-
-    for arg in [
-        format!("--tabs={size}"),
-        format!("--tabs=1,{size}"),
-        format!("--tabs=+{size}"),
-        format!("--tabs=1,/{size}"),
-        // Only the number is named, not what follows it.
-        format!("--tabs={size}x"),
-    ] {
-        new_ucmd!().arg(arg).fails().stderr_is(&expected_error);
-    }
+#[rstest]
+#[case::single("--tabs=99999999999999999999999999999999999999")]
+#[case::last_in_list("--tabs=1,99999999999999999999999999999999999999")]
+#[case::increment("--tabs=+99999999999999999999999999999999999999")]
+#[case::extend_after_list("--tabs=1,/99999999999999999999999999999999999999")]
+// Only the number is named, not what follows it.
+#[case::trailing_character("--tabs=99999999999999999999999999999999999999x")]
+fn test_tabs_with_too_large_size(#[case] arg: &str) {
+    new_ucmd!()
+        .arg(arg)
+        .fails()
+        .stderr_is("unexpand: tab stop is too large '99999999999999999999999999999999999999'\n");
 }
 
-#[test]
-fn test_tabs_shortcut_with_too_large_size() {
+#[rstest]
+#[case::single("-99999999999999999999999999999999999999")]
+#[case::last_in_list("-1,99999999999999999999999999999999999999")]
+fn test_tabs_shortcut_with_too_large_size(#[case] arg: &str) {
     // Unlike with `--tabs`, GNU does not name the number here.
-    for arg in [format!("-{}", u128::MAX), format!("-1,{}", u128::MAX)] {
-        new_ucmd!()
-            .arg(arg)
-            .fails()
-            .stderr_is("unexpand: tab stop is too large\n");
-    }
+    new_ucmd!()
+        .arg(arg)
+        .fails()
+        .stderr_is("unexpand: tab stop is too large\n");
 }
 
 #[test]
