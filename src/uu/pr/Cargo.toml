@@ -23,7 +23,7 @@ itertools = { workspace = true }
 memchr = { workspace = true }
 regex = { workspace = true }
 thiserror = { workspace = true }
-uucore = { workspace = true, features = ["entries", "time"] }
+uucore = { workspace = true, features = ["entries", "rustix", "time"] }
 
 [lints]
 workspace = true
