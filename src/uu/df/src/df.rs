@@ -179,9 +179,9 @@ fn block_size_error(
     diag_args: Option<&[OsString]>,
 ) -> Box<dyn UError> {
     // Only `-B`/`--block-size` reaches the parser with a value to point at:
-    // `read_block_size` parses a size only under `contains_id(OPT_BLOCKSIZE)`,
-    // and the `DF_BLOCK_SIZE` fallbacks go through `found()`, which drops an
-    // invalid value silently. So the value the caret points at is always there.
+    // `read_block_size` only returns parsing errors for OPT_BLOCKSIZE and drops
+    // invalid environment values silently. So the value the caret points at
+    // is always there.
     let size = matches
         .get_one::<String>(OPT_BLOCKSIZE)
         .expect("a block size error can only come from --block-size");
@@ -221,16 +221,23 @@ impl Options {
             .into());
         }
 
+        let (block_size, block_size_human_readable) = read_block_size(matches)
+            .map_err(|error| block_size_error(&error, matches, diag_args))?;
+        let human_readable = if matches.get_flag(OPT_HUMAN_READABLE_BINARY) {
+            Some(HumanReadable::Binary)
+        } else if matches.get_flag(OPT_HUMAN_READABLE_DECIMAL) {
+            Some(HumanReadable::Decimal)
+        } else {
+            block_size_human_readable
+        };
+
         Ok(Self {
             show_local_fs: matches.get_flag(OPT_LOCAL),
             show_all_fs: matches.get_flag(OPT_ALL),
             sync: matches.get_flag(OPT_SYNC),
-            block_size: read_block_size(matches)
-                .map_err(|error| block_size_error(&error, matches, diag_args))?,
+            block_size,
             header_mode: {
-                if matches.get_flag(OPT_HUMAN_READABLE_BINARY)
-                    || matches.get_flag(OPT_HUMAN_READABLE_DECIMAL)
-                {
+                if human_readable.is_some() {
                     HeaderMode::HumanReadable
                 } else if matches.get_flag(OPT_PORTABILITY) {
                     HeaderMode::PosixPortability
@@ -242,15 +249,7 @@ impl Options {
                     HeaderMode::Default
                 }
             },
-            human_readable: {
-                if matches.get_flag(OPT_HUMAN_READABLE_BINARY) {
-                    Some(HumanReadable::Binary)
-                } else if matches.get_flag(OPT_HUMAN_READABLE_DECIMAL) {
-                    Some(HumanReadable::Decimal)
-                } else {
-                    None
-                }
-            },
+            human_readable,
             include,
             exclude,
             show_total: matches.get_flag(OPT_TOTAL),
