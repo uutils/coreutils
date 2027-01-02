@@ -999,6 +999,56 @@ fn test_precision_splits_multibyte_char_in_value() {
         .stdout_only_bytes([0xc3, b'\n']);
 }
 
+// macOS and WASI reject file names that are not valid UTF-8.
+#[rstest]
+#[case::name(&["-c", "%n"], b"tool\xff\n")]
+#[case::name_padded(&["-c", "%7n|%-7n|%.5n"], b"  tool\xff|tool\xff  |tool\xff\n")]
+#[case::quoted(&["-c", "%N"], b"'tool'$'\\377'\n")]
+#[case::quoted_name(&["-c", "%Qn"], b"'tool'$'\\377'\n")]
+#[case::quoted_cut(&["-c", "%.2N|%6.4N|%.4Qn"], b"to|  tool|tool\n")]
+#[case::file_system_name(&["-f", "-c", "%n"], b"tool\xff\n")]
+#[case::file_system_quoted_name(&["-f", "-c", "%Qn|%.4Qn"], b"'tool'$'\\377'|tool\n")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_non_utf8_file_name(
+    #[case] args: &[&str],
+    #[case] expected: &[u8],
+    #[values("C", "C.UTF-8")] locale: &str,
+) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = OsStr::from_bytes(b"tool\xff");
+    at.touch(name);
+    ucmd.env("LC_ALL", locale)
+        .args(args)
+        .arg(name)
+        .succeeds()
+        .stdout_only_bytes(expected);
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn test_non_utf8_symlink_target() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let ts = TestScenario::new(util_name!());
+    let link = OsStr::from_bytes(b"l\xfe");
+    std::os::unix::fs::symlink(OsStr::from_bytes(b"t\xff"), ts.fixtures.plus(link)).unwrap();
+    for (style, expected) in [
+        ("shell-escape", &b"'l'$'\\376' -> 't'$'\\377'\n"[..]),
+        ("literal", &b"l\xfe -> t\xff\n"[..]),
+    ] {
+        ts.ucmd()
+            .env("QUOTING_STYLE", style)
+            .args(&["-c", "%N"])
+            .arg(link)
+            .succeeds()
+            .stdout_only_bytes(expected);
+    }
+}
+
 #[test]
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 fn test_stat_selinux() {
