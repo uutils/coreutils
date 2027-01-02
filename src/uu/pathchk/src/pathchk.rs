@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (ToDO) lstat
+// spell-checker:ignore (ToDO) lstat pathconf
 
 use clap::{Arg, ArgAction, Command};
 use std::ffi::OsString;
@@ -37,17 +37,11 @@ const POSIX_NAME_MAX: usize = 14;
 
 #[cfg(all(unix, not(target_os = "redox")))]
 const PATH_MAX: usize = libc::PATH_MAX as usize;
-#[cfg(all(unix, not(target_os = "redox")))]
-const FILENAME_MAX: usize = libc::FILENAME_MAX as usize;
 #[cfg(target_os = "redox")]
 const PATH_MAX: usize = 4096;
-#[cfg(target_os = "redox")]
-const FILENAME_MAX: usize = 255;
 // for Windows. But don't deny wasm
 #[cfg(not(unix))]
 const PATH_MAX: usize = 260;
-#[cfg(not(unix))]
-const FILENAME_MAX: usize = 255;
 
 #[uucore::main(no_signals)]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
@@ -80,7 +74,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         for path_segment in path_str.split('/') {
             path.push(path_segment.to_string());
         }
-        res &= check_path(&mode, &path);
+        res &= check_path(&mode, &path, p.as_encoded_bytes());
     }
 
     // determine error code
@@ -125,8 +119,9 @@ pub fn uu_app() -> Command {
         )
 }
 
-/// check a path, given as a slice of it's components and an operating mode
-fn check_path(mode: &Mode, path: &[String]) -> bool {
+/// check a path, given as a slice of it's components, the bytes it was given as
+/// and an operating mode
+fn check_path(mode: &Mode, path: &[String], raw: &[u8]) -> bool {
     // GNU rejects an empty file name in any portability mode before touching the filesystem.
     if !matches!(mode, Mode::Default) && path.join("/").is_empty() {
         show_error!("{}", translate!("pathchk-error-empty-file-name"));
@@ -135,9 +130,9 @@ fn check_path(mode: &Mode, path: &[String]) -> bool {
 
     match *mode {
         Mode::Basic => check_basic(path),
-        Mode::Extra => check_default(path) && check_extra(path),
+        Mode::Extra => check_default(path, raw) && check_extra(path),
         Mode::Both => check_basic(path) && check_extra(path),
-        Mode::Default => check_default(path),
+        Mode::Default => check_default(path, raw),
     }
 }
 
@@ -186,7 +181,7 @@ fn check_extra(path: &[String]) -> bool {
 }
 
 /// check a path in default mode (using the file system)
-fn check_default(path: &[String]) -> bool {
+fn check_default(path: &[String], raw: &[u8]) -> bool {
     let joined_path = path.join("/");
     let total_len = joined_path.len();
     // path length
@@ -207,19 +202,58 @@ fn check_default(path: &[String]) -> bool {
         }
     }
 
-    // components: length
-    for p in path {
-        let component_len = p.len();
-        if component_len > FILENAME_MAX {
-            show_error!(
-                "{}",
-                translate!("pathchk-error-name-length-exceeded", "limit" => FILENAME_MAX, "length" => component_len, "component" => p.quote())
-            );
-            return false;
+    // permission checks; this also reports a name too long for lstat itself
+    if !check_searchable(&joined_path) {
+        return false;
+    }
+
+    // components: length. A name that does not exist yet can still be too long
+    // for the file system it would be created on. Count the raw bytes: `path` is
+    // a lossy copy, where an invalid byte takes three.
+    if let Some(limit) = name_max(path) {
+        for (p, raw) in path.iter().zip(raw.split(|&b| b == b'/')) {
+            let component_len = raw.len();
+            if component_len > limit {
+                show_error!(
+                    "{}",
+                    translate!("pathchk-error-name-length-exceeded", "limit" => limit, "length" => component_len, "component" => p.quote())
+                );
+                return false;
+            }
         }
     }
-    // permission checks
-    check_searchable(&joined_path)
+    true
+}
+
+/// The longest file name component allowed below the deepest existing
+/// directory of `path`, as reported by `pathconf(_PC_NAME_MAX)`, or `None` if
+/// the file system sets no limit.
+#[cfg(all(unix, not(target_os = "redox")))]
+fn name_max(path: &[String]) -> Option<usize> {
+    use std::ffi::CString;
+    use std::path::Path;
+
+    let joined_path = path.join("/");
+    let dir = Path::new(&joined_path)
+        .ancestors()
+        .skip(1)
+        .find(|p| p.is_dir())
+        .and_then(Path::to_str)
+        .unwrap_or(".");
+
+    let dir = CString::new(dir).ok()?;
+    // SAFETY: `dir` is a valid NUL-terminated string that outlives the call.
+    let limit = unsafe { libc::pathconf(dir.as_ptr(), libc::_PC_NAME_MAX) };
+    usize::try_from(limit).ok()
+}
+
+#[cfg(not(all(unix, not(target_os = "redox"))))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the pathconf version, which can report no limit"
+)]
+fn name_max(_path: &[String]) -> Option<usize> {
+    Some(255)
 }
 
 /// check whether a path is or if other problems arise
