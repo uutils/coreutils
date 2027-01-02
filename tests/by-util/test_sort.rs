@@ -2098,6 +2098,29 @@ fn test_compress_fail() {
 }
 
 #[test]
+fn test_missing_compress_program_in_memory() {
+    new_ucmd!()
+        .arg("--compress-program=nonexistent-program")
+        .pipe_in("b\na\n")
+        .succeeds()
+        .stdout_only("a\nb\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_input_error_before_compression_is_needed() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input", "b\na\n");
+    at.mkdir("directory");
+
+    ucmd.args(&["--compress-program=nonexistent", "input", "directory"])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("sort: read failed: ")
+        .stderr_does_not_contain("nonexistent");
+}
+
+#[test]
 fn test_merge_batches() {
     new_ucmd!()
         .timeout(Duration::from_secs(120))
