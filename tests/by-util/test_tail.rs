@@ -1503,6 +1503,19 @@ fn test_lowercase_multiplier_suffixes_rejected() {
     }
 }
 
+#[test]
+fn test_obsolete_count_with_multiple_files_is_invalid_context() {
+    for (arg, digit) in [("-15", '1'), ("-5c", '5')] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.touch("one.log");
+        at.touch("two.log");
+        ucmd.args(&[arg, "one.log", "two.log"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(format!("tail: option used in invalid context -- {digit}\n"));
+    }
+}
+
 // GNU parses every -c/-n value, not just the one that survives the
 // override, and reports the first invalid one in argument order.
 #[rstest]
