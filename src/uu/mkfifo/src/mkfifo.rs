@@ -5,7 +5,7 @@
 
 use clap::{Arg, ArgAction, Command, value_parser};
 use rustix::fs::RawMode;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use uucore::display::Quotable;
 use uucore::error::{ExitCode, UResult, USimpleError, strip_errno};
 use uucore::translate;
@@ -48,8 +48,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     }
 
     #[allow(clippy::unwrap_used, reason = "set as required by clap")]
-    let fifos: Vec<String> = matches
-        .get_many::<String>(options::FIFO)
+    let fifos: Vec<OsString> = matches
+        .get_many::<OsString>(options::FIFO)
         .unwrap()
         .cloned()
         .collect();
@@ -80,8 +80,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         // that used to follow this call closes the TOCTOU window an
         // attacker could use to swap the FIFO for a symlink between
         // mkfifo and chmod (issue #10020).
-        let mkfifo_result =
-            uucore::mode::with_umask(0, || create_fifo(f.as_str(), mode as RawMode));
+        let mkfifo_result = uucore::mode::with_umask(0, || create_fifo(&f, mode as RawMode));
 
         if let Err(e) = mkfifo_result {
             show!(USimpleError::new(
@@ -146,7 +145,8 @@ pub fn uu_app() -> Command {
                 .hide(true)
                 .action(ArgAction::Append)
                 .required(true)
-                .value_hint(clap::ValueHint::AnyPath),
+                .value_hint(clap::ValueHint::AnyPath)
+                .value_parser(value_parser!(OsString)),
         )
 }
 
@@ -154,16 +154,17 @@ pub fn uu_app() -> Command {
 // libc's path-based `mkfifo` there. Both rely on the caller having cleared
 // the umask so the requested mode is applied atomically (see issue #10020).
 #[cfg(not(target_vendor = "apple"))]
-fn create_fifo(path: &str, mode: RawMode) -> std::io::Result<()> {
+fn create_fifo(path: &OsStr, mode: RawMode) -> std::io::Result<()> {
     use rustix::fs;
     fs::mkfifoat(fs::CWD, path, fs::Mode::from_bits_truncate(mode)).map_err(Into::into)
 }
 
 #[cfg(target_vendor = "apple")]
-fn create_fifo(path: &str, mode: RawMode) -> std::io::Result<()> {
+fn create_fifo(path: &OsStr, mode: RawMode) -> std::io::Result<()> {
     use std::ffi::CString;
-    let c_path =
-        CString::new(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = CString::new(path.as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     // SAFETY: `c_path` is a valid NUL-terminated C string and `mode` is a
     // standard mode_t bit pattern.
     let rc = unsafe { libc::mkfifo(c_path.as_ptr(), mode as libc::mode_t) };
