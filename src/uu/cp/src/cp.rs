@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (ToDO) copydir fiemap linkgs lstat nlink nlinks pathbuf reflink strs xattrs symlinked deduplicated advcpmv nushell IRWXG IRWXO IRWXU IRWXUGO IRWXU IRWXG IRWXO IRWXUGO sflag
-// spell-checker:ignore RDONLY futimens utimensat unioned
+// spell-checker:ignore RDONLY futimens utimensat unioned nofollow
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -2192,6 +2192,22 @@ fn backup_dest(dest: &Path, backup_path: &Path, is_dest_symlink: bool) -> CopyRe
             Err(err) => return Err(err.into()),
         }
         fs::copy(dest, backup_path)?;
+        // `fs::copy` reproduces the whole mode of the file it reads but none of
+        // its ownership, so this backup belongs to whoever ran cp: keeping the
+        // set-user-ID and set-group-ID bits would hand them a program that used
+        // to run as someone else. `preserved_mode` is the same rule applied to
+        // every other copy made here. Re-open what was just written instead of
+        // naming the path again, so the new mode cannot land on something else.
+        #[cfg(unix)]
+        {
+            let backup = uucore::safe_copy::open_source(backup_path, /* nofollow */ true)?;
+            let mode = backup.metadata()?.mode();
+            if (mode & 0o6000) != 0 {
+                backup.set_permissions(Permissions::from_mode(
+                    uucore::safe_copy::preserved_mode(mode, false),
+                ))?;
+            }
+        }
     }
     Ok(())
 }
