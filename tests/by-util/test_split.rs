@@ -2987,6 +2987,32 @@ fn test_number_filter_exiting_early_keeps_other_chunks() {
 }
 
 #[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::bytes(&["-n", "3"], "1\n2\n3\n", &["1\n", "2\n", "3\n"])]
+#[case::bytes_empty_chunk(&["-n", "3"], "1\n", &["1", "\n", ""])]
+#[case::lines(&["-n", "l/3"], "1\n2\n3\n", &["1\n", "2\n", "3\n"])]
+#[case::lines_empty_chunks(&["-n", "l/4"], "123456\n7\n", &["123456\n", "", "", "7\n"])]
+#[case::lines_elide(&["-e", "-n", "l/4"], "123456\n7\n", &["123456\n", "7\n"])]
+fn test_number_filter_runs_one_command_at_a_time(
+    #[case] args: &[&str],
+    #[case] input: &str,
+    #[case] chunks: &[&str],
+) {
+    let expected: String = ["xaa", "xab", "xac", "xad"]
+        .iter()
+        .zip(chunks)
+        .map(|(name, chunk)| format!("start {name}\n{chunk}end {name}\n"))
+        .collect();
+    new_ucmd!()
+        .args(args)
+        .arg("--filter=echo start $FILE; cat; echo end $FILE")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[cfg(unix)]
 #[uutests::wasi_ignore(NoFifo)]
 #[test]
 fn test_number_by_lines_appended_bytes_discarded() {

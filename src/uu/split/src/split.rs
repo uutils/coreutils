@@ -23,6 +23,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, metadata};
 use std::io;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write, stdin};
+use std::ops::Range;
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError, set_exit_code, strip_errno};
@@ -877,6 +878,12 @@ trait ManageOutFiles {
     /// Files are opened and closed one at a time to stay within that limit.
     /// Does nothing when `elide_empty_files` is set.
     fn create_unopened(&mut self, settings: &Settings) -> UResult<()>;
+    /// With `--filter`, run the command of every chunk in `range` to completion,
+    /// starting it first if the chunk received no data.
+    /// Used by the modes that fill one chunk after the other, so that only one
+    /// command runs at a time and their output stays in the order of the chunks.
+    /// Does nothing without `--filter`.
+    fn finish_filters(&mut self, range: Range<usize>, settings: &Settings) -> UResult<()>;
 }
 
 impl ManageOutFiles for OutFiles {
@@ -984,7 +991,23 @@ impl ManageOutFiles for OutFiles {
                 self.instantiate_writer(idx, settings)?.flush()?;
                 self[idx].maybe_writer = None;
                 self[idx].is_new = false;
+            } else if settings.filter.is_some() {
+                // Wait for this command before starting the next one.
+                self[idx].maybe_writer = None;
             }
+        }
+        Ok(())
+    }
+
+    fn finish_filters(&mut self, range: Range<usize>, settings: &Settings) -> UResult<()> {
+        if settings.filter.is_none() {
+            return Ok(());
+        }
+        for idx in range {
+            self.get_writer(idx, settings)?;
+            // Dropping the writer closes the command's stdin and waits for it.
+            self[idx].maybe_writer = None;
+            self[idx].is_new = false;
         }
         Ok(())
     }
@@ -1080,11 +1103,11 @@ fn n_chunks_by_byte(
     let chunk_size_reminder = num_bytes % num_chunks;
 
     // If in N chunks mode
-    // Create one writer for each chunk.
-    // This will create each of the underlying files
-    // or stdin pipes to child shell/command processes if in `--filter` mode
+    // Create one writer for each chunk, which creates each of the underlying files.
+    // In `--filter` mode, the writers are instantiated one at a time instead,
+    // as each command has to finish before the next one starts.
     if kth_chunk.is_none() {
-        out_files = OutFiles::init(num_chunks, settings, false)?;
+        out_files = OutFiles::init(num_chunks, settings, settings.filter.is_some())?;
     }
 
     let mut buf = uucore::zeroed_alloc::try_new_vec(io_blksize.max(MIN_CHUNK_BUF_SIZE))?;
@@ -1124,6 +1147,10 @@ fn n_chunks_by_byte(
             }
             if kth_chunk == Some(i) {
                 break;
+            }
+            if kth_chunk.is_none() {
+                let idx = (i - 1) as usize;
+                out_files.finish_filters(idx..idx + 1, settings)?;
             }
         } else {
             break;
@@ -1214,12 +1241,13 @@ fn n_chunks_by_line(
     // If in N chunks mode
     // Generate filenames for each file and
     // if `elide_empty_files` parameter is NOT enabled - instantiate the writer
-    // which will create each of the underlying files or stdin pipes
-    // to child shell/command processes if in `--filter` mode.
+    // which will create each of the underlying files.
     // Otherwise keep writer optional, to be instantiated later if there is data
-    // to write for the associated chunk.
+    // to write for the associated chunk. `--filter` mode does so as well, as each
+    // command has to finish before the next one starts.
     if kth_chunk.is_none() {
-        out_files = OutFiles::init(num_chunks, settings, settings.elide_empty_files)?;
+        let is_writer_optional = settings.elide_empty_files || settings.filter.is_some();
+        out_files = OutFiles::init(num_chunks, settings, is_writer_optional)?;
     }
 
     let mut chunk_number = 1;
@@ -1272,10 +1300,14 @@ fn n_chunks_by_line(
         }
 
         // Keep output names consecutive without changing the chunk boundaries.
+        let previous_file_index = file_index;
         if settings.elide_empty_files {
             file_index += usize::from(chunk_number > first_chunk_number);
         } else {
             file_index = (chunk_number - 1) as usize;
+        }
+        if kth_chunk.is_none() {
+            out_files.finish_filters(previous_file_index..file_index, settings)?;
         }
         if kth_chunk.is_some_and(|k| chunk_number > k) {
             break;
