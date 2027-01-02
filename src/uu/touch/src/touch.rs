@@ -513,6 +513,8 @@ fn touch_file(
     };
 
     let metadata_result = uucore::fs::get_metadata(path, !opts.no_deref);
+    // A file that does not exist yet is created as a regular one.
+    let is_regular = metadata_result.as_ref().map_or(true, fs::Metadata::is_file);
 
     if let Err(e) = metadata_result {
         if e.kind() != ErrorKind::NotFound {
@@ -569,7 +571,7 @@ fn touch_file(
         }
     }
 
-    update_times(path, is_stdout, opts, atime, mtime)
+    update_times(path, is_stdout, is_regular, opts, atime, mtime)
 }
 
 /// Returns which of the times (access, modification) are to be changed.
@@ -605,6 +607,7 @@ fn determine_atime_mtime_change(matches: &ArgMatches) -> ChangeTimes {
 fn update_times(
     path: &Path,
     is_stdout: bool,
+    #[cfg_attr(not(unix), allow(unused_variables))] is_regular: bool,
     opts: &Options,
     atime: FileTime,
     mtime: FileTime,
@@ -655,29 +658,34 @@ fn update_times(
                 );
         }
 
-        // Open write-only and use futimens to trigger IN_CLOSE_WRITE on Linux.
-        let write_error = match try_futimens_via_write_fd(path, atime, mtime) {
-            Ok(()) => return Ok(()),
-            Err(e) => e,
+        // Open write-only and use futimens to trigger IN_CLOSE_WRITE on Linux,
+        // but only for a regular file: closing a FIFO gives its reader an EOF.
+        let write_error = if is_regular {
+            match try_futimens_via_write_fd(path, atime, mtime) {
+                Ok(()) => return Ok(()),
+                Err(e) => Some(e),
+            }
+        } else {
+            None
         };
-        // The write-FD approach fails on special files such as FIFOs (the
-        // write-only open returns ENXIO when there is no reader). Set the times
-        // by path with utimensat, which never opens the file and so never
-        // blocks — unlike filetime::set_file_times, which opens O_RDONLY and
-        // would hang on a reader-less FIFO.
+        // Set the times by path with utimensat, which never opens the file and
+        // so never blocks — unlike filetime::set_file_times, which opens
+        // O_RDONLY and would hang on a reader-less FIFO.
         match set_times_by_path(path, atime, mtime) {
             Ok(()) => Ok(()),
-            Err(e)
+            Err(e) => {
                 if e.kind() == ErrorKind::PermissionDenied
-                    && cannot_touch_on_access_error(opts, &write_error) =>
-            {
-                Err(write_error.map_err_context(
-                    || translate!("touch-error-cannot-touch", "filename" => path.quote()),
+                    && let Some(write_error) = write_error
+                    && cannot_touch_on_access_error(opts, &write_error)
+                {
+                    return Err(write_error.map_err_context(
+                        || translate!("touch-error-cannot-touch", "filename" => path.quote()),
+                    ));
+                }
+                Err(e.map_err_context(
+                    || translate!("touch-error-setting-times-of-path", "path" => path.quote()),
                 ))
             }
-            Err(e) => Err(e.map_err_context(
-                || translate!("touch-error-setting-times-of-path", "path" => path.quote()),
-            )),
         }
     }
 

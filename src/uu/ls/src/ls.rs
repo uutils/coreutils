@@ -595,7 +595,6 @@ pub fn uu_app() -> Command {
             .short('h')
             .long(options::size::HUMAN_READABLE)
             .help(translate!("ls-help-human-readable"))
-            .overrides_with_all([options::size::BLOCK_SIZE, options::size::SI])
             .action(ArgAction::SetTrue),
     )
     .arg(
@@ -609,7 +608,6 @@ pub fn uu_app() -> Command {
         Arg::new(options::size::SI)
             .long(options::size::SI)
             .help(translate!("ls-help-si"))
-            .overrides_with_all([options::size::BLOCK_SIZE, options::size::HUMAN_READABLE])
             .action(ArgAction::SetTrue),
     )
     .arg(
@@ -617,7 +615,7 @@ pub fn uu_app() -> Command {
             .long(options::size::BLOCK_SIZE)
             .value_name("BLOCK_SIZE")
             .help(translate!("ls-help-block-size"))
-            .overrides_with_all([options::size::SI, options::size::HUMAN_READABLE]),
+            .action(ArgAction::Append),
     )
     .arg(
         Arg::new(options::INODE)
@@ -1638,7 +1636,7 @@ fn sort_entries(entries: &mut [PathData], config: &Config) {
             !match ft {
                 None => {
                     // If it metadata cannot be determined, treat as a file.
-                    get_metadata(&p.p_buf, true).map_or_else(|_| false, |m| m.is_dir())
+                    get_metadata(&p.p_buf, true).is_ok_and(|m| m.is_dir())
                 }
                 Some(ft) => ft.is_dir(),
             }

@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore (flags) reflink (fs) tmpfs (linux) filefrag rlimit Rlim NOFILE FSIZE SIGXFSZ clob btrfs neve ROOTDIR USERDIR outfile subvolume uufs xattrs ELOOP
-// spell-checker:ignore bdfl hlsl IRWXO IRWXG nconfined matchpathcon libselinux-devel prwx doesnotexist reftests subdirs mksocket srwx dstlink mcstransd
+// spell-checker:ignore bdfl hlsl IRWXO IRWXG nconfined matchpathcon libselinux-devel prwx doesnotexist reftests subdirs mksocket srwx dstlink sublink mcstransd
 
 use rstest::rstest;
 use uucore::display::Quotable;
@@ -717,12 +717,12 @@ fn test_cp_multiple_target_directories(#[case] args: &[&str]) {
 }
 
 #[test]
-fn test_cp_arg_update_interactive_error() {
+fn test_cp_arg_interactive_no_answer() {
     new_ucmd!()
         .arg(TEST_HELLO_WORLD_SOURCE)
         .arg(TEST_HOW_ARE_YOU_SOURCE)
         .arg("-i")
-        .fails()
+        .succeeds()
         .no_stdout();
 }
 
@@ -740,11 +740,11 @@ fn test_cp_arg_update_none() {
 #[uutests::wasi_ignore(NoPermissionBits)]
 #[cfg(unix)]
 #[rstest]
-#[case::no_clobber("-n", true)]
-#[case::update_none("--update=none", true)]
-#[case::archive_no_clobber("-an", true)]
-#[case::declined_prompt("-i", false)]
-fn test_cp_recursive_continues_after_skipped_file(#[case] arg: &str, #[case] succeeds: bool) {
+#[case::no_clobber("-n", false)]
+#[case::update_none("--update=none", false)]
+#[case::archive_no_clobber("-an", false)]
+#[case::declined_prompt("-i", true)]
+fn test_cp_recursive_continues_after_skipped_file(#[case] arg: &str, #[case] prompts: bool) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.mkdir("source");
     at.mkdir_all("destination/source");
@@ -761,16 +761,12 @@ fn test_cp_recursive_continues_after_skipped_file(#[case] arg: &str, #[case] suc
 
     ucmd.args(&["-R", arg, "source", "destination"]);
     // Only the prompt reads stdin; writing to a cp that never reads it can fail.
-    if !succeeds {
-        ucmd.pipe_in("n\n");
-    }
-    let result = ucmd.run();
-    if succeeds {
-        result.success().no_output();
+    if prompts {
+        ucmd.pipe_in("n\n")
+            .succeeds()
+            .stderr_only(format!("cp: overwrite 'destination/source/{skipped}'? "));
     } else {
-        result
-            .code_is(1)
-            .stderr_is(format!("cp: overwrite 'destination/source/{skipped}'? "));
+        ucmd.succeeds().no_output();
     }
 
     assert_eq!(
@@ -986,11 +982,11 @@ fn test_cp_arg_update_long_after_short(#[case] args: &[&str]) {
 }
 
 #[rstest]
-#[case::update(&["-u", "src", "dest"], "dest", 0)]
-#[case::update_older(&["--update=older", "src", "dest"], "dest", 0)]
-#[case::update_into_dir(&["-u", "src", "dir/"], "dir/src", 0)]
-#[case::interactive_no(&["-i", "src", "dest"], "dest", 1)]
-fn test_cp_debug_skipped(#[case] args: &[&str], #[case] skipped: &str, #[case] code: i32) {
+#[case::update(&["-u", "src", "dest"], "dest")]
+#[case::update_older(&["--update=older", "src", "dest"], "dest")]
+#[case::update_into_dir(&["-u", "src", "dir/"], "dir/src")]
+#[case::interactive_no(&["-i", "src", "dest"], "dest")]
+fn test_cp_debug_skipped(#[case] args: &[&str], #[case] skipped: &str) {
     let (at, mut ucmd) = at_and_ucmd!();
     at.make_file("src")
         .set_modified(std::time::UNIX_EPOCH)
@@ -1004,8 +1000,7 @@ fn test_cp_debug_skipped(#[case] args: &[&str], #[case] skipped: &str, #[case] c
         .args(args)
         .pipe_in("n\n")
         .ignore_stdin_write_error()
-        .run()
-        .code_is(code)
+        .succeeds()
         .stdout_is(format!("skipped '{skipped}'\n"));
 
     assert_eq!(at.read(skipped), "dest\n");
@@ -1072,7 +1067,7 @@ fn test_cp_arg_interactive() {
     at.touch("b");
     ucmd.args(&["-i", "a", "b"])
         .pipe_in("N\n")
-        .fails()
+        .succeeds()
         .no_stdout()
         .stderr_is("cp: overwrite 'b'? ");
 }
@@ -1100,7 +1095,7 @@ fn test_cp_arg_interactive_update_overwrite_newer() {
 #[cfg(not(any(target_os = "android", target_os = "freebsd")))]
 fn test_cp_arg_interactive_update_overwrite_older() {
     // -u -i *WILL* show the prompt to validate the override.
-    // Therefore, the error code depends on the prompt response.
+    // The exit code is 0 whatever the response is.
     // Option N
     let (at, mut ucmd) = at_and_ucmd!();
     at.touch("b");
@@ -1108,7 +1103,7 @@ fn test_cp_arg_interactive_update_overwrite_older() {
     at.touch("a");
     ucmd.args(&["-i", "-u", "a", "b"])
         .pipe_in("N\n")
-        .fails_with_code(1)
+        .succeeds()
         .no_stdout()
         .stderr_is("cp: overwrite 'b'? ");
 
@@ -1131,7 +1126,7 @@ fn test_cp_arg_interactive_verbose() {
     at.touch("b");
     ucmd.args(&["-vi", "a", "b"])
         .pipe_in("N\n")
-        .fails()
+        .succeeds()
         .stderr_is("cp: overwrite 'b'? ")
         .no_stdout();
 }
@@ -1180,7 +1175,7 @@ fn test_cp_f_i_verbose_non_writeable_destination_empty() {
 
     ucmd.args(&["-f", "-i", "--verbose", "a", "b"])
         .pipe_in("")
-        .fails()
+        .succeeds()
         .stderr_only("cp: replace 'b', overriding mode 0000 (---------)? ");
 }
 
@@ -1928,6 +1923,23 @@ fn test_cp_backup_simple_allows_hardlink_under_another_name() {
     assert_eq!(at.read(TEST_HELLO_WORLD_SOURCE), "backup content");
 }
 
+#[rstest]
+#[case::hard_link(&["--update=all", "--backup=simple"], "b")]
+#[case::same_name(&["-f", "--update=all", "--backup=simple"], "a")]
+// Hard links aren't recognized on Windows; Android denies creating them.
+#[cfg(all(not(windows), not(target_os = "android")))]
+fn test_cp_update_all_backup_keeps_same_file(#[case] args: &[&str], #[case] dest: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("a", "content");
+    at.hard_link("a", "b");
+
+    ucmd.args(args).args(&["a", dest]).succeeds().no_output();
+
+    assert_eq!(at.read("a"), "content");
+    assert_eq!(at.read("b"), "content");
+    assert_eq!(at.read(format!("{dest}~")), "content");
+}
+
 #[test]
 fn test_cp_backup_simple_protect_source_regardless_of_spelling() {
     // The guard compares files, not the strings naming them.
@@ -1958,6 +1970,72 @@ fn test_cp_backup_numbered_allows_source_named_like_backup() {
 
     assert_eq!(at.read(source), "source content");
     assert_eq!(at.read(TEST_HELLO_WORLD_SOURCE), "source content");
+}
+
+// The VERSION_CONTROL branches are unit tested in uucore's backup_control;
+// these check that cp passes the variable through.
+#[test]
+fn test_cp_backup_short_reads_env() {
+    let (at, mut ucmd) = at_and_ucmd!();
+
+    ucmd.env("VERSION_CONTROL", "numbered")
+        .arg("-b")
+        .arg(TEST_HELLO_WORLD_SOURCE)
+        .arg(TEST_HOW_ARE_YOU_SOURCE)
+        .succeeds()
+        .no_stderr();
+
+    assert_eq!(
+        at.read(format!("{TEST_HOW_ARE_YOU_SOURCE}.~1~")),
+        "How are you?\n"
+    );
+}
+
+const VALID_BACKUP_TYPES: &str = "Valid arguments are:
+  - 'none', 'off'
+  - 'simple', 'never'
+  - 'existing', 'nil'
+  - 'numbered', 't'";
+
+// A rejected backup type is reported once (not "cp: cp: ..."), followed by the
+// --help hint, like GNU, mv and ln.
+#[test]
+fn test_cp_backup_invalid_env() {
+    new_ucmd!()
+        .env("VERSION_CONTROL", "bogus")
+        .arg("-b")
+        .arg(TEST_HELLO_WORLD_SOURCE)
+        .arg(TEST_HOW_ARE_YOU_SOURCE)
+        .fails_with_code(1)
+        .usage_error(format!(
+            "invalid argument 'bogus' for '$VERSION_CONTROL'\n{VALID_BACKUP_TYPES}"
+        ));
+}
+
+#[test]
+fn test_cp_backup_invalid_option() {
+    new_ucmd!()
+        .arg("--backup=bogus")
+        .arg(TEST_HELLO_WORLD_SOURCE)
+        .arg(TEST_HOW_ARE_YOU_SOURCE)
+        .fails_with_code(1)
+        .usage_error(format!(
+            "invalid argument 'bogus' for 'backup type'\n{VALID_BACKUP_TYPES}"
+        ));
+}
+
+// "n" could be "none" or "numbered", so it must be rejected
+#[test]
+fn test_cp_backup_env_ambiguous() {
+    new_ucmd!()
+        .env("VERSION_CONTROL", "n")
+        .arg("--backup")
+        .arg(TEST_HELLO_WORLD_SOURCE)
+        .arg(TEST_HOW_ARE_YOU_SOURCE)
+        .fails_with_code(1)
+        .usage_error(format!(
+            "ambiguous argument 'n' for '$VERSION_CONTROL'\n{VALID_BACKUP_TYPES}"
+        ));
 }
 
 #[test]
@@ -4780,9 +4858,9 @@ fn test_cp_parents_2() {
     at.touch("a/b/c");
     at.mkdir("d");
     #[cfg(not(windows))]
-    let expected_stdout = "a -> d/a\na/b -> d/a/b\n'a/b/c' -> 'd/a/b/c'\n";
+    let expected_stdout = "'a' -> 'd/a'\n'a/b' -> 'd/a/b'\n'a/b/c' -> 'd/a/b/c'\n";
     #[cfg(windows)]
-    let expected_stdout = "a -> d\\a\na/b -> d\\a/b\n'a/b/c' -> 'd\\a/b/c'\n";
+    let expected_stdout = "'a' -> 'd\\a'\n'a/b' -> 'd\\a/b'\n'a/b/c' -> 'd\\a/b/c'\n";
     ucmd.args(&["--verbose", "--parents", "a/b/c", "d"])
         .succeeds()
         .stdout_only(expected_stdout);
@@ -4797,9 +4875,9 @@ fn test_cp_parents_2_link() {
     at.mkdir("d");
     at.relative_symlink_file("b", "a/link");
     #[cfg(not(windows))]
-    let expected_stdout = "a -> d/a\na/link -> d/a/link\n'a/link/c' -> 'd/a/link/c'\n";
+    let expected_stdout = "'a' -> 'd/a'\n'a/link' -> 'd/a/link'\n'a/link/c' -> 'd/a/link/c'\n";
     #[cfg(windows)]
-    let expected_stdout = "a -> d\\a\na/link -> d\\a/link\n'a/link/c' -> 'd\\a/link/c'\n";
+    let expected_stdout = "'a' -> 'd\\a'\n'a/link' -> 'd\\a/link'\n'a/link/c' -> 'd\\a/link/c'\n";
     ucmd.args(&["--verbose", "--parents", "a/link/c", "d"])
         .succeeds()
         .stdout_only(expected_stdout);
@@ -4814,9 +4892,9 @@ fn test_cp_parents_2_dir() {
     at.mkdir_all("a/b/c");
     at.mkdir("d");
     #[cfg(not(windows))]
-    let expected_stdout = "a -> d/a\na/b -> d/a/b\n'a/b/c' -> 'd/a/b/c'\n";
+    let expected_stdout = "'a' -> 'd/a'\n'a/b' -> 'd/a/b'\n'a/b/c' -> 'd/a/b/c'\n";
     #[cfg(windows)]
-    let expected_stdout = "a -> d\\a\na/b -> d\\a/b\n'a/b/c' -> 'd\\a/b\\c'\n";
+    let expected_stdout = "'a' -> 'd\\a'\n'a/b' -> 'd\\a/b'\n'a/b/c' -> 'd\\a/b\\c'\n";
     ucmd.args(&["--verbose", "-r", "--parents", "a/b/c", "d"])
         .succeeds()
         .stdout_only(expected_stdout);
@@ -4829,9 +4907,9 @@ fn test_cp_parents_2_deep_dir() {
     at.mkdir_all("a/b/c");
     at.mkdir_all("d/e");
     #[cfg(not(windows))]
-    let expected_stdout = "a -> d/e/a\na/b -> d/e/a/b\n'a/b/c' -> 'd/e/a/b/c'\n";
+    let expected_stdout = "'a' -> 'd/e/a'\n'a/b' -> 'd/e/a/b'\n'a/b/c' -> 'd/e/a/b/c'\n";
     #[cfg(windows)]
-    let expected_stdout = "a -> d/e\\a\na/b -> d/e\\a/b\n'a/b/c' -> 'd/e\\a/b\\c'\n";
+    let expected_stdout = "'a' -> 'd/e\\a'\n'a/b' -> 'd/e\\a/b'\n'a/b/c' -> 'd/e\\a/b\\c'\n";
     ucmd.args(&["--verbose", "-r", "--parents", "a/b/c", "d/e"])
         .succeeds()
         .stdout_only(expected_stdout);
@@ -8174,7 +8252,7 @@ fn test_cp_update_older_interactive_prompt_no() {
     ucmd.args(&["-i", "-v", "--update=older", new_file, old_file])
         .pipe_in("N\n")
         .stderr_to_stdout()
-        .fails()
+        .succeeds()
         .stdout_is("cp: overwrite 'old'? ");
 }
 
@@ -9891,6 +9969,35 @@ fn test_cp_preserve_root_owned_file_as_non_root_is_silent() {
     assert!(at.file_exists("dst"));
 }
 
+// A copy that cannot keep the owner keeps none of the special mode bits either.
+// A new directory that only gets its mode by default does keep the sticky bit.
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest]
+#[case::preserved("-p", 0o777)]
+#[case::by_default("--preserve=ownership", 0o1755)]
+#[cfg(target_os = "linux")]
+fn test_cp_sticky_directory_without_ownership(#[case] option: &str, #[case] expected: u32) {
+    // `/tmp` is a sticky directory of another user that anyone can copy from
+    let tmp = Path::new("/tmp").metadata();
+    if rustix::process::geteuid().is_root()
+        || !tmp.is_ok_and(|m| m.uid() == 0 && m.mode() & 0o7777 == 0o1777)
+    {
+        println!("Skipping test as root or without a sticky /tmp owned by root");
+        return;
+    }
+    let source = tempfile::NamedTempFile::new_in("/tmp").unwrap();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dst");
+
+    ucmd.args(&[option, "--parents"])
+        .arg(source.path())
+        .arg("dst")
+        .umask(0o022)
+        .succeeds()
+        .no_stderr();
+    assert_eq!(at.metadata("dst/tmp").mode() & 0o7777, expected);
+}
+
 // The setuid/setgid bits are only applied once the ownership has been set
 // (like GNU), so a mode-preserving copy must still end up with them, while a
 // plain copy drops them.
@@ -10060,6 +10167,52 @@ fn test_cp_p_preserves_posix_acls() {
         String::from_utf8_lossy(&src_acl.stdout),
         String::from_utf8_lossy(&dst_acl.stdout),
         "cp -p must preserve POSIX ACLs (GNU tests/cp/acl regression)",
+    );
+}
+
+// ACLs are part of the mode, so `cp -p` from a file without an ACL must not
+// leave one on the copy.
+#[uutests::wasi_ignore(AclXattrPreservationFails)]
+#[rstest]
+#[case::existing_file("user:bin:rw-", "dir/dest")]
+#[case::default_acl_of_the_directory("default:user:bin:rwx", "dir")]
+#[cfg(target_os = "linux")]
+fn test_cp_p_removes_posix_acls_missing_from_source(#[case] acl: &str, #[case] target: &str) {
+    use std::process::Command;
+
+    if Command::new("getfacl").arg("--version").output().is_err() {
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("src");
+    at.set_mode("src", 0o640);
+    at.mkdir("dir");
+    if target == "dir/dest" {
+        at.touch(target);
+    }
+
+    let setfacl = Command::new("setfacl")
+        .arg("-m")
+        .arg(acl)
+        .arg(at.plus(target))
+        .status();
+    let Ok(status) = setfacl else { return };
+    if !status.success() {
+        // Filesystem doesn't support ACLs; skip.
+        return;
+    }
+
+    ucmd.arg("-p").arg("src").arg("dir/dest").succeeds();
+
+    let dest_acl = Command::new("getfacl")
+        .arg("--omit-header")
+        .arg(at.plus("dir/dest"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&dest_acl.stdout).trim(),
+        "user::rw-\ngroup::r--\nother::---",
     );
 }
 
@@ -10237,4 +10390,23 @@ fn test_recursive_copy_unwritable_destination_keeps_error_context() {
         .stderr_only(expected_error);
     assert_eq!(at.read("dest/source/blocked"), "keep contents");
     assert_eq!(at.read("dest/source/readable"), "copied");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_cp_parents_verbose_quotes_directories() {
+    for recursive in [false, true] {
+        let (at, mut ucmd) = at_and_ucmd!();
+        at.mkdir_all("a/it's");
+        at.touch("a/it's/f");
+        at.mkdir("d");
+        let source = if recursive {
+            ucmd.arg("-r");
+            "a/it's"
+        } else {
+            "a/it's/f"
+        };
+        let result = ucmd.args(&["-v", "--parents", source, "d"]).succeeds();
+        result.stdout_contains("'a' -> 'd/a'\n\"a/it's\" -> \"d/a/it's\"\n");
+    }
 }

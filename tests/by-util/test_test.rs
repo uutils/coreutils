@@ -77,11 +77,9 @@ fn test_not_and_is_false() {
 }
 
 #[test]
-fn test_not_and_not_is_a_syntax_error() {
-    new_ucmd!()
-        .args(&["!", "-a", "!"])
-        .fails_with_code(2)
-        .stderr_contains("'-a': unary operator expected");
+fn test_not_and_not_is_true() {
+    // Two nonempty strings joined by `-a`
+    new_ucmd!().args(&["!", "-a", "!"]).succeeds().no_output();
 }
 
 #[test]
@@ -1595,5 +1593,46 @@ test: invalid integer 'stdout'
    │       -eq equal, -ne not equal, -lt less than, -le less than or equal, -gt greater than, -ge greater than or equal
 ───╯"
         );
+    }
+}
+
+#[test]
+fn test_and_or_between_operator_like_strings() {
+    let scenario = TestScenario::new(util_name!());
+    for operand in ["-a", "-o", "!", "(", ")", "-n", "-x"] {
+        for op in ["-a", "-o"] {
+            scenario.ucmd().args(&[operand, op, operand]).succeeds();
+            scenario
+                .ucmd()
+                .args(&["!", operand, op, operand])
+                .fails_with_code(1)
+                .no_output();
+            // `( ) -a ) )` closes the group too early
+            if operand != ")" {
+                scenario
+                    .ucmd()
+                    .args(&["(", operand, op, operand, ")"])
+                    .succeeds();
+            }
+        }
+        scenario.ucmd().args(&[operand, "-o", ""]).succeeds();
+        for args in [[operand, "-a", ""], ["", "-a", operand]] {
+            scenario.ucmd().args(&args).fails_with_code(1).no_output();
+        }
+    }
+}
+
+#[test]
+fn test_right_paren_as_operand_of_unary_after_and_or() {
+    let scenario = TestScenario::new(util_name!());
+    scenario
+        .ucmd()
+        .args(&["(", "x", "-a", "-n", ")", ")"])
+        .succeeds();
+    for args in [
+        ["(", "x", "-a", "-z", ")", ")"],
+        ["(", "", "-o", "-z", ")", ")"],
+    ] {
+        scenario.ucmd().args(&args).fails_with_code(1).no_output();
     }
 }

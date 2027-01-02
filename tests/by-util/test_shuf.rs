@@ -578,6 +578,23 @@ fn test_output_not_truncated_when_input_missing() {
     assert_eq!(at.read("out"), "keep me\n");
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" shuf -o out - <&-"#)]
+#[case::write_only(r#"exec "$0" shuf -o out 0>/dev/null"#)]
+fn test_unreadable_stdin_preserves_output(#[case] command: &str) {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("out", "keep me\n");
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("shuf: read error: Bad file descriptor\n");
+    assert_eq!(at.read("out"), "keep me\n");
+}
+
 #[test]
 fn test_output_not_truncated_when_random_source_missing() {
     // Same guarantee when the random source can't be opened.
@@ -964,6 +981,36 @@ fn test_range_repeat_empty_minus_one() {
         .stderr_contains("shuf: invalid input range: '5-3'\n");
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_unused_closed_streams() {
+    let (at, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" shuf -o out -e x <&- >&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("out"), "x\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" shuf -i 1-1 >&-"#)]
+#[case::read_only(r#"exec "$0" shuf -i 1-1 1</dev/null"#)]
+#[case::repeat(r#"exec "$0" shuf -i 0-1 -r -n 100000 >&-"#)]
+fn test_unwritable_stdout(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("shuf: write error: Bad file descriptor\n");
+}
+
 // This test fails if we forget to flush the `BufWriter`.
 #[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
@@ -974,7 +1021,7 @@ fn write_errors_are_reported() {
         .arg("-o/dev/full")
         .fails()
         .no_stdout()
-        .stderr_is("shuf: write failed: No space left on device\n");
+        .stderr_is("shuf: write error: No space left on device\n");
 }
 
 // On 32-bit platforms, if we cast carelessly, this will give no output.

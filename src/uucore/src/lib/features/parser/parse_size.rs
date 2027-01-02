@@ -535,12 +535,6 @@ pub fn parse_size_non_zero_u64(size: &str) -> Result<u64, ParseSizeError> {
     Ok(v)
 }
 
-/// Same as `parse_size_u64()` - deprecated
-#[deprecated = "Please use parse_size_u64(size: &str) -> Result<u64, ParseSizeError> OR parse_size_u128(size: &str) -> Result<u128, ParseSizeError> instead."]
-pub fn parse_size(size: &str) -> Result<u64, ParseSizeError> {
-    parse_size_u64(size)
-}
-
 /// Same as `parse_size_u64()`, except returns `u64::MAX` on overflow
 /// GNU lib/coreutils include similar functionality
 /// and GNU test suite checks this behavior for some utils
@@ -553,7 +547,7 @@ pub fn parse_size_u128_max(size: &str) -> Result<u128, ParseSizeError> {
     Parser::default().parse_u128_max(size)
 }
 
-/// Error type for [`parse_size`]
+/// Error type for the `parse_size_*` functions
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ParseSizeError {
     /// Suffix

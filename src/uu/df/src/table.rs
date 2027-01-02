@@ -19,7 +19,7 @@ use crate::{BlockSize, Options};
 use uucore::fsext::{FsUsage, MountInfo};
 use uucore::translate;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::iter;
 use std::ops::AddAssign;
 
@@ -194,28 +194,11 @@ impl Cell {
         }
     }
 
-    /// Create a cell from an unknown origin string that may contain
-    /// wide characters.
-    fn from_string<T: AsRef<str>>(s: T) -> Self {
-        let s = s.as_ref();
-        Self {
-            bytes: s.as_bytes().into(),
-            width: UnicodeWidthStr::width(s),
-        }
-    }
-
-    /// Create a cell from an `OsString`
-    fn from_os_string(os: &OsString) -> Self {
-        Self {
-            bytes: uucore::os_str_as_bytes(os).unwrap().to_vec(),
-            width: UnicodeWidthStr::width(os.to_string_lossy().as_ref()),
-        }
-    }
-
-    /// Create a cell from a mount point, replacing ASCII control characters
-    /// with `?` like GNU df, so that a newline in the name can't split the row.
-    fn from_mount_point(os: &OsString) -> Self {
-        let bytes: Vec<u8> = uucore::os_str_as_bytes_lossy(os)
+    /// Create a cell from raw bytes, replacing ASCII control characters with
+    /// `?` like GNU df so that control characters cannot split rows or inject
+    /// escape sequences.
+    fn from_bytes(bytes: &[u8]) -> Self {
+        let bytes: Vec<u8> = bytes
             .iter()
             .map(|&b| if b.is_ascii_control() { b'?' } else { b })
             .collect();
@@ -223,6 +206,18 @@ impl Cell {
             width: UnicodeWidthStr::width(String::from_utf8_lossy(&bytes).as_ref()),
             bytes,
         }
+    }
+
+    /// Create a cell from an unknown origin string that may contain
+    /// wide or control characters.
+    fn from_string<T: AsRef<str>>(s: T) -> Self {
+        Self::from_bytes(s.as_ref().as_bytes())
+    }
+
+    /// Create a cell from an `OsStr`, replacing ASCII control characters with
+    /// `?` while preserving non-UTF-8 bytes.
+    fn from_os_string(os: &OsStr) -> Self {
+        Self::from_bytes(&uucore::os_str_as_bytes_lossy(os))
     }
 }
 
@@ -314,7 +309,7 @@ impl<'a> RowFormatter<'a> {
                     if self.is_total_row && !self.options.columns.contains(&Column::Source) {
                         Cell::from_string(translate!("df-total"))
                     } else {
-                        Cell::from_mount_point(&self.row.fs_mount)
+                        Cell::from_os_string(&self.row.fs_mount)
                     }
                 }
                 Column::Itotal => self.scaled_inodes(self.row.inodes),
@@ -324,8 +319,8 @@ impl<'a> RowFormatter<'a> {
                 Column::File => self
                     .row
                     .file
-                    .as_ref()
-                    .map_or(Cell::from_ascii_string("-"), Cell::from_os_string),
+                    .as_deref()
+                    .map_or_else(|| Cell::from_ascii_string("-"), Cell::from_os_string),
 
                 Column::Fstype => Cell::from_string(&self.row.fs_type),
             };
@@ -524,7 +519,7 @@ mod tests {
 
     #[test]
     fn test_mount_point_control_chars_are_replaced() {
-        let cell = Cell::from_mount_point(&"/mnt/usb\nstick\tx".into());
+        let cell = Cell::from_os_string(std::ffi::OsStr::new("/mnt/usb\nstick\tx"));
         assert_eq!(cell.bytes, b"/mnt/usb?stick?x");
         assert_eq!(cell.width, 16);
     }
@@ -535,7 +530,7 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
 
         let mount_point = std::ffi::OsString::from_vec(b"/mnt/\xff\nx".to_vec());
-        let cell = Cell::from_mount_point(&mount_point);
+        let cell = Cell::from_os_string(&mount_point);
         assert_eq!(cell.bytes, b"/mnt/\xff?x");
         assert_eq!(cell.width, 8);
     }
@@ -1115,7 +1110,7 @@ mod tests {
             .expect("Only unix platforms can test non-unicode names")
             .to_os_string();
         let d1 = crate::Filesystem {
-            file: None,
+            file: Some(uucore::os_str_from_bytes(b"bad\xff\nname").unwrap().into()),
             mount_info: crate::MountInfo {
                 dev_id: "28".to_string(),
                 dev_name: "none".to_string(),
@@ -1141,7 +1136,7 @@ mod tests {
 
         let options = Options {
             show_total: false,
-            columns: vec![Column::Source, Column::Target, Column::Itotal],
+            columns: vec![Column::Source, Column::File, Column::Target, Column::Itotal],
             ..Default::default()
         };
 
@@ -1150,11 +1145,30 @@ mod tests {
         table.write_to(&mut data).expect("Write error.");
         assert_eq!(
             data,
-            b"Filesystem     Mounted on                Inodes\n\
-              none           /usr/lib/w\xf3l/drivers 99999999999\n",
+            b"Filesystem     File      Mounted on                Inodes\n\
+              none           bad\xff?name /usr/lib/w\xf3l/drivers 99999999999\n",
             "Comparison failed, lossy data for reference:\n{}\n",
             String::from_utf8_lossy(&data)
         );
+    }
+
+    #[test]
+    fn test_table_replaces_control_chars_in_text_columns() {
+        init();
+        let mut fs = filesystem_with_bytes(100);
+        fs.mount_info.dev_name = "src\x1b]0;owned\x07\r".into();
+        fs.mount_info.fs_type = "fs\ntype\t\x7f".into();
+        fs.file = Some("a\u{4e2d}\nb".into());
+        fs.mount_info.mount_dir = "/mnt/stick\x1b]0;owned\x07".into();
+        let options = Options {
+            columns: vec![Column::Source, Column::Fstype, Column::File, Column::Target],
+            ..Default::default()
+        };
+        let mut data = Vec::new();
+        Table::new(&options, vec![fs]).write_to(&mut data).unwrap();
+        let expected = "Filesystem     Type      File  Mounted on\n\
+                        src?]0;owned?? fs?type?? a\u{4e2d}?b /mnt/stick?]0;owned?\n";
+        assert_eq!(String::from_utf8(data).unwrap(), expected);
     }
 
     #[test]

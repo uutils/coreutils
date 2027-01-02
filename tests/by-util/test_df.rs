@@ -1113,6 +1113,17 @@ fn test_output_file_specific_files() {
 }
 
 #[test]
+#[cfg(not(any(target_os = "freebsd", windows)))]
+fn test_output_file_replaces_control_chars() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let name = "a\nb\tc\rd\x1b]0;owned\x07\x7f";
+    at.touch(name);
+    ucmd.args(&["--output=file", "--", name])
+        .succeeds()
+        .stdout_only("File\na?b?c?d?]0;owned??\n");
+}
+
+#[test]
 #[cfg(not(any(target_os = "freebsd", windows)))] // FIXME: fix test for FreeBSD & Win
 fn test_file_column_width_if_filename_contains_unicode_chars() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1132,7 +1143,7 @@ fn test_column_width_if_header_contains_unicode_chars() {
     // the French "Used" header "Utilisé" is 7 columns wide but 8 bytes long
     uutests::skip_if_locale_unavailable!("fr_FR.UTF-8");
     let output = new_ucmd!()
-        .env("LANG", "fr_FR.UTF-8")
+        .env("LC_ALL", "fr_FR.UTF-8")
         .args(&["-h", "--output=used,target", "."])
         .succeeds()
         .stdout_str_lossy();
@@ -1444,4 +1455,28 @@ fn test_output_prefix_is_not_ambiguous_with_output_format(#[case] arg: &str) {
         .args(&[arg, "."])
         .succeeds()
         .stdout_str_check(|out| out.starts_with("Mounted on\n"));
+}
+
+// `at_and_ucmd` is not imported on FreeBSD or Windows.
+#[cfg(all(unix, not(target_os = "freebsd")))]
+#[test]
+fn test_df_unreadable_directory_and_fifo() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("unreadable");
+    at.set_mode("unreadable", 0o111);
+    at.mkfifo("fifo");
+
+    ucmd.arg("unreadable").succeeds();
+
+    let res = new_ucmd!().current_dir(at.plus("")).arg("fifo").succeeds();
+    assert!(!res.stdout_str().is_empty());
+
+    // Restore permissions so the temp directory can be cleaned up cleanly.
+    std::fs::set_permissions(
+        at.plus("unreadable"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
 }

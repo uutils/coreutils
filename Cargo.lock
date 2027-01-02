@@ -3424,6 +3424,7 @@ dependencies = [
  "memchr",
  "num-bigint",
  "num-prime",
+ "rustix",
  "uucore",
 ]
 
@@ -3521,7 +3522,6 @@ dependencies = [
  "clap",
  "fluent",
  "rustix",
- "selinux",
  "thiserror 2.0.21",
  "uucore",
 ]
@@ -3978,6 +3978,7 @@ dependencies = [
  "rand 0.10.5",
  "rand_chacha 0.10.1",
  "rustc-hash",
+ "rustix",
  "sha3",
  "uucore",
 ]
@@ -4120,6 +4121,7 @@ dependencies = [
  "rstest",
  "rustc-hash",
  "rustix",
+ "tempfile",
  "uucore",
  "windows-sys",
 ]
@@ -4210,6 +4212,7 @@ version = "0.13.0"
 dependencies = [
  "clap",
  "fluent",
+ "nix",
  "uucore",
 ]
 
@@ -4400,6 +4403,7 @@ dependencies = [
  "openssl",
  "os_display",
  "procfs",
+ "rstest",
  "rustc-hash",
  "rustix",
  "selinux",
