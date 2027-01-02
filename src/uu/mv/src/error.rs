@@ -24,6 +24,7 @@ pub enum MvError {
     NotADirectory(String),
     #[error("{}", translate!("mv-error-target-not-directory", "path" => .0))]
     TargetNotADirectory(String),
+    #[cfg(not(unix))]
     #[error("{}", translate!("mv-error-failed-access-not-directory", "path" => .0))]
     FailedToAccessNotADirectory(String),
 }
