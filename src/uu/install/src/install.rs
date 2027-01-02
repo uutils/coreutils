@@ -21,7 +21,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process;
 use uucore::backup_control::{self, BackupMode, backup_would_destroy_source};
-use uucore::buf_copy::copy_fast;
+use uucore::buf_copy::copy_fast_file;
 use uucore::display::Quotable;
 use uucore::entries::{grp2gid, usr2uid};
 use uucore::error::{FromIo, UError, UResult, UUsageError, strip_errno};
@@ -1081,7 +1081,7 @@ fn copy_file_safe(
     }
     let mut src = File::open(from)?;
     let mut dst = to_parent_fd.open_file_at(to_filename)?;
-    copy_fast(&mut src, &mut dst)?;
+    copy_fast_file(&mut src, &mut dst)?;
 
     Ok(())
 }
@@ -1147,8 +1147,8 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
         return Ok(());
     }
 
-    copy_fast(&mut handle, &mut dest).map_err(|err| {
-        InstallError::InstallFailed(from.to_path_buf(), to.to_path_buf(), err.to_string())
+    copy_fast_file(&mut handle, &mut dest).map_err(|e| {
+        InstallError::InstallFailed(from.to_path_buf(), to.to_path_buf(), e.to_string())
     })?;
 
     Ok(())

@@ -94,25 +94,34 @@ pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
     source: &impl AsFd,
     dest: &mut impl AsFd,
 ) -> SpliceRes {
-    let cached = PIPE_CACHE.take();
-    let is_new_pipe = cached.is_none();
-    let Ok((pipe_rd, pipe_wr)) = cached.map_or_else(std::io::pipe, Ok) else {
-        return Ok(Err(()));
-    };
     // fcntl for input would not improve throughput since
     // - sender with splice probably increased size already
     // - sender without splice is bottleneck
     if !DEST_IS_STDOUT || !STDOUT_RESIZE_TRIED.replace(true) {
         let _ = fcntl_setpipe_size(&mut *dest, MAX_ROOTLESS_PIPE_SIZE);
     }
+    // pre-generate page caches for splice
+    let _ = rustix::fs::fadvise(source, 0, None, rustix::fs::Advice::Sequential);
+    splice_all(source, dest)
+}
+
+/// force-splice source to dest even both of them are not pipe via broker pipe
+/// Optimize broker pipe size only
+///
+/// Some utils e.g. `mv` does not need other optimizations
+#[inline]
+pub fn splice_all(source: &impl AsFd, dest: &mut impl AsFd) -> SpliceRes {
+    let cached = PIPE_CACHE.take();
+    let is_new_pipe = cached.is_none();
+    let Ok((pipe_rd, pipe_wr)) = cached.map_or_else(std::io::pipe, Ok) else {
+        return Ok(Err(()));
+    };
     // Resize broker after dest since only succeeding to resize broker wastes pipe size
     // (if dest is a pipe).
     if is_new_pipe {
         let _ = fcntl_setpipe_size(&pipe_rd, MAX_ROOTLESS_PIPE_SIZE);
     }
 
-    // pre-generate page caches for splice
-    let _ = rustix::fs::fadvise(source, 0, None, rustix::fs::Advice::Sequential);
     // 1st error is used to detect missing support for splice
     let res = match splice(&source, &pipe_wr, MAX_ROOTLESS_PIPE_SIZE) {
         Ok(0) => Ok(()),
