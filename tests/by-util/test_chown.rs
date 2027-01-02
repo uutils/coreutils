@@ -871,6 +871,27 @@ fn test_root_preserve() {
     result.stderr_contains("chown: it is dangerous to operate recursively");
 }
 
+// Android does not let apps open "/", so the walk fails there before the check.
+#[cfg(not(target_os = "android"))]
+#[test]
+fn test_preserve_root_goes_on_after_link_in_tree() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("tree");
+    at.touch("tree/f");
+    // Two links, as the order of the entries is not known.
+    at.symlink_dir("/", "tree/link1");
+    at.symlink_dir("/", "tree/link2");
+
+    // `--from` the new owner changes nothing, should the check ever let it by.
+    ucmd.args(&["-v", "-R", "-L", "--preserve-root"])
+        .args(&["--from=99999", "99999", "tree"])
+        .fails_with_code(1)
+        .stdout_contains("ownership of 'tree/f' retained as")
+        .stdout_does_not_contain("link")
+        .stderr_contains("operate recursively on 'tree/link1' (same as '/')")
+        .stderr_contains("operate recursively on 'tree/link2' (same as '/')");
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn test_big_p() {

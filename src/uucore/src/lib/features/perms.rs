@@ -585,7 +585,7 @@ impl ChownExecutor {
                 && is_root(&entry_path, self.traverse_symlinks == TraverseSymlinks::All)
             {
                 *ret = 1;
-                return;
+                continue;
             }
 
             // Check if we should chown this entry
@@ -710,8 +710,9 @@ impl ChownExecutor {
 
             if self.preserve_root && is_root(path, self.traverse_symlinks == TraverseSymlinks::All)
             {
-                // Fail-fast, do not recurse further.
-                return 1;
+                ret = 1;
+                iterator.skip_current_dir();
+                continue;
             }
 
             if !self.matched(meta.uid(), meta.gid()) {
