@@ -307,7 +307,6 @@ fn test_helper(file_name: &str, term: &str) {
         .stdout_is_fixture(format!("{file_name}.sh.expected"));
 }
 
-#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 fn test_dircolors_for_dir_as_file() {
     let (at, mut ucmd) = at_and_ucmd!();

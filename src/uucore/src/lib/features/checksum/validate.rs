@@ -705,8 +705,8 @@ fn get_input_file(filename: &OsStr) -> UResult<Box<dyn Read>> {
         )),
         _ => io::Error::other(format!("{}: {}", filename.maybe_quote(), strip_errno(&e))),
     })?;
-    // some platforms shows different read error
-    #[cfg(any(target_os = "wasi", windows))]
+    // Windows detects a directory as an error of open instead of read.
+    #[cfg(windows)]
     if file.metadata().is_ok_and(|m| m.is_dir()) {
         return Err(io::Error::other(
             translate_text!("error-is-a-directory", "file" => filename.maybe_quote()),

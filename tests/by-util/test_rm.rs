@@ -409,6 +409,7 @@ fn test_verbose_write_error_does_not_panic_dir() {
 }
 
 // A broken standard output must be reported once, not once per removed entry.
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_verbose_write_error_reported_once() {

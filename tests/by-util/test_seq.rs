@@ -779,10 +779,16 @@ fn test_infinite_sequence(#[case] args: &[&str], #[case] expected_start: &[u8]) 
         #[cfg(not(unix))]
         result.success();
     }
-    #[cfg(wasi_runner)]
+    // WASI P1 reports a closed pipe as a generic I/O error. P2 keeps EPIPE,
+    // which seq reports but does not treat as a failure.
+    #[cfg(all(wasi_runner, not(wasip2_runner)))]
     result
         .code_is(1)
         .stderr_contains("seq: write error: I/O error");
+    #[cfg(wasip2_runner)]
+    result
+        .success()
+        .stderr_contains("seq: write error: Broken pipe");
 }
 
 #[test]

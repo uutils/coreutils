@@ -551,7 +551,7 @@ fn read_byte_lines<R: std::io::Read>(
 
         match buf_reader.read_until(b'\n', &mut buf) {
             Ok(0) => None,
-            Err(e) => Some(Err(e.into())),
+            Err(e) => Some(Err(error::wasi_normalize_read_error(e).into())),
             Ok(_) => {
                 if buf.ends_with(b"\n") {
                     buf.pop();

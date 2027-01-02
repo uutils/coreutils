@@ -1476,7 +1476,7 @@ fn test_parents_not_directory(#[case] path: &str, #[case] err: &str) {
 
 /// A parent that is a symlink loop is reported as GNU does.
 #[cfg(unix)]
-#[uutests::wasi_ignore(ErrnoMessageMismatch)]
+#[uutests::wasi_ignore(AbsoluteSymlinkTargetsUnfollowable)]
 #[rstest]
 #[case::symlink_loop("loop/sub")]
 #[case::symlink_loop_deeper("loop/sub/leaf")]

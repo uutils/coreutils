@@ -200,6 +200,7 @@ fn test_piped_to_dev_null() {
     }
 }
 
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
 fn test_piped_to_dev_full() {
@@ -800,7 +801,6 @@ fn test_u_ignored() {
     }
 }
 
-#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 #[cfg(unix)]
 fn test_write_fast_read_error() {
@@ -935,6 +935,7 @@ fn test_write_error_handling() {
         .stderr_contains("No space left on device");
 }
 
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 #[cfg(target_os = "linux")]
 fn test_version_help_dev_full() {
@@ -1050,9 +1051,9 @@ fn test_fast_copy_reuses_pipe_across_files() {
     assert_eq!(trace.matches("F_SETPIPE_SZ").count(), 2, "{trace}");
 }
 
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
 #[test]
 #[cfg(unix)]
-#[cfg_attr(wasi_runner, ignore = "WASI: no subprocess spawning")]
 fn test_write_only_stdin() {
     // `exec 0>/dev/null` makes stdin write-only, so reading "-" fails with
     // EBADF and cat goes on to print "file". -n reads it line by line.

@@ -238,6 +238,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 Err(e) => {
                     flush_stdout(&mut w)?;
                     set_exit_code(1);
+                    let e = uucore::error::wasi_normalize_read_error(e);
                     show_error!(
                         "{}",
                         translate!("factor-error-reading-input", "error" => strip_errno(&e))

@@ -30,6 +30,7 @@ uucore = { workspace = true, features = [
   "process",
   "signals",
   "utmpx",
+  "fs",
 ] }
 uutests_procs = { workspace = true }
 

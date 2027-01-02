@@ -752,11 +752,8 @@ fn test_validate_stdin_offset_lines() {
     not(target_os = "openbsd"),
     not(windows)
 ))]
+#[uutests::wasi_ignore(StdinPositionNotPreserved)]
 #[test]
-#[cfg_attr(
-    wasi_runner,
-    ignore = "WASI: stdin file position not preserved through wasmtime"
-)]
 fn test_stdin_offset_past_eof() {
     let scene = TestScenario::new(util_name!());
     let fixtures = &scene.fixtures;
@@ -1038,6 +1035,7 @@ fn test_all_but_last_lines() {
         .stdout_is_fixture("lorem_ipsum_backwards_15_lines.expected");
 }
 
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
 #[test]
 fn test_write_to_dev_full() {
@@ -1062,6 +1060,7 @@ fn test_write_to_dev_full() {
 
 /// The output of several files is written at the end, and its error must still be reported.
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[test]
 fn test_write_to_dev_full_multiple_files() {
     let ts = TestScenario::new(util_name!());

@@ -194,8 +194,10 @@ addrlen
 blocksize
 canonname
 chroot
+cmdline
 dlsym
 execvp
+fchmod
 fdatasync
 freeaddrinfo
 getaddrinfo
@@ -217,6 +219,7 @@ isspace
 iswblank
 lchown
 pathlen
+reflink
 setgid
 setgroups
 setrlimit
@@ -236,6 +239,7 @@ syncfs
 tcgetattr
 tcsetattr
 umask
+unflushed
 waitpid
 wcwidth
 

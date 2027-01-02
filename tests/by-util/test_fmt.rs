@@ -374,9 +374,9 @@ fn test_fmt_continues_after_missing_file() {
         .stderr_is("fmt: cannot open 'non-existing' for reading: No such file or directory\n");
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths not visible")]
 fn test_fmt_read_error() {
     // Reading /proc/self/mem from offset 0 fails with EIO.
     // fmt must propagate the read error instead of treating it as EOF.
@@ -386,9 +386,9 @@ fn test_fmt_read_error() {
         .stderr_contains("fmt: error reading '/proc/self/mem'");
 }
 
+#[uutests::wasi_ignore(HostPathsNotVisible)]
 #[test]
 #[cfg(target_os = "linux")]
-#[cfg_attr(wasi_runner, ignore = "WASI sandbox: host paths not visible")]
 fn test_fmt_continues_after_read_error() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("valid.txt", "one\ntwo\n");

@@ -1795,6 +1795,7 @@ fn test_od_eintr_handling() {
 
 // Regression test: od should handle write errors to /dev/full without aborting.
 #[cfg(target_os = "linux")]
+#[uutests::wasip2_ignore(StreamWriteGenericIoError)]
 #[rstest::rstest]
 #[case::dump("-An")]
 #[case::strings("-S2")]
@@ -1828,7 +1829,6 @@ fn test_hex_lowercase() {
         ));
 }
 
-#[uutests::wasi_ignore(ErrnoMessageMismatch)]
 #[test]
 #[cfg(not(windows))]
 fn test_is_a_directory() {
