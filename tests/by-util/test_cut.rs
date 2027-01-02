@@ -1334,13 +1334,17 @@ fn test_cut_chars_utf8_mixed_ascii_lines() {
 }
 
 #[uutests::wasi_ignore(HostPathsNotVisible)]
-#[test]
+#[rstest::rstest]
+#[case::bytes("-b1")]
+#[case::characters("-c1")]
+#[case::fields("-f1")]
+#[case::whitespace_fields("-wf1")]
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn test_read_error() {
+fn test_read_error(#[case] selection: &str) {
     new_ucmd!()
-        .args(&["-c1", "/proc/self/mem"])
+        .args(&[selection, "/proc/self/mem"])
         .fails_with_code(1)
-        .stderr_is("cut: Input/output error\n");
+        .stderr_only("cut: /proc/self/mem: Input/output error\n");
 }
 
 #[cfg(unix)]
@@ -1568,4 +1572,33 @@ fn test_long_fields_across_input_chunks() {
                 .stdout_only(&expected);
         }
     }
+}
+
+// A stdin that cannot be read must not be taken for an empty one.
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest::rstest]
+#[case::closed(r#"exec "$0" cut -b1 <&-"#)]
+#[case::write_only(r#"exec "$0" cut -c1 - 0>/dev/null"#)]
+#[case::after_a_file(r#"exec "$0" cut -f1 /dev/null - <&-"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, ts) = uutests::at_and_ts!();
+    ts.cmd("sh")
+        .args(&["-c", command])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_only("cut: -: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_file_with_closed_stdin() {
+    let (at, ts) = uutests::at_and_ts!();
+    at.write("file", "a\tb\n");
+    ts.cmd("sh")
+        .args(&["-c", r#"exec "$0" cut -f2 file <&-"#])
+        .arg(&ts.bin_path)
+        .succeeds()
+        .stdout_only("b\n");
 }

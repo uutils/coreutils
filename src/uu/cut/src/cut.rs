@@ -8,9 +8,9 @@
 use bstr::io::BufReadExt;
 use clap::builder::{PossibleValue, ValueParser};
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, IsTerminal, Read, Write, stdin, stdout};
+use std::io::{BufRead, BufReader, BufWriter, IsTerminal, Read, Write, stdout};
 use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError, UUsageError, set_exit_code, strip_errno};
@@ -1210,6 +1210,21 @@ fn cut_fields<R: Read, W: Write>(
     }
 }
 
+/// An input that says which one it is when it can't be read
+struct Input<'a, R> {
+    name: &'a OsStr,
+    reader: R,
+}
+
+impl<R: Read> Read for Input<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reader.read(buf).map_err(|e| {
+            let message = format!("{}: {}", self.name.maybe_quote(), strip_errno(&e));
+            std::io::Error::new(e.kind(), message)
+        })
+    }
+}
+
 fn cut_files<'a, I>(filenames: I, mode: &Mode)
 where
     I: IntoIterator<Item = &'a OsString>,
@@ -1227,10 +1242,19 @@ where
                 continue;
             }
 
+            // std's Stdin reads EBADF as end of file.
+            #[cfg(not(windows))]
+            let reader = uucore::io::StdinRaw::new();
+            #[cfg(windows)]
+            let reader = std::io::stdin();
+            let input = Input {
+                name: filename,
+                reader,
+            };
             show_if_err!(match mode {
-                Mode::Bytes(ranges, opts) => cut_chars(stdin(), &mut out, ranges, opts, false),
-                Mode::Characters(ranges, opts) => cut_chars(stdin(), &mut out, ranges, opts, true),
-                Mode::Fields(ranges, opts) => cut_fields(stdin(), &mut out, ranges, opts),
+                Mode::Bytes(ranges, opts) => cut_chars(input, &mut out, ranges, opts, false),
+                Mode::Characters(ranges, opts) => cut_chars(input, &mut out, ranges, opts, true),
+                Mode::Fields(ranges, opts) => cut_fields(input, &mut out, ranges, opts),
             });
 
             stdin_read = true;
@@ -1251,14 +1275,18 @@ where
                 File::open(path)
                     .map_err_context(|| filename.maybe_quote().to_string())
                     .and_then(|file| {
+                        let input = Input {
+                            name: filename,
+                            reader: file,
+                        };
                         match &mode {
                             Mode::Bytes(ranges, opts) => {
-                                cut_chars(file, &mut out, ranges, opts, false)
+                                cut_chars(input, &mut out, ranges, opts, false)
                             }
                             Mode::Characters(ranges, opts) => {
-                                cut_chars(file, &mut out, ranges, opts, true)
+                                cut_chars(input, &mut out, ranges, opts, true)
                             }
-                            Mode::Fields(ranges, opts) => cut_fields(file, &mut out, ranges, opts),
+                            Mode::Fields(ranges, opts) => cut_fields(input, &mut out, ranges, opts),
                         }
                     })
             );
