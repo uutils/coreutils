@@ -13,7 +13,7 @@ use num_traits::{Signed, Zero};
 use std::cmp::min;
 use std::io::Write;
 
-use super::spec::{CanAsterisk, Length, Spec};
+use super::spec::{CanAsterisk, Spec, float_directive_error};
 use super::{ExtendedBigDecimal, FormatError, check_precision};
 
 pub trait Formatter<T> {
@@ -21,6 +21,11 @@ pub trait Formatter<T> {
     fn try_from_spec(s: Spec) -> Result<Self, FormatError>
     where
         Self: Sized;
+    /// The offset in `directive` (what follows the `%`) of the first thing
+    /// this formatter does not take, for one that is stricter than printf.
+    fn directive_error(_directive: &[u8]) -> Option<usize> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -334,28 +339,20 @@ impl Formatter<&ExtendedBigDecimal> for Float {
             alignment,
             precision,
             position: _position,
-            length,
         } = s
         else {
             return Err(FormatError::WrongSpecType);
         };
 
-        // Like GNU seq, take no length modifier or a single `L`: `%Lg` is
-        // fine, `%lg`, `%hg` or `%LLg` is not.
-        if !matches!(length, None | Some(Length::LongDouble)) {
-            return Err(FormatError::WrongSpecType);
-        }
-
         let width = match width {
             Some(CanAsterisk::Fixed(x)) => x,
-            None => 0,
-            Some(CanAsterisk::Asterisk(_)) => return Err(FormatError::WrongSpecType),
+            // `directive_error` has rejected `*`.
+            None | Some(CanAsterisk::Asterisk(_)) => 0,
         };
 
         let precision = match precision {
             Some(CanAsterisk::Fixed(x)) => Some(x),
-            None => None,
-            Some(CanAsterisk::Asterisk(_)) => return Err(FormatError::WrongSpecType),
+            None | Some(CanAsterisk::Asterisk(_)) => None,
         };
 
         if let Some(precision) = precision {
@@ -371,6 +368,10 @@ impl Formatter<&ExtendedBigDecimal> for Float {
             alignment,
             precision,
         })
+    }
+
+    fn directive_error(directive: &[u8]) -> Option<usize> {
+        float_directive_error(directive)
     }
 }
 
