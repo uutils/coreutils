@@ -163,15 +163,27 @@ fn sort_numeric(bencher: Bencher, num_lines: usize) {
 /// Benchmark general numeric sorting (-g) with decimal and exponent notation
 #[divan::bench(args = [200_000])]
 fn sort_general_numeric(bencher: Bencher, num_lines: usize) {
-    let mut data = Vec::new();
+    bench_general_numeric(bencher, num_lines, true);
+}
 
-    // Generate numeric data with decimal points and exponents
+/// Exercise the fixed-point path with plain decimals.
+#[divan::bench(args = [200_000])]
+fn sort_general_numeric_decimals(bencher: Bencher, num_lines: usize) {
+    bench_general_numeric(bencher, num_lines, false);
+}
+
+fn bench_general_numeric(bencher: Bencher, num_lines: usize, with_exponents: bool) {
+    let mut data = Vec::new();
     for i in 0..num_lines {
         let int_part = (i * 13) % 100_000;
         let frac_part = (i * 7) % 1000;
-        let exp = (i % 5) as i32 - 2; // -2..=2
         let sign = if i % 2 == 0 { "" } else { "-" };
-        data.extend_from_slice(format!("{sign}{int_part}.{frac_part:03}e{exp:+}\n").as_bytes());
+        data.extend_from_slice(format!("{sign}{int_part}.{frac_part:03}").as_bytes());
+        if with_exponents {
+            let exp = (i % 5) as i32 - 2;
+            data.extend_from_slice(format!("e{exp:+}").as_bytes());
+        }
+        data.push(b'\n');
     }
 
     let file_path = setup_test_file(&data);
