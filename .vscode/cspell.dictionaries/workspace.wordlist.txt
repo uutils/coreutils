@@ -28,6 +28,7 @@ globset
 itoa
 iuse
 langid
+libloading
 lscolors
 mdbook
 memchr

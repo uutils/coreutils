@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore logind libsystemd btime unref RAII testuser GETPW sysconf
+// spell-checker:ignore logind libsystemd btime unref RAII testuser GETPW sysconf dlopen
 
 //! Systemd-logind support for reading login records
 //!
@@ -18,39 +18,71 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{UResult, USimpleError};
 
-/// FFI bindings for libsystemd login and D-Bus functions
+/// libsystemd login functions, loaded with `dlopen` on first use.
+///
+/// Linking libsystemd would make every utility of the multicall binary load it
+/// (and its dependencies) at startup, while only `who`, `users`, `pinky` and
+/// `uptime` need it.
 mod ffi {
     use core::ffi::{c_char, c_int, c_uint};
+    use libloading::Library;
+    use std::sync::OnceLock;
 
-    #[link(name = "systemd")]
-    unsafe extern "C" {
-        pub fn sd_get_sessions(sessions: *mut *mut *mut c_char) -> c_int;
-        pub fn sd_session_get_uid(session: *const c_char, uid: *mut c_uint) -> c_int;
-        pub fn sd_session_get_start_time(session: *const c_char, usec: *mut u64) -> c_int;
-        pub fn sd_session_get_tty(session: *const c_char, tty: *mut *mut c_char) -> c_int;
-        pub fn sd_session_get_remote_host(
-            session: *const c_char,
-            remote_host: *mut *mut c_char,
-        ) -> c_int;
-        pub fn sd_session_get_display(session: *const c_char, display: *mut *mut c_char) -> c_int;
-        pub fn sd_session_get_seat(session: *const c_char, seat: *mut *mut c_char) -> c_int;
+    type GetSessions = unsafe extern "C" fn(*mut *mut *mut c_char) -> c_int;
+    type SessionGetUid = unsafe extern "C" fn(*const c_char, *mut c_uint) -> c_int;
+    type SessionGetStartTime = unsafe extern "C" fn(*const c_char, *mut u64) -> c_int;
+    pub type SessionGetString = unsafe extern "C" fn(*const c_char, *mut *mut c_char) -> c_int;
 
+    pub struct Libsystemd {
+        // Kept open for the life of the process so the pointers below stay valid.
+        _lib: Library,
+        pub get_sessions: GetSessions,
+        pub session_get_uid: SessionGetUid,
+        pub session_get_start_time: SessionGetStartTime,
+        pub session_get_tty: SessionGetString,
+        pub session_get_remote_host: SessionGetString,
+        pub session_get_display: SessionGetString,
+        pub session_get_seat: SessionGetString,
+    }
+
+    /// The loaded library, or `None` if it or one of its symbols is missing.
+    pub fn libsystemd() -> Option<&'static Libsystemd> {
+        static LIBSYSTEMD: OnceLock<Option<Libsystemd>> = OnceLock::new();
+        LIBSYSTEMD.get_or_init(load).as_ref()
+    }
+
+    fn load() -> Option<Libsystemd> {
+        // SAFETY: libsystemd has no unsound initializers.
+        let lib = unsafe { Library::new("libsystemd.so.0") }.ok()?;
+        // SAFETY: each symbol's C signature (see sd-login(3)) matches its type.
+        unsafe {
+            Some(Libsystemd {
+                get_sessions: *lib.get(c"sd_get_sessions").ok()?,
+                session_get_uid: *lib.get(c"sd_session_get_uid").ok()?,
+                session_get_start_time: *lib.get(c"sd_session_get_start_time").ok()?,
+                session_get_tty: *lib.get(c"sd_session_get_tty").ok()?,
+                session_get_remote_host: *lib.get(c"sd_session_get_remote_host").ok()?,
+                session_get_display: *lib.get(c"sd_session_get_display").ok()?,
+                session_get_seat: *lib.get(c"sd_session_get_seat").ok()?,
+                _lib: lib,
+            })
+        }
     }
 }
 
 /// Safe wrapper functions for libsystemd FFI calls
 mod login {
-    use super::ffi;
-    use core::ffi::{CStr, c_char, c_int};
+    use super::ffi::{Libsystemd, SessionGetString};
+    use core::ffi::{CStr, c_char};
     use std::ffi::CString;
     use std::ptr;
     use std::time::SystemTime;
 
     /// Get all active sessions
-    pub fn get_sessions() -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    pub fn get_sessions(lib: &Libsystemd) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         let mut sessions_ptr: *mut *mut c_char = ptr::null_mut();
 
-        let result = unsafe { ffi::sd_get_sessions(&raw mut sessions_ptr) };
+        let result = unsafe { (lib.get_sessions)(&raw mut sessions_ptr) };
 
         if result < 0 {
             return Err(format!("sd_get_sessions failed: {result}").into());
@@ -79,11 +111,14 @@ mod login {
     }
 
     /// Get UID for a session
-    pub fn get_session_uid(session_id: &str) -> Result<u32, Box<dyn std::error::Error>> {
+    pub fn get_session_uid(
+        lib: &Libsystemd,
+        session_id: &str,
+    ) -> Result<u32, Box<dyn std::error::Error>> {
         let session_cstring = CString::new(session_id)?;
         let mut uid: core::ffi::c_uint = 0;
 
-        let result = unsafe { ffi::sd_session_get_uid(session_cstring.as_ptr(), &raw mut uid) };
+        let result = unsafe { (lib.session_get_uid)(session_cstring.as_ptr(), &raw mut uid) };
 
         if result < 0 {
             return Err(
@@ -95,12 +130,15 @@ mod login {
     }
 
     /// Get start time for a session (in microseconds since Unix epoch)
-    pub fn get_session_start_time(session_id: &str) -> Result<u64, Box<dyn std::error::Error>> {
+    pub fn get_session_start_time(
+        lib: &Libsystemd,
+        session_id: &str,
+    ) -> Result<u64, Box<dyn std::error::Error>> {
         let session_cstring = CString::new(session_id)?;
         let mut usec: u64 = 0;
 
         let result =
-            unsafe { ffi::sd_session_get_start_time(session_cstring.as_ptr(), &raw mut usec) };
+            unsafe { (lib.session_get_start_time)(session_cstring.as_ptr(), &raw mut usec) };
 
         if result < 0 {
             return Err(format!(
@@ -115,10 +153,7 @@ mod login {
     /// Read a string property of a session, such as its TTY or seat, with one of
     /// the `sd_session_get_*` getters. An error or an unset property gives an
     /// empty string.
-    pub fn get_session_string(
-        session_id: &str,
-        getter: unsafe extern "C" fn(*const c_char, *mut *mut c_char) -> c_int,
-    ) -> String {
+    pub fn get_session_string(session_id: &str, getter: SessionGetString) -> String {
         let Ok(session_cstring) = CString::new(session_id) else {
             return String::new();
         };
@@ -229,7 +264,9 @@ pub fn read_login_records() -> UResult<Vec<SystemdLoginRecord>> {
     }
 
     // Get all active sessions using safe wrapper
-    let mut sessions = login::get_sessions()
+    let lib =
+        ffi::libsystemd().ok_or_else(|| USimpleError::new(1, "Failed to load libsystemd.so.0"))?;
+    let mut sessions = login::get_sessions(lib)
         .map_err(|e| USimpleError::new(1, format!("Failed to get systemd sessions: {e}")))?;
 
     // Sort sessions consistently for reproducible output (reverse for TTY sessions first)
@@ -239,7 +276,7 @@ pub fn read_login_records() -> UResult<Vec<SystemdLoginRecord>> {
     // Iterate through all sessions
     for session_id in sessions {
         // Get session UID using safe wrapper
-        let Ok(uid) = login::get_session_uid(&session_id) else {
+        let Ok(uid) = login::get_session_uid(lib, &session_id) else {
             continue;
         };
 
@@ -278,15 +315,16 @@ pub fn read_login_records() -> UResult<Vec<SystemdLoginRecord>> {
         };
 
         // Get start time using safe wrapper, fallback to epoch if unavailable
-        let start_time = login::get_session_start_time(&session_id).map_or(UNIX_EPOCH, |usec| {
-            UNIX_EPOCH + std::time::Duration::from_micros(usec)
-        });
+        let start_time = login::get_session_start_time(lib, &session_id)
+            .map_or(UNIX_EPOCH, |usec| {
+                UNIX_EPOCH + std::time::Duration::from_micros(usec)
+            });
 
         // Get TTY using safe wrapper
-        let mut tty = login::get_session_string(&session_id, ffi::sd_session_get_tty);
+        let mut tty = login::get_session_string(&session_id, lib.session_get_tty);
 
         // Get seat using safe wrapper
-        let mut seat = login::get_session_string(&session_id, ffi::sd_session_get_seat);
+        let mut seat = login::get_session_string(&session_id, lib.session_get_seat);
 
         // Strip any existing prefixes from systemd values (if any)
         if tty.starts_with('?') {
@@ -297,10 +335,10 @@ pub fn read_login_records() -> UResult<Vec<SystemdLoginRecord>> {
         }
 
         // Get remote host using safe wrapper
-        let remote_host = login::get_session_string(&session_id, ffi::sd_session_get_remote_host);
+        let remote_host = login::get_session_string(&session_id, lib.session_get_remote_host);
 
         // Get display using safe wrapper (for GUI sessions)
-        let display = login::get_session_string(&session_id, ffi::sd_session_get_display);
+        let display = login::get_session_string(&session_id, lib.session_get_display);
 
         // Determine host (use remote_host if available)
         // If host is local (non-remote) we use display,
@@ -528,6 +566,11 @@ impl Iterator for SystemdUtmpxIter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_libsystemd_symbols_resolve() {
+        assert!(ffi::libsystemd().is_some());
+    }
 
     #[test]
     fn test_empty_iterator() {
