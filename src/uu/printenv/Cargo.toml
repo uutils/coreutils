@@ -21,10 +21,6 @@ clap = { workspace = true }
 fluent = { workspace = true }
 uucore = { workspace = true, features = ["quoting-style", "parser-num"] }
 
-[features]
-default = ["json"]
-json = ["uucore/json"]
-
 [lints]
 workspace = true
 

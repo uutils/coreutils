@@ -307,41 +307,6 @@ mod quoting_style {
     }
 }
 
-#[cfg(feature = "json")]
-#[test]
-fn test_json_named_variables() {
-    // In the order given; a missing variable is left out and fails the run.
-    let result = new_ucmd!()
-        .env("ZETA", "last letter")
-        .env("ALPHA", "a=1")
-        .args(&["--output-format=json", "ZETA", "UU_NOT_SET", "ALPHA"])
-        .fails_with_code(1);
-    let value: serde_json::Value = serde_json::from_str(result.stdout_str()).unwrap();
-    assert_eq!(
-        value,
-        serde_json::json!([
-            {"name": "ZETA", "value": "last letter"},
-            {"name": "ALPHA", "value": "a=1"},
-        ])
-    );
-}
-
-#[uutests::wasi_ignore(NonUtf8ArgsUnsupported)]
-#[cfg(all(unix, feature = "json"))]
-#[test]
-fn test_json_non_utf8_name() {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    // JSON is UTF-8, so the invalid byte is printed as U+FFFD
-    let name = OsStr::from_bytes(b"A\xff");
-    new_ucmd!()
-        .env(name, "1")
-        .arg("--output-format=json")
-        .arg(name)
-        .succeeds()
-        .stdout_only("[{\"name\":\"A\u{fffd}\",\"value\":\"1\"}]\n");
-}
 #[cfg(target_os = "linux")]
 #[test]
 fn test_write_error_exit_code() {
