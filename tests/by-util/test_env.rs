@@ -2747,6 +2747,55 @@ fn test_env0_from_hyphen_value_not_split() {
         .stdout_is("A=1\n");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn test_env0_from_does_not_acquire_controlling_terminal() {
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let scene = TestScenario::new(util_name!());
+    let (tty_path, mut controller, _replica) = uutests::util::pty_path();
+    // In canonical mode, the data followed by two ^D gives env "A=1\0"
+    // and then EOF.
+    controller.write_all(b"A=1\0\x04\x04").unwrap();
+
+    let mut cmd = Command::new(&scene.bin_path);
+    cmd.args([
+        "env",
+        "-i",
+        &format!("--env0-from={tty_path}"),
+        "cat",
+        "/proc/self/stat",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    // Start env as a session leader with no controlling terminal. Opening the
+    // tty without O_NOCTTY would make it the controlling terminal, which the
+    // child process (cat) would inherit.
+    // SAFETY: setsid() is async-signal-safe and the closure doesn't allocate.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    let output = cmd.output().expect("failed to run env");
+    assert!(
+        output.status.success(),
+        "env failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stat = String::from_utf8_lossy(&output.stdout);
+    let rest = stat.split_once(')').expect("malformed /proc/self/stat").1;
+    let tty_nr = rest.split_whitespace().nth(4).expect("missing tty_nr");
+    assert_eq!(tty_nr, "0", "env acquired a controlling terminal: {stat}");
+}
+
 #[cfg(feature = "json")]
 #[rstest]
 // One variable per case: the order of the environment depends on the libc.
