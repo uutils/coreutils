@@ -13,6 +13,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Stdin, Write, stdin, stdout};
 use std::num::IntErrorKind;
+use std::os::raw::c_long;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use uucore::diagnostics::OptionValue;
@@ -49,7 +50,7 @@ enum FileNum {
     File2,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum SepSetting {
     /// Any single-byte separator.
     Byte(u8),
@@ -765,32 +766,15 @@ fn parse_separator(value_os: &OsString) -> UResult<SepSetting> {
     }
 }
 
-fn parse_print_settings(matches: &clap::ArgMatches) -> UResult<(bool, bool, bool)> {
-    let mut print_joined = true;
-    let mut print_unpaired1 = false;
-    let mut print_unpaired2 = false;
-
-    let v_values = matches.get_many::<String>("v");
-    if v_values.is_some() {
-        print_joined = false;
-    }
-
-    let unpaired = v_values
-        .unwrap_or_default()
-        .chain(matches.get_many("a").unwrap_or_default());
-    for file_num in unpaired {
-        match parse_file_number(file_num)? {
-            FileNum::File1 => print_unpaired1 = true,
-            FileNum::File2 => print_unpaired2 = true,
-        }
-    }
-
-    Ok((print_joined, print_unpaired1, print_unpaired2))
-}
-
-fn get_and_parse_field_number(matches: &clap::ArgMatches, key: &str) -> UResult<Option<usize>> {
-    let value = matches.get_one::<String>(key).map(String::as_str);
-    parse_field_number_option(value)
+/// One option occurrence that can fail, with its place on the command line.
+enum OptValue<'a> {
+    /// `-j`, `-1` or `-2` and its field number.
+    Field(&'a str, &'a str),
+    Tab(&'a OsString),
+    /// `-a` or `-v` and its file number.
+    FileNum(&'a str),
+    Format(&'a str),
+    Empty(&'a OsString),
 }
 
 /// What separates the fields of a `-o` list.
@@ -802,34 +786,99 @@ const O_SEPARATORS: [char; 3] = [' ', ',', '\t'];
 /// and returns a `Settings` struct that encapsulates the configuration for the program.
 #[allow(clippy::field_reassign_with_default)]
 fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) -> UResult<Settings> {
-    let keys = get_and_parse_field_number(matches, "j")?;
-    let key1 = get_and_parse_field_number(matches, "1")?;
-    let key2 = get_and_parse_field_number(matches, "2")?;
-
-    let (print_joined, print_unpaired1, print_unpaired2) = parse_print_settings(matches)?;
-
     let mut settings = Settings::default();
 
-    settings.print_joined = print_joined;
-    settings.print_unpaired1 = print_unpaired1;
-    settings.print_unpaired2 = print_unpaired2;
-
-    settings.ignore_case = matches.get_flag("i");
-    settings.numeric = matches.get_flag("n");
-    settings.key1 = get_field_number(keys, key1)?;
-    settings.key2 = get_field_number(keys, key2)?;
-    if let Some(value_os) = matches.get_one::<OsString>("t") {
-        settings.separator = parse_separator(value_os)?;
+    // GNU checks options as it reads them, so the first error on the command
+    // line is the one it reports. Collect the options that can fail, in order.
+    let mut opts: Vec<(usize, OptValue)> = Vec::new();
+    for key in ["j", "1", "2"] {
+        if let (Some(indices), Some(values)) =
+            (matches.indices_of(key), matches.get_many::<String>(key))
+        {
+            opts.extend(
+                indices
+                    .zip(values)
+                    .map(|(i, v)| (i, OptValue::Field(key, v.as_str()))),
+            );
+        }
     }
-    if let Some(formats) = matches.get_many::<String>("o") {
-        let formats: Vec<&String> = formats.collect();
-        // GNU lets `-o` repeat and accumulates the fields. Auto mode applies only
-        // when every value is exactly `auto`; otherwise each `auto` is ignored.
-        if formats.iter().all(|f| *f == "auto") {
-            settings.autoformat = true;
-        } else {
-            let mut specs = vec![];
-            for format in formats {
+    for key in ["a", "v", "o"] {
+        if let (Some(indices), Some(values)) =
+            (matches.indices_of(key), matches.get_many::<String>(key))
+        {
+            for (i, v) in indices.zip(values) {
+                let v = v.as_str();
+                let opt = match key {
+                    "o" => OptValue::Format(v),
+                    _ => OptValue::FileNum(v),
+                };
+                opts.push((i, opt));
+            }
+        }
+    }
+    for key in ["t", "e"] {
+        if let (Some(indices), Some(values)) =
+            (matches.indices_of(key), matches.get_many::<OsString>(key))
+        {
+            for (i, v) in indices.zip(values) {
+                let opt = if key == "t" {
+                    OptValue::Tab(v)
+                } else {
+                    OptValue::Empty(v)
+                };
+                opts.push((i, opt));
+            }
+        }
+    }
+    opts.sort_by_key(|&(i, _)| i);
+
+    settings.print_joined = matches.get_many::<String>("v").is_none();
+    let (mut key1, mut key2) = (None, None);
+    let mut separator = None;
+    let mut empty: Option<&OsString> = None;
+    let mut formats: Vec<&str> = Vec::new();
+    let mut specs = Vec::new();
+
+    for (_, opt) in opts {
+        match opt {
+            OptValue::Field(key, value) => {
+                let field = parse_field_number(value)?;
+                if key != "2" {
+                    key1 = Some(get_field_number(key1, field)?);
+                }
+                if key != "1" {
+                    key2 = Some(get_field_number(key2, field)?);
+                }
+            }
+            OptValue::FileNum(value) => match parse_file_number(value)? {
+                FileNum::File1 => settings.print_unpaired1 = true,
+                FileNum::File2 => settings.print_unpaired2 = true,
+            },
+            // A repeated -t is accepted only when every occurrence parses to the same tab.
+            OptValue::Tab(value) => {
+                let parsed = parse_separator(value)?;
+                if separator.as_ref().is_some_and(|old| *old != parsed) {
+                    return Err(USimpleError::new(
+                        1,
+                        translate!("join-error-incompatible-tabs"),
+                    ));
+                }
+                separator = Some(parsed);
+            }
+            // Like GNU join, -e may be repeated, but only with the same string.
+            OptValue::Empty(value) => {
+                if empty.is_some_and(|old| old != value) {
+                    return Err(USimpleError::new(
+                        1,
+                        translate!("join-error-conflicting-empty-field"),
+                    ));
+                }
+                empty = Some(value);
+            }
+            OptValue::Format(format) => {
+                formats.push(format);
+                // GNU lets `-o` repeat and accumulates the fields. Each `auto`
+                // is ignored unless every value is exactly `auto`.
                 if format == "auto" {
                     continue;
                 }
@@ -857,21 +906,28 @@ fn parse_settings(matches: &clap::ArgMatches, diag_args: Option<&[OsString]>) ->
                     })?);
                 }
             }
+        }
+    }
+
+    settings.key1 = key1.unwrap_or(0);
+    settings.key2 = key2.unwrap_or(0);
+    if let Some(separator) = separator {
+        settings.separator = separator;
+    }
+    if let Some(empty) = empty {
+        settings.empty = empty.as_encoded_bytes().to_vec();
+    }
+    if !formats.is_empty() {
+        // Auto mode applies only when every value is exactly `auto`.
+        if formats.iter().all(|f| *f == "auto") {
+            settings.autoformat = true;
+        } else {
             settings.format = specs;
         }
     }
 
-    if let Some(mut empties) = matches.get_many::<OsString>("e") {
-        // Like GNU join, -e may be repeated, but only with the same string.
-        let empty = empties.next().unwrap();
-        if empties.any(|e| e != empty) {
-            return Err(USimpleError::new(
-                1,
-                translate!("join-error-conflicting-empty-field"),
-            ));
-        }
-        settings.empty = empty.as_encoded_bytes().to_vec();
-    }
+    settings.ignore_case = matches.get_flag("i");
+    settings.numeric = matches.get_flag("n");
 
     if matches.get_flag("nocheck-order") {
         settings.check_order = CheckOrder::Disabled;
@@ -1037,6 +1093,7 @@ pub fn uu_app() -> Command {
         .about(translate!("join-about"))
         .override_usage(format_usage(&translate!("join-usage")))
         .infer_long_args(true)
+        .args_override_self(true)
         .arg(
             Arg::new("a")
                 .short('a')
@@ -1081,6 +1138,8 @@ pub fn uu_app() -> Command {
             Arg::new("j")
                 .short('j')
                 .value_name("FIELD")
+                .action(ArgAction::Append)
+                .num_args(1)
                 .allow_hyphen_values(true)
                 .help(translate!("join-help-j")),
         )
@@ -1096,6 +1155,8 @@ pub fn uu_app() -> Command {
             Arg::new("t")
                 .short('t')
                 .value_name("CHAR")
+                .action(ArgAction::Append)
+                .num_args(1)
                 .value_parser(ValueParser::os_string())
                 .allow_hyphen_values(true)
                 .help(translate!("join-help-t")),
@@ -1104,6 +1165,8 @@ pub fn uu_app() -> Command {
             Arg::new("1")
                 .short('1')
                 .value_name("FIELD")
+                .action(ArgAction::Append)
+                .num_args(1)
                 .allow_hyphen_values(true)
                 .help(translate!("join-help-1")),
         )
@@ -1111,6 +1174,8 @@ pub fn uu_app() -> Command {
             Arg::new("2")
                 .short('2')
                 .value_name("FIELD")
+                .action(ArgAction::Append)
+                .num_args(1)
                 .allow_hyphen_values(true)
                 .help(translate!("join-help-2")),
         )
@@ -1294,23 +1359,24 @@ fn exec<Sep: Separator>(
 
 /// Check that keys for both files and for a particular file are not
 /// contradictory and return the key index.
-fn get_field_number(keys: Option<usize>, key: Option<usize>) -> UResult<usize> {
-    match (keys, key) {
-        // Show zero-based field numbers as one-based.
-        (Some(k1), Some(k2)) if k1 != k2 => Err(USimpleError::new(
+fn get_field_number(old: Option<usize>, new: usize) -> UResult<usize> {
+    match old {
+        // GNU prints the zero-based field numbers, the earlier one first.
+        Some(old) if old != new => Err(USimpleError::new(
             1,
-            // `parse_field_number` clamps an out-of-range field to `usize::MAX`,
-            // so the one-based increment has to saturate rather than overflow.
             translate!(
                 "join-error-incompatible-fields",
-                "field1" => k1.saturating_add(1),
-                "field2" => k2.saturating_add(1)
+                "field1" => old,
+                "field2" => new
             ),
         )),
-        (Some(k), _) | (_, Some(k)) => Ok(k),
-        (None, None) => Ok(0),
+        _ => Ok(new),
     }
 }
+
+/// Largest zero-based field number GNU join keeps. GNU stores field numbers
+/// in a signed long, so bigger values are lowered to this.
+const MAX_FIELD: usize = c_long::MAX as usize - 1;
 
 /// Parse the specified field string as a natural number and return
 /// the zero-based field number.
@@ -1318,7 +1384,7 @@ fn parse_field_number(value: &str) -> UResult<usize> {
     // Like strtoul, skip leading blanks.
     let digits = value.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
     match digits.parse::<usize>() {
-        Ok(result) if result > 0 => Ok(result - 1),
+        Ok(result) if result > 0 => Ok((result - 1).min(MAX_FIELD)),
         // Rust reports an overflow before it sees any trailing garbage.
         Err(e)
             if e.kind() == &IntErrorKind::PosOverflow
@@ -1327,7 +1393,7 @@ fn parse_field_number(value: &str) -> UResult<usize> {
                     .bytes()
                     .all(|b| b.is_ascii_digit()) =>
         {
-            Ok(usize::MAX)
+            Ok(MAX_FIELD)
         }
         _ => Err(USimpleError::new(
             1,
@@ -1344,12 +1410,5 @@ fn parse_file_number(value: &str) -> UResult<FileNum> {
             1,
             translate!("join-error-invalid-file-number-simple", "value" => value.quote()),
         )),
-    }
-}
-
-fn parse_field_number_option(value: Option<&str>) -> UResult<Option<usize>> {
-    match value {
-        None => Ok(None),
-        Some(val) => Ok(Some(parse_field_number(val)?)),
     }
 }
