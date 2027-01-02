@@ -1561,6 +1561,18 @@ fn no_preserve_root_may_not_be_abbreviated() {
     assert!(at.file_exists(file));
 }
 
+#[test]
+fn no_preserve_root_operand_does_not_allow_abbreviation() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("test_file_123");
+
+    ucmd.args(&["--no", "--", "test_file_123", "--no-preserve-root"])
+        .fails()
+        .stderr_contains("you may not abbreviate the --no-preserve-root option");
+
+    assert!(at.file_exists("test_file_123"));
+}
+
 #[cfg(unix)]
 #[test]
 fn test_symlink_to_readonly_no_prompt() {

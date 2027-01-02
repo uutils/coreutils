@@ -312,8 +312,13 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     };
 
     // manually parse all args to verify --no-preserve-root did not get abbreviated (clap does
-    // allow this)
-    if !options.preserve_root && !args.iter().any(|arg| arg == "--no-preserve-root") {
+    // allow this). Arguments after `--` are file names, not options.
+    if !options.preserve_root
+        && !args
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--no-preserve-root")
+    {
         return Err(RmError::MayNotAbbreviateNoPreserveRoot.into());
     }
 
