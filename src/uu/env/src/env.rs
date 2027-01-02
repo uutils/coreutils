@@ -1293,6 +1293,13 @@ impl EnvAppData {
                         }
                     }
                 }
+            } else if env::vars_os().next().is_none() {
+                // On Windows, once every variable has been removed (e.g. by
+                // -i), the process environment block can still hold the tail
+                // of the last removed entry, and spawning a child that
+                // inherits it fails with ERROR_INVALID_PARAMETER. Pass the
+                // empty environment explicitly instead.
+                cmd.env_clear();
             }
 
             match cmd.status() {
