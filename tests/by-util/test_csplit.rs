@@ -1857,6 +1857,26 @@ fn test_csplit_non_utf8_paths() {
     ucmd.arg(&filename).arg("3").succeeds();
 }
 
+#[test]
+#[cfg(target_os = "linux")]
+fn test_csplit_non_utf8_prefix() {
+    use std::os::unix::ffi::OsStringExt;
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input", "a\nb\nc\n");
+
+    let mut prefix_arg = b"--prefix=".to_vec();
+    prefix_arg.push(0xFF);
+    ucmd.arg(std::ffi::OsString::from_vec(prefix_arg))
+        .args(&["input", "2"])
+        .succeeds()
+        .stdout_only("2\n4\n");
+
+    let first = std::ffi::OsString::from_vec(vec![0xFF, b'0', b'0']);
+    let second = std::ffi::OsString::from_vec(vec![0xFF, b'0', b'1']);
+    assert_eq!(at.read_bytes(&first), b"a\n");
+    assert_eq!(at.read_bytes(&second), b"b\nc\n");
+}
+
 /// Test write error detection using /dev/full
 #[test]
 #[cfg(target_os = "linux")]

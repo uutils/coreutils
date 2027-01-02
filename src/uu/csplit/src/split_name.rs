@@ -5,6 +5,8 @@
 
 // spell-checker:ignore (regex) diuox
 
+use std::ffi::OsString;
+
 use uucore::format::{Format, FormatError, num_format::UnsignedInt};
 
 use crate::csplit_error::CsplitError;
@@ -32,12 +34,12 @@ impl SplitName {
     /// If `n_digits_opt` and `format_opt` are defined, then width defined in `format_opt` is
     /// taken.
     pub fn new(
-        prefix_opt: Option<String>,
+        prefix_opt: Option<&[u8]>,
         format_opt: Option<String>,
         n_digits_opt: Option<String>,
     ) -> Result<Self, CsplitError> {
         // get the prefix
-        let prefix = prefix_opt.unwrap_or_else(|| "xx".to_string());
+        let prefix = prefix_opt.unwrap_or(b"xx");
 
         // the width for the split offset
         let n_digits = n_digits_opt
@@ -57,16 +59,19 @@ impl SplitName {
         }?;
 
         Ok(Self {
-            prefix: prefix.as_bytes().to_owned(),
+            prefix: prefix.to_owned(),
             format,
         })
     }
 
     /// Returns the filename of the i-th split.
-    pub fn get(&self, n: usize) -> String {
+    pub fn get(&self, n: usize) -> OsString {
         let mut v = self.prefix.clone();
         self.format.fmt(&mut v, n as u64).unwrap();
-        String::from_utf8_lossy(&v).to_string()
+        match uucore::os_str_from_bytes(&v) {
+            Ok(name) => name.to_os_string(),
+            Err(_) => OsString::from(String::from_utf8_lossy(&v).into_owned()),
+        }
     }
 }
 
@@ -111,7 +116,7 @@ mod tests {
 
     #[test]
     fn default_formatter_with_prefix() {
-        let split_name = SplitName::new(Some(String::from("aaa")), None, None).unwrap();
+        let split_name = SplitName::new(Some(b"aaa"), None, None).unwrap();
         assert_eq!(split_name.get(2), "aaa02");
     }
 
@@ -135,12 +140,8 @@ mod tests {
 
     #[test]
     fn zero_padding_decimal2() {
-        let split_name = SplitName::new(
-            Some(String::from("pre-")),
-            Some(String::from("cst-%03d-post")),
-            None,
-        )
-        .unwrap();
+        let split_name =
+            SplitName::new(Some(b"pre-"), Some(String::from("cst-%03d-post")), None).unwrap();
         assert_eq!(split_name.get(2), "pre-cst-002-post");
     }
 

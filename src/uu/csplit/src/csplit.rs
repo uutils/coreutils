@@ -59,9 +59,13 @@ impl CsplitOptions {
         let elide_empty_files = matches.get_flag(options::ELIDE_EMPTY_FILES);
         let suppress_matched = matches.get_flag(options::SUPPRESS_MATCHED);
 
+        let prefix = matches
+            .get_one::<OsString>(options::PREFIX)
+            .map(|prefix| uucore::os_string_to_vec(prefix.clone()))
+            .transpose()?;
         Ok(Self {
             split_name: SplitName::new(
-                matches.get_one::<String>(options::PREFIX).cloned(),
+                prefix.as_deref(),
                 matches.get_one::<String>(options::SUFFIX_FORMAT).cloned(),
                 matches.get_one::<String>(options::DIGITS).cloned(),
             )?,
@@ -284,7 +288,7 @@ impl SplitWriter<'_> {
     fn new_writer(&mut self) -> Result<(), CsplitError> {
         let file_name = self.options.split_name.get(self.counter);
         let file = File::create(&file_name)
-            .map_err_context(|| file_name.clone())
+            .map_err_context(|| file_name.to_string_lossy().into_owned())
             .map_err(CsplitError::from)?;
         self.current_writer = Some(BufWriter::new(file));
         self.counter += 1;
@@ -332,7 +336,7 @@ impl SplitWriter<'_> {
                 let file_name = self.options.split_name.get(self.counter - 1);
                 writer
                     .flush()
-                    .map_err_context(|| file_name.clone())
+                    .map_err_context(|| file_name.to_string_lossy().into_owned())
                     .map_err(CsplitError::from)?;
             }
             if self.options.elide_empty_files && self.size == 0 {
@@ -701,6 +705,7 @@ pub fn uu_app() -> Command {
                 .short('f')
                 .long(options::PREFIX)
                 .value_name("PREFIX")
+                .value_parser(clap::value_parser!(OsString))
                 .help(translate!("csplit-help-prefix")),
         )
         .arg(
