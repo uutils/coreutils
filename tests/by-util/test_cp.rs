@@ -5179,6 +5179,192 @@ fn test_copy_nested_directory_to_itself_disallowed() {
         .stderr_only(expected);
 }
 
+/// The target is only inside of the source under another path.
+#[test]
+#[cfg(all(unix, not(any(target_os = "android", wasi_runner))))]
+fn test_cp_directory_into_itself_through_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("dir/file", "content");
+    at.mkdir("other");
+    at.relative_symlink_dir("../other", "dir/link");
+
+    ucmd.args(&["-RL", "dir", "other/new"])
+        .fails_with_code(1)
+        .stderr_only("cp: cannot copy a directory, 'dir', into itself, 'other/new'\n");
+    assert_eq!(at.read("other/new/file"), "content");
+    assert!(at.dir_exists("other/new/link"));
+    assert!(!at.plus("other/new/link/new").exists());
+}
+
+/// A subdirectory of the target is a subdirectory of the source, too.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::source_mounted_in_target("dir/a/m", "other/dir/a")]
+#[case::target_mounted_in_source("other/dir/a", "dir/a/m")]
+fn test_cp_directory_into_itself_through_mounted_subdirectory(
+    #[case] from: &str,
+    #[case] to: &str,
+) {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("dir/a/m");
+    at.mkdir_all("other/dir/a");
+    at.write("dir/a/file", "content");
+    at.write("dir/last", "content");
+    let coreutils = uutests::util::get_tests_binary();
+    // Exit code 99: the mount failed.
+    let script = format!("mount --bind {from} {to} || exit 99; {coreutils} cp -R dir other");
+
+    let result = ts.cmd("unshare").args(&["-rm", "sh", "-c", &script]).run();
+    if result.code() == 99 {
+        println!("TEST SKIPPED: bind mount not possible");
+        return;
+    }
+    result
+        .code_is(1)
+        .stderr_is("cp: cannot copy a directory, 'dir', into itself, 'other/dir'\n");
+    assert_eq!(at.read("other/dir/last"), "content");
+    for dir in ["dir", "other/dir"] {
+        assert!(!at.plus(dir).join("a/m/m/m").exists());
+        assert!(!at.plus(dir).join("a/m/a").exists());
+    }
+}
+
+/// Btrfs doesn't list the new directory while it lists the source, other file systems do.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::directly("other/new")]
+#[case::in_subdirectory("other/sub/new")]
+fn test_cp_directory_into_itself_through_other_mount(#[case] target: &str) {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("dir/sub");
+    at.mkdir("other");
+    at.write("dir/sub/file", "content");
+    let coreutils = uutests::util::get_tests_binary();
+    // Exit code 99: the mount failed.
+    let script = format!("mount --bind dir other || exit 99; {coreutils} cp -R dir {target}");
+
+    let result = ts.cmd("unshare").args(&["-rm", "sh", "-c", &script]).run();
+    if result.code() == 99 {
+        println!("TEST SKIPPED: bind mount not possible");
+        return;
+    }
+    result.code_is(1).stderr_is(format!(
+        "cp: cannot copy a directory, 'dir', into itself, '{target}'\n"
+    ));
+    let copy = target.replace("other", "dir");
+    assert_eq!(at.read(format!("{copy}/sub/file")), "content");
+    assert!(!at.plus(copy).join("sub/new/sub").exists());
+}
+
+/// The target is mounted inside of the source, but another mount in it ends the loop.
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_cp_target_mounted_in_source_without_loop() {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("dir/a/m");
+    at.mkdir_all("other/dir/a/m");
+    at.touch("dir/a/f");
+    at.touch("other/dir/a/g");
+    let coreutils = uutests::util::get_tests_binary();
+    // Exit code 99: a mount failed.
+    let script = format!(
+        "mount --bind other/dir/a dir/a/m && mount -t tmpfs t other/dir/a/m || exit 99
+        {coreutils} cp -R dir other && ls other/dir/a/m"
+    );
+
+    let result = ts.cmd("unshare").args(&["-rm", "sh", "-c", &script]).run();
+    if result.code() == 99 {
+        println!("TEST SKIPPED: mount not possible");
+        return;
+    }
+    result.success().no_stderr().stdout_contains("g\nm\n");
+}
+
+/// The target is mounted inside of the source, but `-x` doesn't enter it.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::target_is_directory("true", 0, "")]
+#[case::target_is_file(
+    "touch other/m",
+    1,
+    "cp: cannot overwrite non-directory 'other/m' with directory 'dir/./m'\n"
+)]
+fn test_cp_one_file_system_target_mounted_in_source(
+    #[case] setup: &str,
+    #[case] code: i32,
+    #[case] stderr: &str,
+) {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir("other");
+    at.mkdir("dir");
+    // Some are listed after `m`, whether by name, by time or by hash.
+    for name in ["a", "n", "b", "y"] {
+        at.touch(format!("dir/{name}"));
+    }
+    at.mkdir("dir/m");
+    for name in ["l", "z"] {
+        at.touch(format!("dir/{name}"));
+    }
+    let coreutils = uutests::util::get_tests_binary();
+    let script = format!(
+        "mount -t tmpfs tmpfs other && {setup} && mount --bind other dir/m || exit 99
+        {coreutils} cp -Rx dir/. other; code=$?; ls other; exit $code"
+    );
+
+    let result = ts.cmd("unshare").args(&["-rm", "sh", "-c", &script]).run();
+    if result.code() == 99 {
+        println!("TEST SKIPPED: mount not possible");
+        return;
+    }
+    result
+        .code_is(code)
+        .stdout_is("a\nb\nl\nm\nn\ny\nz\n")
+        .stderr_is(stderr);
+}
+
+#[test]
+#[cfg(windows)]
+fn test_cp_directory_into_itself_through_network_path() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("dir/file", "content");
+    let target = format!(
+        r"\\localhost\{}\dir\new",
+        at.as_string().replacen(':', "$", 1)
+    );
+    if !Path::new(&target).parent().unwrap().exists() {
+        println!("TEST SKIPPED: no access through the network path");
+        return;
+    }
+
+    ucmd.args(&["-R", "dir", &target])
+        .fails_with_code(1)
+        .stderr_contains("cannot copy a directory, 'dir', into itself");
+    assert_eq!(at.read("dir/new/file"), "content");
+    assert!(!at.plus("dir/new/new").exists());
+}
+
 /// Test for preserving permissions when copying a directory.
 #[cfg(all(not(windows), not(target_os = "freebsd"), not(target_os = "openbsd")))]
 #[uutests::wasi_ignore(NoPermissionBits)]
@@ -10545,4 +10731,85 @@ fn test_cp_parents_verbose_quotes_directories() {
         let result = ucmd.args(&["-v", "--parents", source, "d"]).succeeds();
         result.stdout_contains("'a' -> 'd/a'\n\"a/it's\" -> \"d/a/it's\"\n");
     }
+}
+
+/// Each symlink leads to the directory with the target: no copy is copied again.
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_cp_directories_into_themselves_through_symlinks() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("dir/new");
+    at.write("dir/file", "content");
+    let sources = ["a", "b", "c", "d", "e"];
+    for source in sources {
+        at.mkdir(source);
+        at.relative_symlink_dir("../dir", format!("{source}/link"));
+    }
+
+    ucmd.arg("-RL")
+        .args(&sources)
+        .arg("dir/new")
+        .fails_with_code(1);
+    for source in sources {
+        assert_eq!(at.read(format!("dir/new/{source}/link/file")), "content");
+        for other in sources {
+            let copy = format!("dir/new/{source}/link/new/{other}");
+            assert!(!at.plus(&copy).exists(), "{copy}");
+        }
+    }
+}
+
+/// A finished copy can be copied again if a symlink leads right to it.
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_cp_symlink_to_merged_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("dir/sub/new");
+    at.write("dir/sub/new/file", "content");
+    at.mkdir_all("target/sub");
+    at.write("target/sub/old", "old");
+    at.relative_symlink_dir("../target/sub", "dir/link");
+
+    ucmd.args(&["-RL", "dir/.", "target"])
+        .succeeds()
+        .no_output();
+    assert_eq!(at.read("target/link/old"), "old");
+}
+
+/// The target already has directories with the names of the sources, or `--parents` creates them.
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[rstest]
+#[case::existing_directories("-RL", "", true)]
+#[case::parents("-RL --parents", "/link", false)]
+#[cfg(unix)]
+fn test_cp_directories_into_themselves_through_deeper_symlinks(
+    #[case] options: &str,
+    #[case] suffix: &str,
+    #[case] exist: bool,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("a/x");
+    at.touch("a/file");
+    let sources: Vec<String> = (0..7).map(|i| format!("p{i}")).collect();
+    for source in &sources {
+        at.mkdir(source);
+        at.relative_symlink_dir("../a", format!("{source}/link"));
+        if exist {
+            at.mkdir(format!("a/x/{source}"));
+        }
+    }
+
+    ucmd.args(&options.split(' ').collect::<Vec<_>>())
+        .args(
+            &sources
+                .iter()
+                .map(|s| format!("{s}{suffix}"))
+                .collect::<Vec<_>>(),
+        )
+        .arg("a/x")
+        .fails_with_code(1)
+        .stderr_contains("into itself");
+    // Each source used to double the number of copies.
+    let copies = walkdir::WalkDir::new(at.plus("a/x")).into_iter().count();
+    assert!(copies < 150, "{copies}");
 }

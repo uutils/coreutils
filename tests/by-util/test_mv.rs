@@ -8,12 +8,7 @@
 
 use rstest::rstest;
 use std::io::Write;
-#[cfg(not(any(
-    windows,
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_vendor = "apple"
-)))]
+#[cfg(not(any(target_os = "freebsd", target_os = "openbsd", target_vendor = "apple")))]
 use std::path::Path;
 #[cfg(all(feature = "selinux", any(target_os = "linux", target_os = "android")))]
 use uucore::selinux::get_getfattr_output;
@@ -759,6 +754,63 @@ fn test_mv_same_file_no_clobber() {
         .arg(file_a)
         .arg(file_a)
         .fails_with_code(1);
+}
+
+/// `bind/new` is inside of `dir`, but only its identity shows that.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+#[rstest]
+#[case::directly_inside("dir", "bind/new")]
+#[case::deeper("dir", "bind/sub/new")]
+#[case::existing_directory("dir", "bind/sub")]
+fn test_mv_directory_into_itself_through_bind_mount(#[case] source: &str, #[case] target: &str) {
+    if !uutests::util::unshare_mountable() {
+        println!("TEST SKIPPED: no unprivileged mount namespace available");
+        return;
+    }
+    let ts = TestScenario::new(util_name!());
+    let at = &ts.fixtures;
+    at.mkdir_all("dir/sub");
+    at.mkdir("bind");
+    at.write("dir/file", "content");
+    let coreutils = uutests::util::get_tests_binary();
+    // Exit code 99: the mount failed.
+    let script = format!("mount --bind dir bind || exit 99; {coreutils} mv {source} {target}");
+
+    let result = ts.cmd("unshare").args(&["-rm", "sh", "-c", &script]).run();
+    if result.code() == 99 {
+        println!("TEST SKIPPED: bind mount not possible");
+        return;
+    }
+    result
+        .failure()
+        .code_is(1)
+        .stderr_contains("cannot copy a directory, 'dir', into itself");
+    assert_eq!(at.read("dir/file"), "content");
+    assert!(!at.plus("dir/new/new").exists());
+    assert!(!at.plus("dir/sub/new/sub/new").exists());
+    assert!(!at.plus("dir/sub/dir/sub/dir").exists());
+}
+
+#[test]
+#[cfg(windows)]
+fn test_mv_directory_into_itself_through_network_path() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("dir/file", "content");
+    let target = format!(
+        r"\\localhost\{}\dir\new",
+        at.as_string().replacen(':', "$", 1)
+    );
+    if !Path::new(&target).parent().unwrap().exists() {
+        println!("TEST SKIPPED: no access through the network path");
+        return;
+    }
+
+    ucmd.args(&["dir", &target])
+        .fails_with_code(1)
+        .stderr_contains("cannot copy a directory, 'dir', into itself");
+    assert_eq!(at.read("dir/file"), "content");
+    assert!(!at.plus("dir/new/new").exists());
 }
 
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
