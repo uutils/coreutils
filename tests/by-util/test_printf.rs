@@ -445,6 +445,26 @@ fn partial_integer() {
         .stderr_is("printf: '0xwa': value not completely converted\n");
 }
 
+#[rstest]
+#[case::trailing_space("%d", "1 ", "1", "'1 ': value not completely converted")]
+#[case::leading_space("%d", " 1x", "1", "' 1x': value not completely converted")]
+#[case::tab("%d", "1\t", "1", "'1\\t': value not completely converted")]
+#[case::single_quote("%d", "1'", "1", "'1\\'': value not completely converted")]
+#[case::not_numeric("%d", "a b", "0", "'a b': expected a numeric value")]
+#[case::float_not_numeric("%f", "x y", "0.000000", "'x y': expected a numeric value")]
+fn invalid_number_is_quoted_in_error(
+    #[case] format: &str,
+    #[case] arg: &str,
+    #[case] stdout: &str,
+    #[case] error: &str,
+) {
+    new_ucmd!()
+        .args(&[format, arg])
+        .fails_with_code(1)
+        .stdout_is(stdout)
+        .stderr_is(format!("printf: {error}\n"));
+}
+
 #[test]
 fn unsigned_hex_negative_wraparound() {
     new_ucmd!()
@@ -982,18 +1002,9 @@ fn mb_input() {
         ("%04x\n", "\"á=", "00e1\n", "'='"),
         ("%04x\n", "'á-", "00e1\n", "'-'"),
         ("%04x\n", "'á=-==", "00e1\n", "'=-=='"),
-        ("%04x\n", "'á'", "00e1\n", "\"'\""),
+        ("%04x\n", "'á'", "00e1\n", "'\\''"),
         ("%04x\n", "'\u{e1}++", "00e1\n", "'++'"),
-        (
-            "%04x\n",
-            "''á'",
-            "0027\n",
-            if cfg!(windows) {
-                "\"\\303\\241'\""
-            } else {
-                "'\\303\\241'\\'"
-            },
-        ),
+        ("%04x\n", "''á'", "0027\n", "'\\303\\241\\''"),
         ("%i\n", "\"á=", "225\n", "'='"),
     ];
     for (format, arg, stdout, stderr) in cases {
@@ -1038,7 +1049,7 @@ fn mb_invalid_unicode() {
         (b"\"\xe1=".as_slice(), "'='"),
         (b"'\xe1-".as_slice(), "'-'"),
         (b"'\xe1=-==".as_slice(), "'=-=='"),
-        (b"'\xe1'".as_slice(), "\"'\""),
+        (b"'\xe1'".as_slice(), "'\\''"),
         // unclear if original or replacement character is better in stderr
         //(b"''\xe1'".as_slice(), "'�'"),
     ];
@@ -1527,4 +1538,9 @@ fn test_ignored_chars_warning_is_quoted() {
         .succeeds()
         .stdout_is("90\n")
         .stderr_is(format!("printf: warning: '\\tW': {warning}\n"));
+    new_ucmd!()
+        .args(&["%d\n", "'a b"])
+        .succeeds()
+        .stdout_is("97\n")
+        .stderr_is(format!("printf: warning: ' b': {warning}\n"));
 }

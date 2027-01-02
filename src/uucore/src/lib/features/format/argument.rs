@@ -7,9 +7,8 @@ use super::ExtendedBigDecimal;
 use crate::error::set_exit_code;
 use crate::format::spec::ArgumentLocation;
 use crate::parser::num_parser::{ExtendedParser, ExtendedParserError};
-use crate::quoting_style::{QuotingStyle, locale_aware_escape_name};
+use crate::quoting_style::locale_aware_c_single_escape;
 use crate::{os_str_as_bytes, show_error, show_warning};
-use os_display::Quotable;
 use std::ffi::{OsStr, OsString};
 use std::num::NonZero;
 
@@ -221,16 +220,16 @@ fn extract_value<T: Default>(
     match p {
         Ok(v) => v,
         Err(e) => {
-            let input = locale_aware_escape_name(OsStr::new(input), QuotingStyle::Escape);
+            let input = locale_aware_c_single_escape(input);
             match e {
                 ExtendedParserError::Overflow(v) | ExtendedParserError::Underflow(v) => {
                     set_exit_code(1);
-                    show_error!("{}: Numerical result out of range", input.quote());
+                    show_error!("{input}: Numerical result out of range");
                     v
                 }
                 ExtendedParserError::NotNumeric => {
                     set_exit_code(1);
-                    show_error!("{}: expected a numeric value", input.quote());
+                    show_error!("{input}: expected a numeric value");
                     Default::default()
                 }
                 ExtendedParserError::PartialMatch(v, rest) => {
@@ -239,16 +238,14 @@ fn extract_value<T: Default>(
                         // POSIXLY_CORRECT is set. Only the presence of the variable
                         // matters, its value is irrelevant.
                         if std::env::var_os("POSIXLY_CORRECT").is_none() {
-                            let rest =
-                                locale_aware_escape_name(OsStr::new(&rest), QuotingStyle::Escape);
+                            let rest = locale_aware_c_single_escape(&rest);
                             show_warning!(
-                                "{}: character(s) following character constant have been ignored",
-                                rest.quote()
+                                "{rest}: character(s) following character constant have been ignored"
                             );
                         }
                     } else {
                         set_exit_code(1);
-                        show_error!("{}: value not completely converted", input.quote());
+                        show_error!("{input}: value not completely converted");
                     }
 
                     v
