@@ -68,3 +68,5 @@ perms-group-retained = groupe de { $file } conservé : { $owner }
 perms-ownership-retained = propriétaire de { $file } conservé : { $owner }
 perms-error-changing-group = changement du groupe de { $file } : { $error }
 perms-error-changing-ownership = changement du propriétaire de { $file } : { $error }
+
+error-no-unique-temp-name = aucun nom temporaire unique disponible dans le répertoire de destination
