@@ -633,14 +633,6 @@ feat_os_unix = [
   "feat_require_unix",
   "feat_require_unix_utmpx",
 ]
-# "feat_os_unix_musl" == set of utilities which can be built/run on targets binding to the "musl" library (ref: <https://musl.libc.org/about.html>)
-# It excludes stdbuf due to cdylib limitations (https://github.com/rust-lang/rust/issues/82193)
-feat_os_unix_musl = [
-  "feat_Tier1",
-  #
-  "feat_require_unix_musl",
-  "feat_require_unix_utmpx",
-]
 # "feat_os_windows" == set of utilities which can be built/run on modern windows platforms
 feat_os_windows = ["feat_Tier1", "stdbuf"]
 ## (secondary platforms) feature sets
@@ -688,8 +680,6 @@ feat_os_unix_illumos = [
 #
 # "feat_require_unix" == set of utilities requiring support which is only available on unix platforms
 feat_require_unix = ["feat_require_unix_core", "stdbuf"]
-# "feat_require_unix_musl" == set of utilities requiring unix support, excluding stdbuf (cdylib not supported on musl)
-feat_require_unix_musl = ["feat_require_unix_core"]
 # "feat_require_unix_core" == core unix utilities (shared between regular unix and musl)
 feat_require_unix_core = [
   "chgrp",

@@ -16,11 +16,24 @@ fn invalid_input() {
     new_ucmd!().arg("-/").fails_with_code(125);
 }
 
+#[cfg(target_env = "musl")]
+fn run_musl_test() -> bool {
+    PathBuf::from(
+        std::env::var_os("LIBSTDBUF_DIR").unwrap_or("/usr/local/libexec/coreutils".into()),
+    )
+    .join("libstdbuf.so")
+    .is_file()
+}
+
 // linux-gated to match the `at_and_ucmd` import above; the check itself is not
 // platform-specific.
 #[cfg(all(target_os = "linux", not(feature = "feat_external_libstdbuf")))]
 #[test]
 fn test_tmpdir_with_colon_is_rejected() {
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     // The preload variable is a colon-separated list with no escaping, so a
     // libstdbuf path containing ':' would be split by the loader and its leading
     // component loaded as a library of its own. With $TMPDIR under an attacker's
@@ -38,6 +51,10 @@ fn test_tmpdir_with_colon_is_rejected() {
 #[cfg(all(unix, not(feature = "feat_external_libstdbuf")))]
 #[test]
 fn test_permission() {
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     new_ucmd!()
         .arg("-o1")
         .arg(".")
@@ -51,14 +68,16 @@ fn test_permission() {
     unix,
     not(target_vendor = "apple"),
     not(target_os = "openbsd"),
-    not(target_os = "android"),
-    not(target_env = "musl")
+    not(target_os = "android")
 ))]
 #[test]
 fn test_stdbuf_search_order_exe_dir_first() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     // Test that stdbuf searches for libstdbuf in its own directory first,
     // before checking LIBSTDBUF_DIR.
     let ts = TestScenario::new(util_name!());
@@ -143,6 +162,10 @@ fn test_stdbuf_search_order_exe_dir_first() {
 #[cfg(all(unix, not(feature = "feat_external_libstdbuf")))]
 #[test]
 fn test_no_such() {
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     new_ucmd!()
         .arg("-o1")
         .arg("no_such")
@@ -150,17 +173,13 @@ fn test_no_such() {
         .stderr_contains("No such file or directory");
 }
 
-// Disabled on x86_64-unknown-linux-musl because the cross-rs Docker image for this target
-// does not provide musl-compiled system utilities (like head), leading to dynamic linker errors
-// when preloading musl-compiled libstdbuf.so into glibc-compiled binaries. Same thing for FreeBSD.
-#[cfg(all(
-    unix,
-    not(target_os = "freebsd"),
-    not(target_os = "openbsd"),
-    not(all(target_arch = "x86_64", target_env = "musl"))
-))]
+#[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
 #[test]
 fn test_stdbuf_unbuffered_stdout() {
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     // This is a basic smoke test
     // Note: This test only verifies that stdbuf does not crash and that output is passed through as expected
     // for simple, short-lived commands. It does not guarantee that buffering is actually modified or that
@@ -172,17 +191,13 @@ fn test_stdbuf_unbuffered_stdout() {
         .stdout_is("The quick brown fox jumps over the lazy dog.");
 }
 
-// Disabled on x86_64-unknown-linux-musl because the cross-rs Docker image for this target
-// does not provide musl-compiled system utilities (like head), leading to dynamic linker errors
-// when preloading musl-compiled libstdbuf.so into glibc-compiled binaries. Same thing for FreeBSD.
-#[cfg(all(
-    unix,
-    not(target_os = "freebsd"),
-    not(target_os = "openbsd"),
-    not(all(target_arch = "x86_64", target_env = "musl"))
-))]
+#[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
 #[test]
 fn test_stdbuf_line_buffered_stdout() {
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     // Note: This test only verifies that stdbuf does not crash and that output is passed through as expected
     // for simple, short-lived commands. It does not guarantee that buffering is actually modified or that
     // libstdbuf is loaded and functioning correctly.
@@ -215,17 +230,13 @@ fn test_stdbuf_no_command_fails_with_125() {
         .stderr_contains("the following required arguments were not provided:");
 }
 
-// Disabled on x86_64-unknown-linux-musl because the cross-rs Docker image for this target
-// does not provide musl-compiled system utilities (like tail), leading to dynamic linker errors
-// when preloading musl-compiled libstdbuf.so into glibc-compiled binaries. Same thing for FreeBSD.
-#[cfg(all(
-    unix,
-    not(target_os = "freebsd"),
-    not(target_os = "openbsd"),
-    not(all(target_arch = "x86_64", target_env = "musl"))
-))]
+#[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
 #[test]
 fn test_stdbuf_trailing_var_arg() {
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     new_ucmd!()
         .args(&["-i", "1024", "tail", "-1"])
         .pipe_in("The quick brown fox\njumps over the lazy dog.")
@@ -268,13 +279,12 @@ fn test_stdbuf_invalid_mode_fails() {
 }
 
 #[test]
-#[cfg(all(
-    unix,
-    not(target_os = "freebsd"),
-    not(target_os = "openbsd"),
-    not(all(target_arch = "x86_64", target_env = "musl"))
-))]
+#[cfg(all(unix, not(target_os = "freebsd"), not(target_os = "openbsd")))]
 fn test_stdbuf_repeated_options() {
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     // Options may be given more than once, and the last value for
     // each stream wins (visible in the _STDBUF_* variables stdbuf
     // passes to the command).
@@ -324,13 +334,15 @@ fn test_stdbuf_repeated_options() {
     unix,
     not(target_vendor = "apple"),
     not(target_os = "openbsd"),
-    not(target_os = "android"),
-    not(target_env = "musl")
+    not(target_os = "android")
 ))]
 #[test]
 fn test_libstdbuf_preload() {
     use std::process::Command;
-
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     // Run a simple program with LD_DEBUG=symbols to verify that libstdbuf is loaded correctly
     // and that there are no architecture mismatches when preloading the library.
     // Note: This does not check which setvbuf implementation is used, as our libstdbuf does not override setvbuf.
@@ -396,11 +408,13 @@ fn test_libstdbuf_preload() {
 }
 
 #[cfg(target_os = "linux")]
-#[cfg(not(target_env = "musl"))]
 #[test]
 fn test_stdbuf_non_utf8_paths() {
     use std::os::unix::ffi::OsStringExt;
-
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     let (at, mut ucmd) = at_and_ucmd!();
 
     let filename = std::ffi::OsString::from_vec(vec![0xFF, 0xFE]);
@@ -424,7 +438,10 @@ fn test_stdbuf_child_execs_command() {
     use std::process::{Command, Stdio};
     use std::thread;
     use std::time::Duration;
-
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     let scene = TestScenario::new(util_name!());
 
     // Start stdbuf with a long-running command
@@ -535,7 +552,10 @@ fn test_stdbuf_no_tmpdir_leak() {
 #[cfg(all(target_os = "linux", not(feature = "feat_external_libstdbuf")))]
 fn test_stdbuf_tmpdir_is_private() {
     use std::os::unix::fs::PermissionsExt;
-
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     // Use a dedicated TMPDIR so we only observe stdbuf's directory.
     let dedicated_tmpdir = tempfile::tempdir().unwrap();
     let scene = TestScenario::new(util_name!());
@@ -598,6 +618,10 @@ fn test_stdbuf_tmpdir_is_private() {
 #[cfg(unix)]
 #[cfg_attr(target_os = "freebsd", ignore = "failed on freebsd-vm@v1.6.0")]
 fn test_stdbuf_reports_signalled_command() {
+    #[cfg(target_env = "musl")]
+    if !run_mus_test() {
+        return;
+    }
     // SIGKILL (9 on every Unix) because no process can ignore or catch it, so
     // the shell is guaranteed to die from it. Other signals are not reliable
     // here: bash, when it is /bin/sh, ignores SIGQUIT for `sh -c`, and any
