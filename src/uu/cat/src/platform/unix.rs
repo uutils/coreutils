@@ -8,12 +8,9 @@
 use rustix::fs::{OFlags, SeekFrom, Stat, fcntl_getfl, fstat};
 use std::os::fd::AsFd;
 
-/// Cached identity of the output file descriptor.
+/// Cached identity (device and inode) of the output file descriptor.
 ///
-/// Only the device and inode are read from the cached `Stat`; if an input
-/// matches the same file, `fstat` is re-run on the output to obtain its current
-/// size, since earlier operands in the same `cat` invocation may have written
-/// to an output file that started empty.
+/// The size is not reused: earlier operands may have grown the output file.
 pub struct OutputIdentity {
     stat: Option<Stat>,
 }
