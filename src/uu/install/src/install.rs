@@ -366,9 +366,15 @@ pub fn uu_app() -> Command {
 /// First looks the value up by name (or by id) via `lookup`. When no matching
 /// entry exists but the value is a plain integer, that integer is used as the
 /// id directly. This matches GNU, which accepts unused numeric ids such as
-/// `install -o 1100`. Returns `None` when the value is neither known nor numeric.
+/// `install -o 1100`. Returns `None` when the value is neither known nor a usable id.
 fn resolve_id(value: &str, lookup: impl Fn(&str) -> std::io::Result<u32>) -> Option<u32> {
-    lookup(value).ok().or_else(|| value.parse::<u32>().ok())
+    // `u32::MAX` is `(uid_t) -1`, which chown(2) reads as "leave this id
+    // alone", so taking it would silently ignore the option instead of applying
+    // it. Filter the lookup result too: macOS has a group with that id.
+    lookup(value)
+        .ok()
+        .or_else(|| value.parse::<u32>().ok())
+        .filter(|&id| id != u32::MAX)
 }
 
 /// Determine behavior, given command line arguments.
@@ -1561,5 +1567,29 @@ fn create_dir_with<G>(
         }
         Err(_) if dir.is_dir() => Ok(()),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_id;
+
+    #[test]
+    fn test_resolve_id_rejects_minus_one() {
+        let no_names = |_: &str| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        // `(uid_t) -1` means "leave unchanged" to chown(2), so it is not a
+        // usable id; everything below it still resolves.
+        assert_eq!(resolve_id("4294967295", no_names), None);
+        assert_eq!(resolve_id("4294967294", no_names), Some(4_294_967_294));
+        assert_eq!(resolve_id("0", no_names), Some(0));
+        assert_eq!(resolve_id("not-a-number", no_names), None);
+        // The same goes for an id that comes from the user or group database.
+        assert_eq!(resolve_id("4294967295", |_| Ok(u32::MAX)), None);
+    }
+
+    #[test]
+    fn test_resolve_id_prefers_a_name() {
+        // A name that resolves wins over parsing, as before.
+        assert_eq!(resolve_id("anything", |_| Ok(42)), Some(42));
     }
 }
