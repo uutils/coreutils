@@ -27,6 +27,19 @@ fn test_create_one_fifo() {
 }
 
 #[test]
+fn test_create_one_fifo_with_numeric_mode_in_list() {
+    let scene = TestScenario::new(util_name!());
+    scene
+        .ucmd()
+        .arg("abcd")
+        .arg("-m")
+        .arg("1,2")
+        .fails_with_code(1)
+        .stderr_contains("invalid mode");
+    assert!(!scene.fixtures.file_exists("abcd"));
+}
+
+#[test]
 fn test_create_one_fifo_with_invalid_mode() {
     new_ucmd!()
         .arg("abcd")

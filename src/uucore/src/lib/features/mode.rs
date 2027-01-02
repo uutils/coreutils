@@ -38,6 +38,8 @@ pub enum ModeErrorKind {
     MissingOperator,
     /// A numeric mode that is not octal, or is out of range.
     InvalidNumber,
+    /// A bare numeric mode used as one clause of a comma-separated list.
+    NumericInList,
 }
 
 impl ModeError {
@@ -177,8 +179,9 @@ impl ModeError {
     /// convention in [`crate::diagnostics`].
     fn describe(&self) -> (Option<String>, Option<String>) {
         let label = match self.kind {
-            // The message already names the expected operators.
-            ModeErrorKind::InvalidOperator => None,
+            // The message already names the expected operators, and the
+            // help already says a mode is either octal or symbolic clauses.
+            ModeErrorKind::InvalidOperator | ModeErrorKind::NumericInList => None,
             ModeErrorKind::MissingOperator => Some("mode-diag-label-missing-operator"),
             ModeErrorKind::InvalidNumber => Some("mode-diag-label-invalid-number"),
         };
@@ -349,8 +352,31 @@ fn parse_change(mode: &str, fperm: u32, considering_dir: bool) -> (u32, usize) {
     (srwx, pos)
 }
 
+/// The error for a bare numeric clause in a comma-separated mode string, if
+/// `clause` is one: a bare numeric mode is a whole mode (GNU rejects `1,2`),
+/// unlike operator-led numeric clauses (`=7777,-5022`). Span is relative to `clause`.
+pub fn numeric_clause_in_list_error(mode_string: &str, clause: &str) -> Option<ModeError> {
+    // An operator-led numeric clause ("=7777", "-5022", "+100") is fine;
+    // only a bare numeric clause ("644") is not a clause at all.
+    let operator_led_numeric = clause.len() > 1
+        && matches!(clause.as_bytes()[0], b'+' | b'-' | b'=')
+        && clause[1..].bytes().all(|b| b.is_ascii_digit());
+    if !mode_string.contains(',')
+        || operator_led_numeric
+        || !clause.chars().any(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(ModeError::new(
+        format!("invalid mode ({mode_string})"),
+        0..clause.len(),
+        ModeErrorKind::NumericInList,
+    ))
+}
+
 /// Modify a file mode based on a user-supplied string.
-/// Supports comma-separated mode strings like "ug+rwX,o+rX" (same as chmod).
+/// Supports comma-separated symbolic mode strings like "ug+rwX,o+rX" (same as chmod),
+/// or a single numeric mode like "755".
 pub fn parse_chmod(
     current_mode: u32,
     mode_string: &str,
@@ -368,6 +394,10 @@ pub fn parse_chmod(
 
         if mode_part.is_empty() {
             continue;
+        }
+
+        if let Some(err) = numeric_clause_in_list_error(mode_string, mode_part) {
+            return Err(err.shift(start));
         }
 
         new_mode = if mode_part.chars().any(|c| c.is_ascii_digit()) {
@@ -483,7 +513,7 @@ pub fn with_umask<T>(mask: u32, operation: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
 
-    use super::{parse, parse_chmod};
+    use super::{ModeErrorKind, parse, parse_chmod};
 
     #[test]
     fn test_chmod_symbolic_modes() {
@@ -518,7 +548,7 @@ mod tests {
         // Numeric mode with - operator (starting from 0, so nothing to remove)
         assert_eq!(parse("-4", false, 0).unwrap(), 0);
         // But if we first set a mode, then remove bits
-        assert_eq!(parse("644,-4", false, 0).unwrap(), 0o640);
+        assert_eq!(parse_chmod(0o644, "-4", false, 0).unwrap(), 0o640);
     }
 
     #[test]
@@ -566,10 +596,40 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_mixed_numeric_and_symbolic() {
-        // Mix of numeric and symbolic modes
-        assert_eq!(parse("644,u+x", false, 0).unwrap(), 0o744);
-        assert_eq!(parse("u+rw,755", false, 0).unwrap(), 0o755);
+    fn test_parse_rejects_numeric_clauses_in_list() {
+        // A bare numeric mode is a whole mode, not a clause of a list, so
+        // a bare numeric clause makes the whole string invalid.
+        for mode in [
+            "1,2",
+            "644,u+x",
+            "u+rw,755",
+            "644,-4",
+            "755,644",
+            "u+x,755",
+            "755,+100",
+            "+100,644",
+            "u+100,g-w",
+        ] {
+            assert!(
+                parse(mode, false, 0).is_err(),
+                "{mode:?} should be rejected"
+            );
+        }
+
+        // The error points at the numeric clause.
+        let err = parse("u+rw,755", false, 0).unwrap_err();
+        assert_eq!(err.kind, ModeErrorKind::NumericInList);
+        assert_eq!(err.span, 5..8);
+        assert_eq!(err.message, "invalid mode (u+rw,755)");
+
+        // A lone numeric mode is still fine.
+        assert_eq!(parse("755", false, 0).unwrap(), 0o755);
+
+        // Operator-led numeric clauses are clauses like any symbolic one:
+        // GNU accepts =7777,-5022 (leaving the setgid bit) and u+x,+100.
+        assert_eq!(parse("=7777,-5022", false, 0).unwrap(), 0o2755);
+        assert_eq!(parse_chmod(0o666, "u+x,+100", false, 0).unwrap(), 0o766);
+        assert_eq!(parse("=644,+100", false, 0).unwrap(), 0o744);
     }
 
     #[test]
@@ -616,18 +676,18 @@ mod tests {
         // Complex real-world examples
         assert_eq!(parse("u=rwx,g=rx,o=r", false, 0).unwrap(), 0o754);
         // To test removal, we need to first set permissions, then remove them
-        assert_eq!(parse("644,a-w", false, 0).unwrap(), 0o444);
-        assert_eq!(parse("644,g-r", false, 0).unwrap(), 0o604);
+        assert_eq!(parse_chmod(0o644, "a-w", false, 0).unwrap(), 0o444);
+        assert_eq!(parse_chmod(0o644, "g-r", false, 0).unwrap(), 0o604);
     }
 
     #[test]
     fn test_parse_sequential_application() {
-        // Test that comma-separated modes are applied sequentially
-        // First set to 644, then add execute for user
-        assert_eq!(parse("644,u+x", false, 0).unwrap(), 0o744);
+        // Test that comma-separated symbolic clauses are applied sequentially
+        // First set user read/write, then add execute for user
+        assert_eq!(parse("u=rw,u+x", false, 0).unwrap(), 0o700);
 
-        // First add user write, then set to 755 (should override)
-        assert_eq!(parse("u+w,755", false, 0).unwrap(), 0o755);
+        // A later clause overrides the part of the mode it names
+        assert_eq!(parse("u=rwx,g=rx,o=w", false, 0).unwrap(), 0o752);
     }
 
     /// Reads the umask without going through the helpers under test.
