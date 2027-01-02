@@ -4092,12 +4092,17 @@ fn test_copy_backup_dangling_symlink(#[case] backup_arg: &str, #[case] suffix: &
 }
 
 #[rstest]
-#[case::regular_dest(false)]
-#[case::dangling_dest(true)]
+#[case::regular_dest(false, "source")]
+#[case::dangling_dest(true, "source")]
+#[case::backup_would_replace_source(false, "dest~")]
 #[uutests::wasi_ignore(SymlinkHardlinkCaps)]
-fn test_cp_backup_keeps_destination_when_source_is_missing(#[case] dangling_dest: bool) {
+fn test_cp_backup_keeps_destination_when_source_is_missing(
+    #[case] dangling_dest: bool,
+    #[case] source: &str,
+) {
     let (at, mut ucmd) = at_and_ucmd!();
-    at.symlink_file("nonexistent", "source");
+    at.symlink_file("nonexistent", source);
+    let source_target = std::fs::read_link(at.plus(source)).unwrap();
     let original_target = if dangling_dest {
         at.symlink_file("missing", "dest");
         Some(std::fs::read_link(at.plus("dest")).unwrap())
@@ -4105,10 +4110,10 @@ fn test_cp_backup_keeps_destination_when_source_is_missing(#[case] dangling_dest
         at.write("dest", "old");
         None
     };
-    let result = ucmd.args(&["-b", "source", "dest"]).fails();
+    let result = ucmd.args(&["-b", source, "dest"]).fails();
     // The operating-system diagnostic text differs on Windows.
     if cfg!(unix) {
-        result.stderr_contains("cannot stat 'source'");
+        result.stderr_contains(format!("cannot stat '{source}'"));
     }
     if let Some(target) = original_target {
         assert_eq!(std::fs::read_link(at.plus("dest")).unwrap(), target);
@@ -4116,7 +4121,10 @@ fn test_cp_backup_keeps_destination_when_source_is_missing(#[case] dangling_dest
     } else {
         assert_eq!(at.read("dest"), "old");
     }
-    assert!(!at.symlink_exists("dest~") && !at.file_exists("dest~"));
+    assert_eq!(std::fs::read_link(at.plus(source)).unwrap(), source_target);
+    if source != "dest~" {
+        assert!(!at.symlink_exists("dest~") && !at.file_exists("dest~"));
+    }
 }
 
 fn setup_update_backup_files(at: &AtPath, older: &str) {
