@@ -42,6 +42,8 @@ use uucore::fs::{
     get_metadata, is_symlink_loop, normalize_path, path_ends_with_terminator,
     paths_refer_to_same_file, replace_link,
 };
+#[cfg(not(windows))]
+use uucore::quoting_style::locale_aware_shell_escape_always;
 use uucore::{backup_control, update_control};
 // These are exposed for projects (e.g. nushell) that want to create an `Options` value, which
 // requires these enum.
@@ -2175,8 +2177,38 @@ fn symlink_file(
     Ok(())
 }
 
+/// Quote a path for verbose output the way GNU does: always quoted, with
+/// control characters shown as shell escapes outside the quotes, e.g.
+/// `'a'$'\n''b'` for a file name containing a newline.
+fn verbose_quote(path: &Path) -> String {
+    #[cfg(not(windows))]
+    {
+        // Fast path for plain paths: context_for() runs for every copied
+        // file, and the general quoter is comparatively expensive. For
+        // paths made only of characters that need no escaping, the
+        // always-quoted form is simply the path in single quotes.
+        if let Some(s) = path.to_str()
+            && !s.is_empty()
+            && s.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'/' | b'.' | b'_' | b'-' | b'+' | b',' | b':' | b'@' | b'%' | b'='
+                    )
+            })
+        {
+            return format!("'{s}'");
+        }
+        locale_aware_shell_escape_always(path)
+    }
+    #[cfg(windows)]
+    {
+        path.quote().to_string()
+    }
+}
+
 fn context_for(src: &Path, dest: &Path) -> String {
-    format!("{} -> {}", src.quote(), dest.quote())
+    format!("{} -> {}", verbose_quote(src), verbose_quote(dest))
 }
 
 /// Implements a simple backup copy for the destination file .
@@ -2427,7 +2459,7 @@ fn delete_path(path: &Path, options: &Options) -> CopyResult<()> {
             if options.verbose {
                 println!(
                     "{}",
-                    translate!("cp-verbose-removed", "path" => path.quote())
+                    translate!("cp-verbose-removed", "path" => verbose_quote(path))
                 );
             }
         }
@@ -2582,7 +2614,7 @@ fn print_paths(parents: bool, source: &Path, dest: &Path, backup: Option<&Path>)
         write!(
             out,
             " {}",
-            translate!("cp-verbose-backup", "backup" => backup.quote())
+            translate!("cp-verbose-backup", "backup" => verbose_quote(backup))
         )
         .map_err(write_err)?;
     }
