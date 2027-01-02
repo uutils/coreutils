@@ -18,6 +18,7 @@ use uucore::i18n::charmap::{Encoding, locale_encoding, mb_char_len};
 use uucore::line_ending::LineEnding;
 use uucore::os_str_as_bytes;
 use uucore::parser::shortcut_value_parser::ShortcutValueParser;
+use uucore::quoting_style::locale_aware_shell_escape;
 
 use self::searcher::Searcher;
 use matcher::{ExactMatcher, Matcher, MbExactMatcher, WhitespaceMatcher};
@@ -1240,7 +1241,7 @@ where
             if path.is_dir() {
                 show_error!(
                     "{}: {}",
-                    filename.maybe_quote(),
+                    locale_aware_shell_escape(filename),
                     translate!("cut-error-is-directory")
                 );
                 set_exit_code(1);
@@ -1249,7 +1250,7 @@ where
 
             show_if_err!(
                 File::open(path)
-                    .map_err_context(|| filename.maybe_quote().to_string())
+                    .map_err_context(|| locale_aware_shell_escape(filename))
                     .and_then(|file| {
                         match &mode {
                             Mode::Bytes(ranges, opts) => {
