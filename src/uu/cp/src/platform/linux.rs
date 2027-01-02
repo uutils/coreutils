@@ -446,7 +446,8 @@ pub(crate) fn copy_on_write(
 
             let mut src_file = open_source(source, nofollow)
                 .map_err(|e| CpError::SourceOpenError(e, context.to_owned()))?;
-            clone(&mut src_file, dest, CloneFallback::Error, context)
+            let clone_context = translate!("cp-error-failed-to-clone", "source" => source.quote(), "dest" => dest.quote());
+            clone(&mut src_file, dest, CloneFallback::Error, &clone_context)
         }
         (ReflinkMode::Always, _) => {
             return Err(translate!("cp-error-reflink-always-sparse-auto").into());
