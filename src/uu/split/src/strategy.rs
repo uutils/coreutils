@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use uucore::{
     diagnostics::{OptionValue, Snapshot},
     display::Quotable,
-    parser::parse_size::{ParseSizeError, parse_size_u64_max},
+    parser::parse_size::{ParseSizeError, Parser},
     translate,
 };
 
@@ -254,6 +254,17 @@ fn parse_lines(s: &str) -> Result<u64, ParseSizeError> {
     Ok(digits.parse().unwrap_or(u64::MAX))
 }
 
+/// Parse the SIZE given to `-b` or `-C`.
+///
+/// A leading zero is decimal padding, not an octal prefix. A size too large
+/// for `u64` is clamped to `u64::MAX`.
+fn parse_bytes(s: &str) -> Result<u64, ParseSizeError> {
+    match Parser::default().parse_u64_with_decimal_leading_zeros(s) {
+        Err(ParseSizeError::SizeTooBig(_)) => Ok(u64::MAX),
+        result => result,
+    }
+}
+
 impl Strategy {
     /// Parse a strategy from the command-line arguments.
     pub fn from(matches: &ArgMatches, obs_lines: Option<&str>) -> Result<Self, StrategyError> {
@@ -316,7 +327,7 @@ impl Strategy {
                 matches,
                 options::BYTES,
                 'b',
-                parse_size_u64_max,
+                parse_bytes,
                 Self::Bytes,
                 StrategyError::Bytes,
             ),
@@ -324,7 +335,7 @@ impl Strategy {
                 matches,
                 options::LINE_BYTES,
                 'C',
-                parse_size_u64_max,
+                parse_bytes,
                 Self::LineBytes,
                 StrategyError::Bytes,
             ),
