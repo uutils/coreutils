@@ -27,7 +27,7 @@ use args::{FilterMode, Settings, Signum, parse_args};
 use chunks::ReverseChunks;
 use follow::Observer;
 use memchr::{memchr_iter, memrchr_iter};
-use paths::{FileExtTail, HeaderPrinter, Input, InputKind, stdout_writer};
+use paths::{FileExtTail, HeaderPrinter, Input, InputKind, MetadataExtTail, stdout_writer};
 use read::ReadAvailable;
 use std::cmp::Ordering;
 use std::fs::File;
@@ -65,6 +65,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 fn uu_tail(settings: &Settings) -> UResult<()> {
     let mut printer = HeaderPrinter::new(settings.verbose, true);
     let mut observer = Observer::from(settings);
+    let mut stdin_is_tailable = false;
 
     observer.start(settings)?;
 
@@ -73,13 +74,13 @@ fn uu_tail(settings: &Settings) -> UResult<()> {
     for input in &settings.inputs {
         match input.kind() {
             InputKind::Stdin => {
-                tail_stdin(settings, &mut printer, input, &mut observer)?;
+                stdin_is_tailable |= tail_stdin(settings, &mut printer, input, &mut observer)?;
             }
             InputKind::File(path) if cfg!(unix) && path == &PathBuf::from(text::DEV_STDIN) => {
-                tail_stdin(settings, &mut printer, input, &mut observer)?;
+                stdin_is_tailable |= tail_stdin(settings, &mut printer, input, &mut observer)?;
             }
             InputKind::File(path) => {
-                if let Err(err) = tail_file(settings, &mut printer, input, path, &mut observer, 0) {
+                if let Err(err) = tail_file(settings, &mut printer, input, path, &mut observer) {
                     show!(err);
                 }
             }
@@ -96,7 +97,10 @@ fn uu_tail(settings: &Settings) -> UResult<()> {
         the input file is not a FIFO, pipe, or regular file, it is unspecified whether or
         not the -f option shall be ignored.
         */
-        if !settings.has_only_stdin() || settings.pid.is_some_and(|pid| pid != 0) {
+        if !settings.has_only_stdin()
+            || settings.pid.is_some_and(|pid| pid != 0)
+            || stdin_is_tailable
+        {
             follow::follow(observer, settings)?;
         }
     }
@@ -110,7 +114,6 @@ fn tail_file(
     input: &Input,
     path: &Path,
     observer: &mut Observer,
-    offset: u64,
 ) -> UResult<()> {
     // some platform has different read error message
     #[cfg(not(unix))]
@@ -131,19 +134,9 @@ fn tail_file(
         return Ok(());
     }
 
-    // Stdin is read through a duplicate of fd 0 rather than reopened by
-    // path, so the read moves the offset that the caller shares.
-    #[cfg(unix)]
-    let open_result = if input.is_stdin() {
-        use std::os::fd::AsFd;
-        stdin().as_fd().try_clone_to_owned().map(File::from)
-    } else {
-        open_file(path, settings.use_nonblocking())
-    };
-    #[cfg(not(unix))]
     let open_result = open_file(path, settings.use_nonblocking());
 
-    let mut file = match open_result {
+    let file = match open_result {
         Ok(file) => file,
         // Windows normally denies opening a directory as a file.
         #[cfg(windows)]
@@ -171,51 +164,7 @@ fn tail_file(
             }));
         }
     };
-    let st = file.metadata()?;
-    // When our output goes to this very file (`tail f >> f`), it
-    // ends where it ended when we opened it. Reading on to the
-    // moving end of file would copy our own output back, forever.
-    let end = (st.is_file() && is_stdout(&file)).then_some(st.len());
-    header_printer.print_input(input)?;
-    if st.is_dir() {
-        // Preserve the read error. Some filesystems can return raw
-        // directory entries, which should never be copied to stdout.
-        let error = match file.read(&mut [0]) {
-            // WASI Preview 1 can return EBADF when reading a directory.
-            #[cfg(all(target_os = "wasi", target_env = "p1"))]
-            Err(e) if e.raw_os_error() == Some(libc::EBADF) => translate!("tail-is-a-directory"),
-            Err(e) if e.kind() != ErrorKind::IsADirectory => uucore::error::strip_errno(&e),
-            _ => translate!("tail-is-a-directory"),
-        };
-        return report_directory(settings, input, path, observer, error);
-    }
-    let blksize_limit = uucore::fs::sane_blksize::sane_blksize_from_metadata(&st);
-    if !settings.presume_input_pipe
-        && file.is_seekable(if input.is_stdin() { offset } else { 0 })
-        && (!st.is_file() || st.len() > blksize_limit)
-    {
-        bounded_tail(&mut file, settings, end)?;
-    } else {
-        let remaining = match end {
-            Some(end) => end.saturating_sub(file.stream_position()?),
-            None => u64::MAX,
-        };
-        // Dropping this reader loses nothing: unbounded_tail reads to EOF or not at all.
-        unbounded_tail(&mut BufReader::new((&file).take(remaining)), settings)?;
-    }
-    let reader = BufReader::new(file);
-    if input.is_tailable() {
-        observer.add_path(
-            path,
-            input.display_name.as_str(),
-            Some(Box::new(reader)),
-            true,
-        )?;
-    } else {
-        observer.add_bad_path(path, input.display_name.as_str(), false)?;
-    }
-
-    Ok(())
+    tail_opened_file(settings, header_printer, input, path, observer, file)
 }
 
 fn report_directory(
@@ -242,6 +191,56 @@ fn report_directory(
         );
     }
     if observer.follow_name_retry() {
+        observer.add_bad_path(path, input.display_name.as_str(), false)?;
+    }
+    Ok(())
+}
+
+fn tail_opened_file(
+    settings: &Settings,
+    header_printer: &mut HeaderPrinter,
+    input: &Input,
+    path: &Path,
+    observer: &mut Observer,
+    mut file: File,
+) -> UResult<()> {
+    let st = file.metadata()?;
+    let blksize_limit = uucore::fs::sane_blksize::sane_blksize_from_metadata(&st);
+    let offset = file.stream_position().unwrap_or(0);
+    // When our output goes to this very file (`tail f >> f`), it
+    // ends where it ended when we opened it. Reading on to the
+    // moving end of file would copy our own output back, forever.
+    let end = (st.is_file() && is_stdout(&file)).then_some(st.len());
+    header_printer.print_input(input)?;
+    if st.is_dir() {
+        // Preserve the read error. Some filesystems can return raw
+        // directory entries, which should never be copied to stdout.
+        let error = match file.read(&mut [0]) {
+            // WASI Preview 1 can return EBADF when reading a directory.
+            #[cfg(all(target_os = "wasi", target_env = "p1"))]
+            Err(e) if e.raw_os_error() == Some(libc::EBADF) => translate!("tail-is-a-directory"),
+            Err(e) if e.kind() != ErrorKind::IsADirectory => uucore::error::strip_errno(&e),
+            _ => translate!("tail-is-a-directory"),
+        };
+        return report_directory(settings, input, path, observer, error);
+    }
+    if !settings.presume_input_pipe
+        && file.is_seekable(offset)
+        && (!st.is_file() || st.len() > blksize_limit)
+    {
+        bounded_tail(&mut file, settings, end)?;
+    } else {
+        let remaining = match end {
+            Some(end) => end.saturating_sub(file.stream_position()?),
+            None => u64::MAX,
+        };
+        // Dropping this reader loses nothing: unbounded_tail reads to EOF or not at all.
+        unbounded_tail(&mut BufReader::new((&file).take(remaining)), settings)?;
+    }
+    let reader = BufReader::new(file);
+    if st.is_tailable() {
+        observer.add_path(path, input.display_name.as_str(), Some(reader), true)?;
+    } else {
         observer.add_bad_path(path, input.display_name.as_str(), false)?;
     }
     Ok(())
@@ -278,10 +277,22 @@ fn is_stdout<
     )
 }
 
+#[cfg(unix)]
+fn clone_stdin_file() -> io::Result<File> {
+    use std::os::fd::AsFd;
+    stdin().as_fd().try_clone_to_owned().map(File::from)
+}
+
+#[cfg(windows)]
+fn clone_stdin_file() -> io::Result<File> {
+    use std::os::windows::io::AsHandle;
+    stdin().as_handle().try_clone_to_owned().map(File::from)
+}
+
 /// How much of standard input to read: all of it, unless it is the regular
 /// file that standard output writes to (`tail < f >> f`), which ends where
-/// it ended when we started. On macOS and Windows, such a file is not resolved
-/// to a path, so it is read here rather than by `tail_file`.
+/// it ended when we started. This covers files whose paths cannot be resolved;
+/// resolved files are read by `tail_opened_file`.
 fn stdin_limit() -> u64 {
     #[cfg(windows)]
     use std::os::windows::io::AsHandle;
@@ -308,28 +319,13 @@ fn stdin_limit() -> u64 {
     u64::MAX
 }
 
+/// Print stdin and return whether it resolves to a regular file that can be followed.
 fn tail_stdin(
     settings: &Settings,
     header_printer: &mut HeaderPrinter,
     input: &Input,
     observer: &mut Observer,
-) -> UResult<()> {
-    // on macOS, resolve() will always return None for stdin,
-    // we need to detect if stdin is a directory ourselves.
-    // fstat-ing certain descriptors under /dev/fd fails with
-    // bad file descriptor or might not catch directory cases
-    // e.g. see the differences between running ls -l /dev/stdin /dev/fd/0
-    // on macOS and Linux.
-    #[cfg(target_vendor = "apple")]
-    if uucore::fs::is_stdin_directory(&stdin()) {
-        set_exit_code(1);
-        show_error!(
-            "{}",
-            translate_text!("tail-error-cannot-open-no-such-file", "file" => input.display_name, "error" => translate!("tail-no-such-file-or-directory"))
-        );
-        return Ok(());
-    }
-
+) -> UResult<bool> {
     // Check if stdin was closed before Rust reopened it as /dev/null
     if paths::stdin_is_bad_fd() {
         set_exit_code(1);
@@ -338,48 +334,36 @@ fn tail_stdin(
             translate!("tail-error-cannot-fstat", "file" => translate!("tail-stdin-header").quote(), "error" => translate!("tail-bad-fd"))
         );
         show_error!("{}", translate!("tail-no-files-remaining"));
-        return Ok(());
+        return Ok(false);
     }
 
-    if let Some(path) = input.resolve() {
-        #[cfg(not(unix))]
-        let stdin_offset = 0;
-        // Save the current seek position/offset of a stdin redirected file.
-        // This is needed to pass "gnu/tests/tail-2/start-middle.sh"
-        #[cfg(unix)]
-        let stdin_offset = rustix::fs::tell(stdin()).unwrap_or(0); // fifo
-        tail_file(
-            settings,
-            header_printer,
-            input,
-            &path,
-            observer,
-            stdin_offset,
-        )?;
-    } else {
-        // pipe
-        // Taken before the header, which may be appended to standard input.
-        let limit = stdin_limit();
-        header_printer.print_input(input)?;
-        if paths::stdin_is_bad_fd() {
-            set_exit_code(1);
-            show_error!(
-                "{}",
-                translate!("tail-error-cannot-fstat", "file" => translate!("tail-stdin-header"), "error" => translate!("tail-bad-fd"))
-            );
-            if settings.follow.is_some() {
-                show_error!(
-                    "{}",
-                    translate!("tail-error-reading-file", "file" => translate!("tail-stdin-header"), "error" => translate!("tail-bad-fd"))
-                );
+    let resolved_stdin = input.resolve();
+
+    if let Some(ref path) = resolved_stdin {
+        #[cfg(any(unix, windows))]
+        {
+            // Duplicating stdin preserves its offset and access rights, even after a rename
+            // or permission change. The resolved path is only used to register the watch.
+            let file = clone_stdin_file()?;
+            if file.metadata()?.is_file() {
+                observer.watch_stdin_file(path)?;
+                tail_opened_file(settings, header_printer, input, path, observer, file)?;
+                return Ok(true);
             }
-        } else {
-            let mut reader = BufReader::new(stdin().take(limit));
-            unbounded_tail(&mut reader, settings)?;
+        }
+        if path.is_dir() {
+            tail_file(settings, header_printer, input, path, observer)?;
+            return Ok(false);
         }
     }
 
-    Ok(())
+    // Taken before the header, which may be appended to standard input.
+    let limit = stdin_limit();
+    header_printer.print_input(input)?;
+    let mut reader = BufReader::new(stdin().take(limit));
+    unbounded_tail(&mut reader, settings)?;
+
+    Ok(false)
 }
 
 /// Find the index after the given number of instances of a given byte.
