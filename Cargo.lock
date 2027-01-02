@@ -3456,6 +3456,7 @@ dependencies = [
  "clap",
  "codspeed-divan-compat",
  "fluent",
+ "rustix",
  "tempfile",
  "unicode-width",
  "uucore",
