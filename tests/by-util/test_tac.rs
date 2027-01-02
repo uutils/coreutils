@@ -510,8 +510,11 @@ fn test_regex_invalid_syntax() {
 
 #[test]
 fn test_regex_size_limit() {
+    // Repeating the Unicode word class exceeds the compiled regex size limit
+    // without relying on interval syntax, which tac treats as literal text.
+    let pattern = r"\w".repeat(512);
     new_ucmd!()
-        .args(&["-r", "-s", r"[ab]\{999999\}"])
+        .args(&["-r", "-s", &pattern])
         .fails_with_code(1)
         .no_stdout()
         .stderr_is(
