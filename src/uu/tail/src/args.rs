@@ -105,6 +105,17 @@ impl FilterMode {
         }
         counts.sort_by_key(|(index, ..)| *index);
 
+        // A `+` on any count, overridden ones included, makes the final count
+        // start from the beginning.
+        let any_plus = counts.iter().any(|(.., value)| value.starts_with('+'));
+        let make_signum = |arg: &str| {
+            parse_num(arg).map(|signum| match signum {
+                Signum::Negative(n) if any_plus => Signum::Positive(n),
+                Signum::MinusZero if any_plus => Signum::PlusZero,
+                other => other,
+            })
+        };
+
         let mut mode = if zero_term {
             Self::default_zero()
         } else {
@@ -112,7 +123,7 @@ impl FilterMode {
         };
         for (_, is_bytes, arg) in counts {
             if is_bytes {
-                match parse_num(arg) {
+                match make_signum(arg) {
                     Ok(signum) => mode = Self::Bytes(signum),
                     Err(e) => {
                         let message = translate!("tail-error-invalid-number-of-bytes", "arg" => e.to_string());
@@ -120,7 +131,7 @@ impl FilterMode {
                     }
                 }
             } else {
-                match parse_num(arg) {
+                match make_signum(arg) {
                     Ok(signum) => {
                         let delimiter = if zero_term { 0 } else { b'\n' };
                         mode = Self::Lines(signum, delimiter);
