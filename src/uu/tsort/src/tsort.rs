@@ -146,6 +146,7 @@ impl UError for Error {}
 impl UError for LoopNode<'_> {}
 
 fn process_input<R: BufRead>(reader: R, graph: &mut Graph) -> Result<(), Error> {
+    let mut interner = ByteInterner::default();
     let mut pending: Option<Sym> = None;
 
     // Input is considered to be in the format
@@ -155,7 +156,7 @@ fn process_input<R: BufRead>(reader: R, graph: &mut Graph) -> Result<(), Error> 
     // Tokens are kept as raw bytes so invalid UTF-8 can be preserved.
 
     let result = parser::for_each_token(reader, |token| {
-        let token_sym = graph.interner.get_or_intern(token);
+        let token_sym = interner.get_or_intern(token);
 
         if let Some(from) = pending.take() {
             graph.add_edge(from, token_sym);
@@ -174,7 +175,7 @@ fn process_input<R: BufRead>(reader: R, graph: &mut Graph) -> Result<(), Error> 
     if pending.is_some() {
         return Err(ReadError::NumTokensOdd(graph.name()).into());
     }
-    graph.interner.finish_interning();
+    (graph.bytes, graph.offsets) = interner.into_parts();
     Ok(())
 }
 
@@ -209,7 +210,8 @@ impl Node {
 struct Graph {
     name: String,
     nodes: FxHashMap<Sym, Node>,
-    interner: ByteInterner,
+    bytes: Vec<u8>,
+    offsets: Vec<usize>,
 }
 
 impl Graph {
@@ -217,7 +219,8 @@ impl Graph {
         Self {
             name,
             nodes: FxHashMap::default(),
-            interner: ByteInterner::default(),
+            bytes: Vec::new(),
+            offsets: Vec::new(),
         }
     }
 
@@ -226,9 +229,10 @@ impl Graph {
     }
 
     fn get_node_name(&self, node_sym: Sym) -> &[u8] {
-        self.interner
-            .resolve(node_sym)
-            .expect("symbol should be interned")
+        let start = self.offsets[node_sym];
+        let end = self.offsets[node_sym + 1];
+
+        &self.bytes[start..end]
     }
 
     fn add_edge(&mut self, from: Sym, to: Sym) {

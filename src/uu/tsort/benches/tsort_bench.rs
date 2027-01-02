@@ -158,6 +158,40 @@ fn tsort_wide_dag(bencher: Bencher, num_nodes: usize) {
         .bench_values(|args| black_box(uumain(args)));
 }
 
+#[divan::bench(args = [(200_000, 8), (100_000, 128), (2_000, 8193)])]
+fn tsort_unique_tokens(bencher: Bencher, (num_tokens, token_len): (usize, usize)) {
+    let prefix = vec![b'x'; token_len - 8];
+    let mut data = Vec::new();
+    for i in 0..num_tokens {
+        data.extend_from_slice(&prefix);
+        data.extend_from_slice(format!("{i:08x}").as_bytes());
+        data.push(if i % 2 == 0 { b' ' } else { b'\n' });
+    }
+    let file_path = setup_test_file(&data);
+
+    bencher
+        .with_inputs(|| get_bench_args([&file_path]).into_iter())
+        .bench_values(|args| black_box(uumain(args)));
+}
+
+#[divan::bench(args = [1, 16, 128, 8193])]
+fn tsort_repeated_token_set(bencher: Bencher, token_len: usize) {
+    let mut group = Vec::new();
+    for byte in b'a'..=b'c' {
+        let token = vec![byte; token_len];
+        group.extend_from_slice(&token);
+        group.push(b' ');
+        group.extend_from_slice(&token);
+        group.push(b'\n');
+    }
+    let data = group.repeat((16 * 1024 * 1024) / group.len());
+    let file_path = setup_test_file(&data);
+
+    bencher
+        .with_inputs(|| get_bench_args([&file_path]).into_iter())
+        .bench_values(|args| black_box(uumain(args)));
+}
+
 /*
 /// silent for now because too much variance
 
