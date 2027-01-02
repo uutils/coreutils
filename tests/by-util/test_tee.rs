@@ -270,13 +270,58 @@ fn test_tee_continues_after_short_read() {
 #[uutests::wasi_ignore(NoPipeSignalSupport)]
 #[cfg(target_os = "linux")]
 mod linux_only {
+    use rstest::rstest;
     use uutests::util::{AtPath, CmdResult, UCommand};
 
     use std::fmt::Write;
-    use std::process::Stdio;
+    use std::process::{Command, Stdio};
     use std::time::Duration;
     use uutests::at_and_ucmd;
     use uutests::new_ucmd;
+
+    #[rstest]
+    #[case(None, false)]
+    #[case(Some("--output-error=warn"), false)]
+    #[case(Some("--output-error=warn-nopipe"), false)]
+    #[case(Some("--output-error=exit"), true)]
+    #[case(Some("--output-error=exit-nopipe"), true)]
+    #[case(Some("-i"), false)]
+    #[uutests::wasi_ignore(NoSubprocessSpawning)]
+    fn test_interrupted_stdout_write(#[case] flag: Option<&str>, #[case] exit: bool) {
+        // Force the read/write path even when splice is available.
+        let trace_args = [
+            "-o",
+            "/dev/null",
+            "-e",
+            "inject=splice:error=EINVAL:when=1",
+            "-e",
+            "inject=write:error=EINTR:when=1",
+        ];
+        if !Command::new("strace")
+            .args(trace_args)
+            .arg("true")
+            .output()
+            .is_ok_and(|probe| probe.status.success())
+        {
+            eprintln!("Skipping: strace fault injection is unavailable");
+            return;
+        }
+
+        let (at, scene) = uutests::at_and_ts!();
+        let mut cmd = scene.cmd("strace");
+        cmd.args(&trace_args).arg(&scene.bin_path).arg("tee");
+        if let Some(flag) = flag {
+            cmd.arg(flag);
+        }
+        let content = "input\n";
+        cmd.arg("other")
+            .pipe_in(content)
+            .timeout(Duration::from_secs(5))
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is("tee: 'standard output': Interrupted system call\n");
+        assert_eq!(at.read("other"), if exit { "" } else { content });
+    }
 
     fn make_broken_pipe() -> std::io::PipeWriter {
         let (read, write) = std::io::pipe().expect("Failed to create pipe");
@@ -616,14 +661,13 @@ mod linux_only {
 
         let proc = ucmd
             .arg("--output-error=exit")
-            .arg(file_out_a)
             .arg("/dev/full")
-            .set_stdout(make_broken_pipe());
+            .arg(file_out_a);
 
-        let (content, output) = run_tee(proc);
+        let (_, output) = run_tee(proc);
 
         expect_failure(&output, "No space left");
-        expect_short(file_out_a, &at, content.as_str());
+        assert_eq!(at.read(file_out_a), "");
     }
 
     #[test]

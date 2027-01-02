@@ -68,6 +68,39 @@ fn test_stdin_5_chars() {
         .stdout_is_fixture("lorem_ipsum_5_chars.expected");
 }
 
+#[rstest::rstest]
+#[case(&["inject=splice:error=EINTR:when=2"])]
+#[case(&["inject=splice:error=EINVAL:when=2", "inject=write:error=EINTR:when=1"])]
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+fn test_interrupted_pipe_drain(#[case] injections: &[&str]) {
+    let mut trace_args = vec!["-o", "/dev/null"];
+    for injection in injections {
+        trace_args.extend(["-e", injection]);
+    }
+    if !std::process::Command::new("strace")
+        .args(&trace_args)
+        .arg("true")
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    {
+        eprintln!("Skipping: strace fault injection is unavailable");
+        return;
+    }
+
+    let scene = TestScenario::new(util_name!());
+    // The first splice fills the broker pipe; the second drains it to stdout.
+    scene
+        .cmd("strace")
+        .args(&trace_args)
+        .arg(&scene.bin_path)
+        .args(&["head", "-c", "5", INPUT])
+        .timeout(std::time::Duration::from_secs(5))
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("Interrupted system call");
+}
+
 #[test]
 fn test_single_default() {
     new_ucmd!()

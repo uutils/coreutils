@@ -277,10 +277,75 @@ pub fn read_and_discard<R: io::Read>(reader: &mut R, n: u64, buf_size: usize) ->
     Ok(total)
 }
 
+/// Write the entire buffer, returning any error (including an interrupted write).
+pub fn write_all_no_retry(writer: &mut impl io::Write, mut buf: &[u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        let n = writer.write(buf)?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "failed to write whole buffer",
+            ));
+        }
+        buf = &buf[n..];
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::read_and_discard;
-    use std::io::Cursor;
+    use super::{read_and_discard, write_all_no_retry};
+    use std::io::{self, Cursor, Write};
+
+    #[test]
+    fn write_all_advances_after_short_write_but_does_not_retry_error() {
+        struct ShortWriter {
+            remaining: io::Result<usize>,
+            calls: usize,
+        }
+
+        impl Write for ShortWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                match self.calls {
+                    1 => {
+                        assert_eq!(buf, b"abcd");
+                        Ok(2)
+                    }
+                    2 => {
+                        assert_eq!(buf, b"cd");
+                        std::mem::replace(&mut self.remaining, Ok(0))
+                    }
+                    _ => panic!("unexpected write"),
+                }
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for (remaining, expected_error) in [
+            (Ok(2), None),
+            (Ok(0), Some(io::ErrorKind::WriteZero)),
+            (
+                Err(io::ErrorKind::Interrupted.into()),
+                Some(io::ErrorKind::Interrupted),
+            ),
+        ] {
+            let mut writer = ShortWriter {
+                remaining,
+                calls: 0,
+            };
+            assert_eq!(
+                write_all_no_retry(&mut writer, b"abcd")
+                    .err()
+                    .map(|e| e.kind()),
+                expected_error
+            );
+            assert_eq!(writer.calls, 2);
+        }
+    }
 
     #[test]
     fn discard_within_input() {
