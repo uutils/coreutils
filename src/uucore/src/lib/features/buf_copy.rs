@@ -24,8 +24,22 @@ pub fn copy_fast(
     Ok(())
 }
 
+/// like `copy_fast`, but for utils `dest=/dev/stdout` is not supported to avoid unnecessary `fcntl(2)`
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn copy_fast_file(
+    src: &mut (impl std::io::Read + AsFd),
+    dest: &mut impl AsFd,
+) -> std::io::Result<()> {
+    if crate::pipes::splice_all(src, dest)?.is_err() {
+        std::io::copy(src, &mut crate::io::RawWriter(dest))?;
+    }
+    Ok(())
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub use std::io::copy as copy_fast;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub use std::io::copy as copy_fast_file;
 
 #[cfg(test)]
 #[cfg(any(target_os = "linux", target_os = "android"))] // copy_fast is io::copy on other platforms. nothing to test.

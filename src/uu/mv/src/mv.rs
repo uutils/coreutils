@@ -1700,7 +1700,7 @@ fn copy_regular_file(from: &Path, to: &Path) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut dst_file = create_dest_restrictive(to, /* nofollow */ true)?;
-    uucore::buf_copy::copy_fast(&mut &src_file, &mut dst_file)?;
+    uucore::buf_copy::copy_fast_file(&mut &src_file, &mut dst_file)?;
 
     #[cfg(any(
         target_os = "freebsd",
