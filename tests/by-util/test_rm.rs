@@ -2039,3 +2039,91 @@ fn test_dash_hint_is_shell_escaped() {
         .fails_with_code(1)
         .stderr_contains("./'-a'$'\\t''b'\\''c'' to remove the file '-a'$'\\t''b'\\''c'.");
 }
+
+// `rm -ri` cannot look inside an unreadable directory, so it must report that
+// instead of asking to descend, and must not remove it even if it is empty.
+#[cfg(unix)]
+#[rstest]
+#[case::no_permissions(0o000)]
+#[case::not_readable(0o333)]
+fn test_interactive_recursive_unreadable_dir(#[case] mode: u32) {
+    if rustix::process::geteuid().is_root() {
+        println!("test skipped: root can read any directory");
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.set_mode("dir", mode);
+
+    // Nothing is asked, so rm reads no input.
+    ucmd.args(&["-r", "-i", "dir"])
+        .fails_with_code(1)
+        .stderr_only("rm: cannot remove 'dir': Permission denied\n");
+    assert!(at.dir_exists("dir"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_interactive_recursive_unreadable_subdir() {
+    if rustix::process::geteuid().is_root() {
+        println!("test skipped: root can read any directory");
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("a/unreadable");
+    at.touch("a/file");
+    at.set_mode("a/unreadable", 0o000);
+
+    // The error does not stop the rest of the directory from being removed.
+    ucmd.args(&["-r", "-i", "a"])
+        .pipe_in("y\ny\ny\n")
+        .fails_with_code(1)
+        .stderr_contains("rm: cannot remove 'a/unreadable': Permission denied\n")
+        .stderr_does_not_contain("descend into directory 'a/unreadable'");
+    assert!(at.dir_exists("a/unreadable"));
+    assert!(!at.file_exists("a/file"));
+}
+
+// With -d, an empty directory may be removed without looking inside it, after
+// asking once. As GNU: with -r, it is asked about like any other directory.
+// WASI has no permission bits, so these cases do not apply there.
+#[cfg(all(unix, not(wasi_runner)))]
+#[rstest]
+#[case::top_level_yes("dir", "dir", 0o000, "y\n", "", "write-protected ", true)]
+#[case::top_level_no("dir", "dir", 0o000, "n\n", "", "write-protected ", false)]
+#[case::top_level_writable("dir", "dir", 0o300, "y\n", "", "", true)]
+#[case::subdir_yes("a", "a/dir", 0o000, "y\ny\n", DESCEND_A, "write-protected ", true)]
+#[case::subdir_no("a", "a/dir", 0o000, "y\nn\n", DESCEND_A, "write-protected ", false)]
+#[case::subdir_writable("a", "a/dir", 0o300, "y\ny\n", DESCEND_A, "", true)]
+fn test_interactive_recursive_dir_unreadable_dir(
+    #[case] operand: &str,
+    #[case] dir: &str,
+    #[case] mode: u32,
+    #[case] replies: &str,
+    #[case] first_prompt: &str,
+    #[case] protected: &str,
+    #[case] removed: bool,
+) {
+    if rustix::process::geteuid().is_root() {
+        println!("test skipped: root can read any directory");
+        return;
+    }
+
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all(dir);
+    at.set_mode(dir, mode);
+
+    let prompt = format!("rm: remove {protected}directory '{dir}'? ");
+    let result = ucmd
+        .args(&["-r", "-d", "-i", operand])
+        .pipe_in(replies)
+        .succeeds();
+    result.stderr_contains(format!("{first_prompt}{prompt}"));
+    assert_eq!(result.stderr_str().matches(&prompt).count(), 1);
+    assert_eq!(at.dir_exists(dir), !removed);
+}
+
+#[cfg(all(unix, not(wasi_runner)))]
+const DESCEND_A: &str = "rm: descend into directory 'a'? ";
