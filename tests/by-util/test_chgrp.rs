@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) nosuchgroup groupname
+// spell-checker:ignore (words) nosuchgroup groupname conservé
 
 use rustix::process::getegid;
 #[cfg(not(target_vendor = "apple"))]
@@ -779,6 +779,54 @@ fn test_chgrp_recursive_verbose_reports_failed_entry() {
             "chgrp: changing group of 'dir': Operation not permitted\n\
              chgrp: changing group of 'dir/file': Operation not permitted\n",
         );
+}
+
+/// A group without a name is shown by its number, also when it is unchanged.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_chgrp_verbose_retained_unnamed_group() {
+    const GID: &str = "1987654";
+    let map_group = format!("--map-group={GID}");
+
+    let unshare_works = std::process::Command::new("unshare")
+        .args([&map_group, "true"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !unshare_works {
+        println!("Test skipped: cannot map a group with unshare");
+        return;
+    }
+
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures.mkdir("tree");
+    ts.fixtures.touch("tree/leaf");
+
+    ts.cmd("unshare")
+        .arg(&map_group)
+        .arg(&ts.bin_path)
+        .args(&["chgrp", "-R", "-v", GID, "tree"])
+        .succeeds()
+        .stdout_is(format!(
+            "group of 'tree' retained as {GID}\n\
+             group of 'tree/leaf' retained as {GID}\n"
+        ))
+        .no_stderr();
+}
+
+#[test]
+fn test_chgrp_verbose_is_localized() {
+    if !uutests::util::is_locale_available("fr_FR.UTF-8") {
+        println!("Test skipped: locale fr_FR.UTF-8 is not available");
+        return;
+    }
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("file");
+
+    ucmd.env("LANG", "fr_FR.UTF-8")
+        .args(&["-v", "--reference=file", "file"])
+        .succeeds()
+        .stdout_contains("groupe de 'file' conservé : ")
+        .no_stderr();
 }
 
 #[test]

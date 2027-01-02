@@ -1,14 +1,26 @@
 # JSON output
 
-When built with the `json` feature (`cargo build --features json`), some
-utilities accept `--output-format=json` to print their output as JSON;
+Some utilities accept `--output-format=json` to print their output as JSON;
 `--output-format=text` gives the regular output back, the last one wins.
+This comes from the `json` cargo feature, on by default. To leave it out, build
+with `--no-default-features --features feat_common_core,feat_diagnostics`
+(plus `unix` or `windows` if you use those).
 
 The keys are those of [jc](https://github.com/kellyjonbrazil/jc), so
 `cmd --output-format=json` can replace `cmd | jc --cmd`. As with jc, an
 option that adds or removes a column adds or removes a key. Unlike the text,
 sizes are exact byte counts. The JSON is indented on a terminal and on one
 line otherwise.
+
+## `cksum`
+
+An array with one object per file: `filename` and `hash`, or for the CRC,
+BSD and SysV sums, `filename`, `checksum` and `blocks`.
+
+```
+$ cksum -a sha256 --untagged notes.txt --output-format=json
+[{"filename":"notes.txt","hash":"8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"}]
+```
 
 ## `date`
 

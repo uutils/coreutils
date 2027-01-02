@@ -192,7 +192,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
         [file_arg] => {
             let result = if *file_arg == "-" {
-                let fin = BufReader::new(std::io::stdin());
+                let fin = std::io::stdin().lock();
                 // For example, for echo "owt 40;33"|dircolors -b -
                 parse(fin.lines().map_while(Result::ok), out_format, "-")
             } else {
@@ -369,7 +369,14 @@ where
             continue;
         }
 
-        let line = escape(line, fmt);
+        let (raw_key, _) = line.split_two();
+
+        // --print-ls-colors only displays the entries, so nothing is quoted there.
+        let line = if fmt == OutputFmt::Display {
+            line.to_string()
+        } else {
+            escape(line, fmt)
+        };
 
         let (key, val) = line.split_two();
         if val.is_empty() {
@@ -413,7 +420,7 @@ where
                     && state != ParseState::Global
                 {
                     return Err(
-                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => key),
+                        translate!("dircolors-error-unrecognized-keyword", "file" => fp.maybe_quote(), "line" => num, "keyword" => raw_key.quote()),
                     );
                 }
             }
@@ -469,26 +476,30 @@ fn append_entry(
     }
 }
 
-/// Escape single quotes because they are not allowed between single quotes in shell code, and code
-/// enclosed by single quotes is what is returned by `parse()`.
+/// Escapes a config line for the shell code that `parse()` returns.
 ///
-/// We also escape ":" to make the "quote" test pass in the GNU test suite:
-/// <https://github.com/coreutils/coreutils/blob/master/tests/misc/dircolors.pl>
+/// Single quotes are escaped because the value is enclosed in single quotes. `ls` reads a `:` or
+/// `=` in an `LS_COLORS` entry as the end of a field, unless a `\` or a `^` right before it makes
+/// it part of an escape sequence (see `parse_funky_string` in `ls`). So a backslash goes before
+/// every `:` and `=` that is not already taken by such a sequence.
 ///
 /// For csh, "!" is escaped as well, because csh performs history substitution
 /// even inside single quotes.
 fn escape(s: &str, fmt: OutputFmt) -> String {
     let mut result = String::new();
-    let mut previous = ' ';
+    let mut in_escape = false;
 
     for c in s.chars() {
         match c {
             '\'' => result.push_str("'\\''"),
-            ':' if previous != '\\' => result.push_str("\\:"),
-            '!' if fmt == OutputFmt::CShell => result.push_str("\\!"),
+            ':' | '=' if !in_escape => {
+                result.push('\\');
+                result.push(c);
+            }
+            '!' if fmt == OutputFmt::CShell => result.push_str("'\\!'"),
             _ => result.push(c),
         }
-        previous = c;
+        in_escape = !in_escape && matches!(c, '\\' | '^');
     }
 
     result
@@ -560,8 +571,12 @@ mod tests {
         assert_eq!("'\\''", escape("'", sh));
         assert_eq!("\\:", escape(":", sh));
         assert_eq!("\\:", escape("\\:", sh));
+        assert_eq!("x\\=y", escape("x=y", sh));
+        assert_eq!("^:x", escape("^:x", sh));
+        assert_eq!("x\\\\\\:y", escape("x\\\\:y", sh));
+        assert_eq!("^^\\:", escape("^^:", sh));
         assert_eq!("!", escape("!", sh));
-        assert_eq!("\\!", escape("!", OutputFmt::CShell));
+        assert_eq!("'\\!'", escape("!", OutputFmt::CShell));
     }
 
     #[test]

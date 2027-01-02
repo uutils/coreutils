@@ -49,6 +49,7 @@ od-error-radix-invalid = base d'adresse de sortie invalide '{$radix}' ; elle doi
 od-error-no-type-with-strings = aucun type ne peut être spécifié lors de l'affichage des chaînes
 od-error-radix-empty = Radix ne peut pas être vide, et doit être l'un de [o, d, x, n]
 od-error-invalid-width = largeur invalide {$width} ; utilisation de {$min} à la place
+od-error-width-too-large = {$width} est trop grand
 od-error-missing-format-spec = spécification de format manquante après '--format' / '-t'
 od-error-invalid-char = caractère invalide '{$char}' dans la chaîne de type {$spec}
 od-error-invalid-type-string = chaîne de type invalide {$spec}
@@ -64,6 +65,7 @@ od-error-invalid-suffix = suffixe invalide dans l'argument {$option} {$value}
 od-error-invalid-argument = argument {$option} invalide {$value}
 od-error-argument-too-large = argument {$option} {$value} trop grand
 od-error-skip-past-end = impossible d'ignorer au-delà de la fin de l'entrée combinée
+od-error-offset-overflow = dépassement de capacité du décalage
 
 # Messages d'aide
 od-help-help = Afficher les informations d'aide.

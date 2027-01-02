@@ -88,6 +88,7 @@ fn test_numfmt_args(#[case] args: &[&str], #[case] expected: &str) {
 #[case::padding(&["--from=si", "--padding=8"], "1K\n1.1M\n0.1G", "    1000\n 1100000\n100000000")]
 #[case::negative_padding(&["--from=si", "--padding=-8"], "1K\n1.1M\n0.1G", "1000    \n1100000 \n100000000")]
 #[case::unit_separator_hyphen_leading_as_separate_arg(&["--to=si", "--unit-separator", "-"], "1000\n", "1.0-k\n")]
+#[case::optional_unit_separator_on_input(&["--from=auto", "--to=si", "--unit-separator=::"], "7K\n7::K\n", "7.0::k\n7.0::k\n")]
 #[case::header(&["--from=si", "--header=2"], "header\nheader2\n1K\n1.1M\n0.1G", "header\nheader2\n1000\n1100000\n100000000")]
 #[case::header_default(&["--from=si", "--header"], "header\n1K\n1.1M\n0.1G", "header\n1000\n1100000\n100000000")]
 #[case::normalize(&["--from=si", "--to=si"], "10000000K\n0.001K", "10G\n1")]
@@ -219,6 +220,111 @@ fn test_unit_hyphen_leading_as_separate_arg() {
             .args(&[opt, "-x"])
             .fails()
             .stderr_contains("invalid argument '-x' for '--");
+    }
+}
+
+#[test]
+fn test_unambiguous_abbreviations_for_from_and_to() {
+    // `--from=a` is `--from=auto`, `--from=s` is `--from=si`, and
+    // `--from=iec-` is `--from=iec-i`.
+    new_ucmd!()
+        .args(&["--from=a", "1K", "1Ki"])
+        .succeeds()
+        .stdout_only("1000\n1024\n");
+    new_ucmd!()
+        .args(&["--from=s", "1K"])
+        .succeeds()
+        .stdout_only("1000\n");
+    new_ucmd!()
+        .args(&["--from=iec-", "1Ki"])
+        .succeeds()
+        .stdout_only("1024\n");
+    new_ucmd!()
+        .args(&["--from=n", "5"])
+        .succeeds()
+        .stdout_only("5\n");
+    // `--to` accepts the same abbreviations, except `auto`, which it never takes.
+    new_ucmd!()
+        .args(&["--to=s", "1000"])
+        .succeeds()
+        .stdout_only("1.0k\n");
+    new_ucmd!()
+        .args(&["--to=iec-", "1024"])
+        .succeeds()
+        .stdout_only("1.0Ki\n");
+    // An exact value that is a prefix of another still wins: `iec`, not `iec-i`.
+    new_ucmd!()
+        .args(&["--from=iec", "1K"])
+        .succeeds()
+        .stdout_only("1024\n");
+}
+
+#[test]
+fn test_unambiguous_abbreviations_for_invalid() {
+    // `a` is abort, `f` is fail, `w` is warn and `i` is ignore.
+    new_ucmd!()
+        .args(&["--invalid=a", "4Q"])
+        .fails_with_code(2)
+        .stderr_only("numfmt: rejecting suffix in input: '4Q' (consider using --from)\n");
+    new_ucmd!()
+        .args(&["--invalid=f", "4Q"])
+        .fails_with_code(2)
+        .stdout_is("4Q\n")
+        .stderr_is("numfmt: rejecting suffix in input: '4Q' (consider using --from)\n");
+    new_ucmd!()
+        .args(&["--invalid=w", "4Q"])
+        .succeeds()
+        .stdout_is("4Q\n")
+        .stderr_is("numfmt: rejecting suffix in input: '4Q' (consider using --from)\n");
+    new_ucmd!()
+        .args(&["--invalid=i", "4Q"])
+        .succeeds()
+        .stdout_only("4Q\n");
+}
+
+#[test]
+fn test_ambiguous_abbreviations() {
+    // `i` and `ie` could be `iec` or `iec-i`, and the empty string could be
+    // anything, so all of them are rejected rather than guessed at.
+    for (opt, value) in [
+        ("--from", "i"),
+        ("--from", "ie"),
+        ("--from", ""),
+        ("--to", "i"),
+        ("--to", "ie"),
+        ("--to", ""),
+    ] {
+        new_ucmd!()
+            .args(&[&format!("{opt}={value}")])
+            .fails_with_code(1)
+            .stderr_is(format!(
+                "numfmt: ambiguous argument '{value}' for '{opt}'\n"
+            ));
+    }
+    // `--invalid` has no ambiguous non-empty prefix; the empty string
+    // matches every mode. Clap reports `--invalid=` as a missing value,
+    // as it does for `--round=`, but it is still rejected with status 1.
+    new_ucmd!()
+        .args(&["--invalid="])
+        .fails_with_code(1)
+        .stderr_contains("a value is required for '--invalid <INVALID>' but none was supplied");
+}
+
+#[test]
+fn test_abbreviation_case_and_invalid_values() {
+    // Abbreviations are case-sensitive, like the exact values.
+    for (arg, expected) in [
+        ("--from=A", "invalid argument 'A' for '--from'"),
+        ("--from=auX", "invalid argument 'auX' for '--from'"),
+        ("--to=a", "invalid argument 'a' for '--to'"),
+        ("--to=auto", "invalid argument 'auto' for '--to'"),
+        ("--invalid=A", "invalid value 'A' for '--invalid"),
+        ("--invalid=ABORT", "invalid value 'ABORT' for '--invalid"),
+    ] {
+        new_ucmd!()
+            .args(&[arg])
+            .fails_with_code(1)
+            .stderr_contains(expected);
     }
 }
 
@@ -1334,6 +1440,17 @@ fn test_whitespace_mode_parses_custom_unit_separator_inputs() {
         .pipe_in("4\u{a0}K\n")
         .succeeds()
         .stdout_only("4096\n");
+}
+
+#[rstest]
+#[case::partial("4:K")]
+#[case::repeated("4::::K")]
+fn test_invalid_unit_separator_on_input(#[case] input: &str) {
+    new_ucmd!()
+        .args(&["--from=auto", "--unit-separator=::", input])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("invalid suffix in input");
 }
 
 #[test]

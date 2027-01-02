@@ -45,8 +45,8 @@ pub fn should_use_locale_collation() -> bool {
 ///
 /// # Returns
 ///
-/// `true` if the collator was initialized for a UTF-8 locale, `false` if
-/// using C/POSIX locale (no initialization needed).
+/// `true` if locale-aware collation is in use, `false` if using C/POSIX locale
+/// (no initialization needed).
 ///
 /// # Example
 ///
@@ -68,12 +68,22 @@ pub fn init_locale_collation() -> bool {
         return false;
     }
 
-    // UTF-8 locale - initialize collator with Shifted mode to match GNU behavior
+    // The collator may already be set by an earlier call in the same process
+    let _ = try_init_collator(locale_collator_options());
+    true
+}
+
+/// Collator options used for locale-aware comparison, so that every utility
+/// orders lines the same way as `sort`.
+pub fn locale_collator_options() -> CollatorOptions {
+    // Shifted mode to match GNU behavior
     let mut opts = CollatorOptions::default();
     opts.alternate_handling = Some(AlternateHandling::Shifted);
+    // Like glibc, also ignore symbols such as `+`, `|` and `~` at the first level, not
+    // only spaces and punctuation
+    opts.max_variable = Some(MaxVariable::Symbol);
     opts.strength = Some(Strength::Quaternary);
-
-    try_init_collator(opts)
+    opts
 }
 
 /// Compute the ICU collation sort key for the given input bytes and append it to `buf`.

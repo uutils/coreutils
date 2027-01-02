@@ -12,13 +12,19 @@ use uucore::{HelpVersion as _, crate_version, show_error, translate};
 pub fn uumain(mut args: impl uucore::Args) -> i32 {
     #[cold]
     #[inline(never)]
-    fn cold_error(e: io::Error) -> i32 {
-        if e.kind() != io::ErrorKind::BrokenPipe {
-            // Try to display this error.
+    fn help_version(flag: std::ffi::OsString) -> i32 {
+        let res = if flag == "--help" {
+            uu_app().print_help()
+        } else if flag == "--version" {
+            // avoid `uu_app` for smaller binary size
+            writeln!(io::stdout(), "true {}", crate_version!())
+        } else {
+            return 0;
+        };
+        if let Err(e) = res
+            && e.kind() != io::ErrorKind::BrokenPipe
+        {
             show_error!("{}", strip_errno(&e));
-            // Mirror GNU options. When failing to print warnings or version flags, then we exit
-            // with FAIL. This avoids allocation some error information which may result in yet
-            // other types of failure.
             return 1;
         }
         0
@@ -28,20 +34,7 @@ pub fn uumain(mut args: impl uucore::Args) -> i32 {
     let (Some(flag), None) = (args.nth(1), args.next()) else {
         return 0;
     };
-
-    let res = if flag == "--help" {
-        uu_app().print_help()
-    } else if flag == "--version" {
-        // avoid uu_app for smaller binary size
-        writeln!(io::stdout(), "true {}", crate_version!())
-    } else {
-        return 0;
-    };
-
-    match res {
-        Ok(()) => 0,
-        Err(e) => cold_error(e),
-    }
+    help_version(flag)
 }
 
 pub fn uu_app() -> Command {

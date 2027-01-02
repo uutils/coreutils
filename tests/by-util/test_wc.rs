@@ -409,6 +409,25 @@ fn test_files0_from_with_stdin_in_file() {
         ));
 }
 
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::bytes("-c")]
+#[case::words("-w")]
+fn test_files0_from_with_closed_stdin(#[case] count_option: &str) {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("list", "-\0");
+
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" wc "$1" --files0-from=list <&-"#])
+        .arg(&scene.bin_path)
+        .arg(count_option)
+        .fails_with_code(1)
+        .stdout_is("0 -\n")
+        .stderr_is("wc: -: Bad file descriptor\n");
+}
+
 #[test]
 fn test_files0_from_with_stdin_try_read_from_stdin() {
     const MSG: &str = "when reading file names from standard input, no file name of '-' allowed";
@@ -723,16 +742,37 @@ fn test_invalid_byte_sequence_word_count() {
         .stdout_is("      1       3       6\n");
 }
 
-#[test]
+#[rstest]
+#[case::default(&[])]
+#[case::bytes(&["-c"])]
+#[case::words(&["-w"])]
+#[case::lines_and_words(&["-lw"])]
+#[case::lines_and_chars(&["-lm"])]
+#[case::lines_and_max_length(&["-lL"])]
+fn test_debug_silent_outside_line_counting(#[case] flags: &[&str]) {
+    new_ucmd!()
+        .arg("--debug")
+        .args(flags)
+        .env("LC_ALL", "C.UTF-8")
+        .pipe_in("é\n")
+        .succeeds()
+        .no_stderr();
+}
+
 #[cfg(all(target_arch = "x86_64", not(wasi_runner)))]
-fn test_debug_reports_sse2_on_x86_64() {
+#[rstest]
+#[case::lines("-l", "1\n")]
+#[case::lines_and_bytes("-lc", "      1       3\n")]
+#[case::lines_and_single_byte_chars("-lm", "      1       3\n")]
+fn test_debug_reports_sse2_on_x86_64(#[case] flags: &str, #[case] expected: &str) {
     // SSE2 is part of the x86_64 baseline
     new_ucmd!()
-        .args(&["-l", "--debug"])
+        .args(&[flags, "--debug"])
+        .env("LC_ALL", "C")
         .env("GLIBC_TUNABLES", "")
-        .pipe_in("line\n")
+        .pipe_in("é\n")
         .succeeds()
-        .stdout_is("1\n")
+        .stdout_is(expected)
         .stderr_contains("using hardware support")
         .stderr_contains("SSE2");
 }

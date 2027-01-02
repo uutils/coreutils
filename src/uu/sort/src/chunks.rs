@@ -55,12 +55,47 @@ pub struct LineData<'a> {
     pub line_num_floats: Vec<Option<f64>>,
     /// Arena buffer holding all collation sort keys concatenated.
     pub collation_key_buffer: Vec<u8>,
-    /// End offsets into `collation_key_buffer` for each line's sort key.
+    /// End offsets of the sort keys in line and selector order.
     pub collation_key_ends: Vec<usize>,
 }
 
 impl LineData<'_> {
-    /// Get the collation sort key for a line at the given index.
+    #[cfg(feature = "i18n-collator")]
+    pub fn push_collation_key(&mut self, bytes: &[u8]) {
+        uucore::i18n::collator::compute_sort_key_utf8(bytes, &mut self.collation_key_buffer);
+        self.collation_key_ends
+            .push(self.collation_key_buffer.len());
+    }
+
+    /// Build only the case-folded locale keys, using the selections already parsed.
+    #[cfg(feature = "i18n-collator")]
+    fn compute_folded_keys(&mut self, lines: &[Line<'_>], settings: &GlobalSettings) {
+        let mut folded = Vec::new();
+        for line in lines {
+            let mut selection = line.index * settings.precomputed.selections_per_line;
+            for selector in &settings.selectors {
+                let bytes = if selector.needs_selection {
+                    let bytes = self.selections[selection];
+                    selection += 1;
+                    bytes
+                } else {
+                    line.line
+                };
+                if selector.settings.is_folded_text() {
+                    folded.clear();
+                    folded.extend(crate::custom_str_key(
+                        bytes,
+                        selector.settings.ignore_non_printing,
+                        selector.settings.dictionary_order,
+                        true,
+                    ));
+                    self.push_collation_key(&folded);
+                }
+            }
+        }
+    }
+
+    /// Get the collation sort key at the given index.
     pub fn collation_key(&self, index: usize) -> &[u8] {
         let start = if index == 0 {
             0
@@ -324,6 +359,10 @@ fn parse_lines<'a>(
     }
     let line = &read[start..];
     lines.push(Line::create(line, index, line_data, token_buffer, settings));
+    #[cfg(feature = "i18n-collator")]
+    if settings.precomputed.folded_keys_per_line > 0 {
+        line_data.compute_folded_keys(lines, settings);
+    }
     *line_count_hint = exact_line_count.unwrap_or(index + 1);
 }
 

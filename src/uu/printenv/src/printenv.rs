@@ -4,12 +4,14 @@
 // file that was distributed with this source code.
 
 use std::env;
+use std::ffi::OsString;
 use std::io::Write;
 
+use clap::builder::ValueParser;
 use clap::{Arg, ArgAction, Command};
 
 use uucore::display::{OsWrite, print_all_env_vars, print_all_env_vars_quoted};
-use uucore::error::UResult;
+use uucore::error::{UError, UResult, USimpleError, strip_errno};
 use uucore::i18n::get_ctype_encoding;
 use uucore::line_ending::LineEnding;
 use uucore::quoting_style::{
@@ -27,9 +29,9 @@ static ARG_VARIABLES: &str = "variables";
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result_with_exit_code(uu_app(), args, 2)?;
 
-    let variables: Vec<String> = matches
-        .get_many::<String>(ARG_VARIABLES)
-        .map(|v| v.map(ToString::to_string).collect())
+    let variables: Vec<OsString> = matches
+        .get_many::<OsString>(ARG_VARIABLES)
+        .map(|v| v.cloned().collect())
         .unwrap_or_default();
 
     let maybe_quoting_style = quoting_style_or_tty_env(
@@ -52,38 +54,52 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                 separator,
                 quoting_style,
                 get_ctype_encoding(),
-            )?;
+            )
+            .map_err(write_error)?;
         } else {
-            print_all_env_vars(std::io::stdout(), separator)?;
+            print_all_env_vars(std::io::stdout(), separator).map_err(write_error)?;
         }
+        std::io::stdout().flush().map_err(write_error)?;
         return Ok(());
     }
 
+    let mut stdout = std::io::stdout().lock();
     let mut error_found = false;
     let ctype = get_ctype_encoding();
     for env_var in variables {
         // we silently ignore a=b as variable but we trigger an error
-        if env_var.contains('=') {
+        if env_var.as_encoded_bytes().contains(&b'=') {
             error_found = true;
             continue;
         }
         if let Some(var) = env::var_os(env_var) {
-            let mut stdout = std::io::stdout().lock();
-
             let var = if let Some(qs) = maybe_quoting_style {
                 escape_name(&var, qs, ctype)
             } else {
                 var
             };
 
-            stdout.write_all_os(&var)?;
-            write!(stdout, "{separator}")?;
+            stdout.write_all_os(&var).map_err(write_error)?;
+            write!(stdout, "{separator}").map_err(write_error)?;
         } else {
             error_found = true;
         }
     }
+    stdout.flush().map_err(write_error)?;
 
     if error_found { Err(1.into()) } else { Ok(()) }
+}
+
+/// GNU printenv exits with 2 on a write error, keeping 1 for a variable that was not found.
+fn write_error(err: std::io::Error) -> Box<dyn UError> {
+    USimpleError::new(
+        2,
+        format!(
+            "{}: {}",
+            translate!("common-write-error"),
+            strip_errno(&err)
+        ),
+    )
 }
 
 pub fn uu_app() -> Command {
@@ -104,6 +120,7 @@ pub fn uu_app() -> Command {
         .arg(
             Arg::new(ARG_VARIABLES)
                 .action(ArgAction::Append)
+                .value_parser(ValueParser::os_string())
                 .num_args(1..),
         );
     #[cfg(feature = "json")]

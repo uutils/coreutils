@@ -40,6 +40,15 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             target_os = "redox",
             target_os = "solaris"
         ) },
+        // The C library reports the locale's grouping separator. musl always
+        // returns an empty one, so it goes through ICU instead.
+        libc_grouping_separator: { any(
+            all(target_os = "linux", not(target_env = "musl")),
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "illumos",
+            target_os = "solaris"
+        ) },
     }
 
     let out_dir = env::var("OUT_DIR")?;
@@ -65,6 +74,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Try to detect if we're building for a specific utility by checking build configuration
     // This attempts to identify individual utility builds vs multicall binary builds
     let target_utility = detect_target_utility();
+    println!("cargo:rerun-if-env-changed=LANG");
     let locales_to_embed = get_locales_to_embed(env::var("LANG").ok());
 
     match target_utility {

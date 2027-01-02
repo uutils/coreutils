@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore mydir hardlinked tmpfs notty unwriteable myfolder SRCDATA DSTDATA REALDATA realfile
+// spell-checker:ignore mydir hardlinked tmpfs notty unwriteable myfolder SRCDATA DSTDATA REALDATA realfile ENOTDIR somedir
 // spell-checker:ignore dirattr dirvalue setfattr getfattr
 
 use rstest::rstest;
@@ -271,7 +271,7 @@ fn test_mv_interactive() {
         .arg(file_a)
         .arg(file_b)
         .pipe_in("n")
-        .fails()
+        .succeeds()
         .no_stdout();
 
     assert!(at.file_exists(file_a));
@@ -305,7 +305,7 @@ fn test_mv_interactive_with_dir_as_target() {
         .arg(target_dir)
         .arg("-i")
         .pipe_in("n")
-        .fails()
+        .succeeds()
         .stderr_does_not_contain("cannot move")
         .no_stdout();
 }
@@ -324,7 +324,7 @@ fn test_mv_interactive_dir_to_file_not_affirmative() {
         .arg(file)
         .arg("-i")
         .pipe_in("n")
-        .fails()
+        .succeeds()
         .no_stdout();
 
     assert!(at.dir_exists(dir));
@@ -350,7 +350,7 @@ fn test_mv_interactive_no_clobber_force_last_arg_wins() {
     scene
         .ucmd()
         .args(&[file_a, file_b, "-n", "-f", "-i"])
-        .fails()
+        .succeeds()
         .stderr_only(format!("mv: overwrite '{file_b}'? "));
 
     at.write(file_a, "aa");
@@ -557,7 +557,7 @@ fn test_mv_file_to_broken_symlink_file() {
 #[case::update_none(&["--update=none"], true)]
 #[case::update_none_fail(&["--update=none-fail"], false)]
 #[case::update_older(&["-u"], true)]
-#[case::interactive(&["-i"], false)]
+#[case::interactive(&["-i"], true)]
 #[cfg(all(unix, not(target_os = "android")))]
 fn test_mv_file_keeps_broken_symlink(#[case] args: &[&str], #[case] succeeds: bool) {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1451,7 +1451,7 @@ fn test_mv_arg_update_older_dest_older_interactive() {
         .arg(old)
         .arg("--interactive")
         .arg("--update=older")
-        .fails()
+        .succeeds()
         .stderr_contains("overwrite 'old'?")
         .no_stdout();
 }
@@ -1661,6 +1661,26 @@ fn test_mv_no_target_dir_with_dest_not_existing_and_ending_with_slash() {
     assert!(at.dir_exists(dir_b));
 }
 
+// Windows sometimes refuses to rename a directory to a name ending with a slash.
+#[rstest]
+#[case::slash(&["dir", "new/"], "new")]
+#[case::several_slashes(&["dir", "new//"], "new")]
+#[case::both_slashes(&["dir/", "new/"], "new")]
+#[case::in_subdirectory(&["dir", "sub/new/"], "sub/new")]
+#[case::no_target_directory(&["-T", "dir", "new/"], "new")]
+#[cfg_attr(windows, case::backslash(&["dir", "new\\"], "new"))]
+fn test_mv_nonempty_dir_to_new_name_ending_with_slash(#[case] args: &[&str], #[case] dest: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.mkdir("sub");
+    at.write("dir/file", "content");
+
+    ucmd.args(args).succeeds().no_output();
+
+    assert!(!at.dir_exists("dir"));
+    assert_eq!(at.read(format!("{dest}/file")), "content");
+}
+
 #[test]
 fn test_mv_overwrite_nonempty_dir() {
     let (at, mut ucmd) = at_and_ucmd!();
@@ -1855,8 +1875,38 @@ fn test_mv_arg_interactive_skipped() {
     ucmd.args(&["-vi", "a", "b"])
         .pipe_in("N\n")
         .ignore_stdin_write_error()
-        .fails()
+        .succeeds()
         .stderr_only("mv: overwrite 'b'? ");
+}
+
+#[test]
+fn test_mv_interactive_declined_among_several_files() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    for name in ["a", "b"] {
+        at.write(name, "new");
+        at.write(format!("dir/{name}"), "old");
+    }
+    ucmd.args(&["-i", "a", "b", "dir"])
+        .pipe_in("n\ny\n")
+        .succeeds()
+        .no_stdout();
+    assert_eq!(at.read("a"), "new");
+    assert_eq!(at.read("dir/a"), "old");
+    assert!(!at.file_exists("b"));
+    assert_eq!(at.read("dir/b"), "new");
+}
+
+#[test]
+fn test_mv_interactive_declined_directory_onto_directory() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("a");
+    at.mkdir("b");
+    ucmd.args(&["-i", "-T", "a", "b"])
+        .pipe_in("n\n")
+        .succeeds()
+        .stderr_only("mv: overwrite 'b'? ");
+    assert!(at.dir_exists("a"));
 }
 
 #[test]
@@ -2272,6 +2322,117 @@ mod inter_partition_copying {
             mode, 0o6755,
             "setuid/setgid must be kept when ownership was preserved, got {mode:o}"
         );
+    }
+
+    // The same goes for a file moved along with the directory holding it.
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[test]
+    fn test_mv_inter_partition_dir_keeps_setuid_of_files() {
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+
+        at.mkdir_all("tools/bin");
+        at.write("tools/bin/helper", "helper contents");
+        set_permissions(
+            at.plus("tools/bin/helper"),
+            PermissionsExt::from_mode(0o6711),
+        )
+        .unwrap();
+
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        let dest = other_fs_tempdir.path().join("tools");
+
+        scene.ucmd().arg("tools").arg(&dest).succeeds().no_output();
+
+        let moved = dest.join("bin/helper");
+        let mode = fs::metadata(&moved).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o6711, "got {mode:o}");
+        assert_eq!(fs::read_to_string(&moved).unwrap(), "helper contents");
+        assert!(!at.dir_exists("tools"));
+    }
+
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[rstest::rstest]
+    #[case::file("note", &[""])]
+    #[case::symlink("link", &[""])]
+    #[case::fifo("pipe", &[""])]
+    #[case::directory("album", &["", "note", "link", "pipe", "empty"])]
+    fn test_mv_inter_partition_keeps_times(#[case] source: &str, #[case] moved: &[&str]) {
+        use filetime::{FileTime, set_symlink_file_times};
+
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        let accessed = FileTime::from_unix_time(1_111_111_111, 222_000_000);
+        let modified = FileTime::from_unix_time(1_234_567_890, 987_654_321);
+
+        at.mkdir_all("album/empty");
+        for dir in ["", "album/"] {
+            at.write(format!("{dir}note"), "note contents");
+            at.relative_symlink_file("missing", format!("{dir}link"));
+            at.mkfifo(format!("{dir}pipe"));
+        }
+        // The directory itself comes last, as filling it changes its times.
+        for name in moved.iter().rev() {
+            let path = at.plus(source).join(name);
+            // A trailing slash would follow a symlink.
+            let path = path.components().as_path();
+            set_symlink_file_times(path, accessed, modified).unwrap();
+        }
+
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        let dest = other_fs_tempdir.path().join("moved");
+        scene.ucmd().arg(source).arg(&dest).succeeds().no_output();
+
+        for name in moved {
+            let path = dest.join(name);
+            let meta = fs::symlink_metadata(path.components().as_path()).unwrap();
+            assert_eq!(
+                FileTime::from_last_modification_time(&meta),
+                modified,
+                "{name:?}"
+            );
+            // mv reads directories and symlinks before it gets to copy them.
+            if !meta.is_dir() && !meta.is_symlink() {
+                assert_eq!(FileTime::from_last_access_time(&meta), accessed, "{name:?}");
+            }
+        }
+    }
+
+    #[uutests::wasi_ignore(HostPathsNotVisible)]
+    #[rstest::rstest]
+    #[case::private("queue", 0o600)]
+    #[case::wider_than_umask("queue", 0o662)]
+    #[case::private_in_directory("spool", 0o600)]
+    #[case::wider_than_umask_in_directory("spool", 0o662)]
+    fn test_mv_inter_partition_keeps_fifo_mode(#[case] source: &str, #[case] mode: u32) {
+        use std::os::unix::fs::FileTypeExt;
+
+        let scene = TestScenario::new(util_name!());
+        let at = &scene.fixtures;
+        at.mkdir("spool");
+        for fifo in ["queue", "spool/queue"] {
+            at.mkfifo(fifo);
+            set_permissions(at.plus(fifo), PermissionsExt::from_mode(mode)).unwrap();
+        }
+
+        let other_fs_tempdir = TempDir::new_in("/dev/shm/").unwrap();
+        scene
+            .ucmd()
+            .umask(0o027)
+            .arg(source)
+            .arg(other_fs_tempdir.path())
+            .succeeds()
+            .no_output();
+
+        let source_fifo = if source == "spool" {
+            "spool/queue"
+        } else {
+            source
+        };
+        let meta = fs::symlink_metadata(other_fs_tempdir.path().join(source_fifo)).unwrap();
+        assert!(meta.file_type().is_fifo());
+        assert_eq!(meta.permissions().mode() & 0o7777, mode);
+        assert!(!at.plus(source).exists());
     }
 
     // Directories below the moved one keep their mode and their ACL (#15784).
@@ -3559,7 +3720,7 @@ fn test_mv_prompt_unwriteable_file_when_using_tty() {
             ..Default::default()
         })
         .pipe_in("n\n")
-        .fails()
+        .succeeds()
         .stderr_contains("replace 'target', overriding mode 0000");
 
     assert!(at.file_exists("source"));
@@ -4356,7 +4517,7 @@ fn test_mv_exchange_interactive() {
         .ucmd()
         .args(&["--exchange", "-i", "a", "b"])
         .pipe_in("n\n")
-        .fails_with_code(1)
+        .succeeds()
         .stderr_only("mv: overwrite 'b'? ");
     assert_eq!(at.read("a"), "source");
     assert_eq!(at.read("b"), "destination");
@@ -4481,7 +4642,7 @@ fn test_mv_exchange_explicit_target_directory_interactive() {
 
     ucmd.args(&["--exchange", "-i", "-t", "dir", "a", "b"])
         .pipe_in("n\ny\n")
-        .fails_with_code(1)
+        .succeeds()
         .stderr_only("mv: overwrite 'dir/a'? mv: overwrite 'dir/b'? ");
     assert_eq!(at.read("a"), "source");
     assert_eq!(at.read("dir/a"), "destination");
@@ -4614,12 +4775,42 @@ fn test_mv_exchange_missing_target() {
     let (at, mut ucmd) = at_and_ucmd!();
     at.write("present", "data");
 
+    // `--exchange` swaps the two paths, so neither is moved onto the other.
     ucmd.arg("--exchange")
         .arg("present")
         .arg("absent")
         .fails()
         .code_is(1)
-        .stderr_contains("cannot move")
-        .stderr_contains("present")
-        .stderr_contains("absent");
+        .stderr_is("mv: cannot exchange 'present' and 'absent': No such file or directory\n");
+
+    assert_eq!(at.read("present"), "data");
+    assert!(!at.plus("absent").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_missing_source_reports_stat() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.touch("d2");
+
+    ucmd.args(&["--exchange", "d", "d2"])
+        .fails()
+        .code_is(1)
+        .stderr_is("mv: cannot stat 'd': No such file or directory\n");
+
+    assert!(at.file_exists("d2"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[uutests::wasi_ignore(UnsupportedStdApi)]
+#[test]
+fn test_mv_exchange_both_missing_reports_stat() {
+    // The source is stat'd first, so it is the one named even when neither
+    // path exists.
+    new_ucmd!()
+        .args(&["--exchange", "x", "y"])
+        .fails()
+        .code_is(1)
+        .stderr_is("mv: cannot stat 'x': No such file or directory\n");
 }

@@ -19,7 +19,7 @@ use uucore::diagnostics::OptionValue;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError, UUsageError, set_exit_code};
 use uucore::i18n::collator::{
-    AlternateHandling, CollatorOptions, locale_cmp, should_use_locale_collation, try_init_collator,
+    locale_cmp, locale_collator_options, should_use_locale_collation, try_init_collator,
 };
 use uucore::i18n::{UEncoding, get_ctype_encoding};
 use uucore::line_ending::LineEnding;
@@ -978,9 +978,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         1,
     )?;
 
-    let mut opts = CollatorOptions::default();
-    opts.alternate_handling = Some(AlternateHandling::Shifted);
-    let _ = try_init_collator(opts);
+    let _ = try_init_collator(locale_collator_options());
 
     let settings = parse_settings(&matches, diag_args.as_deref())?;
 
@@ -1317,9 +1315,20 @@ fn get_field_number(keys: Option<usize>, key: Option<usize>) -> UResult<usize> {
 /// Parse the specified field string as a natural number and return
 /// the zero-based field number.
 fn parse_field_number(value: &str) -> UResult<usize> {
-    match value.parse::<usize>() {
+    // Like strtoul, skip leading blanks.
+    let digits = value.trim_start_matches([' ', '\t', '\n', '\r', '\x0B', '\x0C']);
+    match digits.parse::<usize>() {
         Ok(result) if result > 0 => Ok(result - 1),
-        Err(e) if e.kind() == &IntErrorKind::PosOverflow => Ok(usize::MAX),
+        // Rust reports an overflow before it sees any trailing garbage.
+        Err(e)
+            if e.kind() == &IntErrorKind::PosOverflow
+                && digits
+                    .trim_start_matches('+')
+                    .bytes()
+                    .all(|b| b.is_ascii_digit()) =>
+        {
+            Ok(usize::MAX)
+        }
         _ => Err(USimpleError::new(
             1,
             translate!("join-error-invalid-field-number", "value" => value.quote()),

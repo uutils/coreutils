@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore backport Ioctl absolutized linkat symlinkat renameat unlinkat openat urandom NOFOLLOW CLOEXEC RDONLY unguessability
+// spell-checker:ignore backport Ioctl absolutized linkat symlinkat renameat unlinkat openat urandom NOFOLLOW CLOEXEC RDONLY unguessability ELOOP
 
 //! Set of functions to manage regular files, special files, and links.
 
@@ -37,6 +37,18 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::DeviceIoControl;
 #[cfg(windows)]
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+
+/// Return metadata for a path, following its final symlink only when requested.
+///
+/// With `follow` set to `false`, the metadata describes the symlink itself.
+pub fn get_metadata(path: impl AsRef<Path>, follow: bool) -> IOResult<fs::Metadata> {
+    let path = path.as_ref();
+    if follow {
+        path.metadata()
+    } else {
+        path.symlink_metadata()
+    }
+}
 
 /// Maximum number of symlinks followed while resolving a single path.
 ///
@@ -350,6 +362,25 @@ fn ensure_is_directory(path: &Path) -> IOResult<()> {
     }
 }
 
+/// Whether `err` is the system saying that a symbolic link could not be
+/// followed because it loops back on itself.
+fn is_symlink_loop_error(err: &Error) -> bool {
+    #[cfg(not(windows))]
+    let code = libc::ELOOP;
+    // ERROR_CANT_RESOLVE_FILENAME
+    #[cfg(windows)]
+    let code = 1921;
+    err.raw_os_error() == Some(code)
+}
+
+fn too_many_symlink_levels() -> Error {
+    // TODO use ErrorKind::FilesystemLoop when constructing it is stable
+    Error::new(
+        ErrorKind::InvalidInput,
+        translate!("error-too-many-symlink-levels"),
+    )
+}
+
 /// Return the canonical, absolute form of a path.
 ///
 /// This function is a generalization of [`std::fs::canonicalize`] that
@@ -434,10 +465,7 @@ pub fn canonicalize<P: AsRef<Path>>(
                 // as `foo -> foo/bar` never revisit the same state.
                 followed_symlinks += 1;
                 if followed_symlinks > SYMLINK_FOLLOW_LIMIT {
-                    return Err(Error::new(
-                        ErrorKind::InvalidInput,
-                        translate!("error-too-many-symlink-levels"),
-                    )); // TODO use ErrorKind::FilesystemLoop when stable
+                    return Err(too_many_symlink_levels());
                 }
                 result.pop();
             }
@@ -453,6 +481,19 @@ pub fn canonicalize<P: AsRef<Path>>(
     // raise Not a directory if required
     match miss_mode {
         MissingHandling::Existing => {
+            // Strip mode resolved nothing, so this is the only chance to find
+            // out whether the path exists at all. `metadata` follows the link,
+            // which is what turns a loop or a dangling target into the error
+            // the walk above would otherwise have raised.
+            if strip {
+                result.metadata().map_err(|err| {
+                    if is_symlink_loop_error(&err) {
+                        too_many_symlink_levels()
+                    } else {
+                        err
+                    }
+                })?;
+            }
             if has_to_be_directory {
                 ensure_is_directory(&result)?;
             }
@@ -466,15 +507,28 @@ pub fn canonicalize<P: AsRef<Path>>(
                 == Some(".");
             if trailing_dot || (has_to_be_directory && result.exists()) {
                 ensure_is_directory(&result)?;
-            } else if let Err(err) = result.symlink_metadata() {
-                // A missing prefix is fine, but file/x must still fail with ENOTDIR.
-                if err.kind() != ErrorKind::NotFound {
-                    return Err(err);
-                }
-                // Windows also reports NotFound for a non-directory ancestor.
-                #[cfg(windows)]
-                if let Some(parent) = result.ancestors().skip(1).find(|p| p.exists()) {
-                    ensure_is_directory(parent)?;
+            } else {
+                match result.symlink_metadata() {
+                    // A link that points at itself passes `lstat`: the loop only
+                    // shows up once the link is followed, which strip mode never
+                    // does. The path is still unusable, so report it anyway.
+                    Ok(metadata) if metadata.is_symlink() => {
+                        if let Err(err) = result.metadata()
+                            && is_symlink_loop_error(&err)
+                        {
+                            return Err(too_many_symlink_levels());
+                        }
+                    }
+                    Ok(_) => {}
+                    // A missing prefix is fine, but file/x must still fail with ENOTDIR.
+                    Err(err) if err.kind() != ErrorKind::NotFound => return Err(err),
+                    Err(_) => {
+                        // Windows also reports NotFound for a non-directory ancestor.
+                        #[cfg(windows)]
+                        if let Some(parent) = result.ancestors().skip(1).find(|p| p.exists()) {
+                            ensure_is_directory(parent)?;
+                        }
+                    }
                 }
             }
         }
@@ -1297,6 +1351,48 @@ mod tests {
     use std::os::unix;
     #[cfg(unix)]
     use tempfile::{NamedTempFile, tempdir};
+
+    #[test]
+    fn test_get_metadata_plain_paths() {
+        let dir = ScratchDir::new("get_metadata_plain_paths");
+        let file = dir.join("file");
+        fs::write(&file, "contents").unwrap();
+        for follow in [false, true] {
+            assert!(get_metadata(&dir.0, follow).unwrap().is_dir());
+            let metadata = get_metadata(&file, follow).unwrap();
+            assert!(metadata.is_file());
+            assert_eq!(metadata.len(), 8);
+            assert_eq!(
+                get_metadata(dir.join("missing"), follow)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::NotFound
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_get_metadata_symlinks() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, "contents").unwrap();
+        let link = dir.path().join("link");
+        unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(get_metadata(&link, false).unwrap().file_type().is_symlink());
+        let metadata = get_metadata(&link, true).unwrap();
+        assert!(metadata.is_file());
+        assert_eq!(metadata.len(), 8);
+        assert_eq!(metadata.ino(), fs::metadata(&target).unwrap().ino());
+
+        fs::remove_file(target).unwrap();
+        assert!(get_metadata(&link, false).unwrap().file_type().is_symlink());
+        assert_eq!(
+            get_metadata(&link, true).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+    }
 
     // Keep fixtures outside the crate so Cargo's concurrent doctest/build-script
     // scans cannot race their removal. WASI needs the preopened current directory
