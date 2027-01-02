@@ -848,3 +848,24 @@ fn test_unknown_non_utf8_group_reports_lookup_error() {
         .fails_with_code(1)
         .stderr_contains("invalid user:");
 }
+
+#[test]
+fn test_chgrp_verbose_broken_symlink_plus_gid() {
+    let gid = getegid().as_raw();
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("nowhere", "stale");
+    ucmd.args(&["-v", &format!("+{gid}"), "stale"])
+        .fails_with_code(1)
+        .stdout_is(format!("failed to change group of 'stale' to {gid}\n"))
+        .stderr_contains("chgrp: cannot dereference 'stale': ");
+}
+
+#[test]
+fn test_chgrp_verbose_broken_symlink_empty_group() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.symlink_file("nowhere", "stale");
+    ucmd.args(&["-v", "", "stale"])
+        .fails_with_code(1)
+        .stdout_is("failed to change ownership of 'stale'\n")
+        .stderr_contains("chgrp: cannot dereference 'stale': ");
+}
