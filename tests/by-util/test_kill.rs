@@ -889,3 +889,53 @@ fn test_kill_with_rtmin_offset() {
         .succeeds();
     target.assert_signaled(sig);
 }
+
+#[test]
+fn test_kill_repeated_options() {
+    // Repeated or mixed -l/-t (including the -L alias for -t) are
+    // rejected with the GNU message and exit code 1.
+    for args in [
+        vec!["-l", "-l"],
+        vec!["-ll"],
+        vec!["-l", "-t"],
+        vec!["-t", "-t"],
+        vec!["-t", "-L"],
+        vec!["-L", "-L"],
+        vec!["-l", "-L"],
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .fails_with_code(1)
+            .stderr_contains("multiple -l or -t options specified");
+    }
+
+    // -l/-t combined with -s are still rejected.
+    new_ucmd!().args(&["-l", "-s", "1"]).fails();
+    new_ucmd!().args(&["-t", "-s", "1"]).fails();
+
+    // A signal may only be specified once, whether through the
+    // obsolete form (-9), -s or -n. The repeated specification is
+    // named in the GNU message, and nothing is sent.
+    let mut target = Target::new();
+    let pid = format!("{}", target.pid());
+    for args in [
+        vec!["-s", "KILL", "-s", "0"],
+        vec!["-n", "9", "-s", "0"],
+        vec!["-9", "-s", "0"],
+        vec!["--signal=KILL", "--signal=0"],
+    ] {
+        new_ucmd!()
+            .args(&args)
+            .arg(&pid)
+            .fails_with_code(1)
+            .stderr_contains("'0': multiple signals specified");
+        assert!(
+            target.child.try_wait().unwrap().is_none(),
+            "target died after {args:?}"
+        );
+    }
+
+    // A single specification still works.
+    new_ucmd!().args(&["-s", "KILL"]).arg(&pid).succeeds();
+    target.assert_signaled(9);
+}
