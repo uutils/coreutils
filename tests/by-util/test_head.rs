@@ -1549,3 +1549,27 @@ fn test_header_quotes_name_with_control_char() {
         .succeeds()
         .stdout_only("==> 'tab'$'\\t''here' <==\nt\n");
 }
+
+#[test]
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(wasi_runner)))]
+fn test_stdout_shared_with_another_writer() {
+    use std::io::Write;
+
+    // like `{ cmd | head -c 1M; } >log 2>&1`, where the messages of `cmd` go to the same open file
+    let (at, mut ucmd) = uutests::at_and_ucmd!();
+    let mut log = at.make_file("log");
+    let (read, mut write) = std::io::pipe().unwrap();
+    write.write_all(&[b'a'; 4096]).unwrap();
+    drop(write);
+    let child = ucmd
+        .args(&["-c", "1M"])
+        .set_stdin(read)
+        .set_stdout(log.try_clone().unwrap())
+        .run_no_wait();
+    // a single large write doesn't catch the bug
+    for _ in 0..5000 {
+        log.write_all(b"err\n").unwrap();
+    }
+    child.wait().unwrap().success();
+    assert_eq!(at.read_bytes("log").len(), 4096 + 20_000);
+}

@@ -61,6 +61,14 @@ pub fn splice(source: &impl AsFd, target: &impl AsFd, len: usize) -> rustix::io:
     rustix::pipe::splice(source, None, target, None, len, SpliceFlags::empty())
 }
 
+/// If this is true, only splice to `dest` from a regular file. `splice(2)` doesn't take
+/// `f_pos_lock`, and can overwrite what others `write(2)` to it, as in
+/// `{ cmd | head -c 1M; } >log 2>&1`.
+pub fn require_f_pos_lock(dest: &impl AsFd) -> bool {
+    // block device has no `f_pos_lock`
+    rustix::fs::fstat(dest).is_ok_and(|s| rustix::fs::FileType::from_raw_mode(s.st_mode).is_file())
+}
+
 /// splice `len` bytes from `pipe` into `dest`.
 ///
 /// On error, `pipe` may still hold bytes that were not written: don't reuse it.
