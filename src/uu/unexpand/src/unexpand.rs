@@ -26,8 +26,10 @@ enum ParseError {
     InvalidCharacter(String),
     #[error("{}", translate!("unexpand-error-tab-size-cannot-be-zero"))]
     TabSizeCannotBeZero,
-    #[error("{}", translate!("unexpand-error-tab-size-too-large"))]
-    TabSizeTooLarge,
+    #[error("{}", translate!("unexpand-error-tab-size-too-large", "size" => _0.quote()))]
+    TabSizeTooLarge(String),
+    #[error("{}", translate!("unexpand-error-tab-stop-overflow"))]
+    TabStopOverflow,
     #[error("{}", translate!("unexpand-error-tab-sizes-must-be-ascending"))]
     TabSizesMustBeAscending,
 }
@@ -39,7 +41,12 @@ fn parse_tab_num(word: &str, allow_zero: bool) -> Result<usize, ParseError> {
         Ok(0) if !allow_zero => Err(ParseError::TabSizeCannotBeZero),
         Ok(num) => Ok(num),
         Err(e) => match e.kind() {
-            IntErrorKind::PosOverflow => Err(ParseError::TabSizeTooLarge),
+            IntErrorKind::PosOverflow => {
+                let end = word
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(word.len());
+                Err(ParseError::TabSizeTooLarge(word[..end].to_string()))
+            }
             _ => Err(ParseError::InvalidCharacter(
                 word.trim_start_matches(char::is_numeric).to_string(),
             )),
@@ -119,7 +126,7 @@ fn parse_tabstops(s: &str) -> Result<TabConfig, ParseError> {
     if let Some(inc) = increment_size.filter(|&i| i > 0) {
         let last = *nums.last().unwrap();
         // Reject a last stop + increment that overflows usize instead of panicking/wrapping (matches GNU).
-        let next = last.checked_add(inc).ok_or(ParseError::TabSizeTooLarge)?;
+        let next = last.checked_add(inc).ok_or(ParseError::TabStopOverflow)?;
         nums.push(next);
     }
 
@@ -196,7 +203,10 @@ fn is_digit_or_comma(c: char) -> bool {
 /// Preprocess command line arguments and expand shortcuts. For example, "-7" is expanded to
 /// "--tabs=7 --first-only" and "-1,3" to "--tabs=1 --tabs=3 --first-only". However, if "-a" or
 /// "--all" is provided, "--first-only" is omitted.
-fn expand_shortcuts(args: Vec<OsString>) -> Vec<OsString> {
+///
+/// A shortcut number that is too large is rejected here because, unlike with "--tabs", GNU does
+/// not name it in the error message.
+fn expand_shortcuts(args: Vec<OsString>) -> Result<Vec<OsString>, ParseError> {
     let mut processed_args = Vec::with_capacity(args.len());
     let mut is_all_arg_provided = false;
     let mut has_shortcuts = false;
@@ -207,10 +217,12 @@ fn expand_shortcuts(args: Vec<OsString>) -> Vec<OsString> {
                 .strip_prefix('-')
                 .filter(|shortcut| !shortcut.is_empty() && shortcut.chars().all(is_digit_or_comma))
             {
-                shortcut
-                    .split(',')
-                    .filter(|s| !s.is_empty())
-                    .for_each(|s| processed_args.push(OsString::from(format!("--tabs={s}"))));
+                for s in shortcut.split(',').filter(|s| !s.is_empty()) {
+                    if matches!(parse_tab_num(s, true), Err(ParseError::TabSizeTooLarge(_))) {
+                        return Err(ParseError::TabStopOverflow);
+                    }
+                    processed_args.push(OsString::from(format!("--tabs={s}")));
+                }
                 has_shortcuts = true;
             } else {
                 processed_args.push(arg.into());
@@ -228,13 +240,13 @@ fn expand_shortcuts(args: Vec<OsString>) -> Vec<OsString> {
         processed_args.push("--first-only".into());
     }
 
-    processed_args
+    Ok(processed_args)
 }
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches =
-        uucore::clap_localization::handle_clap_result(uu_app(), expand_shortcuts(args.collect()))?;
+        uucore::clap_localization::handle_clap_result(uu_app(), expand_shortcuts(args.collect())?)?;
 
     unexpand(&Options::new(&matches)?)
 }

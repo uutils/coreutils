@@ -263,11 +263,31 @@ fn test_tabs_with_invalid_chars() {
 }
 
 #[test]
-fn test_tabs_shortcut_with_too_large_size() {
-    let arg = format!("-{}", u128::MAX);
-    let expected_error = "tab stop is too large";
+fn test_tabs_with_too_large_size() {
+    let size = u128::MAX;
+    let expected_error = format!("unexpand: tab stop is too large '{size}'\n");
 
-    new_ucmd!().arg(arg).fails().stderr_contains(expected_error);
+    for arg in [
+        format!("--tabs={size}"),
+        format!("--tabs=1,{size}"),
+        format!("--tabs=+{size}"),
+        format!("--tabs=1,/{size}"),
+        // Only the number is named, not what follows it.
+        format!("--tabs={size}x"),
+    ] {
+        new_ucmd!().arg(arg).fails().stderr_is(&expected_error);
+    }
+}
+
+#[test]
+fn test_tabs_shortcut_with_too_large_size() {
+    // Unlike with `--tabs`, GNU does not name the number here.
+    for arg in [format!("-{}", u128::MAX), format!("-1,{}", u128::MAX)] {
+        new_ucmd!()
+            .arg(arg)
+            .fails()
+            .stderr_is("unexpand: tab stop is too large\n");
+    }
 }
 
 #[test]
