@@ -1190,22 +1190,6 @@ fn test_extreme_field_width_overflow() {
 }
 
 #[test]
-fn test_asterisk_width_i64_min_no_panic() {
-    // Regression test for https://github.com/uutils/coreutils/issues/13766
-    // An `i64::MIN` '*' width used to panic with "attempt to negate with overflow".
-    // It must not panic: on 64-bit it fails with a write error, on 32-bit the
-    // width is clamped to 0 and printf succeeds.
-    let result = new_ucmd!()
-        .args(&["|%*d|", &i64::MIN.to_string(), "1"])
-        .run();
-    assert!(
-        result.succeeded() || result.code() == 1,
-        "printf must not panic on an i64::MIN '*' width (got exit code {})",
-        result.code()
-    );
-}
-
-#[test]
 fn test_q_string_control_chars_with_quotes() {
     // Test %q with control characters and single quotes combined.
     // This tests the fix for the GNU compatibility issue where control
@@ -1527,4 +1511,17 @@ fn test_ignored_chars_warning_is_quoted() {
         .succeeds()
         .stdout_is("90\n")
         .stderr_is(format!("printf: warning: '\\tW': {warning}\n"));
+}
+
+#[rstest]
+#[case::above_int_max("2147483648", "'2147483648'")]
+#[case::below_int_min("-2147483649", "'-2147483649'")]
+#[case::i64_min("-9223372036854775808", "'-9223372036854775808'")]
+#[case::hex_reported_as_written("0x80000000", "'0x80000000'")]
+fn test_asterisk_width_outside_int_range(#[case] width: &str, #[case] reported: &str) {
+    new_ucmd!()
+        .args(&["[%*s]", width, "x"])
+        .fails_with_code(1)
+        .stdout_is("[")
+        .stderr_is(format!("printf: invalid field width: {reported}\n"));
 }
