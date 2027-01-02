@@ -20,11 +20,9 @@ use std::path::{Component, Path, PathBuf, StripPrefixError};
 
 use crate::CopyProgress;
 use uucore::display::Quotable;
-use uucore::error::set_exit_code;
 use uucore::fs::{
     FileInformation, MissingHandling, ResolveMode, canonicalize, path_ends_with_terminator,
 };
-use uucore::show;
 use uucore::translate;
 use walkdir::{DirEntry, WalkDir};
 
@@ -318,11 +316,14 @@ fn copy_direntry(
             // cause us to continue walking the directory?
             match err {
                 CpError::SourceOpenError(e, _) if e.kind() == io::ErrorKind::PermissionDenied => {
-                    show!(CpError::CannotOpenForReading(entry.source_relative.clone()));
+                    crate::show_error_if_needed(&CpError::CannotOpenForReading(
+                        entry.source_relative.clone(),
+                    ));
+                    return Err(CpError::NotAllFilesCopied);
                 }
                 CpError::IoErrContext(ref e, _) if e.kind() == io::ErrorKind::PermissionDenied => {
                     crate::show_error_if_needed(&err);
-                    set_exit_code(crate::EXIT_ERR);
+                    return Err(CpError::NotAllFilesCopied);
                 }
                 e => return Err(e),
             }
@@ -337,8 +338,9 @@ fn copy_direntry(
 /// Read the contents of the directory `root` and recursively copy the
 /// contents to `target`.
 ///
-/// Any errors encountered copying files in the tree will be logged but
-/// will not cause a short-circuit.
+/// Any non-fatal errors encountered copying entries in the tree are logged
+/// without short-circuiting, and `Err(CpError::NotAllFilesCopied)` is returned
+/// once traversal completes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_directory(
     progress_bar: Option<&CopyProgress>,
@@ -448,6 +450,7 @@ pub(crate) fn copy_directory(
         };
 
         // The directory we were in during the previous iteration
+        let mut non_fatal_errors = false;
         let mut last_iter: Option<DirEntry> = None;
 
         // Keep track of all directories we've created that need permission fixes
@@ -497,10 +500,15 @@ pub(crate) fn copy_directory(
                         created_parent_dirs,
                     ) {
                         Ok(created) => created,
+                        Err(CpError::NotAllFilesCopied) => {
+                            non_fatal_errors = true;
+                            continue;
+                        }
                         // The subtree has nowhere to go: report it, leave what is
                         // there alone, and go on with the next entry, as GNU does.
                         Err(err @ CpError::CannotOverwriteNonDirectory(..)) => {
-                            show!(err);
+                            crate::show_error_if_needed(&err);
+                            non_fatal_errors = true;
                             walker.skip_current_dir();
                             continue;
                         }
@@ -579,7 +587,10 @@ pub(crate) fn copy_directory(
                 }
 
                 // Print an error message, but continue traversing the directory.
-                Err(e) => show!(CpError::WalkDirErr(e)),
+                Err(e) => {
+                    crate::show_error_if_needed(&CpError::WalkDirErr(e));
+                    non_fatal_errors = true;
+                }
             }
         }
 
@@ -600,7 +611,11 @@ pub(crate) fn copy_directory(
             }
         }
 
-        Ok(())
+        if non_fatal_errors {
+            Err(CpError::NotAllFilesCopied)
+        } else {
+            Ok(())
+        }
     };
     let result = copy_tree();
 
@@ -726,5 +741,144 @@ mod tests {
     fn test_local_to_root_parent_without_parent_drops_drive() {
         let local = get_local_to_root_parent(Path::new("W:/id.dat"), None).unwrap();
         assert_eq!(local, Path::new("id.dat"));
+    }
+
+    #[cfg(unix)]
+    struct RestoreMode {
+        path: PathBuf,
+        mode: u32,
+    }
+
+    #[cfg(unix)]
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    #[cfg(unix)]
+    fn is_root() -> bool {
+        // SAFETY: `geteuid` takes no arguments and has no preconditions.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    #[test]
+    fn test_copy_returns_not_all_files_copied_on_non_dir_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("sub/file.txt"), b"nested").unwrap();
+        fs::write(src.join("ok.txt"), b"ok").unwrap();
+        fs::write(dst.join("sub"), b"existing file").unwrap();
+
+        let options = Options {
+            recursive: true,
+            no_target_dir: true,
+            ..Options::default()
+        };
+        let result = crate::copy(&[src], &dst, &options);
+
+        assert!(matches!(result, Err(CpError::NotAllFilesCopied)));
+        assert_eq!(fs::read(dst.join("ok.txt")).unwrap(), b"ok");
+        assert!(dst.join("sub").is_file());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_copy_returns_not_all_files_copied_on_unreadable_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if is_root() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        let unreadable = src.join("a");
+        fs::write(&unreadable, b"secret").unwrap();
+        fs::write(src.join("b"), b"ok").unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = RestoreMode {
+            path: unreadable.clone(),
+            mode: 0o644,
+        };
+
+        let options = Options {
+            recursive: true,
+            ..Options::default()
+        };
+        let result = crate::copy(&[src], &dst, &options);
+
+        assert!(matches!(result, Err(CpError::NotAllFilesCopied)));
+        assert!(dst.join("b").exists());
+        assert!(!dst.join("a").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_copy_returns_not_all_files_copied_on_unreadable_subdir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if is_root() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        let unreadable_dir = src.join("unreadable_dir");
+        fs::create_dir_all(&unreadable_dir).unwrap();
+        fs::write(unreadable_dir.join("hidden.txt"), b"hidden").unwrap();
+        fs::write(src.join("ok.txt"), b"ok").unwrap();
+        fs::set_permissions(&unreadable_dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = RestoreMode {
+            path: unreadable_dir.clone(),
+            mode: 0o755,
+        };
+
+        let options = Options {
+            recursive: true,
+            ..Options::default()
+        };
+        let result = crate::copy(&[src], &dst, &options);
+
+        assert!(matches!(result, Err(CpError::NotAllFilesCopied)));
+        assert_eq!(fs::read(dst.join("ok.txt")).unwrap(), b"ok");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_copy_returns_not_all_files_copied_on_unwritable_dest_subdir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if is_root() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        let dst_sub = dst.join("sub");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(&dst_sub).unwrap();
+        fs::write(src.join("sub/a.txt"), b"blocked").unwrap();
+        fs::write(src.join("ok.txt"), b"ok").unwrap();
+        fs::set_permissions(&dst_sub, fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore = RestoreMode {
+            path: dst_sub.clone(),
+            mode: 0o755,
+        };
+
+        let options = Options {
+            recursive: true,
+            no_target_dir: true,
+            ..Options::default()
+        };
+        let result = crate::copy(&[src], &dst, &options);
+
+        assert!(matches!(result, Err(CpError::NotAllFilesCopied)));
+        assert_eq!(fs::read(dst.join("ok.txt")).unwrap(), b"ok");
     }
 }
