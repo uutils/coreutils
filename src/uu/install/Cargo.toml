@@ -32,6 +32,9 @@ uucore = { workspace = true, default-features = true, features = [
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 rustix = { workspace = true, features = ["fs"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+tempfile = { workspace = true }
+
 [features]
 diagnostics = ["uucore/diagnostics"]
 selinux = ["uucore/selinux"]
