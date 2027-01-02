@@ -51,6 +51,41 @@ impl From<ReadWriteError> for io::Error {
     }
 }
 
+struct TrackReadError<R> {
+    reader: R,
+    failed: bool,
+}
+
+impl<R: io::Read> io::Read for TrackReadError<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let result = self.reader.read(buf);
+        // io::copy retries interrupted reads.
+        self.failed = result
+            .as_ref()
+            .is_err_and(|err| err.kind() != io::ErrorKind::Interrupted);
+        result
+    }
+}
+
+/// Copy from a reader to a writer, returning the byte count or which operation failed.
+pub fn copy(
+    reader: &mut impl io::Read,
+    writer: &mut impl io::Write,
+) -> Result<u64, ReadWriteError> {
+    // Keep the original writer so io::copy can read directly into a BufWriter's buffer.
+    let mut reader = TrackReadError {
+        reader,
+        failed: false,
+    };
+    io::copy(&mut reader, writer).map_err(|err| {
+        if reader.failed {
+            ReadWriteError::Read(err)
+        } else {
+            ReadWriteError::Write(err)
+        }
+    })
+}
+
 #[cfg(windows)]
 type NativeType = OwnedHandle;
 #[cfg(not(windows))]

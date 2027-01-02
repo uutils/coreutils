@@ -8,6 +8,7 @@
 use memchr::memchr_iter;
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
+use uucore::io::ReadWriteError;
 
 const BUF_SIZE: usize = 65536;
 
@@ -97,7 +98,7 @@ pub fn copy_all_but_n_bytes(
     reader: &mut impl Read,
     writer: &mut impl Write,
     n: usize,
-) -> std::io::Result<usize> {
+) -> Result<usize, ReadWriteError> {
     let mut buffers: VecDeque<TakeAllBuffer> = VecDeque::new();
     let mut empty_buffer_pool: Vec<TakeAllBuffer> = vec![];
     let mut buffered_bytes: usize = 0;
@@ -113,7 +114,9 @@ pub fn copy_all_but_n_bytes(
                 break;
             }
             let mut new_buffer = empty_buffer_pool.pop().unwrap_or_else(TakeAllBuffer::new);
-            let filled_bytes = new_buffer.fill_buffer(reader)?;
+            let filled_bytes = new_buffer
+                .fill_buffer(reader)
+                .map_err(ReadWriteError::Read)?;
             if filled_bytes == 0 {
                 // filled_bytes==0 => Eof
                 break;
@@ -130,7 +133,9 @@ pub fn copy_all_but_n_bytes(
         let excess_buffered_bytes = buffered_bytes - n;
         // Since we have some data buffered, can assume we have >=1 buffer - i.e. safe to unwrap.
         let front_buffer = buffers.front_mut().unwrap();
-        let bytes_written = front_buffer.write_bytes_limit(writer, excess_buffered_bytes)?;
+        let bytes_written = front_buffer
+            .write_bytes_limit(writer, excess_buffered_bytes)
+            .map_err(ReadWriteError::Write)?;
         buffered_bytes -= bytes_written;
         total_bytes_copied += bytes_written;
         // If the front buffer is empty (which it probably is), push it into the empty-buffer-pool.
@@ -255,7 +260,7 @@ pub fn copy_all_but_n_lines<R: Read, W: Write>(
     writer: &mut W,
     n: usize,
     separator: u8,
-) -> std::io::Result<usize> {
+) -> Result<usize, ReadWriteError> {
     // This function requires `n` > 0. Assert it!
     assert!(n > 0);
     let mut buffers: VecDeque<TakeAllLinesBuffer> = VecDeque::new();
@@ -276,7 +281,9 @@ pub fn copy_all_but_n_lines<R: Read, W: Write>(
             }
             // Else we need to try to buffer more data...
             let mut new_buffer = empty_buffers.pop().unwrap_or_else(TakeAllLinesBuffer::new);
-            let fill_result = new_buffer.fill_buffer(&mut reader, separator)?;
+            let fill_result = new_buffer
+                .fill_buffer(&mut reader, separator)
+                .map_err(ReadWriteError::Read)?;
             if fill_result.bytes == 0 {
                 // fill_result.bytes == 0 => EoF.
                 break;
@@ -300,7 +307,9 @@ pub fn copy_all_but_n_lines<R: Read, W: Write>(
             excess_buffered_terminated_lines
         };
         let front_buffer = buffers.front_mut().unwrap();
-        let write_result = front_buffer.write_lines(writer, lines_to_write, separator)?;
+        let write_result = front_buffer
+            .write_lines(writer, lines_to_write, separator)
+            .map_err(ReadWriteError::Write)?;
         buffered_terminated_lines -= write_result.terminated_lines;
         total_bytes_copied += write_result.bytes;
         // If the front buffer is empty (which it probably is), push it into the empty-buffer-pool.

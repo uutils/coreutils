@@ -5,7 +5,7 @@
 
 //! Zero-copy-related functions.
 
-use crate::io::{RawReader, RawWriter, ReadWriteError};
+use crate::io::{RawReader, RawWriter, ReadWriteError, copy};
 use rustix::pipe::{SpliceFlags, fcntl_setpipe_size};
 use std::cell::Cell;
 use std::io::{PipeReader, PipeWriter, Read, Write};
@@ -142,10 +142,9 @@ pub fn splice_unbounded_auto<const DEST_IS_STDOUT: bool>(
     Ok(res)
 }
 
-/// splice `n` bytes with read/write fallback
-/// return actually sent bytes
+/// Send up to `n` bytes, preserving whether a read or a write failed.
 #[inline]
-pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Result<u64> {
+pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> Result<u64, ReadWriteError> {
     let pipe_size = n.min(MAX_ROOTLESS_PIPE_SIZE as u64) as usize;
     let resize = pipe_size > KERNEL_DEFAULT_PIPE_SIZE;
     // improve throughput if output is pipe
@@ -161,7 +160,7 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
         }
         Some(pair)
     }) else {
-        return std::io::copy(&mut RawReader(input).take(n), &mut RawWriter(target));
+        return copy(&mut RawReader(input).take(n), &mut RawWriter(target));
     };
     let mut n = n;
     let mut bytes_written: u64 = 0;
@@ -174,7 +173,10 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
             Ok(s) => {
                 n -= s as u64;
                 bytes_written += s as u64;
-                if drain_pipe(&broker_r, &target, s)?.is_err() {
+                if drain_pipe(&broker_r, &target, s)
+                    .map_err(ReadWriteError::Write)?
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -184,7 +186,7 @@ pub fn send_n_bytes(input: impl AsFd, target: impl AsFd, n: u64) -> std::io::Res
     // pipe is empty. Then we can reuse it at next splice.
     PIPE_CACHE.set(Some((broker_r, broker_w)));
     // remove buffering from this fallback by RawReader, or order of output would be wrong with multiple input
-    bytes_written += std::io::copy(&mut RawReader(input).take(n), &mut RawWriter(target))?;
+    bytes_written += copy(&mut RawReader(input).take(n), &mut RawWriter(target))?;
     Ok(bytes_written)
 }
 

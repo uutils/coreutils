@@ -1038,6 +1038,67 @@ fn test_all_but_last_lines() {
         .stdout_is_fixture("lorem_ipsum_backwards_15_lines.expected");
 }
 
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest::rstest]
+#[case::first_lines("-n", "1")]
+#[case::first_bytes("-c", "1")]
+#[case::all_but_last_lines("-n", "-1")]
+#[case::all_but_last_bytes("-c", "-1")]
+fn test_input_read_error(#[case] option: &str, #[case] count: &str) {
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
+    new_ucmd!()
+        .args(&[option, count, "/proc/self/mem"])
+        .fails_with_code(1)
+        .stderr_only(format!("head: error reading '/proc/self/mem': {error}\n"));
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[test]
+fn test_stdin_read_error() {
+    let error = uucore::error::strip_errno(&std::io::Error::from_raw_os_error(libc::EIO));
+    new_ucmd!()
+        .args(&["-n", "1"])
+        .set_stdin(std::fs::File::open("/proc/self/mem").unwrap())
+        .fails_with_code(1)
+        .stderr_only(format!("head: error reading 'standard input': {error}\n"));
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest::rstest]
+#[case::first_lines("-n", "1")]
+#[case::first_bytes("-c", "5")]
+fn test_mid_stream_write_error(#[case] option: &str, #[case] count: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.fixtures
+        .write("input", &format!("{}\n", "x".repeat(128 * 1024)));
+
+    ts.ucmd()
+        .args(&[option, count, "input"])
+        .set_stdout(std::fs::File::create("/dev/full").unwrap())
+        .fails_with_code(1)
+        .stderr_is("head: error writing 'standard output': No space left on device\n");
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest::rstest]
+#[case::all_but_last_lines("-n")]
+#[case::all_but_last_bytes("-c")]
+fn test_mid_stream_write_error_with_piped_input(#[case] option: &str) {
+    // Make the output larger than the buffer so the error occurs during the copy.
+    let line = format!("{}\n", "x".repeat(4095));
+    new_ucmd!()
+        .args(&[option, "-1"])
+        .pipe_in(line.repeat(40))
+        .ignore_stdin_write_error()
+        .set_stdout(std::fs::File::create("/dev/full").unwrap())
+        .fails_with_code(1)
+        .stderr_is("head: error writing 'standard output': No space left on device\n");
+}
+
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
 #[test]
 fn test_write_to_dev_full() {
