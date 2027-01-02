@@ -30,6 +30,21 @@ fn test_invalid_arg() {
     new_ucmd!().arg("--definitely-invalid").fails_with_code(1);
 }
 
+// Android opens /dev/null on a closed stdout before the program starts.
+#[cfg(all(unix, not(target_os = "android")))]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" nl simple.txt >&-"#)]
+#[case::read_only(r#"exec "$0" nl simple.txt 1</dev/null"#)]
+fn test_unwritable_stdout(#[case] command: &str) {
+    let ts = TestScenario::new(util_name!());
+    ts.cmd("sh")
+        .args(&["-c", command])
+        .arg(&ts.bin_path)
+        .fails_with_code(1)
+        .stderr_only("nl: could not write output: Bad file descriptor\n");
+}
+
 #[test]
 fn test_stdin_no_newline() {
     new_ucmd!()
