@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore (words) ints (linux) NOFILE dfgi abmon avril naab Xena
+// spell-checker:ignore (words) ints (linux) NOFILE FSIZE sigxfsz sigchld CHLD dfgi abmon avril naab Xena
 
 #![allow(clippy::cast_possible_wrap)]
 
@@ -2042,6 +2042,19 @@ fn test_compress() {
         .stdout_only_fixture("ext_sort.expected");
 }
 
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(CompressProgramBypassed)]
+#[test]
+fn test_compress_with_ignored_sigchld() {
+    let ts = TestScenario::new(uutests::util_name!());
+    ts.cmd("bash")
+        .args(&["-c", r#"trap '' CHLD; exec "$0" sort "$@""#])
+        .arg(&ts.bin_path)
+        .args(&["-n", "-S", "10k", "--compress-program=gzip", "ext_sort.txt"])
+        .succeeds()
+        .stdout_only_fixture("ext_sort.expected");
+}
+
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[uutests::wasi_ignore(NoThreadSpawning)]
@@ -2095,6 +2108,74 @@ fn test_compress_fail() {
         .succeeds()
         .stdout_move_str();
     assert_eq!(result.stdout_str(), expected);
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
+#[rstest]
+#[case::flush("10k")]
+#[case::write_lines("64k")]
+fn test_tmp_failure_when_chunk_exceeds_file_size_limit(#[case] buffer_size: &str) {
+    new_ucmd!()
+        .args(&[
+            "-S",
+            buffer_size,
+            "ext_sort.txt",
+            "ext_sort.txt",
+            "ext_sort.txt",
+        ])
+        .env("LC_ALL", "C")
+        .limit(Resource::FSIZE, 1024, 1024)
+        .ignore_sigxfsz()
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("write failed")
+        .stderr_contains("File too large");
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(NoRlimitSetrlimitSupport)]
+#[test]
+fn test_tmp_failure_when_merge_exceeds_file_size_limit() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("sorted", &"a\n".repeat(5000));
+
+    ucmd.args(&["-m", "--batch-size=2", "sorted", "sorted", "sorted"])
+        .env("LC_ALL", "C")
+        .limit(Resource::FSIZE, 1024, 1024)
+        .ignore_sigxfsz()
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("write failed")
+        .stderr_contains("File too large");
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(CompressProgramBypassed)]
+#[rstest]
+#[case::compress("cat >/dev/null\nkill -KILL \"$$\"\n", "10k")]
+#[case::compress_during_write("kill -KILL \"$$\"\n", "64k")]
+#[case::decompress("if [ \"$1\" = -d ]; then kill -KILL \"$$\"; fi\nexec cat\n", "10k")]
+fn test_tmp_failure_when_compress_program_is_killed(
+    #[case] script: &str,
+    #[case] buffer_size: &str,
+) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("compress", &format!("#!/bin/sh\n{script}"));
+    at.set_mode("compress", 0o700);
+
+    ucmd.args(&[
+        "-S",
+        buffer_size,
+        "--compress-program",
+        "./compress",
+        "ext_sort.txt",
+        "ext_sort.txt",
+        "ext_sort.txt",
+    ])
+    .fails_with_code(2)
+    .no_stdout()
+    .stderr_contains("terminated abnormally");
 }
 
 #[test]

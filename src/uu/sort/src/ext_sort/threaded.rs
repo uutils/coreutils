@@ -24,7 +24,7 @@ use crate::merge::WriteablePlainTmpFile;
 use crate::merge::WriteableTmpFile;
 use crate::tmp_dir::{TmpDirWrapper, TmpPath};
 use crate::{
-    GlobalSettings, Line,
+    GlobalSettings, Line, SortError,
     chunks::{self, Chunk},
     compare_by, merge, print_sorted, sort_by,
 };
@@ -60,6 +60,7 @@ pub fn ext_sort(
             Ok(mut child) => {
                 // Kill the test process immediately
                 let _ = child.kill();
+                let _ = child.wait();
             }
             Err(err) => {
                 // Print the error and disable compression
@@ -290,9 +291,10 @@ fn write<I: WriteableTmpFile>(
     compress_prog: Option<&str>,
     separator: u8,
 ) -> UResult<I::Closed> {
-    let mut tmp_file = I::create(file, compress_prog)?;
-    write_lines(chunk.lines(), tmp_file.as_write(), separator)?;
-    tmp_file.finished_writing()
+    I::create(file, compress_prog)?.write_and_close(|writer, path| {
+        write_lines(chunk.lines(), writer, separator)
+            .map_err(|error| SortError::write_failed(path.as_os_str(), error).into())
+    })
 }
 
 fn write_lines<T: Write>(lines: &[Line], writer: &mut T, separator: u8) -> std::io::Result<()> {
