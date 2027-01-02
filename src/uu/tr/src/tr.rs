@@ -18,6 +18,8 @@ use std::ffi::OsString;
 #[cfg(windows)]
 use std::io::Write;
 use std::io::{Error, ErrorKind, Read, stdout};
+#[cfg(not(windows))]
+use std::os::fd::AsFd as _;
 use uucore::display::Quotable;
 use uucore::error::{UError, UResult, USimpleError, UUsageError, strip_errno};
 use uucore::translate;
@@ -103,7 +105,9 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     // Every chunk is written as soon as it is translated, so `-u` has nothing
     // left to do here.
     #[cfg(not(windows))]
-    let mut output = uucore::io::RawWriter(stdout());
+    let stdout = stdout();
+    #[cfg(not(windows))]
+    let mut output = uucore::io::BorrowedWritable::new(stdout.as_fd());
     #[cfg(windows)]
     let mut output = FlushEachChunk {
         inner: stdout().lock(),
