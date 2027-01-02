@@ -128,6 +128,10 @@ pub enum CpError {
     /// A directory would have to replace something that is not one.
     #[error("{}", translate!("cp-error-cannot-overwrite-non-directory-with-directory", "dest" => .0.quote(), "source" => .1.quote()))]
     CannotOverwriteNonDirectory(PathBuf, PathBuf),
+
+    /// A file that a directory has to replace could not be backed up.
+    #[error("{}", translate!("cp-error-cannot-backup", "path" => .0.quote(), "error" => strip_errno(.1)))]
+    CannotBackup(PathBuf, io::Error),
 }
 
 // Manual impl for &str

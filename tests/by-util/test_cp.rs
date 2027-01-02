@@ -4711,6 +4711,103 @@ fn test_cp_dir_vs_file() {
 }
 
 #[rstest]
+#[case::recursive(&["-Rb"], "file~")]
+#[case::no_target_dir(&["-RbT"], "file~")]
+#[case::numbered(&["-R", "--backup=numbered"], "file.~1~")]
+#[case::suffix(&["-Rb", "-S", ".bak"], "file.bak")]
+#[uutests::wasi_ignore(NoPermissionBits)] // Only for the case below.
+#[case::archive(&["-ab"], "file~")]
+fn test_cp_dir_vs_file_backup(#[case] args: &[&str], #[case] backup: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    at.write("dir/new", "new");
+    at.write("file", "old");
+
+    ucmd.args(args)
+        .args(&["dir", "file"])
+        .succeeds()
+        .no_output();
+
+    assert_eq!(at.read("file/new"), "new");
+    assert_eq!(at.read(backup), "old");
+}
+
+#[test]
+fn test_cp_dir_vs_file_backup_nested() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("src/sub");
+    at.write("src/sub/new", "new");
+    at.mkdir_all("dest/src");
+    at.write("dest/src/sub", "old");
+
+    ucmd.args(&["-Rb", "src", "dest"]).succeeds().no_output();
+
+    assert_eq!(at.read("dest/src/sub/new"), "new");
+    assert_eq!(at.read("dest/src/sub~"), "old");
+}
+
+#[test]
+fn test_cp_dir_vs_file_backup_fails() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("src/sub");
+    at.mkdir_all("src/other");
+    at.write("src/other/new", "new");
+    // A directory already has the name of the backup.
+    at.mkdir_all("dest/src/sub~");
+    at.write("dest/src/sub", "old");
+
+    ucmd.args(&["-Rb", "src", "dest"])
+        .fails_with_code(1)
+        .stderr_contains("cannot backup");
+
+    // The file is still there, and the rest of the tree is copied.
+    assert_eq!(at.read("dest/src/sub"), "old");
+    assert_eq!(at.read("dest/src/other/new"), "new");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_cp_dir_vs_file_backup_keeps_source_symlink() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir("dir");
+    // Relative, as WASI cannot follow a link to an absolute host path.
+    at.relative_symlink_dir("dir", "file~");
+    at.write("file", "old");
+
+    // The backup of `file` would replace the source `file~`.
+    ucmd.args(&["-RbH", "file~", "file"])
+        .fails_with_code(1)
+        .stderr_contains("might destroy source");
+
+    assert!(at.is_symlink("file~"));
+    assert_eq!(at.read("file"), "old");
+}
+
+#[test]
+#[cfg(all(unix, not(target_os = "android")))] // Android denies hard links in the test directory.
+fn test_cp_dir_vs_file_backup_is_hard_link() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.mkdir_all("src/sub");
+    at.mkdir_all("src/other");
+    at.mkdir_all("dest/src");
+    at.write("dest/src/sub", "old");
+    at.set_mode("dest/src/sub", 0o600);
+    // Renaming a file to another of its hard links does nothing.
+    at.hard_link("dest/src/sub", "dest/src/sub~");
+
+    ucmd.args(&["-ab", "src", "dest"])
+        .fails_with_code(1)
+        .stderr_contains("cannot backup");
+
+    // The file is left alone, mode included, and the rest of the tree is copied.
+    let file = at.metadata("dest/src/sub");
+    assert_eq!(at.read("dest/src/sub"), "old");
+    assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    assert_eq!(file.ino(), at.metadata("dest/src/sub~").ino());
+    assert!(at.dir_exists("dest/src/other"));
+}
+
+#[rstest]
 #[case::recursive("-r")]
 #[case::no_target_dir("-rT")]
 #[cfg(unix)]

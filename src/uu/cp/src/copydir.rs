@@ -19,6 +19,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf, StripPrefixError};
 
 use crate::CopyProgress;
+use uucore::backup_control::{backup_would_destroy_source, get_backup_path};
 use uucore::display::Quotable;
 use uucore::error::set_exit_code;
 use uucore::fs::{
@@ -240,6 +241,39 @@ impl Entry {
     }
 }
 
+/// Move the non-directory `dest` to its backup name, so that the directory
+/// `source` can take its place.
+///
+/// Without `--backup` this is refused, as `dest` would be lost.
+fn back_up_file_for_dir(source: &Path, dest: &Path, options: &Options) -> CopyResult<()> {
+    let backup_path = get_backup_path(options.backup, dest, &options.backup_suffix);
+    let Some(backup_path) = backup_path
+        // Only regular files are handled: symlinks and special files are still
+        // refused. So is `src/.`, which GNU does not copy over a file either.
+        .filter(|_| dest.symlink_metadata().is_ok_and(|m| m.is_file()))
+        .filter(|_| !ends_with_dot_component(source))
+    else {
+        return Err(CpError::CannotOverwriteNonDirectory(
+            dest.to_path_buf(),
+            source.to_path_buf(),
+        ));
+    };
+    // `source` may be a symlink to a directory that has the backup's name.
+    if backup_would_destroy_source(source, dest, &options.backup_suffix, options.backup, true) {
+        return Err(translate!("cp-error-backing-up-destroy-source", "dest" => dest.quote(), "source" => source.quote()).into());
+    }
+    // Rename rather than copy, so that a failed backup leaves `dest` untouched.
+    fs::rename(dest, backup_path)
+        // If both names are hard links to the same file, the rename succeeds
+        // without doing anything, and `dest` is still in the way.
+        .and_then(|()| match dest.symlink_metadata() {
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        })
+        .map_err(|e| CpError::CannotBackup(dest.to_path_buf(), e))
+}
+
 /// Copy a single entry during a directory traversal.
 ///
 /// # Returns
@@ -269,10 +303,7 @@ fn copy_direntry(
         // symlink at the destination as the non-directory it is.
         let dest = &entry.local_to_target;
         if dest.is_symlink() || (dest.exists() && !dest.is_dir()) {
-            return Err(CpError::CannotOverwriteNonDirectory(
-                dest.clone(),
-                entry.source_relative.clone(),
-            ));
+            back_up_file_for_dir(&entry.source_relative, dest, options)?;
         }
         if !dest.exists() {
             build_dir(dest, false, options, Some(&entry.source_absolute))?;
@@ -377,14 +408,13 @@ pub(crate) fn copy_directory(
         .into());
     }
 
-    // A directory cannot take the place of a file, nor of a symlink that
-    // does not lead to a directory: a dangling one would be followed and
-    // its target created.
+    // A directory can only take the place of a file that is backed up, and
+    // never of a symlink that does not lead to a directory: a dangling one
+    // would be followed and its target created.
     if target.symlink_metadata().is_ok() && !target.is_dir() {
-        return Err(CpError::CannotOverwriteNonDirectory(
-            target.to_path_buf(),
-            root.to_path_buf(),
-        ));
+        // This has to happen before `Context::new`, which looks at whether
+        // `target` exists to decide where the copy goes.
+        back_up_file_for_dir(root, target, options)?;
     }
 
     // If in `--parents` mode, create all the necessary ancestor directories.
@@ -499,7 +529,10 @@ pub(crate) fn copy_directory(
                         Ok(created) => created,
                         // The subtree has nowhere to go: report it, leave what is
                         // there alone, and go on with the next entry, as GNU does.
-                        Err(err @ CpError::CannotOverwriteNonDirectory(..)) => {
+                        Err(
+                            err @ (CpError::CannotOverwriteNonDirectory(..)
+                            | CpError::CannotBackup(..)),
+                        ) => {
                             show!(err);
                             walker.skip_current_dir();
                             continue;
