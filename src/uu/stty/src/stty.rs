@@ -156,6 +156,7 @@ enum SpecialSetting {
 
 enum PrintSetting {
     Size,
+    Speed,
 }
 
 type CFlags = [u32; 4];
@@ -309,6 +310,9 @@ fn stty(opts: &Options) -> UResult<()> {
                 "size" => {
                     valid_args.push(ArgOptions::Print(PrintSetting::Size));
                 }
+                "speed" => {
+                    valid_args.push(ArgOptions::Print(PrintSetting::Speed));
+                }
                 _ => {
                     // Try to parse saved format (hex string like "6d02:5:4bf:8a3b:...")
                     if let Some(state) = parse_saved_state(arg) {
@@ -365,19 +369,36 @@ fn stty(opts: &Options) -> UResult<()> {
         let mut termios =
             tcgetattr(opts.file.as_fd()).map_err_context(|| opts.device_name.clone())?;
 
+        // The output speed as modified by the settings applied so far, so
+        // that `speed` prints the speed in effect at its position in the
+        // argument list (e.g. `stty 9600 speed` prints 9600). It is only
+        // read from the terminal when `speed` is actually printed, so
+        // other settings do not pay for an extra syscall.
+        let mut output_speed: Option<u32> = None;
+
         // iterate over valid_args, match on the arg type, do the matching apply function
         for arg in &valid_args {
             match arg {
                 ArgOptions::Mapping(mapping) => apply_char_mapping(&mut termios, mapping),
-                ArgOptions::Flags(flag) => apply_setting(&mut termios, flag)?,
+                ArgOptions::Flags(flag) => {
+                    if let AllFlags::Baud(rate, baud_type) = flag
+                        && matches!(baud_type, flags::BaudType::Output | flags::BaudType::Both)
+                    {
+                        output_speed = baud_rate_value(*rate);
+                    }
+                    apply_setting(&mut termios, flag)?;
+                }
                 ArgOptions::Special(setting) => {
                     apply_special_setting(&mut termios, setting, &opts.file)?;
                 }
                 ArgOptions::Print(setting) => {
-                    print_special_setting(setting, &opts.file)?;
+                    print_special_setting(setting, &opts.file, &mut output_speed)?;
                 }
                 ArgOptions::SavedState(state) => {
                     apply_saved_state(&mut termios, state);
+                    // The saved state also sets the speed; it is not tracked,
+                    // so read it again if it is printed afterwards.
+                    output_speed = None;
                 }
             }
         }
@@ -487,14 +508,43 @@ fn check_flag_group<T>(flag: &Flag<T>, remove: bool) -> bool {
     remove && flag.group.is_some()
 }
 
-fn print_special_setting(setting: &PrintSetting, fd: impl AsFd) -> Result<(), SttyError> {
+fn print_special_setting(
+    setting: &PrintSetting,
+    fd: impl AsFd,
+    output_speed: &mut Option<u32>,
+) -> Result<(), SttyError> {
     match setting {
         PrintSetting::Size => {
             let size = tcgetwinsize(fd).map_err(io::Error::from)?;
             writeln!(stdout(), "{} {}", size.ws_row, size.ws_col).map_err(SttyError::Write)?;
         }
+        PrintSetting::Speed => {
+            let speed = if let Some(speed) = output_speed {
+                *speed
+            } else {
+                let speed = rustix::termios::tcgetattr(fd)
+                    .map_err(io::Error::from)?
+                    .output_speed();
+                *output_speed = Some(speed);
+                speed
+            };
+            writeln!(stdout(), "{speed}").map_err(SttyError::Write)?;
+        }
     }
     Ok(())
+}
+
+/// The numeric value of a baud rate setting, if it is a standard rate.
+#[cfg(bsd)]
+fn baud_rate_value(rate: u32) -> Option<u32> {
+    Some(rate)
+}
+
+#[cfg(not(bsd))]
+fn baud_rate_value(rate: nix::sys::termios::BaudRate) -> Option<u32> {
+    BAUD_RATES
+        .iter()
+        .find_map(|(text, baud_rate)| (*baud_rate == rate).then(|| text.parse().ok())?)
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -175,6 +175,29 @@ fn test_exta_extb(#[case] args: &[&str], #[case] speed: &str) {
         .stdout_contains(format!("speed {speed} baud"));
 }
 
+#[test]
+fn test_print_speed_setting() {
+    let (path, _controller, _replica) = pty_path();
+    new_ucmd!().args(&["--file", &path, "38400"]).succeeds();
+    new_ucmd!()
+        .args(&["--file", &path, "speed"])
+        .succeeds()
+        .stdout_only("38400\n");
+    // `speed` prints the speed in effect at its position in the arguments.
+    new_ucmd!()
+        .args(&["--file", &path, "9600", "speed"])
+        .succeeds()
+        .stdout_only("9600\n");
+    new_ucmd!()
+        .args(&["--file", &path, "speed", "19200"])
+        .succeeds()
+        .stdout_only("9600\n");
+    new_ucmd!()
+        .args(&["--file", &path, "speed"])
+        .succeeds()
+        .stdout_only("19200\n");
+}
+
 #[rstest::rstest]
 fn test_invalid_exta(#[values("-exta", "+exta", "exta.", "EXTA")] arg: &str) {
     let (path, _controller, _replica) = pty_path();
