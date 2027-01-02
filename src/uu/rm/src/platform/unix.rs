@@ -15,16 +15,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use uucore::display::Quotable;
-use uucore::error::{FromIo, strip_errno};
+use uucore::error::strip_errno;
 use uucore::prompt_yes;
 use uucore::safe_traversal::{DirFd, FileInfo, FileStat, OPEN_DIR_FDS, SymlinkBehavior};
 use uucore::show_error;
 use uucore::translate;
 
 use super::super::{
-    InteractiveMode, Options, is_dir_empty, is_readable_metadata, prompt_descend, remove_file,
-    report_verbose_write_error, show_permission_denied_error, show_removal_error,
-    verbose_removed_directory, verbose_removed_file,
+    InteractiveMode, Options, handle_error_with_force, is_dir_empty, is_ignored_missing,
+    is_readable_metadata, prompt_descend, remove_file, report_verbose_write_error,
+    show_permission_denied_error, show_removal_error, verbose_removed_directory,
+    verbose_removed_file,
 };
 
 #[inline]
@@ -135,10 +136,10 @@ pub fn safe_remove_file(
         Err(e) => {
             if e.kind() == std::io::ErrorKind::PermissionDenied {
                 show_error!("cannot remove {}: {}", path.quote(), strip_errno(&e));
+                Some(true)
             } else {
-                let _ = show_removal_error(e, path);
+                Some(handle_error_with_force(e, path, options))
             }
-            Some(true)
         }
     }
 }
@@ -163,29 +164,8 @@ pub fn safe_remove_empty_dir(
             report_verbose_write_error(verbose_removed_directory(path, options));
             Some(false)
         }
-        Err(e) => {
-            let e =
-                e.map_err_context(|| translate!("rm-error-cannot-remove", "file" => path.quote()));
-            show_error!("{e}");
-            Some(true)
-        }
+        Err(e) => Some(handle_error_with_force(e, path, options)),
     }
-}
-
-/// Helper to handle errors with force mode consideration
-fn handle_error_with_force(e: std::io::Error, path: &Path, options: &Options) -> bool {
-    // Permission denied errors should be shown even in force mode
-    // This matches GNU rm behavior
-    if e.kind() == std::io::ErrorKind::PermissionDenied {
-        show_permission_denied_error(path);
-        return true;
-    }
-
-    if !options.force {
-        let e = e.map_err_context(|| translate!("rm-error-cannot-remove", "file" => path.quote()));
-        show_error!("{e}");
-    }
-    !options.force
 }
 
 /// Helper to handle permission denied errors
@@ -220,10 +200,7 @@ fn handle_unlink(
     options: &Options,
 ) -> bool {
     if let Err(e) = dir_fd.unlink_at(entry_name, is_dir) {
-        let e = e
-            .map_err_context(|| translate!("rm-error-cannot-remove", "file" => entry_path.quote()));
-        show_error!("{e}");
-        true
+        handle_error_with_force(e, entry_path, options)
     } else {
         report_verbose_write_error(if is_dir {
             verbose_removed_directory(entry_path, options)
@@ -237,6 +214,8 @@ fn handle_unlink(
 /// Helper function to remove directory handling special cases
 pub fn remove_dir_with_special_cases(path: &Path, options: &Options, error_occurred: bool) -> bool {
     match fs::remove_dir(path) {
+        // Check before `is_readable`/`read_dir`, which both treat a vanished dir as unreadable.
+        Err(e) if is_ignored_missing(&e, options) => error_occurred,
         Err(_) if !error_occurred && !is_readable(path) => {
             // For compatibility with GNU test case
             // `tests/rm/unread2.sh`, show "Permission denied" in this
@@ -305,7 +284,7 @@ pub fn safe_remove_dir_recursive(
             FileInfo::new(metadata.dev(), metadata.ino()),
         ),
         Err(e) => {
-            return show_removal_error(e, path);
+            return handle_error_with_force(e, path, options);
         }
     };
 
@@ -338,7 +317,7 @@ pub fn safe_remove_dir_recursive(
                 // show permission denied error for GNU compatibility
                 return show_permission_denied_error(path);
             }
-            return show_removal_error(e, path);
+            return handle_error_with_force(e, path, options);
         }
     };
 
@@ -358,7 +337,7 @@ pub fn safe_remove_dir_recursive(
             return true;
         }
         Err(e) => {
-            return show_removal_error(e, path);
+            return handle_error_with_force(e, path, options);
         }
     }
 
@@ -640,4 +619,46 @@ pub fn safe_remove_dir_recursive_impl(
     // safe_traversal stat_at is not supported on Redox
     // This shouldn't be called on Redox, but provide a stub for compilation
     true // Return error
+}
+
+#[cfg(all(test, not(target_os = "redox")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_handle_unlink_ignores_missing_entry_when_forced() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let dir_fd = DirFd::open(temp_dir.path(), SymlinkBehavior::NoFollow).unwrap();
+        let missing = OsStr::new("vanished");
+        let missing_path = temp_dir.path().join("vanished");
+
+        let mut opts = Options {
+            force: true,
+            ..Options::default()
+        };
+        assert!(!handle_unlink(
+            &dir_fd,
+            missing,
+            &missing_path,
+            false,
+            &opts
+        ));
+        assert!(!handle_unlink(&dir_fd, missing, &missing_path, true, &opts));
+
+        opts.force = false;
+        assert!(handle_unlink(&dir_fd, missing, &missing_path, false, &opts));
+    }
+
+    #[test]
+    fn test_remove_dir_with_special_cases_ignores_missing_when_forced() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let missing_path = temp_dir.path().join("vanished_dir");
+        let opts = Options {
+            force: true,
+            ..Options::default()
+        };
+
+        assert!(!remove_dir_with_special_cases(&missing_path, &opts, false));
+        assert!(remove_dir_with_special_cases(&missing_path, &opts, true));
+    }
 }
