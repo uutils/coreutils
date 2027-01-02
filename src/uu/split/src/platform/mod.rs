@@ -3,6 +3,13 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+use std::ffi::{OsStr, OsString};
+use thiserror::Error;
+use uucore::display::Quotable;
+use uucore::error::strip_errno;
+#[cfg(not(windows))]
+use uucore::libc;
+
 #[cfg(unix)]
 pub use self::unix::{FilterWriter, instantiate_current_writer, paths_refer_to_same_file};
 
@@ -24,10 +31,33 @@ mod windows;
 #[cfg(target_os = "wasi")]
 mod wasi;
 
-fn open_file_error(filename: &std::ffi::OsStr, e: std::io::Error) -> std::io::Error {
-    use uucore::display::Quotable;
-    let e = uucore::error::strip_errno(&e);
-    std::io::Error::other(format!("{}: {e}", filename.quote()))
+/// An output file that could not be opened
+#[derive(Debug, Error)]
+#[error("{}: {}", .filename.maybe_quote(), strip_errno(.source))]
+struct OpenFileError {
+    filename: OsString,
+    source: std::io::Error,
+}
+
+fn open_file_error(filename: &OsStr, source: std::io::Error) -> std::io::Error {
+    std::io::Error::other(OpenFileError {
+        filename: filename.to_owned(),
+        source,
+    })
+}
+
+/// Whether an output file could not be opened because too many files are open already
+pub fn is_descriptor_limit(error: &std::io::Error) -> bool {
+    #[cfg(not(windows))]
+    let codes = [libc::EMFILE, libc::ENFILE];
+    #[cfg(windows)]
+    let codes = [4]; // ERROR_TOO_MANY_OPEN_FILES
+
+    error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<OpenFileError>())
+        .and_then(|e| e.source.raw_os_error())
+        .is_some_and(|code| codes.contains(&code))
 }
 
 // todo: add .as_fd for std::io::copy's specialization for --bytes

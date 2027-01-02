@@ -17,6 +17,8 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Read, Write},
 };
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+use uutests::util::CmdResult;
 use uutests::util::{AtPath, TestScenario};
 
 use uutests::{at_and_ucmd, new_ucmd, util_name};
@@ -2249,6 +2251,72 @@ fn test_limited_file_descriptors_truncates_unwritten_chunks(#[case] n: &str) {
     assert_eq!(reassembled, "!\n");
 }
 
+// Only the open files limit is worth closing the other outputs for: any other
+// error is reported as it is.
+#[rstest]
+#[case::bytes("3")]
+#[case::lines("l/3")]
+#[case::round_robin("r/3")]
+#[cfg(unix)]
+fn test_number_output_is_a_directory(#[case] n: &str) {
+    let (at, mut ucmd) = at_and_ucmd!();
+    at.write("input", "1\n2\n3\n");
+    at.mkdir("xab");
+
+    ucmd.args(&["-n", n, "input"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("split: xab: Is a directory\n");
+}
+
+/// Run a `split` that reaches the open files limit, and so has to re-open `xaa`
+/// for its second line, after calling `change` in between.
+// TODO(#7542): Re-enable on Android once we figure out why rlimit is broken.
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn split_after_change(change: impl FnOnce(&AtPath)) -> CmdResult {
+    let (at, mut ucmd) = at_and_ucmd!();
+    let mut child = ucmd
+        .args(&["-n", "r/30"])
+        .limit(Resource::NOFILE, 9, 9)
+        .set_stdin(std::process::Stdio::piped())
+        .ignore_stdin_write_error()
+        .run_no_wait();
+    child.write_in("1\n");
+    for _ in 0..500 {
+        if at.file_exists("xaa") {
+            break;
+        }
+        child.delay(10);
+    }
+
+    change(&at);
+    child.pipe_in_and_wait("2\n".repeat(60))
+}
+
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_reopened_output_was_removed() {
+    split_after_change(|at| at.remove("xaa"))
+        .failure()
+        .code_is(1)
+        .stderr_only("split: xaa: No such file or directory\n");
+}
+
+// Whoever can write to the directory must not be able to redirect the rest of
+// the output to a file of their choice.
+#[test]
+#[cfg(all(target_os = "linux", not(wasi_runner)))]
+fn test_reopened_output_was_replaced() {
+    split_after_change(|at| {
+        at.write("target", "a\n");
+        at.remove("xaa");
+        at.symlink_file("target", "xaa");
+    })
+    .failure()
+    .code_is(1)
+    .stderr_only("split: 'xaa' was replaced while writing; aborting\n");
+}
+
 // A short write on the last chunk must not be silently dropped: the rest
 // has to be retried so that the resulting error is reported.
 #[test]
@@ -2740,7 +2808,7 @@ fn test_split_directory_already_exists() {
             .pipe_in("data\n")
             .fails_with_code(1)
             .no_stdout()
-            .stderr_is("split: 'xaa': Is a directory\n");
+            .stderr_is("split: xaa: Is a directory\n");
         assert!(at.plus("xaa").is_dir());
         assert!(!at.plus("xab").exists());
     }

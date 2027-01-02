@@ -5,7 +5,7 @@
 
 use crate::platform::{Writer, open_file_error};
 use std::ffi::OsStr;
-use uucore::{display::Quotable, translate};
+use uucore::{display::Quotable, fs::FileInformation, translate};
 
 // WASI has no process spawning (the `--filter` writer) and no fd-based inode
 // comparison, so it falls back to a path-based identity check via canonicalize.
@@ -20,7 +20,7 @@ pub fn instantiate_current_writer(
     _filter: Option<&str>,
     input: &OsStr,
     filename: &OsStr,
-    is_new: bool,
+    closed: Option<&FileInformation>,
 ) -> std::io::Result<Writer> {
     // Refuse to truncate/overwrite the input. WASI cannot do the fd-based check
     // unix/windows use, so this is a best-effort path comparison.
@@ -29,7 +29,7 @@ pub fn instantiate_current_writer(
             translate!("split-error-would-overwrite-input", "file" => filename.quote()),
         ));
     }
-    let file = if is_new {
+    let file = if closed.is_none() {
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)

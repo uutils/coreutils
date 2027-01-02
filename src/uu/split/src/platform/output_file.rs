@@ -12,22 +12,27 @@ use uucore::display::Quotable;
 use uucore::fs::{FileInformation, infos_refer_to_same_file};
 use uucore::translate;
 
-/// Open an output file: create or truncate it when `is_new`, otherwise
-/// re-open the file we previously created to append to it.
-pub fn open_output_file(input: &OsStr, filename: &OsStr, is_new: bool) -> Result<File> {
-    if is_new {
+/// Open an output file: create or truncate it, or append to the file that we
+/// `closed` before. The name may lead to another file by then, which is not ours
+/// to write to.
+pub fn open_output_file(
+    input: &OsStr,
+    filename: &OsStr,
+    closed: Option<&FileInformation>,
+) -> Result<File> {
+    let Some(closed) = closed else {
         return create_or_truncate_output_file(input, filename);
-    }
+    };
     let file = OpenOptions::new()
         .append(true)
         .open(Path::new(filename))
-        .map_err(|_| {
-            Error::other(translate!(
-                "split-error-unable-to-reopen-file",
-                "file" => filename.quote()
-            ))
-        })?;
+        .map_err(|e| open_file_error(filename, e))?;
     check_not_input(input, filename, &file)?;
+    if FileInformation::from_file(&file)? != *closed {
+        return Err(Error::other(
+            translate!("split-error-output-replaced", "file" => filename.quote()),
+        ));
+    }
     Ok(file)
 }
 

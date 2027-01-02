@@ -132,10 +132,10 @@ pub fn instantiate_current_writer(
     filter: Option<&str>,
     input: &OsStr,
     filename: &OsStr,
-    is_new: bool,
+    closed: Option<&FileInformation>,
 ) -> Result<Writer> {
     match filter {
-        None => Ok(Writer::File(open_output_file(input, filename, is_new)?)),
+        None => Ok(Writer::File(open_output_file(input, filename, closed)?)),
         Some(filter_command) => Ok(
             // spawn a shell command and write to it
             Writer::Filter(FilterWriter::new(filter_command, filename)?),
@@ -155,7 +155,7 @@ pub fn paths_refer_to_same_file(p1: &OsStr, p2: &OsStr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::instantiate_current_writer;
+    use super::{FileInformation, instantiate_current_writer};
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -175,10 +175,13 @@ mod tests {
         let input = tmp.join("input.txt");
         let output = tmp.join("xaa");
         fs::write(&input, b"input\n").expect("failed to write input");
+        fs::write(&output, b"").expect("failed to write output");
+        let closed = FileInformation::from_path(&output, false).expect("failed to stat output");
+        fs::remove_file(&output).expect("failed to remove output");
         symlink(&input, &output).expect("failed to create output symlink");
 
         let Err(err) =
-            instantiate_current_writer(None, input.as_os_str(), output.as_os_str(), false)
+            instantiate_current_writer(None, input.as_os_str(), output.as_os_str(), Some(&closed))
         else {
             panic!("re-opened writer should reject swapped symlink");
         };
