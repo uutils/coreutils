@@ -5,7 +5,7 @@
 
 // spell-checker:ignore (ToDO) ints paren prec multibytes aaaabc metacharacter zabc
 
-use std::{cell::Cell, collections::BTreeMap};
+use std::{cell::Cell, collections::BTreeMap, iter::Peekable, str::Chars};
 
 use fancy_regex::{Regex, RegexBuilder};
 use num_bigint::BigInt;
@@ -264,6 +264,43 @@ fn check_posix_regex_errors(pattern: &str) -> ExprResult<()> {
     }
 }
 
+/// Copy a `[:class:]`, `[.x.]` or `[=x=]` element of a bracket expression,
+/// whose opening `[` has already been read, and check its name.
+fn push_bracket_element(
+    pattern_chars: &mut Peekable<Chars>,
+    re_string: &mut String,
+) -> ExprResult<()> {
+    const CLASSES: [&str; 12] = [
+        "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
+        "upper", "xdigit",
+    ];
+    let mut rest = pattern_chars.clone();
+    let Some(delim) = rest.next_if(|c| matches!(c, ':' | '.' | '=')) else {
+        return Ok(());
+    };
+    let mut name = String::new();
+    while let Some(c) = rest.next() {
+        if c == delim && rest.next_if_eq(&']').is_some() {
+            if delim == ':' {
+                if !CLASSES.contains(&name.as_str()) {
+                    return Err(ExprError::InvalidCharacterClass);
+                }
+            } else if name.chars().count() != 1 {
+                // [.x.] and [=x=] only take a single character
+                return Err(ExprError::InvalidCollationCharacter);
+            }
+            re_string.push(delim);
+            re_string.push_str(&name);
+            re_string.push(delim);
+            re_string.push(']');
+            *pattern_chars = rest;
+            break;
+        }
+        name.push(c);
+    }
+    Ok(())
+}
+
 /// Transpile the input pattern from BRE syntax to ERE for fancy-regex
 fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
     let mut re_string = String::with_capacity(pattern_str.len() + 8);
@@ -287,6 +324,9 @@ fn transpile_bre_to_ere(pattern_str: &str) -> ExprResult<String> {
                 in_bracket = false;
             }
             re_string.push(curr);
+            if curr == '[' {
+                push_bracket_element(&mut pattern_chars, &mut re_string)?;
+            }
         } else {
             match curr {
                 '[' if !curr_is_escaped => {

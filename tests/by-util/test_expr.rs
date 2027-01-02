@@ -2414,3 +2414,32 @@ fn test_exit_with_3_write_error() {
         .fails_with_code(3)
         .stderr_is("expr: No space left on device\n");
 }
+
+#[test]
+fn test_unknown_character_class_is_an_error() {
+    for (pattern, message) in [
+        ("[[:foo:]]", "Invalid character class name"),
+        ("[a[:foo:]]", "Invalid character class name"),
+        ("[^[:digit:][:foo:]]", "Invalid character class name"),
+        ("[[.foo.]]", "Invalid collation character"),
+        ("[[=ab=]]", "Invalid collation character"),
+        ("[[..]]", "Invalid collation character"),
+    ] {
+        new_ucmd!()
+            .args(&["a", ":", pattern])
+            .fails_with_code(2)
+            .stderr_only(format!("expr: {message}\n"));
+    }
+    for pattern in [
+        "[[:alpha:]]",
+        "[[:digit:][:alpha:]_]",
+        "[[:digit:](a]",
+        "[[.a.]]",
+        "[[=a=]]",
+    ] {
+        new_ucmd!()
+            .args(&["a", ":", pattern])
+            .succeeds()
+            .stdout_only("1\n");
+    }
+}
