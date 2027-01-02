@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthChar;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UResult, USimpleError};
 use uucore::format_usage;
+use uucore::i18n::charmap::{Encoding, locale_encoding};
 use uucore::quoting_style::locale_aware_shell_escape;
 use uucore::show;
 use uucore::translate;
@@ -293,6 +294,9 @@ fn fold_file_bytewise<T: Read, W: Write>(
     output: &mut W,
 ) -> UResult<()> {
     let mut line = Vec::new();
+    // Kept across iterations so that a read error is reported only once.
+    let mut at_eof = false;
+    let encoding = locale_encoding();
 
     loop {
         // Pull bytes from the reader until we have strictly more than `width`
@@ -300,9 +304,11 @@ fn fold_file_bytewise<T: Read, W: Write>(
         // or we reach EOF. Reading at most `width` bytes ahead keeps memory
         // bounded even on endless streams like /dev/zero, where the old
         // read_until(NL, ..) would buffer forever waiting for a newline.
-        while line.len() <= width {
+        // A few extra bytes let us see the end of a character straddling `width`.
+        while !at_eof && line.len() < width + MAX_CHAR_LEN {
             let buf = fill_buf_or_eof(&mut file, filename);
             if buf.is_empty() {
+                at_eof = true;
                 break;
             }
             let len = buf.len();
@@ -339,18 +345,51 @@ fn fold_file_bytewise<T: Read, W: Write>(
             chunk
                 .iter()
                 .rposition(|c| c.is_ascii_whitespace() && *c != CR)
-                .map_or(width, |i| i + 1)
+                .map_or_else(|| char_safe_end(&line, width, encoding), |i| i + 1)
         } else {
-            width
+            char_safe_end(&line, width, encoding)
         };
 
-        // Width/space-driven fold: `end <= width` and the check above ruled out
-        // a newline there, so the break always needs one.
+        // A character wider than `width` ends past it: a newline right after
+        // it ends the line, so no extra break is needed.
+        if line.get(end) == Some(&NL) {
+            output.write_all(&line[..=end])?;
+            line.drain(..=end);
+            continue;
+        }
+        // Same at EOF: the last line keeps its missing newline.
+        if at_eof && end == line.len() {
+            output.write_all(&line)?;
+            break;
+        }
+
+        // Width/space-driven fold: the checks above ruled out a newline at
+        // `end`, so the break always needs one.
         output.write_all(&line[..end])?;
         output.write_all(&[NL])?;
         line.drain(..end);
     }
     Ok(())
+}
+
+/// Longest character in any supported encoding (UTF-8 and GB18030).
+const MAX_CHAR_LEN: usize = 4;
+
+/// Return where to cut `line` for at most `width` bytes without splitting a
+/// character of the locale. A character longer than `width` is kept whole.
+fn char_safe_end(line: &[u8], width: usize, encoding: Encoding) -> usize {
+    if encoding == Encoding::SingleByte {
+        return width;
+    }
+    let mut end = 0;
+    while end < width {
+        let len = encoding.char_len(&line[end..]);
+        if end + len > width {
+            return if end == 0 { len } else { end };
+        }
+        end += len;
+    }
+    end
 }
 
 fn next_tab_stop(col_count: usize) -> usize {
