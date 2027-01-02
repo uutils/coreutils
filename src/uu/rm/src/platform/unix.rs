@@ -3,7 +3,7 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
-// spell-checker:ignore fstatat unlinkat statx behaviour automount
+// spell-checker:ignore fstatat unlinkat statx behaviour automount rmdir ENOTEMPTY EISDIR ENOTDIR EEXIST EBUSY EROFS EPERM EACCES
 
 // Unix-specific implementations for the rm utility
 
@@ -188,6 +188,23 @@ fn handle_error_with_force(e: std::io::Error, path: &Path, options: &Options) ->
     !options.force
 }
 
+/// Whether an `rmdir` error on an unreadable directory should be replaced with
+/// "Permission denied".
+fn is_uninformative_rmdir_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(libc::ENOTEMPTY | libc::EISDIR | libc::ENOTDIR | libc::EEXIST)
+    )
+}
+
+fn show_unreadable_dir_removal_error(remove_err: std::io::Error, path: &Path) -> bool {
+    if is_uninformative_rmdir_error(&remove_err) {
+        show_permission_denied_error(path)
+    } else {
+        show_removal_error(remove_err, path)
+    }
+}
+
 /// Helper to handle permission denied errors
 fn handle_permission_denied(
     dir_fd: &DirFd,
@@ -198,13 +215,8 @@ fn handle_permission_denied(
     // When we can't open a subdirectory due to permission denied,
     // try to remove it directly (it might be empty).
     // This matches GNU rm behavior with -f flag.
-    if let Err(_remove_err) = dir_fd.unlink_at(entry_name, true) {
-        // The directory is not empty (or another error) and we can't read it
-        // to remove its contents. Report the original permission denied error.
-        // This matches GNU rm behavior — the real problem is we lack
-        // permission to traverse the directory.
-        show_permission_denied_error(entry_path);
-        return true;
+    if let Err(remove_err) = dir_fd.unlink_at(entry_name, true) {
+        return show_unreadable_dir_removal_error(remove_err, entry_path);
     }
     // Successfully removed empty directory
     report_verbose_write_error(verbose_removed_directory(entry_path, options));
@@ -237,16 +249,13 @@ fn handle_unlink(
 /// Helper function to remove directory handling special cases
 pub fn remove_dir_with_special_cases(path: &Path, options: &Options, error_occurred: bool) -> bool {
     match fs::remove_dir(path) {
-        Err(_) if !error_occurred && !is_readable(path) => {
-            // For compatibility with GNU test case
-            // `tests/rm/unread2.sh`, show "Permission denied" in this
-            // case instead of "Directory not empty".
-            show_permission_denied_error(path);
-            true
-        }
-        Err(_) if !error_occurred && path.read_dir().is_err() => {
-            // For compatibility with GNU test case on Linux
-            // Check if directory is readable by attempting to read it
+        Err(e)
+            if !error_occurred
+                && is_uninformative_rmdir_error(&e)
+                && (!is_readable(path) || path.read_dir().is_err()) =>
+        {
+            // For compatibility with GNU test case `tests/rm/unread2.sh`,
+            // show "Permission denied" instead of "Directory not empty".
             show_permission_denied_error(path);
             true
         }
@@ -330,13 +339,15 @@ pub fn safe_remove_dir_recursive(
             // handle the error appropriately and try to remove if possible
             if e.kind() == std::io::ErrorKind::PermissionDenied {
                 // Try to remove the directory directly if it's empty
-                if fs::remove_dir(path).is_ok() {
-                    report_verbose_write_error(verbose_removed_directory(path, options));
-                    return false;
+                match fs::remove_dir(path) {
+                    Ok(()) => {
+                        report_verbose_write_error(verbose_removed_directory(path, options));
+                        return false;
+                    }
+                    Err(remove_err) => {
+                        return show_unreadable_dir_removal_error(remove_err, path);
+                    }
                 }
-                // If we can't read the directory AND can't remove it,
-                // show permission denied error for GNU compatibility
-                return show_permission_denied_error(path);
             }
             return show_removal_error(e, path);
         }
@@ -640,4 +651,21 @@ pub fn safe_remove_dir_recursive_impl(
     // safe_traversal stat_at is not supported on Redox
     // This shouldn't be called on Redox, but provide a stub for compilation
     true // Return error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_uninformative_rmdir_error;
+
+    #[test]
+    fn test_is_uninformative_rmdir_error() {
+        for errno in [libc::ENOTEMPTY, libc::EISDIR, libc::ENOTDIR, libc::EEXIST] {
+            let err = std::io::Error::from_raw_os_error(errno);
+            assert!(is_uninformative_rmdir_error(&err));
+        }
+        for errno in [libc::EBUSY, libc::EROFS, libc::EPERM, libc::EACCES, libc::EIO] {
+            let err = std::io::Error::from_raw_os_error(errno);
+            assert!(!is_uninformative_rmdir_error(&err));
+        }
+    }
 }
