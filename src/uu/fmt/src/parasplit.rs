@@ -383,6 +383,8 @@ pub struct Paragraph {
     pub indent_len: usize,
     /// we need to know if this is a mail header because we do word splitting differently in that case
     pub mail_header: bool,
+    /// More input lines belong to this paragraph.
+    pub continues: bool,
 }
 
 /// An iterator producing a stream of paragraphs from a stream of lines
@@ -391,6 +393,9 @@ pub struct ParagraphStream<'a> {
     lines: Peekable<FileLines<'a>>,
     next_mail: bool,
     saw_tab: bool,
+    // Keep the original indent bytes, even if later lines use different
+    // combinations of tabs and spaces with the same width.
+    continuation_indent: Option<Vec<u8>>,
     opts: &'a FmtOptions,
 }
 
@@ -402,6 +407,7 @@ impl ParagraphStream<'_> {
             lines,
             next_mail: true,
             saw_tab: false,
+            continuation_indent: None,
             opts,
         }
     }
@@ -442,6 +448,11 @@ pub enum ParagraphStreamError {
     IoError(std::io::Error),
 }
 
+// The line breaker can keep several candidate breaks per word. Give it
+// several lines of lookahead even at the maximum width, but don't wait
+// for the end of a long paragraph. Individual input lines stay intact.
+const PARAGRAPH_BUFFER_SIZE: usize = 32 * 1024;
+
 impl Iterator for ParagraphStream<'_> {
     type Item = Result<Paragraph, ParagraphStreamError>;
 
@@ -477,14 +488,20 @@ impl Iterator for ParagraphStream<'_> {
         let mut p_lines = Vec::new();
 
         let mut in_mail = false;
-        let mut second_done = false; // for crown or tagged mode
+        let continuing = self.continuation_indent.is_some();
+        let mut second_done = continuing; // for crown or tagged mode
+        let mut buffered = 0;
+        let mut continues = false;
 
         while let Some(Ok(Line::FormatLine(fl))) = self.lines.peek() {
             // A tab in the next line's indent also affects how this paragraph is printed.
             self.saw_tab |= fl.line[..fl.indent_end].contains(&b'\t');
             if p_lines.is_empty() {
                 // First time through the loop: set up the paragraph.
-                if self.opts.mail && self.next_mail && ParagraphStream::is_mail_header(fl) {
+                if self.opts.mail
+                    && self.next_mail
+                    && (continuing || ParagraphStream::is_mail_header(fl))
+                {
                     in_mail = true;
                     // Mail headers have no indent or prefix indent.
                     indent_str.extend_from_slice(b"  ");
@@ -498,7 +515,10 @@ impl Iterator for ParagraphStream<'_> {
                     }
 
                     // Initialize indentation from the first line.
-                    indent_str.extend_from_slice(&fl.line[..fl.indent_end]);
+                    indent_str = self
+                        .continuation_indent
+                        .take()
+                        .unwrap_or_else(|| fl.line[..fl.indent_end].to_vec());
                     indent_len = fl.indent_len;
 
                     prefix_len = fl.prefix_len;
@@ -507,7 +527,7 @@ impl Iterator for ParagraphStream<'_> {
                     // In tagged mode, until a second line gives the indent, GNU fmt
                     // puts the following lines right after the prefix, 3 columns in
                     // when the first line starts at column 0.
-                    if self.opts.tagged {
+                    if self.opts.tagged && !continuing {
                         let prefix_end = indent_str
                             .iter()
                             .rposition(|&b| !is_fmt_whitespace_byte(b))
@@ -554,17 +574,26 @@ impl Iterator for ParagraphStream<'_> {
                 }
             }
 
+            // Check the boundary first so the next batch always starts with
+            // a continuation line, even in tagged and crown modes.
+            if buffered >= PARAGRAPH_BUFFER_SIZE {
+                continues = true;
+                break;
+            }
+
             // peek() confirmed that this is a formatted line.
             let Some(Ok(Line::FormatLine(fl))) = self.lines.next() else {
                 unreachable!("peeked formatted line must still be available");
             };
 
             self.saw_tab |= fl.line[fl.indent_end..].contains(&b'\t');
+            buffered += fl.line.len() + 1;
             p_lines.push(fl);
         }
 
         // Allow another mail header only after a mail header paragraph.
         self.next_mail = in_mail;
+        self.continuation_indent = continues.then(|| indent_str.clone());
 
         if self.saw_tab && !in_mail {
             compress_indent(&mut init_str, init_len, self.opts.tabwidth);
@@ -578,6 +607,7 @@ impl Iterator for ParagraphStream<'_> {
             indent_str,
             indent_len,
             mail_header: in_mail,
+            continues,
         }))
     }
 }

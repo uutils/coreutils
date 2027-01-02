@@ -5,19 +5,19 @@
 
 // spell-checker:ignore (ToDO) INFTY MULT accum breakwords linebreak linebreaking linebreaks linelen maxlength minlength nchars ostream overlen parasplit plass posn powf punct signum slen sstart tabwidth tlen underlen winfo wlen wordlen
 
-use std::io::{BufWriter, Stdout, Write};
+use std::io::Write;
 use std::mem;
 
-use crate::FmtOptions;
 use crate::parasplit::{ParaWords, Paragraph, WordInfo, tabbed_spacing};
+use crate::{FmtOptions, Output};
 
 struct BreakArgs<'a> {
     opts: &'a FmtOptions,
-    init_len: usize,
+    continues: bool,
     indent: &'a [u8],
     indent_len: usize,
     uniform: bool,
-    ostream: &'a mut BufWriter<Stdout>,
+    ostream: &'a mut Output,
     /// output column, used to expand the whitespace between words
     column: usize,
 }
@@ -68,62 +68,64 @@ impl BreakArgs<'_> {
     }
 }
 
+/// The unfinished output line at a batch boundary.
+pub struct LineState {
+    column: usize,
+    ends_punct: bool,
+}
+
 pub fn break_lines(
     para: &Paragraph,
     opts: &FmtOptions,
-    ostream: &mut BufWriter<Stdout>,
-) -> std::io::Result<()> {
-    // indent
-    let p_indent = &para.indent_str;
-    let p_indent_len = para.indent_len;
-
-    // words
+    ostream: &mut Output,
+    line: Option<LineState>,
+) -> std::io::Result<Option<LineState>> {
     let p_words = ParaWords::new(opts, para);
-    let mut p_words_words = p_words.words();
-
-    // the first word will *always* appear on the first line
-    // make sure of this here
-    let Some(winfo) = p_words_words.next() else {
-        return ostream.write_all(b"\n");
-    };
-
-    // print the init, if it exists, and get its length
-    let p_init_len = winfo.word_nchars
-        + if opts.crown || opts.tagged {
-            // handle "init" portion
+    let mut words = p_words.words();
+    let (column, first_punct) = if let Some(line) = line {
+        (line.column, line.ends_punct)
+    } else {
+        // Only the first word of the paragraph is always on the first line.
+        let Some(first) = words.next() else {
+            ostream.write_all(b"\n")?;
+            return Ok(None);
+        };
+        let indent = if opts.crown || opts.tagged {
             ostream.write_all(&para.init_str)?;
             para.init_len
-        } else if !para.mail_header {
-            // for non-(crown, tagged) that's the same as a normal indent
-            ostream.write_all(p_indent)?;
-            p_indent_len
-        } else {
-            // except that mail headers get no indent at all
+        } else if para.mail_header {
             0
+        } else {
+            ostream.write_all(&para.indent_str)?;
+            para.indent_len
         };
-
-    // write first word after writing init
-    ostream.write_all(winfo.word)?;
-
-    // does this paragraph require uniform spacing?
-    let uniform = para.mail_header || opts.uniform;
-
-    let mut break_args = BreakArgs {
-        opts,
-        init_len: p_init_len,
-        indent: p_indent,
-        indent_len: p_indent_len,
-        uniform,
-        ostream,
-        column: p_init_len,
+        ostream.write_all(first.word)?;
+        (indent + first.word_nchars, first.ends_punct)
     };
 
-    // the first word may end a sentence, like any other word
-    let first_punct = winfo.ends_punct;
-    if opts.quick || para.mail_header {
-        break_simple(p_words_words, &mut break_args, first_punct)
+    let mut args = BreakArgs {
+        opts,
+        continues: para.continues,
+        indent: &para.indent_str,
+        indent_len: para.indent_len,
+        uniform: para.mail_header || opts.uniform,
+        ostream,
+        column,
+    };
+
+    let ends_punct = if opts.quick || para.mail_header {
+        break_simple(words, &mut args, first_punct)?
     } else {
-        break_knuth_plass(p_words_words, &mut break_args, first_punct)
+        break_knuth_plass(words, &mut args, first_punct)?
+    };
+    if para.continues {
+        Ok(Some(LineState {
+            column: args.column,
+            ends_punct,
+        }))
+    } else {
+        args.ostream.write_all(b"\n")?;
+        Ok(None)
     }
 }
 
@@ -133,11 +135,11 @@ fn break_simple<'a, T: Iterator<Item = &'a WordInfo<'a>>>(
     mut iter: T,
     args: &mut BreakArgs<'a>,
     first_punct: bool,
-) -> std::io::Result<()> {
-    iter.try_fold((args.init_len, first_punct), |(l, prev_punct), winfo| {
+) -> std::io::Result<bool> {
+    let (_, ends_punct) = iter.try_fold((args.column, first_punct), |(l, prev_punct), winfo| {
         accum_words_simple(args, l, prev_punct, winfo)
     })?;
-    args.ostream.write_all(b"\n")
+    Ok(ends_punct)
 }
 
 fn accum_words_simple<'a>(
@@ -169,7 +171,7 @@ fn break_knuth_plass<'a, T: Clone + Iterator<Item = &'a WordInfo<'a>>>(
     mut iter: T,
     args: &mut BreakArgs<'a>,
     first_punct: bool,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     // run the algorithm to get the breakpoints
     let breakpoints = find_kp_breakpoints(iter.clone(), args, first_punct);
 
@@ -218,7 +220,7 @@ fn break_knuth_plass<'a, T: Clone + Iterator<Item = &'a WordInfo<'a>>>(
         prev_punct = winfo.ends_punct;
         fresh = false;
     }
-    args.ostream.write_all(b"\n")
+    Ok(prev_punct)
 }
 
 struct LineBreak<'a> {
@@ -245,7 +247,7 @@ fn find_kp_breakpoints<'a, T: Clone + Iterator<Item = &'a WordInfo<'a>>>(
         break_before: false,
         demerits: 0,
         prev_rat: f32::NAN,
-        length: args.init_len,
+        length: args.column,
         fresh: false,
     }];
     // this vec holds the current active linebreaks; next_ holds the breaks that will be active for
@@ -267,10 +269,10 @@ fn find_kp_breakpoints<'a, T: Clone + Iterator<Item = &'a WordInfo<'a>>>(
         .is_some_and(|w| w.sentence_start || (w.new_line && first_punct));
     while let Some(w) = iter.next() {
         // is the word after this one the last word of the paragraph?
-        let next_is_last_word = iter.clone().nth(1).is_none();
+        let next_is_last_word = !args.continues && iter.clone().nth(1).is_none();
         // if this is the last word, we don't add additional demerits for this break
         let (is_last_word, is_sentence_end) = match iter.peek() {
-            None => (true, true),
+            None => (!args.continues, true),
             Some(&&WordInfo {
                 sentence_start: st,
                 new_line: nl,
