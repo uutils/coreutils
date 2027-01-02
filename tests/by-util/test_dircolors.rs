@@ -451,3 +451,106 @@ fn test_csh_output_escapes_bang() {
         .succeeds()
         .stdout_only("LS_COLORS='*.hey!=01;33:';\nexport LS_COLORS\n");
 }
+
+#[test]
+fn test_empty_stdin() {
+    new_ucmd!()
+        .pipe_in("")
+        .args(&["-b", "-"])
+        .succeeds()
+        .stdout_only("LS_COLORS='';\nexport LS_COLORS\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" dircolors -b - <&-"#)]
+#[case::write_only(r#"exec "$0" dircolors -b - 0>/dev/null"#)]
+fn test_unreadable_stdin(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("dircolors: -: read error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_unused_closed_stdin() {
+    let (at, scene) = uutests::at_and_ts!();
+    at.write("db", "DIR 01;34\n");
+
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" dircolors -b <&-"#])
+        .arg(&scene.bin_path)
+        .env("TERM", "no-such-terminal")
+        .succeeds()
+        .stdout_only("LS_COLORS='';\nexport LS_COLORS\n");
+
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" dircolors -b db <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_only("LS_COLORS='di=01;34:';\nexport LS_COLORS\n");
+
+    scene
+        .cmd("sh")
+        .args(&["-c", r#"exec "$0" dircolors -p <&-"#])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .stdout_is_fixture("internal.expected");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[rstest]
+#[case::closed(r#"exec "$0" dircolors -b >&-"#)]
+#[case::read_only(r#"exec "$0" dircolors -b 1</dev/null"#)]
+#[case::print_database(r#"exec "$0" dircolors -p >&-"#)]
+#[case::print_ls_colors(r#"exec "$0" dircolors --print-ls-colors >&-"#)]
+fn test_unwritable_stdout(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .env("TERM", "xterm")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("dircolors: write error: Bad file descriptor\n");
+}
+
+#[cfg(unix)]
+#[uutests::wasi_ignore(NoSubprocessSpawning)]
+#[test]
+fn test_empty_print_ls_colors_with_closed_stdout() {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&[
+            "-c",
+            r#"exec "$0" dircolors --print-ls-colors - </dev/null >&-"#,
+        ])
+        .arg(&scene.bin_path)
+        .succeeds()
+        .no_output();
+}
+
+#[cfg(target_os = "linux")]
+#[uutests::wasi_ignore(HostPathsNotVisible)]
+#[rstest]
+#[case::bourne(r#"exec "$0" dircolors -b >/dev/full"#)]
+#[case::print_database(r#"exec "$0" dircolors -p >/dev/full"#)]
+fn test_write_error_dev_full(#[case] command: &str) {
+    let (_, scene) = uutests::at_and_ts!();
+    scene
+        .cmd("sh")
+        .args(&["-c", command])
+        .arg(&scene.bin_path)
+        .fails_with_code(1)
+        .stderr_only("dircolors: write error: No space left on device\n");
+}

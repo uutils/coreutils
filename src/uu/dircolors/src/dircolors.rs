@@ -10,7 +10,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufRead, BufReader, ErrorKind, Write, stdout};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Write};
 use std::path::Path;
 
 use clap::{Arg, ArgAction, Command};
@@ -130,7 +130,32 @@ fn generate_ls_colors(fmt: OutputFmt, sep: &str) -> String {
     }
 }
 
-#[uucore::main(no_signals)]
+fn read_lines<R: BufRead>(reader: R, path: &Path) -> UResult<Vec<String>> {
+    let mut lines = Vec::new();
+    for line in reader.lines() {
+        match line {
+            Ok(line) => lines.push(line),
+            Err(e) if e.kind() == ErrorKind::InvalidData => break,
+            Err(e) => {
+                return Err(USimpleError::new(
+                    1,
+                    translate!("dircolors-error-read", "path" => path.maybe_quote(), "error" => strip_errno(&e)),
+                ));
+            }
+        }
+    }
+    Ok(lines)
+}
+
+fn write_stdout(output: &str) -> UResult<()> {
+    let mut out = BufWriter::new(uucore::io::stdout_line());
+
+    writeln!(out, "{output}")
+        .and_then(|()| out.flush())
+        .map_err_context(|| translate!("common-write-error"))
+}
+
+#[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
     let matches = uucore::clap_localization::handle_clap_result(uu_app(), args)?;
 
@@ -164,7 +189,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             ));
         }
 
-        writeln!(stdout(), "{}", generate_dircolors_config())?;
+        write_stdout(&generate_dircolors_config())?;
         return Ok(());
     }
 
@@ -192,17 +217,15 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         }
         [file_arg] => {
             let result = if *file_arg == "-" {
-                let fin = std::io::stdin().lock();
                 // For example, for echo "owt 40;33"|dircolors -b -
-                parse(fin.lines().map_while(Result::ok), out_format, "-")
+                #[cfg(not(windows))]
+                let lines =
+                    read_lines(BufReader::new(uucore::io::StdinRaw::new()), Path::new("-"))?;
+                #[cfg(windows)]
+                let lines = read_lines(std::io::stdin().lock(), Path::new("-"))?;
+                parse(lines, out_format, "-")
             } else {
                 let path = Path::new(&file_arg);
-                let read_error = |e: &std::io::Error| {
-                    USimpleError::new(
-                        1,
-                        translate!("dircolors-error-read", "path" => path.maybe_quote(), "error" => strip_errno(e)),
-                    )
-                };
                 // Windows detects a directory as error of open instead of read
                 let file = File::open(path).map_err(|e| {
                     if cfg!(windows) && path.is_dir() {
@@ -214,15 +237,8 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
                         e.map_err_context(|| path.maybe_quote().to_string())
                     }
                 })?;
-                let mut lines = Vec::new();
-                for line in BufReader::new(file).lines() {
-                    match line {
-                        Ok(line) => lines.push(line),
-                        Err(e) if e.kind() == ErrorKind::InvalidData => break,
-                        Err(e) => return Err(read_error(&e)),
-                    }
-                }
-                parse(lines.into_iter(), out_format, &path.to_string_lossy())
+                let lines = read_lines(BufReader::new(file), path)?;
+                parse(lines, out_format, &path.to_string_lossy())
             };
 
             result.map_err(|s| USimpleError::new(1, s))?
@@ -231,7 +247,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
 
     // Print nothing at all when no entry applies
     if !(colors.is_empty() && out_format == OutputFmt::Display) {
-        writeln!(stdout(), "{colors}")?;
+        write_stdout(&colors)?;
     }
     Ok(())
 }
