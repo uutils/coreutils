@@ -11,7 +11,7 @@ mod unicode_table;
 use clap::{Arg, ArgAction, Command, value_parser};
 use operation::{
     DeleteOperation, Sequence, SqueezeOperation, SymbolTranslator, TranslateOperation,
-    flush_output, translate_input,
+    flush_output, init_locale, translate_input,
 };
 use simd::process_input;
 use std::ffi::OsString;
@@ -35,6 +35,7 @@ mod options {
 
 #[uucore::main]
 pub fn uumain(args: impl uucore::Args) -> UResult<()> {
+    init_locale();
     let args: Vec<OsString> = args.collect();
     // Kept for the caret in set diagnostics, which needs the sets as typed.
     let set_args = uucore::diagnostics::capture(&args);
