@@ -3424,7 +3424,9 @@ dependencies = [
  "fluent",
  "memchr",
  "num-bigint",
+ "num-integer",
  "num-prime",
+ "num-traits",
  "rustix",
  "uucore",
 ]
