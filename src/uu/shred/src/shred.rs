@@ -687,24 +687,21 @@ fn wipe_file(
     #[cfg(not(unix))]
     let path = display_path;
 
-    // On OpenBSD, /dev/fd/1 is a character device rather than a symlink.
-    // Get the metadata from stdout's file descriptor to inspect the actual file.
-    #[cfg(target_os = "openbsd")]
+    // Ask stdout's descriptor rather than /dev/fd/1: that is a character device
+    // on OpenBSD, and on macOS its file type can be the one of another process'
+    // stdout, which let a pipe through as a regular file.
     let get_metadata = || {
+        #[cfg(unix)]
         if is_stdout {
             use std::{io::stdout, os::fd::AsFd};
 
-            stdout()
+            return stdout()
                 .as_fd()
                 .try_clone_to_owned()
-                .and_then(|fd| File::from(fd).metadata())
-        } else {
-            fs::metadata(path)
+                .and_then(|fd| File::from(fd).metadata());
         }
+        fs::metadata(path)
     };
-
-    #[cfg(not(target_os = "openbsd"))]
-    let get_metadata = || fs::metadata(path);
 
     // One stat classifies the file and later gives its size and mode. A FIFO
     // has to be refused before the open below, which would block until a
