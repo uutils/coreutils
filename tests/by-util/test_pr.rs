@@ -80,7 +80,16 @@ fn test_number_lines_empty_value_is_rejected() {
     new_ucmd!()
         .args(&["--number-lines=", "test_one_page.log"])
         .fails_with_code(1)
-        .stderr_contains("pr: '-n' extra characters or invalid number in the argument");
+        .stderr_only("pr: '-n': Invalid argument: ''\nTry 'pr --help' for more information.\n");
+}
+
+#[test]
+fn test_expand_tabs_empty_value_is_rejected() {
+    new_ucmd!()
+        .args(&["-t", "--expand-tabs="])
+        .pipe_in("a\tb\n")
+        .fails_with_code(1)
+        .stderr_only("pr: '-e': Invalid argument: ''\nTry 'pr --help' for more information.\n");
 }
 
 #[test]

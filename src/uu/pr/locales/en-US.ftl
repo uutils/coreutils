@@ -115,5 +115,6 @@ pr-error-value-too-large = {$message}: {$value}: Value too large for defined dat
 pr-error-value-out-of-range = {$message}: {$value}: Numerical result out of range
 pr-error-starting-page-exceeds-page-count = starting page number {$start} exceeds page count {$count}
 pr-error-integer-overflow = integer overflow
+pr-error-invalid-argument = '{$option}': Invalid argument: {$arg}
 pr-error-invalid-expand-tab-argument ='-e' extra characters or invalid number in the argument: {$arg}
 pr-error-invalid-number-argument ='-n' extra characters or invalid number in the argument: {$arg}
