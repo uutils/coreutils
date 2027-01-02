@@ -941,6 +941,7 @@ mod test {
         assert_eq!(f("9.9996", 3), "10.000");
         assert_eq!(f("0.005", 2), "0.00");
         assert_eq!(f("1e-1000000", 6), "0.000000");
+        assert_eq!(f("1e-1000000", 65_536), format!("0.{}", "0".repeat(65_536)));
         let threes = "3".repeat(70_000);
         assert_eq!(
             f(&format!("0.{threes}"), 69_999),
