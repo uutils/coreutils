@@ -163,10 +163,13 @@ impl Default for BlockSize {
 }
 
 fn parse_block_size_spec(size: &str) -> Result<(BlockSize, Option<HumanReadable>), ParseSizeError> {
-    match size {
-        "human-readable" => return Ok((BlockSize::Bytes(1), Some(HumanReadable::Binary))),
-        "si" => return Ok((BlockSize::Bytes(1), Some(HumanReadable::Decimal))),
-        _ => {}
+    let human_readable = match size {
+        "human-readable" => Some(HumanReadable::Binary),
+        "si" => Some(HumanReadable::Decimal),
+        _ => None,
+    };
+    if human_readable.is_some() {
+        return Ok((BlockSize::Bytes(1), human_readable));
     }
 
     let bytes = parse_size_u64(size)?;
