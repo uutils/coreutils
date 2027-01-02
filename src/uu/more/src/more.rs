@@ -74,6 +74,10 @@ const BELL: char = '\x07'; // Printing this character will ring the bell
 /// with the file name in the middle
 const MULTI_FILE_TOP_PROMPT: &str = "\r::::::::::::::\n\r{}\n\r::::::::::::::\n";
 
+fn write_multi_file_header(out: &mut impl Write, file_name: &str) -> std::io::Result<()> {
+    out.write_all(MULTI_FILE_TOP_PROMPT.replace("{}", file_name).as_bytes())
+}
+
 pub mod options {
     pub const SILENT: &str = "silent";
     pub const LOGICAL: &str = "logical";
@@ -445,8 +449,8 @@ fn more(
     }
     // Exit immediately if the last file fit on the first page and exit_on_eof is enabled.
     // Otherwise wait at the "(Next file: ...)" prompt.
-    if pager.should_exit_at_eof() {
-        return pager.print_to_main_screen(first_line, multiple_file);
+    if pager.try_exit_at_eof(first_line, multiple_file)? {
+        return Ok(());
     }
     // Main event loop
     pager.process_events(options)
@@ -631,11 +635,7 @@ impl<'a> Pager<'a> {
 
     fn display_multi_file_header(&mut self) -> UResult<()> {
         self.clear_line()?;
-        self.stdout.write_all(
-            MULTI_FILE_TOP_PROMPT
-                .replace("{}", self.file_name.unwrap_or_default())
-                .as_bytes(),
-        )?;
+        write_multi_file_header(&mut self.stdout, self.file_name.unwrap_or_default())?;
         self.content_rows = self
             .content_rows
             .saturating_sub(MULTI_FILE_TOP_PROMPT.lines().count());
@@ -697,7 +697,7 @@ impl<'a> Pager<'a> {
                     modifiers: KeyModifiers::NONE,
                     ..
                 }) => {
-                    if self.should_leave_file() {
+                    if self.check_leave_file_at_eof() {
                         return Ok(());
                     }
                     self.page_down();
@@ -707,7 +707,7 @@ impl<'a> Pager<'a> {
                     modifiers: KeyModifiers::NONE,
                     ..
                 }) => {
-                    if self.should_leave_file() {
+                    if self.check_leave_file_at_eof() {
                         return Ok(());
                     }
                     self.next_line();
@@ -753,8 +753,8 @@ impl<'a> Pager<'a> {
             let first_line = self.upper_mark;
             self.draw(wrong_key)?;
             // Exit as soon as the last file reaches EOF
-            if self.should_exit_at_eof() {
-                return self.print_to_main_screen(first_line, false);
+            if self.try_exit_at_eof(first_line, false)? {
+                return Ok(());
             }
         }
     }
@@ -812,15 +812,10 @@ impl<'a> Pager<'a> {
         Ok(())
     }
 
-    /// Whether the last file is done and `more` should exit.
-    fn should_exit_at_eof(&mut self) -> bool {
-        self.exit_on_eof && self.next_file.is_none() && self.at_eof()
-    }
-
-    /// Whether a forward key at the end of the file moves on to the next file.
+    /// Check whether a forward key leaves this file, reading ahead when needed.
     /// With `exit_on_eof` off, stay on the last file. Other files still move on,
     /// since there is no `:n` yet.
-    fn should_leave_file(&mut self) -> bool {
+    fn check_leave_file_at_eof(&mut self) -> bool {
         (self.exit_on_eof || self.next_file.is_some()) && self.at_eof()
     }
 
@@ -884,20 +879,20 @@ impl<'a> Pager<'a> {
         Ok(())
     }
 
-    /// Leave the alternate screen and print the lines shown on the first page
-    /// to the main screen, so they stay visible after exiting at EOF.
-    fn print_to_main_screen(&mut self, first_line: usize, multiple_file: bool) -> UResult<()> {
+    /// Check whether to exit at EOF, reading ahead when needed.
+    /// If so, leave the alternate screen and preserve the displayed lines on
+    /// the main screen. Return whether the caller should exit.
+    fn try_exit_at_eof(&mut self, first_line: usize, multiple_file: bool) -> UResult<bool> {
+        if !(self.exit_on_eof && self.next_file.is_none() && self.at_eof()) {
+            return Ok(false);
+        }
         if !self.stdout.is_tty() {
-            return Ok(());
+            return Ok(true);
         }
         reset_term()?;
         let mut stdout = stdout().lock();
         if multiple_file {
-            stdout.write_all(
-                MULTI_FILE_TOP_PROMPT
-                    .replace("{}", self.file_name.unwrap_or_default())
-                    .as_bytes(),
-            )?;
+            write_multi_file_header(&mut stdout, self.file_name.unwrap_or_default())?;
         }
         for index in first_line..self.lines.len() {
             if !self.should_squeeze_line(index) {
@@ -905,7 +900,7 @@ impl<'a> Pager<'a> {
             }
         }
         stdout.flush()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Return the line at `index` with the search pattern highlighted.

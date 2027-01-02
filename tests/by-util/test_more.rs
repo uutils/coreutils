@@ -5,12 +5,14 @@
 
 #![cfg(all(unix, not(target_os = "redox")))]
 
+use rstest::rstest;
+
 #[cfg(unix)]
 use std::fs::File;
 #[cfg(unix)]
 use std::fs::{Permissions, set_permissions};
 #[cfg(unix)]
-use std::io::{Read as _, Write as _};
+use std::io::{Read, Write as _};
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
@@ -50,6 +52,14 @@ impl Drop for MoreChild {
     }
 }
 
+/// Read one chunk of terminal output without waiting for the pager to exit.
+#[cfg(unix)]
+fn read_output(reader: &mut impl Read) -> String {
+    let mut output = [0u8; 4096];
+    let n = reader.read(&mut output).unwrap();
+    String::from_utf8_lossy(&output[..n]).into_owned()
+}
+
 #[cfg(unix)]
 fn run_more_with_pty(args: &[&str], file: &str, content: &str) -> (MoreChild, File, String) {
     let (path, mut controller, _replica) = pty_path();
@@ -68,9 +78,7 @@ fn run_more_with_pty(args: &[&str], file: &str, content: &str) -> (MoreChild, Fi
     );
 
     child.delay(200);
-    let mut output = vec![0u8; 1024];
-    let n = controller.read(&mut output).unwrap();
-    let output_str = String::from_utf8_lossy(&output[..n]).to_string();
+    let output_str = read_output(&mut controller);
 
     (child, controller, output_str)
 }
@@ -324,9 +332,7 @@ fn test_exit_on_eof_by_default() {
         !child.is_alive(),
         "more should exit when the file fits on the first page"
     );
-    let mut output = vec![0u8; 4096];
-    let n = controller.read(&mut output).unwrap();
-    let output = String::from_utf8_lossy(&output[..n]);
+    let output = read_output(&mut controller);
     // The content is printed again after leaving the alternate screen
     let after_leave = output.split_once("\x1b[?1049l").unwrap().1;
     assert!(after_leave.contains("line1") && after_leave.contains("line2"));
@@ -342,9 +348,7 @@ fn test_exit_on_eof_when_file_fills_page() {
         !child.is_alive(),
         "more should exit when the file exactly fills the page"
     );
-    let mut output = vec![0u8; 4096];
-    let n = controller.read(&mut output).unwrap();
-    let output = String::from_utf8_lossy(&output[..n]);
+    let output = read_output(&mut controller);
     let after_leave = output.split_once("\x1b[?1049l").unwrap().1;
     assert!(after_leave.starts_with("1\r\n2\r\n3\r\n"));
 }
@@ -355,9 +359,8 @@ fn test_exact_fit_keeps_end_marker_without_exit_on_eof() {
     let (mut child, mut controller, _replica) =
         spawn_more_with_pty(true, &["-n", "3"], &[("test.txt", "1\n2\n3\n")]);
     child.delay(200);
-    let mut output = vec![0u8; 4096];
-    let n = controller.read(&mut output).unwrap();
-    assert!(String::from_utf8_lossy(&output[..n]).contains("(END)"));
+    let output = read_output(&mut controller);
+    assert!(output.contains("(END)"));
     assert!(child.is_alive());
     quit_more(&mut controller, child);
 }
@@ -374,44 +377,25 @@ fn test_exit_on_eof_skips_squeezed_lines() {
     );
 }
 
-#[test]
+#[rstest]
+#[case(false)]
+#[case(true)]
 #[cfg(unix)]
-fn test_exit_on_eof_after_exact_fit_on_first_file() {
+fn test_exit_on_eof_after_exact_fit_on_first_file(#[case] posixly_correct: bool) {
     // 6 rows minus the 3-row file header leaves exactly a.txt's 3 lines
     let (mut child, mut controller, _replica) = spawn_more_with_pty(
-        false,
+        posixly_correct,
         &["-n", "6"],
         &[("a.txt", "1\n2\n3\n"), ("b.txt", "content_b\n")],
     );
     child.delay(200);
-    let mut output = vec![0u8; 4096];
-    let n = controller.read(&mut output).unwrap();
-    assert!(String::from_utf8_lossy(&output[..n]).contains("(Next file: b.txt)"));
+    let output = read_output(&mut controller);
+    assert!(output.contains("(Next file: b.txt)"));
     // One Space moves on, as a.txt already ended on the first page
     controller.write_all(b" ").unwrap();
     child.delay(200);
-    let n = controller.read(&mut output).unwrap();
-    assert!(String::from_utf8_lossy(&output[..n]).contains("content_b"));
-}
-
-#[test]
-#[cfg(unix)]
-fn test_exact_fit_on_first_file_without_exit_on_eof() {
-    // 6 rows minus the 3-row file header leaves exactly a.txt's 3 lines
-    let (mut child, mut controller, _replica) = spawn_more_with_pty(
-        true,
-        &["-n", "6"],
-        &[("a.txt", "1\n2\n3\n"), ("b.txt", "content_b\n")],
-    );
-    child.delay(200);
-    let mut output = vec![0u8; 4096];
-    let n = controller.read(&mut output).unwrap();
-    assert!(String::from_utf8_lossy(&output[..n]).contains("(Next file: b.txt)"));
-    // One Space moves on, as a.txt already ended on the first page
-    controller.write_all(b" ").unwrap();
-    child.delay(200);
-    let n = controller.read(&mut output).unwrap();
-    assert!(String::from_utf8_lossy(&output[..n]).contains("content_b"));
+    let output = read_output(&mut controller);
+    assert!(output.contains("content_b"));
 }
 
 #[test]
@@ -432,9 +416,8 @@ fn test_read_error_after_page_is_reported() {
     controller.write_all(b" ").unwrap();
     child.delay(200);
     assert!(!child.is_alive(), "more should stop at the unreadable line");
-    let mut output = vec![0u8; 4096];
-    let n = controller.read(&mut output).unwrap();
-    assert!(!String::from_utf8_lossy(&output[..n]).contains("\r4\n"));
+    let output = read_output(&mut controller);
+    assert!(!output.contains("\r4\n"));
     assert!(!child.stderr_all().is_empty());
 }
 
@@ -468,9 +451,7 @@ fn test_percentage_counts_only_lines_shown() {
         &[("a.txt", "1\n2\n3\n4\n"), ("b.txt", "content_b\n")],
     );
     child.delay(200);
-    let mut output = vec![0u8; 4096];
-    let n = controller.read(&mut output).unwrap();
-    let output = String::from_utf8_lossy(&output[..n]);
+    let output = read_output(&mut controller);
     assert!(output.contains("(75%)"), "got {output:?}");
     quit_more(&mut controller, child);
 }
@@ -498,14 +479,13 @@ fn test_space_at_eof_moves_to_next_file_without_exit_on_eof() {
         &[("a.txt", "content_a\n"), ("b.txt", "content_b\n")],
     );
     child.delay(200);
-    let mut output = vec![0u8; 4096];
-    let n = controller.read(&mut output).unwrap();
-    assert!(String::from_utf8_lossy(&output[..n]).contains("content_a"));
+    let output = read_output(&mut controller);
+    assert!(output.contains("content_a"));
     controller.write_all(b" ").unwrap();
     child.delay(200);
-    let n = controller.read(&mut output).unwrap();
+    let output = read_output(&mut controller);
     assert!(
-        String::from_utf8_lossy(&output[..n]).contains("content_b"),
+        output.contains("content_b"),
         "space at EOF should move to the next file"
     );
     assert!(child.is_alive(), "more should stay on the last file at EOF");
@@ -523,16 +503,14 @@ fn test_exit_on_eof_while_paging() {
         spawn_more_with_pty(false, &["-n", "10"], &[("test.txt", &content)]);
     child.delay(200);
     assert!(child.is_alive(), "more should wait on the first page");
-    let mut output = vec![0u8; 4096];
-    assert!(controller.read(&mut output).unwrap() > 0);
+    assert!(!read_output(&mut controller).is_empty());
     controller.write_all(b" ").unwrap();
     child.delay(200);
     assert!(
         !child.is_alive(),
         "more should exit as soon as paging reaches EOF"
     );
-    let n = controller.read(&mut output).unwrap();
-    let output = String::from_utf8_lossy(&output[..n]);
+    let output = read_output(&mut controller);
     let after_leave = output.split_once("\x1b[?1049l").unwrap().1;
     assert!(after_leave.contains("line15"));
 }
@@ -550,9 +528,7 @@ fn test_exit_on_eof_pauses_before_next_file() {
         child.is_alive(),
         "more should wait before showing the next file"
     );
-    let mut output = vec![0u8; 4096];
-    let n = controller.read(&mut output).unwrap();
-    let output_str = String::from_utf8_lossy(&output[..n]);
+    let output_str = read_output(&mut controller);
     assert!(output_str.contains("content_a"));
     assert!(output_str.contains("(Next file: b.txt)"));
     assert!(!output_str.contains("content_b"));
@@ -562,8 +538,8 @@ fn test_exit_on_eof_pauses_before_next_file() {
         !child.is_alive(),
         "more should show the last file and exit at EOF"
     );
-    let n = controller.read(&mut output).unwrap();
-    assert!(String::from_utf8_lossy(&output[..n]).contains("content_b"));
+    let output = read_output(&mut controller);
+    assert!(output.contains("content_b"));
 }
 
 #[test]
