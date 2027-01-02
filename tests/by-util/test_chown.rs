@@ -871,6 +871,8 @@ fn test_root_preserve() {
     result.stderr_contains("chown: it is dangerous to operate recursively");
 }
 
+// Android does not let apps open "/", so the walk fails there before the check.
+#[cfg(not(target_os = "android"))]
 #[test]
 fn test_preserve_root_goes_on_after_link_in_tree() {
     let (at, mut ucmd) = at_and_ucmd!();
