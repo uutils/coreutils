@@ -3143,6 +3143,17 @@ fn test_sort_general_numeric_extremes() {
 }
 
 #[test]
+fn test_numeric_shortcut_fallback() {
+    // The integers round to the same f64. The last line has no cached
+    // number, but its leading numeric selection still compares as 2.
+    new_ucmd!()
+        .arg("-ns")
+        .pipe_in("9007199254740993\n-0\n9007199254740992\n0\n2 units\n")
+        .succeeds()
+        .stdout_is("-0\n0\n2 units\n9007199254740992\n9007199254740993\n");
+}
+
+#[test]
 fn test_g_float_locale_decimal_separator() {
     let Ok(locale_fr_utf8) = env::var("LOCALE_FR_UTF8") else {
         return;

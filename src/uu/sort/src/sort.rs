@@ -757,7 +757,11 @@ impl<'a> Line<'a> {
                 .flatten()
                 .filter(|s| !s.trim_ascii_start().starts_with('+'))
                 .and_then(|s| s.parse::<f64>().ok());
-            line_data.line_num_floats.push(line_num_float);
+            // NaN makes partial_cmp return None, so an unavailable shortcut
+            // takes the exact path without an Option tag on every number.
+            line_data
+                .line_num_floats
+                .push(line_num_float.unwrap_or(f64::NAN));
         }
         for (selector, selection) in settings.selectors.iter().map(|selector| {
             (
@@ -2919,6 +2923,27 @@ fn compare_by<'a>(
     a_line_data: &LineData<'a>,
     b_line_data: &LineData<'a>,
 ) -> Ordering {
+    if global_settings.precomputed.whole_line_numeric {
+        let (i, j) = (a.index, b.index);
+        let a_float = a_line_data.line_num_floats[i];
+        let b_float = b_line_data.line_num_floats[j];
+        // Missing floats and rounding ties need the exact comparison.
+        // This shortcut always has one selection and one NumInfo per line.
+        let cmp = match a_float.partial_cmp(&b_float) {
+            None | Some(Ordering::Equal) => numeric_str_cmp(
+                (a_line_data.selections[i], &a_line_data.num_infos[i]),
+                (b_line_data.selections[j], &b_line_data.num_infos[j]),
+            ),
+            Some(cmp) => cmp,
+        };
+        return if cmp == Ordering::Equal {
+            last_resort_compare(a, b, global_settings)
+        } else if global_settings.reverse {
+            cmp.reverse()
+        } else {
+            cmp
+        };
+    }
     // Keep comparisons for the other sort modes free of folded-key bookkeeping.
     #[cfg(feature = "i18n-collator")]
     if global_settings.precomputed.folded_keys_per_line != 0 {
@@ -2977,23 +3002,6 @@ fn compare_lines<'a, const FOLDED_KEYS: bool>(
     let mut folded_key_index = 0;
     let mut num_info_index = 0;
     let mut parsed_float_index = 0;
-
-    if let (Some(Some(a_f64)), Some(Some(b_f64))) = (
-        a_line_data.line_num_floats.get(a.index),
-        b_line_data.line_num_floats.get(b.index),
-    ) {
-        // we don't use total_cmp() because it always sorts -0 before 0
-        if let Some(cmp) = a_f64.partial_cmp(b_f64) {
-            // don't trust `Ordering::Equal` if lines are not fully equal
-            if cmp != Ordering::Equal || a.line == b.line {
-                return if global_settings.reverse {
-                    cmp.reverse()
-                } else {
-                    cmp
-                };
-            }
-        }
-    }
 
     for selector in &global_settings.selectors {
         let (a_str, b_str) = if selector.needs_selection {
@@ -3122,7 +3130,10 @@ fn compare_lines<'a, const FOLDED_KEYS: bool>(
         }
     }
 
-    // Call "last resort compare" if all selectors returned Equal
+    last_resort_compare(a, b, global_settings)
+}
+
+fn last_resort_compare(a: &Line<'_>, b: &Line<'_>, global_settings: &GlobalSettings) -> Ordering {
     let cmp = if global_settings.mode == SortMode::Random
         || global_settings.stable
         || global_settings.unique

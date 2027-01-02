@@ -52,7 +52,7 @@ pub struct LineData<'a> {
     pub selections: Vec<&'a [u8]>,
     pub num_infos: Vec<NumInfo>,
     pub parsed_floats: Vec<GeneralBigDecimalParseResult>,
-    pub line_num_floats: Vec<Option<f64>>,
+    pub line_num_floats: Vec<f64>,
     /// Arena buffer holding all collation sort keys concatenated.
     pub collation_key_buffer: Vec<u8>,
     /// End offsets of the sort keys in line and selector order.
@@ -167,7 +167,7 @@ pub struct RecycledChunk {
     selections: Vec<&'static [u8]>,
     num_infos: Vec<NumInfo>,
     parsed_floats: Vec<GeneralBigDecimalParseResult>,
-    line_num_floats: Vec<Option<f64>>,
+    line_num_floats: Vec<f64>,
     collation_key_buffer: Vec<u8>,
     collation_key_ends: Vec<usize>,
     token_buffer: Vec<Range<usize>>,
