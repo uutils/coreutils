@@ -34,6 +34,7 @@ jobs:
   manpage-lint:
     name: Validate manpages with mandoc
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       matrix:
         locale: [en_US.UTF-8, fr_FR.UTF-8]

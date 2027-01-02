@@ -67,6 +67,7 @@ jobs:
   style_lint:
     name: Style/lint (${{ matrix.job.os }}, ${{ matrix.job.features }}, ${{ matrix.job.workspace && 'true' || matrix.job.target }})
     runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 60
     env:
       FEATURE_ARG: ${{ matrix.job.features == 'all' && '--all-features' || format('--features {0}', matrix.job.features) }}
       WORKSPACE_ARG: ${{ matrix.job.workspace && '--workspace' || '' }}

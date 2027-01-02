@@ -20,6 +20,7 @@ jobs:
   test_wasi:
     name: Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -102,6 +103,7 @@ jobs:
     name: Tests Non-Linux Host
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

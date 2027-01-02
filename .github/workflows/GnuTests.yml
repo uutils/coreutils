@@ -39,6 +39,7 @@ jobs:
   native:
     name: Run GNU tests (native)
     runs-on: ubuntu-26.04 # some strace? test needs newer glibc
+    timeout-minutes: 60
     steps:
     #### Get the code
     - name: Checkout code (uutils)
@@ -187,6 +188,7 @@ jobs:
   selinux:
     name: Run GNU tests (SELinux)
     runs-on: ubuntu-24.04 # TODO: use ubuntu-latest, https://github.com/uutils/coreutils/issues/15955 # ubuntu-latest # using VM's glibc
+    timeout-minutes: 60
     steps:
     #### Get the code
     - name: Checkout code (uutils)
@@ -207,7 +209,10 @@ jobs:
         path: ~/.cache/lima
         key: lima-${{ steps.lima-actions-setup.outputs.version }}
     - name: Start Fedora VM with SELinux
-      run: limactl start --plain --name=default --cpus=4 --disk=40 --memory=8 --network=lima:user-v2 template:fedora
+      run: |
+        start() { limactl start --plain --name=default --cpus=4 --disk=40 --memory=8 --network=lima:user-v2 template:fedora; }
+        # The download of the image sometimes breaks off. The instance exists by then, so delete it first.
+        start || { limactl delete --force default; start; }
     - name: Verify SELinux Status and Configuration
       run: |
         lima getenforce
@@ -298,6 +303,7 @@ jobs:
   qemu:
     name: Run GNU tests (SMACK/ROOTFS)
     runs-on: ubuntu-latest # using Arch glibc
+    timeout-minutes: 60
     steps:
     - name: Checkout code (uutils)
       uses: actions/checkout@v7.0.1
